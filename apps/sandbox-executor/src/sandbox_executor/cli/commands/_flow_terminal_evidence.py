@@ -1,24 +1,40 @@
 from __future__ import annotations
 
+import importlib
 import re
+import sys
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable
-from dataclasses import dataclass, replace
-from pathlib import PurePosixPath
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 
-from sandbox_executor.flow.pr_changed_files import PullRequestPatch
-from sandbox_executor.git_paths import is_metadata_path
-from sandbox_executor.pr_patch_paths import patch_paths
+from sandbox_executor.acceptance_contract import MET, NOT_SHOWN_BY_DIFF, CriterionVerdict, is_test_or_ci_criterion
+from sandbox_executor.cli.commands._flow_terminal_record import NO_RECORD_REASON
+from sandbox_executor.flow.issue_criteria import (
+    STRUCK_RE,
+    is_among_intent_criteria,
+    normalised_criterion,
+    without_paired_markup,
+)
+from sandbox_executor.flow.issue_criteria import (
+    is_superseded as is_superseded,
+)
+from sandbox_executor.flow.issue_criteria import (
+    split_slice_annotation as split_slice_annotation,
+)
+from sandbox_executor.flow.review.acceptance_verdict import (
+    OPEN_FOR_PERSON_REASON as OPEN_FOR_PERSON_REASON,
+)
+from sandbox_executor.flow.review.acceptance_verdict import decide_not_shown_verdict
 
-UNREADABLE_PATCH_REASON = "pr_diff_unavailable"
-_STRUCK = re.compile(r"~~.*?~~")
-_SLICE_SUFFIX = re.compile(r"\(slice: [^)]*\)$")
 _URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 _KNOWN_EXTENSION = r"\.(?:py|md|json|toml|yaml|yml|sh)"
 _BACKTICK_PATH_RE = re.compile(rf"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+{_KNOWN_EXTENSION})")
 _PATH_CHAR = r"[A-Za-z0-9_.\[\]-]"
 _NAMED_BACKTICK_PATH_RE = re.compile(rf"(?:{_PATH_CHAR}+/(?:{_PATH_CHAR}|/)+|{_PATH_CHAR}+{_KNOWN_EXTENSION})")
 _FILE_PATH_RE = re.compile(rf"/?(?:{_PATH_CHAR}+/)*{_PATH_CHAR}+{_KNOWN_EXTENSION}")
+_ANY_EXTENSION = r"\.[A-Za-z][A-Za-z0-9_-]*"
+_SLASHED_FILE_PATH_RE = re.compile(rf"/?(?:{_PATH_CHAR}+/)+{_PATH_CHAR}*{_ANY_EXTENSION}")
+_DOTTED_NAME_RE = re.compile(rf"{_PATH_CHAR}*[A-Za-z0-9_-]{_ANY_EXTENSION}")
 _GLOB_TOKEN_RE = re.compile(r"[A-Za-z0-9_.\[\]*?/-]+")
 _GLOB_TAIL_RE = re.compile(rf"(?:{_KNOWN_EXTENSION}|\.\*)$")
 _GLOB_WILDCARD_RE = re.compile(r"(\*\*/?|\*|\?)")
@@ -29,65 +45,80 @@ _DOUBLE_SLASH_RE = re.compile(r"/(?=/)")
 _BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
 _TOKEN_OPENERS = "(\"'\u201c\u2018"
 _TOKEN_CLOSERS = ".,;:!?()\"'\u201d\u2019"
-_PAIRED_MARKUP = ("**", "__", "*", "_")
 _FOOTNOTE_REFERENCE_RE = re.compile(r"\[\^?\d+\]$")
 _EXTENSION_FOOTNOTE_MARK_RE = re.compile(rf"({_KNOWN_EXTENSION})[*\u2020\u2021]+$")
-_FILE_HEADER_PREFIXES = ("+++ a/", "+++ b/", "+++ /dev/null")
-_REUSE_IMPORT_PATH_RE = re.compile(r"\b(?:reuses?|imports?)\s+`?([A-Za-z0-9_./-]+)`?", re.IGNORECASE)
-_SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
-_WORD_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
-_TEST_CI_KEYWORDS = frozenset({"pytest", "tests", "test", "ci", "lint", "check"})
-_TEST_FILE_NAME_PATTERNS = ("test_*.py", "*_test.py")
-_GIT_FILE_HEADER_RE = re.compile(r"^(?=diff --git )", re.MULTILINE)
-_HUNK_LINE_PREFIXES = ("@@", "+", "-", " ", "\\")
-_MIN_PARTIAL_MATCH_WORDS = 3
-_SUPERSEDED_BY_REFERENCE_RE = re.compile(
-    r"[(\[]?superseded by (?:(?:PR )?#[1-9]\d*|https?://[^\s)\]]+|maintainer decision \d{4}-\d{2}-\d{2})[)\].,;:!]*",
-    re.IGNORECASE,
+_NON_FILE_ABBREVIATIONS = frozenset({"e.g", "i.e"})
+_KNOWN_FILE_EXTENSIONS = frozenset(
+    re.findall(
+        r"\S+",
+        "py pyi pyx pxd java kt kts scala groovy gradle cs fs vb "
+        "rs c h cc cpp cxx hpp hxx go zig swift m mm nim v "
+        "js jsx ts tsx mjs cjs html htm css scss sass less vue svelte "
+        "rb php pl pm lua r jl ex exs erl hrl hs ml mli clj cljs "
+        "sh bash zsh fish ps1 bat cmd "
+        "proto graphql gql sql avro thrift capnp fbs "
+        "json jsonl ndjson json5 jsonc yaml yml toml ini cfg conf env "
+        "xml xsd xsl csv tsv parquet hcl tf tfvars nix dhall cue "
+        "md markdown mdx rst txt adoc tex org "
+        "dockerfile mk cmake bazel bzl lock patch diff "
+        "svg png jpg jpeg gif webp ico pdf",
+    )
+)
+_SAFE_STDLIB_MODULES = frozenset(
+    re.findall(
+        r"\S+",
+        "argparse ast asyncio base64 bisect builtins collections contextlib copy "
+        "csv dataclasses datetime decimal difflib enum errno fnmatch functools "
+        "glob hashlib heapq html http importlib inspect io ipaddress itertools "
+        "json logging math multiprocessing operator os pathlib pickle platform "
+        "pprint queue random re secrets shlex shutil signal socket sqlite3 "
+        "ssl stat string struct subprocess sys tempfile textwrap threading "
+        "time tomllib traceback types typing urllib uuid warnings xml",
+    )
 )
 ATTESTED_REASON = "attested_by_comment"
 NOT_IN_INTENT_REASON = "not among the acceptance criteria of this intent"
-NO_CHANGED_TEST_FILE_REASON = "no changed test file in the diff"
-NO_CHECKABLE_EVIDENCE_REASON = "the diff holds no checkable evidence"
 NAMED_FILE_NOT_IN_DIFF_REASON = "named file not in the diff"
 ATTESTATION_UNREAD_REASON = "the merged state of the attesting pull request could not be read"
-UNVERIFIED_REASONS = frozenset({UNREADABLE_PATCH_REASON, NO_CHECKABLE_EVIDENCE_REASON, ATTESTATION_UNREAD_REASON})
+SLICED_REASON = "delivered by its slice card"
+RECORDED_MET_REASON = "met by the acceptance check"
+CI_NOT_GREEN_REASON = "ci_not_green"
+UNVERIFIED_REASONS = frozenset({NO_RECORD_REASON, ATTESTATION_UNREAD_REASON})
 
 
 @dataclass(frozen=True)
 class PullRequestEvidence:
     changed_paths: tuple[str, ...]
-    patch: PullRequestPatch
     ci_green: bool
     intent_criteria: tuple[str, ...] = ()
     attested_criteria: frozenset[str] = frozenset()
     unconfirmed_attestations: frozenset[str] = frozenset()
-
-
-def _without_paired_markup(token: str) -> str:
-    for _layer in range(2):
-        marker = next(
-            (m for m in _PAIRED_MARKUP if len(token) > 2 * len(m) and token.startswith(m) and token.endswith(m)), None
-        )
-        if marker is not None:
-            token = token[len(marker) : -len(marker)]
-        elif token.startswith("[") and token.endswith("]"):
-            token = token[1:-1]
-    return token
-
-
-def _cleaned_path_token(token: str) -> str:
-    cleaned = token.replace("`", "")
-    for _pass in range(2):
-        cleaned = _without_paired_markup(cleaned.lstrip(_TOKEN_OPENERS).rstrip(_TOKEN_CLOSERS))
-        cleaned = _EXTENSION_FOOTNOTE_MARK_RE.sub(r"\1", _FOOTNOTE_REFERENCE_RE.sub("", cleaned))
-    return cleaned.rstrip(_TOKEN_CLOSERS)
+    recorded: Mapping[str, CriterionVerdict] = field(default_factory=dict)
+    path_exists_at_head: Callable[[str], bool] = lambda _path: False
+    slice_card_delivers: Callable[[str, str], bool] = lambda _card, _criterion: False
+    deleted_or_renamed_paths: tuple[str, ...] = ()
+    is_code_name: Callable[[str], bool] = lambda _token: False
 
 
 @dataclass(frozen=True)
 class NamedPaths:
     paths: tuple[str, ...]
     globs: tuple[str, ...]
+    dotted_names: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _PathCheck:
+    unmet: str | None = None
+    undecided: str | None = None
+
+
+def _cleaned_path_token(token: str) -> str:
+    cleaned = token.replace("`", "")
+    for _pass in range(2):
+        cleaned = without_paired_markup(cleaned.lstrip(_TOKEN_OPENERS).rstrip(_TOKEN_CLOSERS))
+        cleaned = _EXTENSION_FOOTNOTE_MARK_RE.sub(r"\1", _FOOTNOTE_REFERENCE_RE.sub("", cleaned))
+    return cleaned.rstrip(_TOKEN_CLOSERS)
 
 
 def _is_glob(token: str) -> bool:
@@ -97,7 +128,8 @@ def _is_glob(token: str) -> bool:
 
 def _named_tokens(raw_tokens: Iterable[str], path_re: re.Pattern[str]) -> list[str]:
     cleaned_tokens = (_cleaned_path_token(raw) for raw in raw_tokens)
-    return [tok for tok in cleaned_tokens if tok and (_is_glob(tok) or path_re.fullmatch(tok))]
+    path_res = (path_re, _SLASHED_FILE_PATH_RE)
+    return [tok for tok in cleaned_tokens if tok and (_is_glob(tok) or any(r.fullmatch(tok) for r in path_res))]
 
 
 def _target_branch_file_paths(text: str) -> list[str]:
@@ -120,35 +152,31 @@ def _target_branch_file_paths(text: str) -> list[str]:
     return found
 
 
+def _is_dotted_candidate(raw: str, tok: str, paths: tuple[str, ...]) -> bool:
+    if not tok or tok in paths or "/" in tok or tok.lower() in _NON_FILE_ABBREVIATIONS:
+        return False
+    if raw.rstrip(".,;:!?\"'").endswith("()"):
+        return False
+    return _DOTTED_NAME_RE.fullmatch(tok) is not None
+
+
 def _extract_path_tokens(text: str) -> NamedPaths:
     cleaned = _URL_RE.sub(" ", text)
     backticked = _BACKTICK_TOKEN_RE.findall(cleaned)
     unquoted_text = _BACKTICK_TOKEN_RE.sub(" ", cleaned)
+    unquoted_words = [part for word in unquoted_text.split() for part in word.split(",")]
     named = _named_tokens(backticked, _NAMED_BACKTICK_PATH_RE)
-    named.extend(_named_tokens((part for word in unquoted_text.split() for part in word.split(",")), _FILE_PATH_RE))
+    named.extend(_named_tokens(unquoted_words, _FILE_PATH_RE))
     named.extend(tok for raw in backticked if (tok := raw.strip().rstrip(".")) and _BACKTICK_PATH_RE.fullmatch(tok))
     named.extend(_target_branch_file_paths(unquoted_text))
     globs = tuple(tok for tok in dict.fromkeys(named) if _is_glob(tok))
-    return NamedPaths(paths=tuple(tok for tok in dict.fromkeys(named) if tok not in globs), globs=globs)
-
-
-def _extract_symbol_tokens(text: str, path_tokens: tuple[str, ...]) -> list[str]:
-    path_set = set(path_tokens)
-    tokens = [
+    paths = tuple(tok for tok in dict.fromkeys(named) if tok not in globs)
+    dotted = (
         tok
-        for raw in _BACKTICK_TOKEN_RE.findall(_URL_RE.sub(" ", text))
-        if (tok := raw.strip()) not in path_set
-        and "/" not in tok
-        and not _BACKTICK_PATH_RE.fullmatch(tok)
-        and _SYMBOL_RE.fullmatch(tok)
-    ]
-    return list(dict.fromkeys(tokens))
-
-
-def _extract_reused_path_tokens(text: str, path_tokens: tuple[str, ...]) -> set[str]:
-    path_set = set(path_tokens)
-    cleaned = _URL_RE.sub(" ", text)
-    return {tok for raw in _REUSE_IMPORT_PATH_RE.findall(cleaned) if (tok := raw.rstrip(".")) in path_set}
+        for raw in (*backticked, *unquoted_words)
+        if _is_dotted_candidate(raw, tok := _cleaned_path_token(raw), paths)
+    )
+    return NamedPaths(paths=paths, globs=globs, dotted_names=tuple(dict.fromkeys(dotted)))
 
 
 def _path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
@@ -168,182 +196,121 @@ def _glob_matches_changed(glob: str, changed_paths: list[str]) -> bool:
     return any(whole_or_suffix.fullmatch(path) for path in changed_paths)
 
 
-def _reused_path_in_diff(tok: str, diff_text: str) -> bool:
-    if not diff_text:
+def _is_lifted_by_run_only_path(path: str, verdict: CriterionVerdict | None, evidence: PullRequestEvidence) -> bool:
+    if verdict is None:
         return False
-    clean = tok.lstrip("./")
-    stem = PurePosixPath(clean).stem
-    return clean in diff_text or (bool(stem) and stem != "__init__" and stem in diff_text)
+    run_only_paths = {listed.removeprefix("./") for listed in verdict.run_only_paths}
+    plain_path = path.removeprefix("./")
+    return plain_path in run_only_paths and evidence.path_exists_at_head(plain_path)
 
 
-def _unproven_paths(named: NamedPaths, changed_paths: list[str], reused_paths: set[str], diff_text: str) -> list[str]:
-    unproven = [
-        tok
-        for tok in named.paths
-        if not _path_matches_changed(tok, changed_paths)
-        and not (tok in reused_paths and _reused_path_in_diff(tok, diff_text))
-    ]
-    return unproven + [glob for glob in named.globs if not _glob_matches_changed(glob, changed_paths)]
-
-
-def _is_metadata_file_diff(file_diff: str) -> bool:
-    paths = patch_paths(file_diff)
-    return bool(paths) and all(map(is_metadata_path, paths))
-
-
-def _listing_outside_metadata_files(listing: str) -> str:
-    kept: list[str] = []
-    in_metadata_file = False
-    follows_file_name = False
-    for line in listing.split("\n"):
-        is_file_name = bool(line) and not line.startswith(_HUNK_LINE_PREFIXES)
-        if is_file_name:
-            in_metadata_file = is_metadata_path(line) and (in_metadata_file or not follows_file_name)
-        follows_file_name = is_file_name
-        if not in_metadata_file:
-            kept.append(line)
-    return "\n".join(kept)
-
-
-def _patch_outside_metadata_files(patch: PullRequestPatch) -> PullRequestPatch:
-    file_diffs = _GIT_FILE_HEADER_RE.split(patch.text)
-    if len(file_diffs) == 1:
-        # why: the files listing read for a too large pull request names each file on a line before its hunks
-        return replace(patch, text=_listing_outside_metadata_files(patch.text))
-    return replace(patch, text="".join(diff for diff in file_diffs if not _is_metadata_file_diff(diff)))
-
-
-def _added_text(diff_text: str) -> str:
-    added_lines = (
-        line[1:]
-        for line in diff_text.split("\n")
-        if line.startswith("+") and not line.startswith(_FILE_HEADER_PREFIXES)
-    )
-    return "\n".join(added_lines)
-
-
-def _missing_symbol(symbols: list[str], diff_text: str, changed_paths: list[str]) -> str | None:
-    haystack = f"{_added_text(diff_text)}\n" + "\n".join(path for path in changed_paths if not is_metadata_path(path))
-    return next((sym for sym in symbols if sym not in haystack), None)
-
-
-def _evaluate_path_box(
-    text: str, named: NamedPaths, changed_paths: list[str], patch: PullRequestPatch
-) -> tuple[bool, str]:
-    reused_paths = _extract_reused_path_tokens(text, named.paths)
-    unproven = _unproven_paths(named, changed_paths, reused_paths, patch.text)
-    definitely_missing = [tok for tok in unproven if patch.unread_reason is None or tok not in reused_paths]
-    if definitely_missing:
-        return False, f"{NAMED_FILE_NOT_IN_DIFF_REASON}: {definitely_missing[0]}"
-    return (False, UNREADABLE_PATCH_REASON) if unproven else (True, "changed_path_matched")
-
-
-def split_slice_annotation(text: str) -> tuple[str, str | None]:
-    stripped = text.strip()
-    annotation = _SLICE_SUFFIX.search(stripped)
-    if annotation is None:
-        return stripped, None
-    target = annotation.group(0).removeprefix("(slice:").removesuffix(")").strip()
-    return stripped[: annotation.start()].rstrip(), target or None
-
-
-def normalised_criterion(text: str) -> str:
-    live_wording = _STRUCK.sub("", text).replace("`", "")
-    single_spaced = " ".join(live_wording.split()).removesuffix(".")
-    without_annotation, _slice_target = split_slice_annotation(single_spaced)
-    return without_annotation.removesuffix(".")
-
-
-def is_superseded(text: str) -> bool:
-    if _STRUCK.match(text.lstrip()) is None:
+def _is_stdlib_code_name(token: str) -> bool:
+    left, dot, right = token.partition(".")
+    if not dot or not left.isidentifier() or not right.isidentifier() or left not in _SAFE_STDLIB_MODULES:
         return False
-    remainder, _slice_target = split_slice_annotation(_STRUCK.sub("", text).strip())
-    live_remainder = _without_paired_markup(remainder)
-    return _SUPERSEDED_BY_REFERENCE_RE.fullmatch(live_remainder) is not None
+    mod = sys.modules.get(left)
+    if mod is None:
+        try:
+            mod = importlib.import_module(left)
+        except ImportError:
+            return False
+    return hasattr(mod, right)
 
 
-def _is_among_intent_criteria(text: str, intent_criteria: tuple[str, ...]) -> bool:
-    if not intent_criteria:
-        return True
-    criterion = normalised_criterion(text)
-    if not criterion:
-        return False
-    listed_criteria = [normalised_criterion(listed) for listed in intent_criteria]
-    if criterion in listed_criteria:
-        return True
-    if len(criterion.split()) < _MIN_PARTIAL_MATCH_WORDS:
-        return False
-    whole_words = re.compile(rf"(?<!\w){re.escape(criterion)}(?!\w)")
-    return any(whole_words.search(listed) for listed in listed_criteria)
+def _has_known_file_extension(token: str) -> bool:
+    _stem, dot, ext = token.rpartition(".")
+    return bool(dot) and ext.lower() in _KNOWN_FILE_EXTENSIONS
 
 
-def _is_test_file(path: str) -> bool:
-    parsed = PurePosixPath(path)
-    return "tests" in parsed.parts[:-1] or any(parsed.match(pattern) for pattern in _TEST_FILE_NAME_PATTERNS)
+def _check_dotted_names(
+    dotted_names: tuple[str, ...],
+    all_pr_paths: list[str],
+    verdict: CriterionVerdict | None,
+    evidence: PullRequestEvidence,
+) -> _PathCheck:
+    undecided: str | None = None
+    for tok in dotted_names:
+        if _path_matches_changed(tok, all_pr_paths) or _is_lifted_by_run_only_path(tok, verdict, evidence):
+            continue
+        if evidence.path_exists_at_head(tok.removeprefix("./")):
+            return _PathCheck(unmet=tok)
+        if _is_stdlib_code_name(tok) or evidence.is_code_name(tok):
+            continue
+        if _has_known_file_extension(tok):
+            return _PathCheck(unmet=tok)
+        undecided = undecided or tok
+    return _PathCheck(undecided=undecided)
 
 
-def _has_test_or_ci_wording(text: str) -> bool:
-    return not _TEST_CI_KEYWORDS.isdisjoint(map(str.lower, _WORD_RE.findall(text)))
-
-
-def _checkable_symbols(text: str, path_tokens: tuple[str, ...]) -> list[str]:
-    return [sym for sym in _extract_symbol_tokens(text, path_tokens) if sym.lower() not in _TEST_CI_KEYWORDS]
-
-
-def _unmet_test_wording_reason(evidence: PullRequestEvidence) -> str | None:
-    if not any(map(_is_test_file, evidence.changed_paths)):
-        return NO_CHANGED_TEST_FILE_REASON
-    return None if evidence.ci_green else "ci_not_green"
-
-
-def _diff_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:
-    changed_paths = list(evidence.changed_paths)
-    patch = _patch_outside_metadata_files(evidence.patch)
+def _check_named_paths(text: str, verdict: CriterionVerdict | None, evidence: PullRequestEvidence) -> _PathCheck:
     named = _extract_path_tokens(text)
-    path_tokens = named.paths + named.globs
-    symbols = _checkable_symbols(text, named.paths)
-    test_worded = not path_tokens and _has_test_or_ci_wording(text)
-    if path_tokens:
-        path_verdict = _evaluate_path_box(text, named, changed_paths, patch)
-        if not path_verdict[0]:
-            return path_verdict
-    if missing_sym := _missing_symbol(symbols, patch.text, changed_paths):
-        patch_read_completely = patch.unread_reason is None
-        return False, f"missing symbol in diff: {missing_sym}" if patch_read_completely else UNREADABLE_PATCH_REASON
-    if test_worded and (unmet_reason := _unmet_test_wording_reason(evidence)):
-        return False, unmet_reason
-    if not (path_tokens or symbols or test_worded):
-        return False, NO_CHECKABLE_EVIDENCE_REASON
-    return True, "changed_path_matched" if path_tokens else "diff_evidence_matched"
+    all_pr_paths = [*evidence.changed_paths, *evidence.deleted_or_renamed_paths]
+    unproven_path = next(
+        (
+            tok
+            for tok in named.paths
+            if not _path_matches_changed(tok, all_pr_paths) and not _is_lifted_by_run_only_path(tok, verdict, evidence)
+        ),
+        None,
+    )
+    unproven_glob = next((glob for glob in named.globs if not _glob_matches_changed(glob, all_pr_paths)), None)
+    if unproven_path or unproven_glob:
+        return _PathCheck(unmet=unproven_path or unproven_glob)
+    return _check_dotted_names(named.dotted_names, all_pr_paths, verdict, evidence)
 
 
 def _verdict_without_diff(text: str, ticked: bool, evidence: PullRequestEvidence) -> tuple[bool, str] | None:
     if ticked and normalised_criterion(text) in evidence.attested_criteria:
         return True, ATTESTED_REASON
-    if not _is_among_intent_criteria(text, evidence.intent_criteria):
+    criterion, slice_target = split_slice_annotation(text)
+    if slice_target is not None:
+        return evidence.slice_card_delivers(slice_target, criterion), f"{SLICED_REASON}: {slice_target}"
+    if not is_among_intent_criteria(text, evidence.intent_criteria):
         if ticked and normalised_criterion(text) in evidence.unconfirmed_attestations:
             return False, ATTESTATION_UNREAD_REASON
         return False, NOT_IN_INTENT_REASON
     return None
 
 
+def _apply_path_check(path_check: _PathCheck, verdict: CriterionVerdict | None) -> tuple[bool, str]:
+    if path_check.unmet is not None:
+        return False, f"{NAMED_FILE_NOT_IN_DIFF_REASON}: {path_check.unmet}"
+    if verdict is None:
+        return False, NO_RECORD_REASON
+    if path_check.undecided is not None:
+        return False, f"{OPEN_FOR_PERSON_REASON}: {path_check.undecided}"
+    return True, RECORDED_MET_REASON
+
+
+def _not_shown_verdict(text: str, verdict: CriterionVerdict, evidence: PullRequestEvidence) -> tuple[bool, str]:
+    decided_met, decided_reason = decide_not_shown_verdict(text, verdict.reason, evidence.ci_green)
+    if not decided_met:
+        return False, decided_reason
+    return _apply_path_check(_check_named_paths(text, verdict, evidence), verdict)
+
+
+def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:
+    verdict = evidence.recorded.get(normalised_criterion(text))
+    if verdict is not None and verdict.verdict == NOT_SHOWN_BY_DIFF:
+        return _not_shown_verdict(text, verdict, evidence)
+    if verdict is not None and verdict.verdict != MET:
+        return False, verdict.reason
+    if is_test_or_ci_criterion(text) and not evidence.ci_green:
+        return False, CI_NOT_GREEN_REASON
+    return _apply_path_check(_check_named_paths(text, verdict, evidence), verdict)
+
+
+def cited_evidence(text: str, evidence: PullRequestEvidence) -> tuple[str, ...]:
+    verdict = evidence.recorded.get(normalised_criterion(STRUCK_RE.sub("", text).strip()))
+    return () if verdict is None else tuple(dict.fromkeys((*verdict.evidence, *verdict.run_only_paths)))
+
+
 def criterion_verdict(text: str, ticked: bool, evidence: PullRequestEvidence) -> tuple[bool, str]:
-    live_text = _STRUCK.sub("", text).strip()
+    live_text = STRUCK_RE.sub("", text).strip()
     settled_without_diff = _verdict_without_diff(live_text, ticked, evidence)
     if settled_without_diff is not None:
         return settled_without_diff
-    met, reason = _diff_verdict(live_text, evidence)
+    met, reason = _recorded_verdict(live_text, evidence)
     if not met and ticked and normalised_criterion(live_text) in evidence.unconfirmed_attestations:
         return False, ATTESTATION_UNREAD_REASON
     return met, reason
-
-
-def needs_full_patch(criteria: Iterable[tuple[str, bool]], evidence: PullRequestEvidence) -> bool:
-    for text, ticked in criteria:
-        live_text = _STRUCK.sub("", text).strip()
-        if _verdict_without_diff(live_text, ticked, evidence) is not None:
-            continue
-        path_tokens = _extract_path_tokens(live_text).paths
-        if _extract_reused_path_tokens(live_text, path_tokens) or _checkable_symbols(live_text, path_tokens):
-            return True
-    return False

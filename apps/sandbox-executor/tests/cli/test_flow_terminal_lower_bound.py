@@ -1,18 +1,28 @@
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 import time
 from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import pytest
+from sandbox_executor.acceptance_contract import acceptance_record
+from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
     NAMED_FILE_NOT_IN_DIFF_REASON,
+    RECORDED_MET_REASON,
     PullRequestEvidence,
     _extract_path_tokens,
     _target_branch_file_paths,
     criterion_verdict,
 )
-from sandbox_executor.flow.pr_changed_files import PullRequestPatch
+from sandbox_executor.cli.commands._flow_terminal_record import recorded_verdicts
+
+from tests.cli.acceptance_record_support import JudgedCriteria, judged, with_review_record
+from tests.cli.test_flow_terminal_acceptance import RecordingGh, _make_context, _wire_gate
 
 TARGET_BRANCH_URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 TARGET_BRANCH_BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
@@ -21,15 +31,7 @@ TARGET_BRANCH_BACKTICK_PATH_RE = re.compile(
 )
 TARGET_BRANCH_FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
 CHANGED_PATHS = ("src/other.py", "tests/test_other.py")
-EVIDENCE = PullRequestEvidence(
-    changed_paths=CHANGED_PATHS,
-    patch=PullRequestPatch(
-        "diff --git a/src/other.py b/src/other.py\n+++ b/src/other.py\n@@ -1 +1,2 @@\n+value = 1\n"
-        "diff --git a/tests/test_other.py b/tests/test_other.py\n+++ b/tests/test_other.py\n@@ -1 +1,2 @@\n"
-        "+def test_value():\n"
-    ),
-    ci_green=True,
-)
+EVIDENCE = PullRequestEvidence(changed_paths=CHANGED_PATHS, ci_green=True, recorded=JudgedCriteria())
 LOWER_BOUND_CASES = [
     "src/missing.py:12",
     "src/missing.py-based",
@@ -97,7 +99,7 @@ def test_a_bracketed_segment_is_part_of_the_path_name() -> None:
     assert "src/[id]/page.py" in _extract_path_tokens(criterion).paths
     assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/[id]/page.py",))) == (
         True,
-        "changed_path_matched",
+        RECORDED_MET_REASON,
     )
     assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/id/page.py",)))[0] is False
 
@@ -126,7 +128,7 @@ def test_brackets_inside_a_glob_match_only_a_literal_segment() -> None:
     assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/a.py",)))[0] is False
     assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/[ab]x.py",))) == (
         True,
-        "changed_path_matched",
+        RECORDED_MET_REASON,
     )
 
 
@@ -134,3 +136,75 @@ def test_a_reused_path_exemption_never_applies_to_a_glob() -> None:
     criterion = "Gate reuses src/*_gate.py"
 
     assert criterion_verdict(criterion, False, EVIDENCE)[0] is False
+
+
+def _git(repo: Path, *args: str) -> str:
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    done = subprocess.run(["git", *identity, *args], cwd=repo, capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+def _commit_file(repo: Path, path: str, text: str) -> str:
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text(text, encoding="utf-8")
+    _git(repo, "add", path)
+    _git(repo, "commit", "-q", "-m", path)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_a_record_carries_over_a_mechanical_target_merge_but_not_a_code_change(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _commit_file(tmp_path, "README.txt", "base\n")
+    _git(tmp_path, "checkout", "-q", "-b", "feature-x")
+    checked = _commit_file(tmp_path, "src/feature.py", "print('meets it')\n")
+    _git(tmp_path, "checkout", "-q", "main")
+    _git(tmp_path, "update-ref", "refs/remotes/origin/main", _commit_file(tmp_path, "src/other.py", "landed\n"))
+    _git(tmp_path, "checkout", "-q", "feature-x")
+    _git(tmp_path, "merge", "-q", "--no-edit", "main")
+    merged = _git(tmp_path, "rev-parse", "HEAD")
+    changed = _commit_file(tmp_path, "src/feature.py", "print('changed after the check')\n")
+    asked = ["Update `src/feature.py`"]
+    ctx = with_review_record(_make_context(tmp_path), acceptance_record(checked, asked, judged(asked)))
+
+    carried = recorded_verdicts(ctx, str(tmp_path), merged, asked)
+    stale = recorded_verdicts(ctx, str(tmp_path), changed, asked)
+
+    assert carried.missing_cause is None and list(carried.by_criterion) == ["Update src/feature.py"]
+    assert stale.missing_cause is not None and not stale.by_criterion
+
+
+@pytest.mark.usefixtures("asked_criteria_recorded_met")
+@pytest.mark.parametrize(
+    ("card_state", "card_box", "met"),
+    [
+        (("CLOSED", "COMPLETED"), "- [x] Update `src/feature.py`", True),
+        (("CLOSED", "NOT_PLANNED"), "- [x] Update `src/feature.py`", False),
+        (("OPEN", ""), "- [x] Update `src/feature.py`", False),
+        (("CLOSED", "COMPLETED"), "- [ ] Update `src/feature.py`", False),
+        (("CLOSED", "COMPLETED"), "- [x] Update `src/other.py`", False),
+    ],
+)
+def test_a_sliced_criterion_is_met_only_when_its_closed_slice_card_holds_it_ticked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, card_state: tuple[str, str], card_box: str, met: bool
+) -> None:
+    state, state_reason = card_state
+    gh = RecordingGh(issue_body="- [ ] Update `src/feature.py` (slice: #11)\n")
+    gh.slice_cards["11"] = {
+        "state": state,
+        "stateReason": state_reason,
+        "body": f"## Acceptance\n{card_box}\n",
+        "comments": [],
+    }
+    _wire_gate(monkeypatch, gh)
+    ctx = _make_context(tmp_path)
+    ctx.intent_data["acceptance_criteria"] = ["Update src/feature.py."]
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(ctx, 0, result) == 0
+
+    assert ["gh", "issue", "view", "11", "--json", "state,stateReason,body,comments"] in gh.calls
+    assert ("- [x] Update `src/feature.py` (slice: #11)\n" in gh.issue_body) is met
+    state_file = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert [(box["met"], box["reason"]) for box in state_file["acceptance_verification"]["boxes"]] == [
+        (met, "delivered by its slice card: #11"),
+    ]

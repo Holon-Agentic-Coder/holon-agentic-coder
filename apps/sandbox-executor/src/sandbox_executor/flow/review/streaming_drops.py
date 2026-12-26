@@ -162,15 +162,36 @@ def _claimed_no_code_reasons(
     return tuple(dict.fromkeys(r for r in reasons if r.strip()))
 
 
+def _drop_for_issue(issue: Any, reason: str, detail: str) -> _DroppedPatch:
+    fids = tuple(dict.fromkeys(str(f.id) for f in getattr(issue, "findings", ()) if getattr(f, "id", "")))
+    return _DroppedPatch(issue.issue_key, fids, reason, detail)
+
+
 def _empty_drops_for(ok: Sequence[Any]) -> tuple[_DroppedPatch, ...]:
     drops: list[_DroppedPatch] = []
     for issue in ok:
         reason = str(getattr(issue, "empty_reason", "") or "").strip()
         if not reason:
             continue
-        fids = tuple(dict.fromkeys(str(f.id) for f in getattr(issue, "findings", ()) if getattr(f, "id", "")))
-        drops.append(_DroppedPatch(issue.issue_key, fids, "empty", reason))
+        drops.append(_drop_for_issue(issue, "empty", reason))
     return tuple(drops)
+
+
+def _error_drops_for(issues: Sequence[Any]) -> tuple[_DroppedPatch, ...]:
+    drops: list[_DroppedPatch] = []
+    for issue in issues:
+        err = str(getattr(getattr(issue, "outcome", None), "error", "") or "").strip()
+        if err:
+            drops.append(_drop_for_issue(issue, "resolver_error", err))
+    return tuple(drops)
+
+
+def _push_refused_drops_for(
+    ok: Sequence[Any], applied: Sequence[str], push_error: str | None
+) -> tuple[_DroppedPatch, ...]:
+    applied_set = set(applied)
+    detail = str(push_error or "push refused").strip()
+    return tuple(_drop_for_issue(issue, "push_refused", detail) for issue in ok if issue.issue_key in applied_set)
 
 
 def _update_no_code_streak(

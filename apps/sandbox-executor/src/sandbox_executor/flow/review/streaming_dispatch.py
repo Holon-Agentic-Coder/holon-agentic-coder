@@ -278,19 +278,23 @@ class _StreamingCoordinator:
         self._issues = tuple(issues)
         ok = [issue for issue in issues if issue.outcome.error is None]
         head, applied, err = self._head_and_consolidation(ok)
+        first_err = next((i.outcome.error for i in issues if i.outcome.error), None) if not applied else None
+        error = err or first_err
+        pushed, push_error = self._push(head, error)
+        in_git = _is_commit(self._cfg.context.target_worktree, self._cfg.target.head_sha)
+        push_failed = bool(applied) and not pushed and (in_git or bool(push_error))
+        push_drops = streaming_drops._push_refused_drops_for(ok, applied, push_error) if push_failed else ()
+        error_drops = streaming_drops._error_drops_for(issues)
+        self.dropped_patches = (*self.dropped_patches, *error_drops, *push_drops)
         target_name = self._cfg.review_target or self._cfg.target.raw
         streaming_drops._log_dropped_patches(self._cfg.context, self._cfg.iteration, self.dropped_patches)
         streaming_drops._record_dropped_patches(
             self._cfg.context, self._cfg.exec_file, target_name, self._cfg.iteration, self.dropped_patches
         )
-        first_err = next((i.outcome.error for i in issues if i.outcome.error), None) if not applied else None
-        error = err or first_err
-        pushed, push_error = self._push(head, error)
-        in_git = _is_commit(self._cfg.context.target_worktree, self._cfg.target.head_sha)
-        landed = applied if (pushed or not in_git) else ()
+        landed = applied if (pushed or (not in_git and not push_error)) else ()
         drop_by_key = {drop.issue_key: streaming_drops._format_drop_reason(drop) for drop in self.dropped_patches}
-        self.dropped_findings = streaming_patches._dropped_findings_for(ok, drop_by_key)
-        dispositions = streaming_patches._outcome_dispositions(ok, landed, drop_by_key)
+        self.dropped_findings = streaming_patches._dropped_findings_for(issues, drop_by_key)
+        dispositions = streaming_patches._outcome_dispositions(issues, landed, drop_by_key)
         resolved = streaming_patches._resolved_check_names(ok, landed)
         outcome = self._pushed_outcome(ok, head, dispositions, pushed, error or push_error)
         unseen = streaming_drops._record_streaming_fixed_run(

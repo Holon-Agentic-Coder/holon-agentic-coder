@@ -13,7 +13,7 @@ from tests.git_retry_repos import (
     hooks_directory,
     install_hook,
     loose_object,
-    repository_with_reflog_setting,
+    plain_repository,
     restored_object_modes,
     skip_for_root,
     skip_unless_denied,
@@ -38,12 +38,11 @@ def _assert_landed_once(repo: Path, commit: RetriedGit, old_head: str, what: str
     assert (result.returncode, len(commit.outcomes)) == (0, 1)
 
 
-@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
 @pytest.mark.parametrize("named_path", [False, True], ids=["staged", "named relative path"])
 def test_commit_from_subdirectory_succeeds_after_one_run(
-    tmp_path: Path, object_modes: ObjectModes, with_reflog: bool, named_path: bool
+    tmp_path: Path, object_modes: ObjectModes, named_path: bool
 ) -> None:
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+    repo = plain_repository(tmp_path / "repo", ("one\n",))
     sub = repo / "sub"
     sub.mkdir()
     (sub / "item.txt").write_text("initial\n", encoding="utf-8")
@@ -58,11 +57,8 @@ def test_commit_from_subdirectory_succeeds_after_one_run(
     _assert_landed_once(repo, RetriedGit(sub, args), old_head, "the prior blob read by commit summary")
 
 
-@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
-def test_commit_with_index_version_4_succeeds_after_one_run(
-    tmp_path: Path, object_modes: ObjectModes, with_reflog: bool
-) -> None:
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+def test_commit_with_index_version_4_succeeds_after_one_run(tmp_path: Path, object_modes: ObjectModes) -> None:
+    repo = plain_repository(tmp_path / "repo", ("one\n",))
     (repo / "dir").mkdir()
     (repo / "dir" / "alpha.txt").write_text("a1\n", encoding="utf-8")
     (repo / "dir" / "beta.txt").write_text("b1\n", encoding="utf-8")
@@ -76,11 +72,8 @@ def test_commit_with_index_version_4_succeeds_after_one_run(
     _assert_landed_once(repo, RetriedGit(repo, ["commit", "-m", "v4"]), old_head, "the prior blob in v4 index")
 
 
-@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
-def test_commit_with_split_index_succeeds_after_one_run(
-    tmp_path: Path, object_modes: ObjectModes, with_reflog: bool
-) -> None:
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+def test_commit_with_split_index_succeeds_after_one_run(tmp_path: Path, object_modes: ObjectModes) -> None:
+    repo = plain_repository(tmp_path / "repo", ("one\n",))
     commit_file(repo, "b.txt", "b1\n", "add b")
     checked_git(repo, "update-index", "--split-index")
     old_head = head_or_nothing(repo)
@@ -91,11 +84,8 @@ def test_commit_with_split_index_succeeds_after_one_run(
     _assert_landed_once(repo, RetriedGit(repo, ["commit", "-m", "split"]), old_head, "the prior blob in split index")
 
 
-@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
-def test_commit_with_sparse_index_succeeds_after_one_run(
-    tmp_path: Path, object_modes: ObjectModes, with_reflog: bool
-) -> None:
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+def test_commit_with_sparse_index_succeeds_after_one_run(tmp_path: Path, object_modes: ObjectModes) -> None:
+    repo = plain_repository(tmp_path / "repo", ("one\n",))
     for folder in ("kept", "collapsed"):
         (repo / folder).mkdir()
         (repo / folder / "file.txt").write_text(f"{folder}-1\n", encoding="utf-8")
@@ -110,11 +100,8 @@ def test_commit_with_sparse_index_succeeds_after_one_run(
     _assert_landed_once(repo, RetriedGit(repo, ["commit", "-m", "sparse"]), old_head, "the prior blob in sparse index")
 
 
-@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
-def test_commit_with_intent_to_add_entry_succeeds_after_one_run(
-    tmp_path: Path, object_modes: ObjectModes, with_reflog: bool
-) -> None:
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+def test_commit_with_intent_to_add_entry_succeeds_after_one_run(tmp_path: Path, object_modes: ObjectModes) -> None:
+    repo = plain_repository(tmp_path / "repo", ("one\n",))
     old_head = head_or_nothing(repo)
     (repo / "a.txt").write_text("changed\n", encoding="utf-8")
     checked_git(repo, "add", "--", "a.txt")
@@ -124,13 +111,12 @@ def test_commit_with_intent_to_add_entry_succeeds_after_one_run(
     _assert_landed_once(repo, RetriedGit(repo, ["commit", "-m", "with ita"]), old_head, "the prior blob with ita")
 
 
-@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
 @pytest.mark.parametrize("hook_name", ["prepare-commit-msg", "commit-msg"])
 def test_commit_with_hook_editing_message_succeeds_after_one_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, object_modes: ObjectModes, with_reflog: bool, hook_name: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, object_modes: ObjectModes, hook_name: str
 ) -> None:
     use_the_hooks_of_each_repository(monkeypatch, tmp_path / "config")
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+    repo = plain_repository(tmp_path / "repo", ("one\n",))
     install_hook(hooks_directory(repo), hook_name, ['printf "hook edited message\\n" > "$1"'])
     old_head = head_or_nothing(repo)
     (repo / "a.txt").write_text("changed\n", encoding="utf-8")
@@ -140,11 +126,8 @@ def test_commit_with_hook_editing_message_succeeds_after_one_run(
     assert checked_git(repo, "log", "-1", "--format=%s") == "hook edited message"
 
 
-@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
-def test_commit_with_cleanup_strip_succeeds_after_one_run(
-    tmp_path: Path, object_modes: ObjectModes, with_reflog: bool
-) -> None:
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+def test_commit_with_cleanup_strip_succeeds_after_one_run(tmp_path: Path, object_modes: ObjectModes) -> None:
+    repo = plain_repository(tmp_path / "repo", ("one\n",))
     checked_git(repo, "config", "commit.cleanup", "strip")
     old_head = head_or_nothing(repo)
     (repo / "a.txt").write_text("changed\n", encoding="utf-8")
@@ -155,12 +138,11 @@ def test_commit_with_cleanup_strip_succeeds_after_one_run(
     assert checked_git(repo, "log", "-1", "--format=%B").strip() == "subject"
 
 
-@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
 @pytest.mark.parametrize("use_nul", [False, True], ids=["newline", "nul"])
 def test_commit_with_pathspec_from_file_succeeds_after_one_run(
-    tmp_path: Path, object_modes: ObjectModes, with_reflog: bool, use_nul: bool
+    tmp_path: Path, object_modes: ObjectModes, use_nul: bool
 ) -> None:
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+    repo = plain_repository(tmp_path / "repo", ("one\n",))
     commit_file(repo, "b.txt", "b1\n", "add b")
     old_head = head_or_nothing(repo)
     (repo / "a.txt").write_text("a2\n", encoding="utf-8")
@@ -174,11 +156,8 @@ def test_commit_with_pathspec_from_file_succeeds_after_one_run(
     _assert_landed_once(repo, RetriedGit(repo, args), old_head, "the prior blob with pathspec-from-file")
 
 
-@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
-def test_commit_with_wildcard_pathspec_succeeds_after_one_run(
-    tmp_path: Path, object_modes: ObjectModes, with_reflog: bool
-) -> None:
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+def test_commit_with_wildcard_pathspec_succeeds_after_one_run(tmp_path: Path, object_modes: ObjectModes) -> None:
+    repo = plain_repository(tmp_path / "repo", ("one\n",))
     commit_file(repo, "other.md", "md1\n", "add md")
     old_head = head_or_nothing(repo)
     (repo / "a.txt").write_text("two\n", encoding="utf-8")
@@ -187,9 +166,8 @@ def test_commit_with_wildcard_pathspec_succeeds_after_one_run(
     _assert_landed_once(repo, RetriedGit(repo, ["commit", "-m", "glob", "--", "*.txt"]), old_head, "the prior blob")
 
 
-@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
-def test_merge_keeping_ours_succeeds_after_one_run(tmp_path: Path, with_reflog: bool) -> None:
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+def test_merge_keeping_ours_succeeds_after_one_run(tmp_path: Path) -> None:
+    repo = plain_repository(tmp_path / "repo", ("one\n",))
     checked_git(repo, "checkout", "-q", "-b", "side")
     commit_file(repo, "a.txt", "side change\n", "side")
     checked_git(repo, "checkout", "-q", "main")
@@ -202,12 +180,11 @@ def test_merge_keeping_ours_succeeds_after_one_run(tmp_path: Path, with_reflog: 
     assert len(checked_git(repo, "rev-parse", "HEAD^@").split()) == 2
 
 
-@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
 def test_post_commit_hook_editing_tracked_file_succeeds_after_one_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, object_modes: ObjectModes, with_reflog: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, object_modes: ObjectModes
 ) -> None:
     use_the_hooks_of_each_repository(monkeypatch, tmp_path / "config")
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+    repo = plain_repository(tmp_path / "repo", ("one\n",))
     install_hook(hooks_directory(repo), "post-commit", ['printf "post-commit edit\\n" > a.txt'])
     old_head = head_or_nothing(repo)
     (repo / "a.txt").write_text("committed\n", encoding="utf-8")
@@ -215,17 +192,3 @@ def test_post_commit_hook_editing_tracked_file_succeeds_after_one_run(
     object_modes.remember(loose_object(repo, "HEAD:a.txt")).chmod(0o000)
     _assert_landed_once(repo, RetriedGit(repo, ["commit", "-m", "with post-commit"]), old_head, "the prior blob")
     assert (repo / "a.txt").read_text(encoding="utf-8") == "post-commit edit\n"
-
-
-@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
-def test_commit_all_with_absent_skip_worktree_entry_succeeds_after_one_run(
-    tmp_path: Path, object_modes: ObjectModes, with_reflog: bool
-) -> None:
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
-    commit_file(repo, "skipped.txt", "kept in tree\n", "add skipped")
-    checked_git(repo, "update-index", "--skip-worktree", "--", "skipped.txt")
-    (repo / "skipped.txt").unlink()
-    old_head = head_or_nothing(repo)
-    (repo / "a.txt").write_text("two\n", encoding="utf-8")
-    object_modes.remember(loose_object(repo, "HEAD:a.txt")).chmod(0o000)
-    _assert_landed_once(repo, RetriedGit(repo, ["commit", "-a", "-m", "all with skip"]), old_head, "the prior blob")

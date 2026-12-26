@@ -74,6 +74,7 @@ class ReviewerResult:
     retry_after_seconds: float | None = None
     elapsed_seconds: float | None = None
     guard_flags: tuple[str, ...] = ()
+    copy_seconds: float | None = None
 
     @property
     def reason(self) -> str | None:

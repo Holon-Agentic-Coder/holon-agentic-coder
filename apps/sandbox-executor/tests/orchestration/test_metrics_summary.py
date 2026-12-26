@@ -49,6 +49,7 @@ def test_the_empty_rows_give_empty_groups_and_zero_orchestrator_tokens() -> None
             "window_seconds": 0.0,
             "no_orchestrator_seconds": 0.0,
             "per_slot": {},
+            "unaccounted": [],
         },
     }
 

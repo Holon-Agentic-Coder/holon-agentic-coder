@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.orchestration.stage_metrics import (
+    ALLOWED_GAP_FIELD,
     CLEAN_EXIT_CLASSES,
     NOT_MEASURED,
     SLOT_DISABLED_ROW,
@@ -15,7 +16,9 @@ from sandbox_executor.orchestration.stage_metrics import (
     STAGE_ATTEMPT_ROW,
     STAGE_ATTEMPT_SCHEMA,
     TOKEN_DELTA_FIELD,
+    OrchestratorGap,
     SlotDisabledInterval,
+    SlotIdleInterval,
     SlotMissingInterval,
     SlotRunningInterval,
     StageAttempt,
@@ -301,3 +304,24 @@ def test_disabled_interval_schema_and_read_log_survives_huge_digits_and_deep_nes
     log_read = log.read_log()
     assert log_read.malformed_lines == 2
     assert [row["kind"] for row in log_read.rows] == [SLOT_DISABLED_ROW]
+
+
+def test_allowed_gap_field_is_emitted_only_when_set_on_slot_time_intervals() -> None:
+    intervals = (
+        SlotIdleInterval("slot-1", 0.0, 10.0, "queue_empty"),
+        SlotRunningInterval("slot-1", 0.0, 10.0, "e1"),
+        SlotMissingInterval("slot-1", 0.0, 10.0, "reason"),
+        SlotDisabledInterval("slot-1", 0.0, 10.0),
+        OrchestratorGap(0.0, 10.0),
+    )
+    for interval in intervals:
+        assert ALLOWED_GAP_FIELD not in interval.to_row()
+    with_gap = (
+        SlotIdleInterval("slot-1", 0.0, 10.0, "queue_empty", allowed_gap_seconds=90.0),
+        SlotRunningInterval("slot-1", 0.0, 10.0, "e1", allowed_gap_seconds=90.0),
+        SlotMissingInterval("slot-1", 0.0, 10.0, "reason", allowed_gap_seconds=90.0),
+        SlotDisabledInterval("slot-1", 0.0, 10.0, allowed_gap_seconds=90.0),
+        OrchestratorGap(0.0, 10.0, allowed_gap_seconds=90.0),
+    )
+    for interval in with_gap:
+        assert interval.to_row()[ALLOWED_GAP_FIELD] == 90.0

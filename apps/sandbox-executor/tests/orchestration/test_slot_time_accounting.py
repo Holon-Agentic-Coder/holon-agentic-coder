@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import types
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,7 @@ import pytest
 from sandbox_executor import cli
 from sandbox_executor.orchestration.flow_exit import slot_state_path
 from sandbox_executor.orchestration.slot_idle_causes import ALL_CARDS_PARKED, OVERLAP_OPEN_PR
+from sandbox_executor.orchestration.slot_running_time import sleep_counting_clock
 from sandbox_executor.orchestration.slot_stage_budgets import BUDGETS_FILE, METRICS_FILE
 from sandbox_executor.orchestration.stage_metrics import SlotIdleInterval, StageAttempt, StageMetricsLog
 from tests.orchestration.slot_rigs import (
@@ -350,3 +352,175 @@ def test_f5_pass_with_no_flow_exit_does_not_read_metrics_log(tmp_path: Path, mon
     loop.now += LOOP_POLL_SECONDS
     loop.run(3)
     assert reads["count"] == 0
+
+
+def test_g1_sleep_counting_clock_selects_platform_clock_and_none_reads_missing_after_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    linux_mod = types.SimpleNamespace(CLOCK_BOOTTIME=7, clock_gettime=lambda cid: 111.0 if cid == 7 else 0.0)
+    darwin_raw = types.SimpleNamespace(
+        CLOCK_MONOTONIC_RAW=4, CLOCK_MONOTONIC=6, clock_gettime=lambda cid: 222.0 if cid == 4 else 333.0
+    )
+    darwin_mono = types.SimpleNamespace(CLOCK_MONOTONIC=6, clock_gettime=lambda cid: 333.0 if cid == 6 else 0.0)
+    empty_mod = types.SimpleNamespace(monotonic=lambda: 999.0)
+    linux_clock = sleep_counting_clock("linux", linux_mod)
+    darwin_raw_clock = sleep_counting_clock("darwin", darwin_raw)
+    darwin_mono_clock = sleep_counting_clock("darwin", darwin_mono)
+    assert linux_clock is not None and linux_clock() == 111.0
+    assert darwin_raw_clock is not None and darwin_raw_clock() == 222.0
+    assert darwin_mono_clock is not None and darwin_mono_clock() == 333.0
+    assert sleep_counting_clock("linux", empty_mod) is None
+    assert sleep_counting_clock("darwin", empty_mod) is None
+    assert sleep_counting_clock("freebsd", linux_mod) is None
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.simulate_platform("none")
+    loop.run(2)
+    loop.advance(600.0)
+    loop.run(2)
+    payload = loop.slot_metrics_json(capsys)
+    slot = payload["slot_time"]["per_slot"]["slot-1"]
+    assert payload["slot_time"]["incomplete"] is True
+    assert slot["missing_seconds"] == pytest.approx(600.0)
+    assert slot["no_orchestrator_seconds"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("use_raw", [True, False], ids=["monotonic_raw", "monotonic"])
+def test_g2_macos_two_hour_sleep_in_running_orchestrator_keeps_earlier_hour_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], use_raw: bool
+) -> None:
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.simulate_platform("darwin", with_boot_id="mac-boot-1", use_raw=use_raw)
+    loop.cards.append(LAUNCH_READY_CARD)
+    loop.between_passes = [lambda: None] * 12 + [lambda: loop.sleep_host(7200.0)]
+    loop.run(15, "--poll-seconds", "300")
+    before_sleep = loop.slot_metrics_json(capsys, "--since", str(LOOP_START), "--until", str(LOOP_START + 3600.0))
+    before_slot = before_sleep["slot_time"]["per_slot"]["slot-1"]
+    assert before_sleep["slot_time"]["incomplete"] is False
+    assert before_slot["running_seconds"] == pytest.approx(3600.0)
+    assert before_slot["missing_seconds"] == pytest.approx(0.0)
+    full = loop.slot_metrics_json(capsys)
+    full_slot = full["slot_time"]["per_slot"]["slot-1"]
+    assert full["slot_time"]["incomplete"] is False
+    assert full_slot["no_orchestrator_seconds"] == pytest.approx(7500.0, abs=300.0)
+    assert full_slot["missing_seconds"] == pytest.approx(0.0)
+    assert full_slot["running_seconds"] + full_slot["no_orchestrator_seconds"] == pytest.approx(
+        full["slot_time"]["window_seconds"]
+    )
+
+
+def test_g3_macos_forward_step_3600s_at_restart_does_not_inflate_window_or_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.simulate_platform("darwin", with_boot_id="mac-boot-1")
+    loop.cards.append(LAUNCH_READY_CARD)
+    loop.run(13, "--poll-seconds", "300")
+    loop.advance(60.0)
+    loop.step_wall_clock(3600.0)
+    restarted = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    restarted.simulate_platform("darwin", with_boot_id="mac-boot-1")
+    restarted._now = loop.now
+    restarted.sleep_clock = loop.sleep_clock
+    restarted.uptime_clock = loop.uptime_clock
+    restarted.cards.append(LAUNCH_READY_CARD)
+    restarted.run(12, "--poll-seconds", "300")
+    payload = restarted.slot_metrics_json(capsys)
+    slot = payload["slot_time"]["per_slot"]["slot-1"]
+    assert payload["slot_time"]["incomplete"] is False
+    assert payload["slot_time"]["window_seconds"] == pytest.approx(6960.0, abs=300.0)
+    assert slot["no_orchestrator_seconds"] == pytest.approx(0.0)
+    assert slot["missing_seconds"] == pytest.approx(0.0)
+    assert slot["running_seconds"] == pytest.approx(payload["slot_time"]["window_seconds"])
+
+
+def test_g4_no_boot_id_backward_step_3600s_at_restart_preserves_window_and_marks_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.simulate_platform("linux", with_boot_id=None)
+    loop.run(13, "--poll-seconds", "300")
+    loop.advance(60.0)
+    loop.step_wall_clock(-3600.0)
+    restarted = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    restarted.simulate_platform("linux", with_boot_id=None)
+    restarted._now = loop.now
+    restarted.sleep_clock = loop.sleep_clock
+    restarted.uptime_clock = loop.uptime_clock
+    restarted.run(13, "--poll-seconds", "300")
+    payload = restarted.slot_metrics_json(capsys)
+    slot = payload["slot_time"]["per_slot"]["slot-1"]
+    assert payload["slot_time"]["incomplete"] is True
+    assert payload["slot_time"]["window_seconds"] == pytest.approx(7260.0, abs=300.0)
+    assert slot["missing_seconds"] == pytest.approx(60.0)
+    assert slot["idle_seconds"] == pytest.approx(7200.0)
+    assert slot["idle_seconds"] + slot["missing_seconds"] == pytest.approx(slot["window_seconds"])
+
+
+def test_g5_disabled_slot_across_one_hour_downtime_is_not_no_orchestrator_or_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.simulate_platform("linux", with_boot_id="boot-1")
+    loop.use_slots({"slot_id": "slot-1", "enabled": True}, {"slot_id": "slot-2", "enabled": False})
+    loop.run(2)
+    loop.advance(3660.0)
+    loop.use_slots({"slot_id": "slot-1", "enabled": True}, {"slot_id": "slot-2", "enabled": True})
+    loop.run(2)
+    payload = loop.slot_metrics_json(capsys)
+    assert payload["slot_time"]["incomplete"] is False
+    slot_2 = payload["slot_time"]["per_slot"]["slot-2"]
+    assert slot_2["no_orchestrator_seconds"] == pytest.approx(0.0)
+    assert slot_2["missing_seconds"] == pytest.approx(0.0)
+    assert slot_2["idle_seconds"] == pytest.approx(60.0)
+
+
+def _carry_clocks(src: TableModeLoop, dst: TableModeLoop) -> None:
+    dst._now = src.now
+    dst.sleep_clock = src.sleep_clock
+    dst.uptime_clock = src.uptime_clock
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_j_24h_eight_slot_simulation_sums_to_window_on_both_platforms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], platform: str
+) -> None:
+    poll = 600.0
+    slots = tuple({"slot_id": f"slot-{i}", "enabled": True} for i in range(1, 9))
+    cards = [{"entry_id": str(i), "files": [f"pkg/f{i}.py"], "launch_ready": True} for i in range(1, 5)]
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.simulate_platform(platform, with_boot_id=f"{platform}-boot-1")
+    loop.use_slots(*slots)
+    loop.cards.extend(cards)
+    loop.between_passes = [lambda: None] * 10 + [lambda: loop.sleep_host(7200.0)]
+    loop.run(37, "--poll-seconds", str(int(poll)))
+    loop.advance(poll)
+    loop.step_wall_clock(3600.0)
+    part2 = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    part2.simulate_platform(platform, with_boot_id=f"{platform}-boot-1")
+    _carry_clocks(loop, part2)
+    part2.use_slots(*slots)
+    part2.cards.extend(cards)
+    part2.between_passes = [lambda: None] * 10 + [lambda: part2.step_wall_clock(-3600.0)]
+    part2.run(50, "--poll-seconds", str(int(poll)))
+    part2.advance(poll)
+    part3 = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    part3.simulate_platform(platform, with_boot_id=f"{platform}-boot-1")
+    _carry_clocks(part2, part3)
+    part3.use_slots(*slots)
+    part3.cards.extend(cards)
+    part3.run(46, "--poll-seconds", str(int(poll)))
+    payload = part3.slot_metrics_json(capsys)
+    assert payload["slot_time"]["incomplete"] is False
+    assert payload["slot_time"]["window_seconds"] == pytest.approx(86_400.0, abs=poll)
+    per_slot = payload["slot_time"]["per_slot"]
+    assert set(per_slot) == {f"slot-{i}" for i in range(1, 9)}
+    for totals in per_slot.values():
+        total = (
+            totals["idle_seconds"]
+            + totals["running_seconds"]
+            + totals["no_orchestrator_seconds"]
+            + totals["missing_seconds"]
+        )
+        assert total == pytest.approx(totals["window_seconds"], abs=1e-6)
+        assert totals["window_seconds"] == pytest.approx(86_400.0, abs=poll)
+        assert totals["missing_seconds"] == pytest.approx(0.0)

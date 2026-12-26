@@ -277,6 +277,25 @@ def test_a_session_level_check_broken_by_the_change_blocks_next_to_a_pre_existin
     assert not broken_by_the_change or "fails without the pre-existing failures too" in verdict.note
 
 
+def test_a_rest_of_the_session_that_ends_early_with_success_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ends_without_the_failure = (
+        "import pytest\n"
+        "RAN = []\n"
+        "def test_old():\n    RAN.append(1)\n    assert False\n"
+        "def test_later():\n    if not RAN: pytest.exit('stop', returncode=0)\n"
+    )
+    repo = make_repo(
+        tmp_path, {"mod.py": "X = 1\n", "tests/test_a.py": ends_without_the_failure}, {"mod.py": "X = 2\n"}
+    )
+
+    verdict = run_real_verdict(repo, monkeypatch)
+
+    assert not verdict.cleared, verdict.note
+    assert "fails without the pre-existing failures too" in verdict.note
+
+
 def test_a_parallel_only_new_failure_blocks_next_to_a_pre_existing_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

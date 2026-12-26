@@ -191,7 +191,7 @@ def _pre_existing_refusal(
 
 def _rest_of_the_session_passes(first: RerunResult, rest: RerunResult) -> bool:
     if rest.passed:
-        return True
+        return not (rest.records or UNREADABLE_RECORDS).ended_early
     measured = first.records or UNREADABLE_RECORDS
     remaining = rest.records or UNREADABLE_RECORDS
     # why: a session that held only the cleared failures has no other test left, and the runner ends it with this code.

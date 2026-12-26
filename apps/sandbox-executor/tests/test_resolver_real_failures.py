@@ -113,6 +113,13 @@ def test_real_must_clear_plain_assert_shortened_location_and_error_logging(
             "    logging.error('simulated error log line')\n"
             "    assert False, 'logged failure'\n"
         ),
+        "tests/test_fixtures.py": (
+            "import pytest\n"
+            "def test_fixtures(monkeypatch, tmp_path, capsys) -> None:\n    assert 1 == 2\n"
+            "class TestGroup:\n    def test_method(self) -> None:\n        assert 1 == 2\n"
+            "@pytest.mark.parametrize('thing', [object()])\n"
+            "def test_object(thing) -> None:\n    assert 1 == 2\n"
+        ),
         "tests/test_phrases.py": f"def test_phrases(): print({_RUNNER_PHRASES!r}); assert False\n",
     }
     repo = make_repo(tmp_path, base_files, {"src/app.py": "VALUE = 2\n"})
@@ -125,6 +132,9 @@ def test_real_must_clear_plain_assert_shortened_location_and_error_logging(
         f"{deep_path}::test_nested",
         "tests/test_logged.py::test_logs_error",
         "tests/test_phrases.py::test_phrases",
+        "tests/test_fixtures.py::test_fixtures",
+        "tests/test_fixtures.py::TestGroup::test_method",
+        "tests/test_fixtures.py::test_object[thing0]",
     ]
     assert verdict.test_runs[-1]["cleared_failures"] == sorted(cleared_ids)
 

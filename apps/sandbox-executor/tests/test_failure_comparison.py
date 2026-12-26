@@ -132,6 +132,38 @@ def test_a_real_runner_record_names_every_failure_by_the_id_that_was_asked_for(t
     assert (result.returncode, records.tests, records.failing_ids) == (1, 2, node_ids)
 
 
+def test_library_frames_match_only_when_both_runs_used_the_same_environment(tmp_path: Path) -> None:
+    (tmp_path / "test_x.py").write_text(
+        "from packaging.utils import parse_wheel_filename\ndef test_x(): parse_wheel_filename('bad')\n",
+        encoding="utf-8",
+    )
+
+    def measured_in(environment: str) -> _FakeRerun:
+        link = tmp_path / environment
+        if not link.exists():
+            link.symlink_to(sys.prefix)
+        _, records = run_with_records(
+            ("test_x.py::test_x",),
+            lambda argv, env: subprocess.run(
+                [str(link / "bin" / "python"), "-m", *argv[argv.index("pytest") :]],
+                cwd=tmp_path,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60.0,
+            ),
+            frozen_env(cwd=str(tmp_path)),
+            FULL_TEXT_RECORD,
+        )
+        return _FakeRerun(passed=False, cwd=str(tmp_path), records=records)
+
+    one = measured_in("one")
+
+    assert "<environment " in one.records.records[0].text
+    assert failure_records_match(("test_x.py::test_x",), one, measured_in("one"))
+    assert not failure_records_match(("test_x.py::test_x",), one, measured_in("other"))
+
+
 def test_extract_failing_ids_ignores_error_log_lines_and_keeps_over_fifty() -> None:
     output = (
         "=== FAILURES ===\n"
@@ -284,6 +316,34 @@ def test_failure_records_match_replaces_only_checkout_root_and_blocks_all_other_
             _FakeRerun(passed=False, cwd="/work/repo", records=_run_records(left)),
             _FakeRerun(passed=False, cwd="/tmp/holon-test-base-123", records=_run_records(right)),
         )
+
+
+_TEMP = "/var/T/pytest-of-ci/pytest-"
+
+
+@pytest.mark.parametrize(
+    ("changed", "base", "same"),
+    [
+        ("m = <a.MonkeyPatch object at 0x10a1>", "m = <a.MonkeyPatch object at 0x2bf0>", True),
+        ("<bound method A.f of <a.A object at 0x10a1>>", "<bound method A.f of <a.A object at 0x2bf0>>", True),
+        (f"PosixPath('{_TEMP}7/test_x0/a')", f"PosixPath('{_TEMP}12/test_x0/a')", True),
+        (f"{_TEMP}7/popen-gw0/test_x0/a", f"{_TEMP}12/popen-gw1/test_x0/a", True),
+        ("<function f.<locals>.g at 0x10a1>", "<function f.<locals>.g at 0x2bf0>", True),
+        ("<function f.<locals>.<lambda> at 0x10a1>", "<function f.<locals>.<lambda> at 0x2bf0>", True),
+        ("<a.A object at 0x10a1>", "<a.B object at 0x10a1>", False),
+        ("assert 0x10a1 == 0", "assert 0x2bf0 == 0", False),
+        ("/tmp/a/x", "/tmp/b/x", False),
+        (f"{_TEMP}7/test_x0/a", f"{_TEMP}7/test_x1/a", False),
+        (f"{_TEMP}7/test_x0/a", f"{_TEMP}7/test_x0/b", False),
+        ("<a.A object at 0x10a1>\nassert 1 == 2", "<a.A object at 0x2bf0>\nassert 1 == 3", False),
+        ("<a.A object at 0x10a1>\nValueError", "<a.A object at 0x2bf0>\nTypeError", False),
+    ],
+)
+def test_only_addresses_and_temp_numbers_are_treated_as_equal(changed: str, base: str, same: bool) -> None:
+    node_id = "tests/test_a.py::test_a"
+    runs = [_FakeRerun(passed=False, records=_run_records(_record(node_id, text=text))) for text in (changed, base)]
+
+    assert failure_records_match((node_id,), *runs) is same
 
 
 def test_failure_records_match_blocks_errors_missing_records_non_one_exit_and_renamed_tests() -> None:

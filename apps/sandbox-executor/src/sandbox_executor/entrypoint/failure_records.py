@@ -44,6 +44,7 @@ import json
 import os
 import sys
 import traceback
+import zlib
 from pathlib import Path
 
 import pytest
@@ -99,7 +100,7 @@ def pytest_collection_modifyitems(config, items):
 def whole_path(_formatter, path):
     text = str(path)
     in_environment = text.startswith(sys.prefix + os.sep)
-    return "<environment>" + text[len(sys.prefix) :] if in_environment else text
+    return f"<environment {zlib.crc32(sys.prefix.encode())}>{text[len(sys.prefix) :]}" if in_environment else text
 
 
 def show_whole_values():

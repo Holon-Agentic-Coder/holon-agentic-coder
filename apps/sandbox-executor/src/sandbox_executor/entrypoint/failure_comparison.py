@@ -28,6 +28,8 @@ _FATAL_MARKER = re.compile(
 _COLLECTION_ERROR = re.compile(r"^ERROR\s+collecting\b", re.MULTILINE)
 _SETUP_OR_TEARDOWN_ERROR = re.compile(r"^_+\s+ERROR\s+at\s+(?:setup|teardown)\s+of\b", re.MULTILINE)
 _ERRORS_BANNER = re.compile(r"^={3,}\s+ERRORS\s+={3,}$", re.MULTILINE)
+_REPR_ADDRESS = re.compile(r"(<(?:[^<>\n]|<locals>|<lambda>)* at )0x[0-9a-fA-F]+(?=>)")
+_PYTEST_TEMP_NUMBER = re.compile(r"(/pytest-of-[^/\s'\"]+/pytest-)\d+(?:/popen-gw\d+)?(?=/)")
 
 
 def replace_checkout_root(text: str, root: str) -> str:
@@ -110,13 +112,19 @@ def _indexed_failed_call_records(
     return indexed if set(indexed) == expected_ids else None
 
 
+def _without_run_identity(text: str, root: str) -> str:
+    # why: each run allocates its own object addresses and numbers its own pytest temp folder.
+    numbered = _PYTEST_TEMP_NUMBER.sub(r"\1N", replace_checkout_root(text, root))
+    return _REPR_ADDRESS.sub(r"\g<1>0x?", numbered)
+
+
 def _normalised_record(record: TestFailureRecord, root: str) -> TestFailureRecord:
     return replace(
         record,
-        message=replace_checkout_root(record.message, root),
-        text=replace_checkout_root(record.text, root),
-        system_out=replace_checkout_root(record.system_out, root),
-        system_err=replace_checkout_root(record.system_err, root),
+        message=_without_run_identity(record.message, root),
+        text=_without_run_identity(record.text, root),
+        system_out=_without_run_identity(record.system_out, root),
+        system_err=_without_run_identity(record.system_err, root),
     )
 
 

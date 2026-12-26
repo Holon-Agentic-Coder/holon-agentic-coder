@@ -19,7 +19,7 @@ from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.plan_ledger_agent_edit import _Published
 from sandbox_executor.plan_paths import bare_branch, is_row_of_plan, split_plan_branch
 from sandbox_executor.ref_names import execution_id_of
-from sandbox_executor.touch_set import TouchSet, TouchSetEntry
+from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches
 
 _RECORDED = "recorded"
 _NO_STATE = "no_state"
@@ -194,3 +194,39 @@ def _record_host_widening(context: FlowContext, plan_branch: str, paths: Sequenc
     except _STATE_WRITE_FAILURES as exc:
         return f"could not record the widening of {plan_id}: {exc}"
     return None
+
+
+def _admitted_paths(repo_dir: str, plan_branch: str) -> tuple[str, ...]:
+    # why: only the host record counts, because an agent can write every ledger row and every local ref.
+    record = _read_plan_record(repo_dir, _plan_key(plan_branch))
+    if record is None:
+        return ()
+    accepted = TouchSet.from_row(list(record.accepted)) if record.accepted is not None else None
+    listed = tuple(entry.path for entry in accepted.entries) if accepted is not None else ()
+    return tuple(dict.fromkeys((*listed, *record.widened)))
+
+
+def _take_over_child_widenings(
+    context: FlowContext, plan_branch: str, children: Sequence[dict[str, Any]]
+) -> tuple[str | None, list[dict[str, str]]]:
+    taken: list[dict[str, str]] = []
+    if not context.target_worktree or context.dry_run:
+        return None, taken
+    declared = _effective_touch_set(_recorded_touch_set(context, context.target_worktree, plan_branch))
+    if declared is None:
+        return None, taken
+    for child in children:
+        child_plan = _execution_parent_plan_branch(str(child.get("execution_branch") or ""))
+        if not child_plan:
+            continue
+        slug = str(child.get("slug"))
+        paths = [
+            path
+            for path in _admitted_paths(context.target_worktree, child_plan)
+            if not any(entry_matches(entry, path) for entry in declared.entries)
+        ]
+        error = _record_host_widening(context, plan_branch, paths, f"admitted for sub-intent {slug}")
+        if error is not None:
+            return error, taken
+        taken += [{"path": path, "sub_intent": slug, "plan_id": _plan_key(child_plan)} for path in paths]
+    return None, taken

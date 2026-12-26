@@ -8,6 +8,7 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from sandbox_executor.cli.commands import _flow_amend_record
 from sandbox_executor.cli.commands._flow_amend_in_place import (
     checkpointed_child_contexts,
     decide_in_place_amendment,
@@ -304,6 +305,7 @@ def _record_and_save(
     # why: the row is committed and pushed first, so a refusal leaves the checkpoint as it was.
     record_amendment_row(context, row)
     context.intent_data = amended_intent
+    _flow_amend_record.take_over_amended_scope(context, row)
     if split is not None:
         _record_child_amendment_rows(context, split.rereviewed_children)
     _restart_for_amended_intent(context, split or in_place)

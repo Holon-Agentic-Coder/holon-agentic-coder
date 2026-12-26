@@ -11,13 +11,9 @@ from sandbox_executor.flow.review.ci_unchanged_guard import _evaluate_iteration_
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 
 
-def _in_role_container() -> bool:
-    return bool(_workspace_mount.workspace_mounted())
-
-
 def _evaluate_loop_exit(
     rt: _LoopRuntime, state: _loop_state._ReviewLoopState, iteration_breached: bool, iteration_timer: _Any
 ) -> _loop_state._IterationExit:
-    if _in_role_container():
+    if _workspace_mount.workspace_mounted():
         return _evaluate_iteration_exit(rt, state, iteration_breached, iteration_timer)
     return _evaluate_exit_with_acceptance(rt, state, iteration_breached, iteration_timer)

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 # why: only explicit sandbox signals (agent_defaults.SANDBOX_GUARD_VARS) count; the USER=holon heuristic is not trusted.
+from sandbox_executor import workspace_mount as _workspace_mount
 from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY
 from sandbox_executor.agent_defaults import harness_detection_disabled
 from sandbox_executor.budgets import load_budgets
@@ -31,7 +32,6 @@ from sandbox_executor.flow.review import (
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.head_test_evidence import _CI_WAIT_EXHAUSTED_KEY
 from sandbox_executor.flow.review.local_tests import _ReviewTestGate
-from sandbox_executor.flow.review.loop_exit import _in_role_container
 from sandbox_executor.flow.review.loop_finalize import _build_consensus_data as _build_consensus_data
 from sandbox_executor.flow.review.loop_finalize import _build_loop_result as _build_loop_result
 from sandbox_executor.flow.review.loop_finalize import _finalize_loop
@@ -201,7 +201,7 @@ def run_review_loop(  # noqa: PLR0913
     state = _ReviewLoopState.create(
         first_iteration, budget, tests_failed, review_target=review_target, target_branch=target_branch
     )
-    in_container = _in_role_container()
+    in_container = _workspace_mount.workspace_mounted()
     if not in_container:
         prior_record = acceptance_check.review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
         if isinstance(prior_record, dict):
@@ -287,7 +287,7 @@ def _run_engine_review_loop(
     budget_window._prepare_approved_resume_window(context)
     first_label, remaining = _review_window(context)
     review_target, _, resolved_github = _resolve_loop_github_and_target(context, context.execution_branch, github)
-    in_container = _in_role_container()
+    in_container = _workspace_mount.workspace_mounted()
     if (
         not in_container
         and (

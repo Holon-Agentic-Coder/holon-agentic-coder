@@ -35,8 +35,10 @@ from sandbox_executor.cli.commands._flow_terminal_record import (
     file_exists_at_head,
     slice_card_delivers,
 )
+from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.criterion_evidence import UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY
 from sandbox_executor.flow.review.acceptance_verdict import EMPTY_EVIDENCE_REASON, MISSING_EVIDENCE_REASON
 
 from tests.cli.acceptance_record_support import JudgedCriteria, judged, with_review_record
@@ -108,12 +110,15 @@ class HeadFakeGh(CardMoveFakeGh):
         return answer
 
 
-def _gate(monkeypatch: pytest.MonkeyPatch, repo: Path, gh: HeadFakeGh, context: Any) -> tuple[int, dict[str, Any]]:
+def _gate(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, gh: HeadFakeGh, context: Any, pipeline_exit: int = 0
+) -> tuple[int, dict[str, Any]]:
     adapter = GitHubAdapter(repo_dir=str(repo), run=gh, which=lambda _: "/usr/bin/gh")
     monkeypatch.setattr(terminal_mod, "GitHubAdapter", lambda _repo, _proxy: adapter)
     monkeypatch.setattr(terminal_mod, "send_completion_notice", lambda _slug, _pr: None)
+    monkeypatch.setattr(terminal_mod, "release_flow_work_item", lambda _context: None)
     result: dict[str, Any] = {}
-    exit_code = apply_terminal_gate(context, 0, result)
+    exit_code = apply_terminal_gate(context, pipeline_exit, result)
     return exit_code, json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
 
 
@@ -560,6 +565,85 @@ def test_box_ticked_at_earlier_head_and_judged_unmet_at_new_head_is_unticked(
     assert f"- [ ] {FEATURE}" in gh.issue_body
     assert f"- [x] {FEATURE}" not in gh.issue_body
     assert f"- met: {FEATURE}" not in gh.issue_comments[0]["body"]
+
+
+def _halted_in_review(context: Any, **payload: Any) -> Any:
+    recorded = context.stage_results[FlowStage.REVIEW.value].payload["consensus"]
+    review = StageResult(
+        stage=FlowStage.REVIEW,
+        status=StageStatus.FAILED,
+        payload={"consensus": {**recorded, "pr_number": 42}, **payload},
+        error="1 acceptance criteria unmet",
+    )
+    return replace(context, stage_results={FlowStage.REVIEW.value: review})
+
+
+@pytest.mark.parametrize("judged_at_new_head", ["unmet", "not_checked"])
+def test_halt_removes_the_engine_tick_and_met_row_of_an_earlier_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]], judged_at_new_head: str
+) -> None:
+    repo, commits = repository
+    gh, met_at_base = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
+    mutations_before_halt = list(gh.mutations)
+
+    gh.head_sha = commits["code"]
+    unmet_at_code = _recorded_context(tmp_path, commits["code"], [CriterionVerdict(FEATURE, UNMET, "regressed", ())])
+    context = _halted_in_review(unmet_at_code if judged_at_new_head == "unmet" else met_at_base)
+    exit_code, state = _gate(monkeypatch, repo, gh, context, pipeline_exit=1)
+
+    assert (exit_code, state["status"]) == (1, "halted")
+    assert "stale_tick_error" not in state
+    assert f"- [ ] {FEATURE}" in gh.issue_body
+    row = f"- unmet: {FEATURE} (regressed)" if judged_at_new_head == "unmet" else f"- not checked: {FEATURE}"
+    assert row in gh.issue_comments[0]["body"]
+    assert f"PR #42 at head `{commits['code']}`" in gh.issue_comments[0]["body"]
+    assert f"- met: {FEATURE}" not in gh.issue_comments[0]["body"]
+    assert gh.mutations == mutations_before_halt
+
+
+def test_halt_keeps_a_tick_the_engine_never_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh = HeadFakeGh(commits["base"], issue_body=f"- [x] {FEATURE}\n")
+    unmet = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, UNMET, "missing case", ())])
+
+    exit_code, _state = _gate(monkeypatch, repo, gh, _halted_in_review(unmet), pipeline_exit=1)
+
+    assert exit_code == 1
+    assert gh.issue_body == f"- [x] {FEATURE}\n"
+    assert gh.issue_comments == []
+
+
+def test_halt_that_cannot_remove_a_stale_tick_reports_it_and_keeps_its_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh, _met_at_base = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
+    gh.failing_commands = (("issue", "edit"),)
+    gh.head_sha = commits["code"]
+    unmet = _recorded_context(tmp_path, commits["code"], [CriterionVerdict(FEATURE, UNMET, "regressed", ())])
+
+    exit_code, state = _gate(monkeypatch, repo, gh, _halted_in_review(unmet), pipeline_exit=1)
+
+    assert (exit_code, state["status"]) == (1, "halted")
+    assert state["stale_tick_error"] == "the issue body edit failed"
+    assert f"- met: {FEATURE}" in gh.issue_comments[0]["body"]
+
+
+def test_quota_parked_flow_leaves_the_ticks_for_the_resumed_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh, met_at_base = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
+    gh.head_sha = commits["code"]
+    marker = {"status": BEYOND_WINDOW, "resume_after": "2025-01-01T00:00:00+00:00", "max_wait_seconds": 3600}
+    parked = _halted_in_review(met_at_base, **{LIMIT_WAIT_KEY: marker})
+
+    exit_code, state = _gate(monkeypatch, repo, gh, parked, pipeline_exit=3)
+
+    assert (exit_code, state["status"]) == (3, "parked")
+    assert f"- [x] {FEATURE}" in gh.issue_body
 
 
 def test_box_ticked_by_a_person_and_judged_unmet_keeps_its_tick(

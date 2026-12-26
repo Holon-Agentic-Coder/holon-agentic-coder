@@ -7,7 +7,11 @@ import sys
 from dataclasses import replace
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_terminal_acceptance import resolve_issue_number, verify_and_sync_acceptance
+from sandbox_executor.cli.commands._flow_terminal_acceptance import (
+    clear_stale_acceptance_after_halt,
+    resolve_issue_number,
+    verify_and_sync_acceptance,
+)
 from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
 from sandbox_executor.cli.commands._flow_terminal_closing import (
     hold_closing_keyword,
@@ -298,6 +302,11 @@ def _record_halt(context: FlowContext, path: str, pipeline_exit: int) -> int:
         adapter = GitHubAdapter(context.target_worktree, review_proxy_env(context))
         if closing_rewrite_error := _hold_closing_keyword(adapter, context, str(review_pr_number)):
             state["closing_rewrite_error"] = closing_rewrite_error
+        # why: a limit-parked flow judges its head again after the quota reset, so its ticks wait for that verdict
+        tick_error = None if parked else clear_stale_acceptance_after_halt(adapter, context, str(review_pr_number))
+        if tick_error is not None:
+            state["stale_tick_error"] = redact_agent_secrets(tick_error)
+            print(f"WARNING: stale acceptance ticks were not removed: {state['stale_tick_error']}", file=sys.stderr)
     _write_state_file(path, state)
     # why: a limit-parked flow is resumed after the quota reset and keeps its issue; a halted flow gives it back
     if not parked:

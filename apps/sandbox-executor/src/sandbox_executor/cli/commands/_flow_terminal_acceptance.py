@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
 
@@ -25,7 +25,12 @@ from sandbox_executor.cli.commands._flow_terminal_evidence import (
     PullRequestEvidence,
     evaluate_boxes,
 )
-from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
+from sandbox_executor.cli.commands._flow_terminal_gate import (
+    TerminalVerdict,
+    _fetch_raw_checks,
+    _observed_from_view,
+    _view_pull_request,
+)
 from sandbox_executor.cli.commands._flow_terminal_pr_section import (
     acceptance_summary,
     holds_pull_request_section,
@@ -40,6 +45,7 @@ from sandbox_executor.cli.commands._flow_terminal_record import (
     file_exists_at_head,
     recorded_verdicts,
     resolves_to_source_code_name,
+    review_acceptance_record,
     slice_card_delivers,
 )
 from sandbox_executor.cli.commands._flow_terminal_untick import (
@@ -50,6 +56,7 @@ from sandbox_executor.cli.commands._flow_terminal_untick import (
 )
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
+from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.issue_criteria import (
     collect_issue_boxes,
     comment_numeric_id,
@@ -75,6 +82,13 @@ class _SyncTarget:
     verdict: TerminalVerdict
     ticked_by_engine: frozenset[str]
     earlier_met: dict[str, list[str]]
+
+
+@dataclass(frozen=True)
+class _EvaluatedIssue:
+    target: _SyncTarget
+    boxes: list[dict[str, Any]]
+    record_missing_cause: str | None
 
 
 def _is_ci_green(verdict: TerminalVerdict) -> bool:
@@ -184,30 +198,7 @@ def _read_pull_request_url(adapter: GitHubAdapter, pr_number: str) -> str | None
     return url.strip() if isinstance(url, str) and url.strip() else None
 
 
-def _record_unverified(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> None:
-    section = None
-    if holds_pull_request_section(str(target.issue_data.get("body") or "")):
-        pr_url = _read_pull_request_url(target.adapter, target.verdict.pr_number)
-        section = (
-            None
-            if pr_url is None
-            else pull_request_section(pr_url, target.verdict.head_sha, target.issue_number, evaluated)
-        )
-    edit_log = CheckboxEditLog()
-    if _write_engine_changes(target, evaluated, section, edit_log) is not None:
-        return
-    if not _sync_comment_boxes(target, evaluated, edit_log):
-        rollback_checkbox_edits(target.adapter, target.issue_number, edit_log)
-        return
-    if not _sync_resolution_comment(target, evaluated):
-        rollback_checkbox_edits(target.adapter, target.issue_number, edit_log)
-
-
-def _record_until_first_failure(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> str | None:
-    pr_url = _read_pull_request_url(target.adapter, target.verdict.pr_number)
-    if pr_url is None:
-        return "the pull request URL read failed"
-    section = pull_request_section(pr_url, target.verdict.head_sha, target.issue_number, evaluated)
+def _record_with_section(target: _SyncTarget, evaluated: list[dict[str, Any]], section: str | None) -> str | None:
     edit_log = CheckboxEditLog()
     if engine_write_failure := _write_engine_changes(target, evaluated, section, edit_log):
         return engine_write_failure
@@ -220,6 +211,26 @@ def _record_until_first_failure(target: _SyncTarget, evaluated: list[dict[str, A
     return None
 
 
+def _record_unverified(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> str | None:
+    section = None
+    if holds_pull_request_section(str(target.issue_data.get("body") or "")):
+        pr_url = _read_pull_request_url(target.adapter, target.verdict.pr_number)
+        section = (
+            None
+            if pr_url is None
+            else pull_request_section(pr_url, target.verdict.head_sha, target.issue_number, evaluated)
+        )
+    return _record_with_section(target, evaluated, section)
+
+
+def _record_until_first_failure(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> str | None:
+    pr_url = _read_pull_request_url(target.adapter, target.verdict.pr_number)
+    if pr_url is None:
+        return "the pull request URL read failed"
+    section = pull_request_section(pr_url, target.verdict.head_sha, target.issue_number, evaluated)
+    return _record_with_section(target, evaluated, section)
+
+
 def _record_verified(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> dict[str, Any]:
     result = _acceptance_result(target.issue_number, target.verdict.head_sha, evaluated)
     failed_record = _record_until_first_failure(target, evaluated)
@@ -228,11 +239,12 @@ def _record_verified(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> di
     return {**result, "verified": True, "summary": acceptance_summary(evaluated)}
 
 
-def _clear_earlier_section(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> None:
+def _clear_earlier_section(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> str | None:
     has_stale_tick = any(is_stale_engine_tick(box, target.ticked_by_engine) for box in evaluated)
     if holds_pull_request_section(str(target.issue_data.get("body") or "")) or has_stale_tick:
         # why: a section or tick left by an earlier run would keep naming criteria as met that this head does not prove
-        _record_unverified(target, evaluated)
+        return _record_unverified(target, evaluated)
+    return None
 
 
 def _record_evaluated(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> dict[str, Any]:
@@ -242,12 +254,9 @@ def _record_evaluated(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> d
     return _record_verified(target, evaluated)
 
 
-def verify_and_sync_acceptance(
-    adapter: GitHubAdapter, context: FlowContext, verdict: TerminalVerdict
-) -> dict[str, Any]:
-    issue_number = resolve_issue_number(context)
-    if context.dry_run or not verdict.ready or issue_number is None:
-        return {"checked": False, "all_met": True, "boxes": []}
+def _evaluate_issue(
+    adapter: GitHubAdapter, context: FlowContext, verdict: TerminalVerdict, issue_number: int
+) -> _EvaluatedIssue | dict[str, Any]:
     issue_data = _fetch_issue_data(adapter, issue_number)
     if issue_data is None:
         return issue_not_fetched_result(issue_number, verdict.head_sha)
@@ -283,9 +292,36 @@ def verify_and_sync_acceptance(
         deleted_or_renamed_paths=deleted_or_renamed,
         is_code_name=partial(resolves_to_source_code_name, adapter.repo_dir, verdict.head_sha),
     )
-    evaluated = evaluate_boxes(raw_boxes, evidence, earlier_met)
-    if recorded.missing_cause is not None:
-        _clear_earlier_section(target, evaluated)
-        unjudged = [box["text"] for box in evaluated if box["reason"] in UNVERIFIED_REASONS]
-        return record_missing_result(issue_number, verdict.head_sha, recorded.missing_cause, unjudged)
-    return _record_evaluated(target, evaluated)
+    return _EvaluatedIssue(target, evaluate_boxes(raw_boxes, evidence, earlier_met), recorded.missing_cause)
+
+
+def verify_and_sync_acceptance(
+    adapter: GitHubAdapter, context: FlowContext, verdict: TerminalVerdict
+) -> dict[str, Any]:
+    issue_number = resolve_issue_number(context)
+    if context.dry_run or not verdict.ready or issue_number is None:
+        return {"checked": False, "all_met": True, "boxes": []}
+    issue = _evaluate_issue(adapter, context, verdict, issue_number)
+    if isinstance(issue, dict):
+        return issue
+    if issue.record_missing_cause is not None:
+        _clear_earlier_section(issue.target, issue.boxes)
+        unjudged = [box["text"] for box in issue.boxes if box["reason"] in UNVERIFIED_REASONS]
+        return record_missing_result(issue_number, verdict.head_sha, issue.record_missing_cause, unjudged)
+    return _record_evaluated(issue.target, issue.boxes)
+
+
+def clear_stale_acceptance_after_halt(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> str | None:
+    issue_number = resolve_issue_number(context)
+    has_record = isinstance(review_acceptance_record(context), dict)
+    if context.dry_run or issue_number is None or not has_record or not adapter.available:
+        return None
+    view = _view_pull_request(adapter, pr_number)
+    if view is None:
+        return "the pull request could not be read"
+    raw_checks = _fetch_raw_checks(adapter, pr_number)
+    ci = None if raw_checks is None else summarise_ci_checks(raw_checks)
+    issue = _evaluate_issue(adapter, context, replace(_observed_from_view(view), ci=ci), issue_number)
+    if isinstance(issue, dict):
+        return str(issue.get("cause") or issue["error"])
+    return _clear_earlier_section(issue.target, issue.boxes)

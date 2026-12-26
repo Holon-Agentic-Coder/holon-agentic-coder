@@ -63,6 +63,31 @@ def test_extract_verdicts_filters_unknown_sources_and_deduplicates() -> None:
     assert refused == ("tests/test_c.py::test_three",)
 
 
+def test_a_verdict_entry_that_stands_for_no_run_still_names_its_failures() -> None:
+    test_run = {TEST_RUNS_KEY: [{"refused_failures": ["tests/test_a.py::test_alpha"]}, "x", {"source": "lint"}]}
+
+    assert _extract_resolver_failure_verdicts(test_run) == ((), ("tests/test_a.py::test_alpha",))
+
+
+def test_a_long_list_of_names_stays_below_the_comment_limit_and_states_how_many_it_left_out() -> None:
+    cleared = tuple(f"tests/test_pre.py::test_known_{index:05d}" for index in range(3000))
+    refused = tuple(f"tests/test_new.py::test_regressed_{index:05d}" for index in range(3000))
+
+    body = _render_resolver_failure_comment(2, "abcdef1234567890", cleared, refused)
+    short = _render_resolver_failure_comment(2, "abcdef1234567890", cleared, refused[:3])
+
+    assert max(len(body), len(short)) <= 60_000
+    for names, label in ((cleared, "test_known_"), (refused, "test_regressed_")):
+        shown = sum(1 for line in body.splitlines() if label in line)
+        assert 0 < shown < len(names)
+        assert f"- and {len(names) - shown} more, left out to keep this comment within the size limit" in body
+    assert all(f"`{name}`" in short for name in refused[:3])
+    assert sum(1 for line in short.splitlines() if "test_known_" in line) > sum(
+        1 for line in body.splitlines() if "test_known_" in line
+    )
+    assert short.count("left out to keep this comment within the size limit") == 1
+
+
 def test_report_posts_pr_comment_naming_cleared_and_refused_failures(tmp_path: Path) -> None:
     context = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1/P-2/E-3/_")
     target = ReviewTarget(raw="https://example.test/pull/42", head_branch="feature", head_sha="abcdef1234567890")

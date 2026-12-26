@@ -41,18 +41,19 @@ def with_failure_verdict(
     cleared: Sequence[str] = (),
     refused: Sequence[str] = (),
 ) -> tuple[dict[str, Any], ...]:
-    cleared_list = sorted({name.strip() for name in cleared if isinstance(name, str) and name.strip()})
-    refused_list = sorted({name.strip() for name in refused if isinstance(name, str) and name.strip()})
+    given = {"cleared_failures": cleared, "refused_failures": refused}
+    listed = {
+        key: sorted({name.strip() for name in names if isinstance(name, str) and name.strip()})
+        for key, names in given.items()
+    }
+    names = {key: value for key, value in listed.items() if value}
     copied = [dict(entry) for entry in entries]
-    if not cleared_list and not refused_list:
+    if not names:
         return tuple(copied)
+    # why: a verdict reached before any re-run started no process, so its names travel on an entry that is no run.
     if not copied:
-        copied.append(run_entry("rerun_same_env", TEST_MODE_TARGETED, 0.0))
-    target = copied[-1]
-    if cleared_list:
-        target["cleared_failures"] = cleared_list
-    if refused_list:
-        target["refused_failures"] = refused_list
+        return (names,)
+    copied[-1].update(names)
     return tuple(copied)
 
 

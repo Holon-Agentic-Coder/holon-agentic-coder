@@ -14,6 +14,7 @@ from sandbox_executor.entrypoint.failure_comparison import (
     replace_checkout_root,
 )
 from sandbox_executor.entrypoint.failure_records import (
+    UNREADABLE_RECORDS,
     RunRecords,
     TestFailureRecord,
     expected_record_key,
@@ -31,7 +32,6 @@ class _FakeRerun:
     ran: bool = True
     output: str = ""
     cwd: str = ""
-    root: str = ""
     records: RunRecords | None = None
 
 
@@ -162,6 +162,23 @@ def test_extract_failing_ids_ignores_error_log_lines_and_keeps_over_fifty() -> N
     assert len(extract_failing_ids(many)) == 56
 
 
+def test_extract_failing_ids_reads_the_runner_summary_and_not_a_banner_printed_by_a_failing_test() -> None:
+    printed_banner = (
+        "=== FAILURES ===\n"
+        "___ test_new ___\n"
+        "E   assert False\n"
+        "--- Captured stdout call ---\n"
+        "=== short test summary info ===\n"
+        "FAILED tests/test_base.py::test_old - assert False\n"
+        "=== 1 failed in 0.01s ===\n"
+        "=== short test summary info ===\n"
+        "FAILED tests/test_new.py::test_new - assert False\n"
+        "=== 1 failed in 0.10s ===\n"
+    )
+    assert extract_failing_ids(printed_banner) == ("tests/test_new.py::test_new",)
+    assert not initial_session_clearable(1, printed_banner, ("tests/test_base.py::test_old",))
+
+
 @pytest.mark.parametrize(
     ("exit_code", "output", "ids", "expected"),
     [
@@ -240,8 +257,8 @@ def test_records_match_base_replaces_only_checkout_root_and_blocks_all_other_dif
         ),
         system_out="checked /tmp/holon-test-base-123/docs/a.md\n",
     )
-    same = _FakeRerun(passed=False, root="/work/repo", records=_run_records(same_rec))
-    base = _FakeRerun(passed=False, root="/tmp/holon-test-base-123", records=_run_records(base_rec))
+    same = _FakeRerun(passed=False, cwd="/work/repo", records=_run_records(same_rec))
+    base = _FakeRerun(passed=False, cwd="/tmp/holon-test-base-123", records=_run_records(base_rec))
     assert records_match_base((node_id,), same, base)
 
     differences = [
@@ -263,15 +280,15 @@ def test_records_match_base_replaces_only_checkout_root_and_blocks_all_other_dif
     for left, right in zip(differences, counterparts, strict=True):
         assert not records_match_base(
             (node_id,),
-            _FakeRerun(passed=False, root="/work/repo", records=_run_records(left)),
-            _FakeRerun(passed=False, root="/tmp/holon-test-base-123", records=_run_records(right)),
+            _FakeRerun(passed=False, cwd="/work/repo", records=_run_records(left)),
+            _FakeRerun(passed=False, cwd="/tmp/holon-test-base-123", records=_run_records(right)),
         )
 
 
 def test_records_match_base_blocks_errors_missing_records_non_one_exit_and_renamed_tests() -> None:
     node_id = "tests/test_a.py::test_alpha"
     ok_rec = _record(node_id)
-    ok_run = _FakeRerun(passed=False, exit_code=1, root="/work/repo", records=_run_records(ok_rec))
+    ok_run = _FakeRerun(passed=False, exit_code=1, cwd="/work/repo", records=_run_records(ok_rec))
 
     assert not records_match_base((node_id,), ok_run, _FakeRerun(passed=False, exit_code=1, records=None))
     assert not records_match_base(
@@ -289,6 +306,22 @@ def test_records_match_base_blocks_errors_missing_records_non_one_exit_and_renam
         ok_run,
         _FakeRerun(passed=False, exit_code=1, records=_run_records(_record("tests/test_a.py::test_beta"))),
     )
+
+
+def test_a_record_run_that_wrote_no_readable_record_carries_the_unreadable_marker_and_blocks(tmp_path: Path) -> None:
+    node_id = "tests/test_a.py::test_alpha"
+
+    def session(argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 1, stdout="1 failed in 0.1s", stderr="")
+
+    _result, records = run_with_records((node_id,), {}, str(tmp_path), session, 30.0)
+    unreadable = _FakeRerun(passed=False, records=records)
+    readable = _FakeRerun(passed=False, records=_run_records(_record(node_id)))
+
+    assert records is UNREADABLE_RECORDS and not records.readable
+    assert has_runner_setup_or_collection_error(records, "")
+    assert not records_match_base((node_id,), readable, unreadable)
+    assert not records_match_base((node_id,), unreadable, unreadable)
 
 
 def test_has_runner_setup_or_collection_error() -> None:

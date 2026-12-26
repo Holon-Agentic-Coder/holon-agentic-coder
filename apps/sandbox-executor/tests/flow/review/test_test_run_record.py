@@ -552,3 +552,17 @@ def test_reported_cleared_and_refused_failures_are_recorded_on_additive_rows(tmp
     ]
     assert "cleared_failures" not in by_source["resolver_pre_push.serial_rerun"]
     assert "refused_failures" not in by_source["resolver_pre_push.serial_rerun"]
+
+
+def test_a_refusal_before_any_rerun_names_its_failures_on_the_pre_push_row_and_adds_no_row(tmp_path):
+    rt = _runtime(tmp_path)
+    reported = {**FULL, TEST_RUNS_KEY: [{"refused_failures": ["tests/test_a.py::test_alpha"]}]}
+
+    with _recording_test_runs(rt, 4):
+        _note_reported_test_runs(rt.context, _SOURCE_RESOLVER_PRE_PUSH, reported)
+
+    rows = _test_run_rows(rt)
+    assert [row["test_run_source"] for row in rows] == ["resolver_pre_push"]
+    assert rows[0]["refused_failures"] == ["tests/test_a.py::test_alpha"]
+    assert "cleared_failures" not in rows[0]
+    assert len(_test_run_logs(rt.context)) == 1

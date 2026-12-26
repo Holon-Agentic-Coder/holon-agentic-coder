@@ -66,23 +66,12 @@ def _enable_real_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("UV_FROZEN", raising=False)
     monkeypatch.delenv("GIT_DIR", raising=False)
     monkeypatch.delenv("GIT_WORK_TREE", raising=False)
-    monkeypatch.setattr(
-        resolver_test_failure,
-        "resolver_failure_loop",
-        resolver_test_failure._default_resolver_failure_loop,
-    )
-    monkeypatch.setattr(
-        resolver_test_failure,
-        "resolver_serial_rerun",
-        resolver_test_failure._default_resolver_serial_rerun,
-    )
+    for seam in ("resolver_failure_loop", "resolver_serial_rerun"):
+        monkeypatch.setattr(resolver_test_failure, seam, getattr(resolver_test_failure, f"_default_{seam}"))
 
 
 def _run_real_first_and_verdict(
-    repo: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    pytest_args: tuple[str, ...] = (),
+    repo: Path, monkeypatch: pytest.MonkeyPatch, *, pytest_args: tuple[str, ...] = ()
 ) -> resolver_test_failure.ResolverTestVerdict:
     _enable_real_resolver(monkeypatch)
     cmd = ["uv", "run", "--no-sync", "python", "-m", "pytest", *pytest_args]
@@ -122,14 +111,12 @@ def test_real_must_clear_plain_assert_shortened_location_and_error_logging(
     verdict = _run_real_first_and_verdict(repo, monkeypatch)
 
     assert verdict.cleared, verdict.note
-    cleared = verdict.test_runs[-1]["cleared_failures"]
-    assert cleared == sorted(
-        [
-            "tests/test_plain.py::test_plain",
-            f"{deep_path}::test_nested",
-            "tests/test_logged.py::test_logs_error",
-        ]
-    )
+    cleared_ids = [
+        "tests/test_plain.py::test_plain",
+        f"{deep_path}::test_nested",
+        "tests/test_logged.py::test_logs_error",
+    ]
+    assert verdict.test_runs[-1]["cleared_failures"] == sorted(cleared_ids)
 
 
 def test_real_doc_only_repo_scan_clears_existing_and_blocks_tmp_folder_swap(
@@ -307,6 +294,21 @@ def test_real_must_block_over_fifty_plus_one_new_and_mixed_and_renamed(
         {"tests/test_r.py": "import pytest\n@pytest.mark.parametrize('x', [2])\ndef test_p(x): assert False\n"},
     )
     assert not _run_real_first_and_verdict(renamed_repo, monkeypatch).cleared
+
+
+def test_real_must_block_a_new_failure_that_prints_a_summary_banner_naming_a_base_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    banner = "print('=' * 20 + ' short test summary info ' + '=' * 20)"
+    named = "print('FAILED tests/test_old.py::test_old - assert False')"
+    repo = _make_repo(
+        tmp_path,
+        {"tests/test_old.py": "def test_old(): assert False\n"},
+        {"tests/test_new.py": f"def test_new():\n    {banner}\n    {named}\n    assert False\n"},
+    )
+    verdict = _run_real_first_and_verdict(repo, monkeypatch, pytest_args=("tests/test_new.py",))
+    assert not verdict.cleared, verdict.note
+    assert verdict.test_runs[-1]["refused_failures"] == ["tests/test_new.py::test_new"]
 
 
 def test_real_must_block_base_setup_error_and_parallel_only_regression(

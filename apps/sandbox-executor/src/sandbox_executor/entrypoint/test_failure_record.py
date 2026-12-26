@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -95,16 +94,6 @@ def environment_summary(env: Mapping[str, str]) -> dict[str, Any]:
         "HOME_set": bool(env.get("HOME")),
         "TMPDIR_set": bool(env.get("TMPDIR")),
     }
-
-
-def normalise_tree_root(text: str, root: str) -> str:
-    if not text or not root:
-        return text
-    candidates = (os.path.normpath(root), os.path.realpath(root))
-    prefixes = sorted({path for path in candidates if os.path.isabs(path) and path != "/"}, key=len, reverse=True)
-    for prefix in prefixes:
-        text = text.replace(prefix, "<repo>")
-    return text
 
 
 def _stable_error_line(excerpt: str) -> str:

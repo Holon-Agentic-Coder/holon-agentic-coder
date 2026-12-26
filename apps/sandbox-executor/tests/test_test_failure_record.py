@@ -4,14 +4,7 @@ import string
 import subprocess
 from collections.abc import Callable
 
-import pytest
-from sandbox_executor.entrypoint.test_failure_classify import (
-    Diagnosis,
-    FailureClass,
-    RerunResult,
-    run_failing_ids,
-    signatures_match_base,
-)
+from sandbox_executor.entrypoint.test_failure_classify import run_failing_ids
 from sandbox_executor.entrypoint.test_failure_record import (
     EXCERPT_CHARS_PER_TEST,
     MAX_RECORDED_IDS,
@@ -21,7 +14,6 @@ from sandbox_executor.entrypoint.test_failure_record import (
     environment_summary,
     excerpts_by_test,
     failure_signature,
-    normalise_tree_root,
     record_test_failure,
     recorded_failures,
 )
@@ -203,45 +195,3 @@ def test_append_failure_returns_none() -> None:
         raise OSError("disk full")
 
     assert record_test_failure("unused", _evidence(), branch=BRANCH, execution_id="E-2", append=broken_append) is None
-
-
-def test_normalise_tree_root_replaces_normal_and_symlinked_roots_and_ignores_unsafe_roots(tmp_path) -> None:
-    real_dir = tmp_path / "real-repo"
-    real_dir.mkdir()
-    link_dir = tmp_path / "link-repo"
-    link_dir.symlink_to(real_dir)
-
-    assert normalise_tree_root(f"err {real_dir}/a/b.py", f"{real_dir}/") == "err <repo>/a/b.py"
-    assert normalise_tree_root(f"err {real_dir}/a.py and {link_dir}/b.py", str(link_dir)) == (
-        "err <repo>/a.py and <repo>/b.py"
-    )
-    assert normalise_tree_root("err /a/b.py", "") == "err /a/b.py"
-    assert normalise_tree_root("err /a/b.py", "/") == "err /a/b.py"
-
-
-@pytest.mark.parametrize(
-    "snapshot_root",
-    [
-        "/var/folders/cj/h9xy1snn5750r2msx4v0ddd80000gn/T/holon-test-base-abc123",
-        "/private/var/folders/cj/h9xy1snn5750r2msx4v0ddd80000gn/T/holon-test-base-abc123",
-        "/tmp/nested/dir/holon-test-base-abc123",
-    ],
-)
-def test_signatures_match_base_empty_cwd_fallback_handles_nested_snapshot_paths(snapshot_root: str) -> None:
-    ids = ("tests/test_a.py::test_alpha",)
-    workspace = "/home/holon/workspace"
-    same = RerunResult(
-        passed=False,
-        failing_ids=ids,
-        exit_code=1,
-        output=_output(message=f"bad file {workspace}/docs/a.md"),
-    )
-    base = RerunResult(
-        passed=False,
-        failing_ids=ids,
-        exit_code=1,
-        output=_output(message=f"bad file {snapshot_root}/docs/a.md"),
-    )
-    diagnosis = Diagnosis(FailureClass.PRE_EXISTING, same_env=same, base=base, base_check="failed")
-
-    assert signatures_match_base(ids, diagnosis, workspace=workspace) is True

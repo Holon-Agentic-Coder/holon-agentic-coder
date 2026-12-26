@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import base_snapshot, resolver_test_failure
-from sandbox_executor.entrypoint.base_snapshot import BaseSnapshot
+from sandbox_executor.entrypoint.test_failure_classify import RERUN_COMMAND, BaseSnapshot
 
 from tests.process_helpers import checked_git
 
@@ -67,14 +67,10 @@ def test_real_base_snapshot_stages_explicit_paths_without_no_verify_and_produces
     monkeypatch.delenv("GIT_DIR", raising=False)
     monkeypatch.delenv("GIT_WORK_TREE", raising=False)
     monkeypatch.setattr(
-        resolver_test_failure,
-        "resolver_failure_loop",
-        resolver_test_failure._default_resolver_failure_loop,
+        resolver_test_failure, "resolver_failure_loop", resolver_test_failure._default_resolver_failure_loop
     )
     monkeypatch.setattr(
-        resolver_test_failure,
-        "resolver_serial_rerun",
-        resolver_test_failure._default_resolver_serial_rerun,
+        resolver_test_failure, "resolver_serial_rerun", resolver_test_failure._default_resolver_serial_rerun
     )
 
     git_commands: list[list[str]] = []
@@ -99,7 +95,7 @@ def test_real_base_snapshot_stages_explicit_paths_without_no_verify_and_produces
 
     monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
     monkeypatch.setenv("GIT_WORK_TREE", str(repo))
-    base_result = BaseSnapshot(str(repo), "main")((test_id,))
+    base_result = BaseSnapshot(str(repo), "main", records=True)((test_id,))
     assert base_result.ran
     assert not base_result.passed
     assert base_result.exit_code == 1
@@ -107,8 +103,8 @@ def test_real_base_snapshot_stages_explicit_paths_without_no_verify_and_produces
     assert base_result.records is not None
     assert base_result.records.failures == 1
     assert base_result.records.errors == 0
-    assert base_result.root
-    assert base_result.root != str(repo)
+    assert base_result.cwd
+    assert base_result.cwd != str(repo)
     assert git_commands
     for cmd in git_commands:
         assert "-A" not in cmd
@@ -119,3 +115,28 @@ def test_real_base_snapshot_stages_explicit_paths_without_no_verify_and_produces
     verdict = resolver_test_failure.resolver_test_verdict(str(repo), initial)
     assert verdict.cleared, verdict.note
     assert test_id in verdict.note
+
+
+def test_a_base_snapshot_that_asks_for_no_record_runs_the_quiet_command_and_adds_no_record_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _init_temp_repo(tmp_path)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+    test_id = "tests/test_sample.py::test_pre_existing_failure"
+    commands: list[tuple[list[str], str]] = []
+
+    def session(argv: list[str], cwd: str, timeout: float, env: Any) -> subprocess.CompletedProcess[str]:
+        commands.append((argv, cwd))
+        return subprocess.CompletedProcess(
+            argv, 1, stdout=f"FAILED {test_id} - assert False\n1 failed in 0.1s", stderr=""
+        )
+
+    quiet = BaseSnapshot(str(repo), "main", session)((test_id,))
+    recorded = BaseSnapshot(str(repo), "main", session, records=True)((test_id,))
+
+    (quiet_argv, quiet_cwd), (record_argv, _record_cwd) = commands
+    assert quiet_argv == [*RERUN_COMMAND, test_id]
+    assert quiet.records is None and quiet.failing_ids == (test_id,) and quiet.cwd == quiet_cwd != str(repo)
+    assert any(arg.startswith("--junitxml=") for arg in record_argv)
+    assert recorded.records is not None and not recorded.records.readable

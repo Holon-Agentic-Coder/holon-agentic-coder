@@ -9,6 +9,11 @@ from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.resolver_result import TEST_RUN_ENTRY_SOURCES, TEST_RUNS_KEY
 from sandbox_executor.review_target import ReviewTarget
 
+# why: GitHub refuses a comment body above 65,536 characters, so a long list stops early and states what it left out.
+_COMMENT_CHARS = 60_000
+_REFUSED_HEADING = "Refused (blocked):"
+_LEFT_OUT = "- and {} more, left out to keep this comment within the size limit"
+
 
 def _valid_names(raw: Any) -> list[str]:
     if not isinstance(raw, (list, tuple)):
@@ -23,13 +28,32 @@ def _extract_resolver_failure_verdicts(test_run: Mapping[str, Any]) -> tuple[tup
     cleared: dict[str, None] = {}
     refused: dict[str, None] = {}
     for entry in entries:
-        if not isinstance(entry, Mapping) or entry.get("source") not in TEST_RUN_ENTRY_SOURCES:
+        if not isinstance(entry, Mapping):
+            continue
+        # why: a verdict reached before any re-run arrives on an entry with no source, because it stands for no run.
+        if "source" in entry and entry["source"] not in TEST_RUN_ENTRY_SOURCES:
             continue
         for name in _valid_names(entry.get("cleared_failures")):
             cleared.setdefault(name, None)
         for name in _valid_names(entry.get("refused_failures")):
             refused.setdefault(name, None)
     return tuple(sorted(cleared)), tuple(sorted(refused))
+
+
+def _name_lines(heading: str, names: Sequence[str], chars: int) -> list[str]:
+    if not names:
+        return []
+    lines = ["", heading, *(f"- `{name}`" for name in names)]
+    if sum(len(line) + 1 for line in lines) <= chars:
+        return lines
+    used = len(heading) + 2 + len(_LEFT_OUT.format(len(names))) + 1
+    kept = 2
+    for line in lines[2:]:
+        used += len(line) + 1
+        if used > chars:
+            break
+        kept += 1
+    return [*lines[:kept], _LEFT_OUT.format(len(lines) - kept)]
 
 
 def _render_resolver_failure_comment(
@@ -39,16 +63,13 @@ def _render_resolver_failure_comment(
     refused: Sequence[str],
 ) -> str:
     short_sha = head_sha[:12] if head_sha else "unknown"
-    lines = [f"**Resolver Pre-Push Test Failure Verdict (iteration {iteration}, `{short_sha}`)**"]
-    if cleared:
-        lines.append("")
-        lines.append("Cleared (let through):")
-        lines.extend(f"- `{name}`" for name in cleared)
-    if refused:
-        lines.append("")
-        lines.append("Refused (blocked):")
-        lines.extend(f"- `{name}`" for name in refused)
-    return "\n".join(lines)
+    title = f"**Resolver Pre-Push Test Failure Verdict (iteration {iteration}, `{short_sha}`)**"
+    room = _COMMENT_CHARS - len(title) - 1
+    # why: the refused names keep at least half of the room, and the cleared names take only what those leave.
+    kept_for_refused = sum(len(line) + 1 for line in _name_lines(_REFUSED_HEADING, refused, room // 2))
+    cleared_lines = _name_lines("Cleared (let through):", cleared, room - kept_for_refused)
+    refused_lines = _name_lines(_REFUSED_HEADING, refused, room - sum(len(line) + 1 for line in cleared_lines))
+    return "\n".join([title, *cleared_lines, *refused_lines])
 
 
 def _report_resolver_test_failures(

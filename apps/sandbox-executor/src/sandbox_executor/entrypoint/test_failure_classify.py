@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import glob
 import logging
 import os
 import posixpath
 import re
+import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Mapping
@@ -15,19 +18,14 @@ from sandbox_executor.entrypoint.base_snapshot import (
     NOT_RUN as NOT_RUN,
 )
 from sandbox_executor.entrypoint.base_snapshot import (
-    RERUN_COMMAND as RERUN_COMMAND,
-)
-from sandbox_executor.entrypoint.base_snapshot import (
-    BaseSnapshot as BaseSnapshot,
-)
-from sandbox_executor.entrypoint.base_snapshot import (
     RerunResult as RerunResult,
 )
 from sandbox_executor.entrypoint.base_snapshot import (
-    SessionRun as SessionRun,
+    _extract_snapshot as _extract_snapshot,
 )
 from sandbox_executor.entrypoint.base_snapshot import (
-    _extract_snapshot as _extract_snapshot,
+    _init_snapshot_git_repo,
+    _strip_git_repo_env,
 )
 from sandbox_executor.entrypoint.base_snapshot import (
     _merge_base as _merge_base,
@@ -36,13 +34,13 @@ from sandbox_executor.entrypoint.failure_comparison import (
     has_runner_setup_or_collection_error,
     records_match_base,
 )
+from sandbox_executor.entrypoint.failure_records import SessionRun as SessionRun
 from sandbox_executor.entrypoint.failure_records import extract_failing_ids, run_with_records
 from sandbox_executor.entrypoint.review_failure_detail import with_short_summary
 from sandbox_executor.entrypoint.test_failure_record import (
     IDENTITY_PREFIXES,
     excerpts_by_test,
     failure_signature,
-    normalise_tree_root,
 )
 from sandbox_executor.entrypoint.test_measurement import configured_timeout, run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import frozen_env
@@ -54,7 +52,20 @@ PYTEST_NO_TESTS_COLLECTED = 5
 PYTEST_USAGE_ERROR = 4
 # why: a selected id missing on the merged base means the test is new there, not failing, whatever the exit code.
 _PYTEST_NOT_FOUND = re.compile(r"^ERROR: not found: ", re.MULTILINE)
-_BASE_SNAPSHOT_PREFIX = re.compile(r"(?:/private)?/(?:tmp|var/folders)/(?:[^/\s]+/)*holon-test-base-[^/\s]*")
+# why: xdist start-up dominates for a handful of ids, and a serial run keeps each excerpt readable.
+RERUN_COMMAND = (
+    "uv",
+    "run",
+    "--no-sync",
+    "python",
+    "-m",
+    "pytest",
+    "-p",
+    "no:cacheprovider",
+    "-q",
+    "-rfE",
+    "--tb=short",
+)
 
 
 class FailureClass(StrEnum):
@@ -157,17 +168,60 @@ def rerun_ids_command(failing_ids: tuple[str, ...]) -> list[str]:
 
 
 def run_failing_ids(
-    failing_ids: tuple[str, ...], env: Mapping[str, str], cwd: str, session: SessionRun = run_in_process_group
+    failing_ids: tuple[str, ...],
+    env: Mapping[str, str],
+    cwd: str,
+    session: SessionRun = run_in_process_group,
+    *,
+    records: bool = False,
 ) -> RerunResult:
     started = time.monotonic()
     try:
-        result, records = run_with_records(failing_ids, env, cwd, session, configured_timeout())
+        if records:
+            result, run_records = run_with_records(failing_ids, env, cwd, session, configured_timeout())
+        else:
+            result, run_records = session(rerun_ids_command(failing_ids), cwd, configured_timeout(), env), None
     except (OSError, subprocess.SubprocessError):
         return replace(NOT_RUN, seconds=time.monotonic() - started)
     seconds = time.monotonic() - started
     output = "\n".join(part for part in (result.stdout, result.stderr) if part)
     ids = extract_failing_ids(output)
-    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds, cwd, cwd, records)
+    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds, cwd, run_records)
+
+
+class BaseSnapshot:
+    def __init__(
+        self, workspace: str, target_ref: str, session: SessionRun = run_in_process_group, *, records: bool = False
+    ) -> None:
+        self.workspace = workspace
+        self.target_ref = target_ref
+        self._session = session
+        self._records = records
+
+    def environment(self, root: str) -> dict[str, str]:
+        # why: isolate git init/add/commit, uv, python -m pytest, and test/fixture git/uv subprocesses in snapshot cwd.
+        env = _strip_git_repo_env(frozen_env(cwd=self.workspace))
+        env.setdefault("UV_PROJECT_ENVIRONMENT", os.path.join(self.workspace, ".venv"))
+        env["PYTHONPATH"] = os.pathsep.join(sorted(glob.glob(os.path.join(root, "apps", "*", "src"))))
+        return env
+
+    def __call__(self, failing_ids: tuple[str, ...]) -> RerunResult:
+        commit = _merge_base(self.workspace, self.target_ref)
+        if commit is None:
+            return NOT_RUN
+        root = tempfile.mkdtemp(prefix="holon-test-base-")
+        try:
+            if not _extract_snapshot(self.workspace, commit, root):
+                return NOT_RUN
+            env = self.environment(root)
+            if not _init_snapshot_git_repo(root, env):
+                return NOT_RUN
+            return run_failing_ids(failing_ids, env, root, self._session, records=self._records)
+        except (OSError, subprocess.SubprocessError, tarfile.TarError, RuntimeError) as exc:
+            logger.warning("Baseline failing-id rerun for %s failed (%s)", self.target_ref, type(exc).__name__)
+            return NOT_RUN
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 def file_of_test_node(node_id: str) -> str | None:
@@ -204,24 +258,14 @@ def failing_files_untouched(failing_ids: tuple[str, ...], changed_paths: frozens
     return True
 
 
-def _normalised_output(result: RerunResult, root: str, *, fallback_snapshot: bool = False) -> str:
-    if root:
-        return normalise_tree_root(result.output, root)
-    if fallback_snapshot:
-        return _BASE_SNAPSHOT_PREFIX.sub("<repo>", result.output)
-    return result.output
-
-
-def signatures_match_base(failing_ids: tuple[str, ...], diagnosis: Diagnosis | None, *, workspace: str = "") -> bool:
+def signatures_match_base(failing_ids: tuple[str, ...], diagnosis: Diagnosis | None) -> bool:
     if not failing_ids or diagnosis is None:
         return False
     same_env, base = diagnosis.same_env, diagnosis.base
     if not same_env.ran or same_env.passed or not base.ran or base.passed:
         return False
-    same_output = _normalised_output(same_env, same_env.cwd or workspace)
-    base_output = _normalised_output(base, base.cwd, fallback_snapshot=True)
-    same_excerpts = excerpts_by_test(same_output, failing_ids)
-    base_excerpts = excerpts_by_test(base_output, failing_ids)
+    same_excerpts = excerpts_by_test(same_env.output, failing_ids)
+    base_excerpts = excerpts_by_test(base.output, failing_ids)
     if any(not same_excerpts.get(test_id) or not base_excerpts.get(test_id) for test_id in failing_ids):
         return False
     return failure_signature(failing_ids, same_excerpts) == failure_signature(failing_ids, base_excerpts)
@@ -244,7 +288,7 @@ def pre_existing_refusal_reason(
         or not set(failing_ids) <= set(diagnosis.base.failing_ids)
     ):
         return "tests did not all fail on the base"
-    if not records_match_base(failing_ids, diagnosis.same_env, diagnosis.base, workspace=workspace):
+    if not records_match_base(failing_ids, diagnosis.same_env, diagnosis.base):
         return "failure records differ from the base"
     changed_paths = changed_paths_since_merge_base(workspace, target_ref)
     if changed_paths is None:
@@ -261,13 +305,13 @@ def pre_existing_untouched(
     failing_ids: tuple[str, ...],
     diagnosis: Diagnosis | None,
 ) -> bool:
-    # why: unchanged classification unit tests construct synthetic RerunResult objects without runner records.
+    # why: a re-run that asked for no runner record carries none; a record run always carries one, unreadable or not.
     if diagnosis is not None and diagnosis.same_env.records is None and diagnosis.base.records is None:
         if classification != FailureClass.PRE_EXISTING or not failing_ids:
             return False
         if not diagnosis.base.ran or diagnosis.base.passed or not set(failing_ids) <= set(diagnosis.base.failing_ids):
             return False
-        if not signatures_match_base(failing_ids, diagnosis, workspace=workspace):
+        if not signatures_match_base(failing_ids, diagnosis):
             return False
         changed_paths = changed_paths_since_merge_base(workspace, target_ref)
         return changed_paths is not None and failing_files_untouched(failing_ids, changed_paths)

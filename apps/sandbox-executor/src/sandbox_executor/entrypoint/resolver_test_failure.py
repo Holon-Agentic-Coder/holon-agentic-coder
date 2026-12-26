@@ -67,8 +67,9 @@ def _default_resolver_failure_loop(
     branch = _git_output(repo_dir, "rev-parse", "--abbrev-ref", "HEAD")
     ports = LoopPorts(
         run_selection=run_selection or functools.partial(measure_selection, repo_dir),
-        rerun_ids=functools.partial(run_failing_ids, cwd=repo_dir),
-        base_rerun=BaseSnapshot(repo_dir, env_value("HOLON_TARGET_BRANCH") or "main"),
+        # why: both sides run the one record command, so the comparison reads two runner records of the same shape.
+        rerun_ids=functools.partial(run_failing_ids, cwd=repo_dir, records=True),
+        base_rerun=BaseSnapshot(repo_dir, env_value("HOLON_TARGET_BRANCH") or "main", records=True),
         record=functools.partial(
             record_test_failure,
             os.path.join(repo_dir, *LEDGER_RELPATH),
@@ -155,7 +156,8 @@ def _pre_existing_refusal(
 
 def _flaky_serial_fallback(repo_dir: str, outcome: LoopOutcome, verdict: ResolverTestVerdict) -> ResolverTestVerdict:
     rerun = _bounded_rerun(repo_dir, outcome.failing_ids)
-    runs = (*verdict.test_runs, *_serial_rerun_entries(rerun))
+    # why: the refused verdict already put its names on its entries, and a failure is either cleared or refused.
+    runs = (*outcome.test_runs, *_serial_rerun_entries(rerun))
     note = _classification_note(outcome)
     if _rerun_cleared(rerun):
         return ResolverTestVerdict(
@@ -203,18 +205,18 @@ def _loop_verdict(
 def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str], selection: dict[str, Any]) -> ResolverTestVerdict:
     output = "\n".join(part for part in (result.stdout, result.stderr) if part)
     failed = extract_failing_ids(output)
-    crash_rerun = _crash_only_rerun(repo_dir, failed, output) if result.returncode == 1 else None
+    if not initial_session_clearable(result.returncode, output, failed):
+        return ResolverTestVerdict(
+            False,
+            "Pre-existing clearing refused: initial test session did not end with explained test failures.",
+            test_runs=with_failure_verdict((), refused=failed),
+        )
+    crash_rerun = _crash_only_rerun(repo_dir, failed, output)
     if _rerun_cleared(crash_rerun):
         return ResolverTestVerdict(
             True,
             f"Serial rerun passed for xdist worker crashes: {_format_failure_names(failed)}.",
             test_runs=with_failure_verdict(_serial_rerun_entries(crash_rerun), cleared=failed),
-        )
-    if not initial_session_clearable(result.returncode, output, failed):
-        return ResolverTestVerdict(
-            False,
-            "Pre-existing clearing refused: initial test session did not end with explained test failures.",
-            test_runs=with_failure_verdict(_serial_rerun_entries(crash_rerun), refused=failed),
         )
     diagnosed = _diagnosis_outcome(repo_dir, result, output, selection)
     if diagnosed is None:

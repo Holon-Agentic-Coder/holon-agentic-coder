@@ -66,7 +66,7 @@ def initial_session_clearable(exit_code: int, output: str, failing_ids: tuple[st
 
 def has_runner_setup_or_collection_error(records: RunRecords | None, output: str) -> bool:
     if records is not None:
-        if records.errors > 0:
+        if not records.readable or records.errors > 0:
             return True
         return any(rec.outcome == "error" or rec.phase in ("setup", "teardown", "collect") for rec in records.records)
     clean = _ANSI.sub("", output)
@@ -80,7 +80,7 @@ def has_runner_setup_or_collection_error(records: RunRecords | None, output: str
 def _indexed_failed_call_records(
     records: RunRecords | None, expected_keys: set[tuple[str, str]]
 ) -> dict[tuple[str, str], TestFailureRecord] | None:
-    if records is None or records.errors != 0 or records.skipped != 0:
+    if records is None or not records.readable or records.errors != 0 or records.skipped != 0:
         return None
     if records.tests != len(expected_keys) or records.failures != len(expected_keys):
         return None
@@ -108,7 +108,7 @@ def _normalised_record_fields(record: TestFailureRecord, root: str) -> tuple[str
     )
 
 
-def records_match_base(failing_ids: tuple[str, ...], same_env: Any, base: Any, *, workspace: str = "") -> bool:
+def records_match_base(failing_ids: tuple[str, ...], same_env: Any, base: Any) -> bool:
     if not failing_ids or same_env is None or base is None:
         return False
     if not same_env.ran or same_env.passed or same_env.exit_code != 1:
@@ -123,9 +123,7 @@ def records_match_base(failing_ids: tuple[str, ...], same_env: Any, base: Any, *
     base_map = _indexed_failed_call_records(base.records, expected_keys)
     if same_map is None or base_map is None:
         return False
-    same_root = same_env.root or same_env.cwd or workspace
-    base_root = base.root or base.cwd
     return all(
-        _normalised_record_fields(same_map[key], same_root) == _normalised_record_fields(base_map[key], base_root)
+        _normalised_record_fields(same_map[key], same_env.cwd) == _normalised_record_fields(base_map[key], base.cwd)
         for key in expected_keys
     )

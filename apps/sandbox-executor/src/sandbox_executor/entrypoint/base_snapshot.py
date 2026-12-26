@@ -1,31 +1,18 @@
 from __future__ import annotations
 
-import glob
 import logging
 import os
 import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
-import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
-from sandbox_executor.entrypoint.failure_records import (
-    RERUN_BASE_COMMAND,
-    RunRecords,
-    SessionRun,
-    extract_failing_ids,
-    run_with_records,
-)
-from sandbox_executor.entrypoint.test_measurement import configured_timeout, run_in_process_group
-from sandbox_executor.entrypoint.uv_lock import frozen_env
+from sandbox_executor.entrypoint.failure_records import RunRecords
 from sandbox_executor.git import run_git
 
 logger = logging.getLogger(__name__)
-
-RERUN_COMMAND = RERUN_BASE_COMMAND
 
 _GIT_REPO_ENV_NAMES = (
     "GIT_DIR",
@@ -46,7 +33,6 @@ class RerunResult:
     exit_code: int = 0
     seconds: float | None = field(default=None, compare=False)
     cwd: str = field(default="", compare=False)
-    root: str = field(default="", compare=False)
     records: RunRecords | None = field(default=None, compare=False)
 
 
@@ -127,52 +113,3 @@ def _init_snapshot_git_repo(root: str, env: Mapping[str, str]) -> bool:
             logger.warning("Baseline snapshot git %s failed: %s", command[1], res.stderr.strip())
             return False
     return True
-
-
-def _run_in_snapshot(
-    failing_ids: tuple[str, ...], env: Mapping[str, str], root: str, session: SessionRun
-) -> RerunResult:
-    started = time.monotonic()
-    try:
-        result, records = run_with_records(failing_ids, env, root, session, configured_timeout())
-    except (OSError, subprocess.SubprocessError):
-        return replace(NOT_RUN, seconds=time.monotonic() - started)
-    seconds = time.monotonic() - started
-    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
-    ids = extract_failing_ids(output)
-    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds, root, root, records)
-
-
-class BaseSnapshot:
-    def __init__(self, workspace: str, target_ref: str, session: SessionRun = run_in_process_group) -> None:
-        self.workspace = workspace
-        self.target_ref = target_ref
-        self._session = session
-
-    def environment(self, root: str) -> dict[str, str]:
-        # why: isolate git init/add/commit, uv, python -m pytest, and test/fixture git/uv subprocesses in snapshot cwd.
-        env = _strip_git_repo_env(frozen_env(cwd=self.workspace))
-        env.setdefault("UV_PROJECT_ENVIRONMENT", os.path.join(self.workspace, ".venv"))
-        env["PYTHONPATH"] = os.pathsep.join(sorted(glob.glob(os.path.join(root, "apps", "*", "src"))))
-        return env
-
-    def __call__(self, failing_ids: tuple[str, ...]) -> RerunResult:
-        commit = _merge_base(self.workspace, self.target_ref)
-        if commit is None:
-            return NOT_RUN
-        root = tempfile.mkdtemp(prefix="holon-test-base-")
-        # why: callers in tests monkeypatch _extract_snapshot on test_failure_classify; look it up without a cycle.
-        classify_mod = sys.modules.get("sandbox_executor.entrypoint.test_failure_classify")
-        extractor = getattr(classify_mod, "_extract_snapshot", _extract_snapshot)
-        try:
-            if not extractor(self.workspace, commit, root):
-                return NOT_RUN
-            env = self.environment(root)
-            if not _init_snapshot_git_repo(root, env):
-                return NOT_RUN
-            return _run_in_snapshot(failing_ids, env, root, self._session)
-        except (OSError, subprocess.SubprocessError, tarfile.TarError, RuntimeError) as exc:
-            logger.warning("Baseline failing-id rerun for %s failed (%s)", self.target_ref, type(exc).__name__)
-            return NOT_RUN
-        finally:
-            shutil.rmtree(root, ignore_errors=True)

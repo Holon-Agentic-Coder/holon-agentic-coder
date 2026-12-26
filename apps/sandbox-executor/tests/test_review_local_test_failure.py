@@ -4,7 +4,12 @@ import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
-from sandbox_executor.entrypoint.failure_records import RunRecords, TestFailureRecord, expected_record_key
+from sandbox_executor.entrypoint.failure_records import (
+    UNREADABLE_RECORDS,
+    RunRecords,
+    TestFailureRecord,
+    expected_record_key,
+)
 from sandbox_executor.entrypoint.test_failure_classify import (
     Diagnosis,
     FailureClass,
@@ -195,3 +200,19 @@ def test_review_local_test_path_blocks_unreadable_records_via_test_failure_loop(
     assert outcome.classification == FailureClass.PRE_EXISTING.value
     assert not pre_existing_untouched(str(repo), "main", outcome.classification, outcome.failing_ids, outcome.diagnosis)
     assert head_pre_existing_ids(str(repo), loop, outcome, pre_existing_untouched) == ()
+
+
+def test_equal_printed_text_clears_a_run_without_records_and_never_a_record_run_that_is_unreadable(
+    tmp_path: Path,
+) -> None:
+    repo = _feature_repo(tmp_path)
+    test_id = "tests/test_a.py::test_alpha"
+    output = f"___ test_alpha ___\nE   assert False\nFAILED {test_id} - assert False\n1 failed in 0.1s"
+
+    def untouched(records: RunRecords | None) -> bool:
+        rerun = RerunResult(passed=False, failing_ids=(test_id,), exit_code=1, output=output, records=records)
+        diagnosis = Diagnosis(FailureClass.PRE_EXISTING, same_env=rerun, base=rerun, base_check="failed")
+        return pre_existing_untouched(str(repo), "main", FailureClass.PRE_EXISTING.value, (test_id,), diagnosis)
+
+    assert untouched(None)
+    assert not untouched(UNREADABLE_RECORDS)

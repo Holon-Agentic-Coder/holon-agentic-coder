@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import time
 from collections.abc import Generator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from sandbox_executor.flow.context import FlowContext
@@ -177,10 +177,30 @@ def _reported_entry_runs(
     return [run for run in runs if run is not None]
 
 
+def _with_names_of_no_run(owner: _StartedTestRun | None, reported: Mapping[str, Any]) -> _StartedTestRun | None:
+    entries = reported.get(TEST_RUNS_KEY)
+    # why: a verdict reached before any re-run arrives on an entry with no source, and it adds no run: the owner's
+    # why: own run is the one that failed, so its row names what was let through and what was refused.
+    unattached = [
+        entry
+        for entry in (entries if isinstance(entries, (list, tuple)) else ())
+        if isinstance(entry, Mapping) and "source" not in entry
+    ]
+    if owner is None or not unattached:
+        return owner
+    cleared = (name for entry in unattached for name in _recorded_failure_names(entry.get("cleared_failures")))
+    refused = (name for entry in unattached for name in _recorded_failure_names(entry.get("refused_failures")))
+    return replace(
+        owner,
+        cleared_failures=tuple(dict.fromkeys((*owner.cleared_failures, *cleared))),
+        refused_failures=tuple(dict.fromkeys((*owner.refused_failures, *refused))),
+    )
+
+
 def _note_reported_test_runs(
     context: FlowContext, owner_source: str, reported: Mapping[str, Any], iteration: int | None = None
 ) -> None:
-    _note_test_run(context, _started_test_run(owner_source, reported, iteration))
+    _note_test_run(context, _with_names_of_no_run(_started_test_run(owner_source, reported, iteration), reported))
     for run in _reported_entry_runs(owner_source, reported, iteration):
         _note_test_run(context, run)
 

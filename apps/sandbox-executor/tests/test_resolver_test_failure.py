@@ -14,7 +14,12 @@ from sandbox_executor.entrypoint import (
     review_loop_verify,
     test_failure_classify,
 )
-from sandbox_executor.entrypoint.failure_records import RunRecords, TestFailureRecord, expected_record_key
+from sandbox_executor.entrypoint.failure_records import (
+    RECORD_RERUN_COMMAND,
+    RunRecords,
+    TestFailureRecord,
+    expected_record_key,
+)
 from sandbox_executor.entrypoint.targeted_test_mode import ReviewTestRun
 from sandbox_executor.entrypoint.test_failure_classify import RERUN_COMMAND, RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailureLoop
@@ -105,7 +110,9 @@ def test_diagnose_resolver_failure_still_returns_the_classification_note(tmp_pat
     assert note == "Test failure classification: introduced; ledger rows: ACT-1."
 
 
-def test_the_default_serial_rerun_runs_serial_pytest_under_the_frozen_env(tmp_path: Path, monkeypatch) -> None:
+def test_the_serial_rerun_keeps_the_quiet_command_and_the_loop_reruns_with_the_record_command(
+    tmp_path: Path, monkeypatch
+) -> None:
     (tmp_path / "uv.lock").write_text("")
     launches: list[tuple[list[str], str, dict]] = []
 
@@ -119,13 +126,17 @@ def test_the_default_serial_rerun_runs_serial_pytest_under_the_frozen_env(tmp_pa
     result = resolver_test_failure._default_resolver_serial_rerun(str(tmp_path), (ALPHA,))
 
     [(argv, cwd, env)] = launches
-    assert argv[: len(RERUN_COMMAND)] == list(RERUN_COMMAND)
-    assert any(arg.startswith("--junitxml=") for arg in argv)
-    assert argv[-1] == ALPHA
+    assert argv == [*RERUN_COMMAND, ALPHA]
     assert "-n" not in argv
     assert cwd == str(tmp_path)
     assert env["UV_FROZEN"] == "1"
-    assert result.passed and result.ran
+    assert result.passed and result.ran and result.records is None
+
+    compared = resolver_test_failure._default_resolver_failure_loop(str(tmp_path)).ports.rerun_ids((ALPHA,), {})
+    *record_command, record_flag, record_id = launches[-1][0]
+    assert record_command == list(RECORD_RERUN_COMMAND)
+    assert record_flag.startswith("--junitxml=") and record_id == ALPHA
+    assert compared.records is not None and not compared.records.readable
 
 
 CRASH_OUTPUT = f"{FAILING_OUTPUT}\n[gw0] node down: worker 'gw0' crashed while running '{ALPHA}'"
@@ -153,7 +164,35 @@ def test_a_crash_only_serial_rerun_is_reported_as_its_own_entry(tmp_path: Path, 
     )
 
 
-def test_diagnosis_reruns_block_flaky_when_selection_does_not_pass(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "session_end",
+    [
+        "2 failed, 1 passed in 0.1s",
+        "1 failed, 1 error in 0.1s",
+        "!!!!!!!! _pytest.outcomes.Exit: stop !!!!!!!!\n1 failed, 2 passed in 0.1s",
+        "",
+    ],
+    ids=["unnamed_failure", "unnamed_error", "pytest_exit", "missing_footer"],
+)
+def test_a_worker_crash_in_an_unexplained_session_starts_no_rerun_and_adds_no_run_entry(
+    tmp_path: Path, monkeypatch, session_end: str
+) -> None:
+    monkeypatch.setattr(
+        resolver_test_failure,
+        "resolver_serial_rerun",
+        lambda _repo, _ids: (_ for _ in ()).throw(AssertionError("no serial re-run expected")),
+    )
+    crash = f"FAILED {ALPHA} - assert 1 == 2\n[gw0] node down: worker 'gw0' crashed while running '{ALPHA}'"
+    run = subprocess.CompletedProcess(["uv"], 1, stdout=f"{crash}\n{session_end}", stderr="")
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(tmp_path), run)
+
+    assert not verdict.cleared
+    assert "initial test session did not end with explained test failures" in verdict.note
+    assert verdict.test_runs == ({"refused_failures": [ALPHA]},)
+
+
+def _install_flaky_then_failing_loop(monkeypatch) -> None:
     passed_then_failed = [RerunResult(passed=True, seconds=1.5), RerunResult(passed=False, seconds=2.5)]
 
     def loop(_repo_dir: str) -> TestFailureLoop:
@@ -168,6 +207,29 @@ def test_diagnosis_reruns_block_flaky_when_selection_does_not_pass(tmp_path: Pat
         )
 
     monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", loop)
+
+
+def test_a_flaky_serial_fallback_clear_names_the_failure_as_cleared_and_never_as_refused(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _install_flaky_then_failing_loop(monkeypatch)
+    monkeypatch.setattr(
+        resolver_test_failure, "resolver_serial_rerun", lambda _repo, _ids: RerunResult(passed=True, seconds=2.0)
+    )
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(tmp_path), FAILING_RUN)
+
+    assert verdict.cleared
+    assert [(entry["source"], entry.get("cleared_failures")) for entry in verdict.test_runs] == [
+        ("rerun_same_env", None),
+        ("flaky_rerun", None),
+        ("serial_rerun", [ALPHA]),
+    ]
+    assert all("refused_failures" not in entry for entry in verdict.test_runs)
+
+
+def test_diagnosis_reruns_block_flaky_when_selection_does_not_pass(tmp_path: Path, monkeypatch) -> None:
+    _install_flaky_then_failing_loop(monkeypatch)
     monkeypatch.setattr(
         resolver_test_failure,
         "resolver_serial_rerun",
@@ -275,7 +337,6 @@ def _scan_rerun(message: str, root: str, text: str = "") -> RerunResult:
         exit_code=1,
         output=_scan_output(message),
         cwd=root,
-        root=root,
         records=records,
     )
 

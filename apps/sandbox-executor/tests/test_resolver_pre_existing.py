@@ -59,7 +59,6 @@ def _rerun(failures: list[tuple[str, str]], *, root: str = "") -> RerunResult:
         exit_code=1,
         output=_pytest_output(failures),
         cwd=root,
-        root=root,
         records=_records_for(failures),
     )
 

@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-RERUN_BASE_COMMAND = (
+RECORD_RERUN_COMMAND = (
     "uv",
     "run",
     "--no-sync",
@@ -56,10 +56,14 @@ class RunRecords:
     errors: int
     skipped: int
     records: tuple[TestFailureRecord, ...]
+    readable: bool = True
+
+
+UNREADABLE_RECORDS = RunRecords(0, 0, 0, 0, (), readable=False)
 
 
 def rerun_command_with_records(failing_ids: tuple[str, ...], record_path: str) -> list[str]:
-    return [*RERUN_BASE_COMMAND, f"--junitxml={record_path}", *failing_ids]
+    return [*RECORD_RERUN_COMMAND, f"--junitxml={record_path}", *failing_ids]
 
 
 def _error_phase(message: str) -> str:
@@ -149,12 +153,12 @@ def run_with_records(
     cwd: str,
     session: SessionRun,
     timeout: float,
-) -> tuple[subprocess.CompletedProcess[str], RunRecords | None]:
+) -> tuple[subprocess.CompletedProcess[str], RunRecords]:
     record_dir = tempfile.mkdtemp(prefix="holon-junit-")
     record_path = os.path.join(record_dir, "results.xml")
     try:
         result = session(rerun_command_with_records(failing_ids, record_path), cwd, timeout, env)
-        return result, parse_junit_records(record_path)
+        return result, parse_junit_records(record_path) or UNREADABLE_RECORDS
     finally:
         shutil.rmtree(record_dir, ignore_errors=True)
 
@@ -177,17 +181,6 @@ def _is_valid_node_id(candidate: str) -> bool:
     return candidate.endswith(".py") and ":" not in candidate and " " not in candidate
 
 
-def _summary_section_lines(lines: list[str]) -> list[str] | None:
-    start = next((idx for idx, line in enumerate(lines) if _SUMMARY_BANNER.match(line.strip())), None)
-    if start is None:
-        return None
-    end = next(
-        (idx for idx in range(start + 1, len(lines)) if lines[idx].strip().startswith("===")),
-        len(lines),
-    )
-    return lines[start + 1 : end]
-
-
 def _lines_outside_captured_sections(lines: list[str]) -> list[str]:
     kept: list[str] = []
     in_captured = False
@@ -203,12 +196,23 @@ def _lines_outside_captured_sections(lines: list[str]) -> list[str]:
     return kept
 
 
+def _last_summary_section_lines(lines: list[str]) -> list[str] | None:
+    # why: a failing test can print a summary banner of its own; pytest writes the real one after every test's output.
+    start = next((idx for idx in reversed(range(len(lines))) if _SUMMARY_BANNER.match(lines[idx].strip())), None)
+    if start is None:
+        return None
+    end = next(
+        (idx for idx in range(start + 1, len(lines)) if lines[idx].strip().startswith("===")),
+        len(lines),
+    )
+    return lines[start + 1 : end]
+
+
 def extract_failing_ids(output: str) -> tuple[str, ...]:
-    lines = _ANSI.sub("", output).splitlines()
-    summary = _summary_section_lines(lines)
-    scan_lines = summary if summary is not None else _lines_outside_captured_sections(lines)
+    reported = _lines_outside_captured_sections(_ANSI.sub("", output).splitlines())
+    summary = _last_summary_section_lines(reported)
     ids: dict[str, None] = {}
-    for line in scan_lines:
+    for line in reported if summary is None else summary:
         match = _OUTCOME_LINE.match(line.strip())
         if not match:
             continue

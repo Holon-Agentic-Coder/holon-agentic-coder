@@ -37,6 +37,20 @@ from sandbox_executor.quota_park import (
 )
 
 _DEFAULT_LIMIT_CLOCK = LimitClock()
+_UNSAFE_RETRY = "unsafe_retry"
+
+
+def _halt_message(halt: _CalibrateAccountLimitHalt) -> str:
+    if not halt.unsafe_retry:
+        return _halt_line(FlowStage.CALIBRATE, halt.decision, halt.max_wait_seconds)
+    runner = f"{halt.record.get('exhausted_agent')} / {halt.record.get('exhausted_model')}"
+    resume_after = halt.record.get("resume_after")
+    resume = f"resume with holon flow --checkpoint <the flow checkpoint> --from-stage {FlowStage.CALIBRATE.value}"
+    return (
+        f"Usage limit: {runner} is out of quota on stage {FlowStage.CALIBRATE.value} (resets {resume_after}), "
+        "but the calibration attempt left a report change or a new /calibrated commit so it is not safe to wait "
+        f"and retry automatically; halting. After resolving or after the reset, {resume}."
+    )
 
 
 class _CalibrateAccountLimitHalt(Exception):
@@ -52,7 +66,7 @@ class _CalibrateAccountLimitHalt(Exception):
         self.decision = decision
         self.max_wait_seconds = max_wait_seconds
         self.unsafe_retry = unsafe_retry
-        super().__init__(_halt_line(FlowStage.CALIBRATE, decision, max_wait_seconds))
+        super().__init__(_halt_message(self))
 
 
 @dataclass
@@ -143,6 +157,8 @@ def _wrap_account_limit(
             except _CalibrateAccountLimitError as exc:
                 controller.handle_account_limit(exc.failure, retry_safe, raw_error=str(exc.original))
                 before_retry(len(controller.waited_resets))
+                if context.model and "evaluating_model" in kwargs:
+                    kwargs["evaluating_model"] = context.model
 
     return run
 
@@ -158,8 +174,12 @@ def _halt_calibration_on_account_limit(
     context.calibrated_branch = None
     payload: dict[str, Any] = {}
     attach_record(payload, halt.record, context.log)
-    payload[LIMIT_WAIT_KEY] = _limit_marker(halt.decision, halt.max_wait_seconds)
-    halt_line = _halt_line(FlowStage.CALIBRATE, halt.decision, halt.max_wait_seconds)
+    payload[LIMIT_WAIT_KEY] = (
+        {"status": _UNSAFE_RETRY, "resume_after": halt.record.get("resume_after")}
+        if halt.unsafe_retry
+        else _limit_marker(halt.decision, halt.max_wait_seconds)
+    )
+    halt_line = _halt_message(halt)
     context.log(halt_line)
     result = StageResult(
         stage=FlowStage.CALIBRATE,

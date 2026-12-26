@@ -44,7 +44,7 @@ _CLOCK_RE = re.compile(
     rf"|(?P<weekday>{_WEEKDAY_NAMES_PATTERN})\.?"
     r")(?:,\s*|\s+))?"
     r"(?:at\s+)?(?P<hour>\d{1,2})(?!\d)(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?"
-    rf"(?:\s*\((?P<paren_zone>[A-Za-z][A-Za-z0-9_/+-]*)\)|\s+(?P<bare_zone>{_BARE_ZONE_PATTERN}))?",
+    rf"(?:[ \t]*\((?P<paren_zone>[A-Za-z][A-Za-z0-9_/+-]*)\)|[ \t]+(?P<bare_zone>{_BARE_ZONE_PATTERN}))?",
     re.IGNORECASE,
 )
 

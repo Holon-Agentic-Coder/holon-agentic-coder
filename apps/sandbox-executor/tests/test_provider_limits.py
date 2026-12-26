@@ -95,6 +95,20 @@ def test_an_unreadable_zone_reports_unknown_and_no_reset_time():
     assert parse_reset_time("You've hit your session limit - resets 5:40pm (Mars/Olympus_Mons)", NOW) is None
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "You've hit your session limit - resets 5:40pm\nERROR: request failed",
+        "You've hit your session limit - resets 5:40pm\n(INFO) retrying",
+    ],
+)
+def test_uppercase_token_on_following_line_is_not_parsed_as_timezone(text):
+    detail = provider_limits.parse_reset_time_detail(text, NOW)
+
+    assert detail.unknown_zone is None
+    assert detail.reset_at == datetime(2026, 12, 1, 17, 40, tzinfo=UTC)
+
+
 def test_a_dated_reset_already_past_this_year_is_next_year():
     reset_at = parse_reset_time("You've hit your org's monthly spend limit. Resets Nov 7, 7pm (UTC)", NOW)
 

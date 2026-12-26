@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from sandbox_executor.claude_json_output import decode_claude_json_output
 from sandbox_executor.preflight import PreflightStatus
@@ -13,7 +14,9 @@ from sandbox_executor.preflight_output import matching_statuses
 from sandbox_executor.provider_limits import last_lines, limit_stop_of_turn
 from sandbox_executor.provider_limits import parse_reset_time as parse_reset_time
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.turns import TurnResult
+
+if TYPE_CHECKING:
+    from sandbox_executor.turns import TurnResult
 
 EXCERPT_CHARS = 600
 EXCERPT_LINES = 8

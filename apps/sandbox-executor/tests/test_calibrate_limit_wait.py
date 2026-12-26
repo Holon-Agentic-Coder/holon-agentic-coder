@@ -194,3 +194,57 @@ def test_model_limit_in_calibration_still_steps_down_without_waiting(
     assert sleeps == []
     assert seen_models == ["claude-fable-5-2", "claude-opus-5-6"]
     assert ctx.model == "claude-opus-5-6"
+
+
+def test_account_limit_unsafe_retry_halts_without_waiting_status_or_no_reset_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _setup_context(tmp_path)
+    sleeps: list[float] = []
+    monkeypatch.setattr(calibrate_limit_wait, "_DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
+
+    def fake_run_calibrate(**_kwargs: Any) -> _FakeReport:
+        _write_calibration_report(tmp_path)
+        raise RuntimeError("You've hit your session limit - resets in 20 minutes")
+
+    patch_stage5_calibration(monkeypatch, fake_run_calibrate, lambda *a, **k: [])
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=3600)):
+        halted = run_calibrate_stage(ctx)
+
+    assert halted.status == StageStatus.FAILED
+    assert sleeps == []
+    assert halted.payload[QUOTA_PARK_KEY]["status"] == PARKED_QUOTA
+    assert halted.payload[LIMIT_WAIT_KEY]["status"] == calibrate_limit_wait._UNSAFE_RETRY
+    assert halted.payload[LIMIT_WAIT_KEY]["resume_after"] == "2026-12-01T06:21:00Z"
+    assert limit_parked_exit_code([halted]) is None
+    assert "named no reset time" not in (halted.error or "")
+    assert "2026-12-01T06:21:00Z" in (halted.error or "")
+    assert "not safe to wait" in (halted.error or "")
+    assert "--from-stage calibrate" in (halted.error or "")
+
+
+def test_account_limit_after_model_step_down_resumes_on_stepped_down_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ctx = _setup_context(tmp_path, model="claude-fable-5-2")
+    sleeps: list[float] = []
+    monkeypatch.setattr(calibrate_limit_wait, "_DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
+    seen_models: list[str] = []
+
+    def fake_run_calibrate(**kwargs: Any) -> _FakeReport:
+        seen_models.append(str(kwargs.get("evaluating_model")))
+        if len(seen_models) == 1:
+            raise RuntimeError("You've reached your Fable 5 limit. Run /usage-credits to continue")
+        if len(seen_models) == 2:
+            raise RuntimeError("You've hit your session limit - resets in 20 minutes")
+        return _write_calibration_report(tmp_path)
+
+    patch_stage5_calibration(monkeypatch, fake_run_calibrate, lambda *a, **k: [])
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=3600)):
+        result = run_calibrate_stage(ctx)
+
+    assert result.status == StageStatus.SUCCESS
+    assert len(sleeps) == 1
+    assert seen_models == ["claude-fable-5-2", "claude-opus-5-6", "claude-opus-5-6"]
+    assert ctx.model == "claude-opus-5-6"

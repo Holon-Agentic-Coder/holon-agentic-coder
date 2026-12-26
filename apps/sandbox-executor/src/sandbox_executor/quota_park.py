@@ -4,10 +4,12 @@ import re
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sandbox_executor.review_failure import ACCOUNT_WIDE_MARKER, FailureCause, classify_failure, describe
-from sandbox_executor.turns import TurnResult
+
+if TYPE_CHECKING:
+    from sandbox_executor.turns import TurnResult
 
 PAYLOAD_KEY = "quota_park"
 PARKED_QUOTA = "parked_quota"
@@ -111,16 +113,6 @@ def park_plan(
     log: Callable[[str], None],
 ) -> None:
     attach_record(payload, build_record(PLAN_STAGE, runner, stop, recorded_at), log)
-
-
-def park_calibrate(
-    payload: MutableMapping[str, Any],
-    runner: ExhaustedRunner,
-    stop: QuotaStop,
-    recorded_at: str,
-    log: Callable[[str], None],
-) -> None:
-    attach_record(payload, build_record(CALIBRATE_STAGE, runner, stop, recorded_at), log)
 
 
 def review_quota_stop(reviewers: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, Any], QuotaStop] | None:

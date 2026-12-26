@@ -6,15 +6,10 @@ import re
 import stat
 import subprocess
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from sandbox_executor.git_hook_reach import executable_hooks
-from sandbox_executor.git_index_entries import (
-    IndexEntry,
-    decoded_index_entries,
-    shared_index_oid,
-    staged_entries,
-)
+from sandbox_executor.git_index_entries import staged_entries
 from sandbox_executor.git_retry_state import GitRead, read_answer, read_listing
 
 # why: one git process answers every place and HEAD; git answers the redirecting variables here, so a record read
@@ -89,8 +84,6 @@ class IndexState:
     content: bytes | None
     shared_index: str
     object_id_bytes: int
-    shared_index_content: bytes | None = field(default=None, compare=False)
-    index_mtime_ns: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -235,25 +228,10 @@ def _digest(directories: Sequence[str], names: Sequence[str]) -> str:
     return hashlib.sha256(repr(states).encode("utf-8", "surrogateescape")).hexdigest()
 
 
-def _read_shared_index_content(beside_the_index: str, content: bytes | None, object_id_bytes: int) -> bytes | None:
-    if content is None:
-        return None
-    oid = shared_index_oid(content, object_id_bytes)
-    if oid is None:
-        return None
-    try:
-        with open(os.path.join(beside_the_index, f"{_SHARED_INDEX_PREFIX}{oid}"), "rb") as file:
-            return file.read()
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-
-
 def _index_state(places: RepositoryPlaces) -> IndexState:
-    index_mtime_ns: int | None = None
     try:
         with open(places.index_path, "rb") as file:
-            content: bytes | None = file.read()
-            index_mtime_ns = os.fstat(file.fileno()).st_mtime_ns
+            content = file.read()
     except (FileNotFoundError, NotADirectoryError):
         content = None
     beside_the_index = os.path.dirname(places.index_path)
@@ -262,23 +240,13 @@ def _index_state(places: RepositoryPlaces) -> IndexState:
     except (FileNotFoundError, NotADirectoryError):
         shared = []
     shared_index = _digest([beside_the_index], shared) if shared else ""
-    object_id_bytes = _OBJECT_ID_BYTES[places.object_format]
-    shared_content = _read_shared_index_content(beside_the_index, content, object_id_bytes)
-    return IndexState(content, shared_index, object_id_bytes, shared_content, index_mtime_ns)
+    return IndexState(content, shared_index, _OBJECT_ID_BYTES[places.object_format])
 
 
 def _entries(index: IndexState) -> tuple[bytes, ...] | None:
     if index.shared_index:
         return None
     return () if index.content is None else staged_entries(index.content, index.object_id_bytes)
-
-
-def index_entries(index: IndexState | None) -> list[IndexEntry] | None:
-    if index is None:
-        return None
-    if index.content is None:
-        return []
-    return decoded_index_entries(index.content, index.object_id_bytes, index.shared_index_content)
 
 
 def index_is_unchanged(before: IndexState | None, after: IndexState | None) -> bool:

@@ -84,7 +84,6 @@ _NO_KEY_MATCHED_EXIT = 1
 _KEY_END = "\n"
 _FILE_SYSTEM_MONITOR_KEY = "core.fsmonitor"
 _HOOK_KEY_PREFIX = "hook."
-_FILTER_KEY_PREFIX = "filter."
 _SWITCHED_OFF = frozenset({"", "false", "no", "off", "0"})
 
 
@@ -142,14 +141,11 @@ def _starts_a_file_system_monitor(configured: str) -> bool:
 @dataclass(frozen=True)
 class ConfiguredPrograms:
     holds_a_hook: bool
-    starts_a_file_system_monitor: bool
-    configured_filters: frozenset[str] | None
+    holds_a_work_tree_program: bool
 
 
-# why: an answer that cannot be read may hide a key of any kind
-_UNREADABLE_CONFIGURATION = ConfiguredPrograms(
-    holds_a_hook=True, starts_a_file_system_monitor=True, configured_filters=None
-)
+# why: an answer that cannot be read may hide a key of either kind
+_UNREADABLE_CONFIGURATION = ConfiguredPrograms(holds_a_hook=True, holds_a_work_tree_program=True)
 
 
 def configured_programs(read: GitRead, global_options: list[str]) -> ConfiguredPrograms:
@@ -162,9 +158,7 @@ def configured_programs(read: GitRead, global_options: list[str]) -> ConfiguredP
     keys = [entry.partition(_KEY_END)[0] for entry in configured]
     monitors = [entry for entry, key in zip(configured, keys, strict=True) if key == _FILE_SYSTEM_MONITOR_KEY]
     hook_keys = [key for key in keys if key.startswith(_HOOK_KEY_PREFIX)]
-    filter_names = frozenset(
-        key.removeprefix(_FILTER_KEY_PREFIX).rsplit(".", 1)[0] for key in keys if key.startswith(_FILTER_KEY_PREFIX)
-    )
+    holds_a_filter = len(configured) > len(monitors) + len(hook_keys)
     # why: git lists the values in the order it reads them and uses the last one
     starts_a_monitor = bool(monitors) and _starts_a_file_system_monitor(monitors[-1])
-    return ConfiguredPrograms(bool(hook_keys), starts_a_monitor, filter_names)
+    return ConfiguredPrograms(bool(hook_keys), holds_a_filter or starts_a_monitor)

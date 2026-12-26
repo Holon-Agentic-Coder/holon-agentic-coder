@@ -181,22 +181,6 @@ def options_with_next_argument(subcommand: str, arguments: Sequence[str]) -> Ite
         position += 2 if _takes_next_argument(subcommand, option) else 1
 
 
-def positional_arguments(subcommand: str, arguments: Sequence[str]) -> list[str]:
-    positionals: list[str] = []
-    position = 0
-    while position < len(arguments):
-        token = arguments[position]
-        if token == _END_OF_OPTIONS:
-            positionals.extend(arguments[position + 1 :])
-            break
-        if token.startswith("-") and token != "-":
-            position += 2 if _takes_next_argument(subcommand, token) else 1
-        else:
-            positionals.append(token)
-            position += 1
-    return positionals
-
-
 def _names_standard_input_as_file(subcommand: str, token: str, next_token: str) -> bool:
     option, assigned, value = token.partition("=")
     if resolve_long_option(subcommand, option) in _LONG_OPTIONS_NAMING_A_FILE:

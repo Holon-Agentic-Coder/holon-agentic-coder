@@ -1,19 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+import functools
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from sandbox_executor.git_caller_content import CommitPreRunContext, read_commit_pre_run_context
-from sandbox_executor.git_filter_reach import filter_could_run
 from sandbox_executor.git_hook_reach import configured_programs, hook_could_run
-from sandbox_executor.git_landed_commit import (
-    COMMIT_MESSAGE_READ,
-    NEWEST_HEAD_REFLOG_ENTRY_READ,
-    ObjectInventory,
-    commit_landed_status,
-    read_object_inventory,
-)
 from sandbox_executor.git_retry_record import (
+    SYMBOLIC_REF_PREFIX,
     RepositorySnapshot,
     index_is_unchanged,
     read_record,
@@ -26,27 +20,11 @@ from sandbox_executor.git_retry_state import (
     GitRead,
     SplitCommand,
     clone_destination,
+    read_listing,
     reader_rewrites_at_most_one_told_file,
     reads_standard_input,
     split_global_options,
 )
-
-__all__ = [
-    "COMMIT_MESSAGE_READ",
-    "CONFIGURED_PROGRAM_COULD_HAVE_RUN",
-    "FIRST_RUN_CHANGED",
-    "HOOK_COULD_HAVE_RUN",
-    "NEWEST_HEAD_REFLOG_ENTRY_READ",
-    "NOT_ON_THE_RETRY_LIST",
-    "OUTPUT_NOT_REWRITTEN",
-    "READ_IN_ANOTHER_PLACE",
-    "STANDARD_INPUT_NOT_HELD",
-    "UNREADABLE_PROOF",
-    "FirstRunRecord",
-    "RetryVerdict",
-    "decide_retry",
-    "record_before_first_run",
-]
 
 UNREADABLE_PROOF = "the proof could not be read"
 NOT_ON_THE_RETRY_LIST = "git {subcommand} is not on the retry list"
@@ -62,13 +40,27 @@ _ELIGIBLE_WRITERS = frozenset({"fetch", "commit", "add"})
 # why: a plain checkout may move a branch or overwrite files; only a detached checkout restarts cleanly
 _ELIGIBLE_CHECKOUT_OPTION = "--detach"
 
+# why: the reflog names what moved HEAD; a reset or a checkout by a hook writes another subject than a commit does
+NEWEST_HEAD_REFLOG_ENTRY_READ = ("log", "-g", "-1", "--no-show-signature", "--format=%H%x00%P%x00%gs", "HEAD")
+_REFLOG_ENTRY_FIELDS = 3
+_COMMIT_WITH_PARENTS_READ = ("rev-list", "--parents", "-n", "1")
+COMMIT_MESSAGE_READ = ("log", "-1", "--no-show-signature", "--format=%B")
+# why: a commit that concludes a stopped cherry-pick or rebase is a child of the old HEAD like any other commit
+_PLAIN_COMMIT_ACTIONS = ("commit", "commit (cherry-pick)", "commit (rebase)")
+_FIRST_COMMIT_ACTION = "commit (initial)"
+_AMENDED_COMMIT_ACTION = "commit (amend)"
+_MERGE_COMMIT_ACTION = "commit (merge)"
+_COMMIT_ACTIONS = (*_PLAIN_COMMIT_ACTIONS, _FIRST_COMMIT_ACTION, _AMENDED_COMMIT_ACTION, _MERGE_COMMIT_ACTION)
+# why: git trims the entry, so a commit with an empty message leaves only the action and its colon
+_ENTRY_OF_A_COMMIT = re.compile(rf"(?P<action>{'|'.join(map(re.escape, _COMMIT_ACTIONS))}):(?: .*)?")
+# why: git logs the first line of the message with each run of these as one space
+_BLANKS_IN_A_REFLOG_ENTRY = re.compile(r"[ \t\r]+")
+
 
 @dataclass(frozen=True)
 class FirstRunRecord:
     refusal: str = ""
     snapshot: RepositorySnapshot | None = None
-    commit_context: CommitPreRunContext | None = None
-    object_inventory: ObjectInventory | None = None
 
 
 @dataclass(frozen=True)
@@ -76,6 +68,68 @@ class RetryVerdict:
     run_again: bool
     reason: str = ""
     commit_landed: bool = False
+
+
+def _parents_of(read: GitRead, global_options: list[str], commit: str) -> list[str] | None:
+    listing = read_listing(read, global_options, [*_COMMIT_WITH_PARENTS_READ, commit])
+    listed = listing.split() if listing is not None else []
+    return listed[1:] if listed[:1] == [commit] else None
+
+
+def _parents_fit_the_action(
+    action: str, parents: list[str], old_head: str, parents_of_old_head: Callable[[], list[str] | None]
+) -> bool:
+    if action == _FIRST_COMMIT_ACTION:
+        return not old_head and not parents
+    if not old_head:
+        return False
+    if action in _PLAIN_COMMIT_ACTIONS:
+        return parents == [old_head]
+    if action == _MERGE_COMMIT_ACTION:
+        return len(parents) > 1 and parents[0] == old_head
+    return action == _AMENDED_COMMIT_ACTION and parents == parents_of_old_head()
+
+
+def _parents_fit_some_commit(
+    parents: list[str], old_head: str, parents_of_old_head: Callable[[], list[str] | None]
+) -> bool:
+    if not old_head:
+        return not parents
+    return parents[:1] == [old_head] or parents == parents_of_old_head()
+
+
+def _is_logged_with_its_own_message(read: GitRead, global_options: list[str], subject: str, commit: str) -> bool:
+    message = read_listing(read, global_options, [*COMMIT_MESSAGE_READ, commit]) or ""
+    first_line = _BLANKS_IN_A_REFLOG_ENTRY.sub(" ", message.split("\n", 1)[0]).strip(" ")
+    return bool(first_line) and subject.endswith(f": {first_line}")
+
+
+def _is_on_the_same_branch_or_stays_detached(before: RepositorySnapshot, after: RepositorySnapshot) -> bool:
+    head_files = (before.head_file.strip(), after.head_file.strip())
+    if any(head_file.startswith(SYMBOLIC_REF_PREFIX) for head_file in head_files):
+        return head_files[0] == head_files[1]
+    return True
+
+
+def _commit_landed(
+    read: GitRead, global_options: list[str], before: RepositorySnapshot, after: RepositorySnapshot
+) -> bool:
+    if not after.head or after.head == before.head or not _is_on_the_same_branch_or_stays_detached(before, after):
+        return False
+    newest_entry = read_listing(read, global_options, NEWEST_HEAD_REFLOG_ENTRY_READ) or ""
+    told = newest_entry.removesuffix("\n").split("\0")
+    # why: without an entry for the new HEAD nothing tells a commit from a reset to a commit that existed before
+    if len(told) != _REFLOG_ENTRY_FIELDS or told[0] != after.head:
+        return False
+    subject, parents = told[2], told[1].split()
+    parents_of_old_head = functools.partial(_parents_of, read, global_options, before.head)
+    by_a_commit = _ENTRY_OF_A_COMMIT.fullmatch(subject)
+    if by_a_commit:
+        return _parents_fit_the_action(by_a_commit["action"], parents, before.head, parents_of_old_head)
+    # why: under GIT_REFLOG_ACTION every command logs the caller's words; only a commit ends them with its own message
+    if not _is_logged_with_its_own_message(read, global_options, subject, after.head):
+        return False
+    return _parents_fit_some_commit(parents, before.head, parents_of_old_head)
 
 
 # why: only a checkout rewrites files of the work tree; listing it for the other writers costs a walk over every file
@@ -126,15 +180,7 @@ def record_before_first_run(command: Sequence[str], probe: GitProbe | None, inpu
     is_recorded = split.subcommand == "commit" or (not refusal and _is_eligible_writer(split))
     if probe is None or not is_recorded:
         return FirstRunRecord(refusal)
-    snapshot = read_record(probe.read, split.global_options, _lists_the_work_tree(split))
-    if split.subcommand == "commit" and snapshot is not None:
-        return FirstRunRecord(
-            refusal,
-            snapshot,
-            read_commit_pre_run_context(split, snapshot, probe.cwd),
-            read_object_inventory(snapshot.places.object_directory),
-        )
-    return FirstRunRecord(refusal, snapshot)
+    return FirstRunRecord(refusal, read_record(probe.read, split.global_options, _lists_the_work_tree(split)))
 
 
 def _changed_parts(before: RepositorySnapshot, after: RepositorySnapshot) -> list[str]:
@@ -159,13 +205,9 @@ def _program_that_could_have_run(
         return HOOK_COULD_HAVE_RUN
     # why: a filter or a file system monitor writes where the record does not look, unless the work tree was listed
     work_tree_is_known_unchanged = after.places.is_bare or _lists_the_work_tree(split)
-    if work_tree_is_known_unchanged:
+    if work_tree_is_known_unchanged or not configured.holds_a_work_tree_program:
         return ""
-    if configured.starts_a_file_system_monitor:
-        return CONFIGURED_PROGRAM_COULD_HAVE_RUN
-    if filter_could_run(split, after.places, configured.configured_filters, read_after_failure):
-        return CONFIGURED_PROGRAM_COULD_HAVE_RUN
-    return ""
+    return CONFIGURED_PROGRAM_COULD_HAVE_RUN
 
 
 def _reason_not_to_run_again(
@@ -185,14 +227,8 @@ def _writer_verdict(split: SplitCommand, before: FirstRunRecord, probe: GitProbe
     after = read_record(read_after_failure, split.global_options, _lists_the_work_tree(split))
     if after is None or after.places != recorded.places:
         return RetryVerdict(False, before.refusal or (UNREADABLE_PROOF if after is None else READ_IN_ANOTHER_PLACE))
-    if split.subcommand == "commit":
-        status = commit_landed_status(
-            read_after_failure, split, (recorded, after), before.commit_context, before.object_inventory
-        )
-        if status.landed:
-            return RetryVerdict(False, commit_landed=True)
-        if status.reason:
-            return RetryVerdict(False, status.reason)
+    if split.subcommand == "commit" and _commit_landed(read_after_failure, split.global_options, recorded, after):
+        return RetryVerdict(False, commit_landed=True)
     reason = before.refusal or _reason_not_to_run_again(split, recorded, after, read_after_failure)
     return RetryVerdict(not reason, reason)
 

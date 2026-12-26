@@ -15,14 +15,18 @@ _REMOTE_LINE_START = "remote: "
 _WORDS_BEFORE_THE_OBJECT_ID = (
     r"unable to read tree \(?",
     r"bad tree object ",
+    r"could not read object ",
     r"could not read ",
     r"unable to read sha1 file of .+ \(",
     r"unable to read blob object ",
     r"unable to read ",
     r"invalid object [0-7]+ ",
+    r"cannot read blob ",
     r"cannot read '",
     r"could not parse commit ",
     r"unable to parse commit ",
+    r"missing (?:blob|tree|commit|tag) object '",
+    r"'.+': unable to read ",
 )
 # why: git says these also of an id it was handed, so they tell of a missing object only when the caller typed none
 _WORDS_ALSO_ECHOING_A_TYPED_ID = (

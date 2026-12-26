@@ -68,7 +68,9 @@ def test_add_renormalize_on_clean_filtered_file_runs_filter_once_and_keeps_first
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo, log = _repo_with_tracked_filter(tmp_path, monkeypatch)
-    retried = RetriedGit(repo, ("add", "--renormalize", "--", "b.bin"), first_read_is_denied=True, first_run_is_made=True)
+    retried = RetriedGit(
+        repo, ("add", "--renormalize", "--", "b.bin"), first_read_is_denied=True, first_run_is_made=True
+    )
     _run_once_stopped(retried)
     assert len(_filter_runs(log)) == 1
 

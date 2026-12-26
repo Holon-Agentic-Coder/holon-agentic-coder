@@ -19,7 +19,15 @@ from sandbox_executor.ledger.fragments import select_ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 
 _DROP_REASONS = frozenset(
-    {"conflict", "failed_verification", "empty", "branch_ahead", "push_refused", "resolver_error"}
+    {
+        "conflict",
+        "failed_verification",
+        "empty",
+        "branch_ahead",
+        "push_refused",
+        "resolver_error",
+        "consolidation_error",
+    }
 )
 _NO_CODE_KEY = "streaming_no_code"
 _SIMPLE_REASON_LABELS = {
@@ -27,6 +35,7 @@ _SIMPLE_REASON_LABELS = {
     "branch_ahead": "branch ahead",
     "push_refused": "push refused",
     "resolver_error": "resolver error",
+    "consolidation_error": "consolidation error",
 }
 
 

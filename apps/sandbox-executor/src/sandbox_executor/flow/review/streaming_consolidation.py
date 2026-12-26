@@ -4,6 +4,7 @@ import contextlib
 import functools
 import os
 import shutil
+import subprocess
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.records import _SEVERITY_RANK
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_drop_reason
+from sandbox_executor.flow.review.streaming_landing import reconcile_unlanded_patches
 from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
 from sandbox_executor.flow.review.streaming_singles import _SingleTryContext, _SingleVerifier, _try_patches_singly
 from sandbox_executor.git import run_git
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
     from sandbox_executor.flow.context import FlowContext
 
 _WORKTREE_FAILURES = (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, LookupError)
+_CONSOLIDATION_FAILURES = (*_WORKTREE_FAILURES, subprocess.SubprocessError)
 
 
 class _VerdictRecorder:
@@ -154,8 +157,8 @@ def _applied_finding_ids_and_severities(issues: Sequence[_Issue]) -> tuple[list[
     severities: list[str] = []
     for issue in issues:
         disps = getattr(issue.outcome, "dispositions", ()) or ()
-        if disps:
-            applied = [d for d in disps if getattr(d, "disposition", None) == "applied"]
+        applied = [d for d in disps if getattr(d, "disposition", None) == "applied"]
+        if applied:
             ids.extend(str(d.id) for d in applied if getattr(d, "id", ""))
             severities.extend(str(d.severity) for d in applied if getattr(d, "severity", ""))
         else:
@@ -234,23 +237,16 @@ def _commit_and_verify(
     return expected, (), v_drops, f"{verdict.step} failed on the consolidated tree: {verdict.output_tail}"
 
 
-def _advance_or_record_drop(
+def _advance_for_consolidation(
     request: _ConsolidationRequest,
     expected: str,
     new_sha: str,
-    landed_keys: tuple[str, ...],
-    drops: list[_DroppedPatch],
-) -> tuple[str, tuple[str, ...], str | None]:
+) -> tuple[bool, str | None]:
     try:
         _advance_branch(request.repo_dir, request.branch, expected, new_sha)
     except _WORKTREE_FAILURES as exc:
-        detail = redact_agent_secrets(str(exc))
-        for key in landed_keys:
-            drops.append(_DroppedPatch(key, request.finding_ids_by_key.get(key, ()), "branch_ahead", detail))
-        _append_drops(request.drops, drops)
-        return expected, (), detail
-    _append_drops(request.drops, drops)
-    return new_sha, landed_keys, None
+        return False, redact_agent_secrets(str(exc))
+    return True, None
 
 
 def _build_consolidation_request(
@@ -280,35 +276,48 @@ def _consolidate_with_verification(
     request: _ConsolidationRequest, verify: _TreeVerifier | None
 ) -> tuple[str, tuple[str, ...], str | None]:
     repo_dir, base_sha = request.repo_dir, request.base_sha
+    input_keys = tuple(key for key, _ in request.patches)
     if not _is_commit(repo_dir, base_sha):
-        return base_sha, (), f"base '{base_sha}' is not a commit of '{repo_dir}'"
+        err = f"base '{base_sha}' is not a commit of '{repo_dir}'"
+        _append_drops(
+            request.drops,
+            reconcile_unlanded_patches(input_keys, (), (), request.finding_ids_by_key, "consolidation_error", err),
+        )
+        return base_sha, (), err
     expected = run_git(["rev-parse", "--verify", f"{base_sha}^{{commit}}"], cwd=repo_dir).stdout.strip()
     if not request.patches:
         return expected, (), None
     root, worktree = tempfile.mkdtemp(prefix="holon-stream-merge-"), ""
     drops: list[_DroppedPatch] = []
+    landed_keys: tuple[str, ...] = ()
+    fallback_reason, fallback_detail = "consolidation_error", "consolidation failed"
     try:
         worktree = _create_worktree(repo_dir, expected, root, "consolidate")
         applied, drops = _apply_selective_patches(worktree, request.patches, request.finding_ids_by_key)
         if not applied or not run_git(["status", "--porcelain"], cwd=worktree).stdout.strip():
-            for key, _text in applied:
-                drops.append(
-                    _DroppedPatch(key, request.finding_ids_by_key.get(key, ()), "empty", "patch produced no diff")
-                )
-            _append_drops(request.drops, drops)
-            return expected, (), _format_drop_reason(drops[0]) if drops else None
-        new_sha, landed_keys, verify_drops, verify_err = _commit_and_verify(
+            fallback_reason, fallback_detail = "empty", "patch produced no diff"
+            return expected, (), _format_drop_reason(drops[0]) if drops else fallback_detail
+        new_sha, candidate_keys, verify_drops, verify_err = _commit_and_verify(
             request, worktree, expected, applied, verify
         )
         drops.extend(verify_drops)
-        if verify_err is not None or not landed_keys:
-            _append_drops(request.drops, drops)
+        if verify_err is not None or not candidate_keys:
+            fallback_reason, fallback_detail = "failed_verification", verify_err or "verification failed"
             return expected, (), verify_err
-        return _advance_or_record_drop(request, expected, new_sha, landed_keys, drops)
-    except _WORKTREE_FAILURES as exc:
-        _append_drops(request.drops, drops)
-        return expected, (), redact_agent_secrets(str(exc))
+        advanced, advance_err = _advance_for_consolidation(request, expected, new_sha)
+        if not advanced:
+            fallback_reason, fallback_detail = "branch_ahead", advance_err or "branch ahead"
+            return expected, (), fallback_detail
+        landed_keys = candidate_keys
+        return new_sha, landed_keys, None
+    except _CONSOLIDATION_FAILURES as exc:
+        fallback_reason, fallback_detail = "consolidation_error", redact_agent_secrets(str(exc))
+        return expected, (), fallback_detail
     finally:
+        reconciled = reconcile_unlanded_patches(
+            input_keys, landed_keys, drops, request.finding_ids_by_key, fallback_reason, fallback_detail
+        )
+        _append_drops(request.drops, reconciled)
         if worktree:
             _remove_worktree(repo_dir, worktree)
         shutil.rmtree(root, ignore_errors=True)

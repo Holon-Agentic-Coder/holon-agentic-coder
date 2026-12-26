@@ -73,6 +73,7 @@ def _try_patches_singly(
     last_failure: str | None = None
     for key, text in applied_patches:
         fids = ctx.finding_ids_by_key.get(key, ())
+        _restore_snapshot(ctx.worktree, ctx.expected, accepted_snapshot)
         new_snapshot, paths = _try_apply_patch(ctx.worktree, text, accepted_snapshot)
         if new_snapshot is None:
             drop = _DroppedPatch(key, fids, "conflict", ", ".join(paths), paths=paths)
@@ -86,14 +87,13 @@ def _try_patches_singly(
             accepted_keys.append(key)
             accepted_verdicts.append(verdict)
             accepted_snapshot = new_snapshot
-            run_git(["reset", "--soft", ctx.expected], cwd=ctx.worktree)
         else:
             drops.append(_DroppedPatch(key, fids, "failed_verification", verdict.output_tail, check=verdict.step))
             last_failure = f"{verdict.step} failed on single patch {key}: {verdict.output_tail}"
-            _restore_snapshot(ctx.worktree, ctx.expected, accepted_snapshot)
+        _restore_snapshot(ctx.worktree, ctx.expected, accepted_snapshot)
     if not accepted_keys:
         return ctx.expected, (), tuple(drops), last_failure or "all single-patch tries failed verification", None
-    run_git(["read-tree", "--reset", "-u", accepted_snapshot], cwd=ctx.worktree)
+    _restore_snapshot(ctx.worktree, ctx.expected, accepted_snapshot)
     run_git(["commit", "-m", ctx.message_for(tuple(accepted_keys))], cwd=ctx.worktree, env=_review_git_env(os.environ))
     new_sha = run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=ctx.worktree).stdout.strip()
     return new_sha, tuple(accepted_keys), tuple(drops), None, _merged_single_verdict(accepted_verdicts)

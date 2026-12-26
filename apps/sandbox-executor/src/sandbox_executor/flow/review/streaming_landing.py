@@ -306,42 +306,37 @@ def _isolate_combined_culprits(
 ) -> tuple[list[tuple[str, str]], str, list[_DroppedPatch], _ConsolidatedTreeVerdict | None]:
     remaining = list(accepted)
     current = initial_combined
+    current_snap = ""
     drops: list[_DroppedPatch] = []
-    budget = len(remaining)
     if _has_unreadable_test_failure(current):
         _drop_all_remaining(iso, remaining, current, drops)
         return [], "", drops, None
     extra_ids.update(_failed_test_ids(current))
-    while len(remaining) >= 2 and budget > 0:
-        culprit_idx: int | None = None
-        next_state: tuple[_ConsolidatedTreeVerdict, str, list[tuple[str, str]]] | None = None
-        for idx in range(len(remaining) - 1, -1, -1):
-            if budget <= 0:
-                break
-            budget -= 1
-            candidate = remaining[:idx] + remaining[idx + 1 :]
-            verdict, snap, kept, _c_drops = _verify_subset_tree(iso, candidate, extra_ids)
-            if verdict is None or _has_unreadable_test_failure(verdict):
-                continue
-            extra_ids.update(_failed_test_ids(verdict))
-            if _verdict_improved(current, verdict):
-                culprit_idx = idx
-                next_state = (verdict, snap, kept)
-                break
-        if culprit_idx is None or next_state is None:
+    for key, _text in reversed(list(accepted)):
+        if len(remaining) < 2:
             break
-        culprit_key, _ = remaining[culprit_idx]
-        drops.append(
-            _DroppedPatch(
-                culprit_key,
-                iso.finding_ids_by_key.get(culprit_key, ()),
-                "failed_verification",
-                current.output_tail,
-                check=current.step,
+        if all(k != key for k, _ in remaining):
+            continue
+        candidate = [(k, t) for k, t in remaining if k != key]
+        verdict, snap, kept, c_drops = _verify_subset_tree(iso, candidate, extra_ids)
+        if verdict is None or _has_unreadable_test_failure(verdict):
+            continue
+        extra_ids.update(_failed_test_ids(verdict))
+        if _verdict_improved(current, verdict):
+            drops.append(
+                _DroppedPatch(
+                    key,
+                    iso.finding_ids_by_key.get(key, ()),
+                    "failed_verification",
+                    current.output_tail,
+                    check=current.step,
+                )
             )
-        )
-        current, snap, remaining = next_state
-        if current.lint_passed and current.tests_passed:
-            return remaining, snap, drops, current
+            drops.extend(c_drops)
+            remaining, current, current_snap = kept, verdict, snap
+            if current.lint_passed and current.tests_passed:
+                return remaining, current_snap, drops, current
+    if remaining and current.lint_passed and current.tests_passed:
+        return remaining, current_snap, drops, current
     _drop_all_remaining(iso, remaining, current, drops)
     return [], "", drops, None

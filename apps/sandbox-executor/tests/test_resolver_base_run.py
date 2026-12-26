@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -63,8 +62,8 @@ def test_real_base_snapshot_initialises_isolated_git_repo_and_clears_resolver_ve
 ) -> None:
     repo = _init_temp_repo(tmp_path)
     monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", sys.prefix)
-    monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
-    monkeypatch.setenv("GIT_WORK_TREE", str(repo))
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
     monkeypatch.setattr(
         resolver_test_failure,
         "resolver_failure_loop",
@@ -77,6 +76,17 @@ def test_real_base_snapshot_initialises_isolated_git_repo_and_clears_resolver_ve
     )
 
     test_id = "tests/test_sample.py::test_pre_existing_failure"
+    initial = subprocess.run(
+        ["uv", "run", "--no-sync", "python", "-m", "pytest", "-q", "-rfE", "--tb=short", test_id],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert initial.returncode != 0
+
+    monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(repo))
     base_result = BaseSnapshot(str(repo), "main")((test_id,))
     assert base_result.ran
     assert not base_result.passed
@@ -84,17 +94,6 @@ def test_real_base_snapshot_initialises_isolated_git_repo_and_clears_resolver_ve
     assert base_result.root
     assert base_result.root != str(repo)
     assert "ERROR at setup of" not in base_result.output
-
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
-    initial = subprocess.run(
-        ["uv", "run", "--no-sync", "python", "-m", "pytest", "-q", "-rfE", "--tb=short", test_id],
-        cwd=str(repo),
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert initial.returncode != 0
 
     verdict = resolver_test_failure.resolver_test_verdict(str(repo), initial)
     assert verdict.cleared, verdict.note

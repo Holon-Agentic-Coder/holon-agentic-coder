@@ -18,7 +18,6 @@ from sandbox_executor.budgets import (
 )
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, pipeline
 from sandbox_executor.flow.child_progress import HELD, mark_held_if_base_ci_blocked
-from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.pipeline_base_ci import _exclude_base_ci_wait
 from sandbox_executor.flow.stages import children as stage_children
 from sandbox_executor.flow.stages import execute as execute_stage_module
@@ -111,7 +110,9 @@ def _engine(
 
 
 def _seamed_gate(base: FakeBase) -> Callable[..., BaseCiVerdict]:
-    return lambda context, **_adapter: base_ci_gate.check_base_ci(context, ci_head_checks, base.seams())
+    return lambda context, head_checks, **options: base_ci_gate.check_base_ci(
+        context, head_checks, base.seams(), **options
+    )
 
 
 def _engine_on_the_base_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base: FakeBase) -> PipelineEngine:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime
@@ -10,6 +11,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.base_ci_capacity import CapacityRerun
+from sandbox_executor.base_ci_gate import BaseCiSeams
 from sandbox_executor.base_ci_red_wait import (
     DEFAULT_RED_WAIT_SECONDS,
     RED_WAIT_ENV,
@@ -22,6 +24,8 @@ from sandbox_executor.cli.commands.flow import _flow_exit_code
 from sandbox_executor.flow import FlowStage, PipelineEngine, StageStatus, pipeline, pipeline_base_ci
 from sandbox_executor.flow.child_progress import HELD, mark_held_if_base_ci_blocked
 from sandbox_executor.flow.github import ci_head_checks
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait, RateLimitClock
+from sandbox_executor.orchestration.slot_idle_causes import BASE_CI_WAIT, refusal_cause
 
 from tests.flow.test_pipeline_base_ci_gate import HANDLER_STAGES, WAIT_KEY, StageRecorder, _engine, _seamed_gate
 from tests.test_base_ci_gate import CANCELLED_CHECKS, GREEN_CHECKS, HEAD, PENDING_CHECKS, PLAN_BRANCH, FakeBase
@@ -55,8 +59,12 @@ def stages(monkeypatch: pytest.MonkeyPatch) -> StageRecorder:
 @pytest.fixture
 def engine_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., PipelineEngine]:
     def build(base: FakeBase, from_stage: FlowStage = FlowStage.PLAN, **intent: Any) -> PipelineEngine:
-        readings = replace(base.seams(), pending_seconds=lambda: 0)
-        monkeypatch.setattr(pipeline_base_ci, "polling_seams", lambda _repo_dir, _head_checks: readings)
+
+        def readings_of(repo_dir: str, head_checks: Any) -> BaseCiSeams:
+            real_readings = polling_seams(repo_dir, head_checks)
+            return replace(base.seams(), pending_seconds=real_readings.pending_seconds)
+
+        monkeypatch.setattr(pipeline_base_ci, "polling_seams", readings_of)
         return _engine(tmp_path, monkeypatch, _seamed_gate(base), from_stage=from_stage, slug=SLUG, **intent)
 
     return build
@@ -65,6 +73,10 @@ def engine_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., 
 def _waiting_record_of(engine: PipelineEngine) -> WaitingRecord:
     state_file = Path(state_file_path(engine.context.target_worktree, SLUG))
     return WaitingRecord(state_file)
+
+
+def _gate_lines(engine: PipelineEngine) -> list[str]:
+    return [line.partition("Base CI gate: ")[2] for line in engine.context.logs if "Base CI gate: " in line]
 
 
 @pytest.mark.parametrize("from_stage", [FlowStage.PLAN, FlowStage.EXECUTE], ids=["started", "resumed"])
@@ -178,14 +190,64 @@ def test_a_flow_that_repairs_the_base_starts_at_once(
     assert (base.sleeps, len(base.probed)) == ([], 1)
 
 
-def test_a_child_on_a_red_plan_branch_is_held_at_once_so_its_siblings_can_go_on(
+def test_a_child_on_a_red_plan_branch_is_held_at_once_without_a_wait(
     stages: StageRecorder, engine_on: Callable[..., PipelineEngine]
 ) -> None:
     base = FakeBase([RED_CHECKS])
-    results = engine_on(base, target_branch=PLAN_BRANCH, parent_intent_id="I-1-parent").run()
+    engine = engine_on(base, target_branch=PLAN_BRANCH, parent_intent_id="I-1-parent")
+    results = engine.run()
     entry: dict[str, Any] = {}
     mark_held_if_base_ci_blocked(entry, results)
     assert (entry["status"], base.sleeps) == (HELD, [])
+    assert [line.rpartition("; ")[2] for line in _gate_lines(engine)] == ["refusing"]
+
+
+def test_a_limit_of_zero_refuses_a_red_base_at_once(
+    stages: StageRecorder, engine_on: Callable[..., PipelineEngine], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(RED_WAIT_ENV, "0")
+    base = FakeBase([RED_CHECKS])
+    engine = engine_on(base)
+    results = engine.run()
+    assert (stages.ran, base.sleeps, len(base.probed)) == ([FlowStage.PLAN], [], 1)
+    assert results["execute"].error == "base main a1b2c3d is failed: unit"
+    assert _gate_lines(engine) == ["base main a1b2c3d is failed: unit; refusing"]
+
+
+def test_the_log_of_a_wait_says_refusing_only_once_the_flow_is_refused(
+    stages: StageRecorder, engine_on: Callable[..., PipelineEngine], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(RED_WAIT_ENV, "120")
+    engine = engine_on(FakeBase([RED_CHECKS]))
+    engine.run()
+    first, *_, last = _gate_lines(engine)
+    assert first == "base main a1b2c3d is failed: unit; waiting"
+    assert [line for line in _gate_lines(engine) if "refusing" in line] == [last]
+    assert refusal_cause(f"Base CI gate: {last}", "") == BASE_CI_WAIT
+
+
+def test_a_used_up_github_quota_does_not_stretch_the_wait_past_its_limit(
+    stages: StageRecorder, engine_on: Callable[..., PipelineEngine], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(RED_WAIT_ENV, "300")
+    base = FakeBase([RED_CHECKS])
+    asked: list[list[str]] = []
+    refusal = "API rate limit exceeded\nx-ratelimit-remaining: 0\nx-ratelimit-reset: 900\nx-ratelimit-resource: core"
+
+    def refused(argv: list[str], **_options: Any) -> subprocess.CompletedProcess[str]:
+        asked.append(argv)
+        return subprocess.CompletedProcess(argv, 1, "", refusal)
+
+    gh = GitHubRateLimitWait(refused, RateLimitClock(now=lambda: base.now, sleep=base.sleep))
+    first_reading = base.probe
+
+    def probe(sha: str) -> list[dict[str, Any]] | None:
+        return None if base.probed and gh(["gh", "api"]).returncode else first_reading(sha)
+
+    monkeypatch.setattr(base, "probe", probe)
+    results = engine_on(base).run()
+    assert asked and sum(base.sleeps) == 300
+    assert results["execute"].error == "base main a1b2c3d is unreadable after waiting 300 s for it to turn green"
 
 
 @pytest.mark.parametrize("raw", ["-1", "abc", ""])

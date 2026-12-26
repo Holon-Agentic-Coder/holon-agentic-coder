@@ -18,6 +18,7 @@ from sandbox_executor.base_ci_gate import (
 from sandbox_executor.base_ci_settle import CANCELLED, FAILED
 from sandbox_executor.base_ci_wait_record import WaitingFlow, WaitingRecord
 from sandbox_executor.env_resolve import env_value
+from sandbox_executor.github_rate_limit_wait import rate_limit_wait_bound
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,9 @@ def wait_while_base_is_red(
                 f"({RED_WAIT_ENV}={limit})"
             )
             seams.sleep(min(RED_WAIT_POLL_SECONDS, remaining))
-            verdict = read_base_ci(context, head_checks, seams)
+            # why: a reading that waits for a GitHub quota reset may take an hour, so it gets only the time left
+            with rate_limit_wait_bound(lambda: max(0.0, started + limit - seams.clock())):
+                verdict = read_base_ci(context, head_checks, seams)
     finally:
         # why: a record left behind names a process that has gone on, and the slot status is no reason to end the flow
         with contextlib.suppress(OSError):
@@ -92,5 +95,5 @@ def wait_while_base_is_red(
     waited = round(seams.clock() - started, 1)
     verdict = replace(verdict, waited_seconds=first.waited_seconds + waited, red_wait_seconds=waited)
     outcome = "proceeding" if verdict.proceed else "refusing"
-    context.log(f"Base CI gate: {verdict.message(waited=False)}; {outcome} after waiting {waited:.0f} s")
+    context.log(f"Base CI gate: {verdict.message()}; {outcome}")
     return verdict

@@ -189,14 +189,7 @@ def _checks_verdict(head_checks: HeadChecksAdapter, branch: str, sha: str, check
     verdict = _classified_verdict(head_checks, checks)
     awaited = pending if verdict == PENDING else failing
     runs = dict.fromkeys(str(c["run_id"]) for c in checks if c.get("run_id") and str(c.get("name")) in awaited)
-    return BaseCiVerdict(
-        branch=branch,
-        head_sha=sha,
-        verdict=verdict,
-        failing_checks=failing,
-        pending_checks=pending,
-        runs=tuple(runs),
-    )
+    return BaseCiVerdict(branch, sha, verdict, failing, pending, runs=tuple(runs))
 
 
 def _wait_while_pending(
@@ -281,7 +274,7 @@ def _apply_starting_base_grace(
     return verdict
 
 
-def _gate_log_line(verdict: BaseCiVerdict, dry_run: bool) -> str:
+def _gate_log_line(verdict: BaseCiVerdict, dry_run: bool, waited_out: frozenset[str]) -> str:
     sha = str(verdict.head_sha or "")[:SHORT_SHA_CHARS] or "unknown"
     head = f"Base CI gate: {verdict.branch} {sha} {verdict.verdict}"
     if verdict.verdict in PROCEED_REASONS:
@@ -295,7 +288,7 @@ def _gate_log_line(verdict: BaseCiVerdict, dry_run: bool) -> str:
         return f"Base CI gate: {verdict.message()}; proceeding because starting base {base_short} is green"
     if verdict.proceed:
         return f"Base CI gate: {verdict.message()}; proceeding because repairs_base is true"
-    return f"Base CI gate: {verdict.message()}; refusing"
+    return f"Base CI gate: {verdict.message()}; {'waiting' if verdict.verdict in waited_out else 'refusing'}"
 
 
 def check_branch_base_ci(
@@ -316,7 +309,7 @@ def check_branch_base_ci(
         seams or BaseCiSeams(),
         wait=not context.dry_run,
     )
-    context.log(_gate_log_line(verdict, context.dry_run))
+    context.log(_gate_log_line(verdict, context.dry_run, frozenset()))
     return replace(verdict, proceed=True) if context.dry_run else verdict
 
 
@@ -329,10 +322,13 @@ def read_base_ci(context: GatedContext, head_checks: HeadChecksAdapter, seams: B
 
 
 def check_base_ci(
-    context: GatedContext, head_checks: HeadChecksAdapter, seams: BaseCiSeams | None = None
+    context: GatedContext,
+    head_checks: HeadChecksAdapter,
+    seams: BaseCiSeams | None = None,
+    waited_out: frozenset[str] = frozenset(),
 ) -> BaseCiVerdict:
     verdict = read_base_ci(context, head_checks, seams or BaseCiSeams())
-    context.log(_gate_log_line(verdict, context.dry_run))
+    context.log(_gate_log_line(verdict, context.dry_run, waited_out))
     return replace(verdict, proceed=True) if context.dry_run else verdict
 
 

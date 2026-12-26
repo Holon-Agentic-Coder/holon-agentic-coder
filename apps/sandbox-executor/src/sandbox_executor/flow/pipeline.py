@@ -26,6 +26,7 @@ from sandbox_executor.flow.pipeline_base_ci import (
     _exclude_base_ci_wait,
     _record_base_ci_wait,
     _refuse_execution,
+    _verdicts_waited_out,
     _wait_while_base_is_red,
 )
 from sandbox_executor.flow.pipeline_budget import _StageBudgetMixin
@@ -57,7 +58,10 @@ STAGE_RUNNER_KEY = "stage_runner"
 run_execute_stage = guard_stage_runner(
     lambda context, **options: _dispatch_execute_stage(context, **options),
     lambda context: _exclude_base_ci_wait(
-        context, _wait_while_base_is_red(context, check_base_ci(context, head_checks=ci_head_checks))
+        context,
+        _wait_while_base_is_red(
+            context, check_base_ci(context, head_checks=ci_head_checks, waited_out=_verdicts_waited_out(context))
+        ),
     ),
     _refuse_execution,
     _record_base_ci_wait,

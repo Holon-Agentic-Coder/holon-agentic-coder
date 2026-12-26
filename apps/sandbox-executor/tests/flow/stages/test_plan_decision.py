@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -10,7 +11,9 @@ from sandbox_executor.budgets import MAX_SUB_INTENT_DEPTH
 from sandbox_executor.decomposition_rule import DecompositionDecision, InvalidPlanDecisionError, should_decompose
 from sandbox_executor.flow import FlowContext, StageStatus, run_execute_stage, run_intent_stage, run_plan_stage
 from sandbox_executor.flow.stages import plan_decision
+from sandbox_executor.flow.trusted_widenings import _read_plan_record
 from sandbox_executor.git import run_git
+from sandbox_executor.launcher import run_tracking
 from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.helpers import SUB_INTENT_LIST, BudgetRoleAgents, _budget_context, _git
@@ -306,3 +309,32 @@ class TestPlanBudget:
         decision = budget.decision()
         assert decision is not None and decision.decision == "execute"
         assert backfills == [(budget.context, row, decision)]
+
+
+class TestAcceptedPlanRecord:
+    def test_the_accepted_plan_records_its_touch_set_with_the_run_id(self, flow_repos, tmp_path):
+        host, origin = flow_repos
+        agents = BudgetRoleAgents(tmp_path, origin, plans=[(2.0, "")])
+        ctx = _budget_context(host, agents, 5.0)
+        assert run_intent_stage(ctx).status == StageStatus.SUCCESS
+        run_tracking.start_run("budget", "run-accept-1")
+        try:
+            assert run_plan_stage(ctx).status == StageStatus.SUCCESS
+        finally:
+            run_tracking.end_run()
+        (row,) = _origin_plan_rows(host, ctx)
+        plan_id = str(row["plan_id"])
+        record = _read_plan_record(str(host), plan_id)
+        assert record is not None and list(record.accepted or ()) == row["touch_set"]
+        state_dir = Path(os.environ["HOME"]) / ".holon" / "flow-trust"
+        (state_file,) = state_dir.glob("*.json")
+        assert json.loads(state_file.read_text())["plans"][plan_id]["accepted"]["run_id"] == "run-accept-1"
+
+    def test_a_failed_state_write_is_logged_and_never_fails_stage_2(self, flow_repos, tmp_path, monkeypatch):
+        host, origin = flow_repos
+        agents = BudgetRoleAgents(tmp_path, origin, plans=[(2.0, "")])
+        ctx = _budget_context(host, agents, 5.0)
+        assert run_intent_stage(ctx).status == StageStatus.SUCCESS
+        monkeypatch.setenv("HOME", str(host))
+        assert run_plan_stage(ctx).status == StageStatus.SUCCESS
+        assert any("could not record the accepted touch set" in line for line in ctx.logs)

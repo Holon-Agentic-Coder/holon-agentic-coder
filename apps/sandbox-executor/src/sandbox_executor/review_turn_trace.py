@@ -83,8 +83,24 @@ def full_suite_refusal(turns: Sequence[TurnResult], records: Sequence[Mapping[st
     if judgement.reason is not None:
         return f"{SCOPED_REVIEW} {judgement.reason}: {_safe_text(judgement.subject)}"
     if "" in commands:
-        return f"{UNMEASURED_REFUSAL}: a command call carried no command"
+        return _unmeasured_command_refusal(calls)
     return None
+
+
+def _unmeasured_command_refusal(calls: Sequence[Any]) -> str:
+    for call in calls:
+        if _recorded_command(call) != "":
+            continue
+        if "tool" not in call and "argument_keys" not in call:
+            return f"{UNMEASURED_REFUSAL}: a command call carried no command"
+        tool = call.get("tool")
+        tool_label = _safe_text(tool) if isinstance(tool, str) and tool.strip() else "unknown"
+        keys = _strings(call.get("argument_keys")) or ()
+        keys_label = ", ".join(map(_safe_text, keys)) or "none"
+        return (
+            f"{UNMEASURED_REFUSAL}: a command call carried no command (tool {tool_label}, argument keys: {keys_label})"
+        )
+    return f"{UNMEASURED_REFUSAL}: a command call carried no command"
 
 
 def scoped_commands(turns: Sequence[TurnResult]) -> list[str]:

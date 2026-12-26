@@ -24,6 +24,29 @@ def agy_event(step: int, tool: str | None, **parameters: Any) -> dict[str, Any]:
     return {"event": "step_update", "step_update": update}
 
 
+def agy_step_event(step: int, tool: str | None, place: str, payload: dict[str, Any]) -> dict[str, Any]:
+    update: dict[str, Any] = {"step_index": step, "step_type": "tool", "state": "DONE"}
+    if tool is not None:
+        update["tool_name"] = tool
+    if place == "tool_info.parameters":
+        update["tool_info"] = {"parameters": payload, **({"name": tool} if tool else {})}
+    elif place == "tool_info.arguments":
+        update["tool_info"] = {"arguments": payload, **({"name": tool} if tool else {})}
+    elif place == "tool_info.arguments_json":
+        update["tool_info"] = {"arguments": json.dumps(payload), **({"name": tool} if tool else {})}
+    elif place == "tool_info":
+        update["tool_info"] = {**payload, **({"name": tool} if tool else {})}
+    elif place == "step":
+        update.update(payload)
+    elif place == "arguments_json":
+        update["arguments"] = json.dumps(payload)
+    elif place == "function.arguments":
+        update["function"] = {"arguments": json.dumps(payload), **({"name": tool} if tool else {})}
+    else:
+        update[place] = payload
+    return {"event": "step_update", "step_update": update}
+
+
 def recorded_calls(*events: dict[str, Any]) -> tuple[dict[str, Any], ...]:
     stdout = "\n".join(json.dumps(event) for event in events)
     record = build_turn_record(TurnConfig(), TurnResult(0), stdout, "2026-12-25T00:00:00Z")

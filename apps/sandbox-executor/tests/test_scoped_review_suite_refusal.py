@@ -5,12 +5,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.agy_tool_arguments import COMMAND_KEYS
 from sandbox_executor.redaction import REDACTION_MARKER
 from sandbox_executor.review_ensemble import ReviewerStatus
 from sandbox_executor.review_turn_trace import UNMEASURED_REFUSAL, full_suite_refusal
 from sandbox_executor.turns import TurnResult
 
 from tests import seeded_secrets
+from tests.review_scoped_fixtures import agy_event, scoped_refusal
 from tests.test_review_turn_trace import FULL_SUITE, TARGETED_TEST, ScriptedTurns, _hosted_turn, _review, _tool_run
 
 REFUSAL = "scoped review ran the full test suite"
@@ -201,3 +203,8 @@ def test_scoped_reviewer_whose_trace_ran_only_targeted_tests_completes(tmp_path:
 def test_full_reviewer_that_ran_the_suite_is_not_refused(tmp_path: Path) -> None:
     turn = _hosted_turn(tmp_path, _tool_run(1, 40, "Bash", {"command": FULL_SUITE}))
     assert _review(tmp_path, ScriptedTurns([turn]), inputs=None).status is ReviewerStatus.COMPLETED
+
+
+@pytest.mark.parametrize("spelling", COMMAND_KEYS)
+def test_agy_full_suite_command_under_each_spelling_is_refused(spelling: str) -> None:
+    assert scoped_refusal(agy_event(1, "run_command", **{spelling: FULL_SUITE})) == f"{REFUSAL}: {FULL_SUITE}"

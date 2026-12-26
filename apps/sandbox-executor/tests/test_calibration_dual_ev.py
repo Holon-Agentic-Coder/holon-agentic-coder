@@ -552,3 +552,16 @@ def test_plan_rows_that_are_copies_resolve_by_a_strictly_later_instant(approval_
     conflict = {**_ledger_row("E-1", "sync_conflict", 2), "exit_code": 0}
     approval = {**_ledger_row("REV-1", "approved", approval_minute), "exit_code": 0}
     assert has_unresolved_failure([conflict], [dict(conflict), approval]) is unresolved
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "assertion: expected 'code 1 (quota)' got None",
+        "3 tests failed in test_github_rate_limit_wait.py",
+        "flow/limit_wait.py raises TypeError",
+        "review: the message You've hit your session limit is not tested",
+    ],
+)
+def test_quoted_engine_cause_and_limit_test_summaries_stay_delivery_failures(summary: str) -> None:
+    assert not is_infrastructure_failure({"summary": summary})

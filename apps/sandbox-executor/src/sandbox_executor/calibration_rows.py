@@ -4,6 +4,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from sandbox_executor.provider_limits import limit_scope_in_text
 from sandbox_executor.quota_park import PARKED_QUOTA, PAYLOAD_KEY, read_quota_stop
 
 ROW_STAGE_EXECUTION = "execution"
@@ -27,7 +28,17 @@ INFRASTRUCTURE_FAILURE_PATTERNS: tuple[re.Pattern[str], ...] = (
 _ENGINE_LIMIT_CAUSE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bStage\s+\S+\s+parked_quota:", re.IGNORECASE),
     re.compile(r"\bUsage limit:[^\n]{0,120}\bis\s+(?:still\s+)?out of quota on stage\b", re.IGNORECASE),
+    re.compile(
+        r"\bPR create failed for '[^']+'[^\n]{0,200}(?:GraphQL:\s*API rate limit|API rate limit already exceeded)\b",
+        re.IGNORECASE,
+    ),
 )
+_RESOLVER_OUTPUT_TAIL_RE = re.compile(
+    r"\bResolver agent exited with code -?\d+(?: \(resolver exit code -?\d+\))?;\s*"
+    r"output tail:\s*(?P<tail>.+?)(?:;\s*not approved:|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+_HISTORICAL_QUOTA_TAIL_RE = re.compile(r"\b(?:individual|third-party)\s+quota\s+reached\b", re.IGNORECASE)
 _FAILURE_TEXT_FIELDS: tuple[str, ...] = ("summary", "error", "failure_reason")
 _LIMIT_WAIT_KEY = "limit_wait"
 _LIMIT_WAIT_STATUSES = frozenset({"waiting", "beyond_window", "no_reset_time", "repeated_reset"})
@@ -67,12 +78,22 @@ def _has_structured_limit_stop(record: Mapping[str, Any]) -> bool:
     return isinstance(payload, Mapping) and _has_limit_marker(payload)
 
 
+def _has_resolver_limit_tail(text: str) -> bool:
+    for match in _RESOLVER_OUTPUT_TAIL_RE.finditer(text):
+        tail = match.group("tail")
+        if limit_scope_in_text(tail) is not None or _HISTORICAL_QUOTA_TAIL_RE.search(tail) is not None:
+            return True
+    return False
+
+
 def is_infrastructure_failure(record: dict[str, Any]) -> bool:
     if _has_structured_limit_stop(record):
         return True
     if any(read_quota_stop(record.get(field)) is not None for field in _FAILURE_TEXT_FIELDS):
         return True
     text = " ".join(str(record.get(field) or "") for field in _FAILURE_TEXT_FIELDS)
+    if _has_resolver_limit_tail(text):
+        return True
     if any(pattern.search(text) for pattern in _ENGINE_LIMIT_CAUSE_PATTERNS):
         return True
     return any(pattern.search(text) for pattern in INFRASTRUCTURE_FAILURE_PATTERNS)

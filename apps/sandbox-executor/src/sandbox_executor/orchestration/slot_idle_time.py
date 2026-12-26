@@ -286,7 +286,7 @@ class SlotIdleTime:
         mono = self._clocks.monotonic if self._clocks is not None else None
         mono_ended = mono() if mono is not None else None
         mono_start = None if mono_ended is None else mono_ended - max(0.0, ended_at - now)
-        boot = self._clocks.boot_id() if self._clocks is not None else None
+        boot = self._clocks.read_boot_id() if self._clocks is not None else None
         return SlotObservation(now, ended_at, idle, running, mono_start, mono_ended, boot, None, disabled)
 
     def _refusal_texts(

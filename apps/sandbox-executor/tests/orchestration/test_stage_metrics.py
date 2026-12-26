@@ -6,6 +6,8 @@ from typing import Any
 from sandbox_executor.orchestration.stage_metrics import (
     CLEAN_EXIT_CLASSES,
     NOT_MEASURED,
+    SLOT_DISABLED_ROW,
+    SLOT_DISABLED_SCHEMA,
     SLOT_MISSING_ROW,
     SLOT_MISSING_SCHEMA,
     SLOT_RUNNING_ROW,
@@ -13,6 +15,7 @@ from sandbox_executor.orchestration.stage_metrics import (
     STAGE_ATTEMPT_ROW,
     STAGE_ATTEMPT_SCHEMA,
     TOKEN_DELTA_FIELD,
+    SlotDisabledInterval,
     SlotMissingInterval,
     SlotRunningInterval,
     StageAttempt,
@@ -282,3 +285,19 @@ def test_read_log_counts_malformed_lines_and_keeps_appends_after_truncated_line(
     assert log_read.malformed_lines == 1
     assert not log_read.unreadable
     assert [row["kind"] for row in log_read.rows] == [SLOT_RUNNING_ROW, SLOT_MISSING_ROW]
+
+
+def test_disabled_interval_schema_and_read_log_survives_huge_digits_and_deep_nesting(tmp_path: Path) -> None:
+    disabled = SlotDisabledInterval("slot-1", 10.0, 40.0, disabled_seconds=30.0).to_row()
+    assert list(disabled.keys()) == list(SLOT_DISABLED_SCHEMA.keys())
+    assert disabled["kind"] == SLOT_DISABLED_ROW
+    assert disabled["disabled_seconds"] == 30.0
+    path = tmp_path / "stages.jsonl"
+    huge_digits = '{"x": ' + ("9" * 5000) + "}\n"
+    deep_nesting = ("[" * 5000) + ("]" * 5000) + "\n"
+    path.write_text(huge_digits + deep_nesting, encoding="utf-8")
+    log = StageMetricsLog(path)
+    log.record(SlotDisabledInterval("slot-1", 10.0, 40.0, disabled_seconds=30.0))
+    log_read = log.read_log()
+    assert log_read.malformed_lines == 2
+    assert [row["kind"] for row in log_read.rows] == [SLOT_DISABLED_ROW]

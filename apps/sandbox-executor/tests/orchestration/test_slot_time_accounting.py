@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor import cli
 from sandbox_executor.orchestration.flow_exit import slot_state_path
 from sandbox_executor.orchestration.slot_idle_causes import ALL_CARDS_PARKED, OVERLAP_OPEN_PR
 from sandbox_executor.orchestration.slot_stage_budgets import BUDGETS_FILE, METRICS_FILE
@@ -16,39 +15,27 @@ from tests.orchestration.slot_rigs import (
     TableModeLoop,
     idle_intervals,
     running_intervals,
+    slot_metrics_json,
+    slot_metrics_text,
 )
 from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
 
 LAUNCH_READY_CARD: dict[str, object] = {"entry_id": "42", "files": ["pkg/a.py"], "launch_ready": True}
-
-
-def _slot_metrics_json(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> dict[str, Any]:
-    capsys.readouterr()
-    args = cli.build_parser().parse_args(["slot-metrics", "--log", str(log_path), "--json", *extra])
-    assert args._run(args) == 0
-    return json.loads(capsys.readouterr().out)
-
-
-def _slot_metrics_text(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> str:
-    capsys.readouterr()
-    args = cli.build_parser().parse_args(["slot-metrics", "--log", str(log_path), *extra])
-    assert args._run(args) == 0
-    return capsys.readouterr().out
+_slot_metrics_json = slot_metrics_json
+_slot_metrics_text = slot_metrics_text
 
 
 def test_a1_restart_mid_flow_reports_full_6000s_running_and_zero_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    launcher = StubLauncher()
-    loop = TableModeLoop(tmp_path, monkeypatch, launcher)
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
     loop.cards.append(LAUNCH_READY_CARD)
     loop.run(2)
     loop.now += 40.0
     loop.run(1, "--once")
     loop.now += 20.0
     restarted = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
-    restarted.now = loop.now
-    restarted.monotonic = loop.monotonic
+    restarted.now, restarted.monotonic = loop.now, loop.monotonic
     restarted.cards.append(LAUNCH_READY_CARD)
     restarted.run(99)
     slot_state_path(tmp_path / "state", "slot-1").write_text(json.dumps({"status": "ready"}), encoding="utf-8")
@@ -61,9 +48,7 @@ def test_a1_restart_mid_flow_reports_full_6000s_running_and_zero_missing(
     slot = payload["slot_time"]["per_slot"]["slot-1"]
     assert payload["slot_time"]["incomplete"] is False
     assert slot["running_seconds"] == pytest.approx(6000.0)
-    assert slot["idle_seconds"] == pytest.approx(0.0)
-    assert slot["no_orchestrator_seconds"] == pytest.approx(0.0)
-    assert slot["missing_seconds"] == pytest.approx(0.0)
+    assert (slot["idle_seconds"], slot["no_orchestrator_seconds"], slot["missing_seconds"]) == (0.0, 0.0, 0.0)
 
 
 def test_a2_sequence_of_once_passes_covers_6000s_flow(
@@ -213,18 +198,7 @@ def test_e1_legacy_log_keeps_attempt_totals_and_reports_unrecorded_running_as_mi
     log_path = tmp_path / METRICS_FILE
     log = StageMetricsLog(log_path)
     log.record(
-        StageAttempt(
-            slot_id="slot-1",
-            card_id="card-x",
-            stage="flow",
-            agent="codex",
-            model="gpt-5",
-            started_at=0.0,
-            ended_at=100.0,
-            exit_class="ok",
-            tokens_in=50,
-            tokens_out=25,
-        )
+        StageAttempt("slot-1", "card-x", "flow", "codex", "gpt-5", 0.0, 100.0, "ok", tokens_in=50, tokens_out=25)
     )
     log.record(SlotIdleInterval("slot-1", 100.0, 160.0, "queue_empty"))
     payload = _slot_metrics_json(capsys, log_path, "--since", "0.0", "--until", "160.0")
@@ -240,3 +214,128 @@ def test_e1_legacy_log_keeps_attempt_totals_and_reports_unrecorded_running_as_mi
     text = _slot_metrics_text(capsys, log_path, "--since", "0.0", "--until", "160.0")
     assert "slot time slot-1: running 0.0, idle 60.0, no_orchestrator 0.0, missing 100.0" in text
     assert "incomplete log: missing seconds 100.0, malformed lines 0" in text
+
+
+@pytest.mark.parametrize(
+    ("mode", "restart"),
+    [("sleep", False), ("forward_step", False), ("forward_step", True)],
+    ids=["host_sleep", "forward_step_3600", "forward_step_3600_restart"],
+)
+def test_f1_after_sleep_or_forward_step_last_wall_hour_reads_3600s_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mode: str, restart: bool
+) -> None:
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.cards.append(LAUNCH_READY_CARD)
+    loop.run(2)
+    if mode == "sleep":
+        loop.sleep_host(3600.0)
+    else:
+        loop.step_wall_clock(3600.0)
+    active = TableModeLoop(tmp_path, monkeypatch, StubLauncher()) if restart else loop
+    if restart:
+        active.now = loop.now + LOOP_POLL_SECONDS
+        active.monotonic = loop.monotonic + LOOP_POLL_SECONDS
+        active.cards.append(LAUNCH_READY_CARD)
+    else:
+        active.now += LOOP_POLL_SECONDS
+    wall_hour_start = active.now
+    active.run(61)
+    payload = _slot_metrics_json(
+        capsys, loop.state_dir / METRICS_FILE, "--since", str(wall_hour_start), "--until", str(active.now)
+    )
+    slot = payload["slot_time"]["per_slot"]["slot-1"]
+    assert payload["slot_time"]["incomplete"] is False
+    assert slot["running_seconds"] == pytest.approx(3600.0, abs=LOOP_POLL_SECONDS)
+    assert slot["missing_seconds"] == pytest.approx(0.0)
+
+
+def test_f2_two_hour_host_sleep_with_no_bounds_reports_full_elapsed_wall_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.run(2)
+    loop.sleep_host(7200.0)
+    loop.run(2)
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+    slot = payload["slot_time"]["per_slot"]["slot-1"]
+    assert payload["slot_time"]["incomplete"] is False
+    assert payload["slot_time"]["window_seconds"] == pytest.approx(7320.0)
+    assert slot["no_orchestrator_seconds"] == pytest.approx(7200.0)
+    assert slot["idle_seconds"] == pytest.approx(120.0)
+    assert slot["missing_seconds"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["single_process", "across_restart"])
+def test_f3_backward_step_3600s_reports_540s_running_and_600s_until_now_matches_elapsed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], restart: bool
+) -> None:
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.run(2)
+    loop.step_wall_clock(-3600.0)
+    active = TableModeLoop(tmp_path, monkeypatch, StubLauncher()) if restart else loop
+    if restart:
+        active.now = loop.now + LOOP_POLL_SECONDS
+        active.monotonic = loop.monotonic + LOOP_POLL_SECONDS
+    else:
+        active.now += LOOP_POLL_SECONDS
+    active.cards.append(LAUNCH_READY_CARD)
+    flow_start = active.now
+    active.run(10)
+    payload = _slot_metrics_json(
+        capsys, loop.state_dir / METRICS_FILE, "--since", str(flow_start), "--until", str(active.now)
+    )
+    slot = payload["slot_time"]["per_slot"]["slot-1"]
+    assert payload["slot_time"]["incomplete"] is False
+    assert slot["running_seconds"] == pytest.approx(540.0)
+    assert slot["missing_seconds"] == pytest.approx(0.0)
+    active.step_wall_clock(-600.0)
+    active.now += LOOP_POLL_SECONDS
+    active.run(2)
+    until_now = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE, "--until", str(active.now))
+    assert until_now["slot_time"]["incomplete"] is False
+    assert until_now["slot_time"]["window_seconds"] == pytest.approx(780.0)
+
+
+def test_f4_disabled_late_enabled_and_draining_slot_report_complete_and_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.use_slots({"slot_id": "slot-1", "enabled": True}, {"slot_id": "slot-2", "enabled": False})
+    loop.cards.append(LAUNCH_READY_CARD)
+    loop.run(3)
+    loop.use_slots(
+        {"slot_id": "slot-1", "enabled": False},
+        {"slot_id": "slot-2", "enabled": True},
+        {"slot_id": "slot-3", "enabled": True},
+    )
+    loop.now += LOOP_POLL_SECONDS
+    loop.run(3)
+    payload = _slot_metrics_json(
+        capsys, loop.state_dir / METRICS_FILE, "--since", str(LOOP_START), "--until", str(loop.now)
+    )
+    assert payload["slot_time"]["incomplete"] is False
+    per_slot = payload["slot_time"]["per_slot"]
+    assert per_slot["slot-1"]["running_seconds"] == pytest.approx(300.0)
+    assert per_slot["slot-1"]["missing_seconds"] == pytest.approx(0.0)
+    assert per_slot["slot-2"]["idle_seconds"] == pytest.approx(120.0)
+    assert per_slot["slot-2"]["missing_seconds"] == pytest.approx(0.0)
+    assert per_slot["slot-3"]["idle_seconds"] == pytest.approx(120.0)
+    assert per_slot["slot-3"]["missing_seconds"] == pytest.approx(0.0)
+
+
+def test_f5_pass_with_no_flow_exit_does_not_read_metrics_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reads = {"count": 0}
+    original_read_log = StageMetricsLog.read_log
+
+    def spy_read_log(self: StageMetricsLog) -> Any:
+        if self._path.name == METRICS_FILE:
+            reads["count"] += 1
+        return original_read_log(self)
+
+    monkeypatch.setattr(StageMetricsLog, "read_log", spy_read_log)
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.run(3)
+    loop.cards.append(LAUNCH_READY_CARD)
+    loop.now += LOOP_POLL_SECONDS
+    loop.run(3)
+    assert reads["count"] == 0

@@ -10,6 +10,7 @@ from sandbox_executor.orchestration.metrics_summary import summarise
 from sandbox_executor.orchestration.slot_idle_causes import IDLE_CAUSE_DESCRIPTIONS, IDLE_CAUSES, SKIP_CAUSE_ORDER
 from sandbox_executor.orchestration.stage_metrics import (
     ORCHESTRATOR_GAP_SCHEMA,
+    SLOT_DISABLED_SCHEMA,
     SLOT_IDLE_SCHEMA,
     SLOT_MISSING_SCHEMA,
     SLOT_RUNNING_SCHEMA,
@@ -146,6 +147,7 @@ def test_the_schema_output_equals_the_row_schema_and_needs_no_log(capsys: pytest
     assert schema["slot_idle_row"] == SLOT_IDLE_SCHEMA
     assert schema["slot_running_row"] == SLOT_RUNNING_SCHEMA
     assert schema["slot_missing_row"] == SLOT_MISSING_SCHEMA
+    assert schema["slot_disabled_row"] == SLOT_DISABLED_SCHEMA
     assert schema["orchestrator_gap_row"] == ORCHESTRATOR_GAP_SCHEMA
     assert tuple(schema["idle_causes"]) == IDLE_CAUSES
     assert schema["idle_causes"] == IDLE_CAUSE_DESCRIPTIONS
@@ -155,6 +157,7 @@ def test_the_schema_output_equals_the_row_schema_and_needs_no_log(capsys: pytest
         "slot_idle_row",
         "slot_running_row",
         "slot_missing_row",
+        "slot_disabled_row",
         "orchestrator_gap_row",
         "idle_causes",
         "skip_cause_order",

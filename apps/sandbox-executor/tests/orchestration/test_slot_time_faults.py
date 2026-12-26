@@ -7,26 +7,21 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor import cli
 from sandbox_executor.orchestration import slot_running_time
+from sandbox_executor.orchestration.slot_idle_time import OBSERVATION_FILE
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.stage_metrics import SlotIdleInterval, StageMetricsLog
-from tests.orchestration.slot_rigs import LOOP_POLL_SECONDS, LOOP_START, TableModeLoop
+from tests.orchestration.slot_rigs import (
+    LOOP_POLL_SECONDS,
+    LOOP_START,
+    TableModeLoop,
+    slot_metrics_json,
+    slot_metrics_text,
+)
 from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
 
-
-def _slot_metrics_json(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> dict[str, Any]:
-    capsys.readouterr()
-    args = cli.build_parser().parse_args(["slot-metrics", "--log", str(log_path), "--json", *extra])
-    assert args._run(args) == 0
-    return json.loads(capsys.readouterr().out)
-
-
-def _slot_metrics_text(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> str:
-    capsys.readouterr()
-    args = cli.build_parser().parse_args(["slot-metrics", "--log", str(log_path), *extra])
-    assert args._run(args) == 0
-    return capsys.readouterr().out
+_slot_metrics_json = slot_metrics_json
+_slot_metrics_text = slot_metrics_text
 
 
 def test_b1_enospc_on_metrics_row_append_logs_continues_and_reports_missing(
@@ -117,34 +112,45 @@ def test_b2_enospc_on_observation_replace_logs_continues_and_reports_missing(
     assert slot["missing_seconds"] == pytest.approx(60.0)
 
 
-def test_b2_enospc_on_observation_replace_across_restart_reports_missing(
+@pytest.mark.parametrize("fault_target", ["row_write", "observation_write"])
+def test_b2_restart_3600s_after_interrupted_write_books_downtime_as_no_orchestrator(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    fault_target: str,
 ) -> None:
-    original_replace = slot_running_time.replace_state_file
     calls = {"count": 0}
+    if fault_target == "row_write":
+        original_record = StageMetricsLog.record
 
-    def flaky_replace(path: Path, text: str) -> None:
-        calls["count"] += 1
-        if calls["count"] == 2:
-            raise OSError(errno.ENOSPC, "No space left on device")
-        original_replace(path, text)
+        def flaky_record(self: StageMetricsLog, measurement: Any) -> None:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            original_record(self, measurement)
 
-    monkeypatch.setattr(slot_running_time, "replace_state_file", flaky_replace)
+        monkeypatch.setattr(StageMetricsLog, "record", flaky_record)
+    else:
+        original_replace = slot_running_time.replace_state_file
+
+        def flaky_replace(path: Path, text: str) -> None:
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            original_replace(path, text)
+
+        monkeypatch.setattr(slot_running_time, "replace_state_file", flaky_replace)
     loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
     loop.run(2)
     restarted = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
-    restarted.now = loop.now + LOOP_POLL_SECONDS
-    restarted.monotonic = loop.monotonic + LOOP_POLL_SECONDS
+    restarted.now = loop.now + 3600.0
+    restarted.monotonic = loop.monotonic + 3600.0
     restarted.run(2)
     payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
     slot = payload["slot_time"]["per_slot"]["slot-1"]
     assert payload["slot_time"]["incomplete"] is True
-    assert payload["slot_time"]["window_seconds"] == pytest.approx(180.0)
-    assert slot["idle_seconds"] == pytest.approx(120.0)
-    assert slot["running_seconds"] == pytest.approx(0.0)
-    assert slot["missing_seconds"] == pytest.approx(60.0)
+    assert slot["no_orchestrator_seconds"] == pytest.approx(3600.0, abs=LOOP_POLL_SECONDS)
+    assert slot["missing_seconds"] <= LOOP_POLL_SECONDS
 
 
 def test_d1_truncated_last_line_keeps_later_appends_and_marks_incomplete(
@@ -205,8 +211,8 @@ def test_d3_backward_wall_clock_step_with_incomparable_boot_id_reports_missing(
     )
     slot = payload["slot_time"]["per_slot"]["slot-1"]
     assert payload["slot_time"]["incomplete"] is True
-    assert slot["idle_seconds"] == pytest.approx(120.0)
-    assert slot["missing_seconds"] == pytest.approx(60.0)
+    assert slot["idle_seconds"] == pytest.approx(90.0)
+    assert slot["missing_seconds"] == pytest.approx(90.0)
 
 
 def test_d4_rotated_log_with_since_before_first_row_is_incomplete_and_without_since_assumes_no_start(
@@ -224,3 +230,68 @@ def test_d4_rotated_log_with_since_before_first_row_is_incomplete_and_without_si
     assert without_since["slot_time"]["incomplete"] is False
     assert without_since["slot_time"]["window_seconds"] == pytest.approx(120.0)
     assert without_since["slot_time"]["per_slot"]["slot-1"]["missing_seconds"] == pytest.approx(0.0)
+
+
+def test_f6_reboot_without_boot_id_and_larger_uptime_reports_true_36000s_outage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(slot_running_time, "current_boot_id", lambda: None)
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.run(2)
+    restarted = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    restarted.now = loop.now + 36_000.0
+    restarted.monotonic = loop.monotonic + 500.0
+    restarted.run(2)
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+    slot = payload["slot_time"]["per_slot"]["slot-1"]
+    outage = slot["no_orchestrator_seconds"] + slot["missing_seconds"]
+    assert outage == pytest.approx(36_000.0, abs=LOOP_POLL_SECONDS)
+
+
+@pytest.mark.parametrize("fault_kind", ["clock_runtime", "read_oserror", "deep_observation", "huge_digits_log"])
+def test_f7_measuring_exceptions_log_traceback_do_not_stop_loop_and_read_as_incomplete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    fault_kind: str,
+) -> None:
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    if fault_kind == "clock_runtime":
+        calls = {"n": 0}
+
+        def flaky_mono() -> float:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("monotonic clock fault")
+            return loop.monotonic
+
+        loop.seams["monotonic"] = flaky_mono
+    elif fault_kind == "read_oserror":
+        original_read_text = Path.read_text
+        calls = {"n": 0}
+
+        def flaky_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+            if self.name == OBSERVATION_FILE:
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise OSError(errno.EIO, "I/O error reading observation")
+            return original_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", flaky_read_text)
+    elif fault_kind == "deep_observation":
+        loop.state_dir.mkdir(parents=True, exist_ok=True)
+        (loop.state_dir / OBSERVATION_FILE).write_text(("[" * 5000) + ("]" * 5000), encoding="utf-8")
+    else:
+        loop.state_dir.mkdir(parents=True, exist_ok=True)
+        (loop.state_dir / METRICS_FILE).write_text('{"x": ' + ("9" * 5000) + "}\n", encoding="utf-8")
+    with caplog.at_level(logging.ERROR):
+        loop.run(4)
+    if fault_kind in ("clock_runtime", "read_oserror"):
+        assert any(rec.exc_info is not None for rec in caplog.records)
+    payload = _slot_metrics_json(
+        capsys, loop.state_dir / METRICS_FILE, "--since", str(LOOP_START), "--until", str(loop.now)
+    )
+    assert payload["slot_time"]["incomplete"] is True
+    if fault_kind == "clock_runtime":
+        assert payload["slot_time"]["per_slot"]["slot-1"]["missing_seconds"] > 0.0

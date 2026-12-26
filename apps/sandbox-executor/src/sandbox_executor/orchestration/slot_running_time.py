@@ -58,7 +58,12 @@ def current_boot_id() -> str | None:
 class ClockSource:
     wall: Callable[[], float]
     monotonic: Callable[[], float] | None = None
-    boot_id: Callable[[], str | None] = current_boot_id
+    boot_id: Callable[[], str | None] | None = None
+
+    def read_boot_id(self) -> str | None:
+        if self.boot_id is not None:
+            return self.boot_id()
+        return current_boot_id()
 
 
 @dataclass(frozen=True)

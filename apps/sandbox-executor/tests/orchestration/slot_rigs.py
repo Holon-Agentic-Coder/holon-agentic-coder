@@ -110,6 +110,20 @@ def orchestrator_gaps(state_dir: Path) -> list[tuple[float, float]]:
     ]
 
 
+def slot_metrics_json(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> dict[str, Any]:
+    capsys.readouterr()
+    args = build_parser().parse_args(["slot-metrics", "--log", str(log_path), "--json", *extra])
+    assert args._run(args) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def slot_metrics_text(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> str:
+    capsys.readouterr()
+    args = build_parser().parse_args(["slot-metrics", "--log", str(log_path), *extra])
+    assert args._run(args) == 0
+    return capsys.readouterr().out
+
+
 class LoopFinished(Exception):
     pass
 
@@ -154,6 +168,10 @@ class TableModeLoop(SlotRig):
 
     def step_wall_clock(self, delta: float) -> None:
         self._now += delta
+
+    def sleep_host(self, seconds: float) -> None:
+        self._now += seconds
+        self.monotonic += seconds
 
     def run(self, passes: int, *options: str) -> None:
         self._waits_left = passes - 1

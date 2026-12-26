@@ -146,3 +146,56 @@ def test_older_turn_records_without_argument_keys_remain_readable() -> None:
     summary = summarise_flow_observability([legacy_row])
     assert summary["stages"]["review"]["turns"] == 1
     assert full_suite_refusal([TurnResult(0, tool_calls=tuple(legacy_row["tool_calls"]))]) is None
+
+
+def test_read_step_with_path_start_line_and_end_line_records_only_the_file() -> None:
+    event = agy_step_event(
+        1,
+        "read_file",
+        "tool_info.parameters",
+        {"Path": "apps/sandbox-executor/src/sandbox_executor/flow_observability.py", "StartLine": 1, "EndLine": 80},
+    )
+    (call,) = recorded_calls(event)
+    assert call["kind"] == "read"
+    assert call["files"] == ["apps/sandbox-executor/src/sandbox_executor/flow_observability.py"]
+    assert call["argument_keys"] == ["EndLine", "Path", "StartLine"]
+
+
+def test_edit_step_with_path_records_files_and_edits() -> None:
+    event = agy_step_event(
+        2,
+        "edit_file",
+        "tool_info.parameters",
+        {"Path": "src/target.py", "old_string": "a = 1", "new_string": "a = 2"},
+    )
+    record = build_turn_record(TurnConfig(), TurnResult(0), json.dumps(event), "2026-12-26T00:00:00Z")
+    (call,) = record["tool_calls"]
+    assert call["kind"] == "edit"
+    assert call["files"] == ["src/target.py"]
+    assert record["edits"] == [{"path": "src/target.py", "lines_changed": 1}]
+
+
+def test_run_command_with_command_line_and_conversation_id_records_command_and_enforces_scope() -> None:
+    targeted_event = agy_step_event(
+        1,
+        "run_command",
+        "tool_info.parameters",
+        {"CommandLine": TARGETED, "conversation_id": "conv-123"},
+    )
+    (targeted_call,) = recorded_calls(targeted_event)
+    assert targeted_call["command"] == TARGETED
+    assert targeted_call["kind"] == "test_run"
+    assert targeted_call["argument_keys"] == ["CommandLine", "conversation_id"]
+    assert scoped_refusal(targeted_event) is None
+
+    full_suite_event = agy_step_event(
+        2,
+        "run_command",
+        "tool_info.parameters",
+        {"CommandLine": FULL_SUITE, "conversation_id": "conv-123"},
+    )
+    (full_call,) = recorded_calls(full_suite_event)
+    assert full_call["command"] == FULL_SUITE
+    assert full_call["kind"] == "test_run"
+    assert full_call["argument_keys"] == ["CommandLine", "conversation_id"]
+    assert scoped_refusal(full_suite_event) == f"{FULL_SUITE_REFUSAL}: {FULL_SUITE}"

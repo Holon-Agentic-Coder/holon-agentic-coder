@@ -31,6 +31,7 @@ from sandbox_executor.flow.review import (
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.head_test_evidence import _CI_WAIT_EXHAUSTED_KEY
 from sandbox_executor.flow.review.local_tests import _ReviewTestGate
+from sandbox_executor.flow.review.loop_exit import _in_role_container
 from sandbox_executor.flow.review.loop_finalize import _build_consensus_data as _build_consensus_data
 from sandbox_executor.flow.review.loop_finalize import _build_loop_result as _build_loop_result
 from sandbox_executor.flow.review.loop_finalize import _finalize_loop
@@ -200,9 +201,11 @@ def run_review_loop(  # noqa: PLR0913
     state = _ReviewLoopState.create(
         first_iteration, budget, tests_failed, review_target=review_target, target_branch=target_branch
     )
-    prior_record = acceptance_check.review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
-    if isinstance(prior_record, dict):
-        state.acceptance_record = dict(prior_record)
+    in_container = _in_role_container()
+    if not in_container:
+        prior_record = acceptance_check.review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
+        if isinstance(prior_record, dict):
+            state.acceptance_record = dict(prior_record)
     exec_file = ledger_file or os.path.join(repo_dir, "holon-knowledge", "ledger", "executions.jsonl")
     ci_seams = _pending_ci_settling_seams(
         _build_ci_seams(
@@ -255,7 +258,7 @@ def run_review_loop(  # noqa: PLR0913
         return refused
     if (stall_refusal := _stall_retry_refusal(context, rt.repo_dir, state)) is not None:
         return stall_refusal
-    if (standalone := acceptance_resume.resume_from_runtime(rt)) is not None:
+    if not in_container and (standalone := acceptance_resume.resume_from_runtime(rt)) is not None:
         return standalone
     acceptance_check.drop_stale_unmet(state)
     _run_carried_pre_pass(rt, state)
@@ -284,11 +287,16 @@ def _run_engine_review_loop(
     budget_window._prepare_approved_resume_window(context)
     first_label, remaining = _review_window(context)
     review_target, _, resolved_github = _resolve_loop_github_and_target(context, context.execution_branch, github)
+    in_container = _in_role_container()
     if (
-        standalone := acceptance_resume.resume_engine_loop(
-            context, review_target, resolved_github, run_acceptance_check_fn, remaining <= 0
+        not in_container
+        and (
+            standalone := acceptance_resume.resume_engine_loop(
+                context, review_target, resolved_github, run_acceptance_check_fn, remaining <= 0
+            )
         )
-    ) is not None:
+        is not None
+    ):
         return standalone
     if remaining <= 0:
         if not context.dry_run:
@@ -310,9 +318,10 @@ def _run_engine_review_loop(
             "passes": 0,
             "status": "failed",
         }
-        prior_record = acceptance_check.review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
-        if isinstance(prior_record, dict):
-            consensus[ACCEPTANCE_RECORD_KEY] = dict(prior_record)
+        if not in_container:
+            prior_record = acceptance_check.review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
+            if isinstance(prior_record, dict):
+                consensus[ACCEPTANCE_RECORD_KEY] = dict(prior_record)
         return {"consensus": consensus, "total_iterations": done, "error": err, "accounting": accounting_of(context)}
     loop_res = run_review_loop(
         context=context,

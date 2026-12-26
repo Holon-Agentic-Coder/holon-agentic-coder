@@ -25,6 +25,7 @@ from sandbox_executor.review_scoped_guard import (
     TARGETED_MODE,
     targeted_turn_env,
 )
+from sandbox_executor.turn_supervision import build_turn_env
 
 PLUGIN_SOURCE = Path(__file__).resolve().parents[1] / "entrypoint" / "pytest_guard"
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -88,7 +89,7 @@ exit 2
 
 def _child_base_env(bin_dir: Path, marker: Path) -> dict[str, str]:
     venv_bin = Path(sys.executable).parent
-    base = {name: value for name, value in os.environ.items() if not name.startswith(("PYTEST_", "COV_CORE_"))}
+    base = {name: value for name, value in build_turn_env().items() if not name.startswith(("PYTEST_", "COV_CORE_"))}
     base["PATH"] = os.pathsep.join((str(bin_dir), str(venv_bin), base.get("PATH", "")))
     base[MARKER_VARIABLE] = str(marker)
     return base

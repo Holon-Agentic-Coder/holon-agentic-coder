@@ -161,7 +161,7 @@ def run_turn(
 ) -> TurnResult:
     request = _resolve_turn_request(cmd, config, kwargs)
     cfg = request.config
-    if cfg.env is None and (guard_env := default_targeted_turn_env(cfg.cwd, base=os.environ)) is not None:
+    if cfg.env is None and (guard_env := default_targeted_turn_env(cfg.cwd)) is not None:
         cfg = replace(cfg, env=guard_env)
         request = TurnRequest(cmd=request.cmd, config=cfg)
     start = cfg.clock()

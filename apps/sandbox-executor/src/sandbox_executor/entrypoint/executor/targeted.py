@@ -44,7 +44,7 @@ def executor_turn_env(
     plan_content: str,
     *,
     targeted_tests: bool,
-    base: Mapping[str, str],
+    base: Mapping[str, str] | None = None,
     plugin_dir: str | None = None,
 ) -> dict[str, str] | None:
     if not targeted_tests:

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.review_full_suite_command import FULL_SUITE, acting_segments, kind_of_test_run, runs_full_suite
+from sandbox_executor.turn_supervision import build_turn_env
 
 # why: 78 recorded review turns touched 1 distinct test file at the median, 5 at the 95th percentile and 14 at most,
 # why: while this repository holds 876 test files, so 20 leaves room for a real check and stops a whole-suite run.
@@ -42,14 +43,15 @@ class GuardJudgement:
 
 
 def _guard_env(
-    payload: Mapping[str, Any], *, base: Mapping[str, str], plugin_dir: str | None = None
+    payload: Mapping[str, Any], *, base: Mapping[str, str] | None = None, plugin_dir: str | None = None
 ) -> dict[str, str] | None:
     directory = plugin_dir or GUARD_PLUGIN_DIR
     if not os.path.isfile(os.path.join(directory, f"{GUARD_PLUGIN}.py")):
         return None
-    env = dict(base)
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, (directory, base.get("PYTHONPATH", ""))))
-    plugins = [name for name in base.get("PYTEST_PLUGINS", "").split(",") if name.strip()]
+    source = build_turn_env() if base is None else base
+    env = dict(source)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (directory, source.get("PYTHONPATH", ""))))
+    plugins = [name for name in source.get("PYTEST_PLUGINS", "").split(",") if name.strip()]
     env["PYTEST_PLUGINS"] = ",".join(plugins if GUARD_PLUGIN in plugins else [*plugins, GUARD_PLUGIN])
     env[GUARD_VARIABLE] = json.dumps(dict(payload))
     return env
@@ -65,7 +67,7 @@ def scoped_turn_env(
 def targeted_turn_env(
     tree: str,
     *,
-    base: Mapping[str, str],
+    base: Mapping[str, str] | None = None,
     targeted_command: str = "",
     plugin_dir: str | None = None,
     record_path: str | None = None,
@@ -83,7 +85,7 @@ def targeted_turn_env(
 def default_targeted_turn_env(
     cwd: str | None,
     *,
-    base: Mapping[str, str],
+    base: Mapping[str, str] | None = None,
     argv: Sequence[str] | None = None,
     plugin_dir: str | None = None,
 ) -> dict[str, str] | None:

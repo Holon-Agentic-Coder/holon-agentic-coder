@@ -259,7 +259,6 @@ class ExecutionRun:
                     self.repo_dir,
                     self.plan_content,
                     targeted_tests=execute_tests_are_targeted(self.args),
-                    base=os.environ,
                 ),
                 stdin_file=prompt_file if getattr(runner, "uses_stdin", False) else None,
                 prompt_file=prompt_file,

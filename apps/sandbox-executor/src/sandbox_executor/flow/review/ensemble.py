@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.dispatch import _dispatch_role
+from sandbox_executor.flow.dispatch import _dispatch_role, _RolePlanLedgerEditError
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.github import pr_links
 from sandbox_executor.flow.github.pr import generate_semantic_pr_metadata
@@ -263,6 +263,10 @@ def _dispatch_review_ensemble(
         _log_reviewer_verdicts(context, reviewers)
 
         return reviewers, verdict, outcome_err
+    except _RolePlanLedgerEditError as exc:
+        # why: a plans ledger edit halts the loop on a blocked_on naming the row instead of reading as a failed pass.
+        context.review_state["blocked_on"] = {"head_sha": target.head_sha, "finding_ids": [], "reason": str(exc)}
+        return [], None, f"Halted: {exc}"
     except Exception as exc:
         logger.warning("reviewer ensemble container dispatch failed (%s)", type(exc).__name__)
         return [], None, f"Reviewer ensemble container dispatch failed: {redact_agent_secrets(str(exc))}"

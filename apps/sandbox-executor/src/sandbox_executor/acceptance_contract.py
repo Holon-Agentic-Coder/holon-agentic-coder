@@ -178,6 +178,12 @@ def _record_head_covers(record_head: Any, head_sha: str, covers: Callable[[str, 
     return record_head == head_sha or covers(record_head, head_sha)
 
 
+def _has_legacy_met_without_evidence_key(entries: Any) -> bool:
+    if not isinstance(entries, list):
+        return False
+    return any(isinstance(entry, dict) and entry.get("verdict") == MET and "evidence" not in entry for entry in entries)
+
+
 def acceptance_record_reusable(
     record: Any, criteria: Sequence[str], head_sha: str, covers: Callable[[str, str], bool]
 ) -> bool:
@@ -185,6 +191,8 @@ def acceptance_record_reusable(
         return False
     recorded_criteria = _normalised_texts(record.get("criteria"))
     if recorded_criteria is None or recorded_criteria != _normalised_texts(list(criteria)):
+        return False
+    if _has_legacy_met_without_evidence_key(record.get("verdicts")):
         return False
     if isinstance(criteria_verdicts(record.get("verdicts"), criteria), AcceptanceReplyFailure):
         return False

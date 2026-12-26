@@ -6,6 +6,7 @@ from functools import partial
 from typing import Any
 
 import pytest
+from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY, UNMET, CriterionVerdict, acceptance_record
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.pr_halt import hold_halted_pr, on_hold_marker
@@ -333,3 +334,62 @@ def test_hold_halted_pr_approved_resume_clears_hold_via_clear_held_pr() -> None:
     assert run.calls[1] == ["gh", "pr", "ready", str(PR_NUMBER)]
     assert "Hold Cleared — Ready for Merge" in run.calls[2][5]
     assert hold_cleared_marker(1) in run.calls[2][5]
+
+
+def test_hold_halted_pr_preserves_unmet_criteria_on_non_approval_halt_and_long_description() -> None:
+    unmet_one = "Handle still pending, pending_ci and ci budget cleanly"
+    unmet_two = "Keep every unmet criterion visible when truncated"
+    record = acceptance_record(
+        "deadbeef",
+        [unmet_one, unmet_two],
+        [CriterionVerdict(unmet_one, UNMET, "missing retry"), CriterionVerdict(unmet_two, UNMET, "cut off")],
+    )
+    long_error = "reviewer objected: " + ("x" * 4500)
+    run = RecordingRun((0, _pr_view_json(is_draft=False), ""), (0, "", ""), (0, "", ""))
+    context = _context(
+        {
+            "review": StageResult(
+                stage=FlowStage.REVIEW,
+                status=StageStatus.HALTED_FOR_HUMAN,
+                error=long_error,
+                payload={
+                    "pr": {"pr_number": PR_NUMBER},
+                    "consensus": {"approved": False, "target_commit": "newhead", ACCEPTANCE_RECORD_KEY: record},
+                },
+            )
+        }
+    )
+
+    outcome = hold_halted_pr(context, github=gh_adapter(run=run))
+
+    assert outcome["ok"] is True and outcome["marked_draft"] is True and outcome["commented"] is True
+    assert outcome["root_cause"] == HaltRootCause.CODE_DEFECT.value
+    comment_body = run.calls[2][5]
+    assert f"- {unmet_one}: missing retry" in comment_body
+    assert f"- {unmet_two}: cut off" in comment_body
+    assert len(comment_body) <= 4100
+
+
+@pytest.mark.parametrize("phrase", ["still pending", "pending_ci", "ci budget"])
+def test_unmet_criterion_prose_never_changes_halt_kind_to_resourcing(phrase: str) -> None:
+    criterion = f"Ensure checks marked {phrase} are reported accurately"
+    record = acceptance_record("abc1234", [criterion], [CriterionVerdict(criterion, UNMET, f"failed on {phrase}")])
+    context = _context(
+        {
+            "review": StageResult(
+                stage=FlowStage.REVIEW,
+                status=StageStatus.HALTED_FOR_HUMAN,
+                error=f"Acceptance criterion unmet: {criterion}: failed on {phrase}",
+                payload={
+                    "pr": {"pr_number": PR_NUMBER},
+                    "consensus": {"approved": False, "target_commit": "abc1234", ACCEPTANCE_RECORD_KEY: record},
+                },
+            )
+        }
+    )
+
+    classification = classify_halt_cause(
+        context, "review-halted_for_human", f"Stage `review` did not approve: {criterion}"
+    )
+    assert classification.root_cause is HaltRootCause.CODE_DEFECT
+    assert classification.revert_to_draft is True and classification.auto_continuable is False

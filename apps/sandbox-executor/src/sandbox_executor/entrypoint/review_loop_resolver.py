@@ -90,14 +90,7 @@ def _classify_resolver_turn_failure(code: int, outcome: Any, output: str) -> tup
     return label, None, None
 
 
-def _run_resolver_agent(
-    repo_dir: str,
-    agent_name: str,
-    model_name: str,
-    prompt: str,
-    dispositions_path: str,
-) -> list[dict[str, Any]]:
-    os.makedirs(os.path.dirname(dispositions_path), exist_ok=True)
+def run_budgeted_turn(repo_dir: str, agent_name: str, model_name: str, prompt: str, role: str = "Resolver") -> None:
     runner = get_runner(agent_name)
     # why: the HOLON_TURN_*_SECONDS budgets of the executor and planner apply to the resolver too
     turn_budgets = load_budgets(os.environ).turn
@@ -123,17 +116,28 @@ def _run_resolver_agent(
     breach = getattr(outcome, "breach", None)
     if breach is not None:  # why: a timed-out turn decides nothing, even when the runner exits 0 on SIGTERM
         raise ResolverTurnError(
-            f"Resolver agent timed out: {breach} after {elapsed_seconds:.0f}s",
+            f"{role} agent timed out: {breach} after {elapsed_seconds:.0f}s",
             bounded_output_tail(without_benign_warnings(output)),
         )
     if code != 0:
         label, quota_stop, quota_cause = _classify_resolver_turn_failure(code, outcome, output)
         raise ResolverTurnError(
-            f"Resolver agent {label} after {elapsed_seconds:.0f}s",
+            f"{role} agent {label} after {elapsed_seconds:.0f}s",
             bounded_output_tail(without_benign_warnings(output)),
             quota_stop=quota_stop,
             quota_cause=quota_cause,
         )
+
+
+def _run_resolver_agent(
+    repo_dir: str,
+    agent_name: str,
+    model_name: str,
+    prompt: str,
+    dispositions_path: str,
+) -> list[dict[str, Any]]:
+    os.makedirs(os.path.dirname(dispositions_path), exist_ok=True)
+    run_budgeted_turn(repo_dir, agent_name, model_name, prompt)
     with contextlib.suppress(OSError, ValueError), open(dispositions_path, encoding="utf-8") as f:
         parsed = json.load(f)
         if isinstance(parsed, dict) and isinstance(parsed.get("dispositions"), list):

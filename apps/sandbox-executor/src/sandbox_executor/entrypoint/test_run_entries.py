@@ -35,18 +35,14 @@ def diagnosis_entries(diagnosis: Diagnosis | None) -> list[dict[str, Any]]:
     return [entry for source, rerun in reruns if (entry := rerun_entry(source, rerun)) is not None]
 
 
-def _clean_failure_names(names: Sequence[str]) -> list[str]:
-    return sorted({name.strip() for name in names if isinstance(name, str) and name.strip()})
-
-
 def with_failure_verdict(
     entries: Sequence[Mapping[str, Any]],
     *,
     cleared: Sequence[str] = (),
     refused: Sequence[str] = (),
 ) -> tuple[dict[str, Any], ...]:
-    cleared_list = _clean_failure_names(cleared)
-    refused_list = _clean_failure_names(refused)
+    cleared_list = sorted({name.strip() for name in cleared if isinstance(name, str) and name.strip()})
+    refused_list = sorted({name.strip() for name in refused if isinstance(name, str) and name.strip()})
     copied = [dict(entry) for entry in entries]
     if not cleared_list and not refused_list:
         return tuple(copied)

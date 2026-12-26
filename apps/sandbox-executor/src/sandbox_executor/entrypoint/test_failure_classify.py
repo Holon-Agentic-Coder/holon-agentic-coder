@@ -23,7 +23,7 @@ from sandbox_executor.entrypoint.base_snapshot import (
 from sandbox_executor.entrypoint.failure_comparison import (
     failures_match_base,
     has_setup_or_collection_error,
-    parsed_failing_ids,
+    parsed_failure_entries,
 )
 from sandbox_executor.entrypoint.review_failure_detail import with_short_summary
 from sandbox_executor.entrypoint.test_failure_record import (
@@ -247,7 +247,10 @@ def signatures_match_base(failing_ids: tuple[str, ...], diagnosis: Diagnosis | N
 
 
 def _all_failing_ids(failing_ids: tuple[str, ...], diagnosis: Diagnosis) -> tuple[str, ...]:
-    extra = (*parsed_failing_ids(diagnosis.same_env.output), *parsed_failing_ids(diagnosis.first_output))
+    extra = (
+        *(node_id for _kind, node_id in parsed_failure_entries(diagnosis.same_env.output)),
+        *(node_id for _kind, node_id in parsed_failure_entries(diagnosis.first_output)),
+    )
     return tuple(dict.fromkeys((*failing_ids, *extra)))
 
 

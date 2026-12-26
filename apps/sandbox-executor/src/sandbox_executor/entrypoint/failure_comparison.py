@@ -51,8 +51,15 @@ def parsed_failure_entries(output: str) -> list[tuple[str, str]]:
     return list(entries)
 
 
-def parsed_failing_ids(output: str) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(node_id for _kind, node_id in parsed_failure_entries(output)))
+def _is_summary_only_output(clean: str) -> bool:
+    lines = [line.strip() for line in clean.splitlines() if line.strip()]
+    return bool(lines) and all(
+        (match := _OUTCOME_LINE.match(line)) is not None
+        and match.group("kind") == "FAILED"
+        and " - " in line
+        and _is_node_id(match.group("id").rstrip(":"))
+        for line in lines
+    )
 
 
 def has_setup_or_collection_error(output: str) -> bool:
@@ -72,7 +79,9 @@ def suite_failures_explained(output: str, entries: Sequence[tuple[str, str]] | N
     for line in clean.splitlines():
         if match := _SUMMARY_FOOTER.match(line.strip()):
             footer = match.group("body")
-    if footer is None or "interrupted" in footer.lower():
+    if footer is None:
+        return _is_summary_only_output(clean)
+    if "interrupted" in footer.lower():
         return False
     failed_match = _FAILED_COUNT.search(footer)
     error_match = _ERROR_COUNT.search(footer)
@@ -203,10 +212,6 @@ def _normalised_blocks_match(left: str, right: str) -> bool:
     return all(_lines_equivalent(a, b) for a, b in zip(left_lines, right_lines, strict=True))
 
 
-def _block_text(summary: str, section: list[str]) -> str:
-    return "\n".join(part for part in (summary, *section) if part).strip()
-
-
 def _error_lines(section: Sequence[str]) -> list[str]:
     return [line for line in section if line.lstrip().startswith("E ")]
 
@@ -215,10 +220,14 @@ def _full_blocks_match(entries: Sequence[tuple[str, str]], left: _RunSnapshot, r
     for entry in entries:
         left_summary, left_section = left.blocks.get(entry, ("", []))
         right_summary, right_section = right.blocks.get(entry, ("", []))
-        if not left_summary or not right_summary or not left_section or not right_section:
+        if not left_summary or not right_summary:
             return False
-        left_text = normalise_failure_text(_block_text(left_summary, left_section), left.roots)
-        right_text = normalise_failure_text(_block_text(right_summary, right_section), right.roots)
+        if bool(left_section) != bool(right_section):
+            return False
+        left_raw = "\n".join(part for part in (left_summary, *left_section) if part).strip()
+        right_raw = "\n".join(part for part in (right_summary, *right_section) if part).strip()
+        left_text = normalise_failure_text(left_raw, left.roots)
+        right_text = normalise_failure_text(right_raw, right.roots)
         if not _normalised_blocks_match(left_text, right_text):
             return False
     return True
@@ -244,8 +253,9 @@ def _first_output_matches(
             return False
         # why: initial runs may use --tb=auto while reruns use --tb=short, so compare summary and E-lines.
         first_errors = _error_lines(first_section)
-        first_error_text = _block_text(first_summary, first_errors)
-        base_error_text = _block_text(base_summary, _error_lines(base_section)) if first_errors else base_summary
+        first_error_text = "\n".join(part for part in (first_summary, *first_errors) if part).strip()
+        base_parts = (base_summary, *_error_lines(base_section)) if first_errors else (base_summary,)
+        base_error_text = "\n".join(part for part in base_parts if part).strip()
         norm_first = normalise_failure_text(first_error_text, same_roots)
         norm_base = normalise_failure_text(base_error_text, base_snapshot.roots)
         if not _normalised_blocks_match(norm_first, norm_base):

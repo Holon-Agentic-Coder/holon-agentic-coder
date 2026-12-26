@@ -472,8 +472,20 @@ def test_cleared_failure_reports_the_failure_loop_selection_reruns_outside_the_p
     assert outcome == (True, True, None)
     assert serial_calls == serial_reruns
     assert tests.outcome_fields()["test_seconds"] < rerun_seconds
-    serial_entries = [{"source": "serial_rerun", "test_mode": TEST_MODE_TARGETED, "test_seconds": 3.0}]
-    assert drained(RESOLVER_PRE_PUSH_RUNS) == [selection_rerun, *(serial_entries if serial_reruns else [])]
+    expected_runs = (
+        [
+            selection_rerun,
+            {
+                "source": "serial_rerun",
+                "test_mode": TEST_MODE_TARGETED,
+                "test_seconds": 3.0,
+                "cleared_failures": [WIDGET_TEST_ID],
+            },
+        ]
+        if serial_reruns
+        else [{**selection_rerun, "cleared_failures": [WIDGET_TEST_ID]}]
+    )
+    assert drained(RESOLVER_PRE_PUSH_RUNS) == expected_runs
 
 
 def test_full_mode_failure_diagnosis_keeps_its_single_argument_call(

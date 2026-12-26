@@ -4,7 +4,6 @@ from sandbox_executor.entrypoint.failure_comparison import (
     failures_match_base,
     has_setup_or_collection_error,
     normalise_failure_text,
-    parsed_failing_ids,
     parsed_failure_entries,
     suite_failures_explained,
 )
@@ -106,7 +105,7 @@ def test_over_fifty_base_failures_plus_new_last_sorting_failure_blocks() -> None
     capped_ids = tuple(item[0] for item in base_items[:50])
     rerun_output = _pytest_output(base_items[:50])
 
-    assert len(parsed_failing_ids(first_output)) == 56
+    assert len(parsed_failure_entries(first_output)) == 56
     assert not failures_match_base(
         capped_ids, _diagnosis(rerun_output, rerun_output, capped_ids), first_output=first_output
     )

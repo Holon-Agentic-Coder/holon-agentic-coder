@@ -20,7 +20,7 @@ from sandbox_executor.flow.conflict_resolver_attempt import (
     snapshot_merge,
     stage_resolution,
 )
-from sandbox_executor.flow.conflict_resolver_limit import SyncLimitState, dispatch_after_failure
+from sandbox_executor.flow.conflict_resolver_limit import _dispatch_after_failure, _SyncLimitState
 from sandbox_executor.flow.conflict_resolver_tiers import tier_ladder
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role, _RolePlanLedgerEditError
@@ -111,7 +111,7 @@ class _ConflictCodeResolver:
         ladder = tier_ladder(self.context.agent, self.context.model)
         before = snapshot_merge(worktree)
         plan_ledger_before = plan_ledger_texts(worktree)
-        limits = SyncLimitState(self.context.agent, ladder, self.context.log, self.clock)
+        limits = _SyncLimitState(self.context.agent, ladder, self.context.log, self.clock)
         tier: str | None = ladder[0]
         number = 0
         resolution = CodeResolution(resolved=False, tier=ladder[0])
@@ -163,7 +163,7 @@ class _ConflictCodeResolver:
             with contextlib.suppress(OSError):
                 os.remove(path)
 
-    def _attempt(self, attempt: _Try, limits: SyncLimitState | None = None) -> tuple[CodeResolution, bool]:
+    def _attempt(self, attempt: _Try, limits: _SyncLimitState | None = None) -> tuple[CodeResolution, bool]:
         verdict = self._dispatch(attempt)
         run = _started_test_run(_SOURCE_CONFLICT_VERIFICATION, verdict)
         _note_test_run(self.context, run)
@@ -197,11 +197,11 @@ class _ConflictCodeResolver:
         return self._failed_attempt(attempt, verdict, detail, limits)
 
     def _failed_attempt(
-        self, attempt: _Try, verdict: dict[str, Any], detail: str, limits: SyncLimitState | None
+        self, attempt: _Try, verdict: dict[str, Any], detail: str, limits: _SyncLimitState | None
     ) -> tuple[CodeResolution, bool]:
         if limits is None:
             return CodeResolution(False, attempt.tier, attempt.number, _bounded(detail)), True
-        next_dispatch = dispatch_after_failure(limits, attempt.tier, verdict)
+        next_dispatch = _dispatch_after_failure(limits, attempt.tier, verdict)
         limits.next_tier = next_dispatch.tier
         failed = CodeResolution(False, attempt.tier, attempt.number, _bounded(next_dispatch.halt_detail or detail))
         return failed, next_dispatch.tier is not None

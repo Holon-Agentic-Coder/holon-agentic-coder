@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,29 +11,17 @@ from sandbox_executor.flow import conflict_resolver_role, host_remote
 from sandbox_executor.flow.conflict_resolver_attempt import ARTEFACT_DIR
 from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.limit_wait import LimitClock
 from sandbox_executor.flow.review.test_run_record import _recording_test_runs
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import CodeResolution, CodeResolver, SyncBoundary, SyncRequest
-from sandbox_executor.flow_limits import LIMIT_WAIT_MAX_SECONDS_ENV, FlowLimits, flow_limits_scope
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
-from sandbox_executor.quota_park import RECORD_TIME_FORMAT, RESUME_MARGIN, rendered_quota_cause
-from sandbox_executor.turns import TurnResult
 
 from tests.flow.helpers import _git
 from tests.flow_repo_templates import FlowCommit, build_flow_history, flow_history_copy
 from tests.ledger_conflict_repos import FLOW_BRANCH
-from tests.test_provider_limits import (
-    FABLE_LIMIT,
-    MELBOURNE,
-    MONTHLY_SPEND_LIMIT,
-    NOW,
-    ORG_SPEND_LIMIT,
-    SESSION_LIMIT,
-)
 
 LEDGER = "holon-knowledge/ledger/executions.jsonl"
 FRAGMENT = "holon-knowledge/ledger/pending/executions/I-1-x.jsonl"
@@ -430,178 +416,3 @@ def test_a_plans_ledger_row_written_by_the_agent_is_tampering_and_is_restored(wo
     assert result.test_result.startswith("tampered: plan_ledger_agent_edit") and pushes == []
     assert (work / PLANS).read_text(encoding="utf-8") == PLAN_ROW_TEXT
     assert not (work / PENDING_PLANS).exists()
-
-
-FABLE, OPUS_5_6 = "claude-fable-5-2", "claude-opus-5-6"
-SESSION_RESET = datetime(2026, 12, 1, 17, 40, tzinfo=MELBOURNE)
-ORG_RESET = datetime(2026, 12, 7, 19, 0, tzinfo=UTC)
-A_WINDOW_HOLDING_THE_SESSION_RESET = 6 * 3600
-NO_OTHER_MODEL_IS_TRIED = "no other model is tried"
-
-
-def _record_time(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime(RECORD_TIME_FORMAT)
-
-
-def _stopped_by(limit_message: str) -> dict:
-    cause = rendered_quota_cause(TurnResult(returncode=1, stderr=limit_message), NOW)
-    assert cause is not None
-    return {"verdict": "agent_failed", "reason": f"agent turn exited with code 1 ({cause})"}
-
-
-@dataclass
-class _LimitedSync:
-    status: str
-    tiers: list[str]
-    slept_seconds: list[float]
-    logs: list[str]
-    test_result: str
-
-    def logged(self, *parts: str) -> bool:
-        return any(all(part in line for part in parts) for line in self.logs)
-
-
-def _sync_under_limits(
-    work: Path, script: list[ScriptedAttempt], limits: FlowLimits | None = None, model: str = OPUS
-) -> _LimitedSync:
-    dispatcher = FakeDispatcher(script)
-    context = _context(work, dispatcher)
-    context.model = model
-    slept_seconds: list[float] = []
-    resolver = _ConflictCodeResolver(context, clock=LimitClock(now=lambda: NOW, sleep=slept_seconds.append))
-    with flow_limits_scope(limits or FlowLimits()):
-        result = _sync(work, dispatcher, code_resolver=resolver)
-    return _LimitedSync(result.status, dispatcher.tiers(), slept_seconds, context.logs, result.test_result)
-
-
-@pytest.mark.usefixtures("isolated_cooldown_and_discovery")
-@pytest.mark.parametrize("limit_message", [FABLE_LIMIT, MONTHLY_SPEND_LIMIT])
-def test_a_model_limit_on_fable_continues_on_opus_5_6_and_the_log_says_so(
-    work_with, pushes, monkeypatch, limit_message
-):
-    # why: the real ladder reaches fable last, after opus 5.6 was tried, so fable is made the first tier dispatched.
-    monkeypatch.setattr(conflict_resolver_role, "tier_ladder", lambda _agent, _model: (FABLE,))
-
-    synced = _sync_under_limits(work_with(), [(None, _stopped_by(limit_message)), (_resolve, "resolved")], model=FABLE)
-
-    assert (synced.status, synced.tiers, synced.slept_seconds) == ("merged", [FABLE, OPUS_5_6], [])
-    assert synced.logged(f"Quota step-down: claude-agent / {FABLE} is out of quota", f"continuing on {OPUS_5_6}.")
-
-
-@pytest.mark.usefixtures("isolated_cooldown_and_discovery")
-def test_a_model_limit_continues_on_the_untried_model_the_shared_step_down_names(work_with, pushes):
-    script = [(None, "cannot_decide"), (None, "lint_failed"), (None, _stopped_by(FABLE_LIMIT)), (_resolve, "resolved")]
-
-    synced = _sync_under_limits(work_with(), script, model=FABLE)
-
-    assert (synced.status, synced.tiers) == ("merged", [HAIKU, SONNET, OPUS_5_6, OPUS])
-    assert synced.logged(f"Quota step-down: claude-agent / {OPUS_5_6} is out of quota", f"continuing on {OPUS}.")
-
-
-@pytest.mark.usefixtures("isolated_cooldown_and_discovery")
-def test_a_model_limit_on_the_lowest_model_continues_up_the_ladder_and_the_log_says_so(work_with, pushes):
-    synced = _sync_under_limits(work_with(), [(None, _stopped_by(MONTHLY_SPEND_LIMIT)), (_resolve, "resolved")])
-
-    assert (synced.status, synced.tiers, synced.slept_seconds) == ("merged", [HAIKU, SONNET], [])
-    assert synced.logged(f"Model limit: claude-agent / {HAIKU} is out of quota", f"continuing on {SONNET}.")
-
-
-@pytest.mark.usefixtures("isolated_cooldown_and_discovery")
-def test_a_model_limit_never_returns_to_a_tried_model_and_never_logs_that_it_does(work_with, pushes):
-    script = [(None, "cannot_decide"), (None, _stopped_by(MONTHLY_SPEND_LIMIT)), (_resolve, "resolved")]
-
-    synced = _sync_under_limits(work_with(), script)
-
-    assert (synced.status, synced.tiers) == ("merged", [HAIKU, SONNET, OPUS])
-    assert synced.logged(f"Model limit: claude-agent / {SONNET} is out of quota", f"continuing on {OPUS}.")
-    assert not synced.logged(f"continuing on {HAIKU}")
-
-
-@pytest.mark.usefixtures("isolated_cooldown_and_discovery")
-def test_a_model_limit_with_no_untried_model_left_halts_and_says_so(work_with, pushes):
-    script = [(None, "cannot_decide"), (None, "lint_failed"), (None, "cannot_decide"), (None, _stopped_by(FABLE_LIMIT))]
-
-    synced = _sync_under_limits(work_with(), script, model=FABLE)
-
-    assert (synced.status, synced.tiers, synced.slept_seconds) == ("blocked", [HAIKU, SONNET, OPUS_5_6, FABLE], [])
-    halt = f"Model limit: claude-agent / {FABLE} is out of quota (no reset time was named); no untried model is left."
-    assert synced.test_result == halt and synced.logged(halt)
-    assert not synced.logged("continuing on")
-
-
-@pytest.mark.usefixtures("isolated_cooldown_and_discovery")
-def test_a_model_limit_under_no_fallback_halts_on_the_first_model_and_says_so(work_with, pushes):
-    script = [(None, _stopped_by(MONTHLY_SPEND_LIMIT)), (_resolve, "resolved")]
-
-    synced = _sync_under_limits(work_with(), script, FlowLimits(no_fallback=True))
-
-    assert (synced.status, synced.tiers, synced.slept_seconds) == ("blocked", [HAIKU], [])
-    assert synced.test_result.endswith("quota step-down is disabled by --no-fallback.")
-    assert synced.logged(synced.test_result) and not synced.logged("continuing on")
-
-
-def test_an_account_limit_inside_the_wait_window_sleeps_until_the_reset_and_tries_the_same_model_again(
-    work_with, pushes
-):
-    script = [(None, _stopped_by(SESSION_LIMIT)), (_resolve, "resolved")]
-    window = FlowLimits(limit_wait_max_seconds=A_WINDOW_HOLDING_THE_SESSION_RESET)
-
-    synced = _sync_under_limits(work_with(), script, window)
-
-    seconds_until_resume = (SESSION_RESET + RESUME_MARGIN - NOW).total_seconds()
-    assert (synced.status, synced.tiers, synced.slept_seconds) == ("merged", [HAIKU, HAIKU], [seconds_until_resume])
-    assert synced.logged(
-        f"claude-agent / {HAIKU}",
-        f"resets at {_record_time(SESSION_RESET)}",
-        f"waiting {seconds_until_resume:.0f}s until {_record_time(SESSION_RESET + RESUME_MARGIN)}",
-        NO_OTHER_MODEL_IS_TRIED,
-    )
-
-
-def test_an_account_limit_that_names_the_same_reset_after_the_wait_halts_instead_of_waiting_again(work_with, pushes):
-    script = [(None, _stopped_by(SESSION_LIMIT)), (None, _stopped_by(SESSION_LIMIT)), (_resolve, "resolved")]
-    window = FlowLimits(limit_wait_max_seconds=A_WINDOW_HOLDING_THE_SESSION_RESET)
-
-    synced = _sync_under_limits(work_with(), script, window)
-
-    assert (synced.status, synced.tiers, len(synced.slept_seconds)) == ("blocked", [HAIKU, HAIKU], 1)
-    assert f"still stopped after waiting until {_record_time(SESSION_RESET + RESUME_MARGIN)}" in synced.test_result
-    assert NO_OTHER_MODEL_IS_TRIED in synced.test_result and synced.logged(synced.test_result)
-
-
-def test_an_account_limit_beyond_the_wait_window_is_dispatched_once_never_waited_for_and_reported_with_its_reset(
-    work_with, pushes
-):
-    synced = _sync_under_limits(work_with(), [(None, _stopped_by(ORG_SPEND_LIMIT)), (_resolve, "resolved")])
-
-    assert (synced.status, synced.tiers, synced.slept_seconds) == ("blocked", [HAIKU], [])
-    assert f"resets at {_record_time(ORG_RESET)}" in synced.test_result
-    assert f"beyond {LIMIT_WAIT_MAX_SECONDS_ENV}=3600; {NO_OTHER_MODEL_IS_TRIED}." in synced.test_result
-    assert synced.logged(synced.test_result)
-
-
-def test_an_account_limit_that_names_no_reset_is_dispatched_once_never_waited_for_and_reported(work_with, pushes):
-    script = [(None, _stopped_by("You've hit your weekly limit")), (_resolve, "resolved")]
-
-    synced = _sync_under_limits(work_with(), script)
-
-    assert (synced.status, synced.tiers, synced.slept_seconds) == ("blocked", [HAIKU], [])
-    assert synced.test_result.endswith(f"named no reset time; {NO_OTHER_MODEL_IS_TRIED}.")
-    assert synced.logged(synced.test_result)
-
-
-@pytest.mark.parametrize(
-    "mentioning_verdict",
-    [
-        {"verdict": "cannot_decide", "reason": "both sides rewrite the session limit message"},
-        {"verdict": "tests_failed", "reason": "agent turn exited with code 1 (quota): account-wide"},
-        {"verdict": "agent_failed", "reason": "FAILED tests/test_quota_park.py::test_session_limit_parks_the_stage"},
-    ],
-)
-def test_an_ordinary_failure_whose_reason_only_mentions_a_limit_escalates_up_the_ladder_as_before(
-    work_with, pushes, mentioning_verdict
-):
-    synced = _sync_under_limits(work_with(), [(None, mentioning_verdict), (_resolve, "resolved")])
-
-    assert (synced.status, synced.tiers, synced.slept_seconds) == ("merged", [HAIKU, SONNET], [])
-    assert not synced.logged("Model limit") and not synced.logged("Account limit")

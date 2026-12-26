@@ -661,7 +661,7 @@ def test_a_failed_refs_rewrite_holds_the_card(tmp_path: Path, monkeypatch: pytes
     assert exit_code == 1 and gh.mutations == [] and "card_move" not in state
     assert state["status"] == "not_ready"
     assert state["cause"].startswith("the pull request body could not be rewritten to Refs #1843: ")
-    assert "issue view" not in gh.subcommands()
+    assert not {"issue edit", "issue comment"} & set(gh.subcommands())
 
 
 def test_the_closing_keyword_returns_only_after_every_criterion_is_met_and_recorded(

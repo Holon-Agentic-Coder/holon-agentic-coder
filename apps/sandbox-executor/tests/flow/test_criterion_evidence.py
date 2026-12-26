@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 from collections.abc import Callable
@@ -24,6 +25,7 @@ from sandbox_executor.flow.criterion_evidence import (
     earlier_resolution_body,
     exists_at_head,
     file_exists_at_head,
+    read_earlier_reports,
     repeats_earlier_met_report,
     resolution_marker,
     tracked_paths_at_head,
@@ -43,6 +45,7 @@ from sandbox_executor.flow.review.acceptance_verdict import (
     decide_not_shown_verdict,
     evidence_item_exists_at_head,
     is_ci_passing_criterion,
+    path_matches_changed,
     validate_met_evidence,
 )
 
@@ -279,6 +282,61 @@ def test_tracked_paths_are_those_of_the_head_and_none_for_an_unreadable_head(evi
     assert tracked_paths_at_head(str(repo), f"-{head}") == ()
 
 
+def test_a_cited_test_in_a_file_that_is_not_utf8_is_missing_evidence(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q", "-b", "main")
+    legacy = "# na\u00efve\ndef test_legacy():\n    assert True\n".encode("latin-1")
+    (tmp_path / "test_legacy.py").write_bytes(legacy)
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")
+    head = _git(tmp_path, "rev-parse", "HEAD")
+
+    assert not cited_test_exists(str(tmp_path), "main", head, "test_legacy.py::test_legacy")
+    assert not cited_test_exists(str(tmp_path), "main", head, "test_legacy")
+    assert file_exists_at_head(str(tmp_path), head, "test_legacy.py")
+
+
+def test_changed_deleted_and_renamed_paths_are_read_as_git_stores_them(tmp_path: Path) -> None:
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "gel\u00f6scht.md").write_text("removed later\n", encoding="utf-8")
+    (tmp_path / "\u00fcber.md").write_text("moved later, with its own text\n", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, *identity, "commit", "-q", "-m", "base")
+    _git(tmp_path, "checkout", "-q", "-b", "feature")
+    _git(tmp_path, "rm", "-q", "gel\u00f6scht.md")
+    _git(tmp_path, "mv", "\u00fcber.md", "umbenannt \u00fc.md")
+    _git(tmp_path, *identity, "commit", "-q", "-m", "feature")
+    head = _git(tmp_path, "rev-parse", "HEAD")
+
+    removed = deleted_or_renamed_at_head(str(tmp_path), "main", head)
+
+    assert set(removed or ()) == {"gel\u00f6scht.md", "\u00fcber.md", "umbenannt \u00fc.md"}
+    assert set(changed_paths_at_head(str(tmp_path), "main", head) or ()) == {
+        "gel\u00f6scht.md",
+        "umbenannt \u00fc.md",
+    }
+    assert _evidence_check(tmp_path, head)("gel\u00f6scht.md")
+
+
+@pytest.mark.parametrize(
+    ("named", "changed", "matches"),
+    [
+        (".github/workflows/ci.yml", ".github/workflows/ci.yml", True),
+        ("./.github/workflows/ci.yml", ".github/workflows/ci.yml", True),
+        (".github/", ".github/workflows/ci.yml", True),
+        (".pre-commit-config.yaml", ".pre-commit-config.yaml", True),
+        (".github/workflows/ci.yml", "github/workflows/ci.yml", False),
+        ("./src/feature.py", "src/feature.py", True),
+        ("/src/feature.py", "src/feature.py", True),
+        ("../src/feature.py", "src/feature.py", True),
+        ("../../src/", "src/feature.py", True),
+        ("./", "src/feature.py", False),
+    ],
+)
+def test_a_named_path_keeps_the_dot_of_its_first_directory(named: str, changed: str, matches: bool) -> None:
+    assert path_matches_changed(named, [changed]) is matches
+
+
 def test_an_unreadable_diff_is_not_reported_as_an_empty_one(evidence_repo: tuple[Path, str]) -> None:
     repo, head = evidence_repo
 
@@ -303,6 +361,36 @@ def test_earlier_met_rows_reads_legacy_comments() -> None:
         "Feature works": ["src/feature.py"],
         "Held box": ["src/old.py"],
     }
+
+
+def _engine_report(pr_number: str, order: int, **sections: dict[str, list[str]]) -> dict[str, str]:
+    payload = json.dumps({"order": order, **sections})
+    return {"body": f"<!-- holon-acceptance-evidence:{payload} -->\n{resolution_marker(pr_number)}"}
+
+
+@pytest.mark.parametrize("own_pr", ["7", "42", "99"])
+def test_earlier_reports_of_every_pull_request_are_read_in_report_order(own_pr: str) -> None:
+    met_then_cleared = _engine_report("42", 2, cleared={"Feature works": ["src/feature.py"]})
+    issue = {
+        "comments": [
+            met_then_cleared,
+            _engine_report("7", 1, met={"Feature works": ["src/feature.py"], "Docs name it": ["docs/usage.md"]}),
+            {"body": '<!-- holon-acceptance-evidence:{"order": 9, "met": {"Quoted": ["src/q.py"]}} -->'},
+        ]
+    }
+
+    earlier = read_earlier_reports(issue, own_pr, ("Feature works", "Docs name it"))
+
+    assert earlier.met == {"Docs name it": ["docs/usage.md"]}
+    assert earlier.cleared == {"Feature works": ["src/feature.py"]}
+    assert earlier.engine_ticks == {"Docs name it": ["docs/usage.md"]}
+
+
+def test_a_report_of_another_pull_request_on_a_criterion_of_another_intent_is_not_read() -> None:
+    issue = {"comments": [_engine_report("7", 1, met={"Write the release notes": ["docs/notes.md"]})]}
+
+    assert read_earlier_reports(issue, "42", ("Feature works",)).met == {}
+    assert read_earlier_reports(issue, "7", ("Feature works",)).met == {"Write the release notes": ["docs/notes.md"]}
 
 
 def test_acceptance_record_reusable_rejects_legacy_met_without_evidence_key() -> None:
@@ -350,6 +438,10 @@ def test_acceptance_record_reusable_rejects_legacy_met_without_evidence_key() ->
         ("All tests pass via '`uv run pytest`'.", True),
         ("All tests pass via `'uv run pytest'`.", True),
         ('All tests pass via "`uv run pytest tests/test_app.py`" and "`ruff`".', True),
+        ("The full `uv run pytest` suite, `ruff check`, `ruff format --check` and `mypy` pass.", True),
+        ("All unit and integration tests pass cleanly with `uv run pytest` and linting passes.", True),
+        ("The `uv run pytest` suite covers the resolver and `ruff check` passes.", False),
+        ("All integration pass", False),
         ("All tests pass via 'uv run pytest tests/test_app.py'/'the parked card'.", False),
         ("All tests pass via '`the parked card`'.", False),
         ("Tests run with uv run pytest", False),

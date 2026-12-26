@@ -209,10 +209,9 @@
   ],
   "sandbox_executor.flow.criterion_evidence": [
     "AskedIssueState",
-    "EVIDENCE_MARKER_PREFIX",
     "EVIDENCE_SEPARATOR",
+    "EarlierReports",
     "HeadEvalContext",
-    "REPORT_ORDER_KEY",
     "UNTICKED_WITHOUT_NEW_EVIDENCE_REASON",
     "changed_paths_at_head",
     "cited_test_exists",
@@ -225,11 +224,10 @@
     "is_test_identifier",
     "normalised_evidence_item",
     "read_asked_issue_state",
+    "read_earlier_reports",
     "repeats_earlier_met_report",
-    "report_order",
     "resolution_marker",
     "resolves_to_source_code_name",
-    "structured_evidence_rows",
     "test_exists_at_head",
     "tracked_paths_at_head"
   ],
@@ -838,6 +836,7 @@
   "sandbox_executor.flow.review.acceptance_verdict": [
     "CI_DECIDED_NOT_GREEN_REASON",
     "EMPTY_EVIDENCE_REASON",
+    "LEADING_DOT_SEGMENTS_RE",
     "MISSING_EVIDENCE_REASON",
     "MISSING_TEST_REASON",
     "OPEN_FOR_PERSON_REASON",

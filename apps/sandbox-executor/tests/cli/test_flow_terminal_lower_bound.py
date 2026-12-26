@@ -118,6 +118,9 @@ def test_a_bracketed_segment_is_part_of_the_path_name() -> None:
         ("src/*/missing.py", False),
         ("*.json", False),
         ("config/?.yaml", False),
+        ("./src/*.py", True),
+        ("../src/*.py", True),
+        (".src/*.py", False),
     ],
 )
 def test_a_glob_is_proven_only_when_a_changed_path_matches_it(glob: str, met: bool) -> None:

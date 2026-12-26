@@ -6,19 +6,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from sandbox_executor.acceptance_contract import normalised_criterion
-from sandbox_executor.flow.criterion_evidence import (
-    earlier_met_rows,
-    earlier_resolution_body,
-    report_order,
-    resolution_marker,
-    structured_evidence_rows,
-)
 from sandbox_executor.flow.github.adapter import GitHubAdapter
-from sandbox_executor.flow.issue_criteria import is_among_intent_criteria, is_engine_comment, parse_checkboxes
+from sandbox_executor.flow.issue_criteria import parse_checkboxes
 from sandbox_executor.flow.review.acceptance_gate_rules import ATTESTATION_UNREAD_REASON
 
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
-_CLEARED_SECTION = ("cleared",)
 _CHECKED_BOX_RE = re.compile(r"\[[xX]\]")
 
 
@@ -26,44 +18,6 @@ _CHECKED_BOX_RE = re.compile(r"\[[xX]\]")
 class CheckboxEditLog:
     issue_body_before_edit: str | None = None
     comment_bodies_before_edit: dict[str, str] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class EarlierReports:
-    met: dict[str, list[str]]
-    cleared: dict[str, list[str]]
-    engine_ticks: dict[str, list[str]]
-    next_order: int
-
-
-def _next_report_order(own_body: str, other_bodies: list[str]) -> int:
-    own_order = report_order(own_body)
-    newest_other = max(map(report_order, other_bodies), default=-1)
-    return own_order if own_order > newest_other else newest_other + 1
-
-
-def read_earlier_reports(
-    issue_data: Mapping[str, Any], pr_number: str, intent_criteria: tuple[str, ...]
-) -> EarlierReports:
-    own_body = earlier_resolution_body(issue_data, pr_number)
-    own_marker = resolution_marker(pr_number)
-    bodies = [str(c.get("body") or "") for c in issue_data.get("comments") or [] if isinstance(c, dict)]
-    engine_bodies = [body for body in bodies if is_engine_comment(body)]
-    engine_ticks: dict[str, list[str]] = {}
-    # why: a report is patched in place, so the place of its comment does not tell which report is the newest
-    for body in sorted(engine_bodies, key=report_order):
-        for key in (*earlier_met_rows(body, with_held=True), *(structured_evidence_rows(body, _CLEARED_SECTION) or ())):
-            engine_ticks.pop(key, None)
-        for key, evidence in earlier_met_rows(body).items():
-            # why: this flow never judges a criterion of another intent, so it leaves the tick of that pull request
-            if own_marker in body or is_among_intent_criteria(key, intent_criteria):
-                engine_ticks[key] = evidence
-    return EarlierReports(
-        met=earlier_met_rows(own_body, with_held=True),
-        cleared=structured_evidence_rows(own_body, _CLEARED_SECTION) or {},
-        engine_ticks=engine_ticks,
-        next_order=_next_report_order(own_body, [body for body in engine_bodies if own_marker not in body]),
-    )
 
 
 def is_stale_engine_tick(box: Mapping[str, Any], ticked_by_engine: Collection[str]) -> bool:

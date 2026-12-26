@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import ast
-import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
+from itertools import islice
 from pathlib import PurePosixPath
 from typing import Any
 
-from sandbox_executor.acceptance_contract import normalised_criterion
+from sandbox_executor.acceptance_contract import normalised_criterion, report_order, structured_evidence_rows
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import parse_gh_json
 from sandbox_executor.flow.github.forge import GitForge
@@ -19,6 +19,8 @@ from sandbox_executor.flow.issue_criteria import (
     asked_criteria,
     collect_issue_boxes,
     intent_criteria,
+    is_among_intent_criteria,
+    is_engine_comment,
     issue_attestations,
     pull_request_is_merged,
     resolve_issue_number,
@@ -26,17 +28,15 @@ from sandbox_executor.flow.issue_criteria import (
 from sandbox_executor.git_repository import GitCommandError, GitRepository
 
 UNTICKED_WITHOUT_NEW_EVIDENCE_REASON = "unticked after an earlier met report and no new evidence was cited"
-EVIDENCE_MARKER_PREFIX = "<!-- holon-acceptance-evidence:"
 EVIDENCE_SEPARATOR = ", "
-REPORT_ORDER_KEY = "order"
 
+_CLEARED_SECTION = ("cleared",)
 _SOURCE_GLOBS = ("*.py", "*.rs", "*.ts", "*.tsx", "*.js", "*.jsx", "*.go", "*.java", "*.kt", "*.c", "*.cpp", "*.h")
 _HELD_ROW_RE = re.compile(
     rf"^- unmet: (?P<criterion>.+?) \({re.escape(UNTICKED_WITHOUT_NEW_EVIDENCE_REASON)}"
     r"(?:; evidence: (?P<evidence>.+))?\)$",
     re.MULTILINE,
 )
-_EVIDENCE_MARKER_RE = re.compile(rf"{re.escape(EVIDENCE_MARKER_PREFIX)}(?P<payload>.+?) -->")
 _PYTEST_NODE_RE = re.compile(r"^[A-Za-z0-9_./-]+\.py(?:::[A-Za-z_][A-Za-z0-9_]*)+(?:\[[^\n\]]*\])?$")
 _BARE_TEST_NAME_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*::)?test_[A-Za-z0-9_]+(?:\[[^\n\]]*\])?$")
 _PARAM_SUFFIX_RE = re.compile(r"\[[^\n\]]*\]$")
@@ -52,7 +52,8 @@ def is_plain_repository_path(path: str) -> bool:
 def _git_output(repo_dir: str, args: list[str]) -> str | None:
     try:
         proc = GitRepository(repo_dir).run(args, check=False)
-    except (OSError, GitCommandError):
+    # why: git prints a file as it is stored, so a file that is not UTF-8 fails to decode
+    except (OSError, GitCommandError, UnicodeDecodeError):
         return None
     return proc.stdout if proc.returncode == 0 else None
 
@@ -84,24 +85,17 @@ def _run_against_base(
 ) -> str | None:
     if not head_sha or head_sha.startswith("-") or not base_branch:
         return None
-    repo = GitRepository(repo_dir)
-    for base_ref in (f"origin/{base_branch}", base_branch):
-        try:
-            proc = repo.run(args_for(base_ref), check=False)
-        except (OSError, GitCommandError):
-            return None
-        if proc.returncode == 0:
-            return proc.stdout
-    return None
+    outputs = (_git_output(repo_dir, args_for(base_ref)) for base_ref in (f"origin/{base_branch}", base_branch))
+    return next((output for output in outputs if output is not None), None)
 
 
 def changed_paths_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...] | None:
     stdout = _run_against_base(
-        repo_dir, base_branch, head_sha, lambda base_ref: ["diff", "--name-only", f"{base_ref}...{head_sha}"]
+        repo_dir, base_branch, head_sha, lambda base_ref: ["diff", "--name-only", "-z", f"{base_ref}...{head_sha}"]
     )
     if stdout is None:
         return None
-    return tuple(dict.fromkeys(line.strip() for line in stdout.splitlines() if line.strip()))
+    return tuple(dict.fromkeys(path for path in stdout.split("\0") if path))
 
 
 def deleted_or_renamed_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...] | None:
@@ -109,11 +103,13 @@ def deleted_or_renamed_at_head(repo_dir: str, base_branch: str, head_sha: str) -
         repo_dir,
         base_branch,
         head_sha,
-        lambda base_ref: ["diff", "--name-status", "--diff-filter=DR", f"{base_ref}...{head_sha}"],
+        lambda base_ref: ["diff", "--name-status", "-z", "--diff-filter=DR", f"{base_ref}...{head_sha}"],
     )
     if stdout is None:
         return None
-    paths = [p.strip() for line in stdout.splitlines() for p in line.split("\t")[1:] if p.strip()]
+    fields = iter(stdout.split("\0"))
+    # why: a rename record holds the old and the new path, a deletion record one path
+    paths = [path for status in fields if status for path in islice(fields, 2 if status.startswith("R") else 1)]
     return tuple(dict.fromkeys(paths))
 
 
@@ -123,17 +119,9 @@ def resolves_to_source_code_name(repo_dir: str, head_sha: str, token: str) -> bo
     left, dot, right = token.partition(".")
     if not dot or not left.isidentifier() or not right.isidentifier():
         return False
-    try:
-        proc = GitRepository(repo_dir).run(
-            ["grep", "-F", "-h", token, head_sha, "--", *_SOURCE_GLOBS],
-            check=False,
-        )
-    except (OSError, GitCommandError):
-        return False
-    if proc.returncode != 0:
-        return False
+    found = _git_output(repo_dir, ["grep", "-F", "-h", token, head_sha, "--", *_SOURCE_GLOBS])
     unquoted = re.compile(rf"(?<![\w\"'/`]){re.escape(left)}\.{re.escape(right)}(?![\w\"'/])")
-    return any(unquoted.search(line) is not None for line in proc.stdout.splitlines())
+    return any(unquoted.search(line) is not None for line in (found or "").splitlines())
 
 
 def _parse_at_head(repo_dir: str, head_sha: str, path: str) -> ast.Module | None:
@@ -183,10 +171,10 @@ def _bare_test_defined_in_file(repo_dir: str, head_sha: str, path: str, symbols:
 
 def _bare_test_exists_at_head(repo_dir: str, head_sha: str, symbols: Sequence[str]) -> bool:
     fn_name = symbols[-1]
-    listed = _git_output(repo_dir, ["grep", "-l", "-F", f"def {fn_name}(", head_sha, "--", "*.py"])
+    listed = _git_output(repo_dir, ["grep", "-l", "-z", "-F", f"def {fn_name}(", head_sha, "--", "*.py"])
     prefix = f"{head_sha}:"
-    for line in (listed or "").splitlines():
-        rel_path = line.removeprefix(prefix).strip()
+    for name in (listed or "").split("\0"):
+        rel_path = name.removeprefix(prefix)
         if rel_path and _bare_test_defined_in_file(repo_dir, head_sha, rel_path, symbols):
             return True
     return False
@@ -237,44 +225,14 @@ def resolution_marker(pr_number: str) -> str:
     return f"{RESOLUTION_MARKER_PREFIX}pr-{pr_number} -->"
 
 
+def _engine_reports(issue_data: Mapping[str, Any]) -> list[str]:
+    bodies = (str(c.get("body") or "") for c in issue_data.get("comments") or [] if isinstance(c, dict))
+    return [body for body in bodies if is_engine_comment(body)]
+
+
 def earlier_resolution_body(issue_data: Mapping[str, Any], pr_number: str) -> str:
     marker = resolution_marker(pr_number)
-    bodies = (str(c.get("body") or "") for c in issue_data.get("comments") or [] if isinstance(c, dict))
-    return next((body for body in bodies if marker in body), "")
-
-
-def _evidence_payload(body: str) -> dict[str, Any] | None:
-    match = _EVIDENCE_MARKER_RE.search(body)
-    if match is None:
-        return None
-    try:
-        payload = json.loads(match.group("payload"))
-    except json.JSONDecodeError:
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
-def report_order(body: str) -> int:
-    order = (_evidence_payload(body) or {}).get(REPORT_ORDER_KEY)
-    return order if isinstance(order, int) else 0
-
-
-def structured_evidence_rows(body: str, sections: Iterable[str]) -> dict[str, list[str]] | None:
-    payload = _evidence_payload(body)
-    if payload is None:
-        return None
-    rows: dict[str, list[str]] = {}
-    for section in sections:
-        entries = payload.get(section)
-        if isinstance(entries, dict):
-            rows.update(
-                {
-                    key: list(items)
-                    for key, items in entries.items()
-                    if isinstance(key, str) and isinstance(items, list) and all(isinstance(i, str) for i in items)
-                }
-            )
-    return rows
+    return next((body for body in _engine_reports(issue_data) if marker in body), "")
 
 
 def earlier_met_rows(body: str, *, with_held: bool = False) -> dict[str, list[str]]:
@@ -288,6 +246,48 @@ def earlier_met_rows(body: str, *, with_held: bool = False) -> dict[str, list[st
             cited = row.group("evidence").split(EVIDENCE_SEPARATOR) if row.group("evidence") else []
             rows[normalised_criterion(row.group("criterion"))] = cited
     return rows
+
+
+@dataclass(frozen=True)
+class EarlierReports:
+    met: dict[str, list[str]]
+    cleared: dict[str, list[str]]
+    engine_ticks: dict[str, list[str]]
+    next_order: int
+
+
+def _next_report_order(own_body: str, other_bodies: Iterable[str]) -> int:
+    own_order = report_order(own_body)
+    newest_other = max(map(report_order, other_bodies), default=-1)
+    return own_order if own_order > newest_other else newest_other + 1
+
+
+def read_earlier_reports(
+    issue_data: Mapping[str, Any], pr_number: str, intent_criteria: tuple[str, ...]
+) -> EarlierReports:
+    own_marker = resolution_marker(pr_number)
+    reports = _engine_reports(issue_data)
+    met: dict[str, list[str]] = {}
+    cleared: dict[str, list[str]] = {}
+    engine_ticks: dict[str, list[str]] = {}
+    # why: a report is patched in place, so the place of its comment does not tell which report is the newest
+    for body in sorted(reports, key=report_order):
+        met_rows, judged_rows = earlier_met_rows(body), earlier_met_rows(body, with_held=True)
+        cleared_rows = structured_evidence_rows(body, _CLEARED_SECTION) or {}
+        for key in (*cleared_rows, *judged_rows):
+            engine_ticks.pop(key, None)
+            # why: this flow never judges a criterion of another intent, so it leaves the tick of that pull request
+            if own_marker not in body and not is_among_intent_criteria(key, intent_criteria):
+                continue
+            section, named = (met, judged_rows[key]) if key in judged_rows else (cleared, cleared_rows[key])
+            # why: evidence of every earlier met report stays known, so citing an older item is never new evidence
+            section[key] = list(dict.fromkeys((*met.pop(key, ()), *cleared.pop(key, ()), *named)))
+            if key in met_rows:
+                engine_ticks[key] = met_rows[key]
+    next_order = _next_report_order(
+        earlier_resolution_body(issue_data, pr_number), (body for body in reports if own_marker not in body)
+    )
+    return EarlierReports(met=met, cleared=cleared, engine_ticks=engine_ticks, next_order=next_order)
 
 
 def repeats_earlier_met_report(
@@ -343,5 +343,5 @@ def read_asked_issue_state(context: FlowContext, github: GitForge, pr_number: st
     attested, _unconfirmed = issue_attestations(issue, pr_number, partial(pull_request_is_merged, github))
     listed_intent = intent_criteria(context)
     boxes = asked_criteria(collect_issue_boxes(issue), listed_intent, attested)
-    earlier = earlier_met_rows(earlier_resolution_body(issue, pr_number), with_held=True) if pr_number else {}
-    return AskedIssueState(boxes=tuple(boxes), earlier_met=earlier, intent_criteria=listed_intent)
+    earlier = read_earlier_reports(issue, pr_number, listed_intent)
+    return AskedIssueState(boxes=tuple(boxes), earlier_met=earlier.met, intent_criteria=listed_intent)

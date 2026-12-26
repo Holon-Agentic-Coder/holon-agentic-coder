@@ -19,6 +19,7 @@ from sandbox_executor.flow.issue_criteria import (
     without_paired_markup,
 )
 from sandbox_executor.flow.review.acceptance_verdict import (
+    LEADING_DOT_SEGMENTS_RE,
     MISSING_TEST_REASON,
     OPEN_FOR_PERSON_REASON,
     decide_without_cited_evidence,
@@ -179,7 +180,7 @@ def _extract_path_tokens(text: str) -> NamedPaths:
 
 
 def _glob_matches_changed(glob: str, changed_paths: list[str]) -> bool:
-    parts = _GLOB_WILDCARD_RE.split(glob.lstrip("./"))
+    parts = _GLOB_WILDCARD_RE.split(LEADING_DOT_SEGMENTS_RE.sub("", glob))
     whole_or_suffix = re.compile("(?:.*/)?" + "".join(_GLOB_WILDCARD_PATTERNS.get(p, re.escape(p)) for p in parts))
     return any(whole_or_suffix.fullmatch(path) for path in changed_paths)
 

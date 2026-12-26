@@ -24,7 +24,7 @@ MISSING_TEST_REASON = "named test does not exist at head"
 
 _NON_CI_QUALIFIER_RE = re.compile(r"\b(?:live|manual|staging|production|deploy|deployed|deployment|smoke)\b")
 _CI_QUALIFIER_RE = re.compile(
-    r"^(?:(?:all|of|the|every|each|full|complete|whole|entire|existing|affected|targeted|listed|relevant|unit|automated"
+    r"^(?:(?:all|of|the|every|each|full|complete|whole|entire|existing|affected|targeted|listed|relevant|unit|integration|automated"
     r"|required|pr|pull request|project|repository|repo)\s+)*"
 )
 _CI_COMMAND = (
@@ -53,7 +53,7 @@ _PYTEST_ARGUMENT_RE = re.compile(
 _CI_PYTEST_BEFORE_SLASH = rf"{_CI_PYTEST}(?:(?:\s+{_PYTEST_ARGUMENT})+(?=\s))?"
 _CI_UNIT_RE = re.compile(
     rf"(?:(?:{_CI_FIXED_UNIT}|{_CI_PYTEST_BEFORE_SLASH})\s*/\s*)*"
-    rf"(?:{_CI_FIXED_UNIT}|{_CI_PYTEST}(?:\s+{_PYTEST_ARGUMENT})*)"
+    rf"(?:{_CI_FIXED_UNIT}|{_CI_PYTEST}(?:\s+{_PYTEST_ARGUMENT})*(?:\s+suites?)?)"
 )
 _CI_TOOL = (
     rf"(?:(?:{_CI_COMMAND}|{_CI_PYTEST_BEFORE_SLASH})\s*/\s*)*"
@@ -73,6 +73,8 @@ _CI_PASS_RE = re.compile(
     r"|with\s+(?:zero|no)\s+(?:errors?|failures?|regressions?)"
     rf"|(?P<tool>{_BY_TOOL})|(?:in|on)\s+ci|on\s+the\s+(?:pr|pull\s+request)(?:\s+head)?))*$"
 )
+_TEST_KINDS = frozenset({"unit", "integration"})
+LEADING_DOT_SEGMENTS_RE = re.compile(r"^(?:\.*/)+")
 _CI_RUN_RE = re.compile(rf"\s+(?:(?:are\s+)?run\s+)?{_BY_TOOL}$")
 
 
@@ -81,6 +83,10 @@ def _criterion_clauses(text: str) -> list[str]:
     # why: a removed quote leaves a space, so a path never joins the slash or the full stop that follows it
     unquoted = _QUOTED_TOOL_RE.sub(r" \g<tool> ", single_spaced)
     return _CI_CLAUSE_SEPARATOR_RE.split(" ".join(unquoted.split()))
+
+
+def _names_ci_work(subject: str, *, shares_later_noun: bool) -> bool:
+    return (shares_later_noun and subject in _TEST_KINDS) or _CI_UNIT_RE.fullmatch(subject) is not None
 
 
 def is_ci_passing_criterion(text: str) -> bool:
@@ -93,8 +99,7 @@ def is_ci_passing_criterion(text: str) -> bool:
         predicate = passes or _CI_RUN_RE.search(clause)
         subject = _CI_QUALIFIER_RE.sub("", clause if predicate is None else clause[: predicate.start()])
         repeats_predicate = passes is not None and not subject and asks_to_pass
-        shares_later_noun = predicate is None and subject == "unit"
-        if not (repeats_predicate or shares_later_noun or _CI_UNIT_RE.fullmatch(subject)):
+        if not (repeats_predicate or _names_ci_work(subject, shares_later_noun=predicate is None)):
             return False
         if predicate is None:
             awaits_predicate = awaits_predicate or not (lists_tools and _CI_TOOL_RE.fullmatch(subject))
@@ -119,7 +124,7 @@ def decide_without_cited_evidence(criterion: str, verdict: CriterionVerdict, ci_
 
 
 def path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
-    clean = tok.lstrip("./")
+    clean = LEADING_DOT_SEGMENTS_RE.sub("", tok)
     if tok.endswith("/"):
         dir_base = clean.rstrip("/")
         if not dir_base:

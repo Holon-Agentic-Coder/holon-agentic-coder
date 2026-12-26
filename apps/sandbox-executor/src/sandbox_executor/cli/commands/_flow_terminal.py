@@ -8,8 +8,8 @@ from dataclasses import replace
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_terminal_acceptance import (
-    clear_stale_acceptance_after_halt,
     resolve_issue_number,
+    stale_acceptance_errors,
     verify_and_sync_acceptance,
 )
 from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
@@ -303,10 +303,7 @@ def _record_halt(context: FlowContext, path: str, pipeline_exit: int) -> int:
         if closing_rewrite_error := _hold_closing_keyword(adapter, context, str(review_pr_number)):
             state["closing_rewrite_error"] = closing_rewrite_error
         # why: a limit-parked flow judges its head again after the quota reset, so its ticks wait for that verdict
-        tick_error = None if parked else clear_stale_acceptance_after_halt(adapter, context, str(review_pr_number))
-        if tick_error is not None:
-            state["stale_tick_error"] = redact_agent_secrets(tick_error)
-            print(f"WARNING: stale acceptance ticks were not removed: {state['stale_tick_error']}", file=sys.stderr)
+        state.update({} if parked else stale_acceptance_errors(adapter, context, str(review_pr_number)))
     _write_state_file(path, state)
     # why: a limit-parked flow is resumed after the quota reset and keeps its issue; a halted flow gives it back
     if not parked:
@@ -337,6 +334,8 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
     print(terminal_gate_report_line(verdict), file=sys.stderr)
     if not verdict.ready:
         _withdraw_earlier_ready_comments(seams.adapter, verdict, None, f"not ready: {verdict.cause}")
+        if verdict.pr_number and (tick_errors := stale_acceptance_errors(seams.adapter, context, verdict.pr_number)):
+            _write_state_file(path, {**state, **tick_errors})
         return 1
     acceptance = verify_and_sync_acceptance(seams.adapter, context, verdict)
     state_with_acceptance = _record_acceptance(path, state, acceptance)

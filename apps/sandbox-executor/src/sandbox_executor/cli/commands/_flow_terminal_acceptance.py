@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
@@ -48,14 +49,12 @@ from sandbox_executor.cli.commands._flow_terminal_record import (
 )
 from sandbox_executor.cli.commands._flow_terminal_untick import (
     CheckboxEditLog,
-    EarlierReports,
     is_stale_engine_tick,
-    read_earlier_reports,
     rollback_checkbox_edits,
     sync_checkbox_lines,
 )
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.criterion_evidence import tracked_paths_at_head
+from sandbox_executor.flow.criterion_evidence import EarlierReports, read_earlier_reports, tracked_paths_at_head
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.issue_criteria import (
@@ -68,6 +67,7 @@ from sandbox_executor.flow.issue_criteria import (
     resolve_issue_number,
 )
 from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
+from sandbox_executor.redaction import redact_agent_secrets
 
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
 
@@ -311,7 +311,7 @@ def verify_and_sync_acceptance(
     return _record_evaluated(issue.target, issue.boxes)
 
 
-def clear_stale_acceptance_after_halt(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> str | None:
+def _clear_stale_acceptance(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> str | None:
     issue_number = resolve_issue_number(context)
     if context.dry_run or issue_number is None or not adapter.available:
         return None
@@ -325,3 +325,12 @@ def clear_stale_acceptance_after_halt(adapter: GitHubAdapter, context: FlowConte
         has_no_criteria = issue["error"] == ACCEPTANCE_CRITERIA_NOT_PARSED
         return None if has_no_criteria else str(issue.get("cause") or issue["error"])
     return _clear_earlier_section(issue.target, issue.boxes)
+
+
+def stale_acceptance_errors(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> dict[str, str]:
+    failure = _clear_stale_acceptance(adapter, context, pr_number)
+    if failure is None:
+        return {}
+    cause = redact_agent_secrets(failure)
+    print(f"WARNING: stale acceptance ticks were not removed: {cause}", file=sys.stderr)
+    return {"stale_tick_error": cause}

@@ -411,12 +411,13 @@ def test_loop_routes_gate_rule_violations_to_resolver_and_records_no_consensus(t
     assert summaries == [f"Acceptance criterion unmet: {line}" for line in body_lines]
 
 
-def test_loop_enforces_untick_hold_from_issue_comments(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reporting_pr", ["77", "40"], ids=["own_report", "report_of_another_pull_request"])
+def test_loop_enforces_untick_hold_from_issue_comments(tmp_path, monkeypatch, reporting_pr):
     from sandbox_executor.flow.criterion_evidence import resolution_marker
     from sandbox_executor.flow.review import loop_iteration
     from sandbox_executor.review_target import ReviewTarget
 
-    marker = resolution_marker("77")
+    marker = resolution_marker(reporting_pr)
     comments = [{"body": f"- met: Feature works (evidence: src/app.py)\n\n{marker}"}]
 
     def cli(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:

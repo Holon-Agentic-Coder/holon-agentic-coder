@@ -14,6 +14,9 @@ NOT_SHOWN_BY_DIFF = "not shown by a diff"
 ACCEPTANCE_VERDICTS = (MET, UNMET, NOT_SHOWN_BY_DIFF)
 _LISTED_STRING_FIELDS = ("evidence", "run_only_paths")
 STRUCK_RE = re.compile(r"~~.*?~~")
+EVIDENCE_MARKER_PREFIX = "<!-- holon-acceptance-evidence:"
+REPORT_ORDER_KEY = "order"
+_EVIDENCE_MARKER_RE = re.compile(rf"{re.escape(EVIDENCE_MARKER_PREFIX)}(?P<payload>.+?) -->")
 _SLICE_SUFFIX = re.compile(r"\(slice:\s*([^)]*)\)\.?$")
 _SLICE_REF_RE = re.compile(r"^(?:(?:(?P<owner>[A-Za-z0-9_.-]+)/)?(?P<repo>[A-Za-z0-9_.-]+))?#(?P<number>[1-9]\d*)$")
 _SLICE_REPO_ALIASES = {"hac": "holon-agentic-coder", "coh": "holon-coherence"}
@@ -201,3 +204,37 @@ def acceptance_record_reusable(
 
 def unmet_criteria(verdicts: Iterable[CriterionVerdict]) -> list[tuple[str, str]]:
     return [(verdict.criterion, verdict.reason) for verdict in verdicts if verdict.verdict == UNMET]
+
+
+def _evidence_payload(body: str) -> dict[str, Any] | None:
+    match = _EVIDENCE_MARKER_RE.search(body)
+    if match is None:
+        return None
+    try:
+        payload = json.loads(match.group("payload"))
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def report_order(body: str) -> int:
+    order = (_evidence_payload(body) or {}).get(REPORT_ORDER_KEY)
+    return order if isinstance(order, int) else 0
+
+
+def structured_evidence_rows(body: str, sections: Iterable[str]) -> dict[str, list[str]] | None:
+    payload = _evidence_payload(body)
+    if payload is None:
+        return None
+    rows: dict[str, list[str]] = {}
+    for section in sections:
+        entries = payload.get(section)
+        if isinstance(entries, dict):
+            rows.update(
+                {
+                    key: list(items)
+                    for key, items in entries.items()
+                    if isinstance(key, str) and isinstance(items, list) and all(isinstance(i, str) for i in items)
+                }
+            )
+    return rows

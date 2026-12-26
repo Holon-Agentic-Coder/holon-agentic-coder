@@ -4,13 +4,10 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from sandbox_executor.acceptance_contract import EVIDENCE_MARKER_PREFIX, REPORT_ORDER_KEY
 from sandbox_executor.cli.commands._flow_terminal_pr_section import ATTESTED_ROW_NOTE, acceptance_summary
-from sandbox_executor.cli.commands._flow_terminal_untick import EarlierReports, is_stale_engine_tick
-from sandbox_executor.flow.criterion_evidence import (
-    EVIDENCE_MARKER_PREFIX,
-    EVIDENCE_SEPARATOR,
-    REPORT_ORDER_KEY,
-)
+from sandbox_executor.cli.commands._flow_terminal_untick import is_stale_engine_tick
+from sandbox_executor.flow.criterion_evidence import EVIDENCE_SEPARATOR, EarlierReports
 from sandbox_executor.flow.criterion_evidence import (
     UNTICKED_WITHOUT_NEW_EVIDENCE_REASON as UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
 )

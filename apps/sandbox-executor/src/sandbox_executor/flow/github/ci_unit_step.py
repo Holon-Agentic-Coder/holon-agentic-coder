@@ -76,16 +76,7 @@ def _safe_int(value: Any) -> int | None:
         return None
 
 
-def _commit_unit_run_id(github: Any, sha: str, repo_dir: str) -> str | None:
-    argv = ["api", "--paginate", f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs", "--jq", CHECK_RUNS_JQ]
-    proc = _gh_view(github, argv, repo_dir)
-    if proc is None or getattr(proc, "returncode", 1) != 0:
-        return None
-    stdout = str(getattr(proc, "stdout", "") or "")
-    try:
-        checks = latest_checks_for_head(parse_check_runs(stdout), sha)
-    except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
-        return None
+def _check_run_links(stdout: str) -> dict[int, str]:
     links: dict[int, str] = {}
     for line in stdout.splitlines():
         if not line.strip():
@@ -96,6 +87,20 @@ def _commit_unit_run_id(github: Any, sha: str, repo_dir: str) -> str | None:
             continue
         if isinstance(raw, dict) and (raw_id := _safe_int(raw.get("id"))) is not None:
             links[raw_id] = str(raw.get("details_url") or "")
+    return links
+
+
+def _commit_unit_run_id(github: Any, sha: str, repo_dir: str) -> str | None:
+    argv = ["api", "--paginate", f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs", "--jq", CHECK_RUNS_JQ]
+    proc = _gh_view(github, argv, repo_dir)
+    if proc is None or getattr(proc, "returncode", 1) != 0:
+        return None
+    stdout = str(getattr(proc, "stdout", "") or "")
+    try:
+        checks = latest_checks_for_head(parse_check_runs(stdout), sha)
+    except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
+        return None
+    links = _check_run_links(stdout)
     for check in checks:
         if not isinstance(check, dict):
             continue

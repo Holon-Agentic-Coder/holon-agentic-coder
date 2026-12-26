@@ -1,4 +1,3 @@
-import json
 import pathlib
 import re
 from collections.abc import Callable

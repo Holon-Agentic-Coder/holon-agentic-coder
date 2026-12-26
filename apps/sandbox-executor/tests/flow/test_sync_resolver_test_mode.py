@@ -68,7 +68,7 @@ def _conflicted_worktree(tmp_path: Path, conflict_path: str = APP, include_test:
 
 
 def _real_resolver_dispatcher(monkeypatch: pytest.MonkeyPatch, conflict_path: str) -> Callable[..., int]:
-    def fake_agent_turn(repo_dir: str, _runner: str, _model: str, _prompt: str) -> None:
+    def fake_agent_turn(repo_dir: str, _runner: str, _model: str, _prompt: str, **_kwargs: Any) -> None:
         (Path(repo_dir) / conflict_path).write_text("ours = 1\ntheirs = 2\n", encoding="utf-8")
         return None
 

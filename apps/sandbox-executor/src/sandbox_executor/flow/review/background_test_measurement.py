@@ -62,7 +62,7 @@ class BackgroundSuite:
             row.get("tests_failed"),
             row.get("tests_errored"),
             row.get("test_exit_code", 0),
-            None,
+            row.get("test_run_error"),
             "\n".join(f"FAILED {test_id}" for test_id in row.get("test_failing_ids") or ()),
             seconds=row.get("test_seconds"),
         )

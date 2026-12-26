@@ -158,15 +158,16 @@ def _head_branches(source: str, head_sha: str, git: GitRunner) -> set[str]:
     head_rev = git(["rev-parse", "--verify", "-q", "HEAD"], cwd=source, check=False)
     if sym.returncode == 0 and sym.stdout.strip() and head_rev.stdout.strip() == head_sha:
         branches.add(sym.stdout.strip())
-    pointed = git(
-        ["for-each-ref", "--points-at", head_sha, "--format=%(refname)", "refs/heads", "refs/remotes/origin"],
+    # why: --points-at reads the object of every listed ref, so one unreadable commit of another branch fails it
+    listed = git(
+        ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes/origin"],
         cwd=source,
-        check=False,
+        check=True,
     )
-    if pointed.returncode == 0:
-        for ref in pointed.stdout.splitlines():
-            if ref.strip():
-                branches.add(ref.strip())
+    for line in listed.stdout.splitlines():
+        object_id, _, ref = line.strip().partition(" ")
+        if object_id == head_sha and ref:
+            branches.add(ref)
     return branches
 
 
@@ -330,7 +331,8 @@ def prepare_reviewer_copy(
             if timed_out:
                 raise TimeoutError(f"copy timed out after {max_attempts} attempts: {reason}") from error
             waited = sum(_retry_wait(cfg.retry_waits, earlier) for earlier in range(1, max_attempts))
-            raise RuntimeError(f"copy failed after {max_attempts} attempts (waited {waited:g}s): {reason}") from error
+            spent = f"waited {waited:g}s between them, {elapsed:.1f}s in all"
+            raise RuntimeError(f"copy failed after {max_attempts} attempts ({spent}): {reason}") from error
         elapsed = round(time.monotonic() - started, 3)
         logger.info(
             "Prepared reviewer copy in %.3fs (%d refs, attempt %d/%d).",

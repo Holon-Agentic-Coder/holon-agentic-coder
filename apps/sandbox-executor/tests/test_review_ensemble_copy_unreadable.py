@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -54,6 +55,22 @@ def test_an_unreadable_commit_of_another_branch_does_not_stop_the_copy(
     assert waits == []
 
 
+def test_a_detached_review_head_keeps_its_branches_when_a_commit_of_another_branch_is_unreadable(
+    tmp_path: Path, unreadable: Callable[[Path, str], Callable[[], None]]
+) -> None:
+    repo, head_sha = _init_repo_with_lineage(tmp_path)
+    detached = tmp_path / "detached"
+    _git(repo, "worktree", "add", "--detach", str(detached), head_sha)
+    request = _make_request(detached, head_sha)
+    needed = set(needed_review_refs(str(detached), request))
+    unreadable(repo, "unrelated-a")
+
+    prepare_reviewer_copy(request, str(tmp_path / "copy"), config=CopyConfig(sleep=lambda _seconds: None))
+
+    assert "refs/heads/I-100/P-200/E-300/_" in needed
+    assert set(_git(tmp_path / "copy", "for-each-ref", "--format=%(refname)").splitlines()) == needed
+
+
 @pytest.mark.parametrize("revision", ["HEAD:plan.txt", "HEAD~3"], ids=["blob", "commit"])
 def test_a_needed_object_that_becomes_readable_is_copied_by_a_second_copy(
     tmp_path: Path, unreadable: Callable[[Path, str], Callable[[], None]], revision: str
@@ -88,10 +105,31 @@ def test_an_object_that_stays_unreadable_is_named_with_the_attempts_and_the_time
             _make_request(repo, head_sha), str(tmp_path / "copy"), config=CopyConfig(sleep=waits.append)
         )
 
-    assert "copy failed after 3 attempts (waited 20s)" in str(failure.value)
+    assert "copy failed after 3 attempts (waited 20s between them, " in str(failure.value)
     assert object_id in str(failure.value)
     assert waits == [5.0, 15.0]
     assert not (tmp_path / "copy").exists()
+
+
+def test_the_time_named_includes_the_waits_git_spends_inside_each_copy(
+    tmp_path: Path, unreadable: Callable[[Path, str], Callable[[], None]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, head_sha = _init_repo_with_lineage(tmp_path)
+    request = _make_request(repo, head_sha)
+    unreadable(repo, "HEAD~3")
+    clock = [0.0]
+
+    def advance(seconds: float) -> None:
+        clock[0] += seconds
+
+    monkeypatch.setattr(git_object_retry, "wait_before_retry", advance)
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    with pytest.raises(RuntimeError) as failure:
+        prepare_reviewer_copy(request, str(tmp_path / "copy"), config=CopyConfig(sleep=advance))
+
+    assert clock[0] > 20.0
+    assert f"waited 20s between them, {clock[0]:.1f}s in all" in str(failure.value)
 
 
 def test_a_timeout_while_reading_the_ledger_reaches_the_retry(tmp_path: Path) -> None:
@@ -117,7 +155,7 @@ def test_a_failed_listing_of_the_needed_refs_is_an_error(tmp_path: Path) -> None
     repo, head_sha = _init_repo_with_lineage(tmp_path)
 
     def failing_listing(args: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
-        if args[0] == "for-each-ref" and "--points-at" not in args:
+        if args[0] == "for-each-ref":
             args = ["for-each-ref", "--no-such-option"]
         return run_git(args, **kwargs)
 

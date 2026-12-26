@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from sandbox_executor import base_ci_gate
 from sandbox_executor.base_ci_gate import BASE_CI_PENDING_ENV, BaseCiVerdict
+from sandbox_executor.base_ci_red_wait import RED_WAIT_ENV
 from sandbox_executor.budgets import (
     ENV_STAGE_BUDGET_SECONDS,
     Budgets,
@@ -17,7 +18,6 @@ from sandbox_executor.budgets import (
 )
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, pipeline
 from sandbox_executor.flow.child_progress import HELD, mark_held_if_base_ci_blocked
-from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.pipeline_base_ci import _exclude_base_ci_wait
 from sandbox_executor.flow.stages import children as stage_children
 from sandbox_executor.flow.stages import execute as execute_stage_module
@@ -81,6 +81,7 @@ class GateRecorder:
 @pytest.fixture
 def stages(monkeypatch: pytest.MonkeyPatch) -> StageRecorder:
     recorder = StageRecorder()
+    monkeypatch.setenv(RED_WAIT_ENV, "0")
     for stage in HANDLER_STAGES:
         status = StageStatus.FAILED if stage == FlowStage.REVIEW else StageStatus.SUCCESS
         monkeypatch.setitem(PipelineEngine.STAGE_HANDLERS, stage, recorder.handler(stage, status))
@@ -109,7 +110,9 @@ def _engine(
 
 
 def _seamed_gate(base: FakeBase) -> Callable[..., BaseCiVerdict]:
-    return lambda context, **_adapter: base_ci_gate.check_base_ci(context, ci_head_checks, base.seams())
+    return lambda context, head_checks, **options: base_ci_gate.check_base_ci(
+        context, head_checks, base.seams(), **options
+    )
 
 
 def _engine_on_the_base_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base: FakeBase) -> PipelineEngine:

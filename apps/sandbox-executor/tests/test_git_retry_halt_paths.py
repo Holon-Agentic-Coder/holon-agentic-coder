@@ -92,12 +92,14 @@ def _write_findings(tmp_path: Path) -> tuple[Path, Path]:
     return findings_file, result_file
 
 
-def _install_persistent_denial(monkeypatch: pytest.MonkeyPatch, should_deny: Callable[[list[str]], bool]) -> None:
+def _install_persistent_denial(
+    monkeypatch: pytest.MonkeyPatch, should_deny: Callable[[list[str]], bool], stderr: str = UNREADABLE_STDERR
+) -> None:
     real_run = subprocess.run
 
     def wrapped(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
         if isinstance(cmd, list) and cmd[:1] == ["git"] and should_deny(cmd):
-            return subprocess.CompletedProcess(cmd, 128, "", UNREADABLE_STDERR)
+            return subprocess.CompletedProcess(cmd, 128, "", stderr)
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", wrapped)
@@ -142,6 +144,33 @@ def test_failed_git_status_in_resolver_never_reads_as_no_changes(
     assert _git(repo, "rev-parse", "HEAD").strip() == head
     assert (repo / "tracked.py").read_text(encoding="utf-8") == "value = 99\n"
     assert (repo / "added.py").read_text(encoding="utf-8") == "created = True\n"
+
+
+def _is_the_status_read_that_looks_for_resolver_edits(command: list[str]) -> bool:
+    return command[:3] == ["git", "status", "--porcelain"] and "." in command and "-z" not in command
+
+
+@pytest.mark.parametrize("stderr", [UNREADABLE_STDERR, "fatal: index file corrupt\n"], ids=["denied", "corrupt"])
+def test_a_failed_look_for_resolver_edits_is_reported_and_never_read_as_no_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stderr: str
+) -> None:
+    repo, head = _seed_repo(tmp_path)
+    findings_file, result_file = _write_findings(tmp_path)
+    monkeypatch.setattr(review_loop, "_run_resolver_agent", _fake_agent_editing_repo(repo))
+    monkeypatch.setattr(review_loop, "_verify_before_push", lambda *_a, **_kw: (True, True, None))
+    _install_persistent_denial(monkeypatch, _is_the_status_read_that_looks_for_resolver_edits, stderr)
+
+    with pytest.raises(SystemExit) as exc_info:
+        args = _resolver_args(repo, findings_file, result_file)
+        review_loop._run_resolver_mode(args, str(repo), EXEC_BRANCH, "a", "m")
+
+    exit_code = int(exc_info.value.code or 0)
+    assert exit_code != 0
+    parsed = read_container_resolver_result(json.loads(result_file.read_text(encoding="utf-8")), exit_code, head)
+    assert "Resolver status failed" in str(parsed.error)
+    assert stderr.splitlines()[-1] in str(parsed.error)
+    assert _git(repo, "rev-parse", "HEAD").strip() == head
+    assert (repo / "tracked.py").read_text(encoding="utf-8") == "value = 99\n"
 
 
 def test_planner_lasting_denial_of_intent_tip_names_object_wait_and_resumable(

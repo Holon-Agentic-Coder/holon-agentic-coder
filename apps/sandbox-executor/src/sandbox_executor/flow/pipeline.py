@@ -22,7 +22,13 @@ from sandbox_executor.flow.end_of_flow_sync import finish_flow
 from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.github.pr_halt import hold_halted_pr
 from sandbox_executor.flow.limit_wait import LimitClock, run_stage_waiting_out_limits
-from sandbox_executor.flow.pipeline_base_ci import _exclude_base_ci_wait, _record_base_ci_wait, _refuse_execution
+from sandbox_executor.flow.pipeline_base_ci import (
+    _exclude_base_ci_wait,
+    _record_base_ci_wait,
+    _refuse_execution,
+    _verdicts_waited_out,
+    _wait_while_base_is_red,
+)
 from sandbox_executor.flow.pipeline_budget import _StageBudgetMixin
 from sandbox_executor.flow.pipeline_replan import _ReplanMixin
 from sandbox_executor.flow.pipeline_stage_scope import _stage_scope
@@ -51,7 +57,12 @@ STAGE_RUNNER_KEY = "stage_runner"
 # why: the gate guards agent dispatch, so a test that replaces a whole stage runner also replaces its gate.
 run_execute_stage = guard_stage_runner(
     lambda context, **options: _dispatch_execute_stage(context, **options),
-    lambda context: _exclude_base_ci_wait(context, check_base_ci(context, head_checks=ci_head_checks)),
+    lambda context: _exclude_base_ci_wait(
+        context,
+        _wait_while_base_is_red(
+            context, check_base_ci(context, head_checks=ci_head_checks, waited_out=_verdicts_waited_out(context))
+        ),
+    ),
     _refuse_execution,
     _record_base_ci_wait,
 )

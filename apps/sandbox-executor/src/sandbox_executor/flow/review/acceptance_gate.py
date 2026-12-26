@@ -56,6 +56,7 @@ _LEADING_ARGUMENTS = re.compile(
     r"((?:\s+(?:-[\w-]+(?:=\S+|\s+(?!-)[^\s/:,)]+(?![^\s:,)]))?|[^\s:,)]*(?:/|\.py)[^\s:,)]*))*).*"
 )
 _FENCE = "```"
+REPORTED_FAILURE_PREFIX = "reported test failures: "
 _LIST_ITEM_START = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 
 
@@ -318,7 +319,7 @@ def _outstanding_failures(notes_text: str) -> list[_Run]:
 def _reported_failure_blockers(criteria: Sequence[str], notes_text: str) -> list[str]:
     if not any(_TEST_CUE.search(criterion) for criterion in criteria):
         return []
-    return [f"reported test failures: {failure.failed} failed" for failure in _outstanding_failures(notes_text)]
+    return [f"{REPORTED_FAILURE_PREFIX}{failure.failed} failed" for failure in _outstanding_failures(notes_text)]
 
 
 def evaluate_acceptance_notes(acceptance_criteria: Sequence[str], notes_text: str) -> AcceptanceGateResult:

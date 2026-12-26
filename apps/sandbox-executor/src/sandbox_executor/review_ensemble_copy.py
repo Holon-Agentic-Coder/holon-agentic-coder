@@ -16,6 +16,7 @@ from sandbox_executor.git import GitCommandError, run_git
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.plan_paths import bare_branch, plan_branch_of, split_plan_branch
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.ref_names import calibration_branch, to_branch_ref
 from sandbox_executor.review_request import ReviewRequest
 
 __all__ = [
@@ -228,7 +229,7 @@ def _candidate_full_refs(branches: Iterable[str], explicit_refs: Iterable[str]) 
         bare = bare_branch(raw)
         variants = {raw}
         if bare:
-            variants.update({bare, f"{bare}/_", f"{bare}/calibrated"})
+            variants.update({bare, to_branch_ref(bare), calibration_branch(bare)})
         for variant in variants:
             candidates.add(f"refs/heads/{variant}")
             candidates.add(f"refs/remotes/origin/{variant}")

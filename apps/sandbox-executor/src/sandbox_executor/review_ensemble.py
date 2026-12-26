@@ -147,7 +147,8 @@ def run_reviewer(  # noqa: PLR0913
         result = flag_result(_result_from_outcome(outcome, request, report_rel, index, agent, model), outcome, request)
     except (Exception, SystemExit) as error:
         reason = f"reviewer turn or judging raised {type(error).__name__}: {error}"
-        result = ReviewerResult.failed(index, agent, model, report_rel, reason)
+        failed = ReviewerResult.failed(index, agent, model, report_rel, reason)
+        return _logged(replace(failed, elapsed_seconds=round(time.monotonic() - started, 3), copy_seconds=copy_seconds))
     return _logged(replace(result, elapsed_seconds=round(time.monotonic() - started, 3), copy_seconds=copy_seconds))
 
 
@@ -214,10 +215,9 @@ def _result_from_outcome(  # noqa: PLR0913
 def _logged(result: ReviewerResult) -> ReviewerResult:
     duration = f" in {result.elapsed_seconds:.3f}s" if result.elapsed_seconds is not None else ""
     copy_part = f", copy {result.copy_seconds:.3f}s" if result.copy_seconds is not None else ""
-    counts = result.counts
     _announce(
         f"Reviewer {result.index} ({result.agent}) {result.status}{duration}{copy_part}: "
-        f"critical {counts.critical}, important {counts.important}, nit {counts.nit}"
+        f"critical {result.counts.critical}, important {result.counts.important}, nit {result.counts.nit}"
     )
     return result
 

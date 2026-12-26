@@ -14,6 +14,7 @@ from sandbox_executor.entrypoint import (
     review_loop_verify,
     test_failure_classify,
 )
+from sandbox_executor.entrypoint.failure_records import RunRecords, TestFailureRecord, expected_record_key
 from sandbox_executor.entrypoint.targeted_test_mode import ReviewTestRun
 from sandbox_executor.entrypoint.test_failure_classify import RERUN_COMMAND, RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailureLoop
@@ -118,7 +119,9 @@ def test_the_default_serial_rerun_runs_serial_pytest_under_the_frozen_env(tmp_pa
     result = resolver_test_failure._default_resolver_serial_rerun(str(tmp_path), (ALPHA,))
 
     [(argv, cwd, env)] = launches
-    assert argv == [*RERUN_COMMAND, ALPHA]
+    assert argv[: len(RERUN_COMMAND)] == list(RERUN_COMMAND)
+    assert any(arg.startswith("--junitxml=") for arg in argv)
+    assert argv[-1] == ALPHA
     assert "-n" not in argv
     assert cwd == str(tmp_path)
     assert env["UV_FROZEN"] == "1"
@@ -150,7 +153,7 @@ def test_a_crash_only_serial_rerun_is_reported_as_its_own_entry(tmp_path: Path, 
     )
 
 
-def test_diagnosis_reruns_and_a_flaky_serial_rerun_are_reported_as_entries(tmp_path: Path, monkeypatch) -> None:
+def test_diagnosis_reruns_block_flaky_when_selection_does_not_pass(tmp_path: Path, monkeypatch) -> None:
     passed_then_failed = [RerunResult(passed=True, seconds=1.5), RerunResult(passed=False, seconds=2.5)]
 
     def loop(_repo_dir: str) -> TestFailureLoop:
@@ -166,17 +169,19 @@ def test_diagnosis_reruns_and_a_flaky_serial_rerun_are_reported_as_entries(tmp_p
 
     monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", loop)
     monkeypatch.setattr(
-        resolver_test_failure, "resolver_serial_rerun", lambda _repo, _ids: RerunResult(passed=True, seconds=2.0)
+        resolver_test_failure,
+        "resolver_serial_rerun",
+        lambda _repo, _ids: (_ for _ in ()).throw(AssertionError("no serial fallback expected")),
     )
 
     verdict = resolver_test_failure.resolver_test_verdict(str(tmp_path), FAILING_RUN)
 
-    assert verdict.cleared
+    assert not verdict.cleared
     assert [(entry["source"], entry["test_seconds"]) for entry in verdict.test_runs] == [
         ("rerun_same_env", 1.5),
         ("flaky_rerun", 2.5),
-        ("serial_rerun", 2.0),
     ]
+    assert verdict.test_runs[-1]["refused_failures"] == [ALPHA]
     assert verdict == resolver_test_failure.ResolverTestVerdict(verdict.cleared, verdict.note)
 
 
@@ -222,7 +227,7 @@ def _doc_only_repo(tmp_path: Path) -> Path:
     checked_git(repo, "init", "-q", "-b", "main")
     checked_git(repo, "config", "user.name", "Resolver Test")
     checked_git(repo, "config", "user.email", "resolver@example.com")
-    checked_git(repo, "add", ".")
+    checked_git(repo, "add", "--", SCAN_FILE, "notes.md")
     checked_git(repo, "commit", "-q", "-m", "base")
     checked_git(repo, "checkout", "-q", "-b", "feature")
     (repo / "notes.md").write_text("updated\n")
@@ -260,14 +265,29 @@ def _install_doc_scan_loop(monkeypatch, same_env: RerunResult, base: RerunResult
     monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", loop)
 
 
+def _scan_record(message: str, text: str = "") -> RunRecords:
+    rec = TestFailureRecord(*expected_record_key(SCAN_TEST_ID), "failed", "call", message, text or message, "", "")
+    return RunRecords(tests=1, failures=1, errors=0, skipped=0, records=(rec,))
+
+
 def test_doc_only_scan_pre_existing_base_failure_clears_and_logs(tmp_path: Path, monkeypatch, caplog) -> None:
     caplog.set_level(logging.INFO, logger=review_loop_verify.logger.name)
     repo = _doc_only_repo(tmp_path)
-    same_out = _scan_output(f"AssertionError: bad {repo}/notes.md")
-    base_out = _scan_output("AssertionError: bad /tmp/holon-test-base-xyz/notes.md")
-    same = RerunResult(passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=same_out, cwd=str(repo))
+    same_msg = f"AssertionError: bad {repo}/notes.md"
+    base_msg = "AssertionError: bad /tmp/holon-test-base-xyz/notes.md"
+    same_out = _scan_output(same_msg)
+    base_out = _scan_output(base_msg)
+    same = RerunResult(
+        passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=same_out, cwd=str(repo), root=str(repo), records=_scan_record(same_msg)
+    )
     base = RerunResult(
-        passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=base_out, cwd="/tmp/holon-test-base-xyz"
+        passed=False,
+        failing_ids=(SCAN_TEST_ID,),
+        exit_code=1,
+        output=base_out,
+        cwd="/tmp/holon-test-base-xyz",
+        root="/tmp/holon-test-base-xyz",
+        records=_scan_record(base_msg),
     )
     _install_doc_scan_loop(monkeypatch, same, base)
 
@@ -280,9 +300,16 @@ def test_doc_only_scan_pre_existing_base_failure_clears_and_logs(tmp_path: Path,
 
 def test_doc_only_scan_introduced_or_differing_failure_blocks(tmp_path: Path, monkeypatch) -> None:
     intro_repo = _doc_only_repo(tmp_path / "introduced")
-    intro_out = _scan_output(f"AssertionError: bad {intro_repo}/notes.md")
+    intro_msg = f"AssertionError: bad {intro_repo}/notes.md"
+    intro_out = _scan_output(intro_msg)
     intro_same = RerunResult(
-        passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=intro_out, cwd=str(intro_repo)
+        passed=False,
+        failing_ids=(SCAN_TEST_ID,),
+        exit_code=1,
+        output=intro_out,
+        cwd=str(intro_repo),
+        root=str(intro_repo),
+        records=_scan_record(intro_msg),
     )
     _install_doc_scan_loop(monkeypatch, intro_same, RerunResult(passed=True))
     lint_ok, tests_ok, message = review_loop_verify._verify_tests(
@@ -292,11 +319,27 @@ def test_doc_only_scan_introduced_or_differing_failure_blocks(tmp_path: Path, mo
     assert "Test failure classification: introduced" in message
 
     diff_repo = _doc_only_repo(tmp_path / "differing")
-    diff_out = _scan_output(f"AssertionError: bad {diff_repo}/notes.md")
-    diff_same = RerunResult(passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=diff_out, cwd=str(diff_repo))
-    other_base_out = _scan_output("AssertionError: bad /tmp/holon-test-base-xyz/other.md")
+    diff_msg = f"AssertionError: bad {diff_repo}/notes.md"
+    diff_out = _scan_output(diff_msg)
+    diff_same = RerunResult(
+        passed=False,
+        failing_ids=(SCAN_TEST_ID,),
+        exit_code=1,
+        output=diff_out,
+        cwd=str(diff_repo),
+        root=str(diff_repo),
+        records=_scan_record(diff_msg),
+    )
+    other_base_msg = "AssertionError: bad /tmp/holon-test-base-xyz/other.md"
+    other_base_out = _scan_output(other_base_msg)
     other_base = RerunResult(
-        passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=other_base_out, cwd="/tmp/holon-test-base-xyz"
+        passed=False,
+        failing_ids=(SCAN_TEST_ID,),
+        exit_code=1,
+        output=other_base_out,
+        cwd="/tmp/holon-test-base-xyz",
+        root="/tmp/holon-test-base-xyz",
+        records=_scan_record(other_base_msg),
     )
     _install_doc_scan_loop(monkeypatch, diff_same, other_base)
     lint_ok, tests_ok, diff_message = review_loop_verify._verify_tests(
@@ -304,29 +347,31 @@ def test_doc_only_scan_introduced_or_differing_failure_blocks(tmp_path: Path, mo
     )
     assert lint_ok is True and tests_ok is False and diff_message is not None
     assert "Test failure classification: pre-existing" in diff_message
-    assert "failure signatures differ from the base" in diff_message
+    assert "failure records differ from the base" in diff_message
 
 
 def test_doc_only_scan_extra_violation_with_constant_first_line_blocks(tmp_path: Path, monkeypatch) -> None:
     repo = _doc_only_repo(tmp_path)
-    base_out = (
-        "___ test_scan_rule ___\n"
-        "E   AssertionError: hygiene violations found\n"
-        "E     - docs/existing.md: broken link\n"
-        f"FAILED {SCAN_TEST_ID} - AssertionError: hygiene violations found\n"
-        "1 failed in 0.1s"
+    base_text = "AssertionError: hygiene violations found\n  - docs/existing.md: broken link"
+    same_text = "AssertionError: hygiene violations found\n  - docs/existing.md: broken link\n  - notes.md: broken link"
+    same_out = _scan_output("AssertionError: hygiene violations found")
+    same = RerunResult(
+        passed=False,
+        failing_ids=(SCAN_TEST_ID,),
+        exit_code=1,
+        output=same_out,
+        cwd=str(repo),
+        root=str(repo),
+        records=_scan_record("AssertionError: hygiene violations found", same_text),
     )
-    same_out = (
-        "___ test_scan_rule ___\n"
-        "E   AssertionError: hygiene violations found\n"
-        "E     - docs/existing.md: broken link\n"
-        "E     - notes.md: broken link\n"
-        f"FAILED {SCAN_TEST_ID} - AssertionError: hygiene violations found\n"
-        "1 failed in 0.1s"
-    )
-    same = RerunResult(passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=same_out, cwd=str(repo))
     base = RerunResult(
-        passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=base_out, cwd="/tmp/holon-test-base-xyz"
+        passed=False,
+        failing_ids=(SCAN_TEST_ID,),
+        exit_code=1,
+        output=same_out,
+        cwd="/tmp/holon-test-base-xyz",
+        root="/tmp/holon-test-base-xyz",
+        records=_scan_record("AssertionError: hygiene violations found", base_text),
     )
     _install_doc_scan_loop(monkeypatch, same, base)
 
@@ -335,4 +380,4 @@ def test_doc_only_scan_extra_violation_with_constant_first_line_blocks(tmp_path:
     )
 
     assert lint_ok is True and tests_ok is False and message is not None
-    assert "failure signatures differ from the base" in message
+    assert "failure records differ from the base" in message

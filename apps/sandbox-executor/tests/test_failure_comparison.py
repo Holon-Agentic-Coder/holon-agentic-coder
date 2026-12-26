@@ -1,347 +1,295 @@
 from __future__ import annotations
 
+import subprocess
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
 from sandbox_executor.entrypoint.failure_comparison import (
-    failures_match_base,
-    has_setup_or_collection_error,
-    normalise_failure_text,
-    parsed_failure_entries,
-    suite_failures_explained,
+    has_runner_setup_or_collection_error,
+    initial_session_clearable,
+    records_match_base,
+    replace_checkout_root,
 )
-from sandbox_executor.entrypoint.test_failure_classify import Diagnosis, FailureClass, RerunResult
+from sandbox_executor.entrypoint.failure_records import (
+    RunRecords,
+    TestFailureRecord,
+    expected_record_key,
+    extract_failing_ids,
+    parse_junit_records,
+    run_with_records,
+)
+from sandbox_executor.entrypoint.uv_lock import frozen_env
 
 
-def _pytest_output(failures: list[tuple[str, str, list[str]]], footer: str | None = None) -> str:
-    sections: list[str] = ["=== FAILURES ==="]
-    summary: list[str] = ["=== short test summary info ==="]
-    for node_id, short_reason, body_lines in failures:
-        qualname = ".".join(node_id.split("::")[1:])
-        sections.append(f"___ {qualname} ___")
-        sections.extend(body_lines)
-        summary.append(f"FAILED {node_id} - {short_reason}")
-    tail = footer if footer is not None else f"=== {len(failures)} failed in 0.12s ==="
-    return "\n".join([*sections, *summary, tail])
+@dataclass(frozen=True)
+class _FakeRerun:
+    passed: bool
+    exit_code: int = 1
+    ran: bool = True
+    output: str = ""
+    cwd: str = ""
+    root: str = ""
+    records: RunRecords | None = None
 
 
-def _diagnosis(
-    same_out: str, base_out: str, ids: tuple[str, ...], same_cwd: str = "", base_root: str = ""
-) -> Diagnosis:
-    same = RerunResult(passed=False, failing_ids=ids, exit_code=1, output=same_out, cwd=same_cwd)
-    base = RerunResult(passed=False, failing_ids=ids, exit_code=1, output=base_out, root=base_root)
-    return Diagnosis(FailureClass.PRE_EXISTING, same_env=same, base=base)
+def _record(
+    node_id: str,
+    *,
+    outcome: str = "failed",
+    phase: str = "call",
+    message: str = "AssertionError: boom",
+    text: str = "assert False",
+    system_out: str = "",
+    system_err: str = "",
+) -> TestFailureRecord:
+    classname, name = expected_record_key(node_id)
+    return TestFailureRecord(classname, name, outcome, phase, message, text, system_out, system_err)
 
 
-def test_digits_only_message_difference_blocks() -> None:
-    node_id = "tests/test_a.py::test_count"
-    same = _pytest_output(
-        [
-            (
-                node_id,
-                "AssertionError: expected 1, got 2",
-                ["tests/test_a.py:10: in test_count", "E   AssertionError: expected 1, got 2"],
-            )
-        ]
-    )
-    base = _pytest_output(
-        [
-            (
-                node_id,
-                "AssertionError: expected 1, got 3",
-                ["tests/test_a.py:10: in test_count", "E   AssertionError: expected 1, got 3"],
-            )
-        ]
-    )
-
-    assert not failures_match_base((node_id,), _diagnosis(same, base, (node_id,)))
-
-
-def test_constant_first_line_with_extra_violation_on_later_line_blocks() -> None:
-    node_id = "tests/test_scan.py::test_hygiene"
-    base = _pytest_output(
-        [
-            (
-                node_id,
-                "AssertionError: hygiene violations found",
-                [
-                    "tests/test_scan.py:15: in test_hygiene",
-                    "E   AssertionError: hygiene violations found",
-                    "E     - docs/existing.md: broken link",
-                ],
-            )
-        ]
-    )
-    same = _pytest_output(
-        [
-            (
-                node_id,
-                "AssertionError: hygiene violations found",
-                [
-                    "tests/test_scan.py:15: in test_hygiene",
-                    "E   AssertionError: hygiene violations found",
-                    "E     - docs/existing.md: broken link",
-                    "E     - docs/new.md: broken link",
-                ],
-            )
-        ]
+def _run_records(*records: TestFailureRecord, errors: int = 0, skipped: int = 0) -> RunRecords:
+    failures = sum(1 for rec in records if rec.outcome == "failed")
+    return RunRecords(
+        tests=len(records),
+        failures=failures,
+        errors=errors,
+        skipped=skipped,
+        records=records,
     )
 
-    assert not failures_match_base((node_id,), _diagnosis(same, base, (node_id,)))
 
+def test_parse_junit_records_handles_xunit2_and_malformed_files(tmp_path: Path) -> None:
+    xml_file = tmp_path / "results.xml"
+    xml_file.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<testsuites name="pytest tests">'
+        '<testsuite name="pytest" errors="1" failures="1" skipped="1" tests="4">'
+        '<testcase classname="tests.test_a" name="test_pass"/>'
+        '<testcase classname="tests.test_a" name="test_fail">'
+        '<failure message="AssertionError: bad">full traceback\nline 2</failure>'
+        "<system-out>out line</system-out>"
+        "<system-err>err line</system-err>"
+        "</testcase>"
+        '<testcase classname="tests.test_a" name="test_setup_err">'
+        '<error message="failed on setup with &quot;RuntimeError&quot;">setup tb</error>'
+        "</testcase>"
+        '<testcase classname="tests.test_a" name="test_skip">'
+        '<skipped message="skipped reason">skip text</skipped>'
+        "</testcase>"
+        "</testsuite>"
+        "</testsuites>",
+        encoding="utf-8",
+    )
 
-def test_over_fifty_base_failures_plus_new_last_sorting_failure_blocks() -> None:
-    base_items = [
-        (
-            f"tests/test_many.py::test_{i:03d}",
-            "AssertionError: old",
-            [f"tests/test_many.py:{i + 1}: in test_{i:03d}", "E   AssertionError: old"],
-        )
-        for i in range(55)
+    parsed = parse_junit_records(str(xml_file))
+    assert parsed is not None
+    assert (parsed.tests, parsed.failures, parsed.errors, parsed.skipped) == (4, 1, 1, 1)
+    assert [(rec.name, rec.outcome, rec.phase) for rec in parsed.records] == [
+        ("test_pass", "passed", "call"),
+        ("test_fail", "failed", "call"),
+        ("test_setup_err", "error", "setup"),
+        ("test_skip", "skipped", "call"),
     ]
-    new_item = (
-        "tests/test_many.py::test_999_new",
-        "AssertionError: new regression",
-        ["tests/test_many.py:999: in test_999_new", "E   AssertionError: new regression"],
+    assert parsed.records[1].text == "full traceback\nline 2"
+    assert parsed.records[1].system_out == "out line"
+    assert parsed.records[1].system_err == "err line"
+
+    assert parse_junit_records(str(tmp_path / "missing.xml")) is None
+    empty = tmp_path / "empty.xml"
+    empty.write_text("", encoding="utf-8")
+    assert parse_junit_records(str(empty)) is None
+    malformed = tmp_path / "malformed.xml"
+    malformed.write_text("<testsuite><unclosed>", encoding="utf-8")
+    assert parse_junit_records(str(malformed)) is None
+
+
+def test_expected_record_key_matches_real_pytest_junitxml(tmp_path: Path) -> None:
+    test_file = tmp_path / "tests" / "sub" / "test_keys.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text(
+        "import pytest\n\n"
+        "class TestGroup:\n"
+        "    @pytest.mark.parametrize('arg', ['a/b.py', 'with space'])\n"
+        "    def test_param(self, arg: str) -> None:\n"
+        "        assert False, f'bad {arg}'\n",
+        encoding="utf-8",
     )
-    first_output = _pytest_output([*base_items, new_item])
-    capped_ids = tuple(item[0] for item in base_items[:50])
-    rerun_output = _pytest_output(base_items[:50])
-
-    assert len(parsed_failure_entries(first_output)) == 56
-    assert not failures_match_base(
-        capped_ids, _diagnosis(rerun_output, rerun_output, capped_ids), first_output=first_output
-    )
-
-
-def test_deep_traceback_and_long_test_id_with_changed_exception_type_blocks() -> None:
-    long_id = "tests/test_deep.py::test_" + ("very_long_identifier_" * 8) + "end"
-    frames = [f"src/pkg/layer_{i}.py:{10 + i}: in frame_{i}" for i in range(25)]
-    base = _pytest_output([(long_id, "ValueError: boom", [*frames, "E   ValueError: boom"])])
-    same = _pytest_output([(long_id, "RuntimeError: boom", [*frames, "E   RuntimeError: boom"])])
-
-    assert not failures_match_base((long_id,), _diagnosis(same, base, (long_id,)))
-
-
-def test_unexplained_session_level_failure_and_cut_report_block() -> None:
-    node_id = "tests/test_a.py::test_alpha"
-    normal = _pytest_output(
-        [(node_id, "AssertionError: old", ["tests/test_a.py:5: in test_alpha", "E   AssertionError: old"])]
-    )
-    unexplained_session = _pytest_output(
-        [(node_id, "AssertionError: old", ["tests/test_a.py:5: in test_alpha", "E   AssertionError: old"])],
-        footer="=== 1 failed, 1 error in 0.25s ===",
-    )
-    cut_report = (
-        "___ test_alpha ___\nE   AssertionError: old\nFAILED tests/test_a.py::test_alpha - AssertionError: old\n"
+    node_ids = (
+        "tests/sub/test_keys.py::TestGroup::test_param[a/b.py]",
+        "tests/sub/test_keys.py::TestGroup::test_param[with space]",
     )
 
-    assert not suite_failures_explained(unexplained_session)
-    assert not suite_failures_explained(cut_report)
-    assert not suite_failures_explained("")
-    assert not failures_match_base((node_id,), _diagnosis(normal, normal, (node_id,)), first_output=unexplained_session)
-    assert not failures_match_base((node_id,), _diagnosis(cut_report, cut_report, (node_id,)))
+    def session(
+        argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
+
+    env = {**frozen_env(cwd=str(tmp_path)), "UV_PROJECT_ENVIRONMENT": sys.prefix}
+    result, records = run_with_records(node_ids, env, str(tmp_path), session, 30.0)
+    assert result.returncode == 1
+    assert records is not None
+    assert {(rec.classname, rec.name) for rec in records.records} == {expected_record_key(nid) for nid in node_ids}
 
 
-def test_setup_and_collection_errors_on_base_block() -> None:
-    node_id = "tests/test_a.py::test_alpha"
-    same = _pytest_output(
-        [(node_id, "AssertionError: real bug", ["tests/test_a.py:5: in test_alpha", "E   AssertionError: real bug"])]
-    )
-    base_setup = (
-        "=== ERRORS ===\n"
-        "___ ERROR at setup of test_alpha ___\n"
-        "E   subprocess.CalledProcessError: git rev-parse failed\n"
+def test_extract_failing_ids_ignores_error_log_lines_and_keeps_over_fifty() -> None:
+    output = (
+        "=== FAILURES ===\n"
+        "___ test_logged ___\n"
+        "--- Captured log call ---\n"
+        "ERROR    root:test_logged.py:12 something bad happened\n"
+        "ERROR    app.worker:handler.py:88 another log line\n"
         "=== short test summary info ===\n"
-        f"ERROR {node_id} - subprocess.CalledProcessError: git rev-parse failed\n"
-        "=== 1 error in 0.10s ==="
+        "FAILED tests/test_logged.py::test_logged - AssertionError: boom\n"
+        "=== 1 failed in 0.10s ===\n"
     )
-    base_collect = (
-        "=== ERRORS ===\n"
-        "___ ERROR collecting tests/test_a.py ___\n"
-        "E   ImportError: missing\n"
-        "ERROR collecting tests/test_a.py\n"
-        "=== 1 error in 0.05s ==="
+    assert extract_failing_ids(output) == ("tests/test_logged.py::test_logged",)
+
+    no_banner = (
+        "--- Captured log call ---\n"
+        "ERROR    root:test_logged.py:12 something bad happened\n"
+        "=== FAILURES ===\n"
+        "FAILED tests/test_logged.py::test_logged - AssertionError: boom\n"
     )
+    assert extract_failing_ids(no_banner) == ("tests/test_logged.py::test_logged",)
 
-    assert has_setup_or_collection_error(base_setup)
-    assert has_setup_or_collection_error(base_collect)
-    assert not failures_match_base((node_id,), _diagnosis(same, base_setup, (node_id,)))
-    assert not failures_match_base((node_id,), _diagnosis(same, base_collect, (node_id,)))
-
-
-def test_parallel_only_regression_blocks_when_serial_matches_base() -> None:
-    pre_id = "tests/test_a.py::test_pre"
-    parallel_only_id = "tests/test_b.py::test_race"
-    serial = _pytest_output(
-        [(pre_id, "AssertionError: pre", ["tests/test_a.py:5: in test_pre", "E   AssertionError: pre"])]
-    )
-    first_extra = _pytest_output(
+    many = "\n".join(
         [
-            (pre_id, "AssertionError: pre", ["tests/test_a.py:5: in test_pre", "E   AssertionError: pre"]),
-            (parallel_only_id, "AssertionError: race", ["tests/test_b.py:9: in test_race", "E   AssertionError: race"]),
+            "=== short test summary info ===",
+            *(f"FAILED tests/test_many.py::test_{i:03d} - AssertionError" for i in range(56)),
+            "=== 56 failed in 0.50s ===",
         ]
     )
-    first_diff_msg = _pytest_output(
-        [
-            (
-                pre_id,
-                "AssertionError: parallel race",
-                ["tests/test_a.py:5: in test_pre", "E   AssertionError: parallel race"],
-            )
-        ]
-    )
-
-    assert not failures_match_base((pre_id,), _diagnosis(serial, serial, (pre_id,)), first_output=first_extra)
-    assert not failures_match_base((pre_id,), _diagnosis(serial, serial, (pre_id,)), first_output=first_diff_msg)
+    assert len(extract_failing_ids(many)) == 56
 
 
-def test_tree_dependent_paths_addresses_traceback_lines_and_shortened_locations_match() -> None:
-    node_id = "tests/test_a.py::test_tree"
-    same = _pytest_output(
-        [
-            (
-                node_id,
-                "AssertionError: missing /work/repo/apps/sandbox-executor/src/mod.py at 0x1111",
-                [
-                    "tests/test_a.py:12: in test_tree",
-                    "E   AssertionError: missing /work/repo/apps/sandbox-executor/src/mod.py at 0x1111",
-                    "E   temp file /tmp/pytest-1/run.json",
-                ],
-            )
-        ]
-    )
-    base = _pytest_output(
-        [
-            (
-                node_id,
-                "AssertionError: missing .../sandbox-executor/src/mod.py at 0xabcd",
-                [
-                    "tests/test_a.py:29: in test_tree",
-                    "E   AssertionError: missing .../sandbox-executor/src/mod.py at 0xabcd",
-                    "E   temp file /tmp/pytest-9/run.json",
-                ],
-            )
-        ]
-    )
+@pytest.mark.parametrize(
+    ("exit_code", "output", "ids", "expected"),
+    [
+        (
+            1,
+            "=== short test summary info ===\nFAILED tests/test_a.py::test_one - AssertionError\n=== 1 failed in 0.1s ===",
+            ("tests/test_a.py::test_one",),
+            True,
+        ),
+        (
+            2,
+            "=== short test summary info ===\nFAILED tests/test_a.py::test_one - AssertionError\n=== 1 failed in 0.1s ===",
+            ("tests/test_a.py::test_one",),
+            False,
+        ),
+        (
+            1,
+            "!!! Exit: stop !!!\n=== short test summary info ===\nFAILED tests/test_a.py::test_one\n=== 1 failed in 0.1s ===",
+            ("tests/test_a.py::test_one",),
+            False,
+        ),
+        (
+            1,
+            "_pytest.outcomes.Exit: stopped\nFAILED tests/test_a.py::test_one\n=== 1 failed in 0.1s ===",
+            ("tests/test_a.py::test_one",),
+            False,
+        ),
+        (
+            1,
+            "INTERNALERROR> crash\nFAILED tests/test_a.py::test_one\n=== 1 failed in 0.1s ===",
+            ("tests/test_a.py::test_one",),
+            False,
+        ),
+        (
+            1,
+            "=== short test summary info ===\nFAILED tests/test_a.py::test_one\n=== 1 failed, 1 error in 0.1s ===",
+            ("tests/test_a.py::test_one",),
+            False,
+        ),
+        (
+            1,
+            "=== short test summary info ===\nFAILED tests/test_a.py::test_one\n",
+            ("tests/test_a.py::test_one",),
+            False,
+        ),
+        (5, "=== no tests ran in 0.01s ===", (), False),
+    ],
+)
+def test_initial_session_clearable(exit_code: int, output: str, ids: tuple[str, ...], expected: bool) -> None:
+    assert initial_session_clearable(exit_code, output, ids) is expected
 
-    assert failures_match_base(
-        (node_id,),
-        _diagnosis(same, base, (node_id,), same_cwd="/work/repo", base_root="/tmp/holon-test-base-xyz"),
-    )
+
+def test_replace_checkout_root_only_replaces_exact_checkout_prefix() -> None:
+    text = "in /work/repo/a.py and /tmp/other/b.py at 0x1234"
+    assert replace_checkout_root(text, "/work/repo") == "in <checkout>/a.py and /tmp/other/b.py at 0x1234"
+    assert replace_checkout_root(text, "/") == text
+    assert replace_checkout_root(text, "") == text
 
 
-def test_differing_footer_durations_after_short_summary_banner_still_match() -> None:
+def test_records_match_base_replaces_only_checkout_root_and_blocks_all_other_differences() -> None:
     node_id = "tests/test_a.py::test_alpha"
-    same = _pytest_output(
-        [(node_id, "AssertionError: boom", ["tests/test_a.py:5: in test_alpha", "E   AssertionError: boom"])],
-        footer="1 failed in 0.09s",
+    same_rec = _record(
+        node_id,
+        message="AssertionError: missing /work/repo/docs/a.md",
+        text="File /work/repo/tests/test_a.py\nAssertionError: missing /work/repo/docs/a.md",
+        system_out="checked /work/repo/docs/a.md\n",
     )
-    base = _pytest_output(
-        [(node_id, "AssertionError: boom", ["tests/test_a.py:5: in test_alpha", "E   AssertionError: boom"])],
-        footer="1 failed in 0.14s",
+    base_rec = _record(
+        node_id,
+        message="AssertionError: missing /tmp/holon-test-base-123/docs/a.md",
+        text="File /tmp/holon-test-base-123/tests/test_a.py\nAssertionError: missing /tmp/holon-test-base-123/docs/a.md",
+        system_out="checked /tmp/holon-test-base-123/docs/a.md\n",
     )
+    same = _FakeRerun(passed=False, root="/work/repo", records=_run_records(same_rec))
+    base = _FakeRerun(passed=False, root="/tmp/holon-test-base-123", records=_run_records(base_rec))
+    assert records_match_base((node_id,), same, base)
 
-    assert failures_match_base((node_id,), _diagnosis(same, base, (node_id,)))
+    differences = [
+        _record(node_id, message="AssertionError: 0x1111"),
+        _record(node_id, message="AssertionError: /tmp/run1/f.txt"),
+        _record(node_id, message="AssertionError: count 1"),
+        _record(node_id, text="items = " + str(list(range(200)))),
+        _record(node_id, message="ValueError: boom"),
+        _record(node_id, system_out="=====\ndiff line A\n"),
+    ]
+    counterparts = [
+        _record(node_id, message="AssertionError: 0x2222"),
+        _record(node_id, message="AssertionError: /tmp/run2/f.txt"),
+        _record(node_id, message="AssertionError: count 2"),
+        _record(node_id, text="items = " + str([*range(199), 999])),
+        _record(node_id, message="RuntimeError: boom"),
+        _record(node_id, system_out="=====\ndiff line B\n"),
+    ]
+    for left, right in zip(differences, counterparts, strict=True):
+        assert not records_match_base(
+            (node_id,),
+            _FakeRerun(passed=False, root="/work/repo", records=_run_records(left)),
+            _FakeRerun(passed=False, root="/tmp/holon-test-base-123", records=_run_records(right)),
+        )
 
 
-def test_renamed_or_differently_parametrised_test_blocks() -> None:
-    same_id = "tests/test_a.py::test_case[2]"
-    base_id = "tests/test_a.py::test_case[1]"
-    same = _pytest_output(
-        [(same_id, "AssertionError: bad", ["tests/test_a.py:5: in test_case", "E   AssertionError: bad"])]
-    )
-    base = _pytest_output(
-        [(base_id, "AssertionError: bad", ["tests/test_a.py:5: in test_case", "E   AssertionError: bad"])]
-    )
+def test_records_match_base_blocks_errors_missing_records_non_one_exit_and_renamed_tests() -> None:
+    node_id = "tests/test_a.py::test_alpha"
+    ok_rec = _record(node_id)
+    ok_run = _FakeRerun(passed=False, exit_code=1, root="/work/repo", records=_run_records(ok_rec))
 
-    assert not failures_match_base((same_id,), _diagnosis(same, base, (same_id,)))
-
-
-def test_normalise_and_parse_helpers_handle_xdist_and_ansi() -> None:
-    raw = "\x1b[31m[gw0] FAILED tests/test_a.py::test_one - AssertionError: boom\x1b[0m\n"
-    assert parsed_failure_entries(raw) == [("FAILED", "tests/test_a.py::test_one")]
-    assert "0x" in normalise_failure_text("obj at 0xdeadbeef in /work/a.py", roots=("/work",))
-
-
-def test_dual_shortened_and_middle_shortened_paths_match() -> None:
-    node_id = "tests/test_a.py::test_short"
-    dual_same = _pytest_output(
-        [
-            (
-                node_id,
-                "AssertionError: missing .../src/mod.py",
-                ["tests/test_a.py:10: in test_short", "E   AssertionError: missing .../src/mod.py"],
-            )
-        ]
-    )
-    dual_base = _pytest_output(
-        [
-            (
-                node_id,
-                "AssertionError: missing .../sandbox-executor/src/mod.py",
-                ["tests/test_a.py:10: in test_short", "E   AssertionError: missing .../sandbox-executor/src/mod.py"],
-            )
-        ]
-    )
-    mid_same = _pytest_output(
-        [
-            (
-                node_id,
-                "AssertionError: missing /work/repo/apps/.../src/mod.py",
-                ["tests/test_a.py:10: in test_short", "E   AssertionError: missing /work/repo/apps/.../src/mod.py"],
-            )
-        ]
-    )
-    mid_base = _pytest_output(
-        [
-            (
-                node_id,
-                "AssertionError: missing /tmp/holon-test-base-xyz/apps/sandbox-executor/src/mod.py",
-                [
-                    "tests/test_a.py:10: in test_short",
-                    "E   AssertionError: missing /tmp/holon-test-base-xyz/apps/sandbox-executor/src/mod.py",
-                ],
-            )
-        ]
-    )
-
-    assert failures_match_base((node_id,), _diagnosis(dual_same, dual_base, (node_id,)))
-    assert failures_match_base(
+    assert not records_match_base((node_id,), ok_run, _FakeRerun(passed=False, exit_code=1, records=None))
+    assert not records_match_base((node_id,), ok_run, _FakeRerun(passed=False, exit_code=2, records=_run_records(ok_rec)))
+    assert not records_match_base(
         (node_id,),
-        _diagnosis(mid_same, mid_base, (node_id,), same_cwd="/work/repo", base_root="/tmp/holon-test-base-xyz"),
+        ok_run,
+        _FakeRerun(passed=False, exit_code=1, records=_run_records(_record(node_id, outcome="error", phase="setup"), errors=1)),
+    )
+    assert not records_match_base(
+        (node_id,),
+        ok_run,
+        _FakeRerun(passed=False, exit_code=1, records=_run_records(_record("tests/test_a.py::test_beta"))),
     )
 
 
-def test_duplicate_test_function_names_across_modules_disambiguate_sections() -> None:
-    first_id = "tests/test_a.py::test_shared"
-    second_id = "tests/test_b.py::test_shared"
-    ids = (first_id, second_id)
-    base = _pytest_output(
-        [
-            (
-                first_id,
-                "AssertionError: same",
-                ["tests/test_a.py:10: in test_shared", "E   AssertionError: same"],
-            ),
-            (
-                second_id,
-                "AssertionError: same",
-                ["tests/test_b.py:20: in test_shared", "E   AssertionError: same", "E   detail: old"],
-            ),
-        ]
-    )
-    same_changed = _pytest_output(
-        [
-            (
-                first_id,
-                "AssertionError: same",
-                ["tests/test_a.py:10: in test_shared", "E   AssertionError: same"],
-            ),
-            (
-                second_id,
-                "AssertionError: same",
-                ["tests/test_b.py:20: in test_shared", "E   AssertionError: same", "E   detail: new"],
-            ),
-        ]
-    )
+def test_has_runner_setup_or_collection_error() -> None:
+    node_id = "tests/test_a.py::test_alpha"
+    setup_err = _run_records(_record(node_id, outcome="error", phase="setup"), errors=1)
+    normal_fail = _run_records(_record(node_id))
 
-    assert failures_match_base(ids, _diagnosis(base, base, ids))
-    assert not failures_match_base(ids, _diagnosis(same_changed, base, ids))
+    assert has_runner_setup_or_collection_error(setup_err, "")
+    assert not has_runner_setup_or_collection_error(normal_fail, "")
+    assert has_runner_setup_or_collection_error(None, "ERROR collecting tests/test_a.py\n")
+    assert not has_runner_setup_or_collection_error(None, "FAILED tests/test_a.py::test_alpha\n")

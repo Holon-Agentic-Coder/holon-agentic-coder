@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
+from sandbox_executor.entrypoint.failure_records import extract_failing_ids
 from sandbox_executor.ledger.rows import try_append_action_record
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -82,7 +82,7 @@ def excerpts_by_test(output: str, ids: tuple[str, ...]) -> dict[str, str]:
 
 
 def recorded_failures(output: str) -> tuple[tuple[str, ...], dict[str, str]]:
-    ids = tuple(sorted(set(failed_test_ids(output)))[:MAX_RECORDED_IDS])
+    ids = tuple(sorted(set(extract_failing_ids(output)))[:MAX_RECORDED_IDS])
     return ids, excerpts_by_test(output, ids)
 
 

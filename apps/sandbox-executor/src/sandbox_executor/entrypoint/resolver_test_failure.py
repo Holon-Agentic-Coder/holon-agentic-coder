@@ -6,16 +6,17 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
-from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES, failed_test_ids
+from sandbox_executor.entrypoint.failure_comparison import initial_session_clearable
+from sandbox_executor.entrypoint.failure_records import extract_failing_ids
+from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     FailureClass,
     RerunResult,
     pre_existing_refusal_reason,
-    pre_existing_untouched,
     run_failing_ids,
 )
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop, measure_selection
@@ -45,6 +46,13 @@ def crashed_test_ids(output: str) -> tuple[str, ...]:
         if match := _WORKER_CRASH.search(line):
             ids.setdefault(match.group(2), None)
     return tuple(ids)
+
+
+def _format_failure_names(ids: tuple[str, ...]) -> str:
+    shown = ids[:MAX_NAMED_FAILURES]
+    omitted = len(ids) - len(shown)
+    names = ", ".join(shown)
+    return f"{names} (+{omitted} more)" if omitted > 0 else names
 
 
 def _git_output(repo_dir: str, *args: str) -> str:
@@ -131,75 +139,78 @@ def _failed_again_note(rerun: RerunResult | None, rerun_ids: tuple[str, ...]) ->
         return ""
     if not rerun.ran:
         return "Serial rerun could not run."
-    return f"Serial rerun failed again: {', '.join((rerun.failing_ids or rerun_ids)[:MAX_NAMED_FAILURES])}."
+    return f"Serial rerun failed again: {_format_failure_names(rerun.failing_ids or rerun_ids)}."
 
 
-def _pre_existing_refusal_note(repo_dir: str, target_ref: str, outcome: LoopOutcome) -> str:
+def _pre_existing_refusal(
+    repo_dir: str, target_ref: str, outcome: LoopOutcome, all_failed: tuple[str, ...]
+) -> str | None:
     if outcome.classification != FailureClass.PRE_EXISTING:
-        return ""
-    reason = pre_existing_refusal_reason(
-        repo_dir, target_ref, outcome.classification, outcome.failing_ids, outcome.diagnosis
+        return None
+    if not all_failed or not set(all_failed) <= set(outcome.failing_ids):
+        return "not all failing tests were compared"
+    return pre_existing_refusal_reason(
+        repo_dir, target_ref, outcome.classification, all_failed, outcome.diagnosis
     )
-    return f"Pre-existing clearing refused: {reason}." if reason else ""
 
 
 def _loop_verdict(
     repo_dir: str,
     outcome: LoopOutcome,
     spent: RerunResult | None,
-    spent_ids: tuple[str, ...],
+    all_failed: tuple[str, ...],
     target_ref: str = "main",
 ) -> ResolverTestVerdict:
     note = _classification_note(outcome)
     runs = (*_serial_rerun_entries(spent), *outcome.test_runs)
     if outcome.status == "flaky_passed":
+        cleared_ids = all_failed or outcome.failing_ids
         return ResolverTestVerdict(
             True,
             f"{note} Cleared after a passing re-run.",
-            with_failure_verdict(runs, cleared=outcome.failing_ids),
+            with_failure_verdict(runs, cleared=cleared_ids),
         )
-    if pre_existing_untouched(repo_dir, target_ref, outcome.classification, outcome.failing_ids, outcome.diagnosis):
-        named = ", ".join(outcome.failing_ids[:MAX_NAMED_FAILURES])
-        return ResolverTestVerdict(
-            True,
-            f"{note} Not blocking because the failure is pre-existing on the base with the same signature and"
-            f" untouched by this change: {named}.",
-            with_failure_verdict(runs, cleared=outcome.failing_ids),
-        )
-    rerun, rerun_ids = spent, spent_ids
-    if outcome.classification == FailureClass.FLAKY and spent is None:
-        rerun, rerun_ids = _bounded_rerun(repo_dir, outcome.failing_ids), outcome.failing_ids
-        runs = (*runs, *_serial_rerun_entries(rerun))
-        if _rerun_cleared(rerun):
+    if outcome.classification == FailureClass.PRE_EXISTING:
+        refusal = _pre_existing_refusal(repo_dir, target_ref, outcome, all_failed)
+        if refusal is None:
             return ResolverTestVerdict(
                 True,
-                f"{note} Serial rerun passed: {', '.join(rerun_ids[:MAX_NAMED_FAILURES])}.",
-                with_failure_verdict(runs, cleared=rerun_ids),
+                f"{note} Not blocking because the failure is pre-existing on the base with matching runner records"
+                f" and untouched by this change: {_format_failure_names(all_failed)}.",
+                with_failure_verdict(runs, cleared=all_failed),
             )
-    refusal_note = _pre_existing_refusal_note(repo_dir, target_ref, outcome)
-    failed_note = " ".join(part for part in (note, refusal_note, _failed_again_note(rerun, rerun_ids)) if part)
-    refused_ids = outcome.failing_ids or rerun_ids
+        refusal_note = f"Pre-existing clearing refused: {refusal}."
+    else:
+        refusal_note = ""
+    failed_note = " ".join(part for part in (note, refusal_note, _failed_again_note(spent, all_failed)) if part)
+    refused_ids = all_failed or outcome.failing_ids
     return ResolverTestVerdict(False, failed_note, with_failure_verdict(runs, refused=refused_ids))
 
 
 def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str], selection: dict[str, Any]) -> ResolverTestVerdict:
     output = "\n".join(part for part in (result.stdout, result.stderr) if part)
-    failed = tuple(failed_test_ids(output))
-    crash_rerun = _crash_only_rerun(repo_dir, failed, output)
+    failed = extract_failing_ids(output)
+    crash_rerun = _crash_only_rerun(repo_dir, failed, output) if result.returncode == 1 else None
     if _rerun_cleared(crash_rerun):
         return ResolverTestVerdict(
             True,
-            f"Serial rerun passed for xdist worker crashes: {', '.join(failed[:MAX_NAMED_FAILURES])}.",
+            f"Serial rerun passed for xdist worker crashes: {_format_failure_names(failed)}.",
             test_runs=with_failure_verdict(_serial_rerun_entries(crash_rerun), cleared=failed),
+        )
+    if not initial_session_clearable(result.returncode, output, failed):
+        return ResolverTestVerdict(
+            False,
+            "Pre-existing clearing refused: initial test session did not end with explained test failures.",
+            test_runs=with_failure_verdict(_serial_rerun_entries(crash_rerun), refused=failed),
         )
     diagnosed = _diagnosis_outcome(repo_dir, result, output, selection)
     if diagnosed is None:
         return ResolverTestVerdict(
-            False, _failed_again_note(crash_rerun, failed), test_runs=_serial_rerun_entries(crash_rerun)
+            False,
+            _failed_again_note(crash_rerun, failed),
+            test_runs=with_failure_verdict(_serial_rerun_entries(crash_rerun), refused=failed),
         )
     outcome, target_ref = diagnosed
-    if outcome.diagnosis is not None and not outcome.diagnosis.first_output:
-        outcome = replace(outcome, diagnosis=replace(outcome.diagnosis, first_output=output))
     return _loop_verdict(repo_dir, outcome, crash_rerun, failed, target_ref)
 
 

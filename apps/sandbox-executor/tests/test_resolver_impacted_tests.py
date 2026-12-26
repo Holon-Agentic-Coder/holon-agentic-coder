@@ -435,57 +435,37 @@ def test_failing_targeted_verification_reruns_the_same_targeted_selection(
 
 
 @pytest.mark.parametrize(
-    ("classification", "pre_existing", "serial_reruns"),
+    ("status", "classification", "refusal"),
     [
-        (FailureClass.PRE_EXISTING.value, True, []),
-        (FailureClass.FLAKY.value, False, [(WIDGET_TEST_ID,)]),
+        ("blocked", FailureClass.PRE_EXISTING.value, None),
+        ("flaky_passed", FailureClass.FLAKY.value, "unused"),
     ],
 )
 def test_cleared_failure_reports_the_failure_loop_selection_reruns_outside_the_pre_push_seconds(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    status: str,
     classification: str,
-    pre_existing: bool,
-    serial_reruns: list[tuple[str, ...]],
+    refusal: str | None,
 ) -> None:
     repo = _repo_with_impacted_test(tmp_path)
     runner = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=FAILING_OUTPUT)
     rerun_seconds = 40.0
     measurement = TestMeasurement(0.0, 0, 1, 0, 1, None, "", mode=TEST_MODE_TARGETED, seconds=rerun_seconds)
     selection_rerun = {"source": "selection_rerun", "test_mode": TEST_MODE_TARGETED, "test_seconds": rerun_seconds}
-    blocked = LoopOutcome(
-        "blocked", measurement, classification, failing_ids=(WIDGET_TEST_ID,), test_runs=[selection_rerun]
+    outcome_obj = LoopOutcome(
+        status, measurement, classification, failing_ids=(WIDGET_TEST_ID,), test_runs=[selection_rerun]
     )
-    loop = SimpleNamespace(ports=SimpleNamespace(base_rerun=None), run=lambda _first, _output: blocked)
-    serial_calls: list[tuple[str, ...]] = []
+    loop = SimpleNamespace(ports=SimpleNamespace(base_rerun=None), run=lambda _first, _output: outcome_obj)
     monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", lambda _repo_dir, **_selection: loop)
-    monkeypatch.setattr(resolver_test_failure, "pre_existing_untouched", lambda *_args: pre_existing)
-    monkeypatch.setattr(
-        resolver_test_failure,
-        "resolver_serial_rerun",
-        lambda _repo_dir, ids: serial_calls.append(ids) or RerunResult(passed=True, seconds=3.0),
-    )
+    monkeypatch.setattr(resolver_test_failure, "pre_existing_refusal_reason", lambda *_args: refusal)
     tests = _targeted_run()
 
     outcome = review_loop_verify._verify_tests(str(repo), 1, callbacks=_callbacks(runner), test_run=tests)
 
     assert outcome == (True, True, None)
-    assert serial_calls == serial_reruns
     assert tests.outcome_fields()["test_seconds"] < rerun_seconds
-    expected_runs = (
-        [
-            selection_rerun,
-            {
-                "source": "serial_rerun",
-                "test_mode": TEST_MODE_TARGETED,
-                "test_seconds": 3.0,
-                "cleared_failures": [WIDGET_TEST_ID],
-            },
-        ]
-        if serial_reruns
-        else [{**selection_rerun, "cleared_failures": [WIDGET_TEST_ID]}]
-    )
-    assert drained(RESOLVER_PRE_PUSH_RUNS) == expected_runs
+    assert drained(RESOLVER_PRE_PUSH_RUNS) == [{**selection_rerun, "cleared_failures": [WIDGET_TEST_ID]}]
 
 
 def test_full_mode_failure_diagnosis_keeps_its_single_argument_call(

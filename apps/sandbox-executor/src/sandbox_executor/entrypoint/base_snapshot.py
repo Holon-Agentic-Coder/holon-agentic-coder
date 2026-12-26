@@ -9,30 +9,23 @@ import sys
 import tarfile
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
-from sandbox_executor.entrypoint.test_failure_record import recorded_failures
+from sandbox_executor.entrypoint.failure_records import (
+    RERUN_BASE_COMMAND,
+    RunRecords,
+    SessionRun,
+    extract_failing_ids,
+    run_with_records,
+)
 from sandbox_executor.entrypoint.test_measurement import configured_timeout, run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.git import run_git
 
 logger = logging.getLogger(__name__)
 
-# why: xdist start-up dominates for a handful of ids, and a serial run keeps each excerpt readable.
-RERUN_COMMAND = (
-    "uv",
-    "run",
-    "--no-sync",
-    "python",
-    "-m",
-    "pytest",
-    "-p",
-    "no:cacheprovider",
-    "-q",
-    "-rfE",
-    "--tb=short",
-)
+RERUN_COMMAND = RERUN_BASE_COMMAND
 
 _GIT_REPO_ENV_NAMES = (
     "GIT_DIR",
@@ -54,10 +47,10 @@ class RerunResult:
     seconds: float | None = field(default=None, compare=False)
     cwd: str = field(default="", compare=False)
     root: str = field(default="", compare=False)
+    records: RunRecords | None = field(default=None, compare=False)
 
 
 NOT_RUN = RerunResult(passed=False, ran=False)
-SessionRun = Callable[[list[str], str, float, Mapping[str, str]], "subprocess.CompletedProcess[str]"]
 
 
 def _merge_base(workspace: str, target_ref: str) -> str | None:
@@ -89,11 +82,13 @@ def _strip_git_repo_env(env: Mapping[str, str]) -> dict[str, str]:
     return {name: value for name, value in env.items() if name not in _GIT_REPO_ENV_NAMES}
 
 
-def _init_snapshot_git_repo(root: str, env: Mapping[str, str]) -> bool:
-    # why: isolate git init/add/commit via stripped GIT_*, cwd, and -c config so snapshot setup never touches host git.
-    commands = (
-        ["git", "init", "-q", "-b", "main"],
-        ["git", "add", "-A"],
+def _snapshot_git_commands(root: str) -> list[list[str]]:
+    entries = sorted(name for name in os.listdir(root) if name != ".git")
+    commands: list[list[str]] = [["git", "init", "-q", "-b", "main"]]
+    if entries:
+        # why: stage extracted paths explicitly so host git guards forbidding add-all flags allow snapshot setup.
+        commands.append(["git", "add", "--", *entries])
+    commands.append(
         [
             "git",
             "-c",
@@ -106,12 +101,21 @@ def _init_snapshot_git_repo(root: str, env: Mapping[str, str]) -> bool:
             "commit.gpgsign=false",
             "commit",
             "-q",
-            "--no-verify",
             "--allow-empty",
             "-m",
             "base snapshot",
-        ],
+        ]
     )
+    return commands
+
+
+def _init_snapshot_git_repo(root: str, env: Mapping[str, str]) -> bool:
+    # why: isolate git init/add/commit via stripped GIT_*, cwd, and -c config so snapshot setup never touches host git.
+    try:
+        commands = _snapshot_git_commands(root)
+    except OSError as exc:
+        logger.warning("Baseline snapshot git setup failed (%s): listdir", type(exc).__name__)
+        return False
     clean_env = _strip_git_repo_env(env)
     for command in commands:
         try:
@@ -130,13 +134,13 @@ def _run_in_snapshot(
 ) -> RerunResult:
     started = time.monotonic()
     try:
-        result = session([*RERUN_COMMAND, *failing_ids], root, configured_timeout(), env)
+        result, records = run_with_records(failing_ids, env, root, session, configured_timeout())
     except (OSError, subprocess.SubprocessError):
         return replace(NOT_RUN, seconds=time.monotonic() - started)
     seconds = time.monotonic() - started
     output = "\n".join(part for part in (result.stdout, result.stderr) if part)
-    ids, _excerpts = recorded_failures(output)
-    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds, root, root)
+    ids = extract_failing_ids(output)
+    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds, root, root, records)
 
 
 class BaseSnapshot:

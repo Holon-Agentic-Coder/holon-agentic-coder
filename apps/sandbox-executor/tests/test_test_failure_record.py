@@ -23,6 +23,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
     failure_signature,
     normalise_tree_root,
     record_test_failure,
+    recorded_failures,
 )
 
 from tests import seeded_secrets
@@ -70,12 +71,23 @@ def test_rerun_output_ids_are_sorted_unique_and_read_through_xdist_prefixes() ->
     assert result.failing_ids == ("tests/test_a.py::test_alpha", "tests/test_a.py::test_beta")
 
 
-def test_rerun_output_ids_are_capped() -> None:
+def test_recorded_failures_caps_ledger_ids_and_ignores_error_log_lines() -> None:
     output = "\n".join(f"FAILED tests/test_many.py::test_{n:03d}" for n in range(MAX_RECORDED_IDS + 10))
+    ids, _excerpts = recorded_failures(output)
+    assert len(ids) == MAX_RECORDED_IDS
 
-    result = run_failing_ids(("tests/test_many.py::test_000",), {}, "/nonexistent", _session_returning(output))
+    rerun = run_failing_ids(("tests/test_many.py::test_000",), {}, "/nonexistent", _session_returning(output))
+    assert len(rerun.failing_ids) == MAX_RECORDED_IDS + 10
 
-    assert len(result.failing_ids) == MAX_RECORDED_IDS
+    logged = (
+        "--- Captured log call ---\n"
+        "ERROR    root:test_a.py:12 logged error\n"
+        "=== short test summary info ===\n"
+        "FAILED tests/test_a.py::test_alpha - AssertionError: boom\n"
+        "=== 1 failed in 0.1s ===\n"
+    )
+    logged_ids, _ = recorded_failures(logged)
+    assert logged_ids == ("tests/test_a.py::test_alpha",)
 
 
 def test_excerpts_join_the_summary_line_and_the_traceback_section() -> None:

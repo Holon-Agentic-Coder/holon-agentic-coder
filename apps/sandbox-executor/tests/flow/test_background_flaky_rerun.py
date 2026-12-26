@@ -105,9 +105,11 @@ def _green_ci_pass(context: FlowContext) -> dict[str, Any]:
     _git(repo, "commit", "-q", "--allow-empty", "-m", "ledger rows")
     checks = checks_for({"source": "github_cli", "all_passed": True})
     head = _git(repo, "rev-parse", "HEAD")
+    github = FakeGitHub(standing_view=merge_view(), checks=checks, head_sha=head)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("shutil.which", lambda *_a, **_k: "/usr/bin/gh")
-        return _real_pass(context, FakeGitHub(standing_view=merge_view(), checks=checks, head_sha=head))
+        mp.setattr(github, "pr_head_sha", lambda *_a, **_k: _git(repo, "rev-parse", "HEAD"))
+        return _real_pass(context, github)
 
 
 def _settled_unjudged_pass(context: FlowContext) -> dict[str, Any]:

@@ -8,7 +8,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY, MET, UNMET, CriterionVerdict
+from sandbox_executor.acceptance_contract import (
+    ACCEPTANCE_RECORD_KEY,
+    MET,
+    NOT_SHOWN_BY_DIFF,
+    UNMET,
+    CriterionVerdict,
+)
 from sandbox_executor.cli.commands import _flow_terminal_acceptance as acceptance_mod
 from sandbox_executor.flow.criterion_evidence import UNTICKED_WITHOUT_NEW_EVIDENCE_REASON, resolution_marker
 from sandbox_executor.turns import TurnResult
@@ -533,3 +539,30 @@ def test_a_failed_clearing_of_an_earlier_section_without_criteria_is_recorded(
     assert (exit_code, state["status"]) == (1, "halted" if halted else "not_ready")
     assert state["stale_tick_error"] == "the issue body edit failed"
     assert "stale_tick_error" not in state.get("acceptance_verification", {})
+
+
+def test_each_unmet_row_of_the_resolution_comment_names_its_reason_and_where_it_is_delivered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    regressed, live_run, sliced = "The report lists totals", "The live deployment responds", "Add `src/later.py`"
+    body = "".join(f"- [ ] {text}\n" for text in (CI_ONLY, regressed, live_run, f"{sliced} (slice: #11)"))
+    gh = HeadFakeGh("abc1234", issue_body=body)
+    verdicts = [
+        *CI_ONLY_MET,
+        CriterionVerdict(regressed, UNMET, "no totals row"),
+        CriterionVerdict(live_run, NOT_SHOWN_BY_DIFF, "requires a live run"),
+    ]
+
+    exit_code, state = _gate(monkeypatch, tmp_path, gh, _recorded_context(tmp_path, "abc1234", verdicts))
+
+    assert exit_code == 0 and state["card_move"]["moved"] is True
+    unmet_rows = [row for row in gh.issue_comments[0]["body"].splitlines() if row.startswith("- unmet: ")]
+    assert unmet_rows == [
+        f"- unmet: {regressed} (no totals row); to be delivered in a follow-up slice of #1843",
+        f"- unmet: {live_run} (open for a person: requires a live run); to be confirmed by a person on #1843",
+        f"- unmet: {sliced} (slice: #11) (delivered by its slice card: #11); to be delivered in #11"
+        " (as named by the criterion; that card is not checked to exist)",
+    ]
+    assert f"- {live_run}: open for a person: requires a live run; to be confirmed by a person on #1843\n" in (
+        gh.issue_body
+    )

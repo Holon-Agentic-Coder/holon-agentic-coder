@@ -163,7 +163,8 @@ def _sync_resolution_comment(target: _SyncTarget, evaluated: list[dict[str, Any]
     marker = resolution_marker(target.verdict.pr_number)
     header = resolution_header(target.verdict.pr_number, target.verdict.head_sha, evaluated)
     evidence_marker = resolution_evidence_marker(evaluated, target.earlier)
-    lines = [header, "", *map(resolution_row, evaluated), "", marker]
+    rows = [resolution_row(box, target.issue_number) for box in evaluated]
+    lines = [header, "", *rows, "", marker]
     if evidence_marker is not None:
         lines.append(evidence_marker)
     body = "\n".join(lines)

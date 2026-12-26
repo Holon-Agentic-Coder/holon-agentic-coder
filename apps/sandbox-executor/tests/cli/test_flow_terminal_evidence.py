@@ -789,15 +789,16 @@ def test_a_named_file_missing_from_the_diff_still_moves_a_partly_met_card_and_ke
     assert pr_body_edits and all("Refs #1843" in body and "Closes" not in body for body in pr_body_edits)
 
 
-def test_a_held_row_keeps_the_earlier_met_evidence_for_the_next_run_but_attests_nothing() -> None:
+@pytest.mark.parametrize("slice_annotation", ["", " (slice: #11)"])
+def test_a_held_row_keeps_the_earlier_met_evidence_for_the_next_run_but_attests_nothing(slice_annotation: str) -> None:
     held = {
-        "text": "Update `src/feature.py`",
+        "text": f"Update `src/feature.py`{slice_annotation}",
         "met": False,
         "reason": UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
         "evidence": (),
         "held_evidence": ("src/feature.py", "tests/test_feature.py"),
     }
-    body = resolution_row(held)
+    body = resolution_row(held, 1843)
 
     assert list(earlier_met_rows(body, with_held=True).values()) == [["src/feature.py", "tests/test_feature.py"]]
     assert earlier_met_rows(body) == {}

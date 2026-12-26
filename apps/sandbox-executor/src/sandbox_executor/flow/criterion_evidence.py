@@ -29,12 +29,13 @@ from sandbox_executor.git_repository import GitCommandError, GitRepository
 
 UNTICKED_WITHOUT_NEW_EVIDENCE_REASON = "unticked after an earlier met report and no new evidence was cited"
 EVIDENCE_SEPARATOR = ", "
+DELIVERY_PREFIX = "; to be delivered in "
 
 _CLEARED_SECTION = ("cleared",)
 _SOURCE_GLOBS = ("*.py", "*.rs", "*.ts", "*.tsx", "*.js", "*.jsx", "*.go", "*.java", "*.kt", "*.c", "*.cpp", "*.h")
 _HELD_ROW_RE = re.compile(
     rf"^- unmet: (?P<criterion>.+?) \({re.escape(UNTICKED_WITHOUT_NEW_EVIDENCE_REASON)}"
-    r"(?:; evidence: (?P<evidence>.+))?\)$",
+    rf"(?:; evidence: (?P<evidence>.+?))?\)(?:{re.escape(DELIVERY_PREFIX)}.+)?$",
     re.MULTILINE,
 )
 _PYTEST_NODE_RE = re.compile(r"^[A-Za-z0-9_./-]+\.py(?:::[A-Za-z_][A-Za-z0-9_]*)+(?:\[[^\n\]]*\])?$")

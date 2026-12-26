@@ -5,7 +5,11 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from sandbox_executor.acceptance_contract import EVIDENCE_MARKER_PREFIX, REPORT_ORDER_KEY
-from sandbox_executor.cli.commands._flow_terminal_pr_section import ATTESTED_ROW_NOTE, acceptance_summary
+from sandbox_executor.cli.commands._flow_terminal_pr_section import (
+    ATTESTED_ROW_NOTE,
+    acceptance_summary,
+    delivery_note,
+)
 from sandbox_executor.cli.commands._flow_terminal_untick import is_stale_engine_tick
 from sandbox_executor.flow.criterion_evidence import EVIDENCE_SEPARATOR, EarlierReports
 from sandbox_executor.flow.criterion_evidence import (
@@ -22,12 +26,12 @@ from sandbox_executor.flow.issue_criteria import normalised_criterion
 from sandbox_executor.flow.review.acceptance_gate_rules import ATTESTED_REASON, UNVERIFIED_REASONS
 
 
-def resolution_row(box: dict[str, Any]) -> str:
+def resolution_row(box: dict[str, Any], issue_number: int) -> str:
     if box["reason"] == UNTICKED_WITHOUT_NEW_EVIDENCE_REASON and box.get("held_evidence"):
         held_evidence = EVIDENCE_SEPARATOR.join(
             item.replace("\r\n", " ").replace("\n", " ") for item in box["held_evidence"]
         )
-        return f"- unmet: {box['text']} ({box['reason']}; evidence: {held_evidence})"
+        return f"- unmet: {box['text']} ({box['reason']}; evidence: {held_evidence}){delivery_note(box, issue_number)}"
     if box["reason"] == ATTESTED_REASON:
         return f"- attested: {box['text']} ({ATTESTED_ROW_NOTE})"
     if box["met"] and box.get("evidence"):
@@ -35,8 +39,9 @@ def resolution_row(box: dict[str, Any]) -> str:
         return f"- met: {box['text']} (evidence: {cited})"
     if box["met"]:
         return f"- met: {box['text']}"
-    status = "not checked" if box["reason"] in UNVERIFIED_REASONS else "unmet"
-    return f"- {status}: {box['text']} ({box['reason']})"
+    if box["reason"] in UNVERIFIED_REASONS:
+        return f"- not checked: {box['text']} ({box['reason']})"
+    return f"- unmet: {box['text']} ({box['reason']}){delivery_note(box, issue_number)}"
 
 
 def _evidence_section(box: Mapping[str, Any], key: str, earlier: EarlierReports) -> str | None:

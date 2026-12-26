@@ -355,10 +355,11 @@ def test_single_resolver_partial_land_logs_ledgers_and_annotates_mixed_applied_a
 
 
 def _run_real_pytest(cwd: str, targets: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+    root = os.path.realpath(cwd)
     env = dict(os.environ)
     env.pop("PYTEST_ADDOPTS", None)
-    cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", f"--rootdir={cwd}", "-rfE", *targets]
-    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False, timeout=60.0)
+    cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", f"--rootdir={root}", "-rfE", *targets]
+    return subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, check=False, timeout=60.0)
 
 
 def _wire_real_pytest(
@@ -785,3 +786,16 @@ def test_unattributed_conftest_collection_error_with_file_error_keeps_all_ids(tm
 
     ids = ("tests/test_broken.py::test_bad", "tests/sub/test_good.py::test_ok")
     assert _existing_test_ids_in_tree(str(tree), ids) == tuple(sorted(ids))
+
+
+def test_collect_only_symlinked_worktree_resolves_node_ids(tmp_path: Path) -> None:
+    real_tree = tmp_path / "real_tree"
+    (real_tree / "tests").mkdir(parents=True)
+    (real_tree / "tests" / "test_hidden.py").write_text("def test_hidden():\n    assert True\n", encoding="utf-8")
+    (real_tree / "tests" / "test_broken.py").write_text("import nonexistent_symlink_pkg_xyz\n", encoding="utf-8")
+    link_tree = tmp_path / "link_tree"
+    link_tree.symlink_to(real_tree)
+
+    assert _test_id_exists_in_tree(str(link_tree), "tests/test_hidden.py::test_hidden") is True
+    assert _test_id_exists_in_tree(str(link_tree), "tests/test_hidden.py::test_absent") is False
+    assert _test_id_exists_in_tree(str(link_tree), "tests/test_broken.py::test_any") is True

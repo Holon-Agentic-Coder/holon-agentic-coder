@@ -328,7 +328,7 @@ def _consolidate_with_verification(
     expected = run_git(["rev-parse", "--verify", f"{base_sha}^{{commit}}"], cwd=repo_dir).stdout.strip()
     if not request.patches:
         return expected, (), None
-    root, worktree = tempfile.mkdtemp(prefix="holon-stream-merge-"), ""
+    root, worktree = os.path.realpath(tempfile.mkdtemp(prefix="holon-stream-merge-")), ""
     drops: list[_DroppedPatch] = []
     landed_keys: tuple[str, ...] = ()
     fallback = ("consolidation_error", "consolidation failed")

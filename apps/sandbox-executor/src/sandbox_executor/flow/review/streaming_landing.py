@@ -79,14 +79,13 @@ def _has_unreadable_test_failure(verdict: _ConsolidatedTreeVerdict) -> bool:
 
 def _collect_test_ids(worktree: str, files: Sequence[str]) -> tuple[frozenset[str], frozenset[str], bool]:
     normalized = {f.replace("\\", "/").removeprefix("./") for f in files}
-    env = _frozen_env(worktree)
+    root = os.path.realpath(worktree)
+    env = _frozen_env(root)
     env.pop("PYTEST_ADDOPTS", None)
     timeout = min(float(local_tests.configured_timeout()), _COLLECT_TIMEOUT_CAP_SECONDS)
-    cmd = [sys.executable, *_COLLECT_FLAGS, f"--rootdir={worktree}", *files]
+    cmd = [sys.executable, *_COLLECT_FLAGS, f"--rootdir={root}", *files]
     try:
-        result = subprocess.run(
-            cmd, cwd=worktree, env=env, capture_output=True, text=True, check=False, timeout=timeout
-        )
+        result = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, check=False, timeout=timeout)
     except (subprocess.TimeoutExpired, OSError):
         return frozenset(), frozenset(), True
     collected: set[str] = set()

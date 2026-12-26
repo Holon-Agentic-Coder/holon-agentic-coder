@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import threading
@@ -92,7 +93,7 @@ class _StreamingCoordinator:
         ci = cfg.ci_inputs
         self._detail = ci.detail_lookup or gh_detail_lookup(ci.repo_dir, ci.proxy_env)
         self._logs = ci.log_lookup or fixed_run_failures.gh_failed_log_lookup(ci.repo_dir, ci.proxy_env)
-        self._root = tempfile.mkdtemp(prefix="holon-stream-wt-")
+        self._root = os.path.realpath(tempfile.mkdtemp(prefix="holon-stream-wt-"))
 
     def _enqueue_unlocked(self, issue: _Issue) -> bool:
         if issue.issue_key in self._seen:

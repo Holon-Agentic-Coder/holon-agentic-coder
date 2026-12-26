@@ -705,7 +705,7 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(eviden
             recorded={normalised_criterion(v.criterion): v for v in verdicts},
             path_exists_at_head=partial(exists_at_head, str(repo), head),
             file_exists_at_head=partial(file_exists_at_head, str(repo), head),
-            test_exists_at_head=partial(cited_test_exists, str(repo), "main", head),
+            cited_test_exists=partial(cited_test_exists, str(repo), "main", head),
             deleted_or_renamed_paths=deleted_or_renamed,
             slice_card_delivers=lambda _card, _c: True,
         )
@@ -770,7 +770,7 @@ def _evaluated_under_green_ci(evidence_repo: tuple[Path, str], criterion: str, j
         path_exists_at_head=partial(exists_at_head, str(repo), head),
         file_exists_at_head=partial(file_exists_at_head, str(repo), head),
         tracked_paths_at_head=partial(tracked_paths_at_head, str(repo), head),
-        test_exists_at_head=partial(cited_test_exists, str(repo), "main", head),
+        cited_test_exists=partial(cited_test_exists, str(repo), "main", head),
         deleted_or_renamed_paths=deleted_or_renamed_at_head(str(repo), "main", head) or (),
     )
     box = {"source": "body", "comment_id": None, "line_index": 0, "checked": False, "text": criterion}

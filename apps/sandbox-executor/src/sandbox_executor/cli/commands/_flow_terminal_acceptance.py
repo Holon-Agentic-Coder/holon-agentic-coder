@@ -47,6 +47,7 @@ from sandbox_executor.cli.commands._flow_terminal_record import (
     recorded_verdicts,
     resolves_to_source_code_name,
     slice_card_delivers,
+    test_exists_at_head,
 )
 from sandbox_executor.cli.commands._flow_terminal_untick import (
     CheckboxEditLog,
@@ -226,11 +227,8 @@ def _record_unverified(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> 
     section = None
     if holds_pull_request_section(str(target.issue_data.get("body") or "")):
         pr_url = _read_pull_request_url(target.adapter, target.verdict.pr_number)
-        section = (
-            None
-            if pr_url is None
-            else pull_request_section(pr_url, target.verdict.head_sha, target.issue_number, evaluated)
-        )
+        if pr_url is not None:
+            section = pull_request_section(pr_url, target.verdict.head_sha, target.issue_number, evaluated)
     return _record_with_section(target, evaluated, section)
 
 
@@ -299,7 +297,8 @@ def _evaluate_issue(
         path_exists_at_head=partial(exists_at_head, adapter.repo_dir, verdict.head_sha),
         file_exists_at_head=partial(file_exists_at_head, adapter.repo_dir, verdict.head_sha),
         tracked_paths_at_head=partial(tracked_paths_at_head, adapter.repo_dir, verdict.head_sha),
-        test_exists_at_head=partial(cited_test_exists, adapter.repo_dir, context.target_branch, verdict.head_sha),
+        test_exists_at_head=partial(test_exists_at_head, adapter.repo_dir, verdict.head_sha),
+        cited_test_exists=partial(cited_test_exists, adapter.repo_dir, context.target_branch, verdict.head_sha),
         bare_test_nodes=partial(bare_test_nodes, adapter.repo_dir, context.target_branch, verdict.head_sha),
         slice_card_delivers=partial(slice_card_delivers, adapter),
         deleted_or_renamed_paths=deleted_or_renamed,
@@ -332,6 +331,8 @@ def clear_stale_acceptance(adapter: GitHubAdapter, context: FlowContext, pr_numb
     view = _view_pull_request(adapter, pr_number)
     if view is None:
         return "the pull request could not be read"
+    if str(view.get("state") or "").upper() == "MERGED":
+        return None
     raw_checks = _fetch_raw_checks(adapter, pr_number)
     ci = None if raw_checks is None else summarise_ci_checks(raw_checks)
     issue = _evaluate_issue(adapter, context, replace(_observed_from_view(view), ci=ci), issue_number)

@@ -94,6 +94,7 @@ class PullRequestEvidence:
     file_exists_at_head: Callable[[str], bool] = lambda _path: False
     tracked_paths_at_head: Callable[[], Iterable[str]] = tuple
     test_exists_at_head: Callable[[str], bool] = lambda _item: False
+    cited_test_exists: Callable[[str], bool] = lambda _item: False
     bare_test_nodes: Callable[[str], Iterable[str]] = lambda _item: ()
     slice_card_delivers: Callable[[str, str], bool] = lambda _card, _criterion: False
     deleted_or_renamed_paths: tuple[str, ...] = ()
@@ -265,7 +266,7 @@ def _evidence_lookup(evidence: PullRequestEvidence) -> Callable[[str], bool]:
         changed_paths=evidence.changed_paths,
         deleted_or_renamed_paths=evidence.deleted_or_renamed_paths,
         file_exists_at_head=evidence.file_exists_at_head,
-        test_exists_at_head=evidence.test_exists_at_head,
+        test_exists_at_head=evidence.cited_test_exists,
     )
 
 
@@ -290,9 +291,7 @@ def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, s
     if not path_met or verdict is None:
         return path_met, path_reason
     valid_evidence, evidence_reason = validate_met_evidence(
-        verdict,
-        evidence_exists_at_head=_evidence_lookup(evidence),
-        path_exists_at_head=evidence.path_exists_at_head,
+        verdict, evidence_exists_at_head=_evidence_lookup(evidence), path_exists_at_head=evidence.path_exists_at_head
     )
     return (True, path_reason) if valid_evidence else (False, evidence_reason)
 
@@ -320,7 +319,11 @@ def evaluate_boxes(
     evidence: PullRequestEvidence,
     earlier_met: Mapping[str, Iterable[str]],
 ) -> list[dict[str, Any]]:
-    exists = _evidence_lookup(evidence)
+    is_at_head = partial(
+        evidence_item_exists_at_head,
+        file_exists_at_head=evidence.file_exists_at_head,
+        test_exists_at_head=evidence.test_exists_at_head,
+    )
     results: list[dict[str, Any]] = []
     for box in raw_boxes:
         text = str(box["text"])
@@ -335,11 +338,7 @@ def evaluate_boxes(
             met
             and not was_checked
             and repeats_earlier_met_report(
-                text,
-                proof,
-                earlier_met,
-                evidence_exists_at_head=exists,
-                bare_test_nodes=evidence.bare_test_nodes,
+                text, proof, earlier_met, evidence_exists_at_head=is_at_head, bare_test_nodes=evidence.bare_test_nodes
             )
         ):
             met, reason = False, UNTICKED_WITHOUT_NEW_EVIDENCE_REASON

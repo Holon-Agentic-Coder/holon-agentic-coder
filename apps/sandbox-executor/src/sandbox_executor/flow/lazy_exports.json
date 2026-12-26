@@ -209,6 +209,7 @@
   ],
   "sandbox_executor.flow.criterion_evidence": [
     "AskedIssueState",
+    "DELIVERY_PREFIX",
     "EVIDENCE_SEPARATOR",
     "EarlierReports",
     "HeadEvalContext",

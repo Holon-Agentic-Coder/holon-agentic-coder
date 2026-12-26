@@ -14,9 +14,16 @@ from sandbox_executor.acceptance_contract import (
     NOT_SHOWN_BY_DIFF,
     UNMET,
     CriterionVerdict,
+    acceptance_record,
 )
 from sandbox_executor.cli.commands import _flow_terminal_acceptance as acceptance_mod
-from sandbox_executor.flow.criterion_evidence import UNTICKED_WITHOUT_NEW_EVIDENCE_REASON, resolution_marker
+from sandbox_executor.flow.criterion_evidence import (
+    UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
+    AskedIssueState,
+    HeadEvalContext,
+    resolution_marker,
+)
+from sandbox_executor.flow.review.acceptance_check import evaluate_record_at_head
 from sandbox_executor.turns import TurnResult
 
 from tests.cli.acceptance_record_support import with_review_record
@@ -24,7 +31,9 @@ from tests.cli.test_flow_terminal_card_move import CALIBRATION_PATH, _make_conte
 from tests.cli.test_flow_terminal_record import (
     SECTION_OF_AN_EARLIER_RUN,
     HeadFakeGh,
+    _commit,
     _gate,
+    _git,
     _halted_in_review,
     _recorded_context,
 )
@@ -397,13 +406,17 @@ class CheckedHeadGh(HeadFakeGh):
     def __init__(self, head_sha: str, **kwargs: Any) -> None:
         super().__init__(head_sha, **kwargs)
         self.check_bucket = "pass"
+        self.pull_request_state = "OPEN"
 
     def __call__(self, cmd: list[str], **kwargs: Any) -> SimpleNamespace:
         if cmd[1:3] == ["pr", "checks"]:
             self.calls.append(list(cmd))
             checks = [{"name": "tests", "bucket": self.check_bucket, "state": self.check_bucket.upper()}]
             return SimpleNamespace(returncode=0, stdout=json.dumps(checks), stderr="")
-        return super().__call__(cmd, **kwargs)
+        answer = super().__call__(cmd, **kwargs)
+        if cmd[1:3] == ["pr", "view"]:
+            answer.stdout = answer.stdout.replace('"state": "OPEN"', f'"state": "{self.pull_request_state}"')
+        return answer
 
 
 CI_ONLY_MET = [CriterionVerdict(CI_ONLY, MET, "ok", ())]
@@ -421,6 +434,7 @@ CI_ONLY_MET = [CriterionVerdict(CI_ONLY, MET, "ok", ())]
 def test_a_box_met_for_another_pull_request_and_then_unticked_needs_new_evidence_only_after_a_person(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unticked_by: str, evidence: tuple[str, ...], box: str
 ) -> None:
+    monkeypatch.setattr(acceptance_mod, "file_exists_at_head", lambda _repo, _head, path: path == CALIBRATION_PATH)
     gh = HeadFakeGh("abc1234", issue_body=f"- [ ] {BEHAVIOUR}\n")
     met = _recorded_context(tmp_path, "abc1234", [CriterionVerdict(BEHAVIOUR, MET, "ok", ("src/feature.py",))])
     assert _gate(monkeypatch, tmp_path, gh, met)[0] == 0
@@ -439,6 +453,64 @@ def test_a_box_met_for_another_pull_request_and_then_unticked_needs_new_evidence
     assert f"- {box} {BEHAVIOUR}" in gh.issue_body
     held = state["acceptance_verification"]["boxes"][0]["reason"] == UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
     assert held is (box == "[ ]")
+
+
+def _repository_with_a_rename_and_deletions(repo: Path) -> str:
+    _git(repo, "init", "-q", "-b", "main")
+    _commit(
+        repo,
+        {
+            "src/old_name.py": "RENAMED = 1\n",
+            "src/deleted.py": "DELETED = 1\n",
+            "tests/test_deleted.py": "def test_deleted_case():\n    assert True\n",
+        },
+        "base",
+    )
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _git(repo, "mv", "src/old_name.py", "src/new_name.py")
+    _git(repo, "rm", "-q", "src/deleted.py", "tests/test_deleted.py")
+    added = {"src/feature.py": "x = 1\n", "tests/test_added.py": "def test_added_case():\n    assert True\n"}
+    return _commit(repo, added, "feature")
+
+
+@pytest.mark.parametrize(
+    ("newly_cited", "met"),
+    [
+        ("src/old_name.py", False),
+        ("src/deleted.py", False),
+        ("tests/test_deleted.py", False),
+        ("tests/test_deleted.py::test_deleted_case", False),
+        ("test_deleted_case", False),
+        ("src/new_name.py", True),
+        ("tests/test_added.py::test_added_case", True),
+        ("test_added_case", True),
+    ],
+)
+def test_only_new_evidence_present_at_the_head_ticks_a_box_a_person_unticked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, newly_cited: str, met: bool
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    head = _repository_with_a_rename_and_deletions(repo)
+    gh = HeadFakeGh(head, issue_body=f"- [ ] {BEHAVIOUR}\n")
+    gh.changed_paths = [CALIBRATION_PATH, *_git(repo, "diff", "--name-only", "main...feature").splitlines()]
+    first = _recorded_context(tmp_path, head, [CriterionVerdict(BEHAVIOUR, MET, "ok", ("src/feature.py",))])
+    assert _gate(monkeypatch, repo, gh, first)[0] == 0
+    assert f"- [x] {BEHAVIOUR}" in gh.issue_body
+    gh.issue_body = gh.issue_body.replace(f"- [x] {BEHAVIOUR}", f"- [ ] {BEHAVIOUR}")
+
+    again = [CriterionVerdict(BEHAVIOUR, MET, "ok", ("src/feature.py", newly_cited))]
+    box = {"source": "body", "comment_id": None, "line_index": 0, "checked": False, "text": BEHAVIOUR}
+    loop_outcome = evaluate_record_at_head(
+        acceptance_record(head, [BEHAVIOUR], again),
+        AskedIssueState((box,), {BEHAVIOUR: ["src/feature.py"]}, ()),
+        HeadEvalContext(str(repo), "main", head, ci_green=True),
+    )
+    _exit_code, state = _gate(monkeypatch, repo, gh, _recorded_context(tmp_path, head, again))
+
+    assert loop_outcome.unmet == (() if met else ((BEHAVIOUR, UNTICKED_WITHOUT_NEW_EVIDENCE_REASON),))
+    assert state["acceptance_verification"]["all_met"] is met
+    assert (f"- [x] {BEHAVIOUR}" in gh.issue_body) is met
 
 
 def test_the_terminal_gate_holds_a_box_whose_earlier_bare_test_name_is_in_the_cited_file(
@@ -478,6 +550,29 @@ def test_red_ci_at_a_new_head_after_a_finished_pipeline_removes_the_engine_tick(
     assert f"- [ ] {CI_ONLY}" in gh.issue_body
     assert "PR #42 at head `def5678`" in gh.issue_comments[0]["body"]
     assert f"- met: {CI_ONLY}" not in gh.issue_comments[0]["body"]
+
+
+@pytest.mark.parametrize("halted", [False, True], ids=["not_ready", "halted"])
+@pytest.mark.parametrize(("pull_request_state", "kept"), [("MERGED", True), ("CLOSED", False)])
+def test_a_run_without_a_record_keeps_the_ticks_of_a_merged_pull_request_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pull_request_state: str, kept: bool, halted: bool
+) -> None:
+    gh = CheckedHeadGh("abc1234", issue_body=f"- [ ] {CI_ONLY}\n")
+    assert _gate(monkeypatch, tmp_path, gh, _recorded_context(tmp_path, "abc1234", CI_ONLY_MET))[0] == 0
+    delivered_body, delivered_report = gh.issue_body, gh.issue_comments[0]["body"]
+    assert f"- [x] {CI_ONLY}" in delivered_body
+    gh.pull_request_state = pull_request_state
+    context = with_review_record(_make_context(tmp_path), None)
+
+    exit_code, state = _gate(
+        monkeypatch, tmp_path, gh, _halted_in_review(context) if halted else context, pipeline_exit=int(halted)
+    )
+
+    assert (exit_code, state["status"]) == (1, "halted" if halted else "not_ready")
+    assert "stale_tick_error" not in state
+    assert (gh.issue_body == delivered_body) is kept
+    assert (gh.issue_comments[0]["body"] == delivered_report) is kept
+    assert (f"- [x] {CI_ONLY}" in gh.issue_body) is kept
 
 
 @pytest.mark.parametrize("source", ["body", "comment"])

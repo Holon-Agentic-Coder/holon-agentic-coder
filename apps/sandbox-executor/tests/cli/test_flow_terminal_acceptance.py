@@ -781,6 +781,12 @@ def test_unticked_criterion_requires_new_head_file_or_test_not_reworded_prose(
         "cited_test_exists",
         lambda _repo, _base, _head, item: item == "tests/test_feature.py::test_new_case",
     )
+    monkeypatch.setattr(
+        acceptance_mod,
+        "test_exists_at_head",
+        lambda _repo, _head, item: item == "tests/test_feature.py::test_new_case",
+    )
+    monkeypatch.setattr(acceptance_mod, "file_exists_at_head", lambda _repo, _head, path: path == "src/extra.py")
     gh = RecordingGh(diff_paths=[CALIBRATION_PATH, "src/feature.py", "src/extra.py"], issue_body=f"- [ ] {criterion}\n")
     _wire_gate(monkeypatch, gh)
     ctx = _make_context(tmp_path)

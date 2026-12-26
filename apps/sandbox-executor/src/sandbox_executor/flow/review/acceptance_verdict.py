@@ -212,8 +212,8 @@ def missing_named_test(
 def evidence_item_exists_at_head(
     item: str,
     *,
-    changed_paths: Iterable[str],
-    deleted_or_renamed_paths: Iterable[str],
+    changed_paths: Iterable[str] = (),
+    deleted_or_renamed_paths: Iterable[str] = (),
     file_exists_at_head: Callable[[str], bool],
     test_exists_at_head: Callable[[str], bool],
 ) -> bool:

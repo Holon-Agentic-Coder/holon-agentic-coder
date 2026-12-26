@@ -33,6 +33,7 @@ from sandbox_executor.flow.criterion_evidence import (
     file_exists_at_head,
     read_asked_issue_state,
     resolves_to_source_code_name,
+    test_exists_at_head,
     tracked_paths_at_head,
 )
 from sandbox_executor.flow.dispatch import _dispatch_role
@@ -211,7 +212,8 @@ def evaluate_record_at_head(
         path_exists_at_head=functools.partial(exists_at_head, head_eval.repo_dir, head_eval.head_sha),
         file_exists_at_head=functools.partial(file_exists_at_head, head_eval.repo_dir, head_eval.head_sha),
         tracked_paths_at_head=functools.partial(tracked_paths_at_head, head_eval.repo_dir, head_eval.head_sha),
-        test_exists_at_head=functools.partial(cited_test_exists, *diff_range),
+        test_exists_at_head=functools.partial(test_exists_at_head, head_eval.repo_dir, head_eval.head_sha),
+        cited_test_exists=functools.partial(cited_test_exists, *diff_range),
         bare_test_nodes=functools.partial(bare_test_nodes, *diff_range),
         deleted_or_renamed_paths=deleted_or_renamed,
         is_code_name=functools.partial(resolves_to_source_code_name, head_eval.repo_dir, head_eval.head_sha),
@@ -237,12 +239,8 @@ def check_approved_head(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
         if isinstance(judged, AcceptanceReplyFailure):
             return AcceptanceOutcome(FAILED, failure=judged.cause)
         record = acceptance_record(head_sha, criteria, judged)
-    head_eval = HeadEvalContext(
-        repo_dir=rt.repo_dir,
-        base_branch=rt.target_branch,
-        head_sha=head_sha,
-        ci_green=ci_status_is_green(state.last_ci_status) and not state.tests_failed,
-    )
+    ci_green = ci_status_is_green(state.last_ci_status) and not state.tests_failed
+    head_eval = HeadEvalContext(rt.repo_dir, rt.target_branch, head_sha, ci_green)
     return evaluate_record_at_head(record, issue_state, head_eval)
 
 

@@ -32,6 +32,9 @@ from sandbox_executor.flow.criterion_evidence import (
 from sandbox_executor.flow.criterion_evidence import (
     resolves_to_source_code_name as resolves_to_source_code_name,
 )
+from sandbox_executor.flow.criterion_evidence import (
+    test_exists_at_head as test_exists_at_head,
+)
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
 from sandbox_executor.flow.issue_criteria import asked_criteria, collect_issue_boxes, intent_criteria

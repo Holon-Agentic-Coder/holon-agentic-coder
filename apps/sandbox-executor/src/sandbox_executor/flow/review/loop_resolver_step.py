@@ -204,8 +204,12 @@ def _dispatch_and_apply(
                 pushed=resolver_outcome.pushed,
                 tests_passed=resolver_outcome.tests_passed,
             )
-    elif streaming_drops._halt_on_single_resolver_no_code(rt.context, state, current_sha, resolver_outcome):
-        return None
+    else:
+        mixed_reason = streaming_drops._record_single_resolver_mixed_drop(rt, state, resolver_outcome)
+        if streaming_drops._halt_on_single_resolver_no_code(
+            rt.context, state, current_sha, resolver_outcome, extra_reason=mixed_reason
+        ):
+            return None
     return resolver_outcome
 
 

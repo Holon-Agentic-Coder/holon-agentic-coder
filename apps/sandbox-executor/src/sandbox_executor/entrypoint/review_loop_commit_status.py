@@ -17,8 +17,12 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 RunCmd = Callable[..., subprocess.CompletedProcess[str]]
 _ERROR_CONTEXT_MAX_CHARS = 2000
-_LEDGER_PRESERVE_PREFIX = "holon-knowledge/ledger/pending/"
-_EXECUTIONS_LEDGER_PATH = "holon-knowledge/ledger/executions.jsonl"
+_LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
+
+
+def is_ledger_path(rel_path: str) -> bool:
+    norm = rel_path.replace("\\", "/").lstrip("./")
+    return norm.startswith(_LEDGER_DIR_PREFIX) or norm == _LEDGER_DIR_PREFIX.rstrip("/")
 
 
 def commits_since(repo_dir: str, base_sha: str | None, run_cmd: RunCmd) -> int:
@@ -31,23 +35,47 @@ def commits_since(repo_dir: str, base_sha: str | None, run_cmd: RunCmd) -> int:
     return int(raw) if raw.isdigit() else -1
 
 
-def _is_preserved_untracked(rel_path: str) -> bool:
+def _is_preserved_path(rel_path: str) -> bool:
     norm = rel_path.replace("\\", "/")
-    return is_failure_mode_leftover(norm) or norm.startswith(_LEDGER_PRESERVE_PREFIX) or norm == _EXECUTIONS_LEDGER_PATH
+    return is_failure_mode_leftover(norm) or is_ledger_path(norm)
 
 
 def discard_uncommitted_changes(repo_dir: str, reset_target: str, run_cmd: RunCmd) -> str | None:
-    reset = run_cmd(["git", "reset", "--hard", reset_target], cwd=repo_dir, check=False)
-    if reset.returncode != 0:
-        return status_failure_detail(reset, "git reset failed")
-    untracked = run_cmd(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=repo_dir, check=False)
-    if untracked.returncode != 0:
-        return status_failure_detail(untracked, "git ls-files failed")
-    for rel_path in (untracked.stdout or "").split("\0"):
-        if not rel_path or _is_preserved_untracked(rel_path):
-            continue
-        with contextlib.suppress(FileNotFoundError, IsADirectoryError):
-            os.remove(os.path.join(repo_dir, rel_path))
+    if reset_target and reset_target != "HEAD":
+        reset = run_cmd(["git", "reset", "--soft", reset_target], cwd=repo_dir, check=False)
+        if reset.returncode != 0:
+            return status_failure_detail(reset, "git reset failed")
+    status_res = run_cmd(["git", "status", "--porcelain", "-z", "--untracked-files=all"], cwd=repo_dir, check=False)
+    if status_res.returncode != 0:
+        return status_failure_detail(status_res, "git status failed")
+    non_preserved = [p for p in parse_porcelain_z_paths(status_res.stdout or "") if not _is_preserved_path(p)]
+    if not non_preserved:
+        return None
+    tree_res = run_cmd(["git", "ls-tree", "-r", "--name-only", "-z", "HEAD"], cwd=repo_dir, check=False)
+    if tree_res.returncode != 0:
+        return status_failure_detail(tree_res, "git ls-tree failed")
+    head_tracked = {p for p in (tree_res.stdout or "").split("\0") if p}
+    tracked_in_head = [p for p in non_preserved if p in head_tracked]
+    not_in_head = [p for p in non_preserved if p not in head_tracked]
+    if tracked_in_head:
+        restore = run_cmd(
+            ["git", "restore", "--source=HEAD", "--staged", "--worktree", "--", *tracked_in_head],
+            cwd=repo_dir,
+            check=False,
+        )
+        if restore.returncode != 0:
+            return status_failure_detail(restore, "git restore failed")
+    if not_in_head:
+        rm_res = run_cmd(
+            ["git", "rm", "-q", "--cached", "--ignore-unmatch", "--", *not_in_head],
+            cwd=repo_dir,
+            check=False,
+        )
+        if rm_res.returncode != 0:
+            return status_failure_detail(rm_res, "git rm failed")
+        for rel_path in not_in_head:
+            with contextlib.suppress(FileNotFoundError, IsADirectoryError):
+                os.remove(os.path.join(repo_dir, rel_path))
     return None
 
 

@@ -295,20 +295,44 @@ def _apply_streaming_pass_outcome(
     return _update_no_code_streak(rt.context, state, current_sha, transition.pushed_head, reasons)
 
 
+def _record_single_resolver_mixed_drop(rt: Any, state: Any, resolver_outcome: Any) -> str | None:
+    dispositions = getattr(resolver_outcome, "dispositions", ()) or ()
+    reason = streaming_patches._partial_isolation_reason(dispositions)
+    if not reason:
+        return None
+    affected_ids = tuple(
+        dict.fromkeys(
+            str(d.id)
+            for d in dispositions
+            if getattr(d, "id", "")
+            and streaming_patches._PARTIAL_ISOLATION_MARKER in str(getattr(d, "evidence", "") or "")
+        )
+    )
+    drop = _DroppedPatch("single-resolver", affected_ids, "empty", reason)
+    _log_dropped_patches(rt.context, state.iteration, (drop,))
+    _record_dropped_patches(rt.context, rt.exec_file, rt.review_target, state.iteration, (drop,))
+    affected_set = set(affected_ids)
+    state.carried_rows = [
+        streaming_patches._annotate_dropped_findings((row,), reason)[0] if row.id in affected_set else row
+        for row in state.carried_rows
+    ]
+    return reason
+
+
 def _halt_on_single_resolver_no_code(
     context: FlowContext,
     state: Any,
     current_sha: str,
     resolver_outcome: Any,
+    extra_reason: str | None = None,
 ) -> bool:
     if not _use_single_resolver(context, current_sha):
         return False
     has_applied = any(getattr(d, "disposition", None) == "applied" for d in resolver_outcome.dispositions)
-    if not (has_applied or state.carried_rows):
+    if not (has_applied or state.carried_rows or extra_reason):
         return False
-    count, halt_msg = _record_no_code_round(
-        context, current_sha, state.iteration, ("single resolver on branch committed no code",)
-    )
+    reasons = (extra_reason,) if extra_reason else ("single resolver on branch committed no code",)
+    count, halt_msg = _record_no_code_round(context, current_sha, state.iteration, reasons)
     if count < 2:
         return False
     state.resolver_error = _bounded_error_context(halt_msg)

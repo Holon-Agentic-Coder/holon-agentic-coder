@@ -10,9 +10,13 @@ import pytest
 from sandbox_executor.entrypoint.review_loop_commit import CommitCallbacks, CommitOptions, _commit_resolution
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
+from sandbox_executor.flow.review import loop_resolver_step, streaming_drops
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
-from sandbox_executor.flow.review.resolver import ResolverOutcome
+from sandbox_executor.flow.review.local_tests import _ReviewTestGate
+from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.flow.review.resolver import DispositionRecorder, ResolverOutcome
 from sandbox_executor.flow.review.streaming_consolidation import _consolidated_message, _Issue
 from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
 from sandbox_executor.review_report import FindingDisposition, FindingRow
@@ -381,3 +385,198 @@ def test_streaming_propagates_zero_commit_mixed_reason_to_log_ledger_and_finding
     rows = [json.loads(line) for line in exec_file.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert any("0 commits" in row.get("error_context", "") for row in rows)
     assert any("0 commits" in row.recommendation for row in coord.dropped_findings)
+
+
+def test_m4_discard_preserves_pending_row_in_tracked_ledger_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _seed = _init_repo(tmp_path, monkeypatch)
+    ledger = repo / "holon-knowledge" / "ledger" / "executions.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text('{"action_id": "ACT-SEED"}\n', encoding="utf-8")
+    checked_git(repo, "add", "holon-knowledge/ledger/executions.jsonl")
+    checked_git(repo, "commit", "-q", "-m", "track ledger")
+    base = checked_git(repo, "rev-parse", "HEAD")
+
+    pending_file = repo / "holon-knowledge" / "ledger" / "pending" / "p1.jsonl"
+    pending_file.parent.mkdir(parents=True, exist_ok=True)
+    pending_file.write_text('{"action_id": "ACT-UNTRACKED"}\n', encoding="utf-8")
+
+    (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+    checked_git(repo, "add", "src/a.py")
+    checked_git(repo, "commit", "-q", "-m", "fix one")
+    (repo / "src" / "b.py").write_text("b = 99\n", encoding="utf-8")
+    ledger.write_text('{"action_id": "ACT-SEED"}\n{"action_id": "ACT-PENDING-1"}\n', encoding="utf-8")
+
+    _updated, head, _lint, _tests, err = _commit_resolution(
+        str(repo), _BRANCH, 1, _pair(), CommitOptions(pre_resolver_head=base), callbacks=_callbacks()
+    )
+
+    assert err is None and head != base
+    assert (repo / "src" / "b.py").read_text(encoding="utf-8") == "b = 1\n"
+    assert "ACT-PENDING-1" in ledger.read_text(encoding="utf-8")
+    assert pending_file.exists()
+
+    base2 = checked_git(repo, "rev-parse", "HEAD")
+    (repo / "src" / "a.py").write_text("a = 3\n", encoding="utf-8")
+    checked_git(repo, "add", "src/a.py")
+    checked_git(repo, "commit", "-q", "-m", "c1")
+    (repo / "src" / "a.py").write_text("a = 4\n", encoding="utf-8")
+    checked_git(repo, "add", "src/a.py")
+    checked_git(repo, "commit", "-q", "-m", "c2")
+    (repo / "src" / "b.py").write_text("b = 88\n", encoding="utf-8")
+    (repo / "src" / "junk.py").write_text("junk = 1\n", encoding="utf-8")
+    ledger.write_text(
+        '{"action_id": "ACT-SEED"}\n{"action_id": "ACT-PENDING-1"}\n{"action_id": "ACT-PENDING-2"}\n',
+        encoding="utf-8",
+    )
+
+    updated2, head2, _lint2, _tests2, err2 = _commit_resolution(
+        str(repo), _BRANCH, 2, _pair(), CommitOptions(pre_resolver_head=base2), callbacks=_callbacks()
+    )
+
+    assert err2 is None and head2 == base2
+    assert checked_git(repo, "rev-parse", "HEAD") == base2
+    assert (repo / "src" / "a.py").read_text(encoding="utf-8") == "a = 2\n"
+    assert (repo / "src" / "b.py").read_text(encoding="utf-8") == "b = 1\n"
+    assert not (repo / "src" / "junk.py").exists()
+    assert all(d.disposition == "open" for d in updated2)
+    assert "ACT-PENDING-2" in ledger.read_text(encoding="utf-8")
+    assert pending_file.exists()
+
+
+def test_m5_single_resolver_pathless_ci_applied_and_one_file_review_open_lands_ci_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base = _init_repo(tmp_path, monkeypatch)
+    (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
+    dispositions = (
+        FindingDisposition(
+            id="FIND-CI-1", severity="critical", path="", line=None, summary="ci failed", disposition="applied"
+        ),
+        FindingDisposition(
+            id="FIND-1", severity="important", path="src/a.py", line=1, summary="one", disposition="open"
+        ),
+    )
+
+    updated, head, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo), _BRANCH, 1, dispositions, CommitOptions(pre_resolver_head=base), callbacks=_callbacks()
+    )
+
+    assert err is None and lint_ok and tests_ok and head != base
+    assert checked_git(repo, "show", f"{head}:src/b.py", strip=False) == "b = 2\n"
+    msg = checked_git(repo, "log", "-1", "--format=%B", head)
+    assert "FIND-CI-1" in msg and "FIND-1" not in msg
+    by_id = {d.id: d for d in updated}
+    assert by_id["FIND-CI-1"].disposition == "applied" and by_id["FIND-CI-1"].commit_sha == head
+    assert by_id["FIND-1"].disposition == "open" and by_id["FIND-1"].commit_sha is None
+
+
+def test_m6_single_resolver_on_branch_reports_mixed_applied_and_open_in_log_ledger_finding_and_halt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base = _init_repo(tmp_path, monkeypatch)
+    exec_file = tmp_path / "executions.jsonl"
+    ctx = FlowContext(repo_dir=str(repo), target_worktree=str(repo), execution_branch=_BRANCH)
+    streaming_drops._record_no_code_round(ctx, base, 1, ("prior round dropped",))
+    target = ReviewTarget(raw="pr", pr_number=1, head_branch=_BRANCH, head_sha=base, base_branch="main")
+    findings = [
+        FindingRow(
+            id="FIND-1",
+            severity="important",
+            path="src/a.py",
+            line=1,
+            summary="one",
+            recommendation="r1",
+            reviewers=("r",),
+        ),
+        FindingRow(
+            id="FIND-2",
+            severity="important",
+            path="src/a.py",
+            line=2,
+            summary="two",
+            recommendation="r2",
+            reviewers=("r",),
+        ),
+    ]
+
+    def run_resolver_fn(**_kwargs: Any) -> dict[str, Any]:
+        (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        checked_git(repo, "add", "src/a.py")
+        checked_git(repo, "commit", "-q", "-m", "c1")
+        (repo / "src" / "a.py").write_text("a = 3\n", encoding="utf-8")
+        checked_git(repo, "add", "src/a.py")
+        checked_git(repo, "commit", "-q", "-m", "c2")
+        updated, head, lint_ok, tests_ok, err = _commit_resolution(
+            str(repo), _BRANCH, 2, _pair(), CommitOptions(pre_resolver_head=base), callbacks=_callbacks()
+        )
+        return {
+            "dispositions": updated,
+            "head_sha": head,
+            "pushed": False,
+            "lint_passed": lint_ok,
+            "tests_passed": tests_ok,
+            "error": err,
+        }
+
+    ci_inputs = CiInspectionInputs(
+        repo_dir=str(repo),
+        review_target="pr",
+        proxy_env={},
+        github=None,
+        test_gate=None,
+        ci_policy=CiWaitPolicy(60.0, 1.0, clock=lambda: 0.0, sleep=lambda _s: None),
+        probe_ci=lambda: {"source": "none", "checks": []},
+        wait_registration=lambda *_a, **_k: None,
+        pr_allowed=True,
+        ci_registration_timeout=None,
+        ci_poll_interval=1.0,
+        clock=lambda: 0.0,
+        sleep=lambda _s: None,
+    )
+    state = _ReviewLoopState(first_label=1, last_label=3, budget=3, resolved_target=target, iteration=2)
+    rt = _LoopRuntime(
+        context=ctx,
+        repo_dir=str(repo),
+        review_target="pr",
+        target_branch="main",
+        effective_dry_run=False,
+        github=None,  # type: ignore[arg-type]
+        proxy_env={},
+        test_gate=_ReviewTestGate(ctx, str(repo), "main", False),
+        ci_seams=ci_inputs,
+        recorder=DispositionRecorder(
+            ctx,
+            str(exec_file),
+            "pr",
+            state.finding_action_ids,
+            state.recorded_disposition_keys,
+            state.all_dispositions,
+            effective_dry_run=False,
+        ),
+        exec_file=str(exec_file),
+        run_ensemble_fn=None,
+        run_resolver_fn=run_resolver_fn,
+        ensemble_size=1,
+        resolver_enabled=True,
+        noise_rerun_enabled=False,
+        iteration_budget_seconds=None,
+        clock=lambda: 0.0,
+        pr_text=("", ""),
+        skip_post=True,
+        auto_pr=False,
+    )
+
+    outcome = loop_resolver_step._dispatch_and_apply(rt, state, findings)
+
+    assert outcome is None
+    assert state.resolver_error is not None and "mixed applied and open" in state.resolver_error
+    assert any("mixed applied and open" in line for line in ctx.logs)
+    rows = [json.loads(line) for line in exec_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(
+        "mixed applied and open" in row.get("error_context", "") and set(row.get("review_finding_ids", [])) >= {"FIND-1", "FIND-2"}
+        for row in rows
+    )
+    assert len(state.carried_rows) == 2
+    assert all("mixed applied and open" in row.recommendation for row in state.carried_rows)

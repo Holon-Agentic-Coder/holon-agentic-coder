@@ -7,6 +7,7 @@ from sandbox_executor.entrypoint.review_loop_commit_status import (
     RunCmd,
     commits_since,
     discard_uncommitted_changes,
+    is_ledger_path,
     status_failure_detail,
 )
 from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition
@@ -16,8 +17,8 @@ PARTIAL_ISOLATION_REASON_PREFIX = "mixed applied and open"
 
 
 def _shared_applied_open_paths(dispositions: Sequence[FindingDisposition]) -> tuple[str, ...]:
-    applied = {normalise_touch_path(d.path) for d in dispositions if d.disposition == "applied" and d.path}
-    opened = {normalise_touch_path(d.path) for d in dispositions if d.disposition == "open" and d.path}
+    applied = {normalise_touch_path(d.path) for d in dispositions if d.disposition == "applied" and d.path and d.path.strip()}
+    opened = {normalise_touch_path(d.path) for d in dispositions if d.disposition == "open" and d.path and d.path.strip()}
     return tuple(sorted(applied & opened))
 
 
@@ -104,8 +105,12 @@ def _isolate_multi_file_shared(
     if not shared:
         return dispositions, True, None
     committed = _committed_paths_since(repo_dir, pre_resolver_head, run_cmd)
-    separable = [path for path in shared if path in committed]
-    inseparable = [path for path in shared if path not in committed and _has_uncommitted_edit(repo_dir, path, run_cmd)]
+    separable = [path for path in shared if path in committed and not is_ledger_path(path)]
+    inseparable = [
+        path
+        for path in shared
+        if path not in committed and not is_ledger_path(path) and _has_uncommitted_edit(repo_dir, path, run_cmd)
+    ]
     if separable:
         restore = run_cmd(["git", "checkout", "HEAD", "--", *separable], cwd=repo_dir, check=False)
         if restore.returncode != 0:
@@ -132,7 +137,7 @@ def isolate_partial_file_edits(
     has_open = any(d.disposition == "open" for d in dispositions)
     if not (has_applied and has_open):
         return dispositions, True, None
-    normalised_paths = [normalise_touch_path(d.path) for d in dispositions]
+    normalised_paths = [normalise_touch_path(d.path) if d.path and d.path.strip() else "" for d in dispositions]
     if all(normalised_paths):
         distinct_paths = tuple(sorted(set(normalised_paths)))
         if len(distinct_paths) == 1:

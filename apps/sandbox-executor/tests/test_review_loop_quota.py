@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,10 @@ from sandbox_executor.quota_park import PARKED_QUOTA, REVIEW_STAGE, QuotaStop, r
 from sandbox_executor.turns import TurnResult
 
 pytestmark = pytest.mark.usefixtures("isolated_cooldown_and_discovery")
+
+SESSION_LIMIT = "You've hit your session limit"
+MODEL_LIMIT = "You've reached your Fable 5 limit"
+UNRELATED_ERROR = "fatal: unexpected crash"
 
 
 class _FakeRunner:
@@ -74,16 +79,39 @@ def test_resolver_agent_classifies_model_scoped_rate_limit_with_reset(
 def test_resolver_agent_classifies_session_limit_and_preserves_usage_limit_phrase(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    turn = TurnResult(returncode=1, stdout="You've hit your session limit")
+    turn = TurnResult(returncode=1, stdout=SESSION_LIMIT, stderr=SESSION_LIMIT)
 
     with pytest.raises(ResolverTurnError) as caught:
         _run_agent_with_turn(tmp_path, monkeypatch, turn)
 
     err = caught.value
-    assert err.quota_stop == QuotaStop()
-    assert err.quota_cause == "quota"
+    assert err.quota_stop == QuotaStop(account_wide=True)
+    assert err.quota_cause == "quota: account-wide"
     assert "usage limit reached" in str(err)
-    assert read_quota_stop(str(err)) == QuotaStop()
+    assert read_quota_stop(str(err)) == err.quota_stop
+
+
+@pytest.mark.parametrize("quoted", [SESSION_LIMIT, MODEL_LIMIT, "Claude usage limit reached", "429 rate limit reached"])
+@pytest.mark.parametrize(
+    "turn_of",
+    [
+        lambda quoted: TurnResult(returncode=1, stdout=f"{quoted}\nthe fix is half done", stderr=UNRELATED_ERROR),
+        lambda quoted: TurnResult(returncode=1, stderr=f"E   {quoted}\n{UNRELATED_ERROR}"),
+        lambda quoted: TurnResult(returncode=1, stdout=f"The finding says: {quoted}", stderr=UNRELATED_ERROR),
+    ],
+    ids=["earlier-reply-line", "earlier-error-line", "final-reply-line"],
+)
+def test_resolver_agent_that_quotes_a_limit_is_an_ordinary_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turn_of: Callable[[str], TurnResult], quoted: str
+) -> None:
+    with pytest.raises(ResolverTurnError, match="exited with code 1 after") as caught:
+        _run_agent_with_turn(tmp_path, monkeypatch, turn_of(quoted))
+
+    err = caught.value
+    assert err.quota_stop is None
+    assert err.quota_cause is None
+    assert read_quota_stop(str(err)) is None
+    assert quoted in err.output_tail
 
 
 def test_resolver_agent_leaves_non_quota_failure_unclassified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

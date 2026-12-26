@@ -532,7 +532,7 @@ def test_recorder_refuses_a_hand_built_rejection_without_a_reason(tmp_path: Path
 
 
 def _resolver_turn(
-    tmp_path: Path, returncode: int, stdout: str = "", file_payload: object | None = None, breach: object = None
+    tmp_path: Path, returncode: int, runner_error: str = "", file_payload: object | None = None, breach: object = None
 ) -> list:
     from sandbox_executor.entrypoint.review_loop_resolver import _run_resolver_agent
     from sandbox_executor.turns import TurnResult
@@ -546,7 +546,7 @@ def _resolver_turn(
     def fake_run_turn(cmd: list[str], cwd: str | None = None, **kwargs: object) -> TurnResult:
         if file_payload is not None:
             dispositions_path.write_text(json.dumps(file_payload), encoding="utf-8")
-        return TurnResult(returncode=returncode, stdout=stdout, breach=breach)
+        return TurnResult(returncode=returncode, stdout=runner_error, stderr=runner_error, breach=breach)
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("sandbox_executor.entrypoint.review_loop_resolver.get_runner", lambda *_a, **_k: _Runner())
@@ -558,7 +558,7 @@ def test_a_resolver_turn_on_a_session_limit_fails_and_names_the_usage_limit(tmp_
     from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError
 
     with pytest.raises(ResolverTurnError, match="usage limit reached") as caught:
-        _resolver_turn(tmp_path, 1, stdout="You've hit your session limit")
+        _resolver_turn(tmp_path, 1, runner_error=SESSION_LIMIT)
 
     assert "session limit" in caught.value.output_tail
 

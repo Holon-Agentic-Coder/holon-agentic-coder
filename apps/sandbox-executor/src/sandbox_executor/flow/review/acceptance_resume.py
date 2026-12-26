@@ -31,9 +31,11 @@ from sandbox_executor.flow.review.acceptance_check import (
 )
 from sandbox_executor.flow.review.approval_coverage import BOOKKEEPING, SAME_FINGERPRINT, SAME_HEAD, approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
+from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _resolve_reviewed_target
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.git_repository import GitCommandError
+from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_accounting import accounting_of
 
@@ -164,6 +166,7 @@ def _standalone_halted_result(
     existing = dict(review_consensus(context))
     iterations = int(existing.get("iterations") or context.review_iterations_done or 0)
     max_iterations = int(existing.get("max_review_iterations") or context.max_review_iterations or 25)
+    quota_halted = read_quota_stop(outcome.failure) is not None
     consensus: dict[str, Any] = {
         **existing,
         "approved": False,
@@ -174,12 +177,24 @@ def _standalone_halted_result(
         "status": "failed",
         "target_commit": head_sha,
         "base_branch": str(existing.get("base_branch") or params.target_branch),
-        "halt_kind": "code_defect",
+        "halt_kind": "resourcing" if quota_halted else "code_defect",
     }
     if outcome.record is not None:
         consensus[ACCEPTANCE_RECORD_KEY] = outcome.record
     if outcome.failure:
         consensus[ACCEPTANCE_FAILURE_KEY] = outcome.failure
+    reviewers = list(existing.get("reviewers") or [])
+    if quota_halted:
+        reviewers.append(
+            {
+                "index": len(reviewers) + 1,
+                "agent": container_agent(context),
+                "model": context.model,
+                "status": "FAILED",
+                "verdict": None,
+                "failure_reason": outcome.failure,
+            }
+        )
     return {
         "target": params.review_target,
         "approved": False,
@@ -193,7 +208,7 @@ def _standalone_halted_result(
         "error": error,
         "findings": [],
         "severity": "important",
-        "reviewers": list(existing.get("reviewers") or []),
+        "reviewers": reviewers,
         "pr": _existing_pr_payload(context),
         "accounting": accounting_of(context),
     }

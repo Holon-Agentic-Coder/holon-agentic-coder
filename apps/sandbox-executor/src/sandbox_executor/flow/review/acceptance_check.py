@@ -46,7 +46,9 @@ from sandbox_executor.flow.review.ensemble import _review_base_ref
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.verdict import ConsensusVerdict
 from sandbox_executor.git_repository import GitCommandError
+from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.review_ensemble_types import ReviewCounts, ReviewerResult, ReviewerStatus
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_request import build_scoped_diff
 from sandbox_executor.review_target import ReviewTarget
@@ -158,7 +160,8 @@ def dispatch_acceptance_check(
         with contextlib.suppress(OSError):
             os.remove(transport)
     if exit_code != 0:
-        return {"status": FAILED, "cause": result.get("cause") or f"the container exited with code {exit_code}"}
+        cause = result.get("cause") or f"the container exited with code {exit_code}"
+        return {"status": FAILED, "cause": cause, **({"quota_stop": True} if result.get("quota_stop") else {})}
     return result
 
 
@@ -169,7 +172,10 @@ def judged_result(
         return AcceptanceReplyFailure("the acceptance check returned no result")
     if result.get("status") != "ok":
         status = result.get("status")
-        return AcceptanceReplyFailure(str(result.get("cause") or f"the acceptance check reported status {status!r}"))
+        cause = str(result.get("cause") or f"the acceptance check reported status {status!r}")
+        if result.get("quota_stop") and read_quota_stop(cause) is None:
+            cause = f"exited with code 1 (quota): {cause}"
+        return AcceptanceReplyFailure(cause)
     if result.get("head_sha") != head_sha:
         return AcceptanceReplyFailure(f"the check judged head {result.get('head_sha')!r}, not {head_sha!r}")
     return criteria_verdicts(result.get("verdicts"), criteria)
@@ -284,7 +290,7 @@ def acceptance_consensus_fields(state: loop_state._ReviewLoopState) -> dict[str,
     if failure:
         fields[ACCEPTANCE_FAILURE_KEY] = failure
     if not state.consensus_reached and (getattr(state, "acceptance_unmet", ()) or failure):
-        fields["halt_kind"] = "code_defect"
+        fields["halt_kind"] = "resourcing" if read_quota_stop(failure) is not None else "code_defect"
     return fields
 
 
@@ -300,10 +306,26 @@ def _withdraw_consensus_for_unmet(
     return loop_state._IterationExit(False)
 
 
-def _halt_on_failed_check(state: loop_state._ReviewLoopState, failure: str) -> loop_state._IterationExit:
+def _halt_on_failed_check(
+    rt: _LoopRuntime, state: loop_state._ReviewLoopState, failure: str
+) -> loop_state._IterationExit:
     state.consensus_reached, state.ensemble_verdict = False, ConsensusVerdict.FAILED
     state.acceptance_failure = failure
     state.infra_error = f"acceptance check failed: {failure}"
+    if read_quota_stop(failure) is not None:
+        state.reviewers.append(
+            ReviewerResult(
+                len(state.reviewers) + 1,
+                container_agent(rt.context),
+                rt.context.model,
+                ReviewerStatus.FAILED,
+                None,
+                ReviewCounts(),
+                (),
+                "",
+                failure_reason=failure,
+            )
+        )
     return loop_state._IterationExit(
         True, f"[Review Loop] Halting review loop without consensus: acceptance check failed: {failure}"
     )
@@ -317,7 +339,7 @@ def evaluate_exit_with_acceptance(
         return exit_decision
     outcome = check_approved_head(rt, state)
     if outcome.status == FAILED:
-        return _halt_on_failed_check(state, outcome.failure or "no cause was reported")
+        return _halt_on_failed_check(rt, state, outcome.failure or "no cause was reported")
     if outcome.status == UNMET:
         withdrawn = _withdraw_consensus_for_unmet(rt, state, outcome)
         return loop_state._budget_breach_exit(state, iteration_timer) if iteration_breached else withdrawn

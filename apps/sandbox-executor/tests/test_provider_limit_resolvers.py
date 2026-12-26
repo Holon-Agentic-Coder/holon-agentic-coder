@@ -83,6 +83,20 @@ MODEL_LIMIT_MESSAGES = [
 ACCOUNT_LIMIT_MESSAGES = [
     pytest.param(row.values[0], row.values[2], id=row.id) for row in SIX_MESSAGES_IN_A_RESOLVER if row.values[1]
 ]
+LAST_LINES_THAT_ONLY_MENTION_A_LIMIT = [
+    "FAILED tests/test_x.py::test_wait[rate_limit]",
+    "FAILED test_x[rate_limit]",
+    "test_client_rate_limit",
+    "429 # too many requests",
+    "429 #too many requests",
+    "status_code = 429  # too many requests",
+    "if status == 429:  # too many requests",
+    "a finding about a rate limit header",
+    "The rate limit header is not checked",
+    "Error: rate limit header missing",
+    "missing rate limit response header",
+    "the client ignores the account rate limit",
+]
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
 RESOLVER_ENTRYPOINTS = ("entrypoint/review_loop_resolver.py", "entrypoint/conflict_resolver.py")
@@ -253,6 +267,46 @@ def test_a_failed_turn_whose_reply_only_mentions_a_limit_is_no_quota_stop_in_eit
     assert review_error.quota_cause is None
     assert read_quota_stop(str(review_error)) is None
     assert conflict_stop is None
+
+
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+@pytest.mark.parametrize("mentioning_line", LAST_LINES_THAT_ONLY_MENTION_A_LIMIT)
+def test_a_turn_that_failed_otherwise_and_ends_on_a_mention_of_a_limit_is_no_quota_stop_in_either_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mentioning_line: str, stream: str
+) -> None:
+    mentioning_output = {stream: f"checking the change\n{mentioning_line}\n"}
+    _fake_the_turn_of_both_resolvers(monkeypatch, replace(FAILED_TURN, **mentioning_output))
+
+    review_error = _review_resolver_error(tmp_path)
+    conflict_stop = _conflict_resolver_stop(tmp_path)
+
+    assert review_error.quota_stop is None
+    assert review_error.quota_cause is None
+    assert read_quota_stop(str(review_error)) is None
+    assert conflict_stop is None
+
+
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+@pytest.mark.parametrize(
+    "limit_line",
+    [
+        "API Error: 429 Too Many Requests",
+        "429: rate limit reached",
+        "Attempt # 3: 429 Too Many Requests",
+        "429 Too Many Requests # 3",
+    ],
+)
+def test_a_turn_that_ends_on_a_stated_429_stays_a_quota_stop_in_both_resolvers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit_line: str, stream: str
+) -> None:
+    stopping_output = {stream: f"checking the change\n{limit_line}\n"}
+    _fake_the_turn_of_both_resolvers(monkeypatch, replace(FAILED_TURN, **stopping_output))
+
+    review_error = _review_resolver_error(tmp_path)
+
+    assert review_error.quota_stop is not None
+    assert read_quota_stop(str(review_error)) == review_error.quota_stop
+    assert _conflict_resolver_stop(tmp_path) is not None
 
 
 @pytest.mark.parametrize(("message", "_account_wide", "_named_reset"), SIX_MESSAGES_IN_A_RESOLVER)

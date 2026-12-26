@@ -164,6 +164,7 @@ class _ReviewLocalTests:
                 measurement = self._diagnosed(head, loop, measurement)
                 judge_flaky(self.background if background else None, self.loop_outcomes.get(head))
             settled = self.background.finished_result() if self.background and background else None
+            measurement = settled.measurement if settled and settled.blocks else measurement
             failed = _measured_failed(settled, measurement, self.pre_existing_failures, head)
             self._cache[head] = _LocalTestOutcome(measurement.rate, failed, measurement)
         return self._cache[head]
@@ -230,7 +231,6 @@ class _ReviewTestGate:
         stage_3_failed = not self._stage_3_pre_existing and (exit_code != 0 or (rate is not None and rate < 1.0))
         self.stage_3_evidence = (rate, stage_3_failed)
         self.stage_3_head = _stage_3_head(context, self._stage_3)
-
         self._tester = _ReviewLocalTests(
             repo_dir, failure_loop=lambda *run: _review_failure_loop(repo_dir, context, *run)
         )

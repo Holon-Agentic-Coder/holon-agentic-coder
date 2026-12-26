@@ -211,6 +211,31 @@ def _blocked_start_row(commit: str) -> dict[str, Any]:
     return {**blanks, "head_sha": commit, "test_measurement": "background", "test_exit_code": 1, "test_run_error": msg}
 
 
+def _partition_rows(all_rows: list[Mapping[str, Any]]) -> tuple[list[Any], list[Any], list[Any]]:
+    buckets: dict[str, list[Any]] = {_ROW_UNFINISHED: [], _ROW_FAILED: [], _ROW_PASSED: []}
+    for row in all_rows:
+        if not any(k in row for k in _LINK_ROW_KEYS):
+            buckets[_row_class(row)].append(row)
+    return buckets[_ROW_UNFINISHED], buckets[_ROW_FAILED], buckets[_ROW_PASSED]
+
+
+def _resolved_or_blocked_failure(
+    failed_rows: list[Mapping[str, Any]],
+    all_rows: list[Mapping[str, Any]],
+    events: tuple[Mapping[str, Any], ...],
+    has_passing: bool,
+) -> _CommitDecision | None:
+    unresolved = [row for row in failed_rows if not _passed(_row_facts(row, all_rows, events))]
+    if (latest := _latest_of(unresolved)) is not None:
+        # why: a passing row next to an unresolved failed row for the same commit never overrides the failure.
+        blocked = (_ids_of(latest.get("test_failing_ids")) or (_UNNAMED_ID,)) if has_passing else ()
+        return _CommitDecision(latest, passed=False, rerun_failed_ids=blocked)
+    flaky = _latest_of(row for row in all_rows if any(_flaky_link(failed, row) for failed in failed_rows))
+    if flaky is None:
+        return None
+    return _CommitDecision(flaky, passed=True, flaky_ids=_ids_of(flaky.get("flaky_test_ids")) or ())
+
+
 def _failed_commit_decision(
     failed_rows: list[Mapping[str, Any]],
     all_rows: list[Mapping[str, Any]],
@@ -218,27 +243,15 @@ def _failed_commit_decision(
     run_state: str | None,
     has_passing: bool,
 ) -> _CommitDecision | None:
-    failed_reruns = [(row, ids) for row in failed_rows if (ids := _failed_rerun_ids(row, all_rows, events))]
+    failed_reruns = {id(row): (row, ids) for row in failed_rows if (ids := _failed_rerun_ids(row, all_rows, events))}
     if failed_reruns:
-        latest = _latest_of(row for row, _ids in failed_reruns)
+        latest = _latest_of(row for row, _ids in failed_reruns.values())
         assert latest is not None
-        return _CommitDecision(
-            latest, passed=False, rerun_failed_ids=next(ids for row, ids in failed_reruns if row is latest)
-        )
-    if run_state == _STATE_RERUN_INTERRUPTED:
-        latest = _latest_of(failed_rows)
-        assert latest is not None
+        return _CommitDecision(latest, passed=False, rerun_failed_ids=failed_reruns[id(latest)][1])
+    if run_state == _STATE_RERUN_INTERRUPTED and (latest := _latest_of(failed_rows)) is not None:
         blocked = _ids_of(latest.get("test_failing_ids")) or (_UNNAMED_ID,)
         return _CommitDecision(latest, passed=False, rerun_failed_ids=blocked)
-    unresolved = [row for row in failed_rows if not _passed(_row_facts(row, all_rows, events))]
-    if unresolved:
-        latest = _latest_of(unresolved)
-        assert latest is not None
-        # why: a passing row next to an unresolved failed row for the same commit never overrides the failure.
-        blocked = (_ids_of(latest.get("test_failing_ids")) or (_UNNAMED_ID,)) if has_passing else ()
-        return _CommitDecision(latest, passed=False, rerun_failed_ids=blocked)
-    flaky = _latest_of(row for row in all_rows if any(_flaky_link(failed, row) for failed in failed_rows))
-    return _CommitDecision(flaky, passed=True, flaky_ids=_ids_of(flaky.get("flaky_test_ids")) or ()) if flaky else None
+    return _resolved_or_blocked_failure(failed_rows, all_rows, events, has_passing)
 
 
 def _commit_verdict(
@@ -248,23 +261,16 @@ def _commit_verdict(
     commit: str = "",
 ) -> _CommitDecision | None:
     all_rows, events = list(rows), tuple(rerun_events)
-    unfinished = [
-        row for row in all_rows if not any(k in row for k in _LINK_ROW_KEYS) and _row_class(row) == _ROW_UNFINISHED
-    ]
-    if unfinished:
-        latest = _latest_of(unfinished)
-        assert latest is not None
+    unfinished, failed_rows, passing_rows = _partition_rows(all_rows)
+    if (latest := _latest_of(unfinished)) is not None:
         return _CommitDecision(latest, passed=False)
-    failed_rows = [row for row in all_rows if _row_class(row) == _ROW_FAILED]
-    passing_rows = [row for row in all_rows if _row_class(row) == _ROW_PASSED]
     if failed_rows:
         return _failed_commit_decision(failed_rows, all_rows, events, run_state, bool(passing_rows))
-    if passing_rows and run_state != _STATE_RERUN_INTERRUPTED:
-        latest = _latest_of(passing_rows)
-        assert latest is not None
+    if run_state != _STATE_RERUN_INTERRUPTED and (latest := _latest_of(passing_rows)) is not None:
         return _CommitDecision(latest, passed=True)
-    has_start_event = any(event.get("action") == _SUITE_STARTED for event in events)
-    started = run_state in (_STATE_STARTED, _STATE_RERUN_INTERRUPTED) or has_start_event
+    started = run_state in (_STATE_STARTED, _STATE_RERUN_INTERRUPTED) or any(
+        event.get("action") == _SUITE_STARTED for event in events
+    )
     return _CommitDecision(_blocked_start_row(commit), passed=False) if started else None
 
 

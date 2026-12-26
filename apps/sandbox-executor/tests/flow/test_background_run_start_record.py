@@ -188,8 +188,8 @@ def test_failing_ledger_write_stays_blocked_on_resume_and_names_way_on(
         monkeypatch.setattr(background_measurement_record, "try_append_ledger_line", lambda *_a, **_k: False)
 
     first_result = _run_review(first)
-    if fail_at == "start-write":
-        assert first_result.status != StageStatus.APPROVED
+    assert first_result.status != StageStatus.APPROVED
+    assert any("commit a new code state" in line for line in first.logs)
     spawns_after_first = len(background_suite_spawns.spawned())
     assert spawns_after_first == (0 if fail_at == "start-write" else 1)
 
@@ -202,6 +202,30 @@ def test_failing_ledger_write_stays_blocked_on_resume_and_names_way_on(
     assert len(background_suite_spawns.spawned()) == spawns_after_first
     assert foreground_calls == []
     assert any("commit a new code state" in line for line in resumed.logs)
+
+
+def test_failing_flaky_ledger_write_blocks_first_run_and_resume(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, background_suite_spawns: StubSuiteSpawns, failing_id_reruns: Any
+) -> None:
+    _bind_no_foreground(monkeypatch)
+    background_suite_spawns.outcome = TestMeasurement(
+        0.9, 9, 1, 0, 1, None, f"FAILED {FAILING_ID}\n1 failed, 9 passed", seconds=5.0
+    )
+    failing_id_reruns.passes = [True] * 4
+    real_append = background_measurement_record.try_append_ledger_line
+
+    def fail_flaky_row(path: str, row: dict[str, Any], **kwargs: Any) -> bool:
+        if row.get("flaky_of"):
+            return False
+        return real_append(path, row, **kwargs)
+
+    monkeypatch.setattr(background_measurement_record, "try_append_ledger_line", fail_flaky_row)
+    first = deferred_review_context(repo)
+
+    first_result = _run_review(first)
+
+    assert first_result.status != StageStatus.APPROVED
+    assert any("commit a new code state" in line for line in first.logs)
 
 
 def test_legacy_interrupted_rerun_without_start_record_stays_blocked_on_resume(

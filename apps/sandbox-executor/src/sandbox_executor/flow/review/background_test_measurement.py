@@ -74,7 +74,7 @@ class BackgroundTestMeasurement:
         commit: str,
         suite: BackgroundSuite,
         repo_dir: str,
-        on_result: Callable[[BackgroundResult], None] | None = None,
+        on_result: Callable[[BackgroundResult], bool | None] | None = None,
     ) -> None:
         self.commit = commit
         self._suite = suite
@@ -135,10 +135,18 @@ class BackgroundTestMeasurement:
         if self._result is not None:
             self._rejudged(dataclasses.replace(self._result, rerun_failed_ids=not_passed_ids))
 
+    def _unsaved_result(self, result: BackgroundResult) -> BackgroundResult:
+        sha = self.commit[:7] if self.commit else "this commit"
+        reason = (
+            f"the background test result of {sha} could not be saved; "
+            "commit a new code state to run a fresh measurement"
+        )
+        return dataclasses.replace(result, measurement=self._suite.unmeasured(reason), failing_ids=(), flaky_ids=())
+
     def _rejudged(self, result: BackgroundResult) -> None:
         self._result = result
-        if self._on_result is not None:
-            self._on_result(result)
+        if self._on_result is not None and self._on_result(result) is False:
+            self._result = self._unsaved_result(result)
 
     def flaky_ids_for(self, head: str) -> tuple[str, ...]:
         return self._result.flaky_ids if self._result is not None and self.measures(head) else ()
@@ -182,8 +190,8 @@ class BackgroundTestMeasurement:
         suite_seconds = float(seconds) if seconds is not None else self._suite.clock() - self._started_at
         waited = max(0.0, waited_seconds)
         self._result = self._result_of(measured, suite_seconds, waited)
-        if self._on_result is not None:
-            self._on_result(self._result)
+        if self._on_result is not None and self._on_result(self._result) is False:
+            self._result = self._unsaved_result(self._result)
         return self._result
 
     def stop(self) -> None:

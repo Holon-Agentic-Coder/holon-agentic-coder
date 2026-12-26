@@ -317,5 +317,6 @@ def test_switch_off_writes_no_background_record_or_rerun_rows(repo: Path, monkey
     rows = read_merged_rows(str(ledger)) if ledger.exists() else []
     assert result.status == StageStatus.APPROVED
     assert not any(row.get("category") == "background_rerun" for row in rows)
+    assert not any(str(row.get("action") or "").startswith("background_") for row in rows)
     assert not any(row.get("test_measurement") == "background" for row in rows)
     assert foreground_calls == []

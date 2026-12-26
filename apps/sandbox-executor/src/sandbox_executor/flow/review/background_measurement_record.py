@@ -272,36 +272,36 @@ def _append_execution_row(context: FlowContext, row: dict[str, Any]) -> bool:
     )
 
 
-def _record_rerun_outcome(context: FlowContext, result: BackgroundResult) -> None:
+def _record_rerun_outcome(context: FlowContext, result: BackgroundResult) -> bool:
     context.log(f"[Review Loop] Background test measurement of {result.commit[:7]}: {result.outcome()}.")
     rows = recorded_background_rows(context, result.commit)
     failed_row = latest_summary_row([row for row in rows if is_complete_failed_row(row)])
     if failed_row is None or _superseded(context, result):
-        return
+        return False
     # why: one linked row per outcome; a recorded failed re-run is final and is written even next to a flaky pass.
     if result.rerun_failed_ids:
         if _failed_rerun_ids(failed_row, rows):
-            return
-        _append_execution_row(context, _failed_rerun_row(failed_row, result, utc_now_z()))
-        return
+            return True
+        return _append_execution_row(context, _failed_rerun_row(failed_row, result, utc_now_z()))
     events = _worktree_background_events(context, result.commit)
-    if _failed_rerun_ids(failed_row, rows, events) or _passed(_row_facts(failed_row, rows, events)):
-        return
-    _append_execution_row(context, flaky_summary_row(failed_row, result, utc_now_z()))
+    if _failed_rerun_ids(failed_row, rows, events):
+        return False
+    if _passed(_row_facts(failed_row, rows, events)):
+        return True
+    return _append_execution_row(context, flaky_summary_row(failed_row, result, utc_now_z()))
 
 
-def record_background_result(context: FlowContext, result: BackgroundResult) -> None:
+def record_background_result(context: FlowContext, result: BackgroundResult) -> bool:
     if result.flaky_ids or result.rerun_failed_ids:
-        _record_rerun_outcome(context, result)
-        return
+        return _record_rerun_outcome(context, result)
     _report_timings(context, result)
     if _already_recorded(context, result):
-        return
+        return True
     if _superseded(context, result):
         context.log(f"[Review Loop] No row for the superseded code state of {result.commit[:7]}.")
-        return
+        return False
     prior_row = latest_summary_row(worktree_execution_rows(context))
     if prior_row is None:
         context.log(f"Warning: no execution summary row to record the background test result of {result.commit[:7]}.")
-        return
-    _append_execution_row(context, background_summary_row(prior_row, result, utc_now_z()))
+        return False
+    return _append_execution_row(context, background_summary_row(prior_row, result, utc_now_z()))

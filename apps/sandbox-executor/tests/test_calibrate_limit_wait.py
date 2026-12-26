@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +12,7 @@ from sandbox_executor.flow.limit_wait import (
     BEYOND_WINDOW,
     LIMIT_WAIT_KEY,
     NO_RESET_TIME,
+    REPEATED_RESET,
     WAITING,
     LimitClock,
     limit_parked_exit_code,
@@ -336,3 +337,41 @@ def test_account_limit_after_model_step_down_resumes_on_stepped_down_model(
     assert len(sleeps) == 1
     assert seen_models == ["claude-fable-5-2", "claude-opus-5-6", "claude-opus-5-6"]
     assert ctx.model == "claude-opus-5-6"
+
+
+def test_account_limit_with_repeated_relative_resets_waits_once_and_halts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _setup_context(tmp_path)
+    clock_now = [NOW]
+    sleeps: list[float] = []
+
+    def advance_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock_now[0] = clock_now[0] + timedelta(seconds=seconds)
+
+    monkeypatch.setattr(
+        calibrate_limit_wait, "_DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: clock_now[0], sleep=advance_sleep)
+    )
+    attempts = 0
+
+    def fake_run_calibrate(**_kwargs: Any) -> _FakeReport:
+        nonlocal attempts
+        attempts += 1
+        raise RuntimeError("You've hit your session limit. Try again in 30s")
+
+    patch_stage5_calibration(monkeypatch, fake_run_calibrate, lambda *a, **k: [])
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=3600)):
+        halted = run_calibrate_stage(ctx)
+
+    assert halted.status == StageStatus.FAILED
+    assert attempts == 2
+    assert len(sleeps) == 1
+    assert sleeps[0] == pytest.approx(90.0)
+    assert halted.payload[QUOTA_PARK_KEY]["status"] == PARKED_QUOTA
+    assert halted.payload[QUOTA_PARK_KEY]["resume_after"] == "2026-12-01T06:03:00Z"
+    assert halted.payload[LIMIT_WAIT_KEY]["status"] == REPEATED_RESET
+    assert "2026-12-01T06:03:00Z" in (halted.error or "")
+    assert "--from-stage calibrate" in (halted.error or "")
+    assert _ledger_rows(tmp_path) == []
+    assert CALIBRATED_BRANCH not in checked_git(tmp_path, "branch", "--list")

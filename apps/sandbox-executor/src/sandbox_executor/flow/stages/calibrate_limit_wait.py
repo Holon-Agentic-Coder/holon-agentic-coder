@@ -20,6 +20,7 @@ from sandbox_executor.flow.checkpoint_guard import kept_dry_run_checkpoint
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.limit_wait import (
     LIMIT_WAIT_KEY,
+    REPEATED_RESET,
     WAITING,
     LimitClock,
     LimitWaitDecision,
@@ -90,6 +91,9 @@ class _CalibrateLimitWaitController:
         record = build_record(CALIBRATE_STAGE, runner, stop, recorded_at)
         max_wait = active_flow_limits().limit_wait_max_seconds
         decision = _unless_already_waited(decide_limit_wait(record, now, max_wait), self.waited_resets)
+        if decision.kind == WAITING and self.waited_resets:
+            # why: a new relative reset on each attempt must still bound calibration to a single wait.
+            decision = LimitWaitDecision(REPEATED_RESET, 0.0, record)
         if decision.kind != WAITING:
             raise _CalibrateAccountLimitHalt(record, decision, max_wait)
         if not retry_safe():

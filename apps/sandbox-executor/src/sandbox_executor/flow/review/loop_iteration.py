@@ -12,7 +12,6 @@ from sandbox_executor.flow.github.pr import check_pr_mergeability, create_or_upd
 from sandbox_executor.flow.review import adjudication as review_adjudication
 from sandbox_executor.flow.review import carried_findings, delta_review, ensemble, ledger_commit, loop_state, records
 from sandbox_executor.flow.review import verdict as review_verdict
-from sandbox_executor.flow.review.acceptance_check import evaluate_exit_with_acceptance
 from sandbox_executor.flow.review.adjudication_turn import _begin_pass, _begin_turn, _settle_and_adjudicate
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.approval_gates import (
@@ -29,6 +28,7 @@ from sandbox_executor.flow.review.iteration_attribution import _attributed_itera
 from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
 from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
 from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
+from sandbox_executor.flow.review.loop_exit import _evaluate_loop_exit
 from sandbox_executor.flow.review.loop_iteration_events import _mergeability_probe
 from sandbox_executor.flow.review.loop_resolver_step import _carried_pass_after_redecision, _run_resolver_step
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
@@ -335,7 +335,7 @@ def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
             ci_finding = _inspect_ci_and_record_gates(rt, state, iteration_timer, reviewer_objected)
             _record_reused_pass_count(rt, state, prior_counted)
             iteration_breached = _record_iteration_ledger(rt, state, ci_finding, iteration_timer)
-            exit_decision = evaluate_exit_with_acceptance(rt, state, iteration_breached, iteration_timer)
+            exit_decision = _evaluate_loop_exit(rt, state, iteration_breached, iteration_timer)
             if exit_decision.should_break:
                 rt.context.review_scope_paths = [] if exit_decision.clear_scope_paths else rt.context.review_scope_paths
                 rt.context.log(exit_decision.log_message)

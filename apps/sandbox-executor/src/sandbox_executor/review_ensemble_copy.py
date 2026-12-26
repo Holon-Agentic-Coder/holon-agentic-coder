@@ -12,11 +12,10 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.git import GitCommandError, run_git
-from sandbox_executor.git_object_retry import is_unreadable_object_text
+from sandbox_executor.git import run_git
 from sandbox_executor.plan_paths import bare_branch, plan_branch_of, split_plan_branch
-from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import calibration_branch, to_branch_ref
+from sandbox_executor.review_ensemble_copy_git import GitRunner, failure_reason, optional_answer
 from sandbox_executor.review_ensemble_copy_ledger import read_ledger_rows
 from sandbox_executor.review_request import ReviewRequest
 
@@ -107,9 +106,6 @@ class _LineageState:
         return False
 
 
-GitRunner = Callable[..., subprocess.CompletedProcess[str]]
-
-
 @dataclass(frozen=True)
 class CopyConfig:
     timeout_seconds: int = COPY_TIMEOUT_SECONDS
@@ -154,10 +150,10 @@ def _ancestor_branch_names(branch: str) -> set[str]:
 
 def _head_branches(source: str, head_sha: str, git: GitRunner) -> set[str]:
     branches: set[str] = set()
-    sym = git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=source, check=False)
-    head_rev = git(["rev-parse", "--verify", "-q", "HEAD"], cwd=source, check=False)
-    if sym.returncode == 0 and sym.stdout.strip() and head_rev.stdout.strip() == head_sha:
-        branches.add(sym.stdout.strip())
+    branch = optional_answer(source, ["symbolic-ref", "--short", "-q", "HEAD"], git, no_answer_code=1)
+    checked_out = optional_answer(source, ["rev-parse", "--verify", "-q", "HEAD"], git, no_answer_code=1)
+    if branch and checked_out == head_sha:
+        branches.add(branch)
     # why: --points-at reads the object of every listed ref, so one unreadable commit of another branch fails it
     listed = git(
         ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes/origin"],
@@ -278,9 +274,8 @@ def _create_copy_once(source: str, request: ReviewRequest, tree: str, timeout: i
             cwd=tree,
             timeout=timeout,
         )
-    origin = git(["remote", "get-url", "origin"], cwd=source, check=False)
-    if origin.returncode == 0 and origin.stdout.strip():
-        git(["remote", "add", "origin", origin.stdout.strip()], cwd=tree)
+    if origin_url := optional_answer(source, ["remote", "get-url", "origin"], git, no_answer_code=2):
+        git(["remote", "add", "origin", origin_url], cwd=tree)
     return len(refs)
 
 
@@ -307,13 +302,12 @@ def prepare_reviewer_copy(
                 if started is None:
                     started = time.monotonic()
                 ref_count = _create_copy_once(source, request, tree, cfg.timeout_seconds, cfg.git)
-        except (TimeoutError, subprocess.TimeoutExpired, GitCommandError, RuntimeError, OSError, ValueError) as error:
+        # why: one failure does not show whether its cause lasts, and a new copy changes nothing outside the copy
+        except (subprocess.TimeoutExpired, RuntimeError, OSError, ValueError) as error:
             shutil.rmtree(tree, ignore_errors=True)
-            reason = redact_agent_secrets(str(error)) or type(error).__name__
+            reason = failure_reason(error)
             timed_out = isinstance(error, TimeoutError | subprocess.TimeoutExpired)
-            if not timed_out and not is_unreadable_object_text(reason):
-                raise
-            problem = "timed out" if timed_out else "could not read an object"
+            problem = "timed out" if timed_out else "failed"
             if attempt < max_attempts:
                 wait = _retry_wait(cfg.retry_waits, attempt)
                 logger.warning(
@@ -328,11 +322,10 @@ def prepare_reviewer_copy(
                 continue
             elapsed = round(time.monotonic() - (started if started is not None else time.monotonic()), 3)
             logger.warning("Reviewer copy %s after %d attempts in %.3fs (%s).", problem, max_attempts, elapsed, reason)
-            if timed_out:
-                raise TimeoutError(f"copy timed out after {max_attempts} attempts: {reason}") from error
             waited = sum(_retry_wait(cfg.retry_waits, earlier) for earlier in range(1, max_attempts))
             spent = f"waited {waited:g}s between them, {elapsed:.1f}s in all"
-            raise RuntimeError(f"copy failed after {max_attempts} attempts ({spent}): {reason}") from error
+            lasting = TimeoutError if timed_out else RuntimeError
+            raise lasting(f"copy {problem} after {max_attempts} attempts ({spent}): {reason}") from error
         elapsed = round(time.monotonic() - started, 3)
         logger.info(
             "Prepared reviewer copy in %.3fs (%d refs, attempt %d/%d).",

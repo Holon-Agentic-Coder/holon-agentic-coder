@@ -129,7 +129,6 @@ def test_unknown_or_ambiguous_zone_forms_never_default_to_utc(text, expected_unk
 @pytest.mark.parametrize(
     "text",
     [
-        "resets 9am tomorrow",
         "resets 9am please retry later",
         "resets 9am, try again later",
         "resets 9am HTTP 429",
@@ -145,6 +144,17 @@ def test_unknown_or_ambiguous_zone_forms_never_default_to_utc(text, expected_unk
 )
 def test_trailing_lowercase_prose_words_are_not_misread_as_unknown_zones(text):
     detail = parse_reset_time_detail(text, NOW)
+
+    assert detail == ResetTime(reset_at=datetime(2026, 12, 26, 9, 0, tzinfo=UTC), unknown_zone=None)
+
+
+@pytest.mark.parametrize("text", ["resets 9am tomorrow", "resets 9am tomorrow (UTC)"])
+def test_a_clock_time_tomorrow_names_no_reset_rather_than_one_a_day_early(text):
+    assert parse_reset_time_detail(text, NOW) == ResetTime(reset_at=None, unknown_zone=None)
+
+
+def test_tomorrow_in_a_later_sentence_leaves_the_reset_today():
+    detail = parse_reset_time_detail("resets 9am (UTC). Try again tomorrow", NOW)
 
     assert detail == ResetTime(reset_at=datetime(2026, 12, 26, 9, 0, tzinfo=UTC), unknown_zone=None)
 

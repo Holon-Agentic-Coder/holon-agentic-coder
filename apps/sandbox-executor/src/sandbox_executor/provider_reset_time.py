@@ -141,7 +141,7 @@ _UNREAD_DAY_RE = re.compile(
     rf"(?i)\b(?:(?:on|from|starting|every|each|by|until)\s+(?:the\s+)?{_DAY_NUMBER_PATTERN}"
     r"|(?:next|every|each)\s+(?:week|month)\b(?!\s+(?:you|your|we|our|the|this|it|they|all)\b)"
     r"|in\s+(?:(?!(?:last|past|previous|this|these|every|each|for|your|the(?!\s+next))\b)[\w.~-]+\s+){1,4}?"
-    r"(?:day|week|month)s?\b|(?:day|week|month)s?\s+(?:from|after)\b|(?:week|(?:business|working)\s+)days?\b|weekends?\b"
+    r"(?:day|week|month)s?\b|(?:day|week|month)s?\s+(?:from|after)\b|(?:week|(?:business|working)\s+)days?\b|(?:weekends?|tomorrow)\b"
     r"|(?:first|start|end)\s+of\s+(?:\w+\s+)?(?:week|month)\b"
     rf"|(?:last|other|first|second|third|fourth|\d+(?:st|nd|rd|th))\s+{_WEEKDAY_NAMES_PATTERN}\b"
     r"|(?<![/.-])(?:\d{1,2}([./-])\d{1,2}\3\d{4}|\d{4}([/.])\d{1,2}\4\d{1,2})(?![\w/]))"

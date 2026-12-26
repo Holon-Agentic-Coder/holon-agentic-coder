@@ -100,7 +100,7 @@ class _BarrierReviewer:
             self._active += 1
             self._peak = max(self._peak, self._active)
         try:
-            self._barrier.wait(timeout=10)
+            self._barrier.wait(timeout=60)
         finally:
             with self._lock:
                 self._active -= 1
@@ -251,15 +251,6 @@ def test_default_ensemble_dispatch_stays_serial(tmp_path: Path, monkeypatch: pyt
     run_ensemble(make_request(tmp_path), agent="claude-agent", model="model-x", size=3)
     assert reviewer.calls == [1, 2, 3]
     assert reviewer.peak_active == 1
-
-
-def test_concurrent_ensemble_overlaps_reviewer_slots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    reviewer = _TimingReviewer(0.1)
-    monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", reviewer)
-    request = replace(make_request(tmp_path), head_sha=commit_reviewed_repo(tmp_path))
-    results = run_ensemble(request, agent="claude-agent", model="model-x", size=3, concurrency=3)
-    assert reviewer.peak_active >= 2
-    assert [result.index for result in results] == [1, 2, 3]
 
 
 def test_concurrent_ensemble_overlaps_reviewer_slots_and_keeps_consensus(

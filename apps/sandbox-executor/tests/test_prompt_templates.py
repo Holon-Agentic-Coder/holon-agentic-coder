@@ -2,9 +2,21 @@ import json
 import pathlib
 import re
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import pytest
-from sandbox_executor.entrypoint.executor import ExecutionPromptInputs, build_execution_prompt
+from sandbox_executor.entrypoint.execution_args import (
+    CONTINUE_EXECUTION_TOKEN,
+    TARGETED_EXECUTE_TESTS_FLAG,
+    ExecutionArgs,
+)
+from sandbox_executor.entrypoint.executor import (
+    ExecutionPromptInputs,
+    ExecutionRun,
+    build_execution_prompt,
+)
+from sandbox_executor.entrypoint.executor import seams as executor_seams
+from sandbox_executor.entrypoint.executor.continue_branch import amendment_note
 from sandbox_executor.entrypoint.executor.targeted import TARGETED_VERIFICATION_STEP
 from sandbox_executor.entrypoint.planner import render_placeholders
 from sandbox_executor.entrypoint.targeted_test_mode import replace_full_suite_steps
@@ -601,7 +613,7 @@ def test_targeted_executor_prompt_replaces_full_suite_steps_in_the_plan_text(
     ],
 )
 @pytest.mark.parametrize("with_template", [True, False], ids=["template", "built-in"])
-def test_targeted_executor_prompt_rewrites_legacy_and_amended_plan_full_suite_steps(
+def test_targeted_executor_prompt_rewrites_legacy_plan_full_suite_steps(
     tmp_path: pathlib.Path, step_line: str, with_template: bool
 ) -> None:
     repo_dir = _target_repository(tmp_path, "Plan:\n{plan_content}\n" if with_template else "")
@@ -618,6 +630,74 @@ def test_targeted_executor_prompt_rewrites_legacy_and_amended_plan_full_suite_st
     assert "- Run `uv run pytest tests/test_alpha.py`." in prompt
     assert "- tests/test_alpha.py" in prompt
     assert "- tests/test_beta.py" in prompt
+
+
+class _CapturedPrompt(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    "step_line",
+    [
+        "1. Run the full suite with `uv run task test`.",
+        "1. Run the complete unit test suite before committing.",
+    ],
+    ids=["task-test", "complete-unit-suite"],
+)
+def test_targeted_amended_execution_run_rewrites_full_suite_steps_and_keeps_amendment_note(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, step_line: str
+) -> None:
+    repo_dir = _target_repository(tmp_path, EXECUTOR_TEMPLATE_PATH.read_text(encoding="utf-8"))
+    (tmp_path / "tests" / "test_beta.py").write_text("def test_beta():\n    assert True\n", encoding="utf-8")
+    plan_branch = "I-1-test/P-1-test/_"
+    continued_branch = "I-1-test/P-1-test/E-100-codex-m/_"
+    notes_rel = "executions/E-100-codex-m.md"
+    args = ExecutionArgs.from_argv(
+        [
+            "executor.py",
+            plan_branch,
+            "codex",
+            "m",
+            f"{CONTINUE_EXECUTION_TOKEN}{continued_branch}",
+            TARGETED_EXECUTE_TESTS_FLAG,
+        ]
+    )
+    assert (args.continued_branch, args.targeted_execute_tests) == (continued_branch, True)
+
+    def capture(_build_cmd: Callable[[str], list[str]], full_prompt: str, **_kwargs: object) -> None:
+        raise _CapturedPrompt(full_prompt)
+
+    monkeypatch.setattr(executor_seams, "supervise_authoring_turn", capture)
+    run = ExecutionRun(args)
+    run.repo_dir = repo_dir
+    run.exec_id = "E-100-codex-m"
+    run.exec_seq = 100
+    run.plan_data = {"plan_id": "P-1-test", "revision": 2}
+    run.plan_content = (
+        "# Revised Plan\n\n## Touch Set\n\n- `src/pkg/alpha.py`\n\n## Step 1\n\n"
+        f"- Run `uv run pytest tests/test_alpha.py`.\n{step_line} Also check `tests/test_beta.py`.\n"
+    )
+    run.intent_data = {
+        "intent_id": "I-1-test",
+        "goal": "amended goal",
+        "amendment_in_place": {"amended_fields": ["acceptance_criteria", "goal"]},
+    }
+    run.runner = SimpleNamespace(uses_stdin=False)
+
+    with pytest.raises(_CapturedPrompt) as captured:
+        run.run_turns()
+
+    prompt = str(captured.value)
+    assert amendment_note(continued_branch, run.intent_data, notes_rel) in prompt
+    assert "Amended intent field(s): acceptance_criteria, goal." in prompt
+    assert "uv run task test" not in prompt
+    assert "full suite" not in prompt.lower()
+    assert "complete unit test suite" not in prompt.lower()
+    assert f"1. {TARGETED_VERIFICATION_STEP}" in prompt
+    assert "- Run `uv run pytest tests/test_alpha.py`." in prompt
+    assert "- tests/test_alpha.py" in prompt
+    assert "- tests/test_beta.py" in prompt
+    assert f"Targeted test command: `{TARGETED_COMMAND} tests/test_beta.py`" in prompt
 
 
 @pytest.mark.parametrize("with_template", [True, False], ids=["template", "built-in"])

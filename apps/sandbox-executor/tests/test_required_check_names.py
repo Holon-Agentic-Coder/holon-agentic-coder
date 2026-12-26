@@ -242,6 +242,9 @@ def test_the_derived_unit_and_build_names_match_the_required_ones() -> None:
     assert names["make.yml"] == {"build (ubuntu-latest)", "build (macos-latest)", MACOS_GATE}
     assert names["docker-build.yml"] == {"build"}
     assert names["test-stress.yml"] == {
+        "Workspace survival shard (ubuntu-latest, shard 1 of 3)",
+        "Workspace survival shard (ubuntu-latest, shard 2 of 3)",
+        "Workspace survival shard (ubuntu-latest, shard 3 of 3)",
         "Workspace survival (ubuntu-latest)",
         "Hermetic canary guard (ubuntu-latest)",
     }

@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from scripts.ci_timing_shards import UBUNTU_SHARDS
 from scripts.unit_test_shard import files_in_shard, load_timings, shard_of, weighted_files_in_shard
 from tests.hermetic_fixtures import REPO_ROOT
 
 TIMINGS_FILE = Path(REPO_ROOT) / "scripts" / "unit_test_timings.json"
-UBUNTU_SHARDS = 3
 
 
 def test_committed_timings_paths_exist_in_repository() -> None:

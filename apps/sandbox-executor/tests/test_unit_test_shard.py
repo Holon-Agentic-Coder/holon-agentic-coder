@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.ci_timing_shards import UBUNTU_SHARDS
 from scripts.unit_test_shard import (
     collected_test_count,
     collected_test_files,
@@ -168,9 +169,9 @@ def test_weighted_three_shard_partition_is_disjoint_non_empty_and_complete() -> 
     files = real_unit_test_files()
     collection = collection_output(files)
     shard_lists: list[list[str]] = []
-    for shard in (1, 2, 3):
+    for shard in range(1, UBUNTU_SHARDS + 1):
         stdout = io.StringIO()
-        argv = ["--shard", str(shard), "--shards", "3", "--timings", str(TIMINGS_FILE)]
+        argv = ["--shard", str(shard), "--shards", str(UBUNTU_SHARDS), "--timings", str(TIMINGS_FILE)]
         assert main(argv, io.StringIO(collection), stdout) == 0
         assigned = stdout.getvalue().splitlines()
         assert assigned
@@ -188,10 +189,11 @@ def test_unknown_file_uses_hash_fallback_without_shifting_timed_files() -> None:
     timings = load_timings(TIMINGS_FILE)
     synthetic = "apps/sandbox-executor/tests/test_brand_new_synthetic_file.py"
     assert synthetic not in timings
-    before = {shard: weighted_files_in_shard(files, shard, 3, timings) for shard in (1, 2, 3)}
-    after = {shard: weighted_files_in_shard([*files, synthetic], shard, 3, timings) for shard in (1, 2, 3)}
-    expected_shard = shard_of(synthetic, 3)
-    for shard in (1, 2, 3):
+    shards = range(1, UBUNTU_SHARDS + 1)
+    before = {shard: weighted_files_in_shard(files, shard, UBUNTU_SHARDS, timings) for shard in shards}
+    after = {shard: weighted_files_in_shard([*files, synthetic], shard, UBUNTU_SHARDS, timings) for shard in shards}
+    expected_shard = shard_of(synthetic, UBUNTU_SHARDS)
+    for shard in shards:
         if shard == expected_shard:
             assert set(after[shard]) == set(before[shard]) | {synthetic}
         else:

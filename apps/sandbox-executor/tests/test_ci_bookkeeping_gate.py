@@ -30,6 +30,7 @@ from tests.ci_bookkeeping_fakes import (
     FakeGitHub,
     comparison,
     job,
+    pull,
 )
 
 SHA_A = "a" * 40
@@ -604,3 +605,59 @@ def test_decision_line_names_the_rule_and_replaces_unprintable_characters() -> N
         Decision(False, "non-bookkeeping-change", "src/a\nb::warning::\x1b[0m.py").line()
         == "bookkeeping-gate: decision=RUN rule=non-bookkeeping-change detail=src/a?b::warning::?[0m.py"
     )
+
+
+def test_bookkeeping_only_head_skips_shards_only_when_every_shard_has_evidence() -> None:
+    complete = FakeGitHub().add_comparison(SHA_B, SHA_C, PLAN_FILE)
+    complete.add_run(
+        49,
+        SHA_B,
+        job("unit-shard (ubuntu-latest, shard 1 of 3)", marker=FULL_RUN_DONE),
+        job("unit-shard (ubuntu-latest, shard 2 of 3)", marker=FULL_RUN_DONE),
+        job("unit-shard (ubuntu-latest, shard 3 of 3)", marker=FULL_RUN_DONE),
+    )
+    for shard in (1, 2, 3):
+        decision = safe_decide(context(job_name="unit-shard", os_name=f"shard {shard} of 3"), complete.client)
+        assert decision.skip is True
+
+    incomplete = FakeGitHub().add_comparison(SHA_B, SHA_C, PLAN_FILE)
+    incomplete.add_run(
+        49,
+        SHA_B,
+        job("unit-shard (ubuntu-latest, shard 1 of 3)", marker=FULL_RUN_DONE),
+        job("unit-shard (ubuntu-latest, shard 2 of 3)", marker=FULL_RUN_DONE),
+    )
+    for shard in (1, 2, 3):
+        decision = safe_decide(context(job_name="unit-shard", os_name=f"shard {shard} of 3"), incomplete.client)
+        assert decision.skip is False
+
+
+def test_main_push_refuses_rollup_with_skipped_shards() -> None:
+    tree_sha = "t" * 40
+    fake = FakeGitHub().set_tip(SHA_C)
+    fake.trees[SHA_C] = tree_sha
+    fake.trees[SHA_B] = tree_sha
+    fake.pulls[SHA_C] = [pull(99, SHA_B, SHA_C)]
+    fake.add_run(
+        49,
+        SHA_B,
+        job("unit (ubuntu-latest)", marker=FULL_RUN_DONE),
+        job("unit-shard (ubuntu-latest, shard 1 of 3)", marker=FULL_RUN_SKIPPED),
+        job("unit-shard (ubuntu-latest, shard 2 of 3)", marker=FULL_RUN_SKIPPED),
+        job("unit-shard (ubuntu-latest, shard 3 of 3)", marker=FULL_RUN_SKIPPED),
+        pull_requests=[{"number": 99, "base": {"ref": "main"}}],
+    )
+    main_ctx = context(
+        event_name="push",
+        action="",
+        before=SHA_A,
+        head_sha="",
+        sha=SHA_C,
+        ref="refs/heads/main",
+        branch="main",
+        job_name="unit",
+        os_name="ubuntu-latest",
+    )
+    decision = safe_decide(main_ctx, fake.client)
+    assert decision.skip is False
+    assert decision.rule == "main-push-head-skip-unproven"

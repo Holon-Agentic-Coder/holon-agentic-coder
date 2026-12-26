@@ -570,23 +570,24 @@ def test_targeted_executor_prompt_replaces_a_paragraph_that_asks_for_the_full_su
 
     prompt = _executor_prompt(repo_dir, PLAN_WITH_FULL_SUITE_STEP, targeted_tests=True)
 
+    rewritten_plan = f"{TARGETED_PLAN}\n## Step 2\n\n1. {TARGETED_VERIFICATION_STEP}\n"
     assert prompt.startswith(
         f"# Run the full suite for P-1-test\n\nImplement the plan in {repo_dir}.\n\n  {TARGETED_VERIFICATION_STEP}\n\n"
-        f"{PLAN_WITH_FULL_SUITE_STEP}\n\n\nTargeted tests for this plan"
+        f"{rewritten_plan}\n\n\nTargeted tests for this plan"
     )
-    assert prompt.count("uv run task test") == 1
+    assert prompt.count("uv run task test") == 0
 
 
-def test_targeted_executor_prompt_keeps_the_plan_text_verbatim_and_says_its_suite_step_is_skipped(
+def test_targeted_executor_prompt_replaces_full_suite_steps_in_the_plan_text(
     tmp_path: pathlib.Path,
 ) -> None:
     repo_dir = _target_repository(tmp_path, EXECUTOR_TEMPLATE_PATH.read_text(encoding="utf-8"))
 
     prompt = _executor_prompt(repo_dir, PLAN_WITH_FULL_SUITE_STEP, targeted_tests=True)
 
-    assert PLAN_WITH_FULL_SUITE_STEP in prompt
-    assert prompt.count("uv run task test") == 1
-    assert missing_phrases(prompt.partition(PLAN_WITH_FULL_SUITE_STEP)[2], SKIP_SENTENCE, "merge-request ci") == []
+    assert "uv run task test" not in prompt
+    assert f"1. {TARGETED_VERIFICATION_STEP}" in prompt
+    assert missing_phrases(prompt, SKIP_SENTENCE, "merge-request ci") == []
 
 
 @pytest.mark.parametrize("with_template", [True, False], ids=["template", "built-in"])

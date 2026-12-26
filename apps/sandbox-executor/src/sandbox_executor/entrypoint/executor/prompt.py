@@ -38,6 +38,9 @@ def build_execution_prompt(repo_dir: str, plan_branch: str, inputs: ExecutionPro
     intent_json = json.dumps(intent_data, indent=2)
     guidance_for = targeted_test_guidance if inputs.targeted_tests else _impacted_test_guidance
     guidance = guidance_for(repo_dir, plan_content)
+    if inputs.targeted_tests:
+        # why: rewrite after guidance so backticked test paths inside rewritten steps stay in the targeted selection.
+        plan_content = replace_full_suite_steps(plan_content, TARGETED_VERIFICATION_STEP)
     template_path = os.path.join(repo_dir, "holon-config/prompts/executor.template.md")
     template = None
     if os.path.isfile(template_path):
@@ -49,7 +52,7 @@ def build_execution_prompt(repo_dir: str, plan_branch: str, inputs: ExecutionPro
     if not template:
         return f"Execute plan {plan_branch}.\n\nPlan content:\n{plan_content}\n\nIntent data:\n{intent_json}{guidance}"
     if inputs.targeted_tests:
-        # why: rewritten before any substitution, so the plan and intent text are never rewritten.
+        # why: rewritten before substitution so intent text is never rewritten.
         template = replace_full_suite_steps(template, TARGETED_VERIFICATION_STEP)
     replacements = {
         "{repo_dir}": repo_dir,

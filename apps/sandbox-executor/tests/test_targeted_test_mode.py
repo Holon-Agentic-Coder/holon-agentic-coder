@@ -875,3 +875,41 @@ def test_conflict_resolve_hands_every_conflicted_path_to_the_targeted_verificati
 
     decision_file = str(Path(repo) / conflict_resolver.DECISION_PATH)
     assert verifications == [(repo, decision_file, ("b.py", "a.py"))[:verification_arguments]]
+
+
+@pytest.mark.parametrize(
+    "step_line",
+    [
+        "1. Run the full suite with `uv run task test`.",
+        "1. Run the complete unit test suite before committing.",
+        "1. Run the entire test suite and ensure it passes.",
+        "1. Run the whole suite once.",
+        "1. Run the complete test run for the repo.",
+    ],
+)
+@pytest.mark.parametrize("with_template", [True, False], ids=["template", "built-in"])
+def test_targeted_executor_prompt_rewrites_legacy_and_amended_plan_full_suite_steps(
+    tmp_path: Path, step_line: str, with_template: bool
+) -> None:
+    from sandbox_executor.entrypoint.executor import ExecutionPromptInputs, build_execution_prompt
+    from sandbox_executor.entrypoint.executor.targeted import TARGETED_VERIFICATION_STEP
+
+    _write(tmp_path / "src/pkg/alpha.py", "VALUE = 1\n")
+    _write(tmp_path / "tests/test_alpha.py", "from pkg.alpha import VALUE\n")
+    _write(tmp_path / "tests/test_beta.py", "def test_beta():\n    assert True\n")
+    if with_template:
+        _write(tmp_path / "holon-config/prompts/executor.template.md", "Plan:\n{plan_content}\n")
+    plan = (
+        "# Plan\n\n## Touch Set\n\n- `src/pkg/alpha.py`\n\n## Step 1\n\n"
+        f"- Run `uv run pytest tests/test_alpha.py`.\n{step_line} Also check `tests/test_beta.py`.\n"
+    )
+    inputs = ExecutionPromptInputs({"plan_id": "P-1"}, plan, {"intent_id": "I-1"}, targeted_tests=True)
+
+    prompt = build_execution_prompt(str(tmp_path), "P-1", inputs, "E-1")
+
+    assert "uv run task test" not in prompt
+    assert f"1. {TARGETED_VERIFICATION_STEP}" in prompt
+    assert "- Run `uv run pytest tests/test_alpha.py`." in prompt
+    assert "- tests/test_alpha.py" in prompt
+    assert "- tests/test_beta.py" in prompt
+

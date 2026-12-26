@@ -44,7 +44,10 @@ FOREGROUND_VERIFICATION_RULE = (
 
 _BACKTICKED_PYTHON_PATH_RE = re.compile(r"`([A-Za-z0-9_./-]+\.py)`")
 _LIST_ITEM_LEAD_RE = re.compile(r"[ \t]*(?:\d+\.|[-*])[ \t]+")
-_FULL_SUITE_REQUEST_RE = re.compile(r"uv run task test|full (?:test )?suite", re.IGNORECASE)
+_FULL_SUITE_REQUEST_RE = re.compile(
+    r"uv run task test|(?:full|complete|entire|whole)\s+(?:unit\s+)?(?:test\s+)?suite|complete\s+test\s+(?:run|task)",
+    re.IGNORECASE,
+)
 _ATX_HEADING_RE = re.compile(r"( {0,3})#{1,6}(?:\s|$)")
 _CODE_FENCE_RE = re.compile(r"[ \t]*(`{3}|~{3})")
 _TEMPLATE_PLACEHOLDER_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")

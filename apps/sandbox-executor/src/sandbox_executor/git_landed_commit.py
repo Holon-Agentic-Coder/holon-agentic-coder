@@ -216,7 +216,9 @@ def _new_commit_proven(
 ) -> bool:
     before, after = snapshots
     inventory, merge_heads = pre_run
-    newest_entry = read_listing(read, global_options, NEWEST_HEAD_REFLOG_ENTRY_READ) or ""
+    newest_entry = read_listing(read, global_options, NEWEST_HEAD_REFLOG_ENTRY_READ)
+    if newest_entry is None:
+        return False
     told = newest_entry.removesuffix("\n").split("\0")
     if len(told) == _REFLOG_ENTRY_FIELDS and told[0] == after.head:
         return _reflog_proves_new_commit(read, global_options, options, (before.head, after.head), told)

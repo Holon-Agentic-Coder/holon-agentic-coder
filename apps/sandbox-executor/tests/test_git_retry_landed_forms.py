@@ -215,3 +215,17 @@ def test_post_commit_hook_editing_tracked_file_succeeds_after_one_run(
     object_modes.remember(loose_object(repo, "HEAD:a.txt")).chmod(0o000)
     _assert_landed_once(repo, RetriedGit(repo, ["commit", "-m", "with post-commit"]), old_head, "the prior blob")
     assert (repo / "a.txt").read_text(encoding="utf-8") == "post-commit edit\n"
+
+
+@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
+def test_commit_all_with_absent_skip_worktree_entry_succeeds_after_one_run(
+    tmp_path: Path, object_modes: ObjectModes, with_reflog: bool
+) -> None:
+    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+    commit_file(repo, "skipped.txt", "kept in tree\n", "add skipped")
+    checked_git(repo, "update-index", "--skip-worktree", "--", "skipped.txt")
+    (repo / "skipped.txt").unlink()
+    old_head = head_or_nothing(repo)
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    object_modes.remember(loose_object(repo, "HEAD:a.txt")).chmod(0o000)
+    _assert_landed_once(repo, RetriedGit(repo, ["commit", "-a", "-m", "all with skip"]), old_head, "the prior blob")

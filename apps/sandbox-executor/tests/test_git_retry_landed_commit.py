@@ -234,3 +234,19 @@ def test_a_commit_that_landed_in_a_repository_without_a_head_reflog_is_reported_
     assert checked_git(repo, "rev-parse", "HEAD^@").split() == [old_head]
     assert checked_git(repo, *_NEWEST_REFLOG_SUBJECT) == ""
     assert verdict == RetryVerdict(False, commit_landed=True)
+
+
+def test_failed_reflog_read_does_not_fall_through_to_no_reflog_path(tmp_path: Path) -> None:
+    repo = plain_repository(tmp_path / "repo")
+    command = ["git", "commit", "--allow-empty", "-m", "x"]
+    real_probe = subprocess_probe(str(repo), None)
+    before = record_before_first_run(command, real_probe, False)
+    checked_git(repo, "commit", "-q", "--allow-empty", "-m", "x")
+
+    def failing_reflog_read(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
+        if "log" in cmd and "-g" in cmd:
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal: failed to read reflog\n")
+        return real_probe.read(cmd)
+
+    verdict = decide_retry(command, before, type(real_probe)(failing_reflog_read, real_probe.cwd))
+    assert verdict == RetryVerdict(False, "the first run changed HEAD, a ref")

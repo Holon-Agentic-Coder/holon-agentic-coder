@@ -12,6 +12,7 @@ _MODE = slice(24, 28)
 _OBJECT_ID_OFFSET = 40
 _FLAG_BYTES = 2
 _HAS_EXTENDED_FLAGS = 0x4000
+_SKIP_WORKTREE_FLAG = 0x4000
 _INTENT_TO_ADD_FLAG = 0x2000
 _STAGE_SHIFT = 12
 _STAGE_MASK = 0x3
@@ -32,6 +33,7 @@ class IndexEntry:
     size: int
     stage: int
     is_intent_to_add: bool
+    is_skip_worktree: bool = False
 
 
 def _entry_span(index: bytes, entry_start: int, object_id_bytes: int) -> tuple[int, int, int] | None:
@@ -134,12 +136,14 @@ def _decode_entry(
     stat_fields = _STAT_FIELDS.unpack_from(index, entry_start)
     flags = int.from_bytes(index[flags_start : flags_start + _FLAG_BYTES], "big")
     is_intent_to_add = False
+    is_skip_worktree = False
     path_start = flags_start + _FLAG_BYTES
     if flags & _HAS_EXTENDED_FLAGS:
         if path_start + _FLAG_BYTES > limit:
             return None
         extended = int.from_bytes(index[path_start : path_start + _FLAG_BYTES], "big")
         is_intent_to_add = bool(extended & _INTENT_TO_ADD_FLAG)
+        is_skip_worktree = bool(extended & _SKIP_WORKTREE_FLAG)
         path_start += _FLAG_BYTES
     decoded_path = _decode_path(index, path_start, limit, version, previous_path)
     if decoded_path is None:
@@ -164,6 +168,7 @@ def _decode_entry(
         size=stat_fields[9],
         stage=(flags >> _STAGE_SHIFT) & _STAGE_MASK,
         is_intent_to_add=is_intent_to_add,
+        is_skip_worktree=is_skip_worktree,
     )
     return entry, path_bytes, next_start
 
@@ -301,19 +306,3 @@ def decoded_index_entries(
     if base_decoded is None or base_decoded[1] is not None:
         return None
     return _merge_split_entries(base_decoded[0], entries, link_payload, object_id_bytes)
-
-
-def staged_entry_map(
-    index: bytes, object_id_bytes: int, shared_content: bytes | None = None
-) -> dict[str, tuple[int, str]] | None:
-    entries = decoded_index_entries(index, object_id_bytes, shared_content)
-    if entries is None:
-        return None
-    result: dict[str, tuple[int, str]] = {}
-    for entry in entries:
-        if entry.stage:
-            return None
-        if entry.is_intent_to_add:
-            continue
-        result[entry.path] = (entry.mode, entry.oid)
-    return result

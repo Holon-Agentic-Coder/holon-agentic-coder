@@ -106,7 +106,7 @@ def _read_work_tree_changes(
         for entry in entries:
             if entry.stage:
                 return None
-            if entry.is_intent_to_add or entry.mode in (_SPARSE_DIR_MODE, _GITLINK_MODE):
+            if entry.is_intent_to_add or entry.is_skip_worktree or entry.mode in (_SPARSE_DIR_MODE, _GITLINK_MODE):
                 continue
             changed, state = _work_tree_entry_state(
                 os.path.join(root_str, entry.path),

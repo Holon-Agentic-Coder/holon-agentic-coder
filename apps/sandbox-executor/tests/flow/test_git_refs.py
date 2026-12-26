@@ -399,3 +399,30 @@ def test_child_listing_stops_at_direct_children_in_both_branch_forms(tmp_path: P
         (old_child, "P"): {f"{old_child}/P-40-CLA-CS5.5/_"},
     }
     assert {key: _list_child_branches(str(tmp_path), *key) for key in direct_children} == direct_children
+
+
+def test_an_engine_plans_row_commits_only_itself_and_leaves_a_foreign_fragment_unstaged(flow_repos):
+    host, origin = flow_repos
+    branch = "I-1-x/P-2-y/E-3-z/_"
+    main_sha = _git(host, "rev-parse", "main")
+    _git(origin, "update-ref", f"refs/heads/{branch}", main_sha)
+    _git(host, "update-ref", f"refs/remotes/origin/{branch}", main_sha)
+    foreign = host / "holon-knowledge" / "ledger" / "pending" / "plans" / "forged.jsonl"
+    foreign.parent.mkdir(parents=True, exist_ok=True)
+    foreign.write_text(json.dumps({"plan_id": "P-2-y", "touch_set": [{"path": "src/stray.py"}]}) + "\n")
+    _git(host, "add", str(foreign))
+    row = {"plan_id": "P-2-y", "intent_branch": "I-1-x/_", "ledger_revision": 2, "touch_set": [{"path": "src/a.py"}]}
+    context = FlowContext(repo_dir=str(host), token_reduce=False)
+
+    assert _append_ledger_row(context, branch, "plans.jsonl", row, "review: widen touch set") is None
+
+    pushed = _git(origin, "show", "--name-only", "--format=", f"refs/heads/{branch}").splitlines()
+    assert all("forged" not in path for path in pushed)
+    pushed_rows = [
+        {key: value for key, value in json.loads(line).items() if key != "created_at"}
+        for path in pushed
+        for line in _git(origin, "show", f"refs/heads/{branch}:{path}").splitlines()
+        if line.strip()
+    ]
+    assert pushed_rows == [row]
+    assert "A  holon-knowledge/ledger/pending/plans/forged.jsonl" in _git(host, "status", "--porcelain")

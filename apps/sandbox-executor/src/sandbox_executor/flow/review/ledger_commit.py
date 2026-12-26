@@ -13,6 +13,7 @@ from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
 from sandbox_executor.flow.host_remote import HostRemoteError, push_commit, remote_error
 from sandbox_executor.flow.review.background_stage_lifetime import close_stage_measurement
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
+from sandbox_executor.flow.review.ledger_authorship import _engine_authored_ledger_paths
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL, select_ledger_commit_paths
 from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
@@ -104,7 +105,7 @@ def _ledger_commit_message(iteration: int, reason: str = "") -> str:
 def _commit_ledger_rows(
     repo_dir: str, branch: str, message: str, log: Callable[[str], None] | None = None
 ) -> _LedgerCommit | None:
-    pending = _pending_ledger_paths(repo_dir)
+    pending = _engine_authored_ledger_paths(repo_dir, _pending_ledger_paths(repo_dir), log)
     if not pending:
         return None
     checked_out = _checked_out_branch(repo_dir)

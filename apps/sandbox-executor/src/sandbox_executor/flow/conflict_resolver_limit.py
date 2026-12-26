@@ -40,13 +40,14 @@ class ConflictLimitState:
     clock: LimitClock = field(default_factory=LimitClock)
     tried_tiers: set[str] = field(default_factory=set)
     waited_resets: set[str] = field(default_factory=set)
+    next_tier: str | None = None
 
 
 @dataclass
 class _StepDownTarget:
     agent: str
     model: str
-    log: Callable[[str], None]
+    log: Callable[..., None]
 
 
 def verdict_quota_stop(verdict: Mapping[str, Any]) -> QuotaStop | None:

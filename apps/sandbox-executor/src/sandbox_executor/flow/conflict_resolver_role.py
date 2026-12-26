@@ -11,6 +11,7 @@ from typing import Any
 from sandbox_executor.agent_runner import CONFLICT_RESOLVER_ROLE
 from sandbox_executor.exit_errors import HolonExitError
 from sandbox_executor.flow.conflict_resolver_attempt import (
+    AttemptCheck,
     MergeSnapshot,
     check_attempt,
     discard_tampered,
@@ -21,7 +22,7 @@ from sandbox_executor.flow.conflict_resolver_attempt import (
 )
 from sandbox_executor.flow.conflict_resolver_tiers import next_tier, tier_ladder
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.dispatch import _dispatch_role
+from sandbox_executor.flow.dispatch import _dispatch_role, _RolePlanLedgerEditError
 from sandbox_executor.flow.review.test_run_record import (
     _SOURCE_CONFLICT_VERIFICATION,
     _note_test_run,
@@ -32,6 +33,12 @@ from sandbox_executor.flow.review.test_run_record import (
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync_result import CodeResolution
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG, module_budget_change_authorised
+from sandbox_executor.plan_ledger_agent_edit import (
+    PLAN_LEDGER_AGENT_EDIT,
+    plan_ledger_texts,
+    plan_ledger_texts_edited,
+    restore_plan_ledger_texts,
+)
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -87,6 +94,7 @@ class _Try:
     number: int
     before: MergeSnapshot
     runs: list[_StartedTestRun] = field(default_factory=list)
+    plan_ledger_before: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -99,13 +107,16 @@ class _ConflictCodeResolver:
             return CodeResolution(resolved=False, tier="none", test_result="module budget file in conflict set")
         ladder = tier_ladder(self.context.agent, self.context.model)
         before = snapshot_merge(worktree)
+        plan_ledger_before = plan_ledger_texts(worktree)
         tier: str | None = ladder[0]
         number = 0
         resolution = CodeResolution(resolved=False, tier=ladder[0])
         runs: list[_StartedTestRun] = []
         while tier is not None:
             number += 1
-            resolution, escalate = self._attempt(_Try(worktree, list(code_paths), probe, tier, number, before, runs))
+            resolution, escalate = self._attempt(
+                _Try(worktree, list(code_paths), probe, tier, number, before, runs, plan_ledger_before)
+            )
             if not escalate:
                 break
             tier = next_tier(ladder, tier)
@@ -134,6 +145,8 @@ class _ConflictCodeResolver:
                 tier_context, CONFLICT_RESOLVER_ROLE, args, result_file=path, target_worktree=attempt.worktree
             )
             return _read_verdict(path, code)
+        except _RolePlanLedgerEditError as exc:
+            return {"verdict": "agent_failed", "reason": str(exc), "tampered": PLAN_LEDGER_AGENT_EDIT}
         except HolonExitError as exc:
             # why: a launcher abort is an environment failure, never the end of the flow.
             return {
@@ -154,8 +167,14 @@ class _ConflictCodeResolver:
         if run is not None:
             attempt.runs.append(run)
         check = check_attempt(attempt.worktree, attempt.paths, attempt.before)
+        restored_by_host = verdict.get("tampered") == PLAN_LEDGER_AGENT_EDIT
+        if restored_by_host or plan_ledger_texts_edited(
+            attempt.plan_ledger_before, plan_ledger_texts(attempt.worktree)
+        ):
+            check = AttemptCheck(tampered=True, reason=PLAN_LEDGER_AGENT_EDIT)
         if check.tampered:
             restore_error = discard_tampered(attempt.worktree, attempt.before)
+            restore_plan_ledger_texts(attempt.worktree, attempt.plan_ledger_before)
             detail = "; ".join(part for part in (f"tampered: {check.reason}", restore_error) if part)
             return CodeResolution(False, attempt.tier, attempt.number, _bounded(detail)), False
         if verdict["verdict"] == "resolved" and check.ok:

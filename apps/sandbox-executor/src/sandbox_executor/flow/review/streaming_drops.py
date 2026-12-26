@@ -18,8 +18,16 @@ from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.ledger.fragments import select_ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 
-_DROP_REASONS = frozenset({"conflict", "failed_verification", "empty"})
+_DROP_REASONS = frozenset(
+    {"conflict", "failed_verification", "empty", "branch_ahead", "push_refused", "resolver_error"}
+)
 _NO_CODE_KEY = "streaming_no_code"
+_SIMPLE_REASON_LABELS = {
+    "empty": "empty",
+    "branch_ahead": "branch ahead",
+    "push_refused": "push refused",
+    "resolver_error": "resolver error",
+}
 
 
 @dataclass(frozen=True)
@@ -39,7 +47,8 @@ def _format_drop_reason(drop: _DroppedPatch) -> str:
     if drop.reason == "failed_verification":
         check = drop.check or "verification"
         return f"failed verification ({check}): {drop.detail}" if drop.detail else f"failed verification ({check})"
-    return f"empty ({drop.detail})" if drop.detail else "empty"
+    label = _SIMPLE_REASON_LABELS.get(drop.reason, drop.reason or "empty")
+    return f"{label} ({drop.detail})" if drop.detail else label
 
 
 def _log_dropped_patches(context: FlowContext, iteration: int, drops: Sequence[_DroppedPatch]) -> None:

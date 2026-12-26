@@ -21,7 +21,8 @@ from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.records import _SEVERITY_RANK
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_drop_reason
-from sandbox_executor.flow.review.streaming_patches import _conflict_paths
+from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
+from sandbox_executor.flow.review.streaming_singles import _SingleTryContext, _SingleVerifier, _try_patches_singly
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.worktree_head import worktree_holding_branch
@@ -78,20 +79,16 @@ class _Issue:
 
 
 @dataclass(frozen=True)
-class _SelectiveResult:
-    head_sha: str
-    applied: tuple[str, ...]
-    drops: tuple[_DroppedPatch, ...]
-    error: str | None = None
-
-
-@dataclass(frozen=True)
 class _ConsolidationRequest:
     repo_dir: str
     branch: str
     base_sha: str
     patches: list[tuple[str, str]]
     message: str
+    drops: list[_DroppedPatch] | None = None
+    finding_ids_by_key: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    single_verify: _SingleVerifier | None = None
+    message_for: Callable[[tuple[str, ...]], str] | None = None
 
 
 def _is_commit(repo_dir: str, sha: str) -> bool:
@@ -120,22 +117,10 @@ def _remove_worktree(repo_dir: str, path: str) -> None:
 
 
 def _apply_patch(worktree: str, patch_text: str, snapshot: str) -> str:
-    handle, patch_file = tempfile.mkstemp(prefix="holon-stream-", suffix=".diff")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(patch_text)
-        # why: a failed --3way apply leaves conflict markers staged in the worktree, so the pre-patch snapshot is
-        # why: restored and the failure raised; _consolidate_with_verification then refuses to commit that dirtied
-        # why: worktree at all.
-        if run_git(["apply", "--3way", patch_file], cwd=worktree, check=False).returncode != 0:
-            run_git(["read-tree", "--reset", "-u", snapshot], cwd=worktree, check=False)
-            run_git(["clean", "-fd"], cwd=worktree, check=False)
-            raise ValueError("streaming patch did not apply cleanly")
-        run_git(["add", "-A"], cwd=worktree)
-        return run_git(["write-tree"], cwd=worktree).stdout.strip()
-    finally:
-        with contextlib.suppress(OSError):
-            os.remove(patch_file)
+    new_snapshot, _paths = _try_apply_patch(worktree, patch_text, snapshot)
+    if new_snapshot is None:
+        raise ValueError("streaming patch did not apply cleanly")
+    return new_snapshot
 
 
 def _advance_branch(repo_dir: str, branch: str, base_sha: str, new_sha: str) -> None:
@@ -172,72 +157,18 @@ def _consolidated_message(iteration: int, ok: list[_Issue]) -> str:
     )
 
 
-def _verification_failure(verify: _TreeVerifier, worktree: str) -> str | None:
-    verdict = verify(worktree)
-    if verdict.lint_passed and verdict.tests_passed:
-        return None
-    return f"{verdict.step} failed on the consolidated tree: {verdict.output_tail}"
-
-
-def _consolidate_with_verification(
-    request: _ConsolidationRequest, verify: _TreeVerifier | None
-) -> tuple[str, tuple[str, ...], str | None]:
-    repo_dir, branch, base_sha = request.repo_dir, request.branch, request.base_sha
-    if not _is_commit(repo_dir, base_sha):
-        return base_sha, (), f"base '{base_sha}' is not a commit of '{repo_dir}'"
-    expected = run_git(["rev-parse", "--verify", f"{base_sha}^{{commit}}"], cwd=repo_dir).stdout.strip()
-    root, worktree = tempfile.mkdtemp(prefix="holon-stream-merge-"), ""
-    applied: list[str] = []
-    try:
-        worktree = _create_worktree(repo_dir, expected, root, "consolidate")
-        snapshot = "HEAD"
-        for key, text in request.patches:
-            if not text.strip():
-                continue
-            snapshot = _apply_patch(worktree, text, snapshot)
-            applied.append(key)
-        if not run_git(["status", "--porcelain"], cwd=worktree).stdout.strip():
-            return expected, tuple(applied), None
-        run_git(["commit", "-m", request.message], cwd=worktree, env=_review_git_env(os.environ))
-        new_sha = run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=worktree).stdout.strip()
-        failure = _verification_failure(verify, worktree) if verify is not None else None
-        if failure is not None:
-            return expected, (), failure
-        _advance_branch(repo_dir, branch, expected, new_sha)
-        return new_sha, tuple(applied), None
-    except _WORKTREE_FAILURES as exc:
-        return expected, (), redact_agent_secrets(str(exc))
-    finally:
-        if worktree:
-            _remove_worktree(repo_dir, worktree)
-        shutil.rmtree(root, ignore_errors=True)
-
-
-def _try_apply_patch(worktree: str, patch_text: str, snapshot: str) -> tuple[str | None, tuple[str, ...]]:
-    handle, patch_file = tempfile.mkstemp(prefix="holon-stream-", suffix=".diff")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(patch_text)
-        proc = run_git(["apply", "--3way", patch_file], cwd=worktree, check=False)
-        if proc.returncode != 0:
-            paths = _conflict_paths(worktree, patch_text, proc.stderr or "")
-            run_git(["read-tree", "--reset", "-u", snapshot], cwd=worktree, check=False)
-            run_git(["clean", "-fd"], cwd=worktree, check=False)
-            return None, paths
-        run_git(["add", "-A"], cwd=worktree)
-        return run_git(["write-tree"], cwd=worktree).stdout.strip(), ()
-    finally:
-        with contextlib.suppress(OSError):
-            os.remove(patch_file)
+def _append_drops(target: list[_DroppedPatch] | None, drops: Sequence[_DroppedPatch]) -> None:
+    if target is not None:
+        target.extend(drops)
 
 
 def _apply_selective_patches(
     worktree: str,
     patches: list[tuple[str, str]],
     finding_ids_by_key: Mapping[str, tuple[str, ...]],
-) -> tuple[list[str], list[_DroppedPatch]]:
+) -> tuple[list[tuple[str, str]], list[_DroppedPatch]]:
     snapshot = "HEAD"
-    applied: list[str] = []
+    applied: list[tuple[str, str]] = []
     drops: list[_DroppedPatch] = []
     for key, text in patches:
         fids = finding_ids_by_key.get(key, ())
@@ -249,63 +180,114 @@ def _apply_selective_patches(
             drops.append(_DroppedPatch(key, fids, "conflict", ", ".join(paths), paths=paths))
             continue
         snapshot = new_snapshot
-        applied.append(key)
+        applied.append((key, text))
     return applied, drops
 
 
-def _consolidate_selectively(
+def _commit_and_verify(
     request: _ConsolidationRequest,
-    finding_ids_by_key: Mapping[str, tuple[str, ...]],
+    worktree: str,
+    expected: str,
+    applied: list[tuple[str, str]],
     verify: _TreeVerifier | None,
-    message_for: Callable[[tuple[str, ...]], str] | None = None,
-) -> _SelectiveResult:
-    repo_dir, branch, base_sha = request.repo_dir, request.branch, request.base_sha
+) -> tuple[str, tuple[str, ...], list[_DroppedPatch], str | None]:
+    msg_for = request.message_for or (lambda _keys: request.message)
+    applied_keys = tuple(key for key, _ in applied)
+    run_git(["commit", "-m", msg_for(applied_keys)], cwd=worktree, env=_review_git_env(os.environ))
+    new_sha = run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=worktree).stdout.strip()
+    if verify is None:
+        return new_sha, applied_keys, [], None
+    verdict = verify(worktree)
+    if verdict.lint_passed and verdict.tests_passed:
+        return new_sha, applied_keys, [], None
+    if len(applied) >= 2 and request.single_verify is not None:
+        ctx = _SingleTryContext(worktree, expected, request.finding_ids_by_key, request.single_verify, msg_for)
+        s_sha, s_keys, s_drops, s_err = _try_patches_singly(ctx, applied)
+        return s_sha, s_keys, list(s_drops), s_err
+    v_drops = [
+        _DroppedPatch(
+            key, request.finding_ids_by_key.get(key, ()), "failed_verification", verdict.output_tail, check=verdict.step
+        )
+        for key in applied_keys
+    ]
+    return expected, (), v_drops, f"{verdict.step} failed on the consolidated tree: {verdict.output_tail}"
+
+
+def _advance_or_record_drop(
+    request: _ConsolidationRequest,
+    expected: str,
+    new_sha: str,
+    landed_keys: tuple[str, ...],
+    drops: list[_DroppedPatch],
+) -> tuple[str, tuple[str, ...], str | None]:
+    try:
+        _advance_branch(request.repo_dir, request.branch, expected, new_sha)
+    except _WORKTREE_FAILURES as exc:
+        detail = redact_agent_secrets(str(exc))
+        for key in landed_keys:
+            drops.append(_DroppedPatch(key, request.finding_ids_by_key.get(key, ()), "branch_ahead", detail))
+        _append_drops(request.drops, drops)
+        return expected, (), detail
+    _append_drops(request.drops, drops)
+    return new_sha, landed_keys, None
+
+
+def _build_consolidation_request(
+    cfg: Any,
+    ok: list[_Issue],
+    drops: list[_DroppedPatch],
+    single_verify: _SingleVerifier | None,
+) -> _ConsolidationRequest:
+    branch = cfg.target.head_branch or str(cfg.context.execution_branch or "")
+    by_key = {issue.issue_key: issue for issue in ok}
+    fids_by_key = {issue.issue_key: tuple(dict.fromkeys(str(f.id) for f in issue.findings if f.id)) for issue in ok}
+    patches = [(i.issue_key, i.patch) for i in ok if i.patch.strip()]
+    return _ConsolidationRequest(
+        cfg.context.target_worktree,
+        branch,
+        cfg.target.head_sha,
+        patches,
+        _consolidated_message(cfg.iteration, ok) if ok else "",
+        drops=drops,
+        finding_ids_by_key=fids_by_key,
+        single_verify=single_verify,
+        message_for=lambda keys: _consolidated_message(cfg.iteration, [by_key[k] for k in keys]),
+    )
+
+
+def _consolidate_with_verification(
+    request: _ConsolidationRequest, verify: _TreeVerifier | None
+) -> tuple[str, tuple[str, ...], str | None]:
+    repo_dir, base_sha = request.repo_dir, request.base_sha
     if not _is_commit(repo_dir, base_sha):
-        return _SelectiveResult(base_sha, (), (), f"base '{base_sha}' is not a commit of '{repo_dir}'")
+        return base_sha, (), f"base '{base_sha}' is not a commit of '{repo_dir}'"
     expected = run_git(["rev-parse", "--verify", f"{base_sha}^{{commit}}"], cwd=repo_dir).stdout.strip()
+    if not request.patches:
+        return expected, (), None
     root, worktree = tempfile.mkdtemp(prefix="holon-stream-merge-"), ""
     drops: list[_DroppedPatch] = []
     try:
         worktree = _create_worktree(repo_dir, expected, root, "consolidate")
-        applied, drops = _apply_selective_patches(worktree, request.patches, finding_ids_by_key)
+        applied, drops = _apply_selective_patches(worktree, request.patches, request.finding_ids_by_key)
         if not applied or not run_git(["status", "--porcelain"], cwd=worktree).stdout.strip():
-            for key in applied:
-                drops.append(_DroppedPatch(key, finding_ids_by_key.get(key, ()), "empty", "patch produced no diff"))
-            return _SelectiveResult(expected, (), tuple(drops), _format_drop_reason(drops[0]) if drops else None)
-        msg = message_for(tuple(applied)) if message_for is not None else request.message
-        run_git(["commit", "-m", msg], cwd=worktree, env=_review_git_env(os.environ))
-        new_sha = run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=worktree).stdout.strip()
-        if verify is not None:
-            verdict = verify(worktree)
-            if not (verdict.lint_passed and verdict.tests_passed):
-                for key in applied:
-                    fids = finding_ids_by_key.get(key, ())
-                    drops.append(
-                        _DroppedPatch(key, fids, "failed_verification", verdict.output_tail, check=verdict.step)
-                    )
-                failure = f"{verdict.step} failed on the consolidated tree: {verdict.output_tail}"
-                return _SelectiveResult(expected, (), tuple(drops), failure)
-        _advance_branch(repo_dir, branch, expected, new_sha)
-        return _SelectiveResult(new_sha, tuple(applied), tuple(drops), None)
+            for key, _text in applied:
+                drops.append(
+                    _DroppedPatch(key, request.finding_ids_by_key.get(key, ()), "empty", "patch produced no diff")
+                )
+            _append_drops(request.drops, drops)
+            return expected, (), _format_drop_reason(drops[0]) if drops else None
+        new_sha, landed_keys, verify_drops, verify_err = _commit_and_verify(
+            request, worktree, expected, applied, verify
+        )
+        drops.extend(verify_drops)
+        if verify_err is not None or not landed_keys:
+            _append_drops(request.drops, drops)
+            return expected, (), verify_err
+        return _advance_or_record_drop(request, expected, new_sha, landed_keys, drops)
     except _WORKTREE_FAILURES as exc:
-        return _SelectiveResult(expected, (), tuple(drops), redact_agent_secrets(str(exc)))
+        _append_drops(request.drops, drops)
+        return expected, (), redact_agent_secrets(str(exc))
     finally:
         if worktree:
             _remove_worktree(repo_dir, worktree)
         shutil.rmtree(root, ignore_errors=True)
-
-
-def _consolidate_passing_patches(
-    request: _ConsolidationRequest, ok: list[_Issue], verify: _TreeVerifier | None, iteration: int
-) -> _SelectiveResult:
-    by_key = {issue.issue_key: issue for issue in ok}
-    finding_ids_by_key = {
-        issue.issue_key: tuple(dict.fromkeys(str(finding.id) for finding in issue.findings if finding.id))
-        for issue in ok
-    }
-    return _consolidate_selectively(
-        request,
-        finding_ids_by_key,
-        verify,
-        lambda keys: _consolidated_message(iteration, [by_key[key] for key in keys]),
-    )

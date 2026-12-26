@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import os
 import re
+import tempfile
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -66,6 +69,24 @@ def _conflict_paths(worktree: str, patch_text: str, stderr_text: str) -> tuple[s
     if not found:
         found.update(match.group(1).strip() for match in _DIFF_HEADER_RE.finditer(patch_text) if match.group(1).strip())
     return tuple(sorted(found))
+
+
+def _try_apply_patch(worktree: str, patch_text: str, snapshot: str) -> tuple[str | None, tuple[str, ...]]:
+    handle, patch_file = tempfile.mkstemp(prefix="holon-stream-", suffix=".diff")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(patch_text)
+        proc = run_git(["apply", "--3way", patch_file], cwd=worktree, check=False)
+        if proc.returncode != 0:
+            paths = _conflict_paths(worktree, patch_text, proc.stderr or "")
+            run_git(["read-tree", "--reset", "-u", snapshot], cwd=worktree, check=False)
+            run_git(["clean", "-fd"], cwd=worktree, check=False)
+            return None, paths
+        run_git(["add", "-A"], cwd=worktree)
+        return run_git(["write-tree"], cwd=worktree).stdout.strip(), ()
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(patch_file)
 
 
 def _entry_test_ids(entry: Mapping[str, Any]) -> tuple[str, ...]:

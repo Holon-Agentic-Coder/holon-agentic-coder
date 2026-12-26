@@ -533,14 +533,27 @@ def test_carried_findings_join_the_streaming_input_and_survive_undisposed(tmp_pa
 
 def test_a_patch_that_does_not_apply_is_refused_instead_of_committed(tmp_path: Path) -> None:
     repo, _remote, base_sha = _init_git_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
-    patches = [("a", _one_line_patch("VAL = 2")), ("b", _one_line_patch("VAL = 9"))]
-
-    request = _ConsolidationRequest(str(repo), "feature/streaming", base_sha, patches, "consolidate")
-    sha, applied, error = _consolidate_with_verification(request, None)
-
+    bad_only = _ConsolidationRequest(
+        str(repo),
+        "feature/streaming",
+        base_sha,
+        [("bad", _one_line_patch("VAL = 9").replace("-VAL = 1", "-VAL = 999"))],
+        "consolidate",
+    )
+    sha, applied, error = _consolidate_with_verification(bad_only, None)
     assert sha == base_sha and applied == () and error
     assert (repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 1\n"
     assert run_git(["rev-list", "--count", f"{base_sha}..HEAD"], cwd=str(repo)).stdout.strip() == "0"
+
+    drops: list[Any] = []
+    patches = [("a", _one_line_patch("VAL = 2")), ("b", _one_line_patch("VAL = 9"))]
+    request = _ConsolidationRequest(str(repo), "feature/streaming", base_sha, patches, "consolidate", drops=drops)
+    sha2, applied2, error2 = _consolidate_with_verification(request, None)
+
+    assert sha2 != base_sha and applied2 == ("a",) and error2 is None
+    assert (repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 2\n"
+    assert len(drops) == 1 and drops[0].issue_key == "b" and drops[0].reason == "conflict"
+    assert "alpha.py" in drops[0].paths
 
 
 def test_test_run_of_a_worker_resolver_lands_in_the_ledger_of_the_loop(tmp_path: Path, monkeypatch) -> None:

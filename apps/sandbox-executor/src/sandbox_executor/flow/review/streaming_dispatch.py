@@ -15,9 +15,9 @@ from sandbox_executor.flow.github.ci_wait import _notify_transitions, wait_for_p
 from sandbox_executor.flow.review import (
     carried_findings,
     fixed_run_failures,
-    streaming_consolidation,
     streaming_drops,
     streaming_patches,
+    streaming_singles,
 )
 from sandbox_executor.flow.review import test_run_record as run_record
 from sandbox_executor.flow.review.ci_failure_routing import NOISE_CLASSES
@@ -33,9 +33,8 @@ from sandbox_executor.flow.review.resolver_normalize import ResolverInput, Resol
 # why: import from here; the redundant aliases keep the re-exported ones importable instead of unused.
 from sandbox_executor.flow.review.streaming_consolidation import (
     _WORKTREE_FAILURES,
-    _consolidate_passing_patches,
+    _build_consolidation_request,
     _consolidated_tree_verifier,
-    _ConsolidationRequest,
     _create_worktree,
     _is_commit,
     _Issue,
@@ -70,6 +69,7 @@ class _StreamingConfig:
     rejected_findings: tuple[FindingDisposition, ...] = ()
     push_fn: Callable[[FlowContext, ReviewTarget, str, str | None], tuple[bool, str | None]] | None = None
     verify_fn: _TreeVerifier | None = None
+    single_verify_fn: streaming_singles._SingleVerifier | None = None
     exec_file: str = ""
     review_target: str = ""
 
@@ -228,16 +228,15 @@ class _StreamingCoordinator:
             heads = [i.outcome.head_sha for i in ok if i.outcome.head_sha not in ("", base)]
             return heads[-1] if heads else base, tuple(i.issue_key for i in ok if not i.empty_reason), None
         self._recorder = _VerdictRecorder(self._cfg.verify_fn) if self._cfg.verify_fn is not None else None
-        branch = self._cfg.target.head_branch or str(self._cfg.context.execution_branch or "")
-        patches = [(i.issue_key, i.patch) for i in ok if i.patch.strip()]
-        request = _ConsolidationRequest(self._cfg.context.target_worktree, branch, base, patches, "")
-        if _consolidate_with_verification is not streaming_consolidation._consolidate_with_verification:
-            result = _consolidate_with_verification(request, self._recorder)
-        elif not patches:
-            return base, (), None
-        else:
-            res = _consolidate_passing_patches(request, ok, self._recorder, self._cfg.iteration)
-            self.dropped_patches, result = (*empty_drops, *res.drops), (res.head_sha, res.applied, res.error)
+        collected_drops: list[streaming_drops._DroppedPatch] = []
+        single_verify = self._cfg.single_verify_fn or (
+            streaming_singles._single_patch_verifier(self._cfg.context, ok)
+            if self._cfg.context.targeted_review_tests
+            else None
+        )
+        request = _build_consolidation_request(self._cfg, ok, collected_drops, single_verify)
+        result = _consolidate_with_verification(request, self._recorder)
+        self.dropped_patches = (*empty_drops, *collected_drops)
         verdict = self._recorder.verdict if self._recorder is not None else None
         _note_consolidated_verdict(self._cfg.context, self._cfg.iteration, verdict)
         return result

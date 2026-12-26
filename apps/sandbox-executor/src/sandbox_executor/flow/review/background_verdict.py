@@ -146,11 +146,17 @@ def _failed_event_ids(event: Mapping[str, Any], passed_ids: set[str]) -> tuple[b
     return False, ()
 
 
+def _matching_rerun_events(
+    failed_row: Mapping[str, Any], rerun_events: Iterable[Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    mid, head = _measurement_id(failed_row), failed_row.get("head_sha")
+    return [e for e in rerun_events if mid and e.get("rerun_of") == mid and e.get("head_sha") == head]
+
+
 def _event_failed_rerun_ids(
     failed_row: Mapping[str, Any], rerun_events: Iterable[Mapping[str, Any]]
 ) -> tuple[str, ...]:
-    mid, head = _measurement_id(failed_row), failed_row.get("head_sha")
-    matching = [e for e in rerun_events if mid and e.get("rerun_of") == mid and e.get("head_sha") == head]
+    matching = _matching_rerun_events(failed_row, rerun_events)
     if not matching:
         return ()
     failed_ids = _ids_of(failed_row.get("test_failing_ids")) or ()
@@ -165,9 +171,7 @@ def _event_failed_rerun_ids(
 
 
 def _failed_rerun_ids(
-    failed_row: Mapping[str, Any],
-    rows: Iterable[Mapping[str, Any]],
-    rerun_events: Iterable[Mapping[str, Any]] = (),
+    failed_row: Mapping[str, Any], rows: Iterable[Mapping[str, Any]], rerun_events: Iterable[Mapping[str, Any]] = ()
 ) -> tuple[str, ...]:
     mid = _measurement_id(failed_row)
     linked = [row for row in rows if mid and row.get(_FAILED_RERUN_OF) == mid]
@@ -184,9 +188,7 @@ def _failed_rerun_ids(
 
 
 def _row_facts(
-    row: Mapping[str, Any],
-    linked: Iterable[Mapping[str, Any]] = (),
-    rerun_events: Iterable[Mapping[str, Any]] = (),
+    row: Mapping[str, Any], linked: Iterable[Mapping[str, Any]] = (), rerun_events: Iterable[Mapping[str, Any]] = ()
 ) -> _Facts:
     others = tuple(linked)
     flaky_linked = any(_flaky_link(row, other) for other in others)
@@ -201,12 +203,14 @@ def _latest_of(rows: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     return max(items, key=lambda p: (r if type(r := p[1].get("ledger_revision")) is int else 0, p[0]))[1]
 
 
-def _blocked_start_row(commit: str) -> dict[str, Any]:
+def _blocked_start_row(commit: str, base: Mapping[str, Any] | None = None) -> dict[str, Any]:
     sha = commit[:7] if commit else "this commit"
     msg = (
         f"the background test measurement of {sha} already started without a recorded complete pass; "
         "commit a new code state to run a fresh measurement"
     )
+    if base is not None:
+        return {**base, "test_run_error": msg}
     blanks = dict.fromkeys(("test_pass_rate", "tests_passed", "tests_failed", "tests_errored"))
     return {**blanks, "head_sha": commit, "test_measurement": "background", "test_exit_code": 1, "test_run_error": msg}
 
@@ -227,9 +231,11 @@ def _resolved_or_blocked_failure(
 ) -> _CommitDecision | None:
     unresolved = [row for row in failed_rows if not _passed(_row_facts(row, all_rows, events))]
     if (latest := _latest_of(unresolved)) is not None:
-        # why: a passing row next to an unresolved failed row for the same commit never overrides the failure.
-        blocked = (_ids_of(latest.get("test_failing_ids")) or (_UNNAMED_ID,)) if has_passing else ()
-        return _CommitDecision(latest, passed=False, rerun_failed_ids=blocked)
+        has_reruns = any(_matching_rerun_events(row, events) for row in unresolved)
+        # why: a passing row or prior rerun events next to an unresolved failed row never allow another pass or rerun.
+        blocked = (_ids_of(latest.get("test_failing_ids")) or (_UNNAMED_ID,)) if (has_passing or has_reruns) else ()
+        row = _blocked_start_row(str(latest.get("head_sha") or ""), latest) if has_reruns else latest
+        return _CommitDecision(row, passed=False, rerun_failed_ids=blocked)
     flaky = _latest_of(row for row in all_rows if any(_flaky_link(failed, row) for failed in failed_rows))
     if flaky is None:
         return None
@@ -298,12 +304,8 @@ def _same_run(row: Mapping[str, Any], facts: _Facts) -> bool:
         return (rec.exit_code, rec.run_error) == (facts.exit_code, facts.run_error)
     if not _measured(rec) or not _measured(facts):
         return False
-    return (rec.rate, rec.failed, rec.errored, rec.exit_code) == (
-        facts.rate,
-        facts.failed,
-        facts.errored,
-        facts.exit_code,
-    )
+    rec_key = (rec.rate, rec.failed, rec.errored, rec.exit_code)
+    return rec_key == (facts.rate, facts.failed, facts.errored, facts.exit_code)
 
 
 def _record_counts_match(m: Any, outcomes: Mapping[str, str]) -> bool:

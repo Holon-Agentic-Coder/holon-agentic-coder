@@ -226,6 +226,20 @@ def test_failing_flaky_ledger_write_blocks_first_run_and_resume(
 
     assert first_result.status != StageStatus.APPROVED
     assert any("commit a new code state" in line for line in first.logs)
+    reruns_after_first = len(failing_id_reruns.calls)
+    assert reruns_after_first > 0
+
+    monkeypatch.undo()
+    foreground_calls = _bind_no_foreground(monkeypatch)
+    failing_id_reruns.passes = [True] * 4
+    resumed = _resumed(first)
+    resumed_result = _run_review(resumed)
+
+    assert resumed_result.status != StageStatus.APPROVED
+    assert len(background_suite_spawns.spawned()) == 1
+    assert len(failing_id_reruns.calls) == reruns_after_first
+    assert foreground_calls == []
+    assert any("commit a new code state" in line for line in resumed.logs)
 
 
 def test_legacy_interrupted_rerun_without_start_record_stays_blocked_on_resume(

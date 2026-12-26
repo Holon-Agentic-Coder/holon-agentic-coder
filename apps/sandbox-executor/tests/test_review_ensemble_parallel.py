@@ -100,7 +100,7 @@ class _BarrierReviewer:
             self._active += 1
             self._peak = max(self._peak, self._active)
         try:
-            self._barrier.wait(timeout=10)
+            self._barrier.wait(timeout=60)
         finally:
             with self._lock:
                 self._active -= 1
@@ -253,15 +253,6 @@ def test_default_ensemble_dispatch_stays_serial(tmp_path: Path, monkeypatch: pyt
     assert reviewer.peak_active == 1
 
 
-def test_concurrent_ensemble_overlaps_reviewer_slots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    reviewer = _TimingReviewer(0.1)
-    monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", reviewer)
-    request = replace(make_request(tmp_path), head_sha=commit_reviewed_repo(tmp_path))
-    results = run_ensemble(request, agent="claude-agent", model="model-x", size=3, concurrency=3)
-    assert reviewer.peak_active >= 2
-    assert [result.index for result in results] == [1, 2, 3]
-
-
 def test_concurrent_ensemble_overlaps_reviewer_slots_and_keeps_consensus(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -274,7 +265,111 @@ def test_concurrent_ensemble_overlaps_reviewer_slots_and_keeps_consensus(
     assert [result.index for result in results] == [1, 2, 3]
     assert all(result.status is ReviewerStatus.COMPLETED for result in results)
     assert all(result.verdict is ReviewerVerdict.APPROVED for result in results)
+    assert all(result.copy_seconds is not None and result.copy_seconds >= 0.0 for result in results)
     assert decide_consensus(results, 3, True, True) is ConsensusVerdict.APPROVED
+
+
+def test_concurrent_ensemble_serializes_copy_creation_while_turns_overlap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sandbox_executor import review_ensemble_copy
+
+    request = replace(make_request(tmp_path), head_sha=commit_reviewed_repo(tmp_path))
+    real_create = review_ensemble_copy._create_copy_once
+    state_lock = threading.Lock()
+    copy_active = 0
+    copy_peak = 0
+
+    def tracked_create(source: str, req: ReviewRequest, tree: str, timeout: int, git: Any) -> int:
+        nonlocal copy_active, copy_peak
+        with state_lock:
+            copy_active += 1
+            copy_peak = max(copy_peak, copy_active)
+        time.sleep(0.03)
+        try:
+            return real_create(source, req, tree, timeout, git)
+        finally:
+            with state_lock:
+                copy_active -= 1
+
+    monkeypatch.setattr(review_ensemble_copy, "_create_copy_once", tracked_create)
+    reviewer = _BarrierReviewer(3)
+    monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", reviewer)
+    results = run_ensemble(request, agent="claude-agent", model="model-x", size=3, concurrency=3)
+    assert copy_peak == 1
+    assert reviewer.peak_active == 3
+    assert all(result.copy_seconds is not None and result.copy_seconds >= 0.0 for result in results)
+
+
+def test_concurrent_ensemble_logs_copy_seconds_on_completion_and_isolation_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from sandbox_executor import review_ensemble_isolation
+    from sandbox_executor.budgets import Budgets, StageTimer, TurnBudgets
+    from sandbox_executor.turns import TurnResult
+
+    request = replace(make_request(tmp_path), head_sha=commit_reviewed_repo(tmp_path))
+
+    class _CleanRunner:
+        def build_cmd(self, model_name: str, prompt_file: str, intent_file: str, full_prompt: str) -> list[str]:
+            return ["fake-agent", full_prompt]
+
+        def cleanup_ephemeral_credentials(self) -> None:
+            return None
+
+    def clean_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
+        Path(kwargs["watch_path"]).write_text(f"# Review\n\nOk.\n\n{render_review_trailer(CLEAN)}\n", encoding="utf-8")
+        return TurnResult(returncode=0)
+
+    run_seams: dict[str, Any] = {
+        "template_text": TEMPLATE_PATH.read_text(encoding="utf-8"),
+        "turn_runner": clean_turn,
+        "runner_factory": lambda _agent: _CleanRunner(),
+        "budgets": Budgets(turn=TurnBudgets(turn_seconds=3600.0, stall_seconds=0.0)),
+        "stage_timer": StageTimer("review", 3600.0),
+    }
+
+    with caplog.at_level(logging.INFO, logger="sandbox_executor.review_ensemble"):
+        results = run_ensemble(request, agent="claude-agent", model="model-x", size=2, concurrency=2, **run_seams)
+
+    assert all(result.status is ReviewerStatus.COMPLETED and result.copy_seconds is not None for result in results)
+    completed_msgs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "sandbox_executor.review_ensemble" and "COMPLETED" in record.getMessage()
+    ]
+    assert len(completed_msgs) == 2
+    for result in results:
+        assert any(
+            f"Reviewer {result.index} (claude-agent) COMPLETED" in msg and f", copy {result.copy_seconds:.3f}s:" in msg
+            for msg in completed_msgs
+        )
+
+    caplog.clear()
+
+    def failing_copy(*_args: Any, **_kwargs: Any) -> float:
+        raise TimeoutError("copy timed out after 3 attempts: git fetch")
+
+    monkeypatch.setattr(review_ensemble_isolation, "prepare_reviewer_copy", failing_copy)
+    with caplog.at_level(logging.INFO, logger="sandbox_executor.review_ensemble"):
+        failed_results = run_ensemble(
+            request, agent="claude-agent", model="model-x", size=2, concurrency=2, **run_seams
+        )
+
+    assert all(result.status is ReviewerStatus.FAILED and result.copy_seconds is not None for result in failed_results)
+    failed_msgs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "sandbox_executor.review_ensemble" and "FAILED" in record.getMessage()
+    ]
+    assert len(failed_msgs) == 2
+    for result in failed_results:
+        assert any(
+            f"Reviewer {result.index} (claude-agent) FAILED, copy {result.copy_seconds:.3f}s:" in msg
+            for msg in failed_msgs
+        )
 
 
 def test_serial_mode_keeps_scratch_isolation_between_reviewers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

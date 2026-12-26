@@ -100,7 +100,10 @@ def spy(monkeypatch: pytest.MonkeyPatch) -> Iterator[EngineSpy]:
     monkeypatch.setattr(
         event_hub_relay,
         "time",
-        SimpleNamespace(monotonic=lambda: state.clock, sleep=lambda seconds: setattr(state, "clock", state.clock + seconds)),
+        SimpleNamespace(
+            monotonic=lambda: state.clock,
+            sleep=lambda seconds: setattr(state, "clock", state.clock + seconds),
+        ),
     )
     yield state
     for listener in state.sockets:
@@ -130,7 +133,9 @@ def _assert_refused_without_hub(spy: EngineSpy, forbidden_substrings: tuple[str,
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
-def test_symlink_to_another_real_unix_socket_is_refused(spy: EngineSpy, caplog: pytest.LogCaptureFixture, platform: str):
+def test_symlink_to_another_real_unix_socket_is_refused(
+    spy: EngineSpy, caplog: pytest.LogCaptureFixture, platform: str
+):
     target = spy.bind_unix_socket(spy.home / "other.sock")
     spy.holon_dir.mkdir()
     spy.socket_path.symlink_to(target)
@@ -227,9 +232,7 @@ def test_real_unix_socket_keeps_existing_behaviour(
         assert f"type=volume,source={volume},target=/run/holon,readonly" in spy.role_runs[0]
 
 
-def test_darwin_relay_recheck_refuses_symlink_swap_and_removes_volume(
-    spy: EngineSpy, caplog: pytest.LogCaptureFixture
-):
+def test_darwin_relay_recheck_refuses_symlink_swap_and_removes_volume(spy: EngineSpy, caplog: pytest.LogCaptureFixture):
     spy.holon_dir.mkdir()
     spy.bind_unix_socket(spy.socket_path)
     swapped_target = spy.bind_unix_socket(spy.home / "swapped.sock")

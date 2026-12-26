@@ -25,6 +25,7 @@ from sandbox_executor.preflight_output import (
     STALE_IMAGE_HINT,
     _combine_streams,
     _should_retry_probe,
+    answer_of_probe,
     classify_probe_output,
     probe_failure_hint,
 )
@@ -294,7 +295,8 @@ def _handle_probe_timeout(
 
     classified = classify_probe_output(None, partial, stdout=exc.stdout, stderr=exc.stderr)
     if classified in _DECISIVE_TIMEOUT_STATUSES:
-        return _result(classified, target.agent, target.model, target.image, output=partial)
+        answer = answer_of_probe(classified, None, partial, stdout=exc.stdout, stderr=exc.stderr)
+        return _result(classified, target.agent, target.model, target.image, output=answer)
 
     if partial.strip():
         return _result(
@@ -339,7 +341,8 @@ def _run_probe(
 
     output = _combine_streams(proc.stdout, proc.stderr)
     status = classify_probe_output(proc.returncode, output, stdout=proc.stdout, stderr=proc.stderr)
+    answer = answer_of_probe(status, proc.returncode, output, stdout=proc.stdout, stderr=proc.stderr)
     hint = probe_failure_hint(status, redact_output(output), target.image)
     return _result(
-        status, target.agent, target.model, target.image, exit_code=proc.returncode, output=output, hint=hint
+        status, target.agent, target.model, target.image, exit_code=proc.returncode, output=answer, hint=hint
     )

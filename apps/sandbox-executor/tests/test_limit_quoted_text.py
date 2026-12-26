@@ -281,6 +281,15 @@ def test_quoted_json_error_in_assertion_output_is_not_a_limit() -> None:
         "Error: usage limit parser raises TypeError",
         "Error: this rate limit is not covered by a test",
         "You've hit your session limit is asserted twice",
+        "rate limit wait fails",
+        "Error: usage limit message missing",
+        "You've hit your session limit is what decides here",
+        "Error: usage limit text is wrong",
+        "There is no rate limit",
+        "Error: the parser does not handle the rate limit",
+        "error: failed to push fix-the-rate-limit",
+        "check_rate_limit failed",
+        "Error: separate limit needed",
     ],
 )
 def test_unquoted_review_text_in_the_error_result_or_final_error_line_is_not_a_limit(review_text: str) -> None:
@@ -346,6 +355,8 @@ def test_a_json_error_payload_followed_by_trailing_text_is_still_read(line: str)
     [
         'print({"error": "RESOURCE_EXHAUSTED"}) failed',
         'assert {"error": "RESOURCE_EXHAUSTED"} == {}',
+        'payload = {"error": "RESOURCE_EXHAUSTED"}',
+        '+ {"error": "RESOURCE_EXHAUSTED"}',
         '[API Error: {"error":{"code":500,"message":"the test quotes \\"usage limit\\" twice","status":"INTERNAL"}}]',
     ],
 )
@@ -391,3 +402,37 @@ def test_an_error_result_that_states_only_a_subtype_does_not_hide_the_final_erro
     assert classify_probe_output(1, "", stdout=subtype_only, stderr="warning: cleanup failed") is (
         PreflightStatus.UNKNOWN
     )
+
+
+@pytest.mark.parametrize(
+    ("runner_error", "expected"),
+    [
+        (f"You've reached your Fable 5 limit.\nreview: {ACCOUNT_LIMIT_MSG}", LimitVerdict(LimitScope.MODEL)),
+        (f"{ACCOUNT_LIMIT_MSG}\nreview: {MODEL_LIMIT_MSG} for this model, resets 9am UTC", None),
+        (f"usage limit reached\n{ACCOUNT_LIMIT_MSG}", LimitVerdict(LimitScope.UNNAMED)),
+        (
+            f"usage limit reached\nresets 9am UTC\n{ACCOUNT_LIMIT_MSG}",
+            LimitVerdict(LimitScope.UNNAMED, datetime(2026, 12, 1, 9, 0, tzinfo=UTC)),
+        ),
+        (
+            "usage limit reached\nYour limit will reset at 5pm (America/New_York).",
+            LimitVerdict(LimitScope.UNNAMED, datetime(2026, 12, 1, 22, 0, tzinfo=UTC)),
+        ),
+        ("usage limit reached\nthe test expects resets 9am UTC", LimitVerdict(LimitScope.UNNAMED)),
+    ],
+)
+def test_a_quoted_later_line_of_the_error_field_changes_neither_scope_nor_reset(
+    runner_error: str, expected: LimitVerdict | None
+) -> None:
+    expected = expected or LimitVerdict(LimitScope.ACCOUNT, datetime(2026, 12, 1, 6, 40, tzinfo=UTC))
+    payload = f"API Error: 429 {json.dumps({'error': {'message': runner_error}})}"
+
+    assert limit_stop_of_turn(1, "", "", NOW, runner_error=runner_error) == expected
+    assert limit_stop_of_turn(1, payload, "", NOW) == expected
+    assert limit_scope_of_probe(1, "", runner_error=runner_error) is expected.scope
+
+
+def test_a_payload_field_that_mentions_another_limit_decides_neither_scope_nor_reset() -> None:
+    error = {"message": "usage limit reached", "detail": f"the test asserts {ACCOUNT_LIMIT_MSG}"}
+
+    assert limit_stop_of_turn(1, json.dumps({"error": error}), "", NOW) == LimitVerdict(LimitScope.UNNAMED)

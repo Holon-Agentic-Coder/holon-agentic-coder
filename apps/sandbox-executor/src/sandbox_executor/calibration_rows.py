@@ -30,7 +30,10 @@ _ENGINE_LIMIT_CAUSE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bStage\s+\S+\s+parked_quota:", re.IGNORECASE),
     re.compile(r"\bUsage limit:[^\n]{0,120}\bis\s+(?:still\s+)?out of quota on stage\b", re.IGNORECASE),
     re.compile(
-        r"\bPR create failed for\s*:[^\n]{0,200}(?:GraphQL:\s*API rate limit|API rate limit already exceeded)\b",
+        # why: gh may print a notice above its error, and the engine closes the cause with its own verdict lists.
+        r"\bPR create failed for\s*:(?:(?!;\s*(?:not approved|final verdicts):)[\s\S]){0,400}?"
+        r"(?:GraphQL:\s*API rate limit|API rate limit (?:already )?exceeded|secondary rate limit"
+        r"|(?:HTTP(?:/[\d.]+)?|status(?: code)?)[\s:=]*429)\b",
         re.IGNORECASE,
     ),
 )

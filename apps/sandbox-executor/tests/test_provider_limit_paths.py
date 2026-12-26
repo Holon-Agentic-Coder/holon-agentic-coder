@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 
@@ -10,6 +12,7 @@ from sandbox_executor.flow.calibrate_retry import RetryKind, classify_calibrate_
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, NO_RESET_TIME, WAITING, decide_limit_wait
 from sandbox_executor.flow_limits import DEFAULT_LIMIT_WAIT_MAX_SECONDS, LIMIT_WAIT_MAX_SECONDS_ENV
+from sandbox_executor.preflight import PreflightResult, run_preflight_probe
 from sandbox_executor.preflight_cooldown import marker_path, model_marker_path, read_active_marker
 from sandbox_executor.provider_limits import LimitScope
 from sandbox_executor.quota_park import (
@@ -224,6 +227,51 @@ def test_a_resume_answered_with_an_account_limit_waits_for_a_reset_inside_the_wi
 
     _assert_waited_for_the_reset_and_launched_on_fable(launch, capsys.readouterr().err, sleeps, named_reset)
     assert launch.pipeline_contexts == [checkpointed]
+
+
+class _ProbeReadingBothStreams:
+    def __init__(self, stdout: str, stderr: str) -> None:
+        self.quota_answers = {FABLE: (stdout, stderr)}
+        self.probed_models: list[str] = []
+
+    def __call__(self, agent: str, model: str, *, timeout: float | None = None) -> PreflightResult:
+        self.probed_models.append(model)
+        answer = self.quota_answers.get(model)
+        completed = subprocess.CompletedProcess([], 0, "OK", "") if answer is None else _failed_probe(*answer)
+        return run_preflight_probe(agent, model, runner_fn=lambda *_args, **_kwargs: completed)
+
+
+def _failed_probe(stdout: str, stderr: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], 1, stdout, stderr)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr"),
+    [
+        pytest.param(SESSION_LIMIT, "warning: the cleanup failed\n", id="warning-on-stderr"),
+        pytest.param(SESSION_LIMIT, "HTTP 429 Too Many Requests\n", id="unnamed-limit-on-stderr"),
+        pytest.param(
+            json.dumps({"type": "result", "usage": "x" * 2000, "is_error": True, "result": SESSION_LIMIT}),
+            "warning: the cleanup failed\n",
+            id="limit-past-the-cut-of-the-excerpt",
+        ),
+    ],
+)
+def test_a_launch_waits_for_an_account_limit_whichever_stream_of_the_probe_states_it(
+    launch: _StubbedFlow,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stdout: str,
+    stderr: str,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api-test-value")
+    launch.probe = _ProbeReadingBothStreams(stdout, stderr)
+
+    sleeps = _run_while_the_limit_resets_during_the_wait(launch, monkeypatch)
+
+    _assert_waited_for_the_reset_and_launched_on_fable(
+        launch, capsys.readouterr().err, sleeps, (MELBOURNE, "%H:%M", "17:40")
+    )
 
 
 def _claude_turn_stopped_by(message: str) -> TurnResult:

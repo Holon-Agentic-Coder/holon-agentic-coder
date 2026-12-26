@@ -148,6 +148,37 @@ def test_an_engine_cause_is_a_limit_stop_and_a_quote_of_it_is_a_delivery_failure
 
 
 @pytest.mark.parametrize(
+    "gh_error",
+    [
+        "GraphQL: API rate limit already exceeded for user ID 1.",
+        "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+        "HTTP 403: You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+        "HTTP 429: Too Many Requests (https://api.github.com/graphql)",
+        "error checking for existing pull request: status code 429",
+        "Warning: 1 uncommitted change\npull request create failed: GraphQL: API rate limit exceeded",
+    ],
+)
+def test_a_github_limit_that_stops_the_pull_request_is_an_infrastructure_failure(gh_error: str) -> None:
+    cause = f"PR create failed for 'a-branch/_': {gh_error}"
+
+    assert is_infrastructure_failure({"failure_reason": f"{cause}; final verdicts: no reviewer returned a verdict"})
+    assert not is_infrastructure_failure({"summary": f"review: {gh_error}"})
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "PR create failed for 'a-branch/_': GraphQL: Body is too long (createPullRequest)",
+        "PR create failed for 'a-branch/_': pull request 429 is closed",
+        "PR create failed for 'hac-secondary rate limit/_': GraphQL: Body is too long",
+        "PR create failed for 'a-branch/_': Body is too long; final verdicts: the secondary rate limit has no test",
+    ],
+)
+def test_another_pull_request_failure_is_the_deliverys_own(summary: str) -> None:
+    assert not is_infrastructure_failure({"summary": summary})
+
+
+@pytest.mark.parametrize(
     "tail",
     [
         "You've hit your session limit \u00b7 resets 8:40am (UTC)",

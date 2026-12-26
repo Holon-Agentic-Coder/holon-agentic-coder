@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo, available_timezones
 
 _HOURS, _MINUTES, _SECONDS = r"h|hours?|hrs?", r"m|mins?|minutes?", r"s|secs?|seconds?"
@@ -20,20 +20,14 @@ _RELATIVE_RE = re.compile(
     rf"(?:({_AMOUNT})\s*(?:{_SECONDS}))?\b",
     re.IGNORECASE,
 )
-_MONTH_NUMBERS = {
-    name: number
-    for number, name in enumerate(
-        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1
-    )
-}
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_MONTH_NUMBERS = {name: number for number, name in enumerate(_MONTHS, start=1)}
 _MONTH_NAMES_PATTERN = (
     r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
     r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
 )
 _WEEKDAY_NUMBERS = {name: number for number, name in enumerate(("mon", "tue", "wed", "thu", "fri", "sat", "sun"))}
-_WEEKDAY_NAMES_PATTERN = (
-    r"mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
-)
+_WEEKDAY_NAMES_PATTERN = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?"
 
 # why: only names with one fixed offset are listed; IST, CST, BST and AST each have several meanings and stay unknown.
 _ZONE_NAMES_BY_OFFSET_HOURS = {
@@ -42,7 +36,7 @@ _ZONE_NAMES_BY_OFFSET_HOURS = {
     2: "cest|eet|central european summer time|eastern european time",
     3: "eest|eastern european summer time",
     5.5: "india standard time",
-    8: "awst|hkt|sgt|australian western standard time|singapore standard time|hong kong time",
+    8: "awst|hkt|sgt|australian western standard time|singapore standard time|hong kong time|beijing time",
     9: "jst|kst|japan standard time|korea standard time",
     9.5: "acst|australian central standard time",
     10: "aest|australian eastern standard time",
@@ -64,7 +58,6 @@ _KNOWN_ZONES: dict[str, tzinfo] = {
     for name in names.split("|")
 }
 _AMBIGUOUS_ABBREVS = frozenset({"ist", "cst", "bst", "ast"})
-_LATER_AMBIGUOUS_ABBREV_RE = re.compile(r"[^\n]*?\b(IST|CST|BST|AST)\b")
 # why: in lower case these two are ordinary English words far more often than zone abbreviations.
 _PROSE_ABBREVS = frozenset({"wet", "west"})
 # why: a sentence may run on after the time; any word that is not one of these is a written zone and never read as UTC.
@@ -74,9 +67,10 @@ _PROSE_WORD_RE = re.compile(
     r"|per|please|purchase|raise|request|rerun|resume|retry|run|see|sharp|since|so|soon|start|switch|the|then|this"
     r"|to|today|tomorrow|tonight|try|until|unless|update|upgrade|use|via|view|visit|wait|we|weekly|when|which|while"
     r"|will|with|you|your|http|https|get|post|put|alert|error|errors|fatal|info|warn|warning|debug|code|status"
-    r"|[a-z]+(?:ing|ed)",
+    r"|ai|am|api|be|cli|faq|gpt|id|ids|ide|json|llm|may|of|pm|sdk|url",
     re.IGNORECASE,
 )
+_NO_ZONE_WORD_RE = re.compile(rf"{_PROSE_WORD_RE.pattern}|(?!beijing)[a-z]+(?:ing|ed)", re.IGNORECASE)
 _DASHES_TO_MINUS = str.maketrans("\u2010\u2011\u2012\u2013\u2212", "-----")
 _NUMERIC_OFFSET_RE = re.compile(
     r"^(?:UTC|GMT)?([+-])(?:(\d{2})(\d{2})|(\d{1,2})(?::(\d{2})|\.(\d+))?)$",
@@ -84,27 +78,53 @@ _NUMERIC_OFFSET_RE = re.compile(
 )
 # why: a zone may follow the time after a comma, a dash or a connecting word, in brackets, attached, and in any case.
 _ZONE_CANDIDATE_RE = re.compile(
-    r"[ \t]*(?:,[ \t]*)?(?:(?:tomorrow|today|tonight|daily|(?:every|each)[ \t]+day|hours|hrs|in|at)\b"
+    r"[ \t]*(?:[,/|][ \t]*)?(?:(?:tomorrow|today|tonight|daily|(?:every|each)[ \t]+day|hours|hrs|sharp|in|at|by)\b"
     r"[ \t]*(?:,[ \t]*)?)*"
     r"(?:(?P<offset>(?:(?:UTC|GMT)[ \t]*[+-][ \t]*|[+-])\d+(?:[:.]\d+)?|[+-][ \t]+\d{1,2}:\d{2})(?![A-Za-z0-9_])"
-    r"|(?:[\u2014-][ \t]*)?(?:[(\[][ \t]*(?P<bracketed>[A-Za-z+-][A-Za-z0-9_/:+. -]*?)[ \t]*[)\]]"
+    r"|(?:[\u2014-][ \t]*)?(?:[(\[][ \t]*(?P<bracketed>[^()\[\]\n]+?)[ \t]*[)\]]"
     r"|(?P<region>[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+|[A-Za-z]{2,5}\d{1,2}[A-Za-z]{2,5})(?![A-Za-z0-9_/])"
     r"|(?P<words>[A-Za-z]+(?:[ \t]+[A-Za-z]+){0,4})(?![A-Za-z0-9_]|\.\w)))",
     re.IGNORECASE,
 )
+_NAMED_ZONES_PATTERN = "|".join(sorted({*_KNOWN_ZONES, *_AMBIGUOUS_ABBREVS} - {"z", *_PROSE_ABBREVS}, key=len)[::-1])
+# why: a zone written anywhere later on the line still belongs to the reset, so UTC needs a line without one.
+_LATER_ZONE_RE = re.compile(
+    r"(?P<offset>(?i:\b(?:UTC|GMT)[ \t]*[+-][ \t]*\d{1,2}(?::?\d{2}|\.\d+)?|(?<![\w:.+-])[+-]\d{2}:?\d{2})(?![\w:]))"
+    r"|(?P<region>(?<![\w/.:-])[A-Za-z]+(?:/[A-Za-z0-9_+-]+)+)"
+    rf"|(?P<name>\b(?i:{_NAMED_ZONES_PATTERN}|local[ \t]+time)\b)"
+    r"|(?P<phrase>\b(?:[A-Z][A-Za-z]*[ \t]+){1,4}[Tt]ime\b)"
+    r"|(?P<capitals>(?<![\w/.-])[A-Z]{2,5}(?![\w/-]|\.\w))"
+)
+_NAMES_A_ZONE_NEXT_RE = re.compile(r"\b(?:in|times?|(?:time)?zone)\W+(?:(?:is|are)\W+)?$", re.IGNORECASE)
+_CLOCK_IN_BRACKETS_RE = re.compile(r"\b\d{1,2}(?::\d{2})?[ \t]*[ap]\.?m\b", re.IGNORECASE)
+_DURATION_WORD_RE = re.compile(
+    rf"~?\d+(?:\.\d+)?(?:{_HOURS}|{_MINUTES}|{_SECONDS}|d)?|in|at|days?|{_HOURS}|{_MINUTES}", re.I
+)
 _RESET_WORDING_BEFORE_STAMP_RE = re.compile(
-    r"\b(?:reset|retry|again|available|until|after)\w*\W{0,4}(?:(?:at|on|by|time)\W{0,4})?$", re.IGNORECASE
+    r"\b(?:reset|retry|again|available|until|after)\w*\W{0,4}(?:(?:at|on|by|time|is|will|be)\W{0,4}){0,3}$",
+    re.IGNORECASE,
 )
 _ISO_RE = re.compile(r"(?P<iso>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(?P<embedded_tz>Z|[+-]\d{2}:?\d{2})?")
-# why: the hour may not run on into more digits, so the year of an ISO stamp after "resets at" is never read as a clock.
+
+
+def _date_pattern(prefix: str) -> str:
+    ordinal = r"(?:st|nd|rd|th)?"
+    return (
+        rf"(?:(?:on|next|this)[ \t]+)?(?:the[ \t]+)?(?:(?P<{prefix}weekday>{_WEEKDAY_NAMES_PATTERN})\b\.?"
+        rf"(?:,?[ \t]+(?:the[ \t]+)?(?=\d|{_MONTH_NAMES_PATTERN}))?)?"
+        rf"(?:(?:(?P<{prefix}month>{_MONTH_NAMES_PATTERN})\b\.?[ \t]+(?P<{prefix}day>\d{{1,2}}){ordinal}(?![\d:])"
+        rf"|(?P<{prefix}first_day>\d{{1,2}}){ordinal}[ \t]+(?:of[ \t]+)?"
+        rf"(?P<{prefix}last_month>{_MONTH_NAMES_PATTERN})\b\.?)"
+        rf"(?:,?[ \t]+(?P<{prefix}year>\d{{4}})(?![\d:]))?|(?P<{prefix}iso_date>\d{{4}}-\d{{2}}-\d{{2}})(?![\dT]))?"
+    )
+
+
+# why: the hour may not run on into digits, a dash or a slash, so a date after "resets at" is never read as a clock.
 _CLOCK_RE = re.compile(
-    rf"resets?\s+(?:(?:on\s+)?(?:"
-    rf"(?P<month>{_MONTH_NAMES_PATTERN})\.?\s+(?P<day>\d{{1,2}})"
-    rf"|(?P<weekday>{_WEEKDAY_NAMES_PATTERN})\.?"
-    r")(?:,\s*|\s+))?"
-    r"(?:at\s+)?(?P<hour>\d{1,2})(?!\d)(?::(?P<minute>\d{2}))?(?:[ \t]*(?P<meridiem>am|pm|a\.m\.|p\.m\.))?"
-    rf"(?:(?:[ \t]*,[ \t]*|[ \t]+)(?:(?:on|next|this)[ \t]+)?(?:(?P<post_weekday>{_WEEKDAY_NAMES_PATTERN})\b\.?"
-    rf"|(?P<post_month>{_MONTH_NAMES_PATTERN})\.?[ \t]+(?P<post_day>\d{{1,2}})(?!\d)))?",
+    rf"resets?\s+(?:{_date_pattern('')}(?:,\s*|\s+))?(?:at\s+)?"
+    r"(?P<hour>\d{1,2})(?![\d/]|-\d)(?:[:.](?P<minute>\d{2})(?!\d)(?::(?P<second>\d{2})(?:\.\d+)?)?)?"
+    r"(?:[ \t]*o['\u2019]?clock\b)?(?:[ \t]*(?P<meridiem>[ap]m|[ap]\.m\b\.?))?"
+    rf"(?:(?:[ \t]*,[ \t]*|[ \t]+){_date_pattern('post_')}(?![A-Za-z\d]))?",
     re.IGNORECASE,
 )
 
@@ -127,18 +147,12 @@ def parse_reset_time_detail(text: str, now: datetime) -> ResetTime:
     clock_reset = _clock_reset(text, now)
     if clock_reset.reset_at is not None and clock_reset.reset_at >= now:
         return clock_reset
-    if clock_reset.unknown_zone is not None:
-        return clock_reset
-    if iso_reset.unknown_zone is not None:
-        return iso_reset
-    return ResetTime()
+    return ResetTime(unknown_zone=clock_reset.unknown_zone or iso_reset.unknown_zone)
 
 
 def parse_reset_time(text: str, now: datetime) -> datetime | None:
     detail = parse_reset_time_detail(text, now)
-    if detail.reset_at is None or detail.reset_at < now:
-        return None
-    return detail.reset_at
+    return detail.reset_at if detail.reset_at is not None and detail.reset_at >= now else None
 
 
 def _relative_reset(text: str, now: datetime) -> datetime | None:
@@ -172,9 +186,7 @@ def _iso_reset(text: str, now: datetime) -> ResetTime:
         parsed = naive.replace(tzinfo=resolved_zone).astimezone(UTC)
         if parsed > now:
             return ResetTime(reset_at=parsed)
-    if first_unknown is not None:
-        return ResetTime(unknown_zone=first_unknown)
-    return ResetTime()
+    return ResetTime(unknown_zone=first_unknown)
 
 
 def _parse_numeric_offset(zone: str) -> tzinfo | None:
@@ -210,13 +222,6 @@ def _resolve_zone(name: str) -> tuple[tzinfo | None, str | None]:
     return (resolved, None) if resolved is not None else (None, name)
 
 
-def _words_before_prose(words: list[str]) -> list[str]:
-    for index, word in enumerate(words):
-        if _PROSE_WORD_RE.fullmatch(word):
-            return words[:index]
-    return words
-
-
 def _zone_in_words(words: list[str]) -> tuple[tzinfo | None, str | None]:
     first = words[0]
     lowered = [word.lower() for word in words]
@@ -224,10 +229,55 @@ def _zone_in_words(words: list[str]) -> tuple[tzinfo | None, str | None]:
         return None, first
     if lowered[0] in _KNOWN_ZONES and (first.isupper() or lowered[0] not in _PROSE_ABBREVS):
         return _KNOWN_ZONES[lowered[0]], None
-    zone_words = _words_before_prose(words)
-    if "time" in lowered[1 : len(zone_words)]:
-        zone_words = zone_words[: lowered.index("time", 1) + 1]
+    # why: a phrase that ends in "time" is a zone name even when a word in it looks like an ordinary verb form.
+    if "time" in lowered[1:]:
+        phrase = words[: lowered.index("time", 1) + 1]
+        if not any(_PROSE_WORD_RE.fullmatch(word) for word in phrase):
+            return _resolve_zone(" ".join(phrase))
+    zone_end = next((index for index, word in enumerate(words) if _NO_ZONE_WORD_RE.fullmatch(word)), len(words))
+    zone_words = words[:zone_end]
     return _resolve_zone(" ".join(zone_words)) if zone_words else (None, None)
+
+
+def _later_zone(token: re.Match[str]) -> tuple[tzinfo | None, str | None]:
+    if token.group("offset") or token.group("region"):
+        resolved, unknown = _resolve_zone(token.group())
+        # why: a slash joins ordinary words and paths too, so a lower-case pair that is no region names no zone.
+        return (resolved, unknown) if resolved or token.group("offset") or token.group()[0].isupper() else (None, None)
+    return _zone_in_words(token.group().split())
+
+
+def _zone_in_brackets(content: str) -> tuple[tzinfo | None, str | None]:
+    resolved, unknown = _resolve_zone(content)
+    if resolved is not None:
+        return resolved, None
+    words = re.findall(r"[^\s,;:]+", content)
+    if all(_NO_ZONE_WORD_RE.fullmatch(word) or _DURATION_WORD_RE.fullmatch(word) for word in words):
+        return None, None
+    zones = [zone for zone, _ in map(_later_zone, _LATER_ZONE_RE.finditer(content)) if zone is not None]
+    offsets = {zone.utcoffset(None) for zone in zones} - {None}
+    # why: a clock time in the brackets belongs to the zone beside it, not to the reset in front of them.
+    if not zones or len(offsets) > 1 or _CLOCK_IN_BRACKETS_RE.search(content):
+        return None, unknown
+    return next((zone for zone in zones if zone.utcoffset(None) is None), zones[0]), None
+
+
+def _zone_later_on_line(text: str, time_end: int) -> tuple[tzinfo | None, str | None]:
+    rest = text[time_end:].partition("\n")[0]
+    for token in _LATER_ZONE_RE.finditer(rest):
+        resolved, unknown = _later_zone(token)
+        if resolved is None and unknown is None:
+            continue
+        between = rest[: token.start()]
+        if re.search(r";|[.!?]\s.*\w", between):
+            is_strong = resolved or token.group("offset") or token.group("name") or token.group("phrase")
+            if not is_strong and not _NAMES_A_ZONE_NEXT_RE.search(between):
+                continue
+            # why: a zone in another sentence may belong to something else, so it is neither used nor replaced by UTC.
+            if resolved is None or resolved.utcoffset(None) != timedelta(0):
+                return None, token.group()
+        return resolved, unknown
+    return UTC, None
 
 
 def _written_zone(text: str, time_end: int, after_reset_wording: bool) -> tuple[tzinfo | None, str | None]:
@@ -235,81 +285,63 @@ def _written_zone(text: str, time_end: int, after_reset_wording: bool) -> tuple[
     resolved, unknown = None, None
     if candidate is not None and candidate.group("words"):
         resolved, unknown = _zone_in_words(candidate.group("words").split())
+    elif candidate is not None and candidate.group("bracketed"):
+        resolved, unknown = _zone_in_brackets(candidate.group("bracketed"))
     elif candidate is not None:
-        resolved, unknown = _resolve_zone(
-            candidate.group("offset") or candidate.group("bracketed") or candidate.group("region")
-        )
-    if resolved is not None:
-        return resolved, None
-    if unknown is None and after_reset_wording:
-        later = _LATER_AMBIGUOUS_ABBREV_RE.match(text, time_end)
-        unknown = later.group(1) if later else None
+        resolved, unknown = _resolve_zone(candidate.group("offset") or candidate.group("region"))
+    if resolved is None and unknown is None and after_reset_wording:
+        return _zone_later_on_line(text, time_end)
     # why: beside a log time stamp the next word is the log's own, so only an ambiguous abbreviation counts there.
-    if unknown is None or not (after_reset_wording or unknown.lower() in _AMBIGUOUS_ABBREVS):
+    if resolved is None and not after_reset_wording and (unknown or "").lower() not in _AMBIGUOUS_ABBREVS:
         return UTC, None
-    return None, unknown
+    return resolved, unknown
 
 
-def _dated_clock_target(local_now: datetime, month_name: str, day_text: str, hour: int, minute: int) -> datetime | None:
-    month = _MONTH_NUMBERS.get(month_name[:3].lower())
-    if month is None:
-        return None
-    day = int(day_text)
+def _dated_clock_target(local_now: datetime, stated: dict[str, str], clock: time) -> datetime | None:
     try:
-        candidate = datetime(local_now.year, month, day, hour, minute, tzinfo=local_now.tzinfo)
-    except ValueError:
-        return None
-    if candidate > local_now:
-        return candidate
-    try:
-        return datetime(local_now.year + 1, month, day, hour, minute, tzinfo=local_now.tzinfo)
+        if "iso_date" in stated:
+            return datetime.combine(date.fromisoformat(stated["iso_date"]), clock, local_now.tzinfo)
+        month = _MONTH_NUMBERS[(stated.get("month") or stated["last_month"])[:3].lower()]
+        day = date(int(stated.get("year", local_now.year)), month, int(stated.get("day") or stated["first_day"]))
+        candidate = datetime.combine(day, clock, local_now.tzinfo)
+        is_next = candidate > local_now or "year" in stated
+        return candidate if is_next else candidate.replace(year=local_now.year + 1)
     except ValueError:
         return None
 
 
-def _weekday_clock_target(local_now: datetime, weekday_name: str, hour: int, minute: int) -> datetime | None:
-    target_weekday = _WEEKDAY_NUMBERS.get(weekday_name[:3].lower())
-    if target_weekday is None:
-        return None
-    days_ahead = (target_weekday - local_now.weekday()) % 7
-    candidate = (local_now + timedelta(days=days_ahead)).replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if candidate > local_now:
-        return candidate
-    return candidate + timedelta(days=7)
+def _weekday_clock_target(local_now: datetime, weekday_name: str, clock: time) -> datetime:
+    days_ahead = (_WEEKDAY_NUMBERS[weekday_name[:3].lower()] - local_now.weekday()) % 7
+    candidate = datetime.combine(local_now.date() + timedelta(days=days_ahead), clock, local_now.tzinfo)
+    return candidate if candidate > local_now else candidate + timedelta(days=7)
 
 
-def _clock_hour_minute(match: re.Match[str]) -> tuple[int, int] | None:
+def _clock_time(match: re.Match[str]) -> time | None:
     hour = int(match.group("hour"))
-    minute = int(match.group("minute") or 0)
     meridiem = match.group("meridiem")
     if meridiem:
         hour = hour % 12 + (12 if meridiem.lower().startswith("p") else 0)
-    if hour > 23 or minute > 59:
+    try:
+        return time(hour, int(match.group("minute") or 0), int(match.group("second") or 0))
+    except ValueError:
         return None
-    return hour, minute
 
 
 def _clock_reset(text: str, now: datetime) -> ResetTime:
     match = _CLOCK_RE.search(text)
-    if not match:
+    clock = _clock_time(match) if match else None
+    if match is None or clock is None:
         return ResetTime()
-    clock_hm = _clock_hour_minute(match)
-    if clock_hm is None:
-        return ResetTime()
-    hour, minute = clock_hm
     resolved_zone, unknown_zone = _written_zone(text, match.end(), True)
     if resolved_zone is None:
         return ResetTime(unknown_zone=unknown_zone)
     local_now = now.astimezone(resolved_zone)
-    month_name = match.group("month") or match.group("post_month")
-    day_text = match.group("day") or match.group("post_day")
-    if month_name and day_text:
-        dated = _dated_clock_target(local_now, month_name, day_text, hour, minute)
-        return ResetTime(reset_at=dated.astimezone(UTC)) if dated is not None else ResetTime()
-    weekday_name = match.group("weekday") or match.group("post_weekday")
-    if weekday_name:
-        weekday_reset = _weekday_clock_target(local_now, weekday_name, hour, minute)
-        return ResetTime(reset_at=weekday_reset.astimezone(UTC)) if weekday_reset is not None else ResetTime()
-    same_day = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    next_reset = same_day if same_day > local_now else same_day + timedelta(days=1)
-    return ResetTime(reset_at=next_reset.astimezone(UTC))
+    stated = {name.removeprefix("post_"): value for name, value in match.groupdict().items() if value}
+    if stated.keys() & {"month", "last_month", "iso_date"}:
+        target = _dated_clock_target(local_now, stated, clock)
+    elif "weekday" in stated:
+        target = _weekday_clock_target(local_now, stated["weekday"], clock)
+    else:
+        same_day = datetime.combine(local_now.date(), clock, resolved_zone)
+        target = same_day if same_day > local_now else same_day + timedelta(days=1)
+    return ResetTime(reset_at=target.astimezone(UTC) if target is not None else None)

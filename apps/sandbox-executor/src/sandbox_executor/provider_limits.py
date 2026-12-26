@@ -56,24 +56,50 @@ _ACCOUNT_WORDING = (
     _WINDOW_LIMIT_RE,
 )
 
-_STANDALONE_RESET_LINE_RE = re.compile(r"^\s*(?:resets?|retry[-_\s]?after|try\s+again|available)\b", re.IGNORECASE)
+_STANDALONE_RESET_LINE_RE = re.compile(
+    r"^\s*(?:please\s+|(?:your\s+|the\s+)?(?:limit|quota|usage)\s+(?:will\s+)?)?"
+    r"(?:resets?|retry[-_\s]?after|try\s+again|available)\b",
+    re.IGNORECASE,
+)
 _AGY_ERROR_PREFIX = "AGY_ERROR:"
 _INDIVIDUAL_QUOTA_PREFIX = "error: individual quota reached"
 _JSON_ERROR_KEYS = ("short_error", "error", "message", "status", "detail", "reason", "type", "code", "error_code")
 _JSON_DECODER = json.JSONDecoder()
-# why: a runner states a limit behind error labels and the opening words of a limit sentence only; any other word
-# why: before the limit wording marks a line that talks about a limit, such as a review text or a test name.
-_LEAD_WORD_RE = re.compile(
-    r"\d+[a-z]?\d*|"
-    r"a|an|the|this|that|your|our|you|youve|youre|we|have|has|had|are|is|been|was|will|would|exceed|exceeds"
-    r"|exceeded|reached|hit|over|with|api|error|errors|err|fatal|remote|graphql|gh|git|http|https|stream|agy"
+# why: a runner words its limit messages freely, so its own error text is refused only when the words before the limit
+# why: show a mention: a review, a test, a bug in code, a negation or the front of a longer name.
+_MENTION_RE = re.compile(
+    r"\b(?:review|(?:py|unit)?tests?\b|testing|tested|assert|mention|treat|ignor|describ|documentation)\w*"
+    r"|\b(?:sentence|wording|phrase|string|literal|regex|pattern|quot(?:e[sd]?|ing)|noted|notes|says|said|examples?"
+    r"|expect(?:s|ed|ing)?|diff|docs?|docstrings?|comments?|findings?|summary|fixtures?|mock(?:s|ed)?|stubs?|prints?"
+    r"|handl(?:es?|ed|ing)|pars(?:es?|ed|er|ing)|covers|adds|added|removes|removed|why|whether|where)\b"
+    r"|\btext\b(?!-)|\b(?:a|the|this|that)\s+messages?\b(?!\s*[:=])"
+    r"|\b(?:assertion|type|value|attribute|name|key|index|import|syntax)(?:error|exception)\b"
+    r"|\b(?:(?:no|not|without|never|isnt|wasnt)(?:\s+(?:an?|any|the|your))?\s*|non-?)$",
+    re.IGNORECASE,
+)
+_ATTACHED_NAME_RE = re.compile(r"[\w-]*[_-]$")
+_ATTACHED_WORD_RE = re.compile(
+    r"\d+|account|anthropic|api|claude|code|codex|current|daily|day|error|free|gemini|github|global|google|hour|hourly"
+    r"|http|input|insufficient|minute|model|monthly|openai|org|organization|output|per|primary|project|provider"
+    r"|requests?|resource|response|secondary|status|tier|tokens?|total|user|weekly|workspace|x"
+)
+_URL_RE = re.compile(r"\b[a-z]+://\S+", re.IGNORECASE)
+_CODE_BEFORE_PAYLOAD_RE = re.compile(
+    r"(?:\b(?!\w*(?:error|err|exception|response|body|details?|cause)\s*[(=])\w+\s*[(=]|\breturn)\s*$", re.IGNORECASE
+)
+# why: the reply is written by the model, so a limit on it counts only behind error labels and the opening words of a
+# why: limit sentence, never behind ordinary prose.
+_REPLY_LEAD_WORD_RE = re.compile(
+    rf"\d+[a-z]?\d*|{_FAMILIES_PATTERN}"
+    r"|a|an|the|this|that|your|our|you|youve|youre|we|have|has|had|are|is|been|was|will|would|exceed|exceeds"
+    r"|exceeded|reached|hit|over|with|at|api|error|errors|err|fatal|remote|graphql|gh|git|http|https|stream|agy"
     r"|request|requests|requested|url|server|response|returned|failed|failure|status|code|last|retry|limit"
     r"|unexpected|exception|unable|access|claude|ai|anthropic|openai|gemini|google|codex|github|antigravity"
     r"|model|account|accounts|org|orgs|organization|organizations|organisation|organisations|workspace|project"
     r"|user|team|plan|monthly|daily|weekly|hourly|current|total|secondary|primary|individual|third|party|quota"
     r"|resource|exhausted|to|from|provider|service|its|it|rejected|disconnected|before|completion|attempt|attempts"
-    r"|after|when|talking|insufficient|core|warning|warn|info|currently|temporarily|upstream|client|gaxios|resourceexhausted|turn|sorry"
-    # why: a failing test or a bug raises these, and the text behind them is not a provider answer.
+    r"|after|when|talking|insufficient|core|warning|warn|info|currently|temporarily|upstream|client|gaxios"
+    r"|resourceexhausted|turn|sorry|selected|specified|pro|max|rpc|desc"
     r"|(?!(?:assertion|type|value|attribute|name|key|index|import|syntax|runtime)(?:error|exception))"
     r"[a-z]+(?:error|exception)"
 )
@@ -86,8 +112,10 @@ _PATH_SEPARATORS = ("/", "\\", ".")
 # why: handling, names a file, a symbol or a piece of code, not a limit.
 _NAME_TAIL_RE = re.compile(
     r"(?:ed|s|ing)?(?:_?(?:error|exceeded|reached|exception))?(?![\w/\\-]|\.\w)"
-    r"(?!\s+(?:tests?(?:\b|_)|(?:handling|handler|parser|parsing|checks?|rules?|detection|patterns?|classifier|logic"
-    r"|wording)\b|(?:reached\s+)?(?:is|are|was|were)\s+(?:not|never|the|an?|(?!exceed|reach|exhaust)[a-z]+ed)\b))",
+    r"(?!\s+(?:(?:error|exceeded|reached)\s+)?(?:tests?(?:\b|_)|(?:handling|handler|parser|parsing|checks?|rules?"
+    r"|detection|patterns?|classifier|logic|wording|sentence|text)\b|messages?\b(?!\s*:)"
+    r"|wait(?:s|ing)?\b(?!\s+(?:time\b|until\b|for\b|and\b|an?\b|\d))"
+    r"|(?:is|are|was|were)\s+(?:not|never|the|an?|what|missing|wrong|(?!exceed|reach|exhaust)[a-z]+ed)\b))",
     re.IGNORECASE,
 )
 # why: single-quote delimiters exclude apostrophes between word chars so contractions like You've or org's stay intact.
@@ -156,7 +184,7 @@ def _json_error_field(key: str, value: object) -> str:
         return f"code {stated}" if stated else ""
     if key == "status" and stated.isdigit():
         return f"status {stated}"
-    return strip_quoted_spans(stated) if isinstance(value, str) else ""
+    return _opening_statement(strip_quoted_spans(stated)) if isinstance(value, str) else ""
 
 
 def _json_error_fields(payload: dict[str, object]) -> list[str]:
@@ -181,9 +209,18 @@ def _unquoted_json_payload(line: str) -> tuple[dict[str, object], int, int] | No
     return None
 
 
-def _is_lead_in(text: str) -> bool:
-    words = re.findall(r"[a-z0-9]+", re.sub(r"['\u2019]", "", _PARENTHESES_RE.sub(" ", text).lower()))
-    return all(_LEAD_WORD_RE.fullmatch(word) for word in words)
+def _is_mention(lead_in: str) -> bool:
+    words = re.sub(r"['\u2019]", "", _PARENTHESES_RE.sub(" ", _URL_RE.sub(" ", lead_in)))
+    attached = _ATTACHED_NAME_RE.search(words)
+    if attached and not all(map(_ATTACHED_WORD_RE.fullmatch, re.findall(r"[^\W_]+", attached.group().lower()))):
+        return True
+    return _MENTION_RE.search(words) is not None
+
+
+def _opening_statement(text: str) -> str:
+    lines = [line for line in text.splitlines() if line.strip()]
+    follows = len(lines) > 1 and _STANDALONE_RESET_LINE_RE.match(lines[1]) and not _is_mention(lines[1])
+    return "\n".join(lines[: 2 if follows else 1])
 
 
 def _line_statements(line: str) -> list[str]:
@@ -192,23 +229,29 @@ def _line_statements(line: str) -> list[str]:
         return [strip_quoted_spans(line)]
     payload, payload_start, payload_end = decoded
     label = strip_quoted_spans(line[:payload_start])
-    # why: a payload behind anything but an error label is data that a test or a log line prints.
-    fields = _json_error_fields(payload) if _is_lead_in(label) else []
+    # why: a payload behind a mention, a diff mark or a piece of code is data that a test or a log line prints.
+    is_data = _is_mention(label) or _COPIED_LINE_RE.match(label) or _CODE_BEFORE_PAYLOAD_RE.search(label)
+    fields = [] if is_data else _json_error_fields(payload)
     return [stated for stated in (label, *fields, strip_quoted_spans(line[payload_end:])) if stated.strip()]
+
+
+def _first_wording(statement: str, wording: tuple[re.Pattern[str], ...]) -> re.Match[str] | None:
+    found = [match for match in (pattern.search(statement) for pattern in wording) if match is not None]
+    return min(found, key=lambda match: match.start()) if found else None
 
 
 def _leads_with_wording(stated: str, wording: tuple[re.Pattern[str], ...]) -> bool:
     if _COPIED_LINE_RE.match(stated):
         return False
     statement = _EXCEPTION_MODULE_RE.sub("", stated)
-    found = [match for match in (pattern.search(statement) for pattern in wording) if match is not None]
-    if not found:
+    first = _first_wording(statement, wording)
+    if first is None:
         return False
-    first = min(found, key=lambda match: match.start())
     lead_in = statement[: first.start()]
-    if lead_in.endswith(_PATH_SEPARATORS) or _NAME_TAIL_RE.match(statement, first.end()) is None:
+    # why: "separate limit" and "corporate limit" hold the letters of a rate limit without naming one.
+    if lead_in.endswith(_PATH_SEPARATORS) or (first.group().startswith("rate") and re.search(r"[a-z]$", lead_in)):
         return False
-    return _is_lead_in(lead_in)
+    return _NAME_TAIL_RE.match(statement, first.end()) is not None and not _is_mention(lead_in)
 
 
 # why: a runner error line whose payload was cut short cannot be decoded, and it is still the runner's own line.
@@ -218,23 +261,30 @@ def _is_cut_runner_payload(line: str) -> bool:
     return "{" in line and _unquoted_json_payload(line) is None
 
 
-def _states_limit(line: str, wording: tuple[re.Pattern[str], ...]) -> bool:
-    if _is_cut_runner_payload(line):
-        return any(pattern.search(line) for pattern in wording)
-    return any(_leads_with_wording(statement, wording) for statement in _line_statements(line))
+def _stated_limit(text: str, wording: tuple[re.Pattern[str], ...]) -> list[str]:
+    stating: list[str] = []
+    beside: list[str] = []
+    for line in (line for line in (text or "").splitlines() if line.strip()):
+        is_cut = _is_cut_runner_payload(line)
+        for statement in [line] if is_cut else _line_statements(line):
+            found = _first_wording(statement, wording)
+            if found and (is_cut or _leads_with_wording(statement, wording)):
+                stating.append(statement)
+            # why: text beside the limit may name its account or its reset, but a mention of another limit may not.
+            elif _first_wording(statement, _ALL_WORDING) is None and not _is_mention(statement):
+                beside.append(statement)
+    return [*stating, *beside] if stating else []
 
 
-def _stated_text(line: str) -> str:
-    # why: a line break keeps the next field of a payload from being read as the zone of the reset before it.
-    return line if _is_cut_runner_payload(line) else "\n".join(_line_statements(line))
-
-
-def _stated_limit(text: str, wording: tuple[re.Pattern[str], ...], *, first_line_decides: bool = False) -> str | None:
-    lines = [line for line in (text or "").splitlines() if line.strip()]
-    deciding = lines[:1] if first_line_decides else lines
-    if not any(_states_limit(line, wording) for line in deciding):
-        return None
-    return "\n".join(_stated_text(line) for line in lines)
+def _reply_limit(reply_text: str) -> list[str]:
+    line = _last_non_empty_line(reply_text)
+    label = _EXCEPTION_MODULE_RE.sub("", strip_quoted_spans(line)).split("{")[0]
+    first = _first_wording(label, _ESTABLISHED_WORDING)
+    lead_in = _PARENTHESES_RE.sub(" ", label[: first.start()] if first else label)
+    words = re.findall(r"[a-z0-9]+", re.sub(r"['\u2019]", "", lead_in.lower()))
+    if not all(_REPLY_LEAD_WORD_RE.fullmatch(word) for word in words):
+        return []
+    return _stated_limit(line, _ESTABLISHED_WORDING)
 
 
 def limit_stop_of_turn(
@@ -248,26 +298,31 @@ def limit_stop_of_turn(
     if exit_code == 0:
         return None
     if runner_error and runner_error.strip():
-        # why: an error field is the runner's whole answer, so its opening line must state the limit and no other
-        # why: stream is asked; a limit sentence on a later line of the field is quoted text.
-        stated = _stated_limit(runner_error, _ALL_WORDING, first_line_decides=True)
+        # why: an error field is the runner's whole answer, so no other stream is asked; its opening line must state
+        # why: the limit, and a limit sentence on a later line of the field is quoted text.
+        stated = _stated_limit(_opening_statement(runner_error), _ALL_WORDING)
     else:
-        # why: the reply is model-authored and may quote a limit sentence, so only established wording counts there.
-        stated = _stated_limit(_final_error_block(error_text), _ALL_WORDING) or _stated_limit(
-            _last_non_empty_line(reply_text), _ESTABLISHED_WORDING
-        )
-    return named_limit(stated, now) if stated else None
+        stated = _stated_limit(_final_error_block(error_text), _ALL_WORDING) or _reply_limit(reply_text)
+    # why: a line break keeps the next field of a payload from being read as the zone of the reset before it.
+    return named_limit("\n".join(stated), now) if stated else None
 
 
-def limit_scope_of_probe(exit_code: int | None, *streams: str, runner_error: str | None = None) -> LimitScope | None:
+def limit_text_of_probe(exit_code: int | None, *streams: str, runner_error: str | None = None) -> str | None:
     if runner_error and runner_error.strip():
-        stated = _stated_limit(runner_error, _ALL_WORDING, first_line_decides=True)
+        answers = [_stated_limit(_opening_statement(runner_error), _ALL_WORDING)]
     else:
         # why: a probe that exited 0 printed a model reply, so the added wording needs a failed probe.
         wording = _ESTABLISHED_WORDING if exit_code == 0 else _ALL_WORDING
-        judged = (_stated_limit(_final_error_block(stream), wording) for stream in streams)
-        stated = next((answer for answer in judged if answer), None)
-    return limit_scope(stated) if stated else None
+        answers = [_stated_limit(_final_error_block(stream), wording) for stream in streams]
+    # why: one line that opens with the limit is judged the same way again when it is read back from a cooldown.
+    texts = ["; ".join(" ".join(statement.split()) for statement in answer) for answer in answers if answer]
+    named = (text for text in texts if limit_scope(text) is not LimitScope.UNNAMED)
+    return next(named, texts[0] if texts else None)
+
+
+def limit_scope_of_probe(exit_code: int | None, *streams: str, runner_error: str | None = None) -> LimitScope | None:
+    limit_text = limit_text_of_probe(exit_code, *streams, runner_error=runner_error)
+    return limit_scope(limit_text) if limit_text else None
 
 
 def last_lines(text: str) -> str:

@@ -71,10 +71,7 @@ class LaunchModelStepDown:
         # why: one wait per launch, so a provider that keeps naming new resets cannot hold the launch in a loop.
         if self.waited_for_an_account_reset or named_reset is None:
             return False
-        if (
-            limit_scope_of_probe(None, limit_text, runner_error=extract_claude_error(limit_text))
-            is not LimitScope.ACCOUNT
-        ):
+        if not _covers_the_account(limit_text):
             return False
         now = datetime.now(UTC)
         window_seconds = limit_wait_max_seconds_from_env()
@@ -104,19 +101,18 @@ class LaunchModelStepDown:
     def _step_down_from_probe_answer(
         self, exhausted: ExhaustedRunner, result: PreflightResult, named_reset: datetime | None
     ) -> dict[str, Any] | None:
-        covers_the_account = (
-            limit_scope_of_probe(
-                result.exit_code,
-                result.output_excerpt,
-                runner_error=extract_claude_error(result.output_excerpt),
-            )
-            is LimitScope.ACCOUNT
-        )
-        stop = QuotaStop(named_reset, account_wide=covers_the_account)
+        stop = QuotaStop(named_reset, account_wide=_covers_the_account(result.output_excerpt))
         record = step_down_for_quota(self, exhausted, stop)
         if record is not None:
             _forget_provider_cooldown_the_probe_recorded(exhausted)
         return record
+
+
+def _covers_the_account(limit_text: str) -> bool:
+    # why: the probe already kept only the text that states the limit, so this reads the scope it decided on; a stored
+    # why: answer that only quotes a limit covers nothing.
+    scope = limit_scope_of_probe(None, limit_text, runner_error=extract_claude_error(limit_text))
+    return scope is LimitScope.ACCOUNT
 
 
 def _forget_provider_cooldown_the_probe_recorded(exhausted: ExhaustedRunner) -> None:

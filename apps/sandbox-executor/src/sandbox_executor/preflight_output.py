@@ -6,11 +6,12 @@ from typing import Any
 from sandbox_executor.claude_json_output import extract_claude_error
 from sandbox_executor.preflight_filesystem_denied import filesystem_denied_hint
 from sandbox_executor.preflight_model_error import is_model_error
-from sandbox_executor.preflight_result import PreflightResult, PreflightStatus
-from sandbox_executor.provider_limits import limit_scope_in_text, limit_scope_of_probe
+from sandbox_executor.preflight_result import PreflightResult, PreflightStatus, redact_output
+from sandbox_executor.provider_limits import limit_scope_in_text, limit_text_of_probe
 
 _EXPECTED_REPLY_RE = re.compile(r"^\s*OK[.!]?\s*$", re.MULTILINE | re.IGNORECASE)
 _MAX_NOT_LOGGED_IN_RETRIES = 1
+_MAX_LIMIT_TEXT_CHARS = 800
 
 STALE_IMAGE_HINT = (
     "Commit any edits under src, entrypoint or the Dockerfile, then rebuild the Holon images from this checkout "
@@ -72,6 +73,12 @@ def _probe_runner_error(output: str, stdout: Any) -> str | None:
     return extract_claude_error(candidate)
 
 
+def _limit_text(exit_code: int | None, output: str, stdout: Any, stderr: Any) -> str | None:
+    # why: each stream ends with its own last word, so the error stream's final line is asked before the reply's.
+    streams = (output,) if stdout is None and stderr is None else (_decode(stderr), _decode(stdout))
+    return limit_text_of_probe(exit_code, *streams, runner_error=_probe_runner_error(output, stdout))
+
+
 def classify_probe_output(
     exit_code: int | None, output: str, *, stdout: Any = None, stderr: Any = None
 ) -> PreflightStatus:
@@ -82,9 +89,7 @@ def classify_probe_output(
         return PreflightStatus.IMAGE_MISSING
     if exit_code == 0 and _EXPECTED_REPLY_RE.search(text):
         return PreflightStatus.OK
-    # why: each stream ends with its own last word, so the error stream's final line is asked before the reply's.
-    streams = (text,) if stdout is None and stderr is None else (_decode(stderr), _decode(stdout))
-    if limit_scope_of_probe(exit_code, *streams, runner_error=_probe_runner_error(text, stdout)) is not None:
+    if _limit_text(exit_code, text, stdout, stderr) is not None:
         return PreflightStatus.QUOTA_EXHAUSTED
     for status, pattern in _CREDENTIAL_PATTERNS:
         if pattern.search(text):
@@ -92,6 +97,15 @@ def classify_probe_output(
     if exit_code == 0 and text.strip():
         return PreflightStatus.OK
     return PreflightStatus.UNKNOWN
+
+
+# why: only the probe sees the streams apart, so a limit answer hands on the text that states the limit; the cooldown,
+# why: the reset time and the step-down then read that text and never a warning or a cut payload from the other stream.
+def answer_of_probe(status: PreflightStatus, exit_code: int | None, output: str, *, stdout: Any, stderr: Any) -> str:
+    if status is not PreflightStatus.QUOTA_EXHAUSTED:
+        return output
+    # why: the text opens with the limit, so it is cut at its end and redacted before the cut can split a secret.
+    return redact_output(_limit_text(exit_code, output, stdout, stderr) or output)[:_MAX_LIMIT_TEXT_CHARS]
 
 
 def probe_failure_hint(status: PreflightStatus, output: str, image: str) -> str | None:

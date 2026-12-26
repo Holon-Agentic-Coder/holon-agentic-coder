@@ -405,6 +405,31 @@ def test_probe_ok(probe_env):
     assert res.image == "holon/agent-claude"
 
 
+def _probe_answer(stdout, stderr=""):
+    runner_fn = _CallRecorder(return_value=subprocess.CompletedProcess([], 1, stdout=stdout, stderr=stderr))
+    return run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=runner_fn)
+
+
+def test_a_limit_answer_keeps_only_the_text_of_the_stream_that_states_the_limit(probe_env):
+    result = _probe_answer(f"starting\n{SESSION_LIMIT}\n", "warning: cleanup failed\n")
+
+    assert result.status is PreflightStatus.QUOTA_EXHAUSTED
+    assert result.output_excerpt == SESSION_LIMIT
+
+
+def test_a_limit_answer_in_a_long_json_result_still_opens_with_the_limit(probe_env):
+    payload = {"type": "result", "is_error": True, "result": SESSION_LIMIT, "usage": {"notes": "x" * 2000}}
+
+    result = _probe_answer(json.dumps(payload), "warning: cleanup failed\n")
+
+    assert result.status is PreflightStatus.QUOTA_EXHAUSTED
+    assert result.output_excerpt == SESSION_LIMIT
+
+
+def test_a_named_scope_on_one_stream_outranks_an_unnamed_limit_on_the_other(probe_env):
+    assert _probe_answer(SESSION_LIMIT, "HTTP 429 Too Many Requests").output_excerpt == SESSION_LIMIT
+
+
 def _patch_preflight_sleep(monkeypatch):
     sleeps = []
     monkeypatch.setattr(preflight, "time", time_with_sleep(sleeps.append))

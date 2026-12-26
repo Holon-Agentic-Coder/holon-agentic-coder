@@ -194,3 +194,77 @@ def test_uppercase_token_on_following_line_is_not_parsed_as_timezone(text):
     detail = parse_reset_time_detail(text, NOW)
 
     assert detail == ResetTime(reset_at=datetime(2026, 12, 26, 17, 40, tzinfo=UTC), unknown_zone=None)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_reset"),
+    [
+        ("resets 09:00:00 AEDT", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9:00:30 AEDT", datetime(2026, 12, 26, 22, 0, 30, tzinfo=UTC)),
+        ("resets 9:00:00 am (AEDT)", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am sharp AEDT", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am (AEDT, UTC+11)", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am (AEDT, Melbourne)", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am (Australia/Melbourne, AEDT)", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am (IST, UTC+5:30)", datetime(2026, 12, 26, 3, 30, tzinfo=UTC)),
+        ("resets 9am Beijing Time", datetime(2026, 12, 27, 1, 0, tzinfo=UTC)),
+        ("resets 9am AEDT time", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am. AEDT", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am/AEDT", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am for all users in AEDT", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9.30am AEDT", datetime(2026, 12, 26, 22, 30, tzinfo=UTC)),
+        ("resets 28 Dec at 9am AEDT", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
+        ("resets 28 December 2026, 9am AEDT", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
+        ("resets Dec 28th, 2026 at 9:00:00 AEDT", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
+        ("resets Monday, 28 December, 9am AEDT", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
+        ("resets 9am on 28 Dec AEDT", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
+        ("resets 9am 28 December 2026 (AEDT)", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
+        ("resets 9am 1 Jan 2027 UTC", datetime(2027, 1, 1, 9, 0, tzinfo=UTC)),
+        ("resets 2026-12-28 09:00 AEDT", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
+        ("resets 2026-12-28T09:00 sharp AEDT", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
+    ],
+)
+def test_seconds_dates_and_separators_before_a_known_zone_keep_that_zone(text, expected_reset):
+    assert parse_reset_time_detail(text, NOW) == ResetTime(reset_at=expected_reset)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_unknown"),
+    [
+        ("resets 9am by MSK time", "MSK time"),
+        ("resets 9am beijing", "beijing"),
+        ("resets 09:00:00 MSK", "MSK"),
+        ("resets 9am 28 Dec MSK", "MSK"),
+        ("resets 9am. MSK", "MSK"),
+        ("resets 9am: MSK", "MSK"),
+        ("resets 9am for all users in MSK", "MSK"),
+        ("resets 9am your local time", "local time"),
+        ("resets 9am (Melbourne, Australia)", "Melbourne, Australia"),
+        ("resets 9am (10pm AEDT)", "10pm AEDT"),
+        ("resets 9am (AEDT, UTC+3)", "AEDT, UTC+3"),
+        ("resets 9am. All times are in AEDT.", "AEDT"),
+        ("resets 9am. All times are in MSK.", "MSK"),
+    ],
+)
+def test_a_zone_token_that_was_not_used_is_reported_and_never_read_as_utc(text, expected_unknown):
+    assert parse_reset_time_detail(text, NOW) == ResetTime(unknown_zone=expected_unknown)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "resets 9am sharp",
+        "resets 9am (in 7 hours)",
+        "resets 9am. All times are in UTC.",
+        "resets 9am. Run /usage-credits to continue",
+        "resets 9am. Contact SALES or read the FAQ",
+        "resets 9am; RESOURCE_EXHAUSTED; HTTP 429",
+        "resets 9am and usage/billing shows the rest",
+    ],
+)
+def test_a_later_sentence_without_a_zone_leaves_the_reset_in_utc(text):
+    assert parse_reset_time_detail(text, NOW) == ResetTime(reset_at=datetime(2026, 12, 26, 9, 0, tzinfo=UTC))
+
+
+def test_a_dated_reset_with_a_past_year_names_no_reset_time():
+    assert parse_reset_time("resets 28 Dec 2025, 9am UTC", NOW) is None

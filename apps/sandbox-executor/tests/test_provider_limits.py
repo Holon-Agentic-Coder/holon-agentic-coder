@@ -77,6 +77,47 @@ def test_each_real_message_on_a_failed_probe_names_its_scope(message, scope, res
     assert parse_reset_time(message, NOW) == reset_at
 
 
+@pytest.mark.parametrize(
+    ("message", "scope"),
+    [
+        ("You've hit your Opus weekly limit", LimitScope.ACCOUNT),
+        ("Selected model is at rate limit", LimitScope.UNNAMED),
+        ("You have reached your specified API usage limits", LimitScope.UNNAMED),
+        ("You have hit your Claude Pro usage limit", LimitScope.UNNAMED),
+        ("rpc error: code = ResourceExhausted desc = Quota exceeded", LimitScope.UNNAMED),
+        ("[claude] Error: rate limit reached", LimitScope.UNNAMED),
+        ("2026-12-01 03:00:00,123 ERROR sandbox.runner: usage limit reached", LimitScope.UNNAMED),
+        ("runner.py:123: rate limit reached", LimitScope.UNNAMED),
+        (
+            "This request would exceed your organization's rate limit of 80,000 input tokens per minute",
+            LimitScope.ACCOUNT,
+        ),
+        ("Number of request tokens has exceeded your per-minute rate limit", LimitScope.UNNAMED),
+        ("Request to https://test.example.com/v1/messages failed: HTTP 429", LimitScope.UNNAMED),
+        ("Error message: usage limit reached", LimitScope.UNNAMED),
+        ("RuntimeError: rate limit exceeded", LimitScope.UNNAMED),
+        ("Rate limit error: slow down", LimitScope.UNNAMED),
+        ("rate limit exceeded, waiting for reset", LimitScope.UNNAMED),
+    ],
+)
+def test_a_freely_worded_provider_message_is_a_limit_in_every_place_the_runner_states_it(message, scope):
+    assert limit_stop_of_turn(1, message, "", NOW) == LimitVerdict(scope)
+    assert limit_stop_of_turn(1, "", "", NOW, runner_error=message) == LimitVerdict(scope)
+    assert limit_scope_of_probe(1, message) is scope
+    assert limit_scope_of_probe(1, "", runner_error=message) is scope
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "The stage now waits until the provider lifts its rate limit",
+        "I changed the retry so that it respects the usage limit",
+    ],
+)
+def test_prose_of_the_model_on_the_last_reply_line_is_not_a_limit_stop(prose):
+    assert limit_stop_of_turn(1, UNRELATED_ERROR, f"working\n{prose}", NOW) is None
+
+
 def test_a_reset_is_converted_through_its_named_zone():
     reset_at = parse_reset_time(SESSION_LIMIT, NOW)
 

@@ -7,10 +7,19 @@ from pathlib import Path
 
 import pytest
 
-from scripts.unit_test_shard import collected_test_files, files_in_shard, main, shard_of
+from scripts.unit_test_shard import (
+    collected_test_count,
+    collected_test_files,
+    files_in_shard,
+    load_timings,
+    main,
+    shard_of,
+    weighted_files_in_shard,
+)
 from tests.hermetic_fixtures import REPO_ROOT, UNIT_MARKER_EXPRESSION
 
 SHARD_SCRIPT = Path(REPO_ROOT) / "scripts" / "unit_test_shard.py"
+TIMINGS_FILE = Path(REPO_ROOT) / "scripts" / "unit_test_timings.json"
 WORKFLOW = Path(REPO_ROOT) / ".github" / "workflows" / "test-unit.yml"
 TESTS_ROOT = Path(REPO_ROOT) / "apps" / "sandbox-executor" / "tests"
 SKIPPED_DIRECTORIES = {"e2e", "__pycache__"}
@@ -142,3 +151,106 @@ def test_workflow_keeps_timing_records_and_baselines_per_shard() -> None:
     assert '--workflow test-unit --job "${{ matrix.timing-job }}" --os "${{ matrix.os }}"' in text
     assert "name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}" in text
     assert "            timing-job: unit\n" in text
+
+
+def test_macos_two_shard_hash_split_is_unchanged_without_timings() -> None:
+    files = real_unit_test_files()
+    collection = collection_output(files)
+    for shard in (1, 2):
+        stdout = io.StringIO()
+        assert main(["--shard", str(shard), "--shards", "2"], io.StringIO(collection), stdout) == 0
+        expected = [path for path in files if shard_of(path, 2) == shard]
+        assert stdout.getvalue().splitlines() == expected
+        assert files_in_shard(files, shard, 2) == expected
+
+
+def test_weighted_three_shard_partition_is_disjoint_non_empty_and_complete() -> None:
+    files = real_unit_test_files()
+    collection = collection_output(files)
+    shard_lists: list[list[str]] = []
+    for shard in (1, 2, 3):
+        stdout = io.StringIO()
+        argv = ["--shard", str(shard), "--shards", "3", "--timings", str(TIMINGS_FILE)]
+        assert main(argv, io.StringIO(collection), stdout) == 0
+        assigned = stdout.getvalue().splitlines()
+        assert assigned
+        assert len(assigned) == len(set(assigned))
+        shard_lists.append(assigned)
+    seen: set[str] = set()
+    for assigned in shard_lists:
+        assert not seen.intersection(assigned)
+        seen.update(assigned)
+    assert seen == set(files)
+
+
+def test_unknown_file_uses_hash_fallback_without_shifting_timed_files() -> None:
+    files = real_unit_test_files()
+    timings = load_timings(TIMINGS_FILE)
+    synthetic = "apps/sandbox-executor/tests/test_brand_new_synthetic_file.py"
+    assert synthetic not in timings
+    before = {shard: weighted_files_in_shard(files, shard, 3, timings) for shard in (1, 2, 3)}
+    after = {shard: weighted_files_in_shard([*files, synthetic], shard, 3, timings) for shard in (1, 2, 3)}
+    expected_shard = shard_of(synthetic, 3)
+    for shard in (1, 2, 3):
+        if shard == expected_shard:
+            assert set(after[shard]) == set(before[shard]) | {synthetic}
+        else:
+            assert after[shard] == before[shard]
+
+
+@pytest.mark.parametrize(
+    "error_line",
+    [
+        "ERROR collecting apps/sandbox-executor/tests/test_broken.py",
+        "Interrupted: 1 error during collection",
+        "ERROR: file or directory not found: missing.py",
+    ],
+)
+def test_collection_error_exits_with_code_two(error_line: str) -> None:
+    lines = ["apps/sandbox-executor/tests/test_ok.py::test_one\n", f"{error_line}\n"]
+    with pytest.raises(ValueError, match="collection"):
+        collected_test_count(lines)
+    stdout = io.StringIO()
+    assert main(["--shard", "1", "--shards", "3"], io.StringIO("".join(lines)), stdout) == 2
+    assert stdout.getvalue() == ""
+
+
+def test_empty_selected_shard_exits_with_code_two() -> None:
+    collection = "apps/sandbox-executor/tests/test_only.py::test_one\n"
+    codes = [
+        main(["--shard", str(shard), "--shards", "3"], io.StringIO(collection), io.StringIO()) for shard in (1, 2, 3)
+    ]
+    assert codes.count(0) == 1
+    assert codes.count(2) == 2
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "{not json",
+        "[]",
+        '{"a/test_x.py": -1.0}',
+        '{"a/test_x.py": true}',
+        '{"a/test_x.py": "fast"}',
+    ],
+)
+def test_malformed_timings_and_negative_weights_exit_with_code_two(tmp_path: Path, payload: str) -> None:
+    timings_path = tmp_path / "bad_timings.json"
+    timings_path.write_text(payload, encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_timings(timings_path)
+    collection = "a/test_x.py::test_one\n"
+    stdout = io.StringIO()
+    argv = ["--shard", "1", "--shards", "2", "--timings", str(timings_path)]
+    assert main(argv, io.StringIO(collection), stdout) == 2
+    assert stdout.getvalue() == ""
+
+
+def test_missing_timings_file_exits_with_code_two(tmp_path: Path) -> None:
+    missing = tmp_path / "does_not_exist.json"
+    with pytest.raises(ValueError):
+        load_timings(missing)
+    stdout = io.StringIO()
+    argv = ["--shard", "1", "--shards", "2", "--timings", str(missing)]
+    assert main(argv, io.StringIO("a/test_x.py::test_one\n"), stdout) == 2
+    assert stdout.getvalue() == ""

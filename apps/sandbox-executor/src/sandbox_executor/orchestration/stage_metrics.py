@@ -12,6 +12,7 @@ STAGE_ATTEMPT_ROW = "stage_attempt"
 SLOT_IDLE_ROW = "slot_idle"
 SLOT_RUNNING_ROW = "slot_running"
 SLOT_MISSING_ROW = "slot_missing"
+SLOT_DISABLED_ROW = "slot_disabled"
 ORCHESTRATOR_GAP_ROW = "orchestrator_gap"
 # why: a per-stage token delta row carries spend for a settled attempt, so it must never count as an attempt itself
 TOKEN_DELTA_FIELD = "token_delta"
@@ -67,8 +68,15 @@ SLOT_MISSING_SCHEMA: dict[str, str] = {
     "slot_id": "string",
     "started_at": "epoch seconds (float)",
     "ended_at": "epoch seconds (float)",
-    "missing_seconds": "float seconds, ended_at minus started_at",
+    "missing_seconds": "float seconds, sleep-counting elapsed duration",
     "reason": "string",
+}
+SLOT_DISABLED_SCHEMA: dict[str, str] = {
+    "kind": "string, always slot_disabled",
+    "slot_id": "string",
+    "started_at": "epoch seconds (float)",
+    "ended_at": "epoch seconds (float)",
+    "disabled_seconds": "float seconds, sleep-counting elapsed duration",
 }
 ORCHESTRATOR_GAP_SCHEMA: dict[str, str] = {
     "kind": "string, always orchestrator_gap",
@@ -133,6 +141,7 @@ class SlotIdleInterval:
     started_at: float
     ended_at: float
     idle_cause: str
+    idle_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
         return {
@@ -140,7 +149,7 @@ class SlotIdleInterval:
             "slot_id": self.slot_id,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
-            "idle_seconds": self.ended_at - self.started_at,
+            "idle_seconds": self.ended_at - self.started_at if self.idle_seconds is None else self.idle_seconds,
             "idle_cause": self.idle_cause,
         }
 
@@ -151,6 +160,7 @@ class SlotRunningInterval:
     started_at: float
     ended_at: float
     entry_id: str
+    running_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
         return {
@@ -158,7 +168,9 @@ class SlotRunningInterval:
             "slot_id": self.slot_id,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
-            "running_seconds": self.ended_at - self.started_at,
+            "running_seconds": (
+                self.ended_at - self.started_at if self.running_seconds is None else self.running_seconds
+            ),
             "entry_id": self.entry_id,
         }
 
@@ -169,6 +181,7 @@ class SlotMissingInterval:
     started_at: float
     ended_at: float
     reason: str
+    missing_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
         return {
@@ -176,8 +189,29 @@ class SlotMissingInterval:
             "slot_id": self.slot_id,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
-            "missing_seconds": self.ended_at - self.started_at,
+            "missing_seconds": (
+                self.ended_at - self.started_at if self.missing_seconds is None else self.missing_seconds
+            ),
             "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True)
+class SlotDisabledInterval:
+    slot_id: str
+    started_at: float
+    ended_at: float
+    disabled_seconds: float | None = None
+
+    def to_row(self) -> dict[str, object]:
+        return {
+            "kind": SLOT_DISABLED_ROW,
+            "slot_id": self.slot_id,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "disabled_seconds": (
+                self.ended_at - self.started_at if self.disabled_seconds is None else self.disabled_seconds
+            ),
         }
 
 
@@ -185,13 +219,14 @@ class SlotMissingInterval:
 class OrchestratorGap:
     started_at: float
     ended_at: float
+    gap_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
         return {
             "kind": ORCHESTRATOR_GAP_ROW,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
-            "gap_seconds": self.ended_at - self.started_at,
+            "gap_seconds": self.ended_at - self.started_at if self.gap_seconds is None else self.gap_seconds,
         }
 
 
@@ -202,7 +237,9 @@ class MetricsLogRead:
     unreadable: bool = False
 
 
-MetricsRow = StageAttempt | SlotIdleInterval | SlotRunningInterval | SlotMissingInterval | OrchestratorGap
+MetricsRow = (
+    StageAttempt | SlotIdleInterval | SlotRunningInterval | SlotMissingInterval | SlotDisabledInterval | OrchestratorGap
+)
 
 
 class StageMetricsLog:
@@ -229,7 +266,7 @@ class StageMetricsLog:
                 continue
             try:
                 row = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 malformed_lines += 1
                 continue
             if isinstance(row, dict):

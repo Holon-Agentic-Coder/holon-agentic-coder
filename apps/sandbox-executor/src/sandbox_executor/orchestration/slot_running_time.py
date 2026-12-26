@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from sandbox_executor.orchestration.slot_gate import replace_state_file
 from sandbox_executor.orchestration.slot_idle_causes import AWAITING_NEXT_PASS, documented_cause
 from sandbox_executor.orchestration.stage_metrics import (
     OrchestratorGap,
+    SlotDisabledInterval,
     SlotIdleInterval,
     SlotMissingInterval,
     SlotRunningInterval,
@@ -18,7 +20,15 @@ from sandbox_executor.orchestration.stage_metrics import (
 
 _BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 _LOGGER = logging.getLogger(__name__)
-SlotInterval = SlotIdleInterval | SlotRunningInterval | OrchestratorGap | SlotMissingInterval
+# why: the measuring boundary names every built-in error family instead of a broad except Exception
+MEASURING_ERRORS = (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError, ArithmeticError)
+SlotInterval = SlotIdleInterval | SlotRunningInterval | SlotDisabledInterval | OrchestratorGap | SlotMissingInterval
+
+
+def boottime_clock() -> float:
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
 
 
 def current_boot_id() -> str | None:
@@ -44,26 +54,29 @@ class SlotObservation:
     running: dict[str, str]
     monotonic_time: float | None = None
     monotonic_ended_at: float | None = None
-    effective_time: float | None = None
-    effective_ended_at: float | None = None
     boot_id: str | None = None
     failed_intervals_from: float | None = None
+    disabled: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
-class AlignedPass:
-    observation: SlotObservation
-    previous_start: float
-    previous_end: float
-    current_start: float
+class PassElapsed:
+    elapsed: float
     gap_elapsed: float
     comparable: bool
+    boot_unverified: bool = False
 
 
 def _text_map(raw: object) -> dict[str, str] | None:
     if not isinstance(raw, dict):
         return None
     return {str(key): str(value) for key, value in raw.items()}
+
+
+def _text_tuple(raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, list | tuple):
+        return ()
+    return tuple(str(item) for item in raw)
 
 
 def _optional_float(raw: Mapping[str, object], key: str) -> float | None:
@@ -95,76 +108,117 @@ def parsed_observation(raw: object) -> SlotObservation | None:
         running=running,
         monotonic_time=_optional_float(raw, "monotonic_time"),
         monotonic_ended_at=_optional_float(raw, "monotonic_ended_at"),
-        effective_time=_optional_float(raw, "effective_time"),
-        effective_ended_at=_optional_float(raw, "effective_ended_at"),
         boot_id=_optional_str(raw, "boot_id"),
         failed_intervals_from=_optional_float(raw, "failed_intervals_from"),
+        disabled=_text_tuple(raw.get("disabled")),
     )
 
 
-def _monotonic_comparable(previous: SlotObservation, current: SlotObservation) -> bool:
+def _previous_pass_work(previous: SlotObservation) -> float:
+    if previous.monotonic_time is not None and previous.monotonic_ended_at is not None:
+        return max(0.0, previous.monotonic_ended_at - previous.monotonic_time)
+    return max(0.0, previous.pass_ended_at - previous.pass_time)
+
+
+def measure_pass_elapsed(
+    previous: SlotObservation,
+    current: SlotObservation,
+    allowed_gap_seconds: float,
+    *,
+    same_process: bool = False,
+) -> PassElapsed:
+    wall_elapsed = current.pass_time - previous.pass_time
+    wall_gap = current.pass_time - previous.pass_ended_at
     if previous.monotonic_time is None or current.monotonic_time is None:
-        return False
-    return previous.boot_id == current.boot_id and current.monotonic_time >= previous.monotonic_time
-
-
-def align_observation(previous: SlotObservation, current: SlotObservation) -> AlignedPass:
-    prev_start = previous.effective_time if previous.effective_time is not None else previous.pass_time
-    prev_end = previous.effective_ended_at if previous.effective_ended_at is not None else previous.pass_ended_at
-    if _monotonic_comparable(previous, current):
-        assert previous.monotonic_time is not None and current.monotonic_time is not None
-        prev_mono_end = (
-            previous.monotonic_ended_at if previous.monotonic_ended_at is not None else previous.monotonic_time
-        )
-        cur_mono_end = current.monotonic_ended_at if current.monotonic_ended_at is not None else current.monotonic_time
-        elapsed = current.monotonic_time - previous.monotonic_time
-        gap_elapsed = max(0.0, current.monotonic_time - prev_mono_end)
-        pass_work = max(0.0, cur_mono_end - current.monotonic_time)
-        eff_start = prev_start + elapsed
-        eff_end = eff_start + pass_work
-        aligned = replace(current, effective_time=eff_start, effective_ended_at=eff_end)
-        return AlignedPass(aligned, prev_start, prev_end, eff_start, gap_elapsed, True)
-    both_monotonic = previous.monotonic_time is not None and current.monotonic_time is not None
-    if both_monotonic:
-        eff_start = max(prev_end, current.pass_time)
-        eff_end = max(eff_start, current.pass_ended_at)
-        aligned = replace(current, effective_time=eff_start, effective_ended_at=eff_end)
-        return AlignedPass(aligned, prev_start, prev_end, eff_start, max(0.0, eff_start - prev_end), False)
-    eff_start = current.pass_time
-    eff_end = max(eff_start, current.pass_ended_at)
-    aligned = replace(current, effective_time=eff_start, effective_ended_at=eff_end)
-    return AlignedPass(aligned, prev_start, prev_end, eff_start, current.pass_time - prev_end, True)
-
-
-def _incomparable_intervals(
-    aligned: AlignedPass, previous: SlotObservation, enabled_slots: Sequence[str]
-) -> list[SlotInterval]:
-    end = max(aligned.previous_start, aligned.current_start)
-    return [
-        SlotMissingInterval(slot_id, aligned.previous_start, end, "clock_incomparable")
-        for slot_id in enabled_slots
-        if slot_id in previous.idle or slot_id in previous.running
-    ]
+        return PassElapsed(wall_elapsed, wall_gap, comparable=wall_elapsed >= 0.0)
+    prev_mono_end = (
+        previous.monotonic_ended_at if previous.monotonic_ended_at is not None else previous.monotonic_time
+    )
+    mono_elapsed = current.monotonic_time - previous.monotonic_time
+    mono_gap = max(0.0, current.monotonic_time - prev_mono_end)
+    same_boot = previous.boot_id is not None and previous.boot_id == current.boot_id
+    if (same_process or same_boot) and mono_elapsed >= 0.0:
+        return PassElapsed(mono_elapsed, mono_gap, comparable=True)
+    if previous.boot_id is None or current.boot_id is None:
+        if mono_elapsed >= 0.0 and abs(wall_elapsed - mono_elapsed) <= max(allowed_gap_seconds, 1.0):
+            return PassElapsed(mono_elapsed, mono_gap, comparable=True)
+        return PassElapsed(wall_elapsed, wall_gap, comparable=False, boot_unverified=True)
+    return PassElapsed(wall_elapsed, wall_gap, comparable=False)
 
 
 def _running_slot_intervals(
     slot_id: str,
     entry_id: str,
-    start: float,
-    end: float,
+    bounds: tuple[float, float],
+    duration: float,
     wait_start: float | None,
 ) -> list[SlotInterval]:
+    start, end = bounds
+    if duration <= 0.0:
+        return []
+    if wait_start is None or wait_start == end:
+        return [SlotRunningInterval(slot_id, start, end, entry_id, running_seconds=duration)]
+    running_part = max(0.0, min(duration, wait_start - start))
+    wait_part = max(0.0, duration - running_part)
+    split_wall = start + running_part if end >= start else end
     intervals: list[SlotInterval] = []
-    if wait_start is not None:
-        clamped_wait = max(start, min(wait_start, end))
-        if clamped_wait > start:
-            intervals.append(SlotRunningInterval(slot_id, start, clamped_wait, entry_id))
-        if end > clamped_wait:
-            intervals.append(SlotIdleInterval(slot_id, clamped_wait, end, AWAITING_NEXT_PASS))
-        return intervals
-    if end > start:
-        intervals.append(SlotRunningInterval(slot_id, start, end, entry_id))
+    if running_part > 0.0:
+        intervals.append(SlotRunningInterval(slot_id, start, split_wall, entry_id, running_seconds=running_part))
+    if wait_part > 0.0:
+        intervals.append(SlotIdleInterval(slot_id, split_wall, end, AWAITING_NEXT_PASS, idle_seconds=wait_part))
     return intervals
+
+
+def _slot_intervals_for_span(
+    previous: SlotObservation,
+    current: SlotObservation,
+    bounds: tuple[float, float],
+    duration: float,
+    waiting_starts: Mapping[str, float],
+) -> list[SlotInterval]:
+    if duration <= 0.0:
+        return []
+    start, end = bounds
+    current_enabled = {*current.idle, *current.running}
+    intervals: list[SlotInterval] = []
+    for slot_id in sorted({*previous.idle, *previous.running, *previous.disabled}):
+        if slot_id in previous.idle:
+            if slot_id in current_enabled:
+                intervals.append(SlotIdleInterval(slot_id, start, end, previous.idle[slot_id], idle_seconds=duration))
+            else:
+                intervals.append(SlotDisabledInterval(slot_id, start, end, disabled_seconds=duration))
+        elif slot_id in previous.running:
+            intervals.extend(
+                _running_slot_intervals(slot_id, previous.running[slot_id], bounds, duration, waiting_starts.get(slot_id))
+            )
+        elif slot_id in previous.disabled:
+            intervals.append(SlotDisabledInterval(slot_id, start, end, disabled_seconds=duration))
+    return intervals
+
+
+def _incomparable_intervals(
+    previous: SlotObservation,
+    current: SlotObservation,
+    measured: PassElapsed,
+    allowed_gap_seconds: float,
+) -> list[SlotInterval]:
+    if measured.gap_elapsed > allowed_gap_seconds:
+        intervals = _slot_intervals_for_span(
+            previous, current, (previous.pass_time, previous.pass_ended_at), _previous_pass_work(previous), {}
+        )
+        intervals.append(OrchestratorGap(previous.pass_ended_at, current.pass_time, gap_seconds=measured.gap_elapsed))
+        return intervals
+    active_slots = sorted({*previous.idle, *previous.running})
+    if measured.elapsed > 0.0:
+        reason = "boot_unverified" if measured.boot_unverified else "clock_incomparable"
+        return [
+            SlotMissingInterval(slot_id, previous.pass_time, current.pass_time, reason, missing_seconds=measured.elapsed)
+            for slot_id in active_slots
+        ]
+    return [
+        SlotMissingInterval(slot_id, previous.pass_time, previous.pass_time, "clock_incomparable", missing_seconds=0.0)
+        for slot_id in active_slots
+    ]
 
 
 def closed_slot_intervals(
@@ -172,30 +226,24 @@ def closed_slot_intervals(
     current: SlotObservation,
     waiting_starts: Mapping[str, float],
     allowed_gap_seconds: float,
-) -> tuple[SlotObservation, list[SlotInterval]]:
-    aligned = align_observation(previous, current)
-    enabled_slots = sorted({*current.idle, *current.running})
-    if not aligned.comparable:
-        return aligned.observation, _incomparable_intervals(aligned, previous, enabled_slots)
-    after_gap = aligned.gap_elapsed > allowed_gap_seconds
-    interval_end = aligned.previous_end if after_gap else aligned.current_start
-    intervals: list[SlotInterval] = []
-    for slot_id in enabled_slots:
-        if slot_id in previous.idle:
-            if interval_end > aligned.previous_start:
-                intervals.append(
-                    SlotIdleInterval(slot_id, aligned.previous_start, interval_end, previous.idle[slot_id])
-                )
-        elif slot_id in previous.running:
-            wait_start = None if after_gap else waiting_starts.get(slot_id)
-            intervals.extend(
-                _running_slot_intervals(
-                    slot_id, previous.running[slot_id], aligned.previous_start, interval_end, wait_start
-                )
+    *,
+    same_process: bool = False,
+) -> list[SlotInterval]:
+    measured = measure_pass_elapsed(previous, current, allowed_gap_seconds, same_process=same_process)
+    if not measured.comparable:
+        return _incomparable_intervals(previous, current, measured, allowed_gap_seconds)
+    if measured.gap_elapsed > allowed_gap_seconds:
+        intervals = _slot_intervals_for_span(
+            previous, current, (previous.pass_time, previous.pass_ended_at), _previous_pass_work(previous), {}
+        )
+        if measured.gap_elapsed > 0.0:
+            intervals.append(
+                OrchestratorGap(previous.pass_ended_at, current.pass_time, gap_seconds=measured.gap_elapsed)
             )
-    if after_gap and aligned.current_start > aligned.previous_end:
-        intervals.append(OrchestratorGap(aligned.previous_end, aligned.current_start))
-    return aligned.observation, intervals
+        return intervals
+    return _slot_intervals_for_span(
+        previous, current, (previous.pass_time, current.pass_time), measured.elapsed, waiting_starts
+    )
 
 
 def record_intervals_safely(metrics_log: StageMetricsLog, intervals: Sequence[SlotInterval]) -> bool:
@@ -203,16 +251,16 @@ def record_intervals_safely(metrics_log: StageMetricsLog, intervals: Sequence[Sl
     for interval in intervals:
         try:
             metrics_log.record(interval)
-        except OSError as exc:
+        except MEASURING_ERRORS:
             all_recorded = False
-            _LOGGER.warning("failed to record slot metrics interval: %s", exc)
+            _LOGGER.exception("failed to record slot metrics interval")
     return all_recorded
 
 
 def replace_observation_safely(path: Path, observation: SlotObservation) -> bool:
     try:
         replace_state_file(path, json.dumps(asdict(observation), sort_keys=True))
-    except OSError as exc:
-        _LOGGER.warning("failed to write slot observation file %s: %s", path, exc)
+    except MEASURING_ERRORS:
+        _LOGGER.exception("failed to write slot observation file %s", path)
         return False
     return True

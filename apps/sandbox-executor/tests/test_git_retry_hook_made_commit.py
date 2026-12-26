@@ -230,3 +230,39 @@ def test_hook_committing_other_content_for_all_or_named_commit_keeps_first_error
     _assert_kept_with_other_content_note(
         repo, RetriedGit(repo, arguments), "the blob read after hook replaced worktree content"
     )
+
+
+@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["commit", "-m", "caller msg", "--", "a.txt", "new.txt"],
+        ["commit", "--amend", "-m", "caller msg", "--", "new.txt"],
+    ],
+    ids=["other named path", "amend"],
+)
+def test_hook_unstaging_newly_staged_named_path_keeps_first_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    object_modes: ObjectModes,
+    with_reflog: bool,
+    arguments: list[str],
+) -> None:
+    use_the_hooks_of_each_repository(monkeypatch, tmp_path / "config")
+    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+    (repo / "a.txt").write_text("caller a\n", encoding="utf-8")
+    (repo / "new.txt").write_text("caller new\n", encoding="utf-8")
+    checked_git(repo, "add", "--", "new.txt")
+    denials = _deny_blob_lines(repo, object_modes, "HEAD:a.txt")
+    install_hook(
+        hooks_directory(repo),
+        "pre-commit",
+        [
+            "git rm --cached -q -- new.txt",
+            'GIT_INDEX_FILE="$(git rev-parse --git-dir)/index.lock" git rm --cached -q -- new.txt',
+            *denials,
+        ],
+    )
+    _assert_kept_with_other_content_note(repo, RetriedGit(repo, arguments), "the blob that the commit summary reads")
+    assert checked_git(repo, "ls-tree", "-r", "--name-only", "HEAD") == "a.txt"
+    assert checked_git(repo, "ls-files", "--cached") == "a.txt"

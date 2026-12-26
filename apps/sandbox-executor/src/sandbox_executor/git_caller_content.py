@@ -15,6 +15,7 @@ from sandbox_executor.git_retry_state import GitRead, SplitCommand, read_listing
 _SPARSE_DIR_MODE = 0o040000
 _GITLINK_MODE = 0o160000
 _NS_PER_SECOND = 1_000_000_000
+_TreeMap = dict[str, tuple[int, str]]
 
 
 @dataclass(frozen=True)
@@ -109,10 +110,7 @@ def _read_work_tree_changes(
             if entry.is_intent_to_add or entry.is_skip_worktree or entry.mode in (_SPARSE_DIR_MODE, _GITLINK_MODE):
                 continue
             changed, state = _work_tree_entry_state(
-                os.path.join(root_str, entry.path),
-                entry,
-                snapshot.index.index_mtime_ns,
-                snapshot.places.object_format,
+                os.path.join(root_str, entry.path), entry, snapshot.index.index_mtime_ns, snapshot.places.object_format
             )
             if changed:
                 changes[entry.path] = state
@@ -140,10 +138,10 @@ def read_commit_pre_run_context(
     return CommitPreRunContext(merge_heads, pathspec_file_bytes, work_tree_changes)
 
 
-def _parse_ls_tree(listing: str | None) -> dict[str, tuple[int, str]] | None:
+def _parse_ls_tree(listing: str | None) -> _TreeMap | None:
     if listing is None:
         return None
-    entries: dict[str, tuple[int, str]] = {}
+    entries: _TreeMap = {}
     for record in listing.split("\0"):
         if not record:
             continue
@@ -159,13 +157,9 @@ def _parse_ls_tree(listing: str | None) -> dict[str, tuple[int, str]] | None:
 
 
 def _expand_sparse_dirs(
-    read: GitRead,
-    global_options: list[str],
-    before_head: str,
-    before_tree: dict[str, tuple[int, str]],
-    sparse_dirs: dict[str, str],
-) -> dict[str, tuple[int, str]] | None:
-    head_dir_trees: dict[str, tuple[int, str]] = {}
+    read: GitRead, global_options: list[str], before_head: str, before_tree: _TreeMap, sparse_dirs: dict[str, str]
+) -> _TreeMap | None:
+    head_dir_trees: _TreeMap = {}
     if before_head:
         dir_names = [path.rstrip("/") for path in sorted(sparse_dirs)]
         query = ("ls-tree", "--full-tree", "--full-name", "-d", "-z", before_head, "--", *dir_names)
@@ -173,7 +167,7 @@ def _expand_sparse_dirs(
         if parsed is None:
             return None
         head_dir_trees = parsed
-    expanded: dict[str, tuple[int, str]] = {}
+    expanded: _TreeMap = {}
     for dir_path, tree_oid in sparse_dirs.items():
         head_entry = head_dir_trees.get(dir_path.rstrip("/"))
         if head_entry is not None and head_entry[1] == tree_oid:
@@ -186,13 +180,13 @@ def _expand_sparse_dirs(
     return expanded
 
 
-def _before_index_map(
-    read: GitRead, global_options: list[str], before: RepositorySnapshot, before_tree: dict[str, tuple[int, str]]
-) -> dict[str, tuple[int, str]] | None:
-    entries = index_entries(before.index)
+def _index_map(
+    read: GitRead, global_options: list[str], snapshot: RepositorySnapshot, tree: _TreeMap
+) -> _TreeMap | None:
+    entries = index_entries(snapshot.index)
     if entries is None:
         return None
-    result: dict[str, tuple[int, str]] = {}
+    result: _TreeMap = {}
     sparse_dirs: dict[str, str] = {}
     for entry in entries:
         if entry.stage:
@@ -204,7 +198,7 @@ def _before_index_map(
         else:
             result[entry.path] = (entry.mode, entry.oid)
     if sparse_dirs:
-        expanded = _expand_sparse_dirs(read, global_options, before.head, before_tree, sparse_dirs)
+        expanded = _expand_sparse_dirs(read, global_options, snapshot.head, tree, sparse_dirs)
         if expanded is None:
             return None
         result.update(expanded)
@@ -241,10 +235,8 @@ def _matched_paths(
 
 
 def _apply_work_tree_changes(
-    base: dict[str, tuple[int, str]],
-    work_tree_changes: dict[str, tuple[int, str] | None],
-    allowed: set[str] | None = None,
-) -> dict[str, tuple[int, str]]:
+    base: _TreeMap, work_tree_changes: dict[str, tuple[int, str] | None], allowed: set[str] | None = None
+) -> _TreeMap:
     expected = dict(base)
     for path, state in work_tree_changes.items():
         if (allowed is not None and path not in allowed) or (allowed is None and path not in expected):
@@ -256,26 +248,49 @@ def _apply_work_tree_changes(
     return expected
 
 
+def _tree_map(read: GitRead, global_options: list[str], commit: str) -> _TreeMap | None:
+    if not commit:
+        return {}
+    return _parse_ls_tree(
+        read_listing(read, global_options, ("ls-tree", "--full-tree", "--full-name", "-r", "-z", commit))
+    )
+
+
+def _changed_paths(before_tree: _TreeMap, expected: _TreeMap) -> set[str]:
+    return {p for p in (set(expected) | set(before_tree)) if expected.get(p) != before_tree.get(p)}
+
+
+def _has_vanished_staged_path(
+    read: GitRead, global_options: list[str], trees: tuple[_TreeMap, _TreeMap, _TreeMap], after: RepositorySnapshot
+) -> bool:
+    before_tree, after_tree, before_index = trees
+    missing = [path for path in before_index if path not in before_tree and path not in after_tree]
+    if not missing:
+        return False
+    after_index = _index_map(read, global_options, after, after_tree)
+    return after_index is None or any(path not in after_index for path in missing)
+
+
 def _expected_tree_for_named(
     read: GitRead,
     global_options: list[str],
     options: CommitOptions,
-    trees: tuple[dict[str, tuple[int, str]], dict[str, tuple[int, str]]],
-    heads_and_context: tuple[tuple[str, str], CommitPreRunContext],
-) -> tuple[dict[str, tuple[int, str]], set[str]] | None:
-    before_tree, before_index = trees
-    heads, context = heads_and_context
-    if context.work_tree_changes is None:
+    trees: tuple[_TreeMap, _TreeMap, _TreeMap],
+    snapshots_and_context: tuple[RepositorySnapshot, RepositorySnapshot, CommitPreRunContext],
+) -> tuple[_TreeMap, set[str]] | None:
+    before_tree, _, before_index = trees
+    before, after, context = snapshots_and_context
+    if context.work_tree_changes is None or _has_vanished_staged_path(read, global_options, trees, after):
         return None
     pathspecs = _resolved_pathspecs(options, context)
     if pathspecs is None:
         return None
-    matched = _matched_paths(read, global_options, pathspecs, heads)
+    matched = _matched_paths(read, global_options, pathspecs, (before.head, after.head))
     if matched is None:
         return None
     if options.include_paths:
         expected = _apply_work_tree_changes(before_index, context.work_tree_changes, matched)
-        return expected, {p for p in (set(expected) | set(before_tree)) if expected.get(p) != before_tree.get(p)}
+        return expected, _changed_paths(before_tree, expected)
     expected = dict(before_tree)
     for path in matched:
         state = context.work_tree_changes[path] if path in context.work_tree_changes else before_index.get(path)
@@ -286,6 +301,25 @@ def _expected_tree_for_named(
     return expected, {p for p in matched if expected.get(p) != before_tree.get(p)}
 
 
+def _expected_and_changed(
+    read: GitRead,
+    global_options: list[str],
+    options: CommitOptions,
+    trees: tuple[_TreeMap, _TreeMap, _TreeMap],
+    snapshots_and_context: tuple[RepositorySnapshot, RepositorySnapshot, CommitPreRunContext],
+) -> tuple[_TreeMap, set[str]] | None:
+    before_tree, _, before_index = trees
+    _, _, context = snapshots_and_context
+    if options.pathspecs or options.pathspec_from_file is not None:
+        return _expected_tree_for_named(read, global_options, options, trees, snapshots_and_context)
+    if options.all_tracked:
+        if context.work_tree_changes is None:
+            return None
+        expected = _apply_work_tree_changes(before_index, context.work_tree_changes)
+        return expected, _changed_paths(before_tree, expected)
+    return before_index, _changed_paths(before_tree, before_index)
+
+
 def caller_content_matches_commit(
     read: GitRead,
     split: SplitCommand,
@@ -294,36 +328,19 @@ def caller_content_matches_commit(
     context: CommitPreRunContext,
 ) -> bool:
     before, after = snapshots
-    before_tree = (
-        {}
-        if not before.head
-        else _parse_ls_tree(
-            read_listing(read, split.global_options, ("ls-tree", "--full-tree", "--full-name", "-r", "-z", before.head))
-        )
-    )
-    after_tree = _parse_ls_tree(
-        read_listing(read, split.global_options, ("ls-tree", "--full-tree", "--full-name", "-r", "-z", after.head))
-    )
+    before_tree = _tree_map(read, split.global_options, before.head)
+    after_tree = _tree_map(read, split.global_options, after.head)
     if before_tree is None or after_tree is None:
         return False
-    before_index = _before_index_map(read, split.global_options, before, before_tree)
+    before_index = _index_map(read, split.global_options, before, before_tree)
     if before_index is None:
         return False
-    if options.pathspecs or options.pathspec_from_file is not None:
-        named = _expected_tree_for_named(
-            read, split.global_options, options, (before_tree, before_index), ((before.head, after.head), context)
-        )
-        if named is None:
-            return False
-        expected, changed = named
-    elif options.all_tracked:
-        if context.work_tree_changes is None:
-            return False
-        expected = _apply_work_tree_changes(before_index, context.work_tree_changes)
-        changed = {p for p in (set(expected) | set(before_tree)) if expected.get(p) != before_tree.get(p)}
-    else:
-        expected = before_index
-        changed = {p for p in (set(before_index) | set(before_tree)) if before_index.get(p) != before_tree.get(p)}
+    plan = _expected_and_changed(
+        read, split.global_options, options, (before_tree, after_tree, before_index), (before, after, context)
+    )
+    if plan is None:
+        return False
+    expected, changed = plan
     if not changed:
         return options.allow_empty or options.amends or bool(context.merge_heads)
     return all(after_tree.get(path) == expected.get(path) for path in changed)

@@ -12,12 +12,13 @@ def apply_local_test_evidence(
 ) -> bool:
     if ci_status.get("source") != "local_tests":
         return False
+    unmeasured = test_pass_rate is None or ci_status.get("test_mode") == "targeted"
     if tests_failed:
         ci_status.update(all_passed=False, passed=0, failed=1)
         ci_status["checks"] = [{"name": "local_tests", "bucket": "fail", "state": "FAILURE"}]
-    elif test_pass_rate is None and dry_run:
+    elif unmeasured and dry_run:
         ci_status["measured"] = False
-    elif test_pass_rate is None and unmeasured_blocks:
+    elif unmeasured and unmeasured_blocks:
         ci_status.update(all_passed=False, passed=0, failed=0, skipped=1, measured=False)
         ci_status["checks"] = [{"name": "local_tests", "bucket": "skipping", "state": "NOT_MEASURED"}]
         return True

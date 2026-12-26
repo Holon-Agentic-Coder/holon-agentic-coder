@@ -46,14 +46,19 @@ class _RunReportingGate(Protocol):
 def _review_test_request(
     context: FlowContext, repo_dir: str, named_paths: Iterable[str] = (), *, changed_paths_since: _ChangedPathsSince
 ) -> _TargetedRequest:
-    # why: a Stage 3 that deferred its suite leaves no full run of this code state, so the review must run one.
-    if not context.targeted_review_tests or background_suite_deferred(context):
+    if not context.targeted_review_tests:
         return {}
+    # why: targeted review never falls back to the full suite, even when Stage 3 deferred its background suite.
+    if background_suite_deferred(context):
+        return {"targeted": ([], [])}
     # why: the reader of the branch's changed paths lives in the container entrypoints, so the caller that already
     # why: imports it hands it in; a new import from here would grow the flow -> entrypoint import-cycle edge.
     changed = changed_paths_since(repo_dir, str(context.intent_data.get("target_branch") or "main"))
+    # why: a failed changed-path lookup must end as NOT_MEASURED rather than widening to the full suite.
+    if changed is None:
+        return {"targeted": ([], [])}
     # why: only the plain pair crosses to the measurement seam, where the one selection rule lives.
-    return {"targeted": (sorted(changed or ()), list(named_paths))}
+    return {"targeted": (sorted(changed), list(named_paths))}
 
 
 def _stage_3_head(context: FlowContext, stage_3: Mapping[str, Any]) -> str:

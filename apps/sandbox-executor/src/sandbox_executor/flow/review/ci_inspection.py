@@ -85,13 +85,37 @@ def _kept_wait(ci_wait: CiWaitResult | None, ci_status: dict[str, Any]) -> CiWai
     return ci_wait if ci_status.get("pending", 0) else None
 
 
+def _unmeasured_targeted_without_ci(
+    ci_status: dict[str, Any], tests_failed: bool, *, dry_run: bool, unmeasured_blocks: bool
+) -> bool:
+    if tests_failed or ci_status.get("source") != "github_cli" or ci_status.get("total", 0) != 0:
+        return False
+    if ci_status.get("test_mode") != "targeted":
+        return False
+    if dry_run:
+        ci_status["measured"] = False
+        return False
+    if unmeasured_blocks:
+        ci_status["measured"] = False
+        ci_status["all_passed"] = False
+        return True
+    return False
+
+
 def _probe_test_evidence(
     inputs: CiInspectionInputs, ci_status: dict[str, Any], *, dry_run: bool, blocked: bool, unmeasured_blocks: bool
 ) -> tuple[bool, bool]:
     # why: the --skip-post container host owns test evidence and CI settlement after the container returns.
     if inputs.defer_ci_settle:
         return False, False
-    return _apply_guarded_test_evidence(inputs.test_gate, ci_status, dry_run, blocked, unmeasured_blocks)
+    tests_failed, not_measured = _apply_guarded_test_evidence(
+        inputs.test_gate, ci_status, dry_run, blocked, unmeasured_blocks
+    )
+    if not not_measured and not (not dry_run and blocked):
+        not_measured = _unmeasured_targeted_without_ci(
+            ci_status, tests_failed, dry_run=dry_run, unmeasured_blocks=unmeasured_blocks
+        )
+    return tests_failed, not_measured
 
 
 def _fast_probe(inputs: CiInspectionInputs) -> CiInspection:

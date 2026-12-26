@@ -146,6 +146,26 @@ def test_flag_on_gate_with_no_selected_test_is_not_measured_and_never_a_pass(tmp
     assert seams.failure_loop.calls == []
 
 
+def test_flag_on_gate_passing_targeted_local_tests_without_ci_is_not_measured(tmp_path, seams):
+    seams.measure.result = _measured(1.0, mode="targeted", seconds=1.2)
+    gate, probe = _gate(_context(tmp_path, targeted=True), str(tmp_path)), _local_probe()
+
+    rate, failed = gate.evidence(probe)
+    blocked = apply_local_test_evidence(probe, failed, rate, False, True)
+
+    assert (rate, failed, blocked) == (1.0, False, True)
+    assert (probe["measured"], probe["all_passed"]) == (False, False)
+    assert probe["checks"] == [{"name": "local_tests", "bucket": "skipping", "state": "NOT_MEASURED"}]
+
+
+def test_review_test_request_returns_empty_targeted_selection_when_changed_paths_lookup_fails(tmp_path):
+    context = _context(tmp_path, targeted=True)
+
+    request = targeted_local_tests._review_test_request(context, str(tmp_path), changed_paths_since=lambda *_: None)
+
+    assert request == {"targeted": ([], [])}
+
+
 def test_flag_on_gate_failing_targeted_run_is_a_failed_result(tmp_path, seams):
     seams.measure.result = _measured(0.8, exit_code=1, mode="targeted", seconds=2.0)
     probe = _local_probe()

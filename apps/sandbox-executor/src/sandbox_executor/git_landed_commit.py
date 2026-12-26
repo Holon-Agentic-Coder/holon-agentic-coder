@@ -4,19 +4,12 @@ import functools
 import os
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
+from sandbox_executor.git_commit_options import CommitOptions, parse_commit_options
 from sandbox_executor.git_retry_record import SYMBOLIC_REF_PREFIX, RepositorySnapshot, index_entry_map
-from sandbox_executor.git_retry_state import (
-    GitRead,
-    SplitCommand,
-    options_with_next_argument,
-    positional_arguments,
-    read_answer,
-    read_listing,
-    resolve_long_option,
-)
+from sandbox_executor.git_retry_state import GitRead, SplitCommand, read_answer, read_listing
 
 # why: the reflog names what moved HEAD; a reset or a checkout by a hook writes another subject than a commit does
 NEWEST_HEAD_REFLOG_ENTRY_READ = ("log", "-g", "-1", "--no-show-signature", "--format=%H%x00%P%x00%gs", "HEAD")
@@ -33,39 +26,6 @@ _COMMIT_ACTIONS = (*_PLAIN_COMMIT_ACTIONS, _FIRST_COMMIT_ACTION, _AMENDED_COMMIT
 _ENTRY_OF_A_COMMIT = re.compile(rf"(?P<action>{'|'.join(map(re.escape, _COMMIT_ACTIONS))}):(?: .*)?")
 # why: git logs the first line of the message with each run of these as one space
 _BLANKS_IN_A_REFLOG_ENTRY = re.compile(r"[ \t\r]+")
-_OTHER_MESSAGE_LONG_OPTIONS = frozenset(
-    {"--reuse-message", "--reedit-message", "--fixup", "--squash", "--template", "--trailer", "--signoff", "--edit"}
-)
-_FLAG_UPDATES: dict[str, tuple[str, bool]] = {
-    "--amend": ("amends", True),
-    "--no-amend": ("amends", False),
-    "--all": ("all_tracked", True),
-    "--no-all": ("all_tracked", False),
-    "--allow-empty": ("allow_empty", True),
-    "--no-allow-empty": ("allow_empty", False),
-    "--allow-empty-message": ("allow_empty_message", True),
-    "--no-allow-empty-message": ("allow_empty_message", False),
-    "--include": ("include_paths", True),
-    "--no-include": ("include_paths", False),
-    "--only": ("include_paths", False),
-}
-_SHORT_VALUE_LETTERS = frozenset({"m", "F", "C", "c", "t"})
-_SHORT_ATTACHED_ONLY_LETTERS = frozenset({"u", "S"})
-_SHORT_OTHER_MESSAGE_LETTERS = frozenset({"C", "c", "t", "s", "e"})
-
-
-@dataclass
-class _CommitOptions:
-    amends: bool = False
-    all_tracked: bool = False
-    allow_empty: bool = False
-    allow_empty_message: bool = False
-    include_paths: bool = False
-    messages: list[str] = field(default_factory=list)
-    message_file: str | None = None
-    uses_other_message_source: bool = False
-    has_pathspec_from_file: bool = False
-    pathspecs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -74,62 +34,6 @@ class _TreeContext:
     after_tree: dict[str, tuple[int, str]]
     before_index: dict[str, tuple[int, str]]
     after_index: dict[str, tuple[int, str]]
-
-
-def _apply_long_option(state: _CommitOptions, token: str, next_token: str) -> None:
-    option, assigned, value = token.partition("=")
-    canonical = resolve_long_option("commit", option)
-    actual_value = value if assigned else next_token
-    if canonical in _FLAG_UPDATES:
-        attr, flag_value = _FLAG_UPDATES[canonical]
-        setattr(state, attr, flag_value)
-    elif canonical == "--message":
-        state.messages.append(actual_value)
-    elif canonical == "--no-message":
-        state.messages.clear()
-    elif canonical == "--file":
-        state.message_file = actual_value
-    elif canonical == "--no-file":
-        state.message_file = None
-    elif canonical == "--pathspec-from-file":
-        state.has_pathspec_from_file = True
-    elif canonical in _OTHER_MESSAGE_LONG_OPTIONS:
-        state.uses_other_message_source = True
-
-
-def _apply_short_option(state: _CommitOptions, token: str, next_token: str) -> None:
-    letters = token[1:]
-    for index, letter in enumerate(letters):
-        if letter in _SHORT_ATTACHED_ONLY_LETTERS:
-            return
-        if letter in _SHORT_VALUE_LETTERS:
-            attached = letters[index + 1 :]
-            actual_value = attached if attached else next_token
-            if letter == "m":
-                state.messages.append(actual_value)
-            elif letter == "F":
-                state.message_file = actual_value
-            else:
-                state.uses_other_message_source = True
-            return
-        if letter == "a":
-            state.all_tracked = True
-        elif letter == "i":
-            state.include_paths = True
-        elif letter == "o":
-            state.include_paths = False
-        elif letter in _SHORT_OTHER_MESSAGE_LETTERS:
-            state.uses_other_message_source = True
-
-
-def _parse_commit_options(arguments: Sequence[str]) -> _CommitOptions:
-    state = _CommitOptions(pathspecs=tuple(positional_arguments("commit", arguments)))
-    for token, next_token in options_with_next_argument("commit", arguments):
-        if token.startswith("--"):
-            _apply_long_option(state, token, next_token)
-        elif token.startswith("-") and token != "-":
-            _apply_short_option(state, token, next_token)
-    return state
 
 
 def _parents_of(read: GitRead, global_options: list[str], commit: str) -> list[str] | None:
@@ -153,7 +57,7 @@ def _parents_fit_the_action(
 
 
 def _parents_fit_commit_options(
-    options: _CommitOptions, parents: list[str], old_head: str, parents_of_old_head: Callable[[], list[str] | None]
+    options: CommitOptions, parents: list[str], old_head: str, parents_of_old_head: Callable[[], list[str] | None]
 ) -> bool:
     if options.amends:
         return bool(old_head) and parents == parents_of_old_head()
@@ -196,7 +100,7 @@ def _read_message_file(global_options: Sequence[str], cwd: str | None, file_argu
         return None
 
 
-def _message_matches(options: _CommitOptions, global_options: Sequence[str], cwd: str | None, message: str) -> bool:
+def _message_matches(options: CommitOptions, global_options: Sequence[str], cwd: str | None, message: str) -> bool:
     if not options.allow_empty_message and not message.strip():
         return False
     if options.uses_other_message_source:
@@ -212,7 +116,7 @@ def _message_matches(options: _CommitOptions, global_options: Sequence[str], cwd
 def _reflog_and_parents_match(
     read: GitRead,
     global_options: list[str],
-    options: _CommitOptions,
+    options: CommitOptions,
     heads: tuple[str, str],
     message: str,
 ) -> bool:
@@ -264,21 +168,27 @@ def _work_tree_matches_index(read: GitRead, global_options: list[str], pathspecs
     return answer is not None and answer.returncode == 0
 
 
-def _named_only_commit_matches(
-    read: GitRead, split: SplitCommand, options: _CommitOptions, heads: tuple[str, str], trees: _TreeContext
-) -> bool:
+def _matched_named_paths(
+    read: GitRead, global_options: list[str], pathspecs: tuple[str, ...], heads: tuple[str, str]
+) -> set[str] | None:
     before_head, after_head = heads
     queries: list[Sequence[str]] = [
-        ("ls-files", "--cached", "--full-name", "-z", "--", *options.pathspecs),
-        ("ls-tree", "-r", "--name-only", "-z", after_head, "--", *options.pathspecs),
+        ("ls-files", "--cached", "--full-name", "-z", "--", *pathspecs),
+        ("ls-tree", "-r", "--name-only", "-z", after_head, "--", *pathspecs),
     ]
     if before_head:
-        queries.append(("ls-tree", "-r", "--name-only", "-z", before_head, "--", *options.pathspecs))
-    listings = [read_listing(read, split.global_options, query) for query in queries]
+        queries.append(("ls-tree", "-r", "--name-only", "-z", before_head, "--", *pathspecs))
+    listings = [read_listing(read, global_options, query) for query in queries]
     if any(listing is None for listing in listings):
-        return False
-    matched = {path for listing in listings if listing for path in listing.split("\0") if path}
-    if any(trees.after_index.get(path) != trees.after_tree.get(path) for path in matched):
+        return None
+    return {path for listing in listings if listing for path in listing.split("\0") if path}
+
+
+def _named_only_commit_matches(
+    read: GitRead, split: SplitCommand, options: CommitOptions, heads: tuple[str, str], trees: _TreeContext
+) -> bool:
+    matched = _matched_named_paths(read, split.global_options, options.pathspecs, heads)
+    if matched is None or any(trees.after_index.get(path) != trees.after_tree.get(path) for path in matched):
         return False
     if not _work_tree_matches_index(read, split.global_options, options.pathspecs):
         return False
@@ -286,6 +196,17 @@ def _named_only_commit_matches(
     if any(trees.after_tree.get(path) != trees.before_tree.get(path) for path in unmatched):
         return False
     return options.allow_empty or options.amends or trees.after_tree != trees.before_tree
+
+
+def _load_tree_context(
+    read: GitRead, global_options: list[str], before: RepositorySnapshot, after: RepositorySnapshot
+) -> _TreeContext | None:
+    before_index, after_index = index_entry_map(before.index), index_entry_map(after.index)
+    before_tree = _tree_entries(read, global_options, before.head)
+    after_tree = _tree_entries(read, global_options, after.head)
+    if before_index is None or after_index is None or before_tree is None or after_tree is None:
+        return None
+    return _TreeContext(before_tree, after_tree, before_index, after_index)
 
 
 def _staged_paths_match_commit(read: GitRead, global_options: list[str], trees: _TreeContext, way_up: str) -> bool:
@@ -304,30 +225,31 @@ def _staged_paths_match_commit(read: GitRead, global_options: list[str], trees: 
     return True
 
 
-def _tree_and_index_match(
-    read: GitRead, split: SplitCommand, options: _CommitOptions, before: RepositorySnapshot, after: RepositorySnapshot
-) -> bool:
-    before_index, after_index = index_entry_map(before.index), index_entry_map(after.index)
-    before_tree = _tree_entries(read, split.global_options, before.head)
-    after_tree = _tree_entries(read, split.global_options, after.head)
-    if before_index is None or after_index is None or before_tree is None or after_tree is None:
+def _work_tree_flags_match(read: GitRead, global_options: list[str], options: CommitOptions) -> bool:
+    if options.all_tracked and not _work_tree_matches_index(read, global_options):
         return False
-    trees = _TreeContext(before_tree, after_tree, before_index, after_index)
+    return not (
+        options.include_paths
+        and options.pathspecs
+        and not _work_tree_matches_index(read, global_options, options.pathspecs)
+    )
+
+
+def _tree_and_index_match(
+    read: GitRead, split: SplitCommand, options: CommitOptions, before: RepositorySnapshot, after: RepositorySnapshot
+) -> bool:
+    trees = _load_tree_context(read, split.global_options, before, after)
+    if trees is None:
+        return False
     if options.pathspecs and not options.include_paths:
         return _named_only_commit_matches(read, split, options, (before.head, after.head), trees)
-    if after_index != after_tree or not _staged_paths_match_commit(
+    if trees.after_index != trees.after_tree or not _staged_paths_match_commit(
         read, split.global_options, trees, after.places.way_up_to_the_work_tree or ""
     ):
         return False
-    if options.all_tracked and not _work_tree_matches_index(read, split.global_options):
+    if not _work_tree_flags_match(read, split.global_options, options):
         return False
-    if (
-        options.include_paths
-        and options.pathspecs
-        and not _work_tree_matches_index(read, split.global_options, options.pathspecs)
-    ):
-        return False
-    return options.allow_empty or options.amends or after_tree != before_tree
+    return options.allow_empty or options.amends or trees.after_tree != trees.before_tree
 
 
 def commit_landed(
@@ -335,7 +257,7 @@ def commit_landed(
 ) -> bool:
     if not after.head or after.head == before.head or not _is_on_the_same_branch_or_stays_detached(before, after):
         return False
-    options = _parse_commit_options(split.arguments)
+    options = parse_commit_options(split.arguments)
     if options.has_pathspec_from_file:
         return False
     message = read_listing(read, split.global_options, [*COMMIT_MESSAGE_READ, after.head])

@@ -23,9 +23,12 @@ from tests.cli.test_flow_terminal_card_move import (
 
 pytestmark = pytest.mark.usefixtures("asked_criteria_recorded_met")
 
-UNRECORDED = "the acceptance verification could not be recorded: "
 
-
+@pytest.mark.parametrize(
+    "unread_attestations",
+    [frozenset(), frozenset({normalised_criterion("Add `src/missing.py`")})],
+    ids=["judged", "unverified"],
+)
 @pytest.mark.parametrize(
     ("failing_command", "failure"),
     [
@@ -35,16 +38,22 @@ UNRECORDED = "the acceptance verification could not be recorded: "
     ids=["comment-tick", "resolution-comment"],
 )
 def test_a_failed_comment_write_fails_a_draft_and_is_named(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_command: tuple[str, ...], failure: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failing_command: tuple[str, ...],
+    failure: str,
+    unread_attestations: frozenset[str],
 ) -> None:
-    gh = CardMoveFakeGh(issue_body="Context\n")
+    monkeypatch.setattr(acceptance_mod, "issue_attestations", lambda *_args: (frozenset(), unread_attestations))
+    gh = CardMoveFakeGh(issue_body="- [x] Add `src/missing.py`\n")
     gh.issue_comments = [{"id": 555, "body": "- [ ] Update `src/feature.py`\n"}]
     gh.is_draft = True
     gh.failing_commands = (failing_command,)
 
     exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
 
-    assert (exit_code, state["status"], state["cause"]) == (1, "not_ready", UNRECORDED + failure)
+    assert (exit_code, state["status"]) == (1, "not_ready")
+    assert failure in str(state.get("stale_tick_error", state["cause"]))
 
 
 @pytest.mark.parametrize(

@@ -21,8 +21,12 @@ def _draft_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdicts: list[
     [
         ([], (4, "awaiting_independent_check")),
         ([CriterionVerdict("The retry count is logged", UNMET, "no log line")], (1, "not_ready")),
+        (
+            [CriterionVerdict("The retry count is logged", UNMET, "open for a person: says the log line")],
+            (1, "not_ready"),
+        ),
     ],
-    ids=["only-open-for-a-person", "one-unmet-and-one-open-for-a-person"],
+    ids=["only-open-for-a-person", "one-unmet-and-one-open-for-a-person", "unmet-with-a-reason-worded-as-open"],
 )
 def test_a_draft_fails_on_an_unmet_criterion_and_waits_on_one_that_is_open_for_a_person(
     tmp_path: Path,

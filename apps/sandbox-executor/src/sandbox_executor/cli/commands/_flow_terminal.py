@@ -14,7 +14,6 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance import (
     resolve_issue_number,
     verify_and_sync_acceptance,
 )
-from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
 from sandbox_executor.cli.commands._flow_terminal_closing import (
     hold_closing_keyword,
     post_ready_comment,
@@ -232,21 +231,6 @@ def _record_acceptance(path: str, state: dict[str, Any], acceptance: dict[str, A
     return verified_state
 
 
-def _record_card_move(adapter: GitHubAdapter, context: FlowContext, path: str, state: dict[str, Any]) -> dict[str, Any]:
-    card_move = move_card_to_in_review(adapter, context)
-    if card_move.get("error"):
-        print(
-            f"WARNING: Failed to move issue #{card_move.get('issue_number')} card to In review: {card_move['error']}",
-            file=sys.stderr,
-        )
-    # why: flows without a linked issue omit card_move from state just like acceptance_verification
-    if card_move.get("reason") == "no_linked_issue":
-        return state
-    updated = {**state, "card_move": card_move}
-    _write_state_file(path, updated)
-    return updated
-
-
 def _not_ready_after_ready_gate(path: str, state: dict[str, Any], cause: str) -> int:
     next_action = f"clear the cause and rerun holon flow: {cause}"
     _write_state_file(path, {**state, "status": "not_ready", "cause": cause, "next_action": next_action})
@@ -291,7 +275,6 @@ def _finish_ready_gate(
             print(f"WARNING: {withdrawal_error} on PR {verdict.pr_number}", file=sys.stderr)
             state = {**state, "ready_withdrawal_error": withdrawal_error}
         return _not_ready_after_ready_gate(path, state, restore_error)
-    state = _record_card_move(adapter, context, path, state)
     _notify_calibrated(context, verdict)
     return 0
 

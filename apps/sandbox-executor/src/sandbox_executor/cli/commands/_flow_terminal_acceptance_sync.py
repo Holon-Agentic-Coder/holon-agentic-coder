@@ -165,7 +165,7 @@ def _record_with_section(target: SyncTarget, evaluated: list[dict[str, Any]], se
 def with_stale_tick_failure(result: dict[str, Any], failure: str | None) -> dict[str, Any]:
     if failure is None:
         return result
-    return {**acceptance_record_failed_result(result, failure), STALE_TICK_ERROR: failure}
+    return {**result, STALE_TICK_ERROR: failure, "write_failed": True}
 
 
 def _record_unverified(target: SyncTarget, evaluated: list[dict[str, Any]]) -> str | None:

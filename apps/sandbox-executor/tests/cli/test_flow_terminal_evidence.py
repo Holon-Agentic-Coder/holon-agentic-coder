@@ -567,7 +567,7 @@ def test_numbered_items_in_a_comment_are_ticked_when_met_and_named_when_unmet(
     assert gh.issue_comments[0]["body"] == "1) [x] Update `src/feature.py`\n2) [ ] Add `src/missing.py`\n"
     assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
     assert "- Add `src/missing.py`: this pull request cannot meet it" in gh.issue_body
-    assert state["card_move"]["moved"] is True
+    assert "card_move" not in state
 
 
 @pytest.mark.parametrize(
@@ -620,7 +620,7 @@ def test_a_tick_met_by_a_merged_earlier_pull_request_stays_met_on_a_later_one(
 
     assert ["gh", "pr", "view", "41", "--json", "state"] in gh.calls
     assert exit_code == (0 if moved else 4)
-    assert ("card_move" in state) is moved
+    assert "card_move" not in state
     reason_by_merged_state = {"41": ATTESTED_REASON, "": "the rollout is not in this diff"}
     if moved:
         assert state["acceptance_verification"]["boxes"][0]["reason"] == reason_by_merged_state["".join(merged)]
@@ -652,7 +652,7 @@ def test_a_failed_merged_state_read_leaves_a_ticked_path_criterion_unverified(
     exit_code, state = _gate_run(tmp_path, monkeypatch, gh)
 
     assert exit_code == (0 if moved else 4)
-    assert ("card_move" in state) is moved
+    assert "card_move" not in state
     assert state["acceptance_verification"]["boxes"][0]["reason"] == reason
     if not moved:
         assert state["status"] == "awaiting_independent_check" and gh.mutations == []
@@ -697,7 +697,7 @@ def test_an_attested_item_is_reported_as_attested_and_not_as_verified_at_the_cur
 
     exit_code, state = _gate_run(tmp_path, monkeypatch, gh)
 
-    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert exit_code == 0 and "card_move" not in state
     resolution = gh.issue_comments[-1]["body"]
     assert resolution.startswith(
         f"**All acceptance criteria met** — 1 verified against PR #42 at head `abc1234`; 1 {note}.\n"
@@ -778,8 +778,7 @@ def test_a_named_file_missing_from_the_diff_still_moves_a_partly_met_card_and_ke
     exit_code, state = _gate_run(tmp_path, monkeypatch, gh)
 
     assert exit_code == 0
-    assert len(gh.mutations) == 1 and "option=opt_in_review" in gh.mutations[0]
-    assert state["card_move"] == {"moved": True, "issue_number": 1843, "column": "In review"}
+    assert gh.mutations == [] and "card_move" not in state
     assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
     assert (
         "- Reads `src/config.yaml` and updates it: this pull request cannot meet it"

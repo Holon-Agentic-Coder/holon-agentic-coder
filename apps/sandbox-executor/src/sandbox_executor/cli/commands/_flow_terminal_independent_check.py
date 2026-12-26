@@ -36,6 +36,8 @@ def verdict_status(verdict: TerminalVerdict) -> tuple[str, str]:
 
 
 def _only_unchecked(acceptance: dict[str, Any]) -> bool:
+    if acceptance.get("write_failed"):
+        return False
     error = acceptance.get("error")
     if error == ACCEPTANCE_CRITERIA_NOT_PARSED:
         return True

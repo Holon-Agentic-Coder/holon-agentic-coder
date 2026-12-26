@@ -57,9 +57,6 @@ from sandbox_executor.flow.issue_criteria import (
 from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
 from sandbox_executor.redaction import redact_agent_secrets
 
-# why: _flow_terminal_card_move still imports the old private name.
-_resolve_issue_number = resolve_issue_number
-
 
 @dataclass(frozen=True)
 class _EvaluatedIssue:

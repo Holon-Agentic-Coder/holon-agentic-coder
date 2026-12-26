@@ -342,7 +342,7 @@ def test_every_unmet_criterion_is_reported_unmet_by_the_loop_and_the_terminal_ga
 
     exit_code, state, gh = replay_gate(tmp_path, monkeypatch, replay, record)
 
-    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert exit_code == 0 and "card_move" not in state
     boxes = state["acceptance_verification"]["boxes"]
     for number, reason in replay.unmet.items():
         assert (boxes[number - 1]["met"], boxes[number - 1]["reason"]) == (False, reason)
@@ -650,7 +650,7 @@ def test_each_unmet_row_of_the_resolution_comment_names_its_reason_and_where_it_
 
     exit_code, state = _gate(monkeypatch, tmp_path, gh, _recorded_context(tmp_path, "abc1234", verdicts))
 
-    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert exit_code == 0 and "card_move" not in state
     unmet_rows = [row for row in gh.issue_comments[0]["body"].splitlines() if row.startswith("- unmet: ")]
     assert unmet_rows == [
         f"- unmet: {regressed} (no totals row); to be delivered in a follow-up slice of #1843",

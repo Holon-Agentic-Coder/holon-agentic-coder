@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
 from sandbox_executor.calibration_rows import (
     INFRASTRUCTURE_FAILURE_PATTERNS,
     is_infrastructure_failure,
@@ -13,6 +15,9 @@ from sandbox_executor.provider_limits import limit_scope_in_text
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _LEDGER_PATH = _REPO_ROOT / "holon-knowledge" / "ledger" / "executions.jsonl"
 _FAILURE_TEXT_FIELDS = ("summary", "error", "failure_reason")
+# why: the ledger keeps growing, and a row stored after this instant is not this comparison's to judge.
+_LEDGER_CUT_OFF = datetime(2026, 12, 25, tzinfo=UTC)
+_RESOLVER_TAIL = "Review Loop halted: resolver failed: Resolver agent exited with code 1; output tail: "
 
 _REAL_STORED_LIMIT_ROWS: dict[str, str] = {
     "REV-1794893314-d27bc56e-claude-agent": "resolver session limit",
@@ -38,6 +43,13 @@ def _pre_change_is_infrastructure_failure(record: dict[str, Any]) -> bool:
     if limit_scope_in_text(text) is not None:
         return True
     return any(pattern.search(text) for pattern in INFRASTRUCTURE_FAILURE_PATTERNS)
+
+
+def _stored_by_the_cut_off(row: dict[str, Any]) -> bool:
+    created_at = str(row.get("created_at") or "")
+    if not created_at:
+        return False
+    return datetime.fromisoformat(created_at.replace("Z", "+00:00")) <= _LEDGER_CUT_OFF
 
 
 def _load_ledger_rows() -> list[dict[str, Any]]:
@@ -77,7 +89,8 @@ def test_real_stored_limit_rows_stay_infrastructure_failures() -> None:
 
 
 def test_stored_ledger_classification_diff_names_every_changed_row() -> None:
-    rows = _load_ledger_rows()
+    rows = [row for row in _load_ledger_rows() if _stored_by_the_cut_off(row)]
+    assert len(rows) > 30000
     changed_to_delivery: list[tuple[str, bool, bool, str]] = []
     changed_to_infra: list[tuple[str, bool, bool, str]] = []
 
@@ -102,3 +115,63 @@ def test_stored_ledger_classification_diff_names_every_changed_row() -> None:
         )
 
     assert changed_to_infra == [], f"unexpected rows transitioned delivery->infra: {changed_to_infra}"
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "assertion: expected 'code 1 (quota)' got None",
+        "3 tests failed in test_github_rate_limit_wait.py",
+        "flow/limit_wait.py raises TypeError",
+        "review: the message You've hit your session limit is not tested",
+    ],
+)
+def test_quoted_engine_cause_and_limit_test_summaries_stay_delivery_failures(summary: str) -> None:
+    assert not is_infrastructure_failure({"summary": summary})
+
+
+@pytest.mark.parametrize(
+    "engine_cause",
+    [
+        "Stage calibrate parked_quota: claude-agent / claude-fable-5-2 is out of quota; no reset time.",
+        "Usage limit: claude-agent / claude-fable-5-2 is out of quota on stage calibrate (resets 2026-12-01T06:21:00Z)",
+        "PR create failed for 'a-branch/_': GraphQL: API rate limit already exceeded for user ID 1.",
+        "Plan execution failed with exit code 1 (quota (resets 2026-12-01T06:40Z): account-wide)",
+        f"{_RESOLVER_TAIL}You've hit your session limit \u00b7 resets 8:40am (UTC)",
+    ],
+)
+@pytest.mark.parametrize("field", _FAILURE_TEXT_FIELDS)
+def test_an_engine_cause_is_a_limit_stop_and_a_quote_of_it_is_a_delivery_failure(field: str, engine_cause: str) -> None:
+    assert is_infrastructure_failure({field: f"Review Loop halted without consensus: {engine_cause}"})
+    assert not is_infrastructure_failure({field: f'review: the summary "{engine_cause}" is asserted by no test'})
+    assert not is_infrastructure_failure({field: f"review: the summary `{engine_cause}` is asserted by no test"})
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "You've hit your session limit \u00b7 resets 8:40am (UTC)",
+        "You've hit your session limit \u00b7 resets 8:40am (UTC); not approved: reviewer 2 final verdict CHANGES",
+        "You've hit your org's monthly spend limit \u00b7 ask your admin; final verdicts: Reviewer 1 APPROVED (0/0/0)",
+        "root agent idle\nerror: Individual quota reached. Please upgrade your subscription. Resets in 1h47m1s.",
+        'error: Individual quota reached.\nAGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429)","error_code":429}'
+        "; final verdicts: no reviewer returned a verdict",
+    ],
+)
+def test_a_resolver_tail_that_ends_on_a_limit_is_an_infrastructure_failure(tail: str) -> None:
+    assert is_infrastructure_failure({"summary": f"{_RESOLVER_TAIL}{tail}"})
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "3 tests failed in test_github_rate_limit_wait.py",
+        "3 tests failed in test_github_rate_limit_wait.py; not approved: reviewer 1 final verdict CHANGES_REQUESTED",
+        "flow/limit_wait.py raises TypeError",
+        'assert "You\'ve hit your session limit" in message; final verdicts: no reviewer returned a verdict',
+        "You've hit your session limit \u00b7 resets 8:40am (UTC)\nTraceback (most recent call last):\nTypeError: boom",
+        "TypeError: boom; final verdicts: the reviewer quoted You've hit your session limit",
+    ],
+)
+def test_a_resolver_tail_that_only_mentions_a_limit_is_a_delivery_failure(tail: str) -> None:
+    assert not is_infrastructure_failure({"summary": f"{_RESOLVER_TAIL}{tail}"})

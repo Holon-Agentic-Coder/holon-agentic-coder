@@ -30,6 +30,9 @@ _UTC_RESET_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%MZ"
 _ANTHROPIC_TOKEN_RE = re.compile(r"sk-ant-[A-Za-z0-9_\-]*")
 _AUTH_STATUSES = {PreflightStatus.NOT_LOGGED_IN, PreflightStatus.EXPIRED_KEY}
 ACCOUNT_WIDE_MARKER = "account-wide"
+# why: a decoded turn ends its error text with the runner's error result: the result text, which is then the reply
+# why: as well, or a bare subtype such as error_max_turns, which states no message and must not hide the line above.
+_BARE_SUBTYPE_LINE_RE = re.compile(r"(?:^|\n)error_[a-z_]+\s*\Z")
 
 
 class FailureCause(enum.StrEnum):
@@ -58,6 +61,15 @@ def redacted_excerpt(stderr: str, stdout: str, limit: int = EXCERPT_CHARS) -> st
     return "\n".join(excerpt_lines)[-limit:]
 
 
+def _runner_error_and_error_text(result: TurnResult) -> tuple[str | None, str]:
+    decoded = decode_claude_json_output(result.stdout)
+    if decoded is not None:
+        return decoded.stated_error, result.stderr
+    error_text = _BARE_SUBTYPE_LINE_RE.sub("", result.stderr or "")
+    reply = (result.stdout or "").strip()
+    return (reply if reply and error_text.rstrip().endswith(reply) else None), error_text
+
+
 def classify_failure(result: TurnResult, now: datetime) -> ReviewerFailure:
     excerpt = redacted_excerpt(result.stderr, result.stdout)
     if result.breach is not None:
@@ -68,9 +80,8 @@ def classify_failure(result: TurnResult, now: datetime) -> ReviewerFailure:
     # why: that only mentions a sign-in must not hide a limit stop, so the whole excerpt is asked after the limit.
     if matching_statuses(last_lines(result.stderr)) & _AUTH_STATUSES:
         return ReviewerFailure(FailureCause.AUTHENTICATION, excerpt)
-    decoded = decode_claude_json_output(result.stdout)
-    runner_error = decoded.error if decoded is not None else None
-    limit_stop = limit_stop_of_turn(result.returncode, result.stderr, result.stdout, now, runner_error=runner_error)
+    runner_error, error_text = _runner_error_and_error_text(result)
+    limit_stop = limit_stop_of_turn(result.returncode, error_text, result.stdout, now, runner_error=runner_error)
     if limit_stop is not None:
         reset_at = limit_stop.reset_at
         wait_seconds = (reset_at - now).total_seconds() if reset_at else None

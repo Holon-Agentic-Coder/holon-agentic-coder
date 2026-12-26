@@ -17,7 +17,7 @@ from sandbox_executor.calibration import CalibrationFormatError, CalibrationSelf
 from sandbox_executor.ledger import LedgerRewriteError
 from sandbox_executor.preflight import PreflightStatus
 from sandbox_executor.preflight_output import matching_statuses
-from sandbox_executor.provider_limits import limit_stop_in_error_text
+from sandbox_executor.provider_limits import limit_stop_of_turn
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_failure import FailureCause, ReviewerFailure, quota_wait_seconds, wait_ceiling
 
@@ -116,7 +116,9 @@ def classify_calibrate_error(exc: Exception, now: datetime, ceiling: float) -> C
     text = str(exc)
     if matching_statuses(text) & _AUTH_STATUSES:
         return CalibrateFailure(RetryKind.PERMANENT, cause)
-    limit_stop = limit_stop_in_error_text(text, now)
+    # why: an exception text is judged as a failed turn's error output, so a quoted limit sentence or a branch name
+    # why: that names a limit decides nothing.
+    limit_stop = limit_stop_of_turn(1, text, "", now)
     if limit_stop is not None:
         return _classify_limit_stop(limit_stop, cause, now, ceiling)
     if detect_api_error(text) or _OVERLOADED_RE.search(text):

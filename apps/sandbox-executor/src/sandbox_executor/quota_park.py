@@ -22,8 +22,10 @@ CALIBRATE_STAGE = "calibrate"
 RESUME_MARGIN = timedelta(seconds=60)
 RECORD_TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 RENDERED_RESET_FORMAT = "%Y-%m-%dT%H:%MZ"
+# why: the engine renders a limit stop behind its own exit sentence; the same parenthesis elsewhere is a mention.
 _RENDERED_QUOTA_CAUSE = re.compile(
-    r"code -?\d+ \(quota(?: \((?:resets (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)|unknown timezone: ([^)]+))\))?[):]"
+    r"\b(?:exited with|exit) code -?\d+ "
+    r"\(quota(?: \((?:resets (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)|unknown timezone: ([^)]+))\))?[):]"
 )
 
 

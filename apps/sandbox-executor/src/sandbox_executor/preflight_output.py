@@ -72,7 +72,9 @@ def _probe_runner_error(output: str, stdout: Any) -> str | None:
     return extract_claude_error(candidate)
 
 
-def classify_probe_output(exit_code: int | None, output: str, *, stdout: Any = None) -> PreflightStatus:
+def classify_probe_output(
+    exit_code: int | None, output: str, *, stdout: Any = None, stderr: Any = None
+) -> PreflightStatus:
     from sandbox_executor.launcher import image_presence
 
     text = output or ""
@@ -80,7 +82,9 @@ def classify_probe_output(exit_code: int | None, output: str, *, stdout: Any = N
         return PreflightStatus.IMAGE_MISSING
     if exit_code == 0 and _EXPECTED_REPLY_RE.search(text):
         return PreflightStatus.OK
-    if limit_scope_of_probe(exit_code, text, runner_error=_probe_runner_error(text, stdout)) is not None:
+    # why: each stream ends with its own last word, so the error stream's final line is asked before the reply's.
+    streams = (text,) if stdout is None and stderr is None else (_decode(stderr), _decode(stdout))
+    if limit_scope_of_probe(exit_code, *streams, runner_error=_probe_runner_error(text, stdout)) is not None:
         return PreflightStatus.QUOTA_EXHAUSTED
     for status, pattern in _CREDENTIAL_PATTERNS:
         if pattern.search(text):

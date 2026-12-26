@@ -5,7 +5,6 @@ from typing import Any
 
 from sandbox_executor.flow.calibrate_retry import CalibrateFailure
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.provider_limits import named_limit
 from sandbox_executor.quota_park import ExhaustedRunner, QuotaStop
 from sandbox_executor.quota_step_down import PAYLOAD_KEY, step_down_for_quota
 
@@ -15,15 +14,10 @@ _STEP_DOWNS_KEY = PAYLOAD_KEY
 def _step_down_calibration_model(context: FlowContext, failure: CalibrateFailure) -> str | None:
     if not context.model:
         return None
-    now = datetime.now(UTC)
-    if failure.reset_at is not None or failure.account_wide or failure.unknown_zone is not None:
-        stop = QuotaStop(
-            reset_at=failure.reset_at, account_wide=failure.account_wide, unknown_zone=failure.unknown_zone
-        )
-    else:
-        named = named_limit(failure.cause, now)
-        stop = QuotaStop(reset_at=named.reset_at, account_wide=named.account_wide, unknown_zone=named.unknown_zone)
-    record = step_down_for_quota(context, ExhaustedRunner(context.agent, context.model), stop, now=now)
+    # why: the failure was classified from the final error line; its whole cause may quote another limit sentence.
+    stop = QuotaStop(reset_at=failure.reset_at, account_wide=failure.account_wide, unknown_zone=failure.unknown_zone)
+    runner = ExhaustedRunner(context.agent, context.model)
+    record = step_down_for_quota(context, runner, stop, now=datetime.now(UTC))
     if record is None:
         return None
     vars(context).setdefault(_STEP_DOWNS_KEY, []).append(record)

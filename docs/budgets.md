@@ -251,11 +251,12 @@ The record is written when:
   `Plan execution failed with exit code <n>`.
 - Stage 4 fails and at least one final reviewer verdict failed on a quota. The reviewer with the latest named reset is
   recorded; when no quota-failed reviewer names a reset, the first one is recorded.
-
 - Stage 5 fails or waits on an account limit: with a named reset inside `HOLON_LIMIT_WAIT_MAX_SECONDS` it records
   `quota_park`, waits once and resumes calibration without adding a duplicate ledger row or commit; beyond that window,
   or with no readable reset, it halts with `quota_park` and `limit_wait` markers (exiting with code `3` when beyond the
-  window) so `--checkpoint ... --from-stage calibrate` can resume it.
+  window) so `--checkpoint ... --from-stage calibrate` can resume it. When the stopped attempt left a report change or a
+  new `/calibrated` commit, a retry could write it twice, so the stage halts without waiting and its `limit_wait` status
+  is `unsafe_retry`. The wait does not count against the stage budget.
 
 The record is stored under the key `quota_park` in the payload of the failed stage result, which is saved in the flow
 checkpoint. The stage also logs one line containing `parked_quota`, the exhausted runner and model and the resume time.
@@ -268,16 +269,24 @@ checkpoint. The stage also logs one line containing `parked_quota`, the exhauste
 | `exhausted_model` | the model of that runner                                               |
 | `reset_at`        | the named reset time, known to the minute; null when no reset is named |
 | `resume_after`    | `reset_at` plus 60 seconds; null when no reset is named                |
+| `unknown_zone`    | the zone as written; present only when the zone could not be read      |
 | `recorded_at`     | when the stage recorded the stop                                       |
 
 Every time is a UTC string in the form `YYYY-MM-DDTHH:MM:SSZ`. A null `reset_at` tells a named reset apart from true
 exhaustion. When `resume_after` lies within `HOLON_LIMIT_WAIT_MAX_SECONDS`, the flow logs a `Usage limit:` line, waits
-once for that reset and re-runs the stopped stage on the same runner and model. When no reset is named, the reset lies
-beyond the window, or the same reset stops the stage again after the wait, the stage status stays failed and the flow
-halts with a `Usage limit:` line that says which of the three it was and how to resume; a reset beyond the window exits
-with code `3`. A resume re-runs the stopped stage on the model the flow last stepped down to unless `--model` overrides
-it. Only the cause the engine itself rendered is read, so a provider message the classifier does not recognise records
-nothing.
+once for that reset and re-runs the stopped stage on the same runner and model. Otherwise the stage status stays failed
+and the flow halts with a `Usage limit:` line that names the cause and how to resume. The `limit_wait` marker in the
+stage payload carries the matching status:
+
+| `limit_wait` status | the flow halts because                                                               |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `no_reset_time`     | the limit names no reset time, or names one in a time zone that could not be read    |
+| `beyond_window`     | the reset lies beyond the window; the flow exits with code `3`                       |
+| `repeated_reset`    | the same reset stopped the stage again after the wait                                |
+| `unsafe_retry`      | the calibration attempt left a report change or a new `/calibrated` commit (Stage 5) |
+
+A resume re-runs the stopped stage on the model the flow last stepped down to unless `--model` overrides it. Only the
+cause the engine itself rendered is read, so a provider message the classifier does not recognise records nothing.
 
 ## Quota step-down
 

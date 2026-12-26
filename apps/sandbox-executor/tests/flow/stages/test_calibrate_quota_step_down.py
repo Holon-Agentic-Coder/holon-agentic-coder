@@ -92,7 +92,7 @@ def _step_down_after_quota(
     text: str = QUOTA_WITH_RESET, model: str = "claude-opus-5-5"
 ) -> tuple[FlowContext, str | None]:
     context = FlowContext(repo_dir=".", agent="claude-agent", model=model, execution_branch=EXECUTION_BRANCH)
-    failure = CalibrateFailure(RetryKind.PERMANENT, text, quota_exhausted=True)
+    failure = classify_calibrate_error(RuntimeError(text), datetime.now(UTC), CEILING)
     return context, _step_down_calibration_model(context, failure)
 
 
@@ -233,6 +233,13 @@ def test_the_adapter_does_not_step_down_an_account_wide_quota(home):
 
     assert replacement is None
     assert context.model == "claude-opus-5-5"
+
+
+def test_an_account_limit_quoted_beside_a_model_limit_does_not_stop_the_step_down(home):
+    context, replacement = _step_down_after_quota(f"the test output quotes {SESSION_LIMIT}\n{FABLE_LIMIT}")
+
+    assert replacement == NEXT_RUNG
+    assert vars(context)[_STEP_DOWNS_KEY][0]["reset_at"] is None
 
 
 def test_a_quota_without_a_reset_still_steps_down(home):

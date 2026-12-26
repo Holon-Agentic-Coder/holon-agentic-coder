@@ -35,6 +35,24 @@ NOW = datetime(2026, 12, 26, 2, 0, tzinfo=UTC)
         ("resets 09:00 on Monday AEDT", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
         ("resets 9am Monday (AEDT)", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
         ("resets 9am on Mon +10:00", datetime(2026, 12, 27, 23, 0, tzinfo=UTC)),
+        ("resets 9am UTC +10", datetime(2026, 12, 26, 23, 0, tzinfo=UTC)),
+        ("resets 9am GMT + 5:30", datetime(2026, 12, 26, 3, 30, tzinfo=UTC)),
+        ("resets 9am UTC+5.5", datetime(2026, 12, 26, 3, 30, tzinfo=UTC)),
+        ("resets 9am india standard time", datetime(2026, 12, 26, 3, 30, tzinfo=UTC)),
+        ("resets 9am (india standard time)", datetime(2026, 12, 26, 3, 30, tzinfo=UTC)),
+        ("resets 9am Australian eastern daylight time", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am europe/berlin", datetime(2026, 12, 26, 8, 0, tzinfo=UTC)),
+        ("resets 9am (europe/berlin)", datetime(2026, 12, 26, 8, 0, tzinfo=UTC)),
+        ("resets 9am (Etc/GMT+5)", datetime(2026, 12, 26, 14, 0, tzinfo=UTC)),
+        ("resets 9am Pst", datetime(2026, 12, 26, 17, 0, tzinfo=UTC)),
+        ("resets 9amPST", datetime(2026, 12, 26, 17, 0, tzinfo=UTC)),
+        ("resets 9 a.m. AEDT", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9 p.m. UTC", datetime(2026, 12, 26, 21, 0, tzinfo=UTC)),
+        ("resets 9am - 05:00", datetime(2026, 12, 26, 14, 0, tzinfo=UTC)),
+        ("resets 9am \u221205:00", datetime(2026, 12, 26, 14, 0, tzinfo=UTC)),
+        ("resets 9am daily AEDT", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am on Dec 28 AEDT", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
+        ("resets 9am next Monday AEDT", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
     ],
 )
 def test_written_zone_offset_iso_and_post_clock_weekday_forms(text, expected_reset):
@@ -60,6 +78,27 @@ def test_written_zone_offset_iso_and_post_clock_weekday_forms(text, expected_res
         ("resets 2026-12-28T09:00 IST", "IST"),
         ("resets 2026-12-28T09:00 (Unknown Zone)", "Unknown Zone"),
         ("resets 09:00 on Monday IST", "IST"),
+        ("resets 9am Ist", "Ist"),
+        ("resets 9am Cst", "Cst"),
+        ("resets 9amIST", "IST"),
+        ("resets 9am - IST", "IST"),
+        ("resets 9am \u2013 IST", "IST"),
+        ("resets 9am [IST]", "IST"),
+        ("resets 9am in IST", "IST"),
+        ("resets 9am tomorrow IST", "IST"),
+        ("resets Dec 28, 9am IST", "IST"),
+        ("resets 9am MSK", "MSK"),
+        ("resets 9am local time", "local time"),
+        ("resets 9am (mars/olympus)", "mars/olympus"),
+        ("resets 9am msk", "msk"),
+        ("resets 9am, Msk", "Msk"),
+        ("resets 9am - brt", "brt"),
+        ("resets 9am et", "et"),
+        ("resets 9am pt.", "pt"),
+        ("resets 9am Pacific", "Pacific"),
+        ("resets 9am in Kolkata", "Kolkata"),
+        ("resets 9am US Eastern", "US Eastern"),
+        ("resets 2026-12-28T09:00 msk", "msk"),
     ],
 )
 def test_unknown_or_ambiguous_zone_forms_never_default_to_utc(text, expected_unknown):
@@ -75,6 +114,15 @@ def test_unknown_or_ambiguous_zone_forms_never_default_to_utc(text, expected_unk
         "resets 9am tomorrow",
         "resets 9am please retry later",
         "resets 9am, try again later",
+        "resets 9am HTTP 429",
+        "resets 9am POST /v1/messages",
+        "resets 9am ALERT",
+        "resets 9am OK",
+        "resets 9am THEN retry",
+        "resets 9am every time",
+        "resets 9am next time you login",
+        "resets 9am - retrying",
+        "resets 9am daily",
     ],
 )
 def test_trailing_lowercase_prose_words_are_not_misread_as_unknown_zones(text):
@@ -108,3 +156,41 @@ def test_leading_log_iso_timestamp_with_log_level_and_no_reset_is_not_unknown_zo
     detail = parse_reset_time_detail("2026-12-26T01:00:00 ERROR: You've hit your monthly spend limit", NOW)
 
     assert detail == ResetTime(reset_at=None, unknown_zone=None)
+
+
+def test_a_zone_this_machine_may_not_know_is_resolved_or_reported_but_never_read_as_utc():
+    detail = parse_reset_time_detail("resets 9am EST5EDT", NOW)
+
+    assert detail in (
+        ResetTime(reset_at=datetime(2026, 12, 26, 14, 0, tzinfo=UTC)),
+        ResetTime(reset_at=None, unknown_zone="EST5EDT"),
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2026-12-26T01:00:00 HTTP 500 from upstream",
+        "2026-12-26T01:00:00 POST /v1/messages failed",
+        "2026-12-26T01:00:00 ALERT disk is full",
+        "2026-12-26T01:00:00 OK",
+        "2026-12-26 01:00:00 [ERROR] request failed",
+        "12:30 HTTP 429 Too Many Requests",
+        "at 12:30 POST /v1/messages returned 429",
+    ],
+)
+def test_an_upper_case_word_after_a_stamp_that_names_no_reset_is_not_an_unknown_zone(text):
+    assert parse_reset_time_detail(text, NOW) == ResetTime(reset_at=None, unknown_zone=None)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "You've hit your session limit - resets 5:40pm\nERROR: request failed",
+        "You've hit your session limit - resets 5:40pm\n(INFO) retrying",
+    ],
+)
+def test_uppercase_token_on_following_line_is_not_parsed_as_timezone(text):
+    detail = parse_reset_time_detail(text, NOW)
+
+    assert detail == ResetTime(reset_at=datetime(2026, 12, 26, 17, 40, tzinfo=UTC), unknown_zone=None)

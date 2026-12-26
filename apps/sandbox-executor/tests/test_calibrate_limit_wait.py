@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.budgets import StageTimer, active_stage_timer
 from sandbox_executor.flow import FlowContext, StageStatus, run_calibrate_stage
 from sandbox_executor.flow.limit_wait import (
     BEYOND_WINDOW,
@@ -105,6 +106,76 @@ def test_account_limit_inside_window_waits_and_resumes_without_duplicates(
     rows = _ledger_rows(tmp_path)
     assert len(rows) == 1
     assert "ACT-RECON-1" in rows[0]
+
+
+def test_the_wait_for_an_account_reset_leaves_the_stage_budget_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _setup_context(tmp_path)
+    monotonic_seconds = 0.0
+    remaining_before_the_wait: list[float | None] = []
+
+    def advance_the_clock(seconds: float) -> None:
+        nonlocal monotonic_seconds
+        remaining_before_the_wait.append(timer.remaining())
+        monotonic_seconds += seconds
+
+    timer = StageTimer("calibrate", 600, clock=lambda: monotonic_seconds)
+    monkeypatch.setattr(
+        calibrate_limit_wait, "_DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=advance_the_clock)
+    )
+    calls = 0
+
+    def fake_run_calibrate(**_kwargs: Any) -> _FakeReport:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("You've hit your session limit - resets in 20 minutes")
+        return _write_calibration_report(tmp_path)
+
+    patch_stage5_calibration(monkeypatch, fake_run_calibrate, lambda *a, **k: [])
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=3600)), active_stage_timer(timer):
+        result = run_calibrate_stage(ctx)
+
+    assert result.status == StageStatus.SUCCESS
+    assert monotonic_seconds == pytest.approx(1260.0)
+    assert remaining_before_the_wait == [600]
+    assert timer.remaining() == 600
+    assert not timer.breached()
+
+
+@pytest.mark.parametrize(
+    "error_message",
+    [
+        "review: the message You've hit your session limit - resets in 20 minutes is not tested",
+        'assertion failed: expected "You\'ve hit your session limit - resets in 20 minutes"',
+        "You've hit your session limit - resets in 20 minutes\nTypeError: report is None",
+        "git push failed for 'I-9-hac-usage-limit-rule/P-9-weekly-limit/E-9/_': remote rejected",
+        "fatal: couldn't find remote ref I-9-hac-usage-limit-rule",
+    ],
+)
+def test_a_calibration_error_that_only_mentions_a_limit_neither_waits_nor_parks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_message: str
+) -> None:
+    ctx = _setup_context(tmp_path)
+    sleeps: list[float] = []
+    monkeypatch.setattr(calibrate_limit_wait, "_DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
+    calls = 0
+
+    def fake_run_calibrate(**_kwargs: Any) -> _FakeReport:
+        nonlocal calls
+        calls += 1
+        raise RuntimeError(error_message)
+
+    patch_stage5_calibration(monkeypatch, fake_run_calibrate, lambda *a, **k: [])
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=3600)):
+        failed = run_calibrate_stage(ctx)
+
+    assert failed.status == StageStatus.FAILED
+    assert calls == 1
+    assert sleeps == []
+    assert QUOTA_PARK_KEY not in failed.payload
+    assert LIMIT_WAIT_KEY not in failed.payload
 
 
 def test_account_limit_beyond_window_halts_with_exit_code_3_and_can_resume(

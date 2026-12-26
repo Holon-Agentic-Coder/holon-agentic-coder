@@ -14,7 +14,6 @@ from sandbox_executor.provider_limits import (
     limit_scope,
     limit_scope_in_text,
     limit_scope_of_probe,
-    limit_stop_in_error_text,
     limit_stop_of_turn,
     named_limit,
     parse_reset_time,
@@ -93,20 +92,6 @@ def test_an_unreadable_zone_reports_unknown_and_no_reset_time():
     assert detail.reset_at is None
     assert detail.unknown_zone == "Mars/Olympus_Mons"
     assert parse_reset_time("You've hit your session limit - resets 5:40pm (Mars/Olympus_Mons)", NOW) is None
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "You've hit your session limit - resets 5:40pm\nERROR: request failed",
-        "You've hit your session limit - resets 5:40pm\n(INFO) retrying",
-    ],
-)
-def test_uppercase_token_on_following_line_is_not_parsed_as_timezone(text):
-    detail = provider_limits.parse_reset_time_detail(text, NOW)
-
-    assert detail.unknown_zone is None
-    assert detail.reset_at == datetime(2026, 12, 1, 17, 40, tzinfo=UTC)
 
 
 def test_a_dated_reset_already_past_this_year_is_next_year():
@@ -257,9 +242,9 @@ def test_scope_rule(text, expected):
 def test_stored_failure_text_is_read_without_a_wording_gate():
     stored = "error: Individual quota reached\nResets in 30m"
 
-    assert limit_stop_in_error_text(stored, NOW) is None
+    assert limit_stop_of_turn(1, stored, "", NOW) is None
     assert named_limit(stored, NOW) == LimitVerdict(LimitScope.ACCOUNT, NOW + timedelta(minutes=30))
-    assert limit_stop_in_error_text(SESSION_LIMIT, NOW) == named_limit(SESSION_LIMIT, NOW)
+    assert limit_stop_of_turn(1, SESSION_LIMIT, "", NOW) == named_limit(SESSION_LIMIT, NOW)
 
 
 @pytest.mark.parametrize(
@@ -296,7 +281,7 @@ def test_every_family_on_the_claude_ladder_is_a_known_model_family():
     for model in ladder:
         family = model.split("-")[1]
         assert family in CLAUDE_MODEL_FAMILIES
-        assert limit_stop_in_error_text(f"You've hit your {family.capitalize()} limit", NOW) == LimitVerdict(
+        assert limit_stop_of_turn(1, f"You've hit your {family.capitalize()} limit", "", NOW) == LimitVerdict(
             LimitScope.MODEL
         )
 

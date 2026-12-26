@@ -258,3 +258,136 @@ def test_quoted_json_error_in_assertion_output_is_not_a_limit() -> None:
     quoted = 'AssertionError: expected \'{"error":"RESOURCE_EXHAUSTED","error_code":429}\' got None'
     assert limit_stop_of_turn(1, quoted, "", NOW) is None
     assert limit_scope_of_probe(1, quoted) is None
+
+
+@pytest.mark.parametrize(
+    "review_text",
+    [
+        f"review: the message {ACCOUNT_LIMIT_MSG} is not tested",
+        f"The reviewer noted that {MODEL_LIMIT_MSG}",
+        "FAILED tests/test_github_rate_limit_wait.py::test_wait - assert 429 == 200",
+        "the test for HTTP 429 Too Many Requests is missing",
+        f"Error: tool execution failed\n{ACCOUNT_LIMIT_MSG}",
+        f"Review of the change\n{MODEL_LIMIT_MSG}",
+        "AssertionError: You've hit your session limit",
+        "- You've hit your session limit",
+        "+ You've hit your session limit",
+        "> You've hit your session limit",
+        "E   You've hit your session limit",
+        "error: src/rate_limit.py: patch does not apply",
+        "Error: rate_limit_wait failed",
+        "Error: the rate limit test fails",
+        "Error: rate limit handling is wrong",
+        "Error: usage limit parser raises TypeError",
+        "Error: this rate limit is not covered by a test",
+        "You've hit your session limit is asserted twice",
+    ],
+)
+def test_unquoted_review_text_in_the_error_result_or_final_error_line_is_not_a_limit(review_text: str) -> None:
+    stdout = _claude_result_json(is_error=True, result=review_text)
+    decoded_turn = TurnResult(1, stdout=review_text, stderr=f"warning: cleanup failed\n{review_text}")
+    opening_line = review_text.splitlines()[0]
+
+    assert classify_failure(TurnResult(1, stdout=stdout, stderr=""), NOW).cause is FailureCause.OTHER
+    assert classify_failure(decoded_turn, NOW).cause is FailureCause.OTHER
+    assert classify_probe_output(1, stdout, stdout=stdout) is PreflightStatus.UNKNOWN
+    assert limit_stop_of_turn(1, opening_line, "", NOW) is None
+    assert limit_scope_of_probe(1, opening_line) is None
+
+
+@pytest.mark.parametrize(
+    ("line", "expected_scope"),
+    [
+        ("API Error: Request was rejected: 429 rate limit", LimitScope.UNNAMED),
+        ("stream error: stream disconnected before completion: Rate limit reached for gpt-5", LimitScope.UNNAMED),
+        ("2026-11-30T01:00:00Z ERROR codex_core: usage limit reached", LimitScope.UNNAMED),
+        ("Error: insufficient_quota: You exceeded your current quota", LimitScope.UNNAMED),
+        ("openai.RateLimitError: Error code: 429 - {'error': {'message': 'slow down'}}", LimitScope.UNNAMED),
+        ("google.genai.errors.ClientError: 429 RESOURCE_EXHAUSTED. {'error': {'code': 429}}", LimitScope.UNNAMED),
+        ("google.api_core.exceptions.ResourceExhausted: 429 Quota exceeded for metric x", LimitScope.UNNAMED),
+        ("GaxiosError: Resource has been exhausted (e.g. check quota). RESOURCE_EXHAUSTED", LimitScope.UNNAMED),
+        ("Attempt 3 failed with status 429. Max attempts reached", LimitScope.UNNAMED),
+        ("Error when talking to Gemini API RESOURCE_EXHAUSTED", LimitScope.UNNAMED),
+        ("Warning: usage limit reached", LimitScope.UNNAMED),
+        ("Rate limit was exceeded", LimitScope.UNNAMED),
+        ("Your organization has reached its monthly usage limit", LimitScope.ACCOUNT),
+        ("Error: Your account has hit its weekly limit", LimitScope.ACCOUNT),
+    ],
+)
+def test_a_limit_sentence_behind_a_known_error_prefix_stays_a_limit(line: str, expected_scope: LimitScope) -> None:
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(expected_scope)
+    assert limit_stop_of_turn(1, "", "", NOW, runner_error=line) == LimitVerdict(expected_scope)
+    assert limit_scope_of_probe(1, line) is expected_scope
+
+
+def test_a_payload_field_behind_a_reset_is_not_read_as_its_zone() -> None:
+    line = 'API Error: {"error":{"message":"usage limit reached, resets 9am","type":"overloaded"}}'
+
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(
+        LimitScope.UNNAMED, datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '[API Error: {"error":{"code":429,"message":"Resource has been exhausted","status":"RESOURCE_EXHAUSTED"}}]',
+        'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"rate limited"}} (request req_1)',
+        'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429)","error_code":429} giving up',
+    ],
+)
+def test_a_json_error_payload_followed_by_trailing_text_is_still_read(line: str) -> None:
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+    assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'print({"error": "RESOURCE_EXHAUSTED"}) failed',
+        'assert {"error": "RESOURCE_EXHAUSTED"} == {}',
+        '[API Error: {"error":{"code":500,"message":"the test quotes \\"usage limit\\" twice","status":"INTERNAL"}}]',
+    ],
+)
+def test_a_json_payload_that_is_test_data_or_quotes_a_limit_is_not_a_limit(line: str) -> None:
+    assert limit_stop_of_turn(1, line, "", NOW) is None
+    assert limit_scope_of_probe(1, line) is None
+
+
+def test_each_stream_is_judged_by_its_own_final_line() -> None:
+    unrelated_stderr = "warning: cleanup failed"
+    reply = "Working on it\nHTTP 429 Too Many Requests"
+
+    assert limit_stop_of_turn(1, unrelated_stderr, reply, NOW) == LimitVerdict(LimitScope.UNNAMED)
+    assert classify_failure(TurnResult(1, stdout=reply, stderr=unrelated_stderr), NOW).cause is FailureCause.QUOTA
+    assert limit_stop_of_turn(1, unrelated_stderr, f"Working on it\n{ACCOUNT_LIMIT_MSG}", NOW) is None
+    assert limit_stop_of_turn(1, f"{ACCOUNT_LIMIT_MSG}\n{unrelated_stderr}", "done", NOW) is None
+    assert classify_probe_output(1, "", stdout=f"{reply}\n", stderr=f"{unrelated_stderr}\n") is (
+        PreflightStatus.QUOTA_EXHAUSTED
+    )
+    assert classify_probe_output(1, "", stdout="starting\n", stderr=f"{ACCOUNT_LIMIT_MSG}\n") is (
+        PreflightStatus.QUOTA_EXHAUSTED
+    )
+    assert classify_probe_output(1, "", stdout="starting\n", stderr=f"{ACCOUNT_LIMIT_MSG}\nTraceback: boom\n") is (
+        PreflightStatus.UNKNOWN
+    )
+
+
+def test_an_error_result_that_states_only_a_subtype_does_not_hide_the_final_error_line() -> None:
+    subtype_only = json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True})
+
+    assert classify_failure(TurnResult(1, stdout=subtype_only, stderr=ACCOUNT_LIMIT_MSG), NOW).cause is (
+        FailureCause.QUOTA
+    )
+    assert classify_failure(TurnResult(1, stdout="", stderr=f"{ACCOUNT_LIMIT_MSG}\nerror_max_turns"), NOW).cause is (
+        FailureCause.QUOTA
+    )
+    assert classify_failure(TurnResult(1, stdout=subtype_only, stderr="warning: cleanup failed"), NOW).cause is (
+        FailureCause.OTHER
+    )
+    assert classify_probe_output(1, "", stdout=subtype_only, stderr=ACCOUNT_LIMIT_MSG) is (
+        PreflightStatus.QUOTA_EXHAUSTED
+    )
+    assert classify_probe_output(1, "", stdout=subtype_only, stderr="warning: cleanup failed") is (
+        PreflightStatus.UNKNOWN
+    )

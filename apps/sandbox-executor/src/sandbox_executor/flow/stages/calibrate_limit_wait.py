@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sandbox_executor.flow.calibrate_retry import CalibrateFailure, _CalibrateAccountLimitError
+from sandbox_executor.budgets import _ACTIVE_STAGE_TIMER
+from sandbox_executor.flow.calibrate_retry import _CalibrateAccountLimitError, classify_calibrate_error
 from sandbox_executor.flow.calibrate_sync import _calibration_report_rel, discard_empty_calibrated_branch
 from sandbox_executor.flow.calibrate_target_sync import (
     _leave_calibrated_branch,
@@ -28,7 +30,6 @@ from sandbox_executor.flow.limit_wait import (
 )
 from sandbox_executor.flow.telemetry import record_overhead_timing
 from sandbox_executor.flow_limits import LIMIT_WAIT_MAX_SECONDS_ENV, active_flow_limits
-from sandbox_executor.provider_limits import limit_stop_in_error_text
 from sandbox_executor.quota_park import (
     CALIBRATE_STAGE,
     RECORD_TIME_FORMAT,
@@ -78,16 +79,14 @@ class _CalibrateLimitWaitController:
     clock: LimitClock = field(default_factory=lambda: _DEFAULT_LIMIT_CLOCK)
     waited_resets: set[str] = field(default_factory=set)
 
-    def handle_account_limit(
-        self, failure: CalibrateFailure, retry_safe: Callable[[], bool], *, raw_error: str | None = None
-    ) -> bool:
+    def handle_account_limit(self, error: Exception, retry_safe: Callable[[], bool]) -> None:
         now = self.clock.now()
+        # why: the reset is read on the clock this wait runs on, by the one rule that classified the failure; the
+        # why: reviewer ceiling plays no part in an account limit.
+        failure = classify_calibrate_error(error, now, 0.0)
         recorded_at = now.strftime(RECORD_TIME_FORMAT)
         runner = ExhaustedRunner(self.context.agent, self.context.model)
-        parsed = limit_stop_in_error_text(raw_error, now) if raw_error else None
-        reset_at = parsed.reset_at if parsed is not None else failure.reset_at
-        unknown_zone = parsed.unknown_zone if parsed is not None else failure.unknown_zone
-        stop = QuotaStop(reset_at=reset_at, account_wide=True, unknown_zone=unknown_zone)
+        stop = QuotaStop(reset_at=failure.reset_at, account_wide=True, unknown_zone=failure.unknown_zone)
         record = build_record(CALIBRATE_STAGE, runner, stop, recorded_at)
         max_wait = active_flow_limits().limit_wait_max_seconds
         decision = _unless_already_waited(decide_limit_wait(record, now, max_wait), self.waited_resets)
@@ -97,7 +96,6 @@ class _CalibrateLimitWaitController:
             self.context.log("Calibration attempt left a report change or a new /calibrated commit; not safe to wait.")
             raise _CalibrateAccountLimitHalt(record, decision, max_wait, unsafe_retry=True)
         self._wait_and_resume(runner, record, decision, max_wait)
-        return True
 
     def _wait_and_resume(
         self,
@@ -133,8 +131,11 @@ class _CalibrateLimitWaitController:
         )
         self.waited_resets.add(str(record.get("resume_after")))
         started = time.monotonic()
+        timer = _ACTIVE_STAGE_TIMER.get()
         try:
-            self.clock.sleep(decision.seconds)
+            # why: the wait is the provider's time, not calibration work, so it is taken out of the stage budget.
+            with timer.excluding_outside_budget_wait() if timer is not None else nullcontext():
+                self.clock.sleep(decision.seconds)
         finally:
             elapsed = time.monotonic() - started
             record_overhead_timing(
@@ -161,7 +162,7 @@ def _wrap_account_limit(
             try:
                 return calibrate(**kwargs)
             except _CalibrateAccountLimitError as exc:
-                controller.handle_account_limit(exc.failure, retry_safe, raw_error=str(exc.original))
+                controller.handle_account_limit(exc.original, retry_safe)
                 before_retry(len(controller.waited_resets))
                 if context.model and "evaluating_model" in kwargs:
                     kwargs["evaluating_model"] = context.model

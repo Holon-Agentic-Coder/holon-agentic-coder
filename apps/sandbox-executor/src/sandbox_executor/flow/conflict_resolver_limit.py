@@ -23,6 +23,9 @@ from sandbox_executor.quota_step_down import step_down_for_quota
 _AGENT_FAILED = "agent_failed"
 _CONFLICT_RESOLVER_STAGE = "conflict_resolver"
 _NO_OTHER_MODEL_IS_TRIED = "no other model is tried"
+_NO_MODEL_IS_LEFT = (
+    "the conflict resolver has no model left to continue on: each one it may use was tried or is cooling down"
+)
 # why: a relative reset ("try again in 30s") names a new time after every wait, so only a count ends the waiting.
 _MAX_ACCOUNT_WAITS_PER_SYNC = 3
 
@@ -145,7 +148,7 @@ def _continue_on_another_model(state: _SyncLimitState, tier: str, stop: QuotaSto
         return _NextDispatch(named_model)
     untried_model = _next_untried_fallback_model(state, tier, now) or state.first_untried_ladder_tier
     if untried_model is None:
-        return _halted(state, f"{exhausted}; no untried model is left for the conflict resolver.")
+        return _halted(state, f"{exhausted}; {_NO_MODEL_IS_LEFT}.")
     state.log(f"{exhausted}; continuing on {untried_model}.")
     return _NextDispatch(untried_model)
 

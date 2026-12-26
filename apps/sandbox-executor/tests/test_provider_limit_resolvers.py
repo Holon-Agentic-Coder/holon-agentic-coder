@@ -20,6 +20,7 @@ from sandbox_executor.flow.context import FlowStage
 from sandbox_executor.flow.limit_wait import LimitClock
 from sandbox_executor.flow.pipeline_stage_scope import _stage_scope
 from sandbox_executor.flow_limits import LIMIT_WAIT_MAX_SECONDS_ENV, FlowLimits, flow_limits_scope
+from sandbox_executor.preflight_cooldown import record_model_cooldown
 from sandbox_executor.quota_park import (
     PARKED_QUOTA,
     RECORD_TIME_FORMAT,
@@ -376,6 +377,9 @@ ORG_RESET = "2026-12-07T19:00:00Z"
 A_WINDOW_HOLDING_THE_SESSION_RESET = FlowLimits(limit_wait_max_seconds=6 * 3600)
 RELATIVE_SESSION_LIMIT = "You've hit your session limit, try again in 10m"
 NO_OTHER_MODEL_IS_TRIED = "no other model is tried"
+NO_MODEL_IS_LEFT = (
+    "the conflict resolver has no model left to continue on: each one it may use was tried or is cooling down"
+)
 
 
 @dataclass
@@ -518,8 +522,22 @@ def test_a_model_limit_halts_and_says_so_once_every_model_of_the_ladder_was_trie
     assert (synced.status, synced.slept_seconds) == ("blocked", [])
     assert synced.tiers == [HAIKU, SONNET, OPUS_5_6, FABLE, OPUS]
     assert synced.test_result == (
-        f"Model limit: claude-agent / {OPUS} is out of quota (no reset time was named); "
-        "no untried model is left for the conflict resolver."
+        f"Model limit: claude-agent / {OPUS} is out of quota (no reset time was named); {NO_MODEL_IS_LEFT}."
+    )
+    assert synced.test_result in synced.log_text
+
+
+def test_a_model_limit_halts_and_says_so_when_the_untried_fallback_model_is_cooling_down(
+    sync_under_limits: SyncUnderLimits,
+) -> None:
+    record_model_cooldown("claude-agent", OPUS, "quota", now=NOW.timestamp())
+    script = [(None, "cannot_decide"), (None, "lint_failed"), (None, _stopped_by(FABLE_LIMIT)), (_resolve, "resolved")]
+
+    synced = sync_under_limits(script, model=OPUS_5_6)
+
+    assert (synced.status, synced.tiers, synced.slept_seconds) == ("blocked", [HAIKU, SONNET, OPUS_5_6], [])
+    assert synced.test_result == (
+        f"Model limit: claude-agent / {OPUS_5_6} is out of quota (no reset time was named); {NO_MODEL_IS_LEFT}."
     )
     assert synced.test_result in synced.log_text
 

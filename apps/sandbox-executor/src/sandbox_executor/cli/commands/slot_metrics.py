@@ -8,6 +8,7 @@ from sandbox_executor.orchestration.metrics_summary import summarise
 from sandbox_executor.orchestration.slot_idle_causes import IDLE_CAUSE_DESCRIPTIONS, SKIP_CAUSE_ORDER
 from sandbox_executor.orchestration.stage_metrics import (
     ORCHESTRATOR_GAP_SCHEMA,
+    SLOT_DISABLED_SCHEMA,
     SLOT_IDLE_SCHEMA,
     SLOT_MISSING_SCHEMA,
     SLOT_RUNNING_SCHEMA,
@@ -26,6 +27,7 @@ _SCHEMA: dict[str, object] = {
     "slot_idle_row": SLOT_IDLE_SCHEMA,
     "slot_running_row": SLOT_RUNNING_SCHEMA,
     "slot_missing_row": SLOT_MISSING_SCHEMA,
+    "slot_disabled_row": SLOT_DISABLED_SCHEMA,
     "orchestrator_gap_row": ORCHESTRATOR_GAP_SCHEMA,
     "idle_causes": IDLE_CAUSE_DESCRIPTIONS,
     "skip_cause_order": list(SKIP_CAUSE_ORDER),

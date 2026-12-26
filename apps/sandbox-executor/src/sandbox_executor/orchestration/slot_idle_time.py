@@ -182,7 +182,7 @@ class SlotIdleTime:
             ]
             record_intervals_safely(self._metrics, missing)
         elif previous is not None:
-            same_process = self._last_in_process_observation is not None and previous == self._last_in_process_observation
+            same_process = previous == self._last_in_process_observation
             exited = _exited_slots(previous, current, slot_pass.launched)
             # why: an exit is rare, so the metrics log is read only in a pass that found one
             rows = self._metrics.rows() if exited else ()
@@ -196,6 +196,11 @@ class SlotIdleTime:
             self._last_in_process_observation = current
         else:
             self._mark_observation_failed(current, unwritten_from=current.failed_intervals_from)
+            marker = [
+                SlotMissingInterval(slot_id, current.pass_time, current.pass_time, "observation_write_failed", 0.0)
+                for slot_id in sorted({*current.idle, *current.running})
+            ]
+            record_intervals_safely(self._metrics, marker)
 
     def _recovery_elapsed(self, current: SlotObservation, failed_at: float) -> float:
         if self._observation_failed_mono is not None and current.monotonic_time is not None:
@@ -319,16 +324,11 @@ class SlotIdleTime:
 
     def _previous_observation(self) -> tuple[SlotObservation | None, bool]:
         try:
-            text = self._observation_path.read_text(encoding="utf-8")
+            raw = json.loads(self._observation_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None, False
-        except OSError:
-            _LOGGER.exception("failed to read slot observation file %s", self._observation_path)
-            return None, True
-        try:
-            raw = json.loads(text)
-        except (ValueError, RecursionError):
-            _LOGGER.exception("failed to parse slot observation file %s", self._observation_path)
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+            _LOGGER.exception("failed to read slot observation file %s: %s", self._observation_path, exc)
             return None, True
         parsed = parsed_observation(raw)
         return (parsed, False) if parsed is not None else (None, True)

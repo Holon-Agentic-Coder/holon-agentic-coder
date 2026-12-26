@@ -16,6 +16,9 @@ SLOT_DISABLED_ROW = "slot_disabled"
 ORCHESTRATOR_GAP_ROW = "orchestrator_gap"
 # why: a per-stage token delta row carries spend for a settled attempt, so it must never count as an attempt itself
 TOKEN_DELTA_FIELD = "token_delta"
+# why: a wall-clock step row marks its step explicitly so summary projection never mistakes a corrupt row for a step
+CLOCK_STEP_FIELD = "clock_step_seconds"
+_CLOCK_STEP_TOLERANCE = 1e-6
 # why: the attempt exit-class vocabulary spans the runner's 'ok' and the flow exit classifier's 'ready', both clean
 CLEAN_EXIT_CLASSES = frozenset({"ok", "ready"})
 
@@ -135,6 +138,15 @@ class StageAttempt:
         return row
 
 
+def _with_clock_step(
+    row: dict[str, object], started_at: float, ended_at: float, explicit: float | None
+) -> dict[str, object]:
+    wall_diff = ended_at - started_at
+    if explicit is not None and abs(wall_diff - explicit) > _CLOCK_STEP_TOLERANCE:
+        row[CLOCK_STEP_FIELD] = wall_diff - explicit
+    return row
+
+
 @dataclass(frozen=True)
 class SlotIdleInterval:
     slot_id: str
@@ -144,7 +156,7 @@ class SlotIdleInterval:
     idle_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
-        return {
+        row: dict[str, object] = {
             "kind": SLOT_IDLE_ROW,
             "slot_id": self.slot_id,
             "started_at": self.started_at,
@@ -152,6 +164,7 @@ class SlotIdleInterval:
             "idle_seconds": self.ended_at - self.started_at if self.idle_seconds is None else self.idle_seconds,
             "idle_cause": self.idle_cause,
         }
+        return _with_clock_step(row, self.started_at, self.ended_at, self.idle_seconds)
 
 
 @dataclass(frozen=True)
@@ -163,7 +176,7 @@ class SlotRunningInterval:
     running_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
-        return {
+        row: dict[str, object] = {
             "kind": SLOT_RUNNING_ROW,
             "slot_id": self.slot_id,
             "started_at": self.started_at,
@@ -173,6 +186,7 @@ class SlotRunningInterval:
             ),
             "entry_id": self.entry_id,
         }
+        return _with_clock_step(row, self.started_at, self.ended_at, self.running_seconds)
 
 
 @dataclass(frozen=True)
@@ -184,7 +198,7 @@ class SlotMissingInterval:
     missing_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
-        return {
+        row: dict[str, object] = {
             "kind": SLOT_MISSING_ROW,
             "slot_id": self.slot_id,
             "started_at": self.started_at,
@@ -194,6 +208,7 @@ class SlotMissingInterval:
             ),
             "reason": self.reason,
         }
+        return _with_clock_step(row, self.started_at, self.ended_at, self.missing_seconds)
 
 
 @dataclass(frozen=True)
@@ -204,7 +219,7 @@ class SlotDisabledInterval:
     disabled_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
-        return {
+        row: dict[str, object] = {
             "kind": SLOT_DISABLED_ROW,
             "slot_id": self.slot_id,
             "started_at": self.started_at,
@@ -213,6 +228,7 @@ class SlotDisabledInterval:
                 self.ended_at - self.started_at if self.disabled_seconds is None else self.disabled_seconds
             ),
         }
+        return _with_clock_step(row, self.started_at, self.ended_at, self.disabled_seconds)
 
 
 @dataclass(frozen=True)
@@ -222,12 +238,13 @@ class OrchestratorGap:
     gap_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
-        return {
+        row: dict[str, object] = {
             "kind": ORCHESTRATOR_GAP_ROW,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
             "gap_seconds": self.ended_at - self.started_at if self.gap_seconds is None else self.gap_seconds,
         }
+        return _with_clock_step(row, self.started_at, self.ended_at, self.gap_seconds)
 
 
 @dataclass(frozen=True)

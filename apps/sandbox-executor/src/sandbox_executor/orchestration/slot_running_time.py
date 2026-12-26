@@ -6,10 +6,17 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 from sandbox_executor.orchestration.slot_gate import replace_state_file
 from sandbox_executor.orchestration.slot_idle_causes import AWAITING_NEXT_PASS, documented_cause
 from sandbox_executor.orchestration.stage_metrics import (
+    CLOCK_STEP_FIELD,
+    ORCHESTRATOR_GAP_ROW,
+    SLOT_DISABLED_ROW,
+    SLOT_IDLE_ROW,
+    SLOT_MISSING_ROW,
+    SLOT_RUNNING_ROW,
     OrchestratorGap,
     SlotDisabledInterval,
     SlotIdleInterval,
@@ -23,6 +30,14 @@ _LOGGER = logging.getLogger(__name__)
 # why: the measuring boundary names every built-in error family instead of a broad except Exception
 MEASURING_ERRORS = (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError, ArithmeticError)
 SlotInterval = SlotIdleInterval | SlotRunningInterval | SlotDisabledInterval | OrchestratorGap | SlotMissingInterval
+_ROW_DURATION_FIELDS: dict[str, str] = {
+    SLOT_IDLE_ROW: "idle_seconds",
+    SLOT_RUNNING_ROW: "running_seconds",
+    SLOT_MISSING_ROW: "missing_seconds",
+    SLOT_DISABLED_ROW: "disabled_seconds",
+    ORCHESTRATOR_GAP_ROW: "gap_seconds",
+}
+_STEP_TOLERANCE = 1e-6
 
 
 def boottime_clock() -> float:
@@ -131,9 +146,7 @@ def measure_pass_elapsed(
     wall_gap = current.pass_time - previous.pass_ended_at
     if previous.monotonic_time is None or current.monotonic_time is None:
         return PassElapsed(wall_elapsed, wall_gap, comparable=wall_elapsed >= 0.0)
-    prev_mono_end = (
-        previous.monotonic_ended_at if previous.monotonic_ended_at is not None else previous.monotonic_time
-    )
+    prev_mono_end = previous.monotonic_ended_at if previous.monotonic_ended_at is not None else previous.monotonic_time
     mono_elapsed = current.monotonic_time - previous.monotonic_time
     mono_gap = max(0.0, current.monotonic_time - prev_mono_end)
     same_boot = previous.boot_id is not None and previous.boot_id == current.boot_id
@@ -188,9 +201,8 @@ def _slot_intervals_for_span(
             else:
                 intervals.append(SlotDisabledInterval(slot_id, start, end, disabled_seconds=duration))
         elif slot_id in previous.running:
-            intervals.extend(
-                _running_slot_intervals(slot_id, previous.running[slot_id], bounds, duration, waiting_starts.get(slot_id))
-            )
+            wait = waiting_starts.get(slot_id)
+            intervals.extend(_running_slot_intervals(slot_id, previous.running[slot_id], bounds, duration, wait))
         elif slot_id in previous.disabled:
             intervals.append(SlotDisabledInterval(slot_id, start, end, disabled_seconds=duration))
     return intervals
@@ -212,7 +224,7 @@ def _incomparable_intervals(
     if measured.elapsed > 0.0:
         reason = "boot_unverified" if measured.boot_unverified else "clock_incomparable"
         return [
-            SlotMissingInterval(slot_id, previous.pass_time, current.pass_time, reason, missing_seconds=measured.elapsed)
+            SlotMissingInterval(slot_id, previous.pass_time, current.pass_time, reason, measured.elapsed)
             for slot_id in active_slots
         ]
     return [
@@ -251,16 +263,58 @@ def record_intervals_safely(metrics_log: StageMetricsLog, intervals: Sequence[Sl
     for interval in intervals:
         try:
             metrics_log.record(interval)
-        except MEASURING_ERRORS:
+        except MEASURING_ERRORS as exc:
             all_recorded = False
-            _LOGGER.exception("failed to record slot metrics interval")
+            _LOGGER.exception("failed to record slot metrics interval: %s", exc)
     return all_recorded
 
 
 def replace_observation_safely(path: Path, observation: SlotObservation) -> bool:
     try:
         replace_state_file(path, json.dumps(asdict(observation), sort_keys=True))
-    except MEASURING_ERRORS:
-        _LOGGER.exception("failed to write slot observation file %s", path)
+    except MEASURING_ERRORS as exc:
+        _LOGGER.exception("failed to write slot observation file %s: %s", path, exc)
         return False
     return True
+
+
+def _row_bounds_and_duration(row: Mapping[str, Any]) -> tuple[float, float, float] | None:
+    duration_field = _ROW_DURATION_FIELDS.get(str(row.get("kind", "")))
+    if duration_field is None:
+        return None
+    start = _optional_float(row, "started_at")
+    end = _optional_float(row, "ended_at")
+    if start is None or end is None:
+        return None
+    duration = _optional_float(row, duration_field)
+    if duration is None:
+        duration = max(0.0, end - start)
+    return start, end, max(0.0, duration)
+
+
+def project_slot_time_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    projected = list(rows)
+    cumulative_shift = 0.0
+    pending_key: tuple[float, float] | None = None
+    pending_step = 0.0
+    for index in range(len(rows) - 1, -1, -1):
+        row = rows[index]
+        parsed = _row_bounds_and_duration(row)
+        if parsed is None:
+            continue
+        start, end, duration = parsed
+        step = _optional_float(row, CLOCK_STEP_FIELD)
+        if step is not None and abs(step) > _STEP_TOLERANCE:
+            key = (start, end)
+            if pending_key is not None and key != pending_key:
+                cumulative_shift += pending_step
+            pending_key, pending_step = key, step
+            new_end = end + cumulative_shift
+            projected[index] = {**row, "started_at": new_end - duration, "ended_at": new_end}
+        else:
+            if pending_key is not None:
+                cumulative_shift += pending_step
+                pending_key, pending_step = None, 0.0
+            if cumulative_shift != 0.0:
+                projected[index] = {**row, "started_at": start + cumulative_shift, "ended_at": end + cumulative_shift}
+    return projected

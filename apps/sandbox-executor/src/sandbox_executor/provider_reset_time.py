@@ -63,7 +63,7 @@ _PROSE_WORD_RE = re.compile(
 )
 _NO_ZONE_WORD_RE = re.compile(rf"{_PROSE_WORD_RE.pattern}|(?!beijing)[a-z]+(?:ing|ed)", re.IGNORECASE)
 _DATE_KEYS = frozenset({"month", "last_month", "iso_date"})
-_DASHES_TO_MINUS = str.maketrans("\u2010\u2011\u2012\u2013\u2212", "-----")
+_DASHES_TO_MINUS = str.maketrans("\u2010\u2011\u2012\u2013\u2212\u00a0\u202f", "-----  ")
 _NUMERIC_OFFSET_RE = re.compile(
     r"^(?:UTC|GMT)?([+-])(?:([01]\d|2[0-3])([0-5]\d)|([01]?\d|2[0-3])(?::([0-5]\d)|\.(\d\d?))?)$", re.I
 )

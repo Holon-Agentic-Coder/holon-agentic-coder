@@ -60,6 +60,10 @@ NOW = datetime(2026, 12, 26, 2, 0, tzinfo=UTC)
         ("resets 9am in the Australia/Sydney timezone", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
         ("resets 9am Timezone: AEDT", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
         ("resets 9am in your time zone (AEDT)", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9\u00a0PM (UTC)", datetime(2026, 12, 26, 21, 0, tzinfo=UTC)),
+        ("resets 9:30\u202fPM AEDT", datetime(2026, 12, 26, 10, 30, tzinfo=UTC)),
+        ("resets 9\u00a0am (UTC)", datetime(2026, 12, 26, 9, 0, tzinfo=UTC)),
+        ("resets 12\u00a0AM (UTC)", datetime(2026, 12, 27, 0, 0, tzinfo=UTC)),
     ],
 )
 def test_written_zone_offset_iso_and_post_clock_weekday_forms(text, expected_reset):

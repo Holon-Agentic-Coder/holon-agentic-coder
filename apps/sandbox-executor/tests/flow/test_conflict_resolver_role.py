@@ -11,17 +11,22 @@ from sandbox_executor.flow import conflict_resolver_role, host_remote
 from sandbox_executor.flow.conflict_resolver_attempt import ARTEFACT_DIR
 from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.limit_wait import LimitClock
 from sandbox_executor.flow.review.test_run_record import _recording_test_runs
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import CodeResolution, CodeResolver, SyncBoundary, SyncRequest
+from sandbox_executor.flow_limits import FlowLimits, flow_limits_scope
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
+from sandbox_executor.quota_park import rendered_quota_cause
+from sandbox_executor.turns import TurnResult
 
 from tests.flow.helpers import _git
 from tests.flow_repo_templates import FlowCommit, build_flow_history, flow_history_copy
 from tests.ledger_conflict_repos import FLOW_BRANCH
+from tests.test_provider_limits import FABLE_LIMIT, MONTHLY_SPEND_LIMIT, NOW, ORG_SPEND_LIMIT, SESSION_LIMIT
 
 LEDGER = "holon-knowledge/ledger/executions.jsonl"
 FRAGMENT = "holon-knowledge/ledger/pending/executions/I-1-x.jsonl"
@@ -414,3 +419,142 @@ def test_a_plans_ledger_row_written_by_the_agent_is_tampering_and_is_restored(wo
     assert result.test_result.startswith("tampered: plan_ledger_agent_edit") and pushes == []
     assert (work / PLANS).read_text(encoding="utf-8") == PLAN_ROW_TEXT
     assert not (work / PENDING_PLANS).exists()
+
+
+FABLE = "claude-fable-5-2"
+OPUS_5_6 = "claude-opus-5-6"
+
+
+class _VerdictDispatcher(FakeDispatcher):
+    def __init__(self, script: list[tuple[Edit | None, dict]]) -> None:
+        super().__init__([])
+        self.verdict_script = list(script)
+
+    def __call__(self, role, runner, model, positional_args, **kwargs) -> int:
+        work = Path(kwargs["target_worktree"])
+        payload = json.loads(Path(kwargs["result_file"]).read_text(encoding="utf-8"))
+        self.calls.append(
+            {"role": role, "model": model, "tier": positional_args[2], "payload": payload, "app": _app(work)}
+        )
+        edit, verdict = self.verdict_script.pop(0)
+        if edit is not None:
+            edit(work)
+        Path(kwargs["result_file"]).write_text(json.dumps(verdict), encoding="utf-8")
+        return 0
+
+
+def _limit_verdict(message: str) -> dict:
+    cause = rendered_quota_cause(TurnResult(returncode=1, stderr=message), NOW)
+    assert cause is not None
+    return {"verdict": "agent_failed", "reason": f"agent turn exited with code 1 ({cause})", "failing_tests": []}
+
+
+@pytest.mark.parametrize("message", [FABLE_LIMIT, MONTHLY_SPEND_LIMIT])
+def test_model_limit_on_fable_steps_down_to_opus_5_6_and_logs_it(
+    work_with, pushes, monkeypatch, isolated_cooldown_and_discovery, message
+):
+    work = work_with()
+    monkeypatch.setattr(conflict_resolver_role, "tier_ladder", lambda _agent, _model: (FABLE,))
+    dispatcher = _VerdictDispatcher([(None, _limit_verdict(message)), (_resolve, {"verdict": "resolved"})])
+    context = _context(work, dispatcher)
+    context.model = FABLE
+    sleeps: list[float] = []
+    resolver = _ConflictCodeResolver(context, clock=LimitClock(now=lambda: NOW, sleep=sleeps.append))
+
+    result = _sync(work, dispatcher, code_resolver=resolver)
+
+    assert result.status == "merged"
+    assert dispatcher.tiers() == [FABLE, OPUS_5_6]
+    assert sleeps == []
+    assert any(
+        f"Quota step-down: claude-agent / {FABLE} is out of quota (no reset time was named); continuing on {OPUS_5_6}."
+        in line
+        for line in context.logs
+    )
+
+
+def test_model_limit_on_haiku_advances_to_sonnet_and_logs_it(work_with, pushes, isolated_cooldown_and_discovery):
+    work = work_with()
+    dispatcher = _VerdictDispatcher([(None, _limit_verdict(MONTHLY_SPEND_LIMIT)), (_resolve, {"verdict": "resolved"})])
+    context = _context(work, dispatcher)
+    sleeps: list[float] = []
+    resolver = _ConflictCodeResolver(context, clock=LimitClock(now=lambda: NOW, sleep=sleeps.append))
+
+    result = _sync(work, dispatcher, code_resolver=resolver)
+
+    assert result.status == "merged"
+    assert dispatcher.tiers() == [HAIKU, SONNET]
+    assert sleeps == []
+    assert any(
+        f"Quota step-down: claude-agent / {HAIKU} is out of quota (no reset time was named); continuing on {SONNET}."
+        in line
+        for line in context.logs
+    )
+
+
+def test_account_limit_inside_wait_window_sleeps_and_retries_same_model(
+    work_with, pushes, isolated_cooldown_and_discovery
+):
+    work = work_with()
+    dispatcher = _VerdictDispatcher([(None, _limit_verdict(SESSION_LIMIT)), (_resolve, {"verdict": "resolved"})])
+    context = _context(work, dispatcher)
+    sleeps: list[float] = []
+    resolver = _ConflictCodeResolver(context, clock=LimitClock(now=lambda: NOW, sleep=sleeps.append))
+
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=20_000)):
+        result = _sync(work, dispatcher, code_resolver=resolver)
+
+    assert result.status == "merged"
+    assert dispatcher.tiers() == [HAIKU, HAIKU]
+    assert sleeps == [13260.0]
+    assert any("2026-12-01T06:41:00Z" in line and "without trying other models" in line for line in context.logs)
+
+
+def test_account_limit_beyond_wait_window_halts_without_trying_other_models_and_reports_reset(
+    work_with, pushes, isolated_cooldown_and_discovery
+):
+    work = work_with()
+    dispatcher = _VerdictDispatcher([(None, _limit_verdict(ORG_SPEND_LIMIT))])
+    context = _context(work, dispatcher)
+    sleeps: list[float] = []
+    resolver = _ConflictCodeResolver(context, clock=LimitClock(now=lambda: NOW, sleep=sleeps.append))
+
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=3600)):
+        result = _sync(work, dispatcher, code_resolver=resolver)
+
+    assert result.status == "blocked"
+    assert dispatcher.tiers() == [HAIKU]
+    assert sleeps == []
+    assert "2026-12-07T19:01:00Z" in result.test_result
+    assert any("2026-12-07T19:01:00Z" in line for line in context.logs)
+
+
+def test_account_limit_without_reset_halts_cleanly(work_with, pushes, isolated_cooldown_and_discovery):
+    work = work_with()
+    dispatcher = _VerdictDispatcher([(None, _limit_verdict("You've hit your weekly limit"))])
+    context = _context(work, dispatcher)
+    sleeps: list[float] = []
+    resolver = _ConflictCodeResolver(context, clock=LimitClock(now=lambda: NOW, sleep=sleeps.append))
+
+    result = _sync(work, dispatcher, code_resolver=resolver)
+
+    assert result.status == "blocked"
+    assert dispatcher.tiers() == [HAIKU]
+    assert sleeps == []
+    assert "named no reset time" in result.test_result
+
+
+def test_account_limit_with_repeated_reset_halts_after_one_wait(work_with, pushes, isolated_cooldown_and_discovery):
+    work = work_with()
+    dispatcher = _VerdictDispatcher([(None, _limit_verdict(SESSION_LIMIT)), (None, _limit_verdict(SESSION_LIMIT))])
+    context = _context(work, dispatcher)
+    sleeps: list[float] = []
+    resolver = _ConflictCodeResolver(context, clock=LimitClock(now=lambda: NOW, sleep=sleeps.append))
+
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=20_000)):
+        result = _sync(work, dispatcher, code_resolver=resolver)
+
+    assert result.status == "blocked"
+    assert dispatcher.tiers() == [HAIKU, HAIKU]
+    assert sleeps == [13260.0]
+    assert "2026-12-01T06:41:00Z" in result.test_result

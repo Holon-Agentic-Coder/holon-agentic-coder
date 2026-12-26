@@ -28,6 +28,7 @@ FRAGMENT = "holon-knowledge/ledger/pending/executions/I-1-x.jsonl"
 APP = "src/app.py"
 HAIKU, SONNET, OPUS = "claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-5-5"
 Edit = Callable[[Path], None]
+ScriptedAttempt = tuple[Edit | None, str | dict]
 
 
 def _resolve(work: Path, *more_edits: tuple[str, str]) -> None:
@@ -36,7 +37,7 @@ def _resolve(work: Path, *more_edits: tuple[str, str]) -> None:
 
 
 class FakeDispatcher:
-    def __init__(self, script: list[tuple[Edit | None, str]], test_run: dict | None = None) -> None:
+    def __init__(self, script: list[ScriptedAttempt], test_run: dict | None = None) -> None:
         self.script = list(script)
         self.test_run = test_run or {}
         self.calls: list[dict] = []
@@ -52,7 +53,8 @@ class FakeDispatcher:
             edit(work)
         failing = ["tests/test_app.py::test_x"] if verdict == "tests_failed" else []
         result = {"verdict": verdict, "reason": f"{verdict} reason", "failing_tests": failing, **self.test_run}
-        Path(kwargs["result_file"]).write_text(json.dumps(result), encoding="utf-8")
+        whole_verdict = verdict if isinstance(verdict, dict) else result
+        Path(kwargs["result_file"]).write_text(json.dumps(whole_verdict), encoding="utf-8")
         return 0
 
     def tiers(self) -> list[str]:

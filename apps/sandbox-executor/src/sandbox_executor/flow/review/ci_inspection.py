@@ -8,6 +8,7 @@ from sandbox_executor.budgets import StageTimer
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci import _ci_green, resolve_ci_registration_timeout
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, parse_run_id
+from sandbox_executor.flow.github.ci_unit_step import _verify_unit_test_step
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, CiWaitResult, settle_pending_ci
 from sandbox_executor.flow.review.ci_evidence import _apply_guarded_test_evidence
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
@@ -120,6 +121,15 @@ def _probe_test_evidence(
     return tests_failed, not_measured
 
 
+def _apply_unit_step_gate(
+    inputs: CiInspectionInputs, ci_status: dict[str, Any], head_sha: str | None, *, unmeasured_blocks: bool
+) -> bool:
+    if inputs.defer_ci_settle or inputs.effective_dry_run or ci_status.get("source") != "github_cli":
+        return False
+    step_ok, _reason = _verify_unit_test_step(ci_status, inputs.repo_dir, head_sha, inputs.github)
+    return (not step_ok) and unmeasured_blocks
+
+
 def _fast_probe(inputs: CiInspectionInputs) -> CiInspection:
     ci_status = inputs.probe_ci()
     tests_failed, _ = _probe_test_evidence(
@@ -154,6 +164,8 @@ def _post_review_gate(
     tests_failed, unmeasured = _probe_test_evidence(
         inputs, ci_status, dry_run=False, blocked=False, unmeasured_blocks=True
     )
+    if _apply_unit_step_gate(inputs, ci_status, current_decision(context).head, unmeasured_blocks=True):
+        unmeasured = True
     ci_green, ci_finding = gate_ci_flags(ci_status, tests_failed)
     return CiInspection(ci_status, ci_wait, tests_failed, unmeasured, ci_green, ci_finding, True)
 
@@ -249,6 +261,10 @@ def _fallback_probe(inputs: CiInspectionInputs) -> CiInspection:
         blocked=inputs.infra_failed or inputs.missing_ref,
         unmeasured_blocks=True,
     )
+    if not (inputs.infra_failed or inputs.missing_ref) and _apply_unit_step_gate(
+        inputs, ci_status, None, unmeasured_blocks=True
+    ):
+        unmeasured = True
     ci_finding = not ci_status.get("all_passed", False) or tests_failed
     return CiInspection(
         ci_status,

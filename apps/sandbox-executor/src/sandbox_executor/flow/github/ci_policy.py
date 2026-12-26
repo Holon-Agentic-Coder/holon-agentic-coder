@@ -71,7 +71,7 @@ def summarise_ci_checks(raw_checks: list[dict[str, Any]]) -> dict[str, Any]:
         "failed": failed,
         "pending": pending,
         "skipped": skipped,
-        "all_passed": (total > 0) and (failed == 0) and (pending == 0),
+        "all_passed": (total > 0) and (passed > 0) and (failed == 0) and (pending == 0),
         "core_checks_registered": core_checks_registered,
         "checks": checks,
     }

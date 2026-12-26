@@ -863,3 +863,38 @@ def test_person_tick_set_after_the_engine_cleared_another_pull_requests_tick_is_
     gh.issue_body = gh.issue_body.replace(f"- [x] {FEATURE}", f"- [ ] {FEATURE}")
     assert _gate(monkeypatch, repo, gh, met_with_feature)[0] == 0
     assert f"- [ ] {FEATURE}" in gh.issue_body
+
+
+def _run_as_the_other_of_two_pull_requests(gh: HeadFakeGh) -> None:
+    own, other, swapped = resolution_marker("42"), resolution_marker("7"), "<swapped>"
+    for number, comment in enumerate(gh.issue_comments, start=70):
+        body = comment["body"].replace(own, swapped).replace(other, own).replace(swapped, other)
+        comment.update(id=number, body=body)
+
+
+@pytest.mark.parametrize(
+    "case", [("first_commenter", "[ ]"), ("second_commenter", "[ ]"), ("a_person", "[x]")], ids=lambda case: case[0]
+)
+def test_only_the_newest_report_of_two_pull_requests_tells_who_ticked_a_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]], case: tuple[str, str]
+) -> None:
+    ticked_again_by, box = case
+    repo, commits = repository
+    gh, _met = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
+    unmet = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, UNMET, "regressed", ())])
+    newly_met = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, MET, "ok", (CHECK_SCRIPT,))])
+    _run_as_the_other_of_two_pull_requests(gh)
+    assert _gate(monkeypatch, repo, gh, unmet)[0] == 0
+    assert f"- [ ] {FEATURE}" in gh.issue_body and len(gh.issue_comments) == 2
+
+    if ticked_again_by != "second_commenter":
+        _run_as_the_other_of_two_pull_requests(gh)
+    if ticked_again_by == "a_person":
+        gh.issue_body = gh.issue_body.replace(f"- [ ] {FEATURE}", f"- [x] {FEATURE}")
+    else:
+        assert _gate(monkeypatch, repo, gh, newly_met)[0] == 0
+    assert f"- [x] {FEATURE}" in gh.issue_body
+
+    assert _gate(monkeypatch, repo, gh, unmet)[0] == 0
+
+    assert f"- {box} {FEATURE}" in gh.issue_body

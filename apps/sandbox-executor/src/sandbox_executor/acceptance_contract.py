@@ -201,7 +201,3 @@ def acceptance_record_reusable(
 
 def unmet_criteria(verdicts: Iterable[CriterionVerdict]) -> list[tuple[str, str]]:
     return [(verdict.criterion, verdict.reason) for verdict in verdicts if verdict.verdict == UNMET]
-
-
-def not_shown_criteria(verdicts: Iterable[CriterionVerdict]) -> list[tuple[str, str]]:
-    return [(verdict.criterion, verdict.reason) for verdict in verdicts if verdict.verdict == NOT_SHOWN_BY_DIFF]

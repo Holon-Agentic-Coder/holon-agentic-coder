@@ -38,6 +38,7 @@ from sandbox_executor.flow.review.acceptance_verdict import (
     CI_DECIDED_NOT_GREEN_REASON,
     EMPTY_EVIDENCE_REASON,
     MISSING_EVIDENCE_REASON,
+    MISSING_TEST_REASON,
     decide_not_shown_verdict,
     evidence_item_exists_at_head,
     is_ci_passing_criterion,
@@ -66,6 +67,8 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     (repo / "tests" / "test_kept.py").write_text(
         "def test_kept():\n    assert True\n\n\ndef test_dropped_case():\n    assert True\n", encoding="utf-8"
     )
+    (repo / "tests" / "test_untouched.py").write_text("def test_untouched():\n    assert True\n", encoding="utf-8")
+    (repo / "app" / "tests" / "flow").mkdir(parents=True)
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "base")
 
@@ -74,6 +77,9 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     (repo / "src" / "old.py").unlink()
     _git(repo, "mv", "src/rename_me.py", "src/renamed.py")
     (repo / "tests" / "test_deleted.py").unlink()
+    (repo / "app" / "tests" / "flow" / "test_Nested.py").write_text(
+        "def test_nested():\n    assert True\n", encoding="utf-8"
+    )
     _git(repo, "mv", "tests/test_before.py", "tests/test_after.py")
     (repo / "tests" / "test_kept.py").write_text("def test_kept():\n    assert True\n", encoding="utf-8")
     (repo / "tests" / "test_feature.py").write_text(
@@ -461,18 +467,50 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_pa
 
 
 @pytest.mark.parametrize("judged", [MET, UNMET, NOT_SHOWN_BY_DIFF])
-def test_ci_only_criterion_naming_an_unchanged_test_path_needs_no_such_path_in_the_diff(judged: str) -> None:
-    criterion = "uv run pytest tests/test_untouched.py passes"
+@pytest.mark.parametrize("quoting", ["{}", "`{}`", "'{}'"], ids=["unquoted", "backticks", "quotes"])
+@pytest.mark.parametrize(
+    ("arguments", "missing"),
+    [
+        ("tests/test_untouched.py", None),
+        ("./tests/test_untouched.py::test_untouched[case]", None),
+        ("-q --maxfail=1 -n 4 tests/test_untouched.py tests/", None),
+        ("tests", None),
+        ("./", None),
+        ("tests/test_deleted.py", None),
+        ("tests/test_before.py::test_in_renamed_file", None),
+        ("tests/test_kept.py::test_dropped_case", None),
+        ("tests/flow", None),
+        ("tests/flow/test_Nested.py", None),
+        ("tests/flow/test_Nested.py::test_nested", None),
+        ("tests/flow/test_Nested.py::test_absent", "tests/flow/test_Nested.py::test_absent"),
+        ("tests/test_absent.py", "tests/test_absent.py"),
+        ("tests/test_untouched.py tests/test_absent.py", "tests/test_absent.py"),
+        ("tests/test_untouched.py::test_absent", "tests/test_untouched.py::test_absent"),
+        ("tests/absent/", "tests/absent/"),
+    ],
+)
+def test_ci_only_criterion_is_met_by_green_ci_only_when_each_test_it_names_exists(
+    tmp_path: Path, judged: str, quoting: str, arguments: str, missing: str | None
+) -> None:
+    repo, head = _init_repo(tmp_path)
+    criterion = f"{quoting.format(f'uv run pytest {arguments}')} passes."
+    if quoting == "'{}'":
+        criterion = f"All tests pass via {quoting.format(f'uv run pytest {arguments}')}."
     evidence = PullRequestEvidence(
-        changed_paths=("src/feature.py",),
+        changed_paths=changed_paths_at_head(str(repo), "main", head) or (),
         ci_green=True,
         recorded={normalised_criterion(criterion): CriterionVerdict(criterion, judged, "not in the diff")},
+        path_exists_at_head=partial(exists_at_head, str(repo), head),
+        file_exists_at_head=partial(file_exists_at_head, str(repo), head),
+        test_exists_at_head=partial(cited_test_exists, str(repo), "main", head),
+        deleted_or_renamed_paths=deleted_or_renamed_at_head(str(repo), "main", head) or (),
     )
     box = {"source": "body", "comment_id": None, "line_index": 0, "checked": False, "text": criterion}
 
     (evaluated,) = evaluate_boxes([box], evidence, {})
 
-    assert (evaluated["met"], evaluated["reason"]) == (True, RECORDED_MET_REASON)
+    expected = (True, RECORDED_MET_REASON) if missing is None else (False, f"{MISSING_TEST_REASON}: {missing}")
+    assert (evaluated["met"], evaluated["reason"]) == expected
 
 
 @pytest.mark.parametrize(

@@ -19,9 +19,12 @@ from sandbox_executor.flow.issue_criteria import (
     without_paired_markup,
 )
 from sandbox_executor.flow.review.acceptance_verdict import (
+    MISSING_TEST_REASON,
     OPEN_FOR_PERSON_REASON,
     decide_without_cited_evidence,
     evidence_item_exists_at_head,
+    missing_named_test,
+    path_matches_changed,
     validate_met_evidence,
 )
 
@@ -174,17 +177,6 @@ def _extract_path_tokens(text: str) -> NamedPaths:
     return NamedPaths(paths=paths, globs=globs, dotted_names=tuple(dict.fromkeys(dotted)))
 
 
-def _path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
-    clean = tok.lstrip("./")
-    if tok.endswith("/"):
-        dir_base = clean.rstrip("/")
-        if not dir_base:
-            return False
-        dir_prefix = f"{dir_base}/"
-        return any(p.startswith(dir_prefix) or f"/{dir_prefix}" in p for p in changed_paths)
-    return any(p == clean or p.endswith(f"/{clean}") for p in changed_paths)
-
-
 def _glob_matches_changed(glob: str, changed_paths: list[str]) -> bool:
     parts = _GLOB_WILDCARD_RE.split(glob.lstrip("./"))
     whole_or_suffix = re.compile("(?:.*/)?" + "".join(_GLOB_WILDCARD_PATTERNS.get(p, re.escape(p)) for p in parts))
@@ -219,7 +211,7 @@ def _check_dotted_names(
 ) -> _PathCheck:
     undecided: str | None = None
     for tok in dotted_names:
-        if _path_matches_changed(tok, all_pr_paths) or _is_lifted_by_run_only_path(tok, verdict, evidence):
+        if path_matches_changed(tok, all_pr_paths) or _is_lifted_by_run_only_path(tok, verdict, evidence):
             continue
         if evidence.path_exists_at_head(tok.removeprefix("./")):
             return _PathCheck(unmet=tok)
@@ -239,7 +231,7 @@ def _check_named_paths(text: str, verdict: CriterionVerdict | None, evidence: Pu
         (
             p
             for p in named.paths
-            if not (_path_matches_changed(p, all_pr_paths) or _is_lifted_by_run_only_path(p, verdict, evidence))
+            if not (path_matches_changed(p, all_pr_paths) or _is_lifted_by_run_only_path(p, verdict, evidence))
         ),
         None,
     ) or next((g for g in named.globs if not _glob_matches_changed(g, all_pr_paths)), None)
@@ -286,8 +278,16 @@ def _evidence_lookup(evidence: PullRequestEvidence) -> Callable[[str], bool]:
 def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:
     verdict = evidence.recorded.get(normalised_criterion(text))
     decided = None if verdict is None else decide_without_cited_evidence(text, verdict, evidence.ci_green)
+    if decided is not None and not decided[0]:
+        return decided
     if decided is not None:
-        return (True, RECORDED_MET_REASON) if decided[0] else decided
+        missing_test = missing_named_test(
+            text,
+            changed_paths=[*evidence.changed_paths, *evidence.deleted_or_renamed_paths],
+            evidence_exists_at_head=_evidence_lookup(evidence),
+            path_exists_at_head=evidence.path_exists_at_head,
+        )
+        return missing_test is None, f"{MISSING_TEST_REASON}: {missing_test}" if missing_test else RECORDED_MET_REASON
     if verdict is not None and verdict.verdict != MET:
         return False, verdict.reason
     if is_test_or_ci_criterion(text) and not evidence.ci_green:

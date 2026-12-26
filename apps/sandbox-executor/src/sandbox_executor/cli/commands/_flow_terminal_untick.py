@@ -9,6 +9,7 @@ from sandbox_executor.acceptance_contract import normalised_criterion
 from sandbox_executor.flow.criterion_evidence import (
     earlier_met_rows,
     earlier_resolution_body,
+    report_order,
     resolution_marker,
     structured_evidence_rows,
 )
@@ -32,6 +33,13 @@ class EarlierReports:
     met: dict[str, list[str]]
     cleared: dict[str, list[str]]
     engine_ticks: dict[str, list[str]]
+    next_order: int
+
+
+def _next_report_order(own_body: str, other_bodies: list[str]) -> int:
+    own_order = report_order(own_body)
+    newest_other = max(map(report_order, other_bodies), default=-1)
+    return own_order if own_order > newest_other else newest_other + 1
 
 
 def read_earlier_reports(
@@ -39,11 +47,11 @@ def read_earlier_reports(
 ) -> EarlierReports:
     own_body = earlier_resolution_body(issue_data, pr_number)
     own_marker = resolution_marker(pr_number)
+    bodies = [str(c.get("body") or "") for c in issue_data.get("comments") or [] if isinstance(c, dict)]
+    engine_bodies = [body for body in bodies if is_engine_comment(body)]
     engine_ticks: dict[str, list[str]] = {}
-    for comment in issue_data.get("comments") or []:
-        body = str(comment.get("body") or "") if isinstance(comment, dict) else ""
-        if not is_engine_comment(body):
-            continue
+    # why: a report is patched in place, so the place of its comment does not tell which report is the newest
+    for body in sorted(engine_bodies, key=report_order):
         for key in (*earlier_met_rows(body, with_held=True), *(structured_evidence_rows(body, _CLEARED_SECTION) or ())):
             engine_ticks.pop(key, None)
         for key, evidence in earlier_met_rows(body).items():
@@ -54,6 +62,7 @@ def read_earlier_reports(
         met=earlier_met_rows(own_body, with_held=True),
         cleared=structured_evidence_rows(own_body, _CLEARED_SECTION) or {},
         engine_ticks=engine_ticks,
+        next_order=_next_report_order(own_body, [body for body in engine_bodies if own_marker not in body]),
     )
 
 

@@ -19,6 +19,7 @@ OPEN_FOR_PERSON_REASON = "open for a person"
 CI_DECIDED_NOT_GREEN_REASON = "ci_not_green"
 EMPTY_EVIDENCE_REASON = "met verdict cited no evidence"
 MISSING_EVIDENCE_REASON = "cited evidence does not exist at head"
+MISSING_TEST_REASON = "named test does not exist at head"
 
 _NON_CI_QUALIFIER_RE = re.compile(r"\b(?:live|manual|staging|production|deploy|deployed|deployment|smoke)\b")
 _CI_QUALIFIER_RE = re.compile(
@@ -39,12 +40,14 @@ _CI_FIXED_UNIT = rf"(?:{_CI_COMMAND}|{_CI_NAMED_CHECK})"
 _CI_PYTEST = r"(?:uv\s+run\s+)?pytest"
 _PYTEST_OPTION_WITH_VALUE = r"-[kmnp]\s+(?:'[^']*'|\"[^\"]*\"|[a-z0-9_.:]+)"
 _PYTEST_FLAG = r"-(?![kmnp]\s)[a-z0-9-]+(?:=[a-z0-9_./:-]+)?"
-_PYTEST_PATH = (
-    r"(?:tests?(?=\s|$)"
-    r"|(?=\S*(?:/|\.py(?:[\s:]|$)))[a-z0-9_.][a-z0-9_./-]*(?:::[a-z0-9_]+)*(?:\[[^\s\]]*\])?)"
-)
+_PYTEST_FILE_PATH = r"(?=\S*(?:/|\.py(?:[\s:]|$)))[a-z0-9_.][a-z0-9_./-]*(?:::[a-z0-9_]+)*(?:\[[^\s\]]*\])?"
+_PYTEST_PATH = rf"(?:tests?(?=\s|$)|{_PYTEST_FILE_PATH})"
 # why: each argument shape starts differently, so an argument parses only one way and a long near miss stays cheap
 _PYTEST_ARGUMENT = rf"(?:{_PYTEST_OPTION_WITH_VALUE}|{_PYTEST_FLAG}|{_PYTEST_PATH})"
+_PYTEST_ARGUMENTS_RE = re.compile(rf"\bpytest(?P<arguments>(?:\s+{_PYTEST_ARGUMENT})+)", re.IGNORECASE)
+_PYTEST_ARGUMENT_RE = re.compile(
+    rf"\s+(?:{_PYTEST_OPTION_WITH_VALUE}|{_PYTEST_FLAG}|tests?(?=\s|$)|(?P<path>{_PYTEST_FILE_PATH}))", re.IGNORECASE
+)
 _CI_UNIT_RE = re.compile(
     rf"(?:(?:{_CI_FIXED_UNIT}|{_CI_PYTEST})\s*/\s*)*"
     rf"(?:{_CI_FIXED_UNIT}|{_CI_PYTEST}(?:\s+{_PYTEST_ARGUMENT})*)"
@@ -98,6 +101,44 @@ def decide_without_cited_evidence(criterion: str, verdict: CriterionVerdict, ci_
     if verdict.verdict == NOT_SHOWN_BY_DIFF or is_ci_passing_criterion(criterion):
         return decide_not_shown_verdict(criterion, verdict.reason, ci_green)
     return None
+
+
+def path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
+    clean = tok.lstrip("./")
+    if tok.endswith("/"):
+        dir_base = clean.rstrip("/")
+        if not dir_base:
+            return False
+        dir_prefix = f"{dir_base}/"
+        return any(p.startswith(dir_prefix) or f"/{dir_prefix}" in p for p in changed_paths)
+    return any(p == clean or p.endswith(f"/{clean}") for p in changed_paths)
+
+
+def _named_pytest_paths(criterion: str) -> list[str]:
+    return [
+        path
+        for command in _PYTEST_ARGUMENTS_RE.finditer(criterion.replace("`", ""))
+        for argument in _PYTEST_ARGUMENT_RE.finditer(command["arguments"])
+        if (path := (argument["path"] or "").rstrip(".")).strip("./")
+    ]
+
+
+def missing_named_test(
+    criterion: str,
+    *,
+    changed_paths: list[str],
+    evidence_exists_at_head: Callable[[str], bool],
+    path_exists_at_head: Callable[[str], bool],
+) -> str | None:
+    def exists(named: str) -> bool:
+        path, separator, node = named.partition("::")
+        if not separator:
+            in_change = path_matches_changed(path, changed_paths) or path_matches_changed(f"{path}/", changed_paths)
+            return in_change or path_exists_at_head(normalised_evidence_item(path))
+        spelled_out = (f"{changed}::{node}" for changed in changed_paths if path_matches_changed(path, [changed]))
+        return any(evidence_exists_at_head(item) for item in (named, *spelled_out))
+
+    return next((named for named in _named_pytest_paths(criterion) if not exists(named)), None)
 
 
 def evidence_item_exists_at_head(

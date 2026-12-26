@@ -9,6 +9,7 @@ from sandbox_executor.cli.commands._flow_terminal_untick import EarlierReports, 
 from sandbox_executor.flow.criterion_evidence import (
     EVIDENCE_MARKER_PREFIX,
     EVIDENCE_SEPARATOR,
+    REPORT_ORDER_KEY,
 )
 from sandbox_executor.flow.criterion_evidence import (
     UNTICKED_WITHOUT_NEW_EVIDENCE_REASON as UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
@@ -73,7 +74,7 @@ def resolution_evidence_marker(evaluated: Iterable[Mapping[str, Any]], earlier: 
         sections.setdefault(section, {})[key] = list(dict.fromkeys(named))
     if not any(sections.values()):
         return None
-    encoded = json.dumps(sections, sort_keys=True).replace("-->", "--\\u003e")
+    encoded = json.dumps({**sections, REPORT_ORDER_KEY: earlier.next_order}, sort_keys=True).replace("-->", "--\\u003e")
     return f"{EVIDENCE_MARKER_PREFIX}{encoded} -->"
 
 

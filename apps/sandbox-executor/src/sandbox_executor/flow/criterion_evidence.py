@@ -28,6 +28,7 @@ from sandbox_executor.git_repository import GitCommandError, GitRepository
 UNTICKED_WITHOUT_NEW_EVIDENCE_REASON = "unticked after an earlier met report and no new evidence was cited"
 EVIDENCE_MARKER_PREFIX = "<!-- holon-acceptance-evidence:"
 EVIDENCE_SEPARATOR = ", "
+REPORT_ORDER_KEY = "order"
 
 _SOURCE_GLOBS = ("*.py", "*.rs", "*.ts", "*.tsx", "*.js", "*.jsx", "*.go", "*.java", "*.kt", "*.c", "*.cpp", "*.h")
 _HELD_ROW_RE = re.compile(
@@ -241,7 +242,7 @@ def earlier_resolution_body(issue_data: Mapping[str, Any], pr_number: str) -> st
     return next((body for body in bodies if marker in body), "")
 
 
-def structured_evidence_rows(body: str, sections: Iterable[str]) -> dict[str, list[str]] | None:
+def _evidence_payload(body: str) -> dict[str, Any] | None:
     match = _EVIDENCE_MARKER_RE.search(body)
     if match is None:
         return None
@@ -249,7 +250,17 @@ def structured_evidence_rows(body: str, sections: Iterable[str]) -> dict[str, li
         payload = json.loads(match.group("payload"))
     except json.JSONDecodeError:
         return None
-    if not isinstance(payload, dict):
+    return payload if isinstance(payload, dict) else None
+
+
+def report_order(body: str) -> int:
+    order = (_evidence_payload(body) or {}).get(REPORT_ORDER_KEY)
+    return order if isinstance(order, int) else 0
+
+
+def structured_evidence_rows(body: str, sections: Iterable[str]) -> dict[str, list[str]] | None:
+    payload = _evidence_payload(body)
+    if payload is None:
         return None
     rows: dict[str, list[str]] = {}
     for section in sections:

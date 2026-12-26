@@ -23,8 +23,10 @@ RUN_SWITCHES = (
     "skip_push",
     "skip_calibrate",
     "allow_overlap",
-    "targeted_execute_tests",
-    "targeted_review_tests",
+)
+_TEST_MODE_SWITCHES = (
+    ("execute", "targeted_execute_tests"),
+    ("review", "targeted_review_tests"),
 )
 # why: the intent asks a resumed flow to keep this switch, so the checkpointed value stays on without the flag.
 KEPT_RUN_SWITCHES = ("background_test_measurement",)
@@ -65,6 +67,20 @@ def _refresh_intent_from_file(context: Any, args: argparse.Namespace) -> None:
         raise CliRefusal(f"Error: {error}") from error
 
 
+def resolve_resumed_test_modes(context: Any, args: argparse.Namespace) -> dict[str, tuple[bool, str]]:
+    resolved: dict[str, tuple[bool, str]] = {}
+    for stage, attr in _TEST_MODE_SWITCHES:
+        given = getattr(args, attr, None)
+        if given is None:
+            mode = bool(getattr(context, attr, False))
+            resolved[stage] = (mode, "checkpoint")
+        else:
+            mode = bool(given)
+            setattr(context, attr, mode)
+            resolved[stage] = (mode, "switch")
+    return resolved
+
+
 def apply_run_switches(context: Any, args: argparse.Namespace) -> None:
     _refresh_intent_from_file(context, args)
     for name in RUN_SWITCHES:
@@ -75,6 +91,10 @@ def apply_run_switches(context: Any, args: argparse.Namespace) -> None:
             logger.warning(message)
             context.log(message)
         setattr(context, name, given)
+    for _stage, attr in _TEST_MODE_SWITCHES:
+        given = getattr(args, attr, None)
+        if given is not None:
+            setattr(context, attr, bool(given))
     for name in KEPT_RUN_SWITCHES:
         setattr(context, name, getattr(context, name) is True or bool(getattr(args, name, False)))
     context.auto_calibrate = not context.skip_calibrate

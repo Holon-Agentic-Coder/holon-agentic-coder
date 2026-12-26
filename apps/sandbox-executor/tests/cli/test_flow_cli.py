@@ -125,13 +125,15 @@ def _captured_flow_context(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> 
 @pytest.mark.parametrize(
     ("flags", "expected"),
     [
-        ([], (False, False)),
-        (["--targeted-execute-tests"], (True, False)),
-        (["--targeted-review-tests"], (False, True)),
-        (["--targeted-execute-tests", "--targeted-review-tests"], (True, True)),
+        ([], (True, True)),
+        (["--targeted-execute-tests"], (True, True)),
+        (["--targeted-review-tests"], (True, True)),
+        (["--full-execute-tests"], (False, True)),
+        (["--full-review-tests"], (True, False)),
+        (["--full-execute-tests", "--full-review-tests"], (False, False)),
     ],
 )
-def test_flow_targeted_test_flags_are_independent_and_default_off(
+def test_flow_targeted_test_flags_are_independent_and_default_on(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flags: list[str], expected: tuple[bool, bool]
 ) -> None:
     intent_file = _write_json(tmp_path / "intent.json", {"slug": "test-targeted"})
@@ -165,7 +167,7 @@ def test_checkpoint_without_the_targeted_test_switches_loads_with_both_off() -> 
     assert (not_boolean.targeted_execute_tests, not_boolean.targeted_review_tests) == (False, False)
 
 
-def test_resume_applies_the_given_targeted_switch_and_drops_the_stored_one(
+def test_resume_applies_the_given_targeted_switch_and_keeps_the_stored_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     subprocess.run(["git", "init", "-q", "-b", "feature-x", str(tmp_path)], check=True, capture_output=True)
@@ -176,11 +178,8 @@ def test_resume_applies_the_given_targeted_switch_and_drops_the_stored_one(
 
     context = _captured_flow_context(monkeypatch, ["--checkpoint", checkpoint_file, "--targeted-execute-tests"])
 
-    assert (context.targeted_execute_tests, context.targeted_review_tests) == (True, False)
-    assert any(
-        "Resume dropped the stored targeted_review_tests" in line and "--targeted-review-tests" in line
-        for line in context.logs
-    )
+    assert (context.targeted_execute_tests, context.targeted_review_tests) == (True, True)
+    assert not any("Resume dropped the stored targeted_review_tests" in line for line in context.logs)
 
 
 @pytest.mark.parametrize(("flags", "expected"), [([], False), (["--background-test-measurement"], True)])

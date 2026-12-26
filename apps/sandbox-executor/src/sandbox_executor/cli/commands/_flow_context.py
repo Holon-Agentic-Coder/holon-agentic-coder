@@ -13,6 +13,7 @@ from sandbox_executor.cli.commands._flow_resume import (
     apply_run_switches,
     discover_resume_checkpoint,
     resolve_resumed_runner,
+    resolve_resumed_test_modes,
 )
 from sandbox_executor.cli.commands._flow_resume_guard import judge_review_done_children
 from sandbox_executor.exit_errors import CliRefusal, HolonExitError
@@ -227,6 +228,29 @@ def _update_flow_context(
     )
 
 
+def _resolve_new_test_mode(args: argparse.Namespace, attr: str) -> tuple[bool, str]:
+    given = getattr(args, attr, None)
+    if given is None:
+        return True, "default"
+    return bool(given), "switch"
+
+
+def _log_test_modes(context: Any, modes: dict[str, tuple[bool, str]]) -> None:
+    for stage in ("execute", "review"):
+        is_targeted, source = modes[stage]
+        mode_label = "targeted" if is_targeted else "full"
+        message = f"Test mode ({stage}): {mode_label} (source: {source})."
+        logger.info("%s", message)
+        context.log(message)
+    if context.background_test_measurement and (context.targeted_execute_tests or context.targeted_review_tests):
+        bg_message = (
+            "Background test measurement stays inactive in targeted mode; pass both "
+            "--full-execute-tests and --full-review-tests to enable it."
+        )
+        logger.info("%s", bg_message)
+        context.log(bg_message)
+
+
 def _build_flow_context(
     args: argparse.Namespace,
     context: Any | None,
@@ -238,7 +262,9 @@ def _build_flow_context(
     target_worktree = getattr(args, "target_worktree", ".")
     kw = {"target_worktree": target_worktree}
     if context is None:
-        return FlowContext(
+        execute_targeted, execute_source = _resolve_new_test_mode(args, "targeted_execute_tests")
+        review_targeted, review_source = _resolve_new_test_mode(args, "targeted_review_tests")
+        new_context = FlowContext(
             intent_data=intent_data,
             agent=flow_agent,
             model=flow_model,
@@ -252,12 +278,18 @@ def _build_flow_context(
             proxy_attach=proxy_choice.attach_running_proxy,
             mitm_web=bool(args.mitm_web) and proxy_choice.spawn_sidecar,
             allow_overlap=bool(getattr(args, "allow_overlap", False)),
-            targeted_execute_tests=bool(getattr(args, "targeted_execute_tests", False)),
-            targeted_review_tests=bool(getattr(args, "targeted_review_tests", False)),
+            targeted_execute_tests=execute_targeted,
+            targeted_review_tests=review_targeted,
             background_test_measurement=bool(getattr(args, "background_test_measurement", False)),
             superseded_pull_requests=sorted(set(getattr(args, "supersedes", None) or [])),
             closing_issue=_closing_issue(args, target_worktree),
             **kw,
         )
+        _log_test_modes(
+            new_context,
+            {"execute": (execute_targeted, execute_source), "review": (review_targeted, review_source)},
+        )
+        return new_context
     _update_flow_context(context, args, flow_agent, flow_model, proxy_choice)
+    _log_test_modes(context, resolve_resumed_test_modes(context, args))
     return context

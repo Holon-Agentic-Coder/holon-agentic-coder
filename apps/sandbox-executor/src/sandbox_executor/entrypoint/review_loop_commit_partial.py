@@ -132,7 +132,9 @@ def isolate_partial_file_edits(
     has_open = any(d.disposition == "open" for d in dispositions)
     if not (has_applied and has_open):
         return dispositions, True, None
-    distinct_paths = tuple(sorted({normalise_touch_path(d.path) for d in dispositions if d.path}))
-    if len(distinct_paths) == 1:
-        return _isolate_single_file_mixed(repo_dir, pre_resolver_head, dispositions, distinct_paths[0], run_cmd)
+    normalised_paths = [normalise_touch_path(d.path) for d in dispositions]
+    if all(normalised_paths):
+        distinct_paths = tuple(sorted(set(normalised_paths)))
+        if len(distinct_paths) == 1:
+            return _isolate_single_file_mixed(repo_dir, pre_resolver_head, dispositions, distinct_paths[0], run_cmd)
     return _isolate_multi_file_shared(repo_dir, pre_resolver_head, dispositions, run_cmd)

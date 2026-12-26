@@ -216,6 +216,33 @@ def test_multi_file_resolver_keeps_applied_file_when_open_is_in_other_file(
     assert next(d for d in updated if d.id == "FIND-2").disposition == "open"
 
 
+def test_single_resolver_keeps_applied_file_when_open_is_pathless_ci_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base = _init_repo(tmp_path, monkeypatch)
+    (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+    dispositions = (
+        FindingDisposition(
+            id="FIND-1", severity="important", path="src/a.py", line=1, summary="one", disposition="applied"
+        ),
+        FindingDisposition(
+            id="FIND-CI-1", severity="critical", path="", line=None, summary="ci failed", disposition="open"
+        ),
+    )
+
+    updated, head, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo), _BRANCH, 1, dispositions, CommitOptions(pre_resolver_head=base), callbacks=_callbacks()
+    )
+
+    assert err is None and lint_ok and tests_ok and head != base
+    assert checked_git(repo, "show", f"{head}:src/a.py", strip=False) == "a = 2\n"
+    msg = checked_git(repo, "log", "-1", "--format=%B", head)
+    assert "FIND-1" in msg and "FIND-CI-1" not in msg
+    by_id = {d.id: d for d in updated}
+    assert by_id["FIND-1"].disposition == "applied" and by_id["FIND-1"].commit_sha == head
+    assert by_id["FIND-CI-1"].disposition == "open" and by_id["FIND-CI-1"].commit_sha is None
+
+
 def test_consolidated_message_excludes_open_finding_ids() -> None:
     rows = (
         FindingRow(

@@ -72,6 +72,7 @@ def _approved_context(
         "base_branch": "main",
         "iterations": iterations_done,
         "max_review_iterations": max_iterations,
+        "ci_checks": {"all_passed": True, "passed": 1, "failed": 0, "pending": 0, "total": 1, "source": "github_cli"},
     }
     if record is not None:
         consensus[ACCEPTANCE_RECORD_KEY] = record
@@ -153,15 +154,10 @@ def test_edited_criteria_after_approval_reruns_standalone_check_without_reviewer
     assert result["consensus"][ACCEPTANCE_RECORD_KEY]["criteria"] == new_criteria
 
 
-def test_not_shown_by_diff_judge_never_calls_resolver_or_burns_cap(tmp_path: Path) -> None:
+def test_not_shown_by_diff_approves_pure_ci_criterion_on_green_ci_and_rejects_non_ci(tmp_path: Path) -> None:
     repo, head = _init_repo(tmp_path)
-    criteria = ["`uv run pytest` passes", "Verify live staging deployment responds 200"]
+    ci_only = ["`uv run pytest` passes"]
     context = _approved_context(repo, head, record=None, iterations_done=3, max_iterations=3)
-    resolver_calls: list[int] = []
-
-    def _resolver(*_args: Any, **_kwargs: Any) -> Any:
-        resolver_calls.append(1)
-        raise AssertionError("resolver must not be called for not shown by a diff")
 
     def _check(_ctx: FlowContext, target: Any, asked: list[str], _base: str) -> dict[str, Any]:
         return {
@@ -172,20 +168,41 @@ def test_not_shown_by_diff_judge_never_calls_resolver_or_burns_cap(tmp_path: Pat
             ],
         }
 
-    result = run_review_loop(
-        context,
-        target="feature",
-        auto_pr=False,
-        skip_post=True,
-        github=_fake_github(repo, criteria),
-        run_resolver_fn=_resolver,
-        run_acceptance_check_fn=_check,
-    )
+    approved = _run_engine_review_loop(context, github=_fake_github(repo, ci_only), run_acceptance_check_fn=_check)
+    assert approved["approved"] is True
 
-    assert result["approved"] is True
-    assert resolver_calls == []
-    verdicts = result["consensus"][ACCEPTANCE_RECORD_KEY]["verdicts"]
-    assert [v["verdict"] for v in verdicts] == [NOT_SHOWN_BY_DIFF, NOT_SHOWN_BY_DIFF]
+    non_ci = ["An interrupted re-run is never recorded as passed by CI"]
+    non_ci_ctx = _approved_context(repo, head, record=None, iterations_done=3, max_iterations=3)
+    halted = _run_engine_review_loop(non_ci_ctx, github=_fake_github(repo, non_ci), run_acceptance_check_fn=_check)
+    assert halted["approved"] is False
+    assert "An interrupted re-run is never recorded as passed by CI" in halted["error"]
+
+
+def test_standalone_resume_rejects_empty_evidence_and_rechecks_legacy_record(tmp_path: Path) -> None:
+    repo, head = _init_repo(tmp_path)
+    criteria = ["Add `feature.py`"]
+    legacy_record = {
+        "head_sha": head,
+        "criteria": criteria,
+        "verdicts": [{"criterion": criteria[0], "verdict": MET, "reason": "present"}],
+    }
+    context = _approved_context(repo, head, record=legacy_record, iterations_done=3, max_iterations=3)
+    calls: list[list[str]] = []
+
+    def _empty_evidence_check(_ctx: FlowContext, target: Any, asked: list[str], _base: str) -> dict[str, Any]:
+        calls.append(list(asked))
+        return {
+            "status": "ok",
+            "head_sha": target.head_sha,
+            "verdicts": [{"criterion": c, "verdict": MET, "reason": "ok", "evidence": []} for c in asked],
+        }
+
+    halted = _run_engine_review_loop(
+        context, github=_fake_github(repo, criteria), run_acceptance_check_fn=_empty_evidence_check
+    )
+    assert calls == [criteria]
+    assert halted["approved"] is False
+    assert "met verdict cited no evidence" in halted["error"]
 
 
 def test_run_review_loop_preserves_prior_acceptance_record_when_halting_before_check(tmp_path: Path) -> None:
@@ -284,8 +301,10 @@ def test_drop_stale_unmet_resolves_head_from_resolved_target_when_reviewed_head_
     assert [row.id for row in state.carried_rows] == ["R1-F1"]
 
 
-def test_resume_drops_stale_carried_acceptance_findings_before_pre_pass(tmp_path: Path) -> None:
+def test_resume_drops_stale_carried_acceptance_findings_before_pre_pass(tmp_path: Path, monkeypatch: Any) -> None:
     from sandbox_executor.acceptance_contract import UNMET
+    from sandbox_executor.flow.review import loop_iteration
+    from sandbox_executor.review_target import ReviewTarget
 
     from tests.flow.review.test_acceptance_check import AdvancingClock, _issue_cli
     from tests.review_fakes import FakeEnsemble, with_clean_peers
@@ -295,6 +314,9 @@ def test_resume_drops_stale_carried_acceptance_findings_before_pre_pass(tmp_path
     (repo / "feature.py").write_text("y = 3\n", encoding="utf-8")
     _git(repo, "add", "feature.py")
     _git(repo, "commit", "-q", "-m", "new head")
+    new_head = _git(repo, "rev-parse", "HEAD")
+    reviewed = ReviewTarget(raw="feature", head_branch="feature", head_sha=new_head)
+    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_a, **_k: (reviewed, None))
 
     criteria = ["Add `feature.py`"]
     prior_record = acceptance_record(old_head, criteria, [CriterionVerdict(criteria[0], UNMET, "missing value")])

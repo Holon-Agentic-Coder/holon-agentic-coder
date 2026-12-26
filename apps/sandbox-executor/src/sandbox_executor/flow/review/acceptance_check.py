@@ -16,23 +16,25 @@ from sandbox_executor.acceptance_contract import (
     acceptance_record_reusable,
     acceptance_request,
     criteria_verdicts,
-    unmet_criteria,
+    normalised_criterion,
 )
 from sandbox_executor.flow.conflict_resolver_role import _transport_file
 from sandbox_executor.flow.context import FlowContext, FlowStage
-from sandbox_executor.flow.dispatch import _dispatch_role
-from sandbox_executor.flow.github.adapter import parse_gh_json
-from sandbox_executor.flow.github.forge import GitForge
-from sandbox_executor.flow.issue_criteria import (
-    asked_criteria,
-    collect_issue_boxes,
-    intent_criteria,
-    issue_attestations,
-    pull_request_is_merged,
-    resolve_issue_number,
+from sandbox_executor.flow.criterion_evidence import (
+    AskedIssueState,
+    HeadEvalContext,
+    changed_paths_at_head,
+    ci_status_green,
+    deleted_or_renamed_at_head,
+    exists_at_head,
+    read_asked_issue_state,
+    resolves_to_source_code_name,
+    test_exists_at_head,
 )
+from sandbox_executor.flow.dispatch import _dispatch_role
+from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.review import loop_state
-from sandbox_executor.flow.review.acceptance_verdict import open_for_person_criteria
+from sandbox_executor.flow.review.acceptance_gate_rules import PullRequestEvidence, evaluate_boxes
 from sandbox_executor.flow.review.approval_fingerprint import (
     approval_fingerprint_of,
     fingerprints_match,
@@ -58,7 +60,6 @@ ACCEPTANCE_FAILURE_KEY = "acceptance_failure"
 COVERS_HEAD_KEY = "covers_head_sha"
 ACCEPTANCE_FINDING_PREFIX = "ACC"
 _CONTAINER_TRANSPORT = "/tmp/review_result.json"
-_ISSUE_FIELDS = "body,comments"
 
 
 @dataclass(frozen=True)
@@ -73,29 +74,20 @@ class AcceptanceOutcome:
             raise ValueError(f"unknown acceptance status {self.status!r}")
 
 
-def _issue_data(github: GitForge, number: int) -> dict[str, Any] | str:
-    unreadable = f"linked issue #{number} could not be read"
-    if not github.available:
-        return f"{unreadable}: the GitHub CLI is unavailable"
-    try:
-        proc = github.gh(["issue", "view", str(number), "--json", _ISSUE_FIELDS])
-    except (OSError, ValueError) as exc:
-        return f"{unreadable}: {type(exc).__name__}"
-    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
-    return data if isinstance(data, dict) else f"{unreadable} (gh exit code {proc.returncode})"
+def asked_issue_state(
+    context: FlowContext, github: GitForge, pr_number: str = ""
+) -> AskedIssueState | AcceptanceOutcome:
+    loaded = read_asked_issue_state(context, github, pr_number)
+    if loaded is None:
+        return AcceptanceOutcome(NOT_APPLICABLE)
+    if isinstance(loaded, str):
+        return AcceptanceOutcome(FAILED, failure=loaded)
+    return loaded
 
 
 def asked_criteria_for(context: FlowContext, github: GitForge, pr_number: str = "") -> list[str] | AcceptanceOutcome:
-    number = resolve_issue_number(context)
-    if number is None:
-        return AcceptanceOutcome(NOT_APPLICABLE)
-    issue = _issue_data(github, number)
-    if isinstance(issue, str):
-        return AcceptanceOutcome(FAILED, failure=issue)
-    # why: a ticked box an earlier merged pull request attests is not judged against this diff, as at the gate
-    attested, _unconfirmed = issue_attestations(issue, pr_number, functools.partial(pull_request_is_merged, github))
-    boxes = asked_criteria(collect_issue_boxes(issue), intent_criteria(context), attested)
-    return [str(box["text"]) for box in boxes]
+    state = asked_issue_state(context, github, pr_number)
+    return state if isinstance(state, AcceptanceOutcome) else state.criteria
 
 
 def _pr_number_of(state: loop_state._ReviewLoopState) -> str:
@@ -196,33 +188,54 @@ def _judge_head(
     return judged_result(result, criteria, head_sha)
 
 
-def _outcome_of(record: dict[str, Any], criteria: Sequence[str], head_sha: str) -> AcceptanceOutcome:
-    verdicts = criteria_verdicts(record.get("verdicts"), criteria)
+def evaluate_record_at_head(
+    record: dict[str, Any], issue_state: AskedIssueState, head_eval: HeadEvalContext
+) -> AcceptanceOutcome:
+    verdicts = criteria_verdicts(record.get("verdicts"), issue_state.criteria)
     if isinstance(verdicts, AcceptanceReplyFailure):
         return AcceptanceOutcome(FAILED, failure=verdicts.cause)
-    # why: 'not shown by a diff' verdicts never go to the resolver and never count against the iteration cap
-    unmet = tuple(unmet_criteria(verdicts))
-    if record.get("head_sha") != head_sha:
-        record = {**record, COVERS_HEAD_KEY: head_sha}
+    evidence = PullRequestEvidence(
+        changed_paths=changed_paths_at_head(head_eval.repo_dir, head_eval.base_branch, head_eval.head_sha),
+        ci_green=head_eval.ci_green,
+        intent_criteria=issue_state.intent_criteria,
+        recorded={normalised_criterion(v.criterion): v for v in verdicts},
+        path_exists_at_head=functools.partial(exists_at_head, head_eval.repo_dir, head_eval.head_sha),
+        test_exists_at_head=functools.partial(test_exists_at_head, head_eval.repo_dir, head_eval.head_sha),
+        deleted_or_renamed_paths=deleted_or_renamed_at_head(
+            head_eval.repo_dir, head_eval.base_branch, head_eval.head_sha
+        ),
+        is_code_name=functools.partial(resolves_to_source_code_name, head_eval.repo_dir, head_eval.head_sha),
+    )
+    evaluated = evaluate_boxes(issue_state.boxes, evidence, issue_state.earlier_met)
+    unmet = tuple((str(box["text"]), str(box["reason"])) for box in evaluated if not box["met"])
+    if record.get("head_sha") != head_eval.head_sha:
+        record = {**record, COVERS_HEAD_KEY: head_eval.head_sha}
     return AcceptanceOutcome(UNMET if unmet else MET, record, unmet)
 
 
 def check_approved_head(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> AcceptanceOutcome:
     if rt.effective_dry_run:
         return AcceptanceOutcome(NOT_APPLICABLE)
-    criteria = asked_criteria_for(rt.context, rt.github, _pr_number_of(state))
-    if isinstance(criteria, AcceptanceOutcome):
-        return criteria
+    issue_state = asked_issue_state(rt.context, rt.github, _pr_number_of(state))
+    if isinstance(issue_state, AcceptanceOutcome):
+        return issue_state
     target, head_sha = state.resolved_target, state.reviewed_head_sha
     if target is None or not head_sha:
         return AcceptanceOutcome(FAILED, failure="the approved head is not resolved")
+    criteria = issue_state.criteria
     record = covering_record(rt, state, criteria, head_sha)
     if record is None:
         judged = _judge_head(rt, target, criteria, head_sha)
         if isinstance(judged, AcceptanceReplyFailure):
             return AcceptanceOutcome(FAILED, failure=judged.cause)
         record = acceptance_record(head_sha, criteria, judged)
-    return _outcome_of(record, criteria, head_sha)
+    head_eval = HeadEvalContext(
+        repo_dir=rt.repo_dir,
+        base_branch=rt.target_branch,
+        head_sha=head_sha,
+        ci_green=ci_status_green(state.last_ci_status, state.tests_failed),
+    )
+    return evaluate_record_at_head(record, issue_state, head_eval)
 
 
 def clear_unmet_on_new_head(state: loop_state._ReviewLoopState) -> None:
@@ -310,17 +323,5 @@ def evaluate_exit_with_acceptance(
         return loop_state._budget_breach_exit(state, iteration_timer) if iteration_breached else withdrawn
     if outcome.status == MET:
         state.acceptance_record, state.acceptance_unmet = outcome.record, ()
-        verdicts = criteria_verdicts(
-            (outcome.record or {}).get("verdicts"), (outcome.record or {}).get("criteria") or []
-        )
-        open_items = () if isinstance(verdicts, AcceptanceReplyFailure) else open_for_person_criteria(verdicts)
-        if open_items:
-            rt.context.log(
-                f"[Review Loop] Acceptance check: no unmet criteria at {state.reviewed_head_sha} "
-                f"({len(open_items)} open for a person)."
-            )
-        else:
-            rt.context.log(
-                f"[Review Loop] Acceptance check: every asked criterion is met at {state.reviewed_head_sha}."
-            )
+        rt.context.log(f"[Review Loop] Acceptance check: every asked criterion is met at {state.reviewed_head_sha}.")
     return exit_decision

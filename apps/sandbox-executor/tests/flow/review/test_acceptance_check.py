@@ -192,10 +192,15 @@ def _issue_cli(body: str) -> Callable[[list[str], str], subprocess.CompletedProc
     return run
 
 
-def verdicts_reply(*unmet: str) -> Reply:
+def verdicts_reply(*unmet: str, evidence: Sequence[str] = ("src/app.py",)) -> Reply:
     def reply(head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
         verdicts = [
-            {"criterion": text, "verdict": "unmet" if text in unmet else "met", "reason": f"diff shows {text[:12]}"}
+            {
+                "criterion": text,
+                "verdict": "unmet" if text in unmet else "met",
+                "reason": f"diff shows {text[:12]}",
+                "evidence": [] if text in unmet else list(evidence),
+            }
             for text in criteria
         ]
         return {"status": "ok", "head_sha": head_sha, "verdicts": verdicts}
@@ -270,12 +275,14 @@ class LoopSetup:
     max_iterations: int = 3
     stubs: _LoopStubs | None = None
     checkpoint: dict[str, Any] | None = None
+    synthetic_changed_paths: tuple[str, ...] = ("src/app.py",)
 
 
 def run_loop(
     tmp_path, check: ScriptedCheck | None, setup: LoopSetup | None = None, **ctx_kwargs: Any
 ) -> tuple[dict[str, Any], Any]:
     from sandbox_executor.flow import run_review_loop
+    from sandbox_executor.flow.review import acceptance_check
 
     setup = setup or LoopSetup()
     ctx_kwargs.setdefault("closing_issue", ISSUE_NUMBER)
@@ -286,7 +293,9 @@ def run_loop(
     stubs.github.available = True
     stubs.github.cli = setup.cli or _issue_cli(_issue_body() if setup.body is None else setup.body)
     timing = AdvancingClock()
-    with stubs:
+    with stubs, pytest.MonkeyPatch.context() as mp:
+        if not (tmp_path / ".git").exists():
+            mp.setattr(acceptance_check, "changed_paths_at_head", lambda *_a, **_k: setup.synthetic_changed_paths)
         res = run_review_loop(
             ctx,
             target=EXEC_TARGET,

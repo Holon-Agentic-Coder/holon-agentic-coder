@@ -4,11 +4,25 @@ import ast
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from functools import partial
 from pathlib import PurePosixPath
 from typing import Any
 
 from sandbox_executor.acceptance_contract import CriterionVerdict, normalised_criterion
-from sandbox_executor.flow.issue_criteria import MET_ROW_RE, RESOLUTION_MARKER_PREFIX
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.github.adapter import parse_gh_json
+from sandbox_executor.flow.github.forge import GitForge
+from sandbox_executor.flow.issue_criteria import (
+    MET_ROW_RE,
+    RESOLUTION_MARKER_PREFIX,
+    asked_criteria,
+    collect_issue_boxes,
+    intent_criteria,
+    issue_attestations,
+    pull_request_is_merged,
+    resolve_issue_number,
+)
 from sandbox_executor.git_repository import GitCommandError, GitRepository
 
 UNTICKED_WITHOUT_NEW_EVIDENCE_REASON = "unticked after an earlier met report and no new evidence was cited"
@@ -46,38 +60,33 @@ def exists_at_head(repo_dir: str, head_sha: str, path: str) -> bool:
     return listed.returncode == 0
 
 
-def changed_paths_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...]:
+def _run_base_diff(repo_dir: str, base_branch: str, head_sha: str, diff_args: Sequence[str]) -> str | None:
     if not head_sha or head_sha.startswith("-") or not base_branch:
-        return ()
+        return None
     repo = GitRepository(repo_dir)
     for base_ref in (f"origin/{base_branch}", base_branch):
         try:
-            proc = repo.run(["diff", "--name-only", f"{base_ref}...{head_sha}"], check=False)
+            proc = repo.run(["diff", *diff_args, f"{base_ref}...{head_sha}"], check=False)
         except (OSError, GitCommandError):
-            return ()
+            return None
         if proc.returncode == 0:
-            paths = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-            return tuple(dict.fromkeys(paths))
-    return ()
+            return proc.stdout
+    return None
+
+
+def changed_paths_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...]:
+    stdout = _run_base_diff(repo_dir, base_branch, head_sha, ("--name-only",))
+    if stdout is None:
+        return ()
+    return tuple(dict.fromkeys(line.strip() for line in stdout.splitlines() if line.strip()))
 
 
 def deleted_or_renamed_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...]:
-    if not head_sha or head_sha.startswith("-") or not base_branch:
+    stdout = _run_base_diff(repo_dir, base_branch, head_sha, ("--name-status", "--diff-filter=DR"))
+    if stdout is None:
         return ()
-    repo = GitRepository(repo_dir)
-    for base_ref in (f"origin/{base_branch}", base_branch):
-        try:
-            proc = repo.run(["diff", "--name-status", "--diff-filter=DR", f"{base_ref}...{head_sha}"], check=False)
-        except (OSError, GitCommandError):
-            return ()
-        if proc.returncode == 0:
-            paths: list[str] = []
-            for line in proc.stdout.splitlines():
-                parts = line.split("\t")
-                if len(parts) >= 2:
-                    paths.extend(p.strip() for p in parts[1:] if p.strip())
-            return tuple(dict.fromkeys(paths))
-    return ()
+    paths = [p.strip() for line in stdout.splitlines() for p in line.split("\t")[1:] if p.strip()]
+    return tuple(dict.fromkeys(paths))
 
 
 def resolves_to_source_code_name(repo_dir: str, head_sha: str, token: str) -> bool:
@@ -99,14 +108,19 @@ def resolves_to_source_code_name(repo_dir: str, head_sha: str, token: str) -> bo
     return any(unquoted.search(line) is not None for line in proc.stdout.splitlines())
 
 
-def _read_file_at_head(repo_dir: str, head_sha: str, path: str) -> str | None:
+def _parse_at_head(repo_dir: str, head_sha: str, path: str) -> ast.Module | None:
     if not is_plain_repository_path(path):
         return None
     try:
         proc = GitRepository(repo_dir).run(["show", f"{head_sha}:{path}"], check=False)
     except (OSError, GitCommandError):
         return None
-    return proc.stdout if proc.returncode == 0 else None
+    if proc.returncode != 0:
+        return None
+    try:
+        return ast.parse(proc.stdout)
+    except SyntaxError:
+        return None
 
 
 def _symbol_exists_in_body(body: Sequence[ast.stmt], symbols: Sequence[str]) -> bool:
@@ -126,25 +140,15 @@ def _symbol_exists_in_body(body: Sequence[ast.stmt], symbols: Sequence[str]) -> 
 
 
 def _file_defines_symbols(repo_dir: str, head_sha: str, path: str, symbols: Sequence[str]) -> bool:
-    source = _read_file_at_head(repo_dir, head_sha, path)
-    if source is None:
-        return False
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return False
-    return _symbol_exists_in_body(tree.body, symbols)
+    tree = _parse_at_head(repo_dir, head_sha, path)
+    return tree is not None and _symbol_exists_in_body(tree.body, symbols)
 
 
 def _bare_test_defined_in_file(repo_dir: str, head_sha: str, path: str, symbols: Sequence[str]) -> bool:
     if len(symbols) > 1:
         return _file_defines_symbols(repo_dir, head_sha, path, symbols)
-    source = _read_file_at_head(repo_dir, head_sha, path)
-    if source is None:
-        return False
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
+    tree = _parse_at_head(repo_dir, head_sha, path)
+    if tree is None:
         return False
     target = symbols[0]
     return any(
@@ -253,15 +257,17 @@ def _structured_evidence_rows(body: str, *, with_held: bool) -> dict[str, list[s
         return None
     if not isinstance(payload, dict):
         return None
-    sections = ("met", "held") if with_held else ("met",)
     rows: dict[str, list[str]] = {}
-    for section in sections:
+    for section in ("met", "held") if with_held else ("met",):
         entries = payload.get(section)
-        if not isinstance(entries, dict):
-            continue
-        for key, items in entries.items():
-            if isinstance(key, str) and isinstance(items, list) and all(isinstance(item, str) for item in items):
-                rows[key] = list(items)
+        if isinstance(entries, dict):
+            rows.update(
+                {
+                    key: list(items)
+                    for key, items in entries.items()
+                    if isinstance(key, str) and isinstance(items, list) and all(isinstance(i, str) for i in items)
+                }
+            )
     return rows
 
 
@@ -293,3 +299,51 @@ def repeats_earlier_met_report(
     if evidence_exists_at_head is None:
         return True
     return not any(evidence_exists_at_head(item) for item in new_items)
+
+
+@dataclass(frozen=True)
+class AskedIssueState:
+    boxes: tuple[dict[str, Any], ...]
+    earlier_met: dict[str, list[str]]
+    intent_criteria: tuple[str, ...]
+
+    @property
+    def criteria(self) -> list[str]:
+        return [str(box["text"]) for box in self.boxes]
+
+
+@dataclass(frozen=True)
+class HeadEvalContext:
+    repo_dir: str
+    base_branch: str
+    head_sha: str
+    ci_green: bool
+
+
+def ci_status_green(ci_status: Any, tests_failed: bool = False) -> bool:
+    if tests_failed or not isinstance(ci_status, dict) or ci_status.get("measured") is False:
+        return False
+    if ci_status.get("all_passed") is True:
+        return True
+    return ci_status.get("failed") == 0 and ci_status.get("pending") == 0 and int(ci_status.get("total") or 0) > 0
+
+
+def read_asked_issue_state(context: FlowContext, github: GitForge, pr_number: str = "") -> AskedIssueState | str | None:
+    number = resolve_issue_number(context)
+    if number is None:
+        return None
+    unreadable = f"linked issue #{number} could not be read"
+    if not github.available:
+        return f"{unreadable}: the GitHub CLI is unavailable"
+    try:
+        proc = github.gh(["issue", "view", str(number), "--json", "body,comments"])
+    except (OSError, ValueError) as exc:
+        return f"{unreadable}: {type(exc).__name__}"
+    issue = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    if not isinstance(issue, dict):
+        return f"{unreadable} (gh exit code {proc.returncode})"
+    attested, _unconfirmed = issue_attestations(issue, pr_number, partial(pull_request_is_merged, github))
+    listed_intent = intent_criteria(context)
+    boxes = asked_criteria(collect_issue_boxes(issue), listed_intent, attested)
+    earlier = earlier_met_rows(earlier_resolution_body(issue, pr_number), with_held=True) if pr_number else {}
+    return AskedIssueState(boxes=tuple(boxes), earlier_met=earlier, intent_criteria=listed_intent)

@@ -318,3 +318,103 @@ def test_stale_unmet_acceptance_findings_are_dropped_when_a_new_head_is_pushed(t
     assert not any(row.id.startswith("ACC-") for row in resolver.findings[1])
     assert [call["head_sha"] for call in check.calls][1] == "fixed-head-2"
     assert res["consensus"]["approved"] is True
+
+
+@pytest.mark.parametrize(
+    ("body_lines", "reply"),
+    [
+        (
+            ["Feature works"],
+            lambda head, criteria: {
+                "status": "ok",
+                "head_sha": head,
+                "verdicts": [{"criterion": c, "verdict": "met", "reason": "ok", "evidence": []} for c in criteria],
+            },
+        ),
+        (
+            ["Feature works"],
+            lambda head, criteria: {
+                "status": "ok",
+                "head_sha": head,
+                "verdicts": [
+                    {
+                        "criterion": c,
+                        "verdict": "met",
+                        "reason": "ok",
+                        "evidence": ["tests/test_nothing.py::test_nothing"],
+                    }
+                    for c in criteria
+                ],
+            },
+        ),
+        (
+            ["Add `src/missing.py` with the parser"],
+            lambda head, criteria: {
+                "status": "ok",
+                "head_sha": head,
+                "verdicts": [
+                    {"criterion": c, "verdict": "met", "reason": "ok", "evidence": ["src/app.py"]} for c in criteria
+                ],
+            },
+        ),
+        (
+            [
+                "An interrupted re-run is never recorded as passed by CI",
+                "The card is marked Done only after its tests pass",
+                "On macOS a two hour sleep is recorded with its true length and the tests pass",
+            ],
+            lambda head, criteria: {
+                "status": "ok",
+                "head_sha": head,
+                "verdicts": [
+                    {"criterion": c, "verdict": "not shown by a diff", "reason": "runtime", "evidence": []}
+                    for c in criteria
+                ],
+            },
+        ),
+    ],
+)
+def test_loop_routes_gate_rule_violations_to_resolver_and_records_no_consensus(tmp_path, body_lines, reply):
+    resolver = RecordingResolver()
+    check = ScriptedCheck(reply)
+
+    res, _ctx = run_loop(
+        tmp_path,
+        check,
+        LoopSetup(body=_issue_body(body_lines), resolver=resolver, max_iterations=1),
+    )
+
+    assert res["consensus"]["approved"] is False
+    assert res["approved"] is False
+    assert resolver.findings
+    summaries = [row.summary for row in resolver.findings[0] if row.id.startswith("ACC-")]
+    assert summaries == [f"Acceptance criterion unmet: {line}" for line in body_lines]
+
+
+def test_loop_enforces_untick_hold_from_issue_comments(tmp_path, monkeypatch):
+    from sandbox_executor.flow.criterion_evidence import resolution_marker
+    from sandbox_executor.flow.review import loop_iteration
+    from sandbox_executor.review_target import ReviewTarget
+
+    marker = resolution_marker("77")
+    comments = [{"body": f"- met: Feature works (evidence: src/app.py)\n\n{marker}"}]
+
+    def cli(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
+        assert args[:2] == ["issue", "view"]
+        return subprocess.CompletedProcess(
+            args, 0, json.dumps({"body": _issue_body(["Feature works"]), "comments": comments}), ""
+        )
+
+    reviewed = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="head-77", pr_number=77)
+    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_a, **_k: (reviewed, None))
+    resolver = RecordingResolver()
+    check = ScriptedCheck(verdicts_reply())
+
+    res, _ctx = run_loop(tmp_path, check, LoopSetup(cli=cli, resolver=resolver, max_iterations=1))
+
+    assert res["consensus"]["approved"] is False
+    assert any(
+        "unticked after an earlier met report" in row.recommendation
+        for row in resolver.findings[0]
+        if row.id.startswith("ACC-")
+    )

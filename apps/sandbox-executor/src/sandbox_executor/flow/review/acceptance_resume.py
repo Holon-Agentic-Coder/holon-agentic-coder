@@ -9,10 +9,9 @@ from sandbox_executor.acceptance_contract import (
     AcceptanceReplyFailure,
     acceptance_record,
     acceptance_record_reusable,
-    criteria_verdicts,
-    unmet_criteria,
 )
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.criterion_evidence import AskedIssueState, HeadEvalContext, ci_status_green
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.issue_criteria import resolve_issue_number
@@ -23,9 +22,9 @@ from sandbox_executor.flow.review.acceptance_check import (
     NOT_APPLICABLE,
     UNMET,
     AcceptanceOutcome,
-    _outcome_of,
-    asked_criteria_for,
+    asked_issue_state,
     dispatch_acceptance_check,
+    evaluate_record_at_head,
     judged_result,
     record_head_covers,
     review_consensus,
@@ -52,6 +51,14 @@ class _StandaloneResumeTarget:
     budget_exhausted: bool = False
 
 
+def _recorded_ci_green(context: FlowContext) -> bool:
+    review = context.stage_results.get("review")
+    payload = review.payload if review is not None and isinstance(review.payload, dict) else {}
+    consensus = review_consensus(context)
+    ci_status = consensus.get("ci_checks") or payload.get("ci_checks_summary")
+    return ci_status_green(ci_status)
+
+
 def acceptance_record_covers_head(
     context: FlowContext,
     repo_dir: str,
@@ -73,13 +80,19 @@ def acceptance_record_covers_head(
         or (recorded_head != head_sha and not covers(recorded_head, head_sha))
     ):
         return False
-    criteria = asked_criteria_for(context, github or GitHubAdapter(repo_dir, review_proxy_env(context)), pr_number)
-    if isinstance(criteria, AcceptanceOutcome):
-        return criteria.status == NOT_APPLICABLE
-    if not acceptance_record_reusable(record, criteria, head_sha, covers):
+    issue_state = asked_issue_state(context, github or GitHubAdapter(repo_dir, review_proxy_env(context)), pr_number)
+    if isinstance(issue_state, AcceptanceOutcome):
+        return issue_state.status == NOT_APPLICABLE
+    if not acceptance_record_reusable(record, issue_state.criteria, head_sha, covers):
         return False
-    verdicts = criteria_verdicts(record.get("verdicts"), criteria)
-    return not isinstance(verdicts, AcceptanceReplyFailure) and not unmet_criteria(verdicts)
+    base_branch = str(review_consensus(context).get("base_branch") or context.target_branch)
+    head_eval = HeadEvalContext(
+        repo_dir=repo_dir,
+        base_branch=base_branch,
+        head_sha=head_sha,
+        ci_green=_recorded_ci_green(context),
+    )
+    return evaluate_record_at_head(record, issue_state, head_eval).status == MET
 
 
 def _approved_pr_number(context: FlowContext, target_pr_number: int | None) -> str:
@@ -187,19 +200,26 @@ def _standalone_halted_result(
 
 
 def _evaluate_standalone_criteria(
-    context: FlowContext, params: _StandaloneResumeTarget, target: Any, criteria: list[str]
+    context: FlowContext, params: _StandaloneResumeTarget, target: Any, issue_state: AskedIssueState
 ) -> AcceptanceOutcome:
     head_sha = target.head_sha
+    criteria = issue_state.criteria
+    head_eval = HeadEvalContext(
+        repo_dir=params.repo_dir,
+        base_branch=params.target_branch,
+        head_sha=head_sha,
+        ci_green=_recorded_ci_green(context),
+    )
     existing = review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
     covers = record_head_covers(context, params.repo_dir)
     if isinstance(existing, dict) and acceptance_record_reusable(existing, criteria, head_sha, covers):
-        return _outcome_of(existing, criteria, head_sha)
+        return evaluate_record_at_head(existing, issue_state, head_eval)
     context.log(
         f"[Review Loop] Approved head {head_sha[:12]} has no covering acceptance record; "
         "running standalone acceptance check without dispatching reviewers."
     )
     if not criteria:
-        return _outcome_of(acceptance_record(head_sha, criteria, ()), criteria, head_sha)
+        return evaluate_record_at_head(acceptance_record(head_sha, criteria, ()), issue_state, head_eval)
     run_check = params.run_acceptance_check_fn or dispatch_acceptance_check
     try:
         raw = run_check(context, target, list(criteria), params.target_branch)
@@ -208,7 +228,7 @@ def _evaluate_standalone_criteria(
     judged = judged_result(raw, criteria, head_sha)
     if isinstance(judged, AcceptanceReplyFailure):
         return AcceptanceOutcome(FAILED, failure=judged.cause)
-    return _outcome_of(acceptance_record(head_sha, criteria, judged), criteria, head_sha)
+    return evaluate_record_at_head(acceptance_record(head_sha, criteria, judged), issue_state, head_eval)
 
 
 def _outcome_to_result(
@@ -239,15 +259,15 @@ def _run_standalone(context: FlowContext, params: _StandaloneResumeTarget) -> di
     coverage = approval_covers(context, params.repo_dir, target.head_sha)
     if coverage.covers is not True or coverage.how not in _COVERED_METHODS:
         return None
-    criteria = asked_criteria_for(context, params.github, _approved_pr_number(context, target.pr_number))
-    if isinstance(criteria, AcceptanceOutcome):
-        if criteria.status == NOT_APPLICABLE:
+    issue_state = asked_issue_state(context, params.github, _approved_pr_number(context, target.pr_number))
+    if isinstance(issue_state, AcceptanceOutcome):
+        if issue_state.status == NOT_APPLICABLE:
             return None
-        failure = criteria.failure or "the linked issue could not be read"
+        failure = issue_state.failure or "the linked issue could not be read"
         return _standalone_halted_result(
-            context, params, target.head_sha, f"acceptance check failed: {failure}", criteria
+            context, params, target.head_sha, f"acceptance check failed: {failure}", issue_state
         )
-    outcome = _evaluate_standalone_criteria(context, params, target, criteria)
+    outcome = _evaluate_standalone_criteria(context, params, target, issue_state)
     return _outcome_to_result(context, params, target.head_sha, outcome)
 
 

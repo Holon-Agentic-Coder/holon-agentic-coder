@@ -376,7 +376,7 @@ def test_dual_ev_matrix_adds_drag_only_for_unresolved_stage3_failure(kind: str, 
     "summary",
     [
         "Reviewer ensemble container dispatch exited with code 1 without writing results",
-        "Executor stopped: usage limit reached",
+        "Plan execution failed with exit code 1 (quota (resets 2026-12-01T06:40Z): account-wide)",
         "execute turn budget of 900 s exceeded after 901.2 s",
         "Harness timeout while waiting for the agent",
     ],
@@ -398,7 +398,7 @@ def test_real_failure_after_delivery_adds_drag(summary: str) -> None:
 
 def test_failure_reason_and_error_fields_are_read() -> None:
     assert is_infrastructure_failure({"error": "Resolver container dispatch failed: boom"})
-    assert is_infrastructure_failure({"failure_reason": "session limit"})
+    assert is_infrastructure_failure({"failure_reason": "parked_quota"})
     assert not is_infrastructure_failure({"summary": "failed", "error": "error"})
 
 

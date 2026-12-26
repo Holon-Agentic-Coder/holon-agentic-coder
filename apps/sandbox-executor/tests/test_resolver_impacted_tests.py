@@ -22,7 +22,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     TEST_MODE_TARGETED,
     ReviewTestRun,
 )
-from sandbox_executor.entrypoint.test_failure_classify import FailureClass, RerunResult
+from sandbox_executor.entrypoint.test_failure_classify import FailureClass
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
@@ -179,7 +179,7 @@ def test_targeted_failure_routes_through_resolver_test_verdict(tmp_path: Path, m
     monkeypatch.setattr(
         review_loop_verify,
         "resolver_test_verdict",
-        lambda _repo, _result: ResolverTestVerdict(False, "failure is pre-existing on the base"),
+        lambda _repo, _result, _first_run: ResolverTestVerdict(False, "failure is pre-existing on the base"),
     )
     _, tests_ok, message = review_loop_verify._verify_tests(
         str(repo), 1, callbacks=_callbacks(runner), remote_ci_enabled=True
@@ -435,45 +435,38 @@ def test_failing_targeted_verification_reruns_the_same_targeted_selection(
 
 
 @pytest.mark.parametrize(
-    ("classification", "pre_existing", "serial_reruns"),
+    ("status", "classification", "refusal"),
     [
-        (FailureClass.PRE_EXISTING.value, True, []),
-        (FailureClass.FLAKY.value, False, [(WIDGET_TEST_ID,)]),
+        ("blocked", FailureClass.PRE_EXISTING.value, None),
+        ("flaky_passed", FailureClass.FLAKY.value, "unused"),
     ],
 )
 def test_cleared_failure_reports_the_failure_loop_selection_reruns_outside_the_pre_push_seconds(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    status: str,
     classification: str,
-    pre_existing: bool,
-    serial_reruns: list[tuple[str, ...]],
+    refusal: str | None,
 ) -> None:
     repo = _repo_with_impacted_test(tmp_path)
     runner = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=FAILING_OUTPUT)
     rerun_seconds = 40.0
     measurement = TestMeasurement(0.0, 0, 1, 0, 1, None, "", mode=TEST_MODE_TARGETED, seconds=rerun_seconds)
     selection_rerun = {"source": "selection_rerun", "test_mode": TEST_MODE_TARGETED, "test_seconds": rerun_seconds}
-    blocked = LoopOutcome(
-        "blocked", measurement, classification, failing_ids=(WIDGET_TEST_ID,), test_runs=[selection_rerun]
+    outcome_obj = LoopOutcome(
+        status, measurement, classification, failing_ids=(WIDGET_TEST_ID,), test_runs=[selection_rerun]
     )
-    loop = SimpleNamespace(ports=SimpleNamespace(base_rerun=None), run=lambda _first, _output: blocked)
-    serial_calls: list[tuple[str, ...]] = []
+    loop = SimpleNamespace(ports=SimpleNamespace(base_rerun=None), run=lambda _first, _output, _ids: outcome_obj)
     monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", lambda _repo_dir, **_selection: loop)
-    monkeypatch.setattr(resolver_test_failure, "pre_existing_untouched", lambda *_args: pre_existing)
-    monkeypatch.setattr(
-        resolver_test_failure,
-        "resolver_serial_rerun",
-        lambda _repo_dir, ids: serial_calls.append(ids) or RerunResult(passed=True, seconds=3.0),
-    )
+    monkeypatch.setattr(resolver_test_failure, "pre_existing_refusal_reason", lambda *_args: refusal)
+    monkeypatch.setattr(resolver_test_failure, "_first_session_refusal", lambda *_args: (None, ()))
     tests = _targeted_run()
 
     outcome = review_loop_verify._verify_tests(str(repo), 1, callbacks=_callbacks(runner), test_run=tests)
 
     assert outcome == (True, True, None)
-    assert serial_calls == serial_reruns
     assert tests.outcome_fields()["test_seconds"] < rerun_seconds
-    serial_entries = [{"source": "serial_rerun", "test_mode": TEST_MODE_TARGETED, "test_seconds": 3.0}]
-    assert drained(RESOLVER_PRE_PUSH_RUNS) == [selection_rerun, *(serial_entries if serial_reruns else [])]
+    assert drained(RESOLVER_PRE_PUSH_RUNS) == [{**selection_rerun, "cleared_failures": [WIDGET_TEST_ID]}]
 
 
 def test_full_mode_failure_diagnosis_keeps_its_single_argument_call(

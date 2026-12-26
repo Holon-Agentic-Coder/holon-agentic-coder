@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor import review_failure
 from sandbox_executor.budgets import StageTimer
+from sandbox_executor.calibration_rows import is_infrastructure_failure
 from sandbox_executor.entrypoint import conflict_resolver, review_loop_resolver
 from sandbox_executor.entrypoint.conflict_resolver_verify import AGENT_FAILED
 from sandbox_executor.entrypoint.review_loop import _run_resolver_mode
@@ -83,6 +84,20 @@ MODEL_LIMIT_MESSAGES = [
 ACCOUNT_LIMIT_MESSAGES = [
     pytest.param(row.values[0], row.values[2], id=row.id) for row in SIX_MESSAGES_IN_A_RESOLVER if row.values[1]
 ]
+LAST_LINES_THAT_ONLY_MENTION_A_LIMIT = [
+    "FAILED tests/test_x.py::test_wait[rate_limit]",
+    "FAILED test_x[rate_limit]",
+    "test_client_rate_limit",
+    "429 # too many requests",
+    "429 #too many requests",
+    "status_code = 429  # too many requests",
+    "if status == 429:  # too many requests",
+    "a finding about a rate limit header",
+    "The rate limit header is not checked",
+    "Error: rate limit header missing",
+    "missing rate limit response header",
+    "the client ignores the account rate limit",
+]
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
 RESOLVER_ENTRYPOINTS = ("entrypoint/review_loop_resolver.py", "entrypoint/conflict_resolver.py")
@@ -94,6 +109,8 @@ RE_FUNCTIONS_TAKING_A_PATTERN = frozenset(
 )
 MODULES_WITH_A_LIMIT_WORDED_PATTERN = {
     "provider_limits.py": "the shared rule, the one place that recognises a provider limit message",
+    "provider_reset_time.py": "ends a reset clause at the next limit or quota word and classifies no provider turn",
+    "calibration_rows.py": "reads the limit stops that stored ledger rows recorded, older forms included",
     "quota_park.py": "reads back the cause the shared classification rendered and judges no provider output",
     "github_rate_limit_wait.py": "the request quota of the GitHub API, which no provider turn reports",
     "orchestration/transient_recovery.py": "a 429 from a package index in a CI log, which is a transient CI failure",
@@ -251,6 +268,46 @@ def test_a_failed_turn_whose_reply_only_mentions_a_limit_is_no_quota_stop_in_eit
     assert review_error.quota_cause is None
     assert read_quota_stop(str(review_error)) is None
     assert conflict_stop is None
+
+
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+@pytest.mark.parametrize("mentioning_line", LAST_LINES_THAT_ONLY_MENTION_A_LIMIT)
+def test_a_turn_that_failed_otherwise_and_ends_on_a_mention_of_a_limit_is_no_quota_stop_in_either_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mentioning_line: str, stream: str
+) -> None:
+    mentioning_output = {stream: f"checking the change\n{mentioning_line}\n"}
+    _fake_the_turn_of_both_resolvers(monkeypatch, replace(FAILED_TURN, **mentioning_output))
+
+    review_error = _review_resolver_error(tmp_path)
+    conflict_stop = _conflict_resolver_stop(tmp_path)
+
+    assert review_error.quota_stop is None
+    assert review_error.quota_cause is None
+    assert read_quota_stop(str(review_error)) is None
+    assert conflict_stop is None
+
+
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+@pytest.mark.parametrize(
+    "limit_line",
+    [
+        "API Error: 429 Too Many Requests",
+        "429: rate limit reached",
+        "Attempt # 3: 429 Too Many Requests",
+        "429 Too Many Requests # 3",
+    ],
+)
+def test_a_turn_that_ends_on_a_stated_429_stays_a_quota_stop_in_both_resolvers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit_line: str, stream: str
+) -> None:
+    stopping_output = {stream: f"checking the change\n{limit_line}\n"}
+    _fake_the_turn_of_both_resolvers(monkeypatch, replace(FAILED_TURN, **stopping_output))
+
+    review_error = _review_resolver_error(tmp_path)
+
+    assert review_error.quota_stop is not None
+    assert read_quota_stop(str(review_error)) == review_error.quota_stop
+    assert _conflict_resolver_stop(tmp_path) is not None
 
 
 @pytest.mark.parametrize(("message", "_account_wide", "_named_reset"), SIX_MESSAGES_IN_A_RESOLVER)
@@ -641,6 +698,46 @@ def test_an_account_limit_that_names_no_reset_is_dispatched_once_never_waited_fo
     assert (synced.status, synced.tiers, synced.slept_seconds) == ("blocked", [HAIKU], [])
     assert synced.test_result.endswith(f"named no reset time; {NO_OTHER_MODEL_IS_TRIED}.")
     assert synced.test_result in synced.log_text
+
+
+def test_an_account_limit_that_names_an_unreadable_zone_halts_and_says_the_zone_is_unknown(
+    sync_under_limits: SyncUnderLimits,
+) -> None:
+    limit = "You've hit your session limit \u00b7 resets 5:40pm (IST)"
+
+    synced = sync_under_limits([(None, _stopped_by(limit)), (_resolve, "resolved")])
+
+    assert (synced.status, synced.tiers, synced.slept_seconds) == ("blocked", [HAIKU], [])
+    assert synced.test_result == (
+        f"Account limit: claude-agent / {HAIKU} is stopped by a limit that covers the whole account and named an "
+        f"unknown timezone 'IST' (no reset time could be read); {NO_OTHER_MODEL_IS_TRIED}."
+    )
+    assert synced.test_result in synced.log_text
+    assert is_infrastructure_failure({"summary": synced.test_result})
+
+
+@pytest.mark.parametrize(
+    ("limits", "status", "ending"),
+    [
+        pytest.param(FlowLimits(), "merged", f"continuing on {SONNET}.", id="continues"),
+        pytest.param(
+            FlowLimits(no_fallback=True), "blocked", "quota step-down is disabled by --no-fallback.", id="halts"
+        ),
+    ],
+)
+def test_a_model_limit_that_names_an_unreadable_zone_says_the_zone_is_unknown(
+    sync_under_limits: SyncUnderLimits, limits: FlowLimits, status: str, ending: str
+) -> None:
+    limit = f"{MONTHLY_SPEND_LIMIT} \u00b7 resets 5:40pm (IST)"
+
+    synced = sync_under_limits([(None, _stopped_by(limit)), (_resolve, "resolved")], limits)
+
+    assert synced.status == status
+    assert (
+        f"Model limit: claude-agent / {HAIKU} is out of quota "
+        f"(unknown timezone 'IST' (no reset time could be read)); {ending}"
+    ) in synced.log_text
+    assert "no reset time was named" not in synced.log_text
 
 
 @pytest.mark.parametrize(

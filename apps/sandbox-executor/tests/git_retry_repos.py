@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -31,6 +32,18 @@ def commit_file(repo: Path, name: str, content: str, message: str = "change") ->
 def plain_repository(path: Path, versions: Sequence[str] = ("one\n",)) -> Path:
     path.mkdir(parents=True)
     checked_git(path, "init", "-q", "-b", "main")
+    for content in versions:
+        commit_file(path, "a.txt", content, content.strip())
+    return path
+
+
+def repository_without_reflog(path: Path, versions: Sequence[str] = ("one\n",)) -> Path:
+    path.mkdir(parents=True)
+    checked_git(path, "-c", "core.logAllRefUpdates=false", "init", "-q", "-b", "main")
+    checked_git(path, "config", "core.logAllRefUpdates", "false")
+    logs = path / ".git" / "logs"
+    if logs.exists():
+        shutil.rmtree(logs)
     for content in versions:
         commit_file(path, "a.txt", content, content.strip())
     return path

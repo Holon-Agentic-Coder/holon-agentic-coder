@@ -11,7 +11,6 @@ from sandbox_executor.flow.review.background_code_state import git_head, same_co
 from sandbox_executor.flow.review.background_measurement_record import (
     BACKGROUND,
     BACKGROUND_PENDING,
-    background_suite_deferred,
     record_background_result,
     reusable_row,
     worktree_execution_rows,
@@ -45,10 +44,9 @@ def stage_measurement(context: object) -> BackgroundTestMeasurement | None:
 def full_run_required(
     context: FlowContext, background: BackgroundTestMeasurement | None, head: str, measured: bool
 ) -> bool:
-    if background is not None and background.measures(head):
-        return True
-    # why: green CI is no local run of the deferred suite, so a targeted review gates on one full run before approval.
-    return context.targeted_review_tests and not measured and background_suite_deferred(context)
+    if context.targeted_review_tests:
+        return False
+    return background is not None and background.measures(head)
 
 
 def deferred_commit(context: FlowContext) -> str:

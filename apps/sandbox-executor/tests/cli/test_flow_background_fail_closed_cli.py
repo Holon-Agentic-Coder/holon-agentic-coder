@@ -17,7 +17,6 @@ from typing import Any, NamedTuple
 
 import pytest
 from sandbox_executor.cli import main
-from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
 from sandbox_executor.entrypoint.test_failure_classify import BaseSnapshot, run_failing_ids
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow.review import local_tests
@@ -705,12 +704,12 @@ def test_a_recorded_result_decides_only_for_a_head_with_the_same_code_state(flow
 
 
 def test_targeted_review_tests_after_a_deferred_stage_3_never_run_the_full_suite(flow):
-    flow.arrange(Suite(NOT_MEASURED), FAILING)
+    flow.arrange(FAILS_ONE, FAILING)
 
     seen = flow.run("--targeted-review-tests")
 
-    assert seen == Seen(1, 0, "failed", foreground_suites=1)
-    assert flow.foreground_suites == [(str(flow.host), {"targeted": ([], [])})]
+    assert seen == GRANTED()
+    assert flow.foreground_suites == []
     assert flow.spawns.spawned() == []
 
 

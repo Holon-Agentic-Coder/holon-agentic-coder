@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from sandbox_executor.claude_json_output import decode_claude_json_output
+from sandbox_executor.claude_json_output import extract_claude_error
 from sandbox_executor.preflight_filesystem_denied import filesystem_denied_hint
 from sandbox_executor.preflight_model_error import is_model_error
 from sandbox_executor.preflight_result import PreflightResult, PreflightStatus
@@ -69,8 +69,7 @@ _CREDENTIAL_PATTERNS: tuple[tuple[PreflightStatus, re.Pattern[str]], ...] = (
 
 def _probe_runner_error(output: str, stdout: Any) -> str | None:
     candidate = _decode(stdout) if stdout is not None else output
-    decoded = decode_claude_json_output(candidate)
-    return decoded.error if decoded is not None else None
+    return extract_claude_error(candidate)
 
 
 def classify_probe_output(exit_code: int | None, output: str, *, stdout: Any = None) -> PreflightStatus:

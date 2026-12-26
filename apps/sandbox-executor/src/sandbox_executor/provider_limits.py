@@ -58,6 +58,12 @@ _ACCOUNT_WORDING = (
 _STANDALONE_RESET_LINE_RE = re.compile(r"^\s*(?:resets?|retry[-_\s]?after|try\s+again|available)\b", re.IGNORECASE)
 _AGY_ERROR_PREFIX = "AGY_ERROR:"
 _INDIVIDUAL_QUOTA_PREFIX = "error: individual quota reached"
+# why: single-quote delimiters exclude apostrophes between word chars so contractions like You've or org's stay intact.
+_QUOTED_SPAN_RE = re.compile(
+    r'"[^"\n]*"'
+    r"|`[^`\n]*`"
+    r"|(?<![A-Za-z0-9_])'(?:[^'\n]|(?<=[A-Za-z0-9_])'(?=[A-Za-z0-9_]))*'(?![A-Za-z0-9_])"
+)
 
 
 class LimitScope(enum.StrEnum):
@@ -112,6 +118,10 @@ def limit_stop_in_error_text(text: str, now: datetime, *, established_only: bool
     return LimitVerdict(scope, reset.reset_at, reset.unknown_zone)
 
 
+def strip_quoted_spans(text: str) -> str:
+    return _QUOTED_SPAN_RE.sub("", text or "")
+
+
 def limit_stop_of_turn(
     exit_code: int | None,
     error_text: str,
@@ -123,12 +133,12 @@ def limit_stop_of_turn(
     if exit_code == 0:
         return None
     if runner_error and runner_error.strip():
-        return limit_stop_in_error_text(runner_error, now)
+        return limit_stop_in_error_text(strip_quoted_spans(_final_error_block(runner_error)), now)
     final_error = _final_error_block(error_text)
     if final_error:
-        return limit_stop_in_error_text(final_error, now)
+        return limit_stop_in_error_text(strip_quoted_spans(final_error), now)
     # why: when error_text is empty, only long-established wording on the final reply line counts as a limit stop.
-    return limit_stop_in_error_text(_last_non_empty_line(reply_text), now, established_only=True)
+    return limit_stop_in_error_text(strip_quoted_spans(_last_non_empty_line(reply_text)), now, established_only=True)
 
 
 def limit_scope_of_probe(
@@ -138,8 +148,8 @@ def limit_scope_of_probe(
     runner_error: str | None = None,
 ) -> LimitScope | None:
     if runner_error and runner_error.strip():
-        return limit_scope_in_text(runner_error)
-    judged = _final_error_block(output)
+        return limit_scope_in_text(strip_quoted_spans(_final_error_block(runner_error)))
+    judged = strip_quoted_spans(_final_error_block(output))
     if exit_code == 0:
         return limit_scope_in_text(judged, established_only=True)
     return limit_scope_in_text(judged)

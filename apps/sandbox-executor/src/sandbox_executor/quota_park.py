@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from sandbox_executor.provider_limits import strip_quoted_spans
 from sandbox_executor.review_failure import ACCOUNT_WIDE_MARKER, FailureCause, classify_failure, describe
 
 if TYPE_CHECKING:
@@ -47,10 +48,11 @@ def rendered_quota_cause(turn: TurnResult, now: datetime) -> str | None:
 def read_quota_stop(engine_text: object) -> QuotaStop | None:
     if not isinstance(engine_text, str) or not engine_text:
         return None
-    match = _RENDERED_QUOTA_CAUSE.search(engine_text)
+    unquoted = strip_quoted_spans(engine_text)
+    match = _RENDERED_QUOTA_CAUSE.search(unquoted)
     if match is None:
         return None
-    cause_tail = engine_text[match.end() - 1 :]
+    cause_tail = unquoted[match.end() - 1 :]
     return QuotaStop(
         _parsed_reset(match.group(1)),
         cause_tail.startswith(f": {ACCOUNT_WIDE_MARKER}"),

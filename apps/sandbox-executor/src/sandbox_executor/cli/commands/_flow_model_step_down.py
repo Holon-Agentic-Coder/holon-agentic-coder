@@ -11,12 +11,13 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from sandbox_executor import preflight_cooldown
+from sandbox_executor.claude_json_output import extract_claude_error
 from sandbox_executor.cli.preflight import quota_replacement_scope
 from sandbox_executor.flow.limit_wait import WAITING, decide_limit_wait
 from sandbox_executor.flow_limits import LIMIT_WAIT_MAX_SECONDS_ENV, limit_wait_max_seconds_from_env
 from sandbox_executor.model_tiers import next_fallback_model
 from sandbox_executor.preflight import PreflightResult
-from sandbox_executor.provider_limits import LimitScope, limit_scope, limit_scope_of_probe
+from sandbox_executor.provider_limits import LimitScope, limit_scope_of_probe
 from sandbox_executor.quota_park import RECORD_TIME_FORMAT, ExhaustedRunner, QuotaStop, build_record
 from sandbox_executor.quota_step_down import continue_on_next_rung, step_down_for_quota
 
@@ -70,7 +71,10 @@ class LaunchModelStepDown:
         # why: one wait per launch, so a provider that keeps naming new resets cannot hold the launch in a loop.
         if self.waited_for_an_account_reset or named_reset is None:
             return False
-        if (limit_scope_of_probe(None, limit_text) or limit_scope(limit_text)) is not LimitScope.ACCOUNT:
+        if (
+            limit_scope_of_probe(None, limit_text, runner_error=extract_claude_error(limit_text))
+            is not LimitScope.ACCOUNT
+        ):
             return False
         now = datetime.now(UTC)
         window_seconds = limit_wait_max_seconds_from_env()
@@ -101,8 +105,13 @@ class LaunchModelStepDown:
         self, exhausted: ExhaustedRunner, result: PreflightResult, named_reset: datetime | None
     ) -> dict[str, Any] | None:
         covers_the_account = (
-            limit_scope_of_probe(result.exit_code, result.output_excerpt) or limit_scope(result.output_excerpt)
-        ) is LimitScope.ACCOUNT
+            limit_scope_of_probe(
+                result.exit_code,
+                result.output_excerpt,
+                runner_error=extract_claude_error(result.output_excerpt),
+            )
+            is LimitScope.ACCOUNT
+        )
         stop = QuotaStop(named_reset, account_wide=covers_the_account)
         record = step_down_for_quota(self, exhausted, stop)
         if record is not None:

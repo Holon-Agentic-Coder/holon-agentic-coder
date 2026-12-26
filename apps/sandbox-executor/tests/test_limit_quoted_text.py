@@ -5,7 +5,9 @@ from datetime import UTC, datetime
 
 import pytest
 from sandbox_executor.calibration_rows import is_infrastructure_failure
+from sandbox_executor.cli.commands._flow_model_step_down import LaunchModelStepDown
 from sandbox_executor.cli.preflight import _quota_line
+from sandbox_executor.preflight import PreflightResult
 from sandbox_executor.preflight_cooldown import DEFAULT_COOLDOWN_SECONDS, parse_cooldown_ttl
 from sandbox_executor.preflight_output import PreflightStatus, classify_probe_output
 from sandbox_executor.provider_limits import (
@@ -17,6 +19,7 @@ from sandbox_executor.provider_limits import (
     parse_reset_time,
     parse_reset_time_detail,
 )
+from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.review_failure import FailureCause, classify_failure, describe
 from sandbox_executor.turns import TurnResult
 
@@ -169,3 +172,62 @@ def test_unknown_or_ambiguous_zones_report_unknown_and_never_utc(zone: str) -> N
 
     quota_line = _quota_line("claude", "claude-fable-5-2", detail)
     assert f"unknown timezone '{zone}'" in quota_line
+
+
+@pytest.mark.parametrize(
+    "quoted_error",
+    [
+        f'review: the message "{ACCOUNT_LIMIT_MSG}" is not tested',
+        f"Reviewer wrote: '{MODEL_LIMIT_MSG}'",
+        f"diff line: `{ACCOUNT_LIMIT_MSG}`",
+        f"review text:\n{ACCOUNT_LIMIT_MSG}\nError: tool execution failed",
+    ],
+)
+def test_claude_json_is_error_quoting_review_text_decides_neither_failure_nor_scope(quoted_error: str) -> None:
+    stdout = _claude_result_json(is_error=True, result=quoted_error)
+
+    failure = classify_failure(TurnResult(1, stdout=stdout, stderr=""), NOW)
+    assert failure.cause is FailureCause.OTHER
+    assert classify_probe_output(1, stdout, stdout=stdout) is PreflightStatus.UNKNOWN
+    assert limit_scope_of_probe(1, quoted_error) is None
+
+
+def test_claude_json_structured_error_overrides_quoted_result_text() -> None:
+    stdout = _claude_result_json(is_error=True, error="tool_execution_error", result=ACCOUNT_LIMIT_MSG)
+
+    failure = classify_failure(TurnResult(1, stdout=stdout, stderr=""), NOW)
+    assert failure.cause is FailureCause.OTHER
+    assert classify_probe_output(1, stdout, stdout=stdout) is PreflightStatus.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "assertion: expected 'code 1 (quota)' got None",
+        'test failed: "exit code 1 (quota (resets 2026-12-01T06:40Z): account-wide)"',
+        "doc mentions `code 1 (quota)` as an example",
+    ],
+)
+def test_quoted_engine_cause_is_not_read_as_quota_stop(text: str) -> None:
+    assert read_quota_stop(text) is None
+    assert not is_infrastructure_failure({"summary": text})
+
+
+def test_launch_step_down_ignores_quoted_account_limit_in_output_excerpt() -> None:
+    step_down = LaunchModelStepDown("claude", "claude-fable-5-2", sleep=lambda _: None)
+    quoted_excerpt = f"review: '{ACCOUNT_LIMIT_MSG}'\nProcess exited with code 1"
+    result = PreflightResult(
+        status=PreflightStatus.QUOTA_EXHAUSTED,
+        agent="claude",
+        model="claude-fable-5-2",
+        image="holon/agent-claude",
+        exit_code=1,
+        output_excerpt=quoted_excerpt,
+        hint="",
+    )
+    assert not step_down._waited_out_an_account_limit(
+        exhausted=type("E", (), {"agent": "claude", "model": "claude-fable-5-2"})(),
+        limit_text=quoted_excerpt,
+        named_reset=datetime(2026, 12, 1, 3, 5, tzinfo=UTC),
+    )
+    assert limit_scope_of_probe(result.exit_code, result.output_excerpt) is None

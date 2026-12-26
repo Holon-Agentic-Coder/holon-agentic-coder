@@ -101,13 +101,24 @@ def _assistant_text(events: list[Mapping[str, Any]]) -> str:
 def _error_text(payload: Mapping[str, Any], text: str) -> str | None:
     if payload.get("is_error") is not True:
         return None
-    if text.strip():
-        return text.strip()
     error = payload.get("error")
     if isinstance(error, str) and error.strip():
         return error.strip()
+    if text.strip():
+        return text.strip()
     subtype = payload.get("subtype")
     return subtype if isinstance(subtype, str) and subtype else None
+
+
+def extract_claude_error(text: str) -> str | None:
+    decoded = decode_claude_json_output(text)
+    if decoded is not None:
+        return decoded.error
+    for line in reversed(text.splitlines()):
+        decoded_line = decode_claude_json_output(line)
+        if decoded_line is not None:
+            return decoded_line.error
+    return None
 
 
 def decode_claude_json_output(stdout: str) -> DecodedClaudeOutput | None:

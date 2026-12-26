@@ -29,8 +29,15 @@ from sandbox_executor.cli.commands._flow_terminal_evidence import (
     criterion_verdict,
 )
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
-from sandbox_executor.cli.commands._flow_terminal_record import NO_RECORD_REASON, exists_at_head, slice_card_delivers
+from sandbox_executor.cli.commands._flow_terminal_record import (
+    NO_RECORD_REASON,
+    exists_at_head,
+    file_exists_at_head,
+    slice_card_delivers,
+)
+from sandbox_executor.flow.criterion_evidence import UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.review.acceptance_verdict import EMPTY_EVIDENCE_REASON, MISSING_EVIDENCE_REASON
 
 from tests.cli.acceptance_record_support import JudgedCriteria, judged, with_review_record
 from tests.cli.test_flow_terminal_card_move import CALIBRATION_PATH, CardMoveFakeGh, _make_context
@@ -121,6 +128,7 @@ def _evidence(repo: Path, head_sha: str, verdict: CriterionVerdict, ci_green: bo
         ci_green=ci_green,
         recorded={normalised_criterion(verdict.criterion): verdict},
         path_exists_at_head=partial(exists_at_head, str(repo), head_sha),
+        file_exists_at_head=partial(file_exists_at_head, str(repo), head_sha),
     )
 
 
@@ -133,15 +141,31 @@ def _evidence(repo: Path, head_sha: str, verdict: CriterionVerdict, ci_green: bo
             False,
             f"named file not in the diff: {CHECK_SCRIPT}",
         ),
-        (CriterionVerdict(RUN_THE_CHECK, MET, "ran it", run_only_paths=(CHECK_SCRIPT,)), True, RECORDED_MET_REASON),
         (
-            CriterionVerdict(RUN_THE_CHECK, MET, "ran it", run_only_paths=(f"./{CHECK_SCRIPT}",)),
+            CriterionVerdict(RUN_THE_CHECK, MET, "ran it", (CHECK_SCRIPT,), run_only_paths=(CHECK_SCRIPT,)),
             True,
             RECORDED_MET_REASON,
         ),
+        (
+            CriterionVerdict(RUN_THE_CHECK, MET, "ran it", (CHECK_SCRIPT,), run_only_paths=(f"./{CHECK_SCRIPT}",)),
+            True,
+            RECORDED_MET_REASON,
+        ),
+        (
+            CriterionVerdict(RUN_THE_CHECK, MET, "ran it", run_only_paths=(CHECK_SCRIPT,)),
+            False,
+            EMPTY_EVIDENCE_REASON,
+        ),
         (CriterionVerdict(RUN_THE_CHECK, UNMET, "never ran", run_only_paths=(CHECK_SCRIPT,)), False, "never ran"),
     ],
-    ids=["not_listed", "listed_another_path", "listed_and_at_the_head", "listed_with_a_dot_prefix", "unmet_verdict"],
+    ids=[
+        "not_listed",
+        "listed_another_path",
+        "listed_and_at_the_head",
+        "listed_with_a_dot_prefix",
+        "listed_without_evidence",
+        "unmet_verdict",
+    ],
 )
 def test_a_named_path_outside_the_diff_is_lifted_only_by_a_met_verdict_listing_it_as_run_only(
     repository: tuple[Path, dict[str, str]], verdict: CriterionVerdict, met: bool, reason: str
@@ -154,7 +178,7 @@ def test_a_named_path_outside_the_diff_is_lifted_only_by_a_met_verdict_listing_i
 def test_a_run_only_path_absent_at_the_head_is_never_lifted(repository: tuple[Path, dict[str, str]]) -> None:
     repo, commits = repository
     criterion = "Run `src/later.py` once"
-    verdict = CriterionVerdict(criterion, MET, "ran it", run_only_paths=("src/later.py",))
+    verdict = CriterionVerdict(criterion, MET, "ran it", ("src/feature.py",), run_only_paths=("src/later.py",))
 
     assert criterion_verdict(criterion, False, _evidence(repo, commits["code"], verdict)) == (True, RECORDED_MET_REASON)
     assert criterion_verdict(criterion, False, _evidence(repo, commits["base"], verdict)) == (
@@ -172,6 +196,24 @@ def test_a_path_that_is_not_a_plain_repository_path_is_never_found_at_the_head(
     assert exists_at_head(str(repo), commits["base"], "src/feature.py") is True
     assert exists_at_head(str(repo), commits["base"], path) is False
     assert exists_at_head(str(repo), f"-{commits['base']}", "src/feature.py") is False
+
+
+def test_a_directory_is_lifted_as_a_run_only_path_but_is_no_evidence(
+    repository: tuple[Path, dict[str, str]],
+) -> None:
+    repo, commits = repository
+    criterion = "Run every script in `scripts/` once"
+    run_only = CriterionVerdict(criterion, MET, "ran it", (CHECK_SCRIPT,), run_only_paths=("scripts/",))
+    cited = CriterionVerdict(criterion, MET, "ran it", ("scripts/",), run_only_paths=("scripts/",))
+
+    assert criterion_verdict(criterion, False, _evidence(repo, commits["base"], run_only)) == (
+        True,
+        RECORDED_MET_REASON,
+    )
+    assert criterion_verdict(criterion, False, _evidence(repo, commits["base"], cited)) == (
+        False,
+        f"{MISSING_EVIDENCE_REASON}: scripts/",
+    )
 
 
 def test_a_run_only_path_with_a_parent_segment_is_never_lifted(repository: tuple[Path, dict[str, str]]) -> None:
@@ -220,16 +262,20 @@ def _earlier_resolution(*rows: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    ("evidence", "ticked"),
-    [(("src/feature.py",), False), (("src/feature.py", "tests/test_feature.py::test_handler"), True)],
-    ids=["same_evidence", "new_evidence"],
+    ("evidence", "reason"),
+    [
+        (("src/feature.py",), UNTICKED_WITHOUT_NEW_EVIDENCE_REASON),
+        (("src/feature.py", "src"), f"{MISSING_EVIDENCE_REASON}: src"),
+        (("src/feature.py", "tests/test_feature.py::test_handler"), RECORDED_MET_REASON),
+    ],
+    ids=["same_evidence", "a_directory", "new_evidence"],
 )
 def test_an_unticked_criterion_reported_met_earlier_is_ticked_again_only_on_new_evidence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     repository: tuple[Path, dict[str, str]],
     evidence: tuple[str, ...],
-    ticked: bool,
+    reason: str,
 ) -> None:
     repo, commits = repository
     gh = HeadFakeGh(commits["base"], issue_body=f"- [ ] {FEATURE}\n")
@@ -239,15 +285,14 @@ def test_an_unticked_criterion_reported_met_earlier_is_ticked_again_only_on_new_
     exit_code, state = _gate(monkeypatch, repo, gh, context)
 
     assert exit_code == 0
+    ticked = reason == RECORDED_MET_REASON
     assert (f"- [x] {FEATURE}" in gh.issue_body) is ticked
-    box = state["acceptance_verification"]["boxes"][0]
+    assert state["acceptance_verification"]["boxes"][0]["reason"] == reason
     resolution = gh.issue_comments[0]["body"]
     if ticked:
-        assert box["reason"] == RECORDED_MET_REASON
         assert f"- met: {FEATURE} (evidence: src/feature.py, tests/test_feature.py::test_handler)" in resolution
     else:
-        assert box["reason"] == "unticked after an earlier met report and no new evidence was cited"
-        assert f"- unmet: {FEATURE} (unticked after an earlier met report" in resolution
+        assert f"- unmet: {FEATURE} ({reason}" in resolution
 
 
 @pytest.mark.parametrize("issue_body", ["Notes only\n", f"{SECTION_OF_AN_EARLIER_RUN}Notes only\n"])
@@ -577,3 +622,26 @@ def test_earlier_met_then_unticked_then_unmet_then_met_with_same_evidence_stays_
     assert _gate(monkeypatch, repo, gh, ctx_met)[0] == 0
     assert f"- [ ] {FEATURE}" in gh.issue_body
     assert f"- unmet: {FEATURE} (unticked after an earlier met report" in gh.issue_comments[0]["body"]
+
+
+def test_evidence_of_any_earlier_met_report_never_ticks_a_box_a_person_unticked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh, met_with_feature = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
+    met_with_script = _recorded_context(
+        tmp_path, commits["base"], [CriterionVerdict(FEATURE, MET, "ok", (CHECK_SCRIPT,))]
+    )
+    assert _gate(monkeypatch, repo, gh, met_with_script)[0] == 0
+    assert f"- [x] {FEATURE}" in gh.issue_body
+    gh.issue_body = gh.issue_body.replace(f"- [x] {FEATURE}", f"- [ ] {FEATURE}")
+
+    for already_named in (met_with_feature, met_with_script, met_with_feature):
+        assert _gate(monkeypatch, repo, gh, already_named)[0] == 0
+        assert f"- [ ] {FEATURE}" in gh.issue_body
+
+    met_with_test = _recorded_context(
+        tmp_path, commits["base"], [CriterionVerdict(FEATURE, MET, "ok", ("tests/test_feature.py::test_handler",))]
+    )
+    assert _gate(monkeypatch, repo, gh, met_with_test)[0] == 0
+    assert f"- [x] {FEATURE}" in gh.issue_body

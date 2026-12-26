@@ -10,12 +10,7 @@ from functools import partial
 from typing import Any
 
 from sandbox_executor.acceptance_contract import MET, CriterionVerdict, is_test_or_ci_criterion
-from sandbox_executor.flow.criterion_evidence import (
-    UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
-    evidence_item_exists_at_head,
-    repeats_earlier_met_report,
-    validate_met_evidence,
-)
+from sandbox_executor.flow.criterion_evidence import UNTICKED_WITHOUT_NEW_EVIDENCE_REASON, repeats_earlier_met_report
 from sandbox_executor.flow.issue_criteria import (
     STRUCK_RE,
     is_among_intent_criteria,
@@ -23,7 +18,12 @@ from sandbox_executor.flow.issue_criteria import (
     split_slice_annotation,
     without_paired_markup,
 )
-from sandbox_executor.flow.review.acceptance_verdict import OPEN_FOR_PERSON_REASON, decide_without_cited_evidence
+from sandbox_executor.flow.review.acceptance_verdict import (
+    OPEN_FOR_PERSON_REASON,
+    decide_without_cited_evidence,
+    evidence_item_exists_at_head,
+    validate_met_evidence,
+)
 
 NO_RECORD_REASON = "no acceptance check verdict covers this head"
 ATTESTED_REASON = "attested_by_comment"
@@ -88,6 +88,7 @@ class PullRequestEvidence:
     unconfirmed_attestations: frozenset[str] = frozenset()
     recorded: Mapping[str, CriterionVerdict] = field(default_factory=dict)
     path_exists_at_head: Callable[[str], bool] = lambda _path: False
+    file_exists_at_head: Callable[[str], bool] = lambda _path: False
     test_exists_at_head: Callable[[str], bool] = lambda _item: False
     slice_card_delivers: Callable[[str, str], bool] = lambda _card, _criterion: False
     deleted_or_renamed_paths: tuple[str, ...] = ()
@@ -272,6 +273,16 @@ def _apply_path_check(path_check: _PathCheck, verdict: CriterionVerdict | None) 
     return True, RECORDED_MET_REASON
 
 
+def _evidence_lookup(evidence: PullRequestEvidence) -> Callable[[str], bool]:
+    return partial(
+        evidence_item_exists_at_head,
+        changed_paths=evidence.changed_paths,
+        deleted_or_renamed_paths=evidence.deleted_or_renamed_paths,
+        file_exists_at_head=evidence.file_exists_at_head,
+        test_exists_at_head=evidence.test_exists_at_head,
+    )
+
+
 def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:
     verdict = evidence.recorded.get(normalised_criterion(text))
     decided = None if verdict is None else decide_without_cited_evidence(text, verdict, evidence.ci_green)
@@ -288,10 +299,8 @@ def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, s
         return path_met, path_reason
     valid_evidence, evidence_reason = validate_met_evidence(
         verdict,
-        changed_paths=evidence.changed_paths,
-        deleted_or_renamed_paths=evidence.deleted_or_renamed_paths,
+        evidence_exists_at_head=_evidence_lookup(evidence),
         path_exists_at_head=evidence.path_exists_at_head,
-        test_exists_at_head=evidence.test_exists_at_head,
     )
     return (True, path_reason) if valid_evidence else (False, evidence_reason)
 
@@ -317,13 +326,7 @@ def evaluate_boxes(
     evidence: PullRequestEvidence,
     earlier_met: Mapping[str, Iterable[str]],
 ) -> list[dict[str, Any]]:
-    exists = partial(
-        evidence_item_exists_at_head,
-        changed_paths=evidence.changed_paths,
-        deleted_or_renamed_paths=evidence.deleted_or_renamed_paths,
-        path_exists_at_head=evidence.path_exists_at_head,
-        test_exists_at_head=evidence.test_exists_at_head,
-    )
+    exists = _evidence_lookup(evidence)
     results: list[dict[str, Any]] = []
     for box in raw_boxes:
         text = str(box["text"])

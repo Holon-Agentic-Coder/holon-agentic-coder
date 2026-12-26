@@ -34,12 +34,13 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
 )
 from sandbox_executor.cli.commands._flow_terminal_record import (
     asked_texts,
+    cited_test_exists,
     deleted_or_renamed_at_head,
     exists_at_head,
+    file_exists_at_head,
     recorded_verdicts,
     resolves_to_source_code_name,
     slice_card_delivers,
-    test_exists_at_head,
 )
 from sandbox_executor.cli.commands._flow_terminal_untick import (
     CheckboxEditLog,
@@ -73,6 +74,7 @@ class _SyncTarget:
     issue_data: dict[str, Any]
     verdict: TerminalVerdict
     ticked_by_engine: frozenset[str]
+    earlier_met: dict[str, list[str]]
 
 
 def _is_ci_green(verdict: TerminalVerdict) -> bool:
@@ -143,7 +145,7 @@ def _definitely_unmet_texts(evaluated: list[dict[str, Any]]) -> list[str]:
 def _sync_resolution_comment(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> bool:
     marker = resolution_marker(target.verdict.pr_number)
     header = resolution_header(target.verdict.pr_number, target.verdict.head_sha, evaluated)
-    evidence_marker = resolution_evidence_marker(evaluated)
+    evidence_marker = resolution_evidence_marker(evaluated, target.earlier_met)
     lines = [header, "", *map(resolution_row, evaluated), "", marker]
     if evidence_marker is not None:
         lines.append(evidence_marker)
@@ -253,7 +255,7 @@ def verify_and_sync_acceptance(
     earlier_met = earlier_met_rows(earlier_resolution, with_held=True)
     # why: a ticked box the earlier resolution comment never reported met was ticked by a person and keeps its tick
     ticked_by_engine = frozenset(earlier_met_rows(earlier_resolution))
-    target = _SyncTarget(adapter, issue_number, issue_data, verdict, ticked_by_engine)
+    target = _SyncTarget(adapter, issue_number, issue_data, verdict, ticked_by_engine, earlier_met)
     raw_boxes = [box for box in collect_issue_boxes(issue_data) if not is_superseded(str(box["text"]))]
     if not raw_boxes:
         _clear_earlier_section(target, [])
@@ -275,7 +277,8 @@ def verify_and_sync_acceptance(
         unconfirmed_attestations=unconfirmed,
         recorded=recorded.by_criterion,
         path_exists_at_head=partial(exists_at_head, adapter.repo_dir, verdict.head_sha),
-        test_exists_at_head=partial(test_exists_at_head, adapter.repo_dir, verdict.head_sha),
+        file_exists_at_head=partial(file_exists_at_head, adapter.repo_dir, verdict.head_sha),
+        test_exists_at_head=partial(cited_test_exists, adapter.repo_dir, context.target_branch, verdict.head_sha),
         slice_card_delivers=partial(slice_card_delivers, adapter),
         deleted_or_renamed_paths=deleted_or_renamed,
         is_code_name=partial(resolves_to_source_code_name, adapter.repo_dir, verdict.head_sha),

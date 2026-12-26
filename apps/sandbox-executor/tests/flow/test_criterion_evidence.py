@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import time
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
@@ -15,21 +16,16 @@ from sandbox_executor.acceptance_contract import (
     normalised_criterion,
 )
 from sandbox_executor.flow.criterion_evidence import (
-    EMPTY_EVIDENCE_REASON,
-    MISSING_EVIDENCE_REASON,
     UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
     changed_paths_at_head,
+    cited_test_exists,
     deleted_or_renamed_at_head,
     earlier_met_rows,
     earlier_resolution_body,
-    evidence_item_exists_at_head,
     exists_at_head,
+    file_exists_at_head,
     repeats_earlier_met_report,
     resolution_marker,
-    validate_met_evidence,
-)
-from sandbox_executor.flow.criterion_evidence import (
-    test_exists_at_head as check_test_exists_at_head,
 )
 from sandbox_executor.flow.review.acceptance_gate_rules import (
     NAMED_FILE_NOT_IN_DIFF_REASON,
@@ -40,8 +36,12 @@ from sandbox_executor.flow.review.acceptance_gate_rules import (
 )
 from sandbox_executor.flow.review.acceptance_verdict import (
     CI_DECIDED_NOT_GREEN_REASON,
+    EMPTY_EVIDENCE_REASON,
+    MISSING_EVIDENCE_REASON,
     decide_not_shown_verdict,
+    evidence_item_exists_at_head,
     is_ci_passing_criterion,
+    validate_met_evidence,
 )
 
 
@@ -61,6 +61,11 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     (repo / "src" / "keep.py").write_text("VALUE = 1\n", encoding="utf-8")
     (repo / "src" / "old.py").write_text("OLD = 1\n", encoding="utf-8")
     (repo / "src" / "rename_me.py").write_text("R = 1\n", encoding="utf-8")
+    (repo / "tests" / "test_deleted.py").write_text("def test_deleted_file():\n    assert True\n", encoding="utf-8")
+    (repo / "tests" / "test_before.py").write_text("def test_in_renamed_file():\n    assert True\n", encoding="utf-8")
+    (repo / "tests" / "test_kept.py").write_text(
+        "def test_kept():\n    assert True\n\n\ndef test_dropped_case():\n    assert True\n", encoding="utf-8"
+    )
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "base")
 
@@ -68,6 +73,9 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     (repo / "src" / "feature.py").write_text("def run():\n    return 1\n", encoding="utf-8")
     (repo / "src" / "old.py").unlink()
     _git(repo, "mv", "src/rename_me.py", "src/renamed.py")
+    (repo / "tests" / "test_deleted.py").unlink()
+    _git(repo, "mv", "tests/test_before.py", "tests/test_after.py")
+    (repo / "tests" / "test_kept.py").write_text("def test_kept():\n    assert True\n", encoding="utf-8")
     (repo / "tests" / "test_feature.py").write_text(
         "class TestSuite:\n"
         "    def test_in_class(self):\n"
@@ -84,21 +92,21 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     return repo, head_sha
 
 
+def _evidence_check(repo: Path, head: str) -> Callable[[str], bool]:
+    return partial(
+        evidence_item_exists_at_head,
+        changed_paths=changed_paths_at_head(str(repo), "main", head) or (),
+        deleted_or_renamed_paths=deleted_or_renamed_at_head(str(repo), "main", head) or (),
+        file_exists_at_head=partial(file_exists_at_head, str(repo), head),
+        test_exists_at_head=partial(cited_test_exists, str(repo), "main", head),
+    )
+
+
 def test_evidence_item_and_validate_met_evidence(tmp_path: Path) -> None:
     repo, head = _init_repo(tmp_path)
     changed = changed_paths_at_head(str(repo), "main", head)
     deleted_or_renamed = deleted_or_renamed_at_head(str(repo), "main", head)
-    path_exists = partial(exists_at_head, str(repo), head)
-    test_exists = partial(check_test_exists_at_head, str(repo), head)
-
-    def check(item: str) -> bool:
-        return evidence_item_exists_at_head(
-            item,
-            changed_paths=changed,
-            deleted_or_renamed_paths=deleted_or_renamed,
-            path_exists_at_head=path_exists,
-            test_exists_at_head=test_exists,
-        )
+    check = _evidence_check(repo, head)
 
     assert "src/feature.py" in changed
     assert "src/old.py" in deleted_or_renamed
@@ -115,30 +123,40 @@ def test_evidence_item_and_validate_met_evidence(tmp_path: Path) -> None:
     assert check("TestSuite::test_in_class")
 
     assert not check("")
+    assert not check("src")
+    assert not check("tests/")
     assert not check("src/missing.py")
     assert not check("tests/test_nothing.py::test_nothing")
     assert not check("tests/test_feature.py::test_not_defined")
     assert not check("test_does_not_exist_anywhere")
     assert not check("all tests pass")
 
+    path_exists = partial(exists_at_head, str(repo), head)
     empty = CriterionVerdict("c", MET, "ok", evidence=())
     ok_empty, reason_empty = validate_met_evidence(
         empty,
-        changed_paths=changed,
-        deleted_or_renamed_paths=deleted_or_renamed,
+        evidence_exists_at_head=check,
         path_exists_at_head=path_exists,
-        test_exists_at_head=test_exists,
     )
     assert not ok_empty
     assert reason_empty == EMPTY_EVIDENCE_REASON
 
+    only_run_only = CriterionVerdict("c", MET, "ok", evidence=(), run_only_paths=("src/keep.py",))
+    assert validate_met_evidence(only_run_only, evidence_exists_at_head=check, path_exists_at_head=path_exists) == (
+        False,
+        EMPTY_EVIDENCE_REASON,
+    )
+    missing_run_only = CriterionVerdict("c", MET, "ok", evidence=("src/keep.py",), run_only_paths=("src/missing.py",))
+    assert validate_met_evidence(missing_run_only, evidence_exists_at_head=check, path_exists_at_head=path_exists) == (
+        False,
+        f"{MISSING_EVIDENCE_REASON}: src/missing.py",
+    )
+
     missing = CriterionVerdict("c", MET, "ok", evidence=("tests/test_nothing.py::test_nothing",))
     ok_missing, reason_missing = validate_met_evidence(
         missing,
-        changed_paths=changed,
-        deleted_or_renamed_paths=deleted_or_renamed,
+        evidence_exists_at_head=check,
         path_exists_at_head=path_exists,
-        test_exists_at_head=test_exists,
     )
     assert not ok_missing
     assert MISSING_EVIDENCE_REASON in reason_missing
@@ -147,26 +165,45 @@ def test_evidence_item_and_validate_met_evidence(tmp_path: Path) -> None:
     valid = CriterionVerdict("c", MET, "ok", evidence=("src/feature.py", "tests/test_feature.py::test_feature_runs"))
     ok_valid, reason_valid = validate_met_evidence(
         valid,
-        changed_paths=changed,
-        deleted_or_renamed_paths=deleted_or_renamed,
+        evidence_exists_at_head=check,
         path_exists_at_head=path_exists,
-        test_exists_at_head=test_exists,
     )
     assert ok_valid
     assert reason_valid == ""
 
 
+@pytest.mark.parametrize(
+    ("item", "accepted"),
+    [
+        ("tests/test_deleted.py::test_deleted_file", True),
+        ("test_deleted_file", True),
+        ("tests/test_before.py::test_in_renamed_file", True),
+        ("tests/test_after.py::test_in_renamed_file", True),
+        ("tests/test_kept.py::test_dropped_case", True),
+        ("tests/test_deleted.py::test_invented", False),
+        ("tests/test_before.py::test_invented", False),
+        ("test_invented", False),
+    ],
+)
+def test_a_test_the_change_deletes_or_renames_is_evidence_and_an_invented_one_is_not(
+    tmp_path: Path, item: str, accepted: bool
+) -> None:
+    repo, head = _init_repo(tmp_path)
+
+    assert _evidence_check(repo, head)(item) is accepted
+
+
+def test_a_test_missing_at_the_head_is_no_evidence_when_the_base_is_unreadable(tmp_path: Path) -> None:
+    repo, head = _init_repo(tmp_path)
+
+    assert cited_test_exists(str(repo), "main", head, "test_deleted_file")
+    assert not cited_test_exists(str(repo), "no-such-branch", head, "test_deleted_file")
+    assert cited_test_exists(str(repo), "no-such-branch", head, "test_feature_runs")
+
+
 def test_repeats_earlier_met_report_rejects_invented_test_and_accepts_existing(tmp_path: Path) -> None:
     repo, head = _init_repo(tmp_path)
-    changed = changed_paths_at_head(str(repo), "main", head)
-    deleted_or_renamed = deleted_or_renamed_at_head(str(repo), "main", head)
-    exists = partial(
-        evidence_item_exists_at_head,
-        changed_paths=changed,
-        deleted_or_renamed_paths=deleted_or_renamed,
-        path_exists_at_head=partial(exists_at_head, str(repo), head),
-        test_exists_at_head=partial(check_test_exists_at_head, str(repo), head),
-    )
+    exists = _evidence_check(repo, head)
     earlier = {"Feature works": ["src/feature.py"]}
 
     assert repeats_earlier_met_report(
@@ -192,17 +229,15 @@ def test_repeats_earlier_met_report_rejects_invented_test_and_accepts_existing(t
         ("./src/feature.py:1", "src/feature.py"),
         ("tests/test_feature.py::test_feature_runs", "./tests/test_feature.py::test_feature_runs"),
         ("test_feature_runs", "test_feature_runs[case]"),
+        ("test_feature_runs", "tests/test_feature.py::test_feature_runs"),
+        ("tests/test_feature.py::test_feature_runs", "test_feature_runs"),
+        ("test_in_class", "tests/test_feature.py::TestSuite::test_in_class[case]"),
+        ("tests/test_feature.py::TestSuite::test_in_class", "TestSuite::test_in_class"),
     ],
 )
 def test_a_respelled_earlier_item_is_not_new_evidence(tmp_path: Path, earlier_item: str, respelled: str) -> None:
     repo, head = _init_repo(tmp_path)
-    exists = partial(
-        evidence_item_exists_at_head,
-        changed_paths=(),
-        deleted_or_renamed_paths=(),
-        path_exists_at_head=partial(exists_at_head, str(repo), head),
-        test_exists_at_head=partial(check_test_exists_at_head, str(repo), head),
-    )
+    exists = _evidence_check(repo, head)
     earlier = {"Feature works": [earlier_item]}
 
     assert exists(respelled)
@@ -262,6 +297,16 @@ def test_acceptance_record_reusable_rejects_legacy_met_without_evidence_key() ->
         ("CI checks pass", True),
         ("Tests and lint pass", True),
         ("`uv run task check` passes", True),
+        ("`uv run pytest apps/sandbox-executor/tests/flow -q --maxfail=1` passes", True),
+        ("`pytest tests/test_app.py::TestSuite::test_ok[case]` passes", True),
+        ("`pytest -k resolver -n 4 tests` passes", True),
+        ("`pytest -m 'not slow'` and ruff pass", True),
+        ("Pytest failures in the resolver are never reported as passed", False),
+        ("Pytest against staging passes", False),
+        ("Pytest against the live staging deployment passes", False),
+        ("Pytest runs on macOS are recorded as passed", False),
+        ("Pytest -q against a parked card passes", False),
+        ("`pytest --target=staging` passes", False),
         ("An interrupted re-run is never recorded as passed by CI", False),
         ("The card is marked Done only after its tests pass", False),
         ("On macOS a two hour sleep is recorded with its true length and the tests pass", False),
@@ -293,8 +338,21 @@ def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool)
         "all " * 2000 + "? passes",
         "pytest / " * 2000 + "? passes",
         "pytest a" + " a" * 2000 + " ? passes",
+        "pytest" + " tests/test_a.py::test_b[c]" * 2000 + " ? passes",
+        "pytest" + " -k a -q --b=c tests/tests/tests" * 1000 + " ? passes",
+        "pytest " + "tests/" * 2000 + "? passes",
     ],
-    ids=["no_predicate", "broken_predicate", "long_and", "long_qualifiers", "long_slashes", "long_arguments"],
+    ids=[
+        "no_predicate",
+        "broken_predicate",
+        "long_and",
+        "long_qualifiers",
+        "long_slashes",
+        "long_words",
+        "long_node_ids",
+        "long_mixed_arguments",
+        "long_path",
+    ],
 )
 def test_a_long_near_miss_ci_criterion_is_rejected_promptly(criterion: str) -> None:
     started = time.perf_counter()
@@ -314,7 +372,8 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_pa
             ci_green=ci_green,
             recorded={normalised_criterion(v.criterion): v for v in verdicts},
             path_exists_at_head=partial(exists_at_head, str(repo), head),
-            test_exists_at_head=partial(check_test_exists_at_head, str(repo), head),
+            file_exists_at_head=partial(file_exists_at_head, str(repo), head),
+            test_exists_at_head=partial(cited_test_exists, str(repo), "main", head),
             deleted_or_renamed_paths=deleted_or_renamed,
             slice_card_delivers=lambda _card, _c: True,
         )

@@ -15,19 +15,22 @@ from sandbox_executor.acceptance_contract import (
 )
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.criterion_evidence import (
+    cited_test_exists as cited_test_exists,
+)
+from sandbox_executor.flow.criterion_evidence import (
     deleted_or_renamed_at_head as deleted_or_renamed_at_head,
 )
 from sandbox_executor.flow.criterion_evidence import (
     exists_at_head as exists_at_head,
 )
 from sandbox_executor.flow.criterion_evidence import (
+    file_exists_at_head as file_exists_at_head,
+)
+from sandbox_executor.flow.criterion_evidence import (
     is_plain_repository_path as is_plain_repository_path,
 )
 from sandbox_executor.flow.criterion_evidence import (
     resolves_to_source_code_name as resolves_to_source_code_name,
-)
-from sandbox_executor.flow.criterion_evidence import (
-    test_exists_at_head as test_exists_at_head,
 )
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote

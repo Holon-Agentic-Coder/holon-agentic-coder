@@ -728,8 +728,8 @@ def test_evidence_with_commas_round_trips_as_a_list_and_holds_unticked_box(
     monkeypatch.setattr(acceptance_mod, "recorded_verdicts", lambda *_a, **_k: recorded)
     monkeypatch.setattr(
         acceptance_mod,
-        "test_exists_at_head",
-        lambda _repo, _head, item: item == "tests/test_feature.py::test_cases[a, b]",
+        "cited_test_exists",
+        lambda _repo, _base, _head, item: item == "tests/test_feature.py::test_cases[a, b]",
     )
     gh = RecordingGh(diff_paths=[CALIBRATION_PATH, "src/feature.py"], issue_body=f"- [ ] {criterion}\n")
     _wire_gate(monkeypatch, gh)
@@ -778,8 +778,8 @@ def test_unticked_criterion_requires_new_head_file_or_test_not_reworded_prose(
     )
     monkeypatch.setattr(
         acceptance_mod,
-        "test_exists_at_head",
-        lambda _repo, _head, item: item == "tests/test_feature.py::test_new_case",
+        "cited_test_exists",
+        lambda _repo, _base, _head, item: item == "tests/test_feature.py::test_new_case",
     )
     gh = RecordingGh(diff_paths=[CALIBRATION_PATH, "src/feature.py", "src/extra.py"], issue_body=f"- [ ] {criterion}\n")
     _wire_gate(monkeypatch, gh)

@@ -24,11 +24,12 @@ from sandbox_executor.flow.criterion_evidence import (
     AskedIssueState,
     HeadEvalContext,
     changed_paths_at_head,
+    cited_test_exists,
     deleted_or_renamed_at_head,
     exists_at_head,
+    file_exists_at_head,
     read_asked_issue_state,
     resolves_to_source_code_name,
-    test_exists_at_head,
 )
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.github.forge import GitForge
@@ -206,7 +207,8 @@ def evaluate_record_at_head(
         intent_criteria=issue_state.intent_criteria,
         recorded={normalised_criterion(v.criterion): v for v in verdicts},
         path_exists_at_head=functools.partial(exists_at_head, head_eval.repo_dir, head_eval.head_sha),
-        test_exists_at_head=functools.partial(test_exists_at_head, head_eval.repo_dir, head_eval.head_sha),
+        file_exists_at_head=functools.partial(file_exists_at_head, head_eval.repo_dir, head_eval.head_sha),
+        test_exists_at_head=functools.partial(cited_test_exists, *diff_range),
         deleted_or_renamed_paths=deleted_or_renamed,
         is_code_name=functools.partial(resolves_to_source_code_name, head_eval.repo_dir, head_eval.head_sha),
     )

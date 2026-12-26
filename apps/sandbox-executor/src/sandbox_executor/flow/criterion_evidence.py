@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import Any
 
-from sandbox_executor.acceptance_contract import CriterionVerdict, normalised_criterion
+from sandbox_executor.acceptance_contract import normalised_criterion
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import parse_gh_json
 from sandbox_executor.flow.github.forge import GitForge
@@ -26,8 +26,6 @@ from sandbox_executor.flow.issue_criteria import (
 from sandbox_executor.git_repository import GitCommandError, GitRepository
 
 UNTICKED_WITHOUT_NEW_EVIDENCE_REASON = "unticked after an earlier met report and no new evidence was cited"
-EMPTY_EVIDENCE_REASON = "met verdict cited no evidence"
-MISSING_EVIDENCE_REASON = "cited evidence does not exist at head"
 EVIDENCE_MARKER_PREFIX = "<!-- holon-acceptance-evidence:"
 EVIDENCE_SEPARATOR = ", "
 
@@ -50,23 +48,33 @@ def is_plain_repository_path(path: str) -> bool:
     return ".." not in PurePosixPath(path).parts
 
 
-def exists_at_head(repo_dir: str, head_sha: str, path: str) -> bool:
+def _object_type_at_head(repo_dir: str, head_sha: str, path: str) -> str | None:
     if not head_sha or head_sha.startswith("-") or not is_plain_repository_path(path):
-        return False
+        return None
     try:
-        listed = GitRepository(repo_dir).run(["cat-file", "-e", f"{head_sha}:{path}"], check=False)
+        typed = GitRepository(repo_dir).run(["cat-file", "-t", f"{head_sha}:{path}"], check=False)
     except (OSError, GitCommandError):
-        return False
-    return listed.returncode == 0
+        return None
+    return typed.stdout.strip() if typed.returncode == 0 else None
 
 
-def _run_base_diff(repo_dir: str, base_branch: str, head_sha: str, diff_args: Sequence[str]) -> str | None:
+def exists_at_head(repo_dir: str, head_sha: str, path: str) -> bool:
+    return _object_type_at_head(repo_dir, head_sha, path) is not None
+
+
+def file_exists_at_head(repo_dir: str, head_sha: str, path: str) -> bool:
+    return _object_type_at_head(repo_dir, head_sha, path) == "blob"
+
+
+def _run_against_base(
+    repo_dir: str, base_branch: str, head_sha: str, args_for: Callable[[str], list[str]]
+) -> str | None:
     if not head_sha or head_sha.startswith("-") or not base_branch:
         return None
     repo = GitRepository(repo_dir)
     for base_ref in (f"origin/{base_branch}", base_branch):
         try:
-            proc = repo.run(["diff", *diff_args, f"{base_ref}...{head_sha}"], check=False)
+            proc = repo.run(args_for(base_ref), check=False)
         except (OSError, GitCommandError):
             return None
         if proc.returncode == 0:
@@ -75,14 +83,21 @@ def _run_base_diff(repo_dir: str, base_branch: str, head_sha: str, diff_args: Se
 
 
 def changed_paths_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...] | None:
-    stdout = _run_base_diff(repo_dir, base_branch, head_sha, ("--name-only",))
+    stdout = _run_against_base(
+        repo_dir, base_branch, head_sha, lambda base_ref: ["diff", "--name-only", f"{base_ref}...{head_sha}"]
+    )
     if stdout is None:
         return None
     return tuple(dict.fromkeys(line.strip() for line in stdout.splitlines() if line.strip()))
 
 
 def deleted_or_renamed_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...] | None:
-    stdout = _run_base_diff(repo_dir, base_branch, head_sha, ("--name-status", "--diff-filter=DR"))
+    stdout = _run_against_base(
+        repo_dir,
+        base_branch,
+        head_sha,
+        lambda base_ref: ["diff", "--name-status", "--diff-filter=DR", f"{base_ref}...{head_sha}"],
+    )
     if stdout is None:
         return None
     paths = [p.strip() for line in stdout.splitlines() for p in line.split("\t")[1:] if p.strip()]
@@ -190,59 +205,30 @@ def test_exists_at_head(repo_dir: str, head_sha: str, item: str) -> bool:
     return False
 
 
-def _is_test_identifier(plain: str) -> bool:
+def cited_test_exists(repo_dir: str, base_branch: str, head_sha: str, item: str) -> bool:
+    if test_exists_at_head(repo_dir, head_sha, item):
+        return True
+    fork = _run_against_base(repo_dir, base_branch, head_sha, lambda base_ref: ["merge-base", base_ref, head_sha])
+    # why: a test at the merge base that is gone from the head was deleted or renamed by this change
+    return fork is not None and test_exists_at_head(repo_dir, fork.strip(), item)
+
+
+def is_test_identifier(plain: str) -> bool:
     return _PYTEST_NODE_RE.fullmatch(plain) is not None or _BARE_TEST_NAME_RE.fullmatch(plain) is not None
 
 
-def _normalised_evidence_item(item: str) -> str:
+def normalised_evidence_item(item: str) -> str:
     plain = item.strip().removeprefix("./")
-    suffix_re = _PARAM_SUFFIX_RE if _is_test_identifier(plain) else _LINE_SUFFIX_RE
+    suffix_re = _PARAM_SUFFIX_RE if is_test_identifier(plain) else _LINE_SUFFIX_RE
     unsuffixed = suffix_re.sub("", plain)
     return str(PurePosixPath(unsuffixed)) if unsuffixed else ""
 
 
-def evidence_item_exists_at_head(
-    item: str,
-    *,
-    changed_paths: Iterable[str],
-    deleted_or_renamed_paths: Iterable[str],
-    path_exists_at_head: Callable[[str], bool],
-    test_exists_at_head: Callable[[str], bool],
-) -> bool:
-    raw = item.strip()
-    if not raw or "\n" in raw or "\r" in raw:
-        return False
-    plain = raw.removeprefix("./")
-    if _is_test_identifier(plain):
-        return bool(test_exists_at_head(plain))
-    path = _normalised_evidence_item(raw)
-    if not is_plain_repository_path(path):
-        return False
-    known_paths = {p.removeprefix("./") for p in (*changed_paths, *deleted_or_renamed_paths)}
-    return path in known_paths or bool(path_exists_at_head(path))
-
-
-def validate_met_evidence(
-    verdict: CriterionVerdict,
-    *,
-    changed_paths: Iterable[str],
-    deleted_or_renamed_paths: Iterable[str],
-    path_exists_at_head: Callable[[str], bool],
-    test_exists_at_head: Callable[[str], bool],
-) -> tuple[bool, str]:
-    items = tuple(dict.fromkeys((*verdict.evidence, *verdict.run_only_paths)))
-    if not items:
-        return False, EMPTY_EVIDENCE_REASON
-    for item in items:
-        if not evidence_item_exists_at_head(
-            item,
-            changed_paths=changed_paths,
-            deleted_or_renamed_paths=deleted_or_renamed_paths,
-            path_exists_at_head=path_exists_at_head,
-            test_exists_at_head=test_exists_at_head,
-        ):
-            return False, f"{MISSING_EVIDENCE_REASON}: {item}"
-    return True, ""
+def _is_same_evidence(item: str, other: str) -> bool:
+    # why: a bare test name is the tail of its own node id, so both spellings name one test
+    parts = (normalised_evidence_item(item).split("::"), normalised_evidence_item(other).split("::"))
+    shorter, longer = sorted(parts, key=len)
+    return longer[-len(shorter) :] == shorter
 
 
 def resolution_marker(pr_number: str) -> str:
@@ -302,8 +288,8 @@ def repeats_earlier_met_report(
     earlier_items = earlier_met.get(normalised_criterion(text))
     if earlier_items is None:
         return False
-    earlier_set = {_normalised_evidence_item(item) for item in earlier_items}
-    new_items = [item for item in cited if _normalised_evidence_item(item) not in earlier_set]
+    named_earlier = tuple(earlier_items)
+    new_items = [item for item in cited if not any(_is_same_evidence(item, named) for named in named_earlier)]
     if evidence_exists_at_head is None:
         return True
     return not any(evidence_exists_at_head(item) for item in new_items)

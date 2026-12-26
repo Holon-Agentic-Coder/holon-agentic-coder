@@ -46,13 +46,16 @@ def resolution_row(box: dict[str, Any]) -> str:
     return f"- {status}: {box['text']} ({box['reason']})"
 
 
-def resolution_evidence_marker(evaluated: Iterable[Mapping[str, Any]]) -> str | None:
+def resolution_evidence_marker(
+    evaluated: Iterable[Mapping[str, Any]], earlier_met: Mapping[str, Iterable[str]]
+) -> str | None:
     met_map: dict[str, list[str]] = {}
     held_map: dict[str, list[str]] = {}
     for box in evaluated:
         key = normalised_criterion(str(box["text"]))
         if box["met"]:
-            met_map[key] = list(box.get("evidence") or ())
+            # why: evidence of every earlier met report stays known, so citing an older item again is never new evidence
+            met_map[key] = list(dict.fromkeys((*earlier_met.get(key, ()), *(box.get("evidence") or ()))))
         elif "held_evidence" in box:
             held_map[key] = list(box["held_evidence"] or ())
     if not met_map and not held_map:

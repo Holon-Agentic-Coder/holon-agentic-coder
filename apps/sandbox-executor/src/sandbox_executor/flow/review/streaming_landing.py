@@ -3,12 +3,11 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
+from sandbox_executor.flow.github.stage5_test_failure import _RERUN_COMMAND, check_log_failures
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.consolidated_verification import (
     _TARGETED_STEP,
@@ -17,7 +16,6 @@ from sandbox_executor.flow.review.consolidated_verification import (
     _frozen_env,
     _short_summary_env,
 )
-from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch
 from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
 from sandbox_executor.git import run_git
@@ -29,8 +27,22 @@ if TYPE_CHECKING:
 _CombinedVerifier = Callable[[str, tuple[str, ...]], _ConsolidatedTreeVerdict]
 _ALREADY_FAILING_REASON = "already failing before the round"
 _COLLECT_ERROR_RE = re.compile(r"ERROR collecting (.+?)(?:\s+_|$)")
+_NOT_FOUND_FILE_RE = re.compile(r"^ERROR:\s+file or directory not found:\s+(.+?)\s*$")
+_NOT_FOUND_ID_RE = re.compile(r"^ERROR:\s+not found:\s+(.+?)\s*$")
+_NO_TESTS_RAN_RE = re.compile(r"\bno tests ran\b|\bcollected 0 items\b", re.IGNORECASE)
 _COLLECT_TIMEOUT_CAP_SECONDS = 60.0
-_COLLECT_FLAGS = ("-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider")
+_PYTEST_COLLECT_ERROR_EXIT = 2
+_PYTEST_USAGE_ERROR_EXIT = 4
+_PYTEST_NO_TESTS_EXIT = 5
+
+
+@dataclass(frozen=True)
+class _CollectionResult:
+    collected: frozenset[str] = frozenset()
+    errored_files: frozenset[str] = frozenset()
+    unreadable_files: frozenset[str] = frozenset()
+    unattributed_unreadable: bool = False
+    collection_error_output: str = ""
 
 
 def _reconcile_unlanded_patches(
@@ -41,14 +53,12 @@ def _reconcile_unlanded_patches(
     fallback: tuple[str, str],
 ) -> list[_DroppedPatch]:
     fallback_reason, fallback_detail = fallback
-    landed = set(landed_keys)
-    recorded = {drop.issue_key for drop in existing_drops}
+    skip = set(landed_keys) | {drop.issue_key for drop in existing_drops}
     reconciled = list(existing_drops)
     for key in input_keys:
-        if key in landed or key in recorded:
-            continue
-        reconciled.append(_DroppedPatch(key, finding_ids_by_key.get(key, ()), fallback_reason, fallback_detail))
-        recorded.add(key)
+        if key not in skip:
+            reconciled.append(_DroppedPatch(key, finding_ids_by_key.get(key, ()), fallback_reason, fallback_detail))
+            skip.add(key)
     return reconciled
 
 
@@ -67,73 +77,162 @@ def _verdict_lint_failed(verdict: _ConsolidatedTreeVerdict) -> bool:
 def _failed_test_ids(verdict: _ConsolidatedTreeVerdict) -> tuple[str, ...]:
     if verdict.tests_passed or _is_lint_verdict(verdict):
         return ()
-    ids, _text = check_log_failures(verdict.output_tail or "")
-    return ids
+    return check_log_failures(verdict.output_tail or "")[0]
 
 
 def _has_unreadable_test_failure(verdict: _ConsolidatedTreeVerdict) -> bool:
-    if verdict.tests_passed:
-        return False
-    return not _is_lint_verdict(verdict) and not _failed_test_ids(verdict)
+    return not verdict.tests_passed and not _is_lint_verdict(verdict) and not _failed_test_ids(verdict)
 
 
-def _collect_test_ids(worktree: str, files: Sequence[str]) -> tuple[frozenset[str], frozenset[str], bool]:
-    normalized = {f.replace("\\", "/").removeprefix("./") for f in files}
+def _tree_run_context(worktree: str) -> tuple[str, dict[str, str]]:
     root = os.path.realpath(worktree)
-    env = _frozen_env(root)
-    env.pop("PYTEST_ADDOPTS", None)
+    return root, _short_summary_env(_frozen_env(root))
+
+
+def _match_requested_file(path: str, normalized: set[str]) -> str | None:
+    clean = path.strip().replace("\\", "/").removeprefix("./")
+    if clean in normalized:
+        return clean
+    matches = [req for req in normalized if req.endswith(f"/{clean}")]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _parse_collection_output(output: str, normalized: set[str]) -> tuple[set[str], set[str], set[str], set[str], bool]:
+    collected: set[str] = set()
+    collected_files: set[str] = set()
+    errored: set[str] = set()
+    not_found: set[str] = set()
+    unattributed_error = False
+    for raw in output.splitlines():
+        line = raw.strip()
+        if "::" in line and not line.startswith(("ERROR", "FAILED", "WARNING")):
+            file_part, node_part = line.split("::", 1)
+            matched = _match_requested_file(file_part, normalized)
+            if matched is not None and node_part and not node_part[0].isspace():
+                collected.add(f"{matched}::{node_part}")
+                collected_files.add(matched)
+        elif (match := _COLLECT_ERROR_RE.search(line)) is not None:
+            matched = _match_requested_file(match.group(1), normalized)
+            if matched is not None:
+                errored.add(matched)
+            else:
+                unattributed_error = True
+        elif (match := _NOT_FOUND_FILE_RE.match(line)) is not None:
+            matched = _match_requested_file(match.group(1), normalized)
+            if matched is not None:
+                not_found.add(matched)
+    return collected, collected_files, errored, not_found, unattributed_error
+
+
+def _collect_test_ids(worktree: str, files: Sequence[str], extra_args: Sequence[str] = ()) -> _CollectionResult:
+    normalized = {f.replace("\\", "/").removeprefix("./") for f in files}
+    root, env = _tree_run_context(worktree)
     timeout = min(float(local_tests.configured_timeout()), _COLLECT_TIMEOUT_CAP_SECONDS)
-    cmd = [sys.executable, *_COLLECT_FLAGS, f"--rootdir={root}", *files]
+    cmd = [*_RERUN_COMMAND, "--collect-only", "--verbosity=-1", *extra_args, *files]
     try:
         result = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, check=False, timeout=timeout)
     except (subprocess.TimeoutExpired, OSError):
-        return frozenset(), frozenset(), True
-    collected: set[str] = set()
-    errored: set[str] = set()
-    unattributed_error = False
-    for raw in f"{result.stdout}\n{result.stderr}".splitlines():
-        line = raw.strip()
-        if "::" in line:
-            norm = line.replace("\\", "/").removeprefix("./")
-            if norm.split("::", 1)[0] in normalized:
-                collected.add(norm)
-        elif (match := _COLLECT_ERROR_RE.search(line)) is not None:
-            path = match.group(1).strip().replace("\\", "/").removeprefix("./")
-            if path in normalized:
-                errored.add(path)
-            else:
-                unattributed_error = True
-    if result.returncode in (0, 5):
-        return frozenset(collected), frozenset(), False
-    return frozenset(collected), frozenset(errored), unattributed_error or not errored
+        return _CollectionResult(unattributed_unreadable=True)
+    output = f"{result.stdout}\n{result.stderr}"
+    collected, collected_files, errored, not_found, unattributed_error = _parse_collection_output(output, normalized)
+    if errored or unattributed_error or result.returncode == _PYTEST_COLLECT_ERROR_EXIT:
+        err_out = bounded_output_tail(output.strip())
+        return _CollectionResult(
+            frozenset(collected), frozenset(errored), frozenset(), unattributed_error or not errored, err_out
+        )
+    if result.returncode == _PYTEST_NO_TESTS_EXIT:
+        return _CollectionResult(frozenset(collected))
+    if result.returncode == _PYTEST_USAGE_ERROR_EXIT and not_found:
+        unreadable = normalized - not_found - collected_files
+        return _CollectionResult(frozenset(collected), frozenset(), frozenset(unreadable), False)
+    if result.returncode == 0:
+        unreadable = normalized - collected_files
+        return _CollectionResult(frozenset(collected), frozenset(), frozenset(unreadable), False)
+    return _CollectionResult(frozenset(collected), unattributed_unreadable=True)
 
 
-def _existing_test_ids_in_tree(worktree: str, test_ids: Sequence[str]) -> tuple[str, ...]:
+def _has_unclosed_bracket(node_id: str) -> bool:
+    return "[" in node_id and node_id.count("[") > node_id.count("]")
+
+
+def _resolve_extra_ids(worktree: str, test_ids: Sequence[str]) -> tuple[tuple[str, ...], _CollectionResult]:
+    root = os.path.realpath(worktree)
     candidates: list[tuple[str, str, str]] = []
     for tid in sorted(set(test_ids)):
         rel = tid.split("::", 1)[0].strip().replace("\\", "/").removeprefix("./")
-        if not rel or not os.path.isfile(os.path.join(worktree, rel)):
+        if not rel or not os.path.isfile(os.path.join(root, rel)):
             continue
         candidates.append((tid, rel, tid.strip().replace("\\", "/").removeprefix("./")))
     files = list(dict.fromkeys(rel for _, rel, _ in candidates))
     if not files:
-        return ()
-    collected, errored, batch_errored = _collect_test_ids(worktree, files)
-    return tuple(
-        tid
-        for tid, rel, norm in candidates
-        if batch_errored
-        or rel in errored
-        or norm in collected
-        or any(c.startswith((f"{norm}::", f"{norm}[")) for c in collected)
-    )
+        return (), _CollectionResult()
+    collection = _collect_test_ids(worktree, files)
+    resolved: list[str] = []
+    for tid, rel, norm in candidates:
+        unreadable = (
+            collection.unattributed_unreadable or rel in collection.unreadable_files or rel in collection.errored_files
+        )
+        if _has_unclosed_bracket(norm):
+            if unreadable:
+                resolved.append(norm.split("[", 1)[0])
+            else:
+                resolved.extend(sorted(c for c in collection.collected if c.startswith(norm)))
+        elif (
+            unreadable
+            or norm in collection.collected
+            or any(c.startswith((f"{norm}::", f"{norm}[")) for c in collection.collected)
+        ):
+            resolved.append(tid)
+    return tuple(dict.fromkeys(resolved)), collection
+
+
+def _existing_test_ids_in_tree(worktree: str, test_ids: Sequence[str]) -> tuple[str, ...]:
+    resolved, _collection = _resolve_extra_ids(worktree, test_ids)
+    return resolved
 
 
 def _test_id_exists_in_tree(worktree: str, test_id: str) -> bool:
     rel = test_id.split("::", 1)[0].strip().replace("\\", "/").removeprefix("./")
-    if not rel or not os.path.isfile(os.path.join(worktree, rel)):
+    if not rel or not os.path.isfile(os.path.join(os.path.realpath(worktree), rel)):
         return False
-    return bool(_existing_test_ids_in_tree(worktree, (test_id,)))
+    resolved, _collection = _resolve_extra_ids(worktree, (test_id,))
+    return bool(resolved)
+
+
+def _not_found_rerun_ids(output: str, root: str) -> frozenset[str]:
+    prefix = root.replace("\\", "/").rstrip("/") + "/"
+    missing: set[str] = set()
+    for raw in output.splitlines():
+        if (match := _NOT_FOUND_ID_RE.match(raw.strip())) is not None:
+            path = match.group(1).strip().replace("\\", "/")
+            if path.startswith(prefix):
+                path = path[len(prefix) :]
+            missing.add(path.removeprefix("./"))
+    return frozenset(missing)
+
+
+def _matches_not_found(test_id: str, missing: frozenset[str]) -> bool:
+    norm = test_id.strip().replace("\\", "/").removeprefix("./")
+    return norm in missing or any(nf.endswith(f"/{norm}") for nf in missing)
+
+
+def _run_extra_ids(worktree: str, existing: tuple[str, ...]) -> tuple[str, float] | None:
+    root, env = _tree_run_context(worktree)
+    rerun = local_tests.run_failing_ids(existing, env, root)
+    elapsed = rerun.seconds or 0.0
+    if not rerun.passed and rerun.ran:
+        missing = _not_found_rerun_ids(rerun.output, root)
+        if missing:
+            remaining = tuple(tid for tid in existing if not _matches_not_found(tid, missing))
+            if not remaining:
+                return None
+            if len(remaining) < len(existing):
+                rerun = local_tests.run_failing_ids(remaining, env, root)
+                elapsed += rerun.seconds or 0.0
+    if rerun.ran and rerun.passed and not _NO_TESTS_RAN_RE.search(rerun.output):
+        return None
+    detail = bounded_output_tail(rerun.output) if rerun.output else "extra test rerun ran no tests"
+    return detail, elapsed
 
 
 def _merge_extra_rerun(
@@ -170,28 +269,50 @@ def _measure_lint_and_targeted(
         verdict = _ConsolidatedTreeVerdict(
             True, True, tests_measured=measurement.rate is not None, test_mode=mode, test_seconds=measurement.seconds
         )
-    existing = _existing_test_ids_in_tree(worktree, extra_ids)
+    if not extra_ids:
+        return verdict
+    existing, collection = _resolve_extra_ids(worktree, extra_ids)
+    if collection.collection_error_output:
+        return _merge_extra_rerun(verdict, collection.collection_error_output, 0.0)
     if not existing:
         return verdict
-    rerun = local_tests.run_failing_ids(existing, _short_summary_env(_frozen_env(worktree)), worktree)
-    if rerun.passed:
+    extra_failure = _run_extra_ids(worktree, existing)
+    if extra_failure is None:
         return verdict
-    return _merge_extra_rerun(verdict, bounded_output_tail(rerun.output), rerun.seconds or 0.0)
+    return _merge_extra_rerun(verdict, extra_failure[0], extra_failure[1])
 
 
-def _combined_tree_verifier(context: FlowContext, issues: Sequence[Any]) -> _CombinedVerifier:
-    named = sorted({row.path for issue in issues for row in issue.findings if row.path})
-    target_branch = str(context.intent_data.get("target_branch") or "main")
+class _CombinedTreeVerifier:
+    def __init__(self, target_branch: str, finding_paths_by_key: Mapping[str, tuple[str, ...]]) -> None:
+        self.target_branch = target_branch
+        self.finding_paths_by_key = dict(finding_paths_by_key)
+        self.named = sorted({path for paths in self.finding_paths_by_key.values() for path in paths})
 
-    def verify_combined(worktree: str, extra_ids: tuple[str, ...]) -> _ConsolidatedTreeVerdict:
-        changed = sorted(local_tests.changed_paths_since_merge_base(worktree, target_branch) or ())
+    def __call__(self, worktree: str, extra_ids: tuple[str, ...]) -> _ConsolidatedTreeVerdict:
+        changed = sorted(local_tests.changed_paths_since_merge_base(worktree, self.target_branch) or ())
         return _measure_lint_and_targeted(
-            lambda tree: local_tests.run_measurement(tree, targeted=(changed, named)),
+            lambda tree: local_tests.run_measurement(tree, targeted=(changed, self.named)),
             worktree,
             extra_ids=extra_ids,
         )
 
-    return verify_combined
+
+def _combined_tree_verifier(context: FlowContext, issues: Sequence[Any]) -> _CombinedVerifier:
+    by_key = {issue.issue_key: tuple(sorted({row.path for row in issue.findings if row.path})) for issue in issues}
+    target_branch = str(context.intent_data.get("target_branch") or "main")
+    return _CombinedTreeVerifier(target_branch, by_key)
+
+
+def _verdict_improved(previous: _ConsolidatedTreeVerdict, candidate: _ConsolidatedTreeVerdict) -> bool:
+    if candidate.lint_passed and candidate.tests_passed:
+        return True
+    if _has_unreadable_test_failure(candidate):
+        return False
+    prev_lint, cand_lint = _verdict_lint_failed(previous), _verdict_lint_failed(candidate)
+    if cand_lint and not prev_lint:
+        return False
+    prev_ids, cand_ids = set(_failed_test_ids(previous)), set(_failed_test_ids(candidate))
+    return cand_ids <= prev_ids and ((prev_lint and not cand_lint) or (cand_ids < prev_ids))
 
 
 def _restore_clean_snapshot(worktree: str, expected: str, snapshot: str) -> None:
@@ -219,125 +340,3 @@ def _build_subset_snapshot(
         snapshot = new_snapshot
         kept.append((key, text))
     return snapshot, kept, drops
-
-
-@dataclass(frozen=True)
-class _IsolationContext:
-    worktree: str
-    expected: str
-    finding_ids_by_key: Mapping[str, tuple[str, ...]]
-    combined_verify: _CombinedVerifier
-    message_for: Callable[[tuple[str, ...]], str]
-    base_failed_ids: frozenset[str]
-    base_lint_failed: bool = False
-
-
-def _verify_subset_tree(
-    iso: _IsolationContext,
-    patches: Sequence[tuple[str, str]],
-    extra_ids: set[str],
-) -> tuple[_ConsolidatedTreeVerdict | None, str, list[tuple[str, str]], list[_DroppedPatch]]:
-    snapshot, kept, conflict_drops = _build_subset_snapshot(iso.worktree, iso.expected, patches, iso.finding_ids_by_key)
-    if not kept:
-        return None, snapshot, kept, conflict_drops
-    keys = tuple(key for key, _ in kept)
-    run_git(["commit", "-m", iso.message_for(keys)], cwd=iso.worktree, env=_review_git_env(os.environ))
-    existing = _existing_test_ids_in_tree(iso.worktree, sorted(extra_ids))
-    verdict = iso.combined_verify(iso.worktree, existing)
-    _restore_clean_snapshot(iso.worktree, iso.expected, snapshot)
-    return verdict, snapshot, kept, conflict_drops
-
-
-def _verdict_improved(previous: _ConsolidatedTreeVerdict, candidate: _ConsolidatedTreeVerdict) -> bool:
-    if candidate.lint_passed and candidate.tests_passed:
-        return True
-    if _has_unreadable_test_failure(candidate):
-        return False
-    prev_lint = _verdict_lint_failed(previous)
-    cand_lint = _verdict_lint_failed(candidate)
-    if cand_lint and not prev_lint:
-        return False
-    prev_ids = set(_failed_test_ids(previous))
-    cand_ids = set(_failed_test_ids(candidate))
-    if not (cand_ids <= prev_ids):
-        return False
-    return (prev_lint and not cand_lint) or (cand_ids < prev_ids)
-
-
-def _failure_drop_detail(
-    verdict: _ConsolidatedTreeVerdict,
-    base_failed_ids: frozenset[str],
-    base_lint_failed: bool = False,
-) -> str:
-    if _is_lint_verdict(verdict) and base_lint_failed:
-        return _ALREADY_FAILING_REASON
-    ids = set(_failed_test_ids(verdict))
-    only_base_tests = not _is_lint_verdict(verdict) and ids and ids <= base_failed_ids
-    if only_base_tests and (not _verdict_lint_failed(verdict) or base_lint_failed):
-        return _ALREADY_FAILING_REASON
-    return verdict.output_tail
-
-
-def _drop_all_remaining(
-    iso: _IsolationContext,
-    remaining: Sequence[tuple[str, str]],
-    verdict: _ConsolidatedTreeVerdict,
-    drops: list[_DroppedPatch],
-) -> None:
-    detail = _failure_drop_detail(verdict, iso.base_failed_ids, iso.base_lint_failed)
-    for key, _text in remaining:
-        drops.append(
-            _DroppedPatch(key, iso.finding_ids_by_key.get(key, ()), "failed_verification", detail, check=verdict.step)
-        )
-
-
-def _try_leave_one_out(
-    iso: _IsolationContext,
-    remaining: list[tuple[str, str]],
-    key: str,
-    current: _ConsolidatedTreeVerdict,
-    extra_ids: set[str],
-) -> tuple[list[tuple[str, str]], _ConsolidatedTreeVerdict, str, list[_DroppedPatch]] | None:
-    candidate = [(k, t) for k, t in remaining if k != key]
-    if len(candidate) == len(remaining):
-        return None
-    verdict, snap, kept, c_drops = _verify_subset_tree(iso, candidate, extra_ids)
-    if verdict is None or _has_unreadable_test_failure(verdict):
-        return None
-    extra_ids.update(_failed_test_ids(verdict))
-    if not _verdict_improved(current, verdict):
-        return None
-    culprit = _DroppedPatch(
-        key, iso.finding_ids_by_key.get(key, ()), "failed_verification", current.output_tail, check=current.step
-    )
-    return kept, verdict, snap, [culprit, *c_drops]
-
-
-def _isolate_combined_culprits(
-    iso: _IsolationContext,
-    accepted: Sequence[tuple[str, str]],
-    initial_combined: _ConsolidatedTreeVerdict,
-    extra_ids: set[str],
-) -> tuple[list[tuple[str, str]], str, list[_DroppedPatch], _ConsolidatedTreeVerdict | None]:
-    remaining = list(accepted)
-    current = initial_combined
-    current_snap = ""
-    drops: list[_DroppedPatch] = []
-    if _has_unreadable_test_failure(current):
-        _drop_all_remaining(iso, remaining, current, drops)
-        return [], "", drops, None
-    extra_ids.update(_failed_test_ids(current))
-    for key, _text in reversed(list(accepted)):
-        if len(remaining) < 2:
-            break
-        trial = _try_leave_one_out(iso, remaining, key, current, extra_ids)
-        if trial is None:
-            continue
-        remaining, current, current_snap, step_drops = trial
-        drops.extend(step_drops)
-        if current.lint_passed and current.tests_passed:
-            return remaining, current_snap, drops, current
-    if remaining and current.lint_passed and current.tests_passed:
-        return remaining, current_snap, drops, current
-    _drop_all_remaining(iso, remaining, current, drops)
-    return [], "", drops, None

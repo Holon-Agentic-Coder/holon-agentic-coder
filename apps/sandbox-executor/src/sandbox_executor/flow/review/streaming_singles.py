@@ -8,20 +8,25 @@ from typing import TYPE_CHECKING, Any
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
 from sandbox_executor.flow.review.git_identity import _review_git_env
+from sandbox_executor.flow.review.streaming_buildup import (
+    _build_up_patches,
+    _failing_ids_incomplete,
+    _fixed_round_selection,
+    _isolate_combined_culprits,
+    _IsolationContext,
+    _verify_subset_tree,
+)
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_drop_reason
 from sandbox_executor.flow.review.streaming_landing import (
     _build_subset_snapshot,
+    _CombinedTreeVerifier,
     _CombinedVerifier,
-    _existing_test_ids_in_tree,
     _failed_test_ids,
     _has_unreadable_test_failure,
     _is_lint_verdict,
-    _isolate_combined_culprits,
-    _IsolationContext,
     _measure_lint_and_targeted,
     _restore_clean_snapshot,
     _verdict_lint_failed,
-    _verify_subset_tree,
 )
 from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
 from sandbox_executor.git import run_git
@@ -82,16 +87,17 @@ def _first_failure_message(ctx: _SingleTryContext, fallback: str | None) -> str:
     return fallback or "all single-patch tries failed verification"
 
 
-def _base_tree_baseline(ctx: _SingleTryContext, base_snapshot: str, round_failed_ids: set[str]) -> _BaseBaseline:
+def _base_tree_baseline(
+    ctx: _SingleTryContext, base_snapshot: str, round_failed_ids: set[str]
+) -> tuple[_BaseBaseline, _ConsolidatedTreeVerdict | None]:
     if ctx.combined_verify is None:
-        return _BaseBaseline()
+        return _BaseBaseline(), None
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
-    existing = _existing_test_ids_in_tree(ctx.worktree, sorted(round_failed_ids))
-    verdict = ctx.combined_verify(ctx.worktree, existing)
+    verdict = ctx.combined_verify(ctx.worktree, tuple(sorted(round_failed_ids)))
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
     base_ids = frozenset(_failed_test_ids(verdict))
     round_failed_ids.update(base_ids)
-    return _BaseBaseline(failed_ids=base_ids, lint_failed=_verdict_lint_failed(verdict))
+    return _BaseBaseline(failed_ids=base_ids, lint_failed=_verdict_lint_failed(verdict)), verdict
 
 
 def _single_try_passes(
@@ -197,13 +203,52 @@ def _verify_and_isolate_combined(
     return _finalize_accepted_commit(ctx, surviving, surv_snap, drops, surv_verdict)
 
 
+def _is_full_suite_verdict(verdict: _ConsolidatedTreeVerdict | None) -> bool:
+    if verdict is None:
+        return False
+    return verdict.test_mode == "full" or "task test" in (verdict.step or "")
+
+
+def _finalize_without_combined(
+    ctx: _SingleTryContext,
+    accepted: Sequence[tuple[str, str]],
+    accepted_verdicts: Sequence[_ConsolidatedTreeVerdict],
+    drops: list[_DroppedPatch],
+    last_failure: str | None,
+) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
+    snapshot, kept, conflict_drops = _build_subset_snapshot(
+        ctx.worktree, ctx.expected, accepted, ctx.finding_ids_by_key
+    )
+    drops.extend(conflict_drops)
+    if not kept:
+        return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
+    return _finalize_accepted_commit(ctx, kept, snapshot, drops, _merged_single_verdict(accepted_verdicts))
+
+
 def _try_patches_singly(
     ctx: _SingleTryContext,
     applied_patches: Sequence[tuple[str, str]],
 ) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
+    fixed_files = (
+        _fixed_round_selection(
+            ctx.worktree,
+            applied_patches,
+            ctx.combined_verify.finding_paths_by_key,
+            ctx.combined_verify.target_branch,
+        )
+        if isinstance(ctx.combined_verify, _CombinedTreeVerifier)
+        else ()
+    )
     run_git(["reset", "--hard", ctx.expected], cwd=ctx.worktree)
     run_git(["clean", "-fd"], cwd=ctx.worktree, check=False)
     base_snapshot = run_git(["rev-parse", "HEAD^{tree}"], cwd=ctx.worktree).stdout.strip()
+    if (
+        fixed_files
+        and ctx.initial_verdict is not None
+        and not _is_full_suite_verdict(ctx.initial_verdict)
+        and _failing_ids_incomplete(ctx.initial_verdict)
+    ):
+        return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files)
     unreadable_initial = (
         ctx.combined_verify is not None
         and ctx.initial_verdict is not None
@@ -222,18 +267,14 @@ def _try_patches_singly(
         )
         return ctx.expected, (), unreadable_drops, _first_failure_message(ctx, None), None
     round_failed_ids = set(_failed_test_ids(ctx.initial_verdict)) if ctx.initial_verdict is not None else set()
-    baseline = _base_tree_baseline(ctx, base_snapshot, round_failed_ids)
+    baseline, base_verdict = _base_tree_baseline(ctx, base_snapshot, round_failed_ids)
+    if fixed_files and base_verdict is not None and _failing_ids_incomplete(base_verdict):
+        return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files, base_verdict)
     accepted, accepted_verdicts, drops, last_failure = _run_single_tries_loop(
         ctx, applied_patches, base_snapshot, baseline, round_failed_ids
     )
     if not accepted:
         return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
     if ctx.combined_verify is None:
-        snapshot, kept, conflict_drops = _build_subset_snapshot(
-            ctx.worktree, ctx.expected, accepted, ctx.finding_ids_by_key
-        )
-        drops.extend(conflict_drops)
-        if not kept:
-            return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
-        return _finalize_accepted_commit(ctx, kept, snapshot, drops, _merged_single_verdict(accepted_verdicts))
+        return _finalize_without_combined(ctx, accepted, accepted_verdicts, drops, last_failure)
     return _verify_and_isolate_combined(ctx, accepted, drops, baseline, round_failed_ids)

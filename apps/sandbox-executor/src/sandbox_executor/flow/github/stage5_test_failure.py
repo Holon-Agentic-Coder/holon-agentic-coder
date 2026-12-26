@@ -5,14 +5,11 @@ import re
 from typing import Any
 
 from sandbox_executor.calibration.run import calibration_commit_env
-from sandbox_executor.entrypoint.test_failure_record import (
-    LEDGER_RELPATH,
-    MAX_RECORDED_IDS,
-    STAGE_5,
-    TestFailureEvidence,
-    excerpts_by_test,
-    record_test_failure,
-    recorded_failures,
+from sandbox_executor.entrypoint import (
+    review_failure_detail,
+    targeted_test_mode,
+    test_failure_classify,
+    test_failure_record,
 )
 from sandbox_executor.failure_classification import UNDIAGNOSED_CLASSIFICATION
 from sandbox_executor.flow.context import FlowContext
@@ -20,6 +17,19 @@ from sandbox_executor.flow.host_remote import DEFAULT_REMOTE, push_commit, remot
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.redaction import redact_agent_secrets
+
+LEDGER_RELPATH = test_failure_record.LEDGER_RELPATH
+MAX_RECORDED_IDS = test_failure_record.MAX_RECORDED_IDS
+STAGE_5 = test_failure_record.STAGE_5
+TestFailureEvidence = test_failure_record.TestFailureEvidence
+excerpts_by_test = test_failure_record.excerpts_by_test
+record_test_failure = test_failure_record.record_test_failure
+recorded_failures = test_failure_record.recorded_failures
+_RERUN_COMMAND = test_failure_classify.RERUN_COMMAND
+_UNIT_TEST_MARKER_SELECTION = targeted_test_mode.UNIT_TEST_MARKER_SELECTION
+_select_targeted_tests = targeted_test_mode.select_targeted_tests
+_run_targeted_selection = targeted_test_mode.run_targeted_selection
+_failed_test_ids_from_output = review_failure_detail.failed_test_ids
 
 UNKNOWN_EXECUTION_ID = "E-unknown"
 _LOG_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*Z ?")

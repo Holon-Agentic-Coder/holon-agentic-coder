@@ -1,0 +1,343 @@
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from sandbox_executor.flow.github.stage5_test_failure import (
+    _UNIT_TEST_MARKER_SELECTION,
+    MAX_RECORDED_IDS,
+    _failed_test_ids_from_output,
+    _run_targeted_selection,
+    _select_targeted_tests,
+)
+from sandbox_executor.flow.review import local_tests
+from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
+from sandbox_executor.flow.review.git_identity import _review_git_env
+from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_drop_reason
+from sandbox_executor.flow.review.streaming_landing import (
+    _ALREADY_FAILING_REASON,
+    _COLLECT_ERROR_RE,
+    _build_subset_snapshot,
+    _collect_test_ids,
+    _CombinedVerifier,
+    _failed_test_ids,
+    _has_unreadable_test_failure,
+    _is_lint_verdict,
+    _measure_lint_and_targeted,
+    _not_found_rerun_ids,
+    _restore_clean_snapshot,
+    _tree_run_context,
+    _verdict_improved,
+    _verdict_lint_failed,
+)
+from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
+from sandbox_executor.git import run_git
+
+_PYTEST_FAILED_COUNT_RE = re.compile(r"\b(\d+)\s+failed\b")
+_PYTEST_ERROR_COUNT_RE = re.compile(r"\b(\d+)\s+errors?\b")
+_DIFF_HEADER_RE = re.compile(r"^diff --git a/(.+?) b/(.+?)$", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class _IsolationContext:
+    worktree: str
+    expected: str
+    finding_ids_by_key: Mapping[str, tuple[str, ...]]
+    combined_verify: _CombinedVerifier
+    message_for: Callable[[tuple[str, ...]], str]
+    base_failed_ids: frozenset[str]
+    base_lint_failed: bool = False
+
+
+@dataclass(frozen=True)
+class _BaseBuildupState:
+    lint_failed: bool
+    tests_passed: bool
+    failed_ids: frozenset[str]
+    ids_complete: bool
+
+
+def _reported_failure_count(output: str) -> int:
+    for line in reversed(output.splitlines()):
+        failed = _PYTEST_FAILED_COUNT_RE.search(line)
+        errored = _PYTEST_ERROR_COUNT_RE.search(line)
+        if failed or errored:
+            return (int(failed.group(1)) if failed else 0) + (int(errored.group(1)) if errored else 0)
+    return 0
+
+
+def _failing_ids_incomplete(verdict: _ConsolidatedTreeVerdict) -> bool:
+    if verdict.tests_passed or _is_lint_verdict(verdict):
+        return False
+    ids = _failed_test_ids(verdict)
+    if not ids or len(ids) >= MAX_RECORDED_IDS:
+        return True
+    tail = verdict.output_tail or ""
+    reported = _reported_failure_count(tail)
+    return reported > len(ids) or (tail.startswith("…") and reported == 0)
+
+
+def _patch_diff_paths(patch_text: str) -> set[str]:
+    return {path for match in _DIFF_HEADER_RE.finditer(patch_text) for path in (match.group(1), match.group(2))}
+
+
+def _fixed_round_selection(
+    worktree: str,
+    applied_patches: Sequence[tuple[str, str]],
+    finding_paths_by_key: Mapping[str, tuple[str, ...]],
+    target_branch: str,
+) -> tuple[str, ...]:
+    changed = set(local_tests.changed_paths_since_merge_base(worktree, target_branch) or ())
+    for _key, patch_text in applied_patches:
+        changed.update(_patch_diff_paths(patch_text))
+    named = {path for key, _ in applied_patches for path in finding_paths_by_key.get(key, ())}
+    return tuple(sorted(_select_targeted_tests(worktree, sorted(changed), sorted(named))))
+
+
+def _existing_selection(worktree: str, fixed_files: Sequence[str]) -> tuple[str, ...]:
+    root = os.path.realpath(worktree)
+    return tuple(path for path in fixed_files if os.path.isfile(os.path.join(root, path)))
+
+
+def _verify_fixed_selection(worktree: str, fixed_files: Sequence[str]) -> _ConsolidatedTreeVerdict:
+    existing = _existing_selection(worktree, fixed_files)
+    return _measure_lint_and_targeted(
+        lambda tree: _run_targeted_selection(tree, existing, local_tests.ShortSummaryRunner()), worktree
+    )
+
+
+def _complete_failed_ids_for_selection(worktree: str, existing_files: Sequence[str]) -> tuple[frozenset[str], bool]:
+    if not existing_files:
+        return frozenset(), True
+    col = _collect_test_ids(worktree, existing_files, extra_args=_UNIT_TEST_MARKER_SELECTION)
+    if col.unattributed_unreadable or col.unreadable_files or col.errored_files or col.collection_error_output:
+        return frozenset(), False
+    listed_ids = tuple(sorted(col.collected))
+    if not listed_ids:
+        return frozenset(), False
+    root, env = _tree_run_context(worktree)
+    rerun = local_tests.run_failing_ids(listed_ids, env, root)
+    if not rerun.ran or _not_found_rerun_ids(rerun.output, root) or _COLLECT_ERROR_RE.search(rerun.output):
+        return frozenset(), False
+    if rerun.passed:
+        return frozenset(), True
+    # why: RerunResult.failing_ids stops at 50; read the complete RerunResult.output instead.
+    ids = tuple(_failed_test_ids_from_output(rerun.output))
+    reported = _reported_failure_count(rerun.output)
+    return frozenset(ids), bool(ids) and (reported == 0 or len(ids) >= reported)
+
+
+def _buildup_step_accepts(
+    worktree: str,
+    fixed_files: Sequence[str],
+    step_verdict: _ConsolidatedTreeVerdict,
+    base: _BaseBuildupState,
+) -> bool:
+    if _verdict_lint_failed(step_verdict) and not base.lint_failed:
+        return False
+    if step_verdict.tests_passed:
+        return True
+    if base.tests_passed or not base.ids_complete:
+        return False
+    step_ids, step_complete = _complete_failed_ids_for_selection(worktree, _existing_selection(worktree, fixed_files))
+    return step_complete and step_ids <= base.failed_ids
+
+
+def _base_buildup_state(
+    worktree: str,
+    expected: str,
+    base_snapshot: str,
+    fixed_files: Sequence[str],
+    base_verdict: _ConsolidatedTreeVerdict | None,
+) -> _BaseBuildupState:
+    if base_verdict is None:
+        _restore_clean_snapshot(worktree, expected, base_snapshot)
+        base_verdict = _verify_fixed_selection(worktree, fixed_files)
+        _restore_clean_snapshot(worktree, expected, base_snapshot)
+    lint_failed = _verdict_lint_failed(base_verdict)
+    if base_verdict.tests_passed:
+        return _BaseBuildupState(lint_failed, True, frozenset(), True)
+    failed_ids, ids_complete = _complete_failed_ids_for_selection(worktree, _existing_selection(worktree, fixed_files))
+    _restore_clean_snapshot(worktree, expected, base_snapshot)
+    return _BaseBuildupState(lint_failed, False, failed_ids, ids_complete)
+
+
+def _final_buildup_drop_detail(
+    worktree: str, fixed_files: Sequence[str], verdict: _ConsolidatedTreeVerdict, base: _BaseBuildupState
+) -> str:
+    if _is_lint_verdict(verdict) and base.lint_failed:
+        return _ALREADY_FAILING_REASON
+    if not verdict.tests_passed and not _is_lint_verdict(verdict) and base.ids_complete:
+        lint_ok = not _verdict_lint_failed(verdict) or base.lint_failed
+        if _failing_ids_incomplete(verdict):
+            full_ids, complete = _complete_failed_ids_for_selection(
+                worktree, _existing_selection(worktree, fixed_files)
+            )
+            if complete and full_ids and full_ids <= base.failed_ids and lint_ok:
+                return _ALREADY_FAILING_REASON
+        elif (ids := set(_failed_test_ids(verdict))) and ids <= base.failed_ids and lint_ok:
+            return _ALREADY_FAILING_REASON
+    return verdict.output_tail
+
+
+def _build_up_patches(
+    ctx: Any,
+    applied_patches: Sequence[tuple[str, str]],
+    base_snapshot: str,
+    fixed_files: tuple[str, ...],
+    base_verdict: _ConsolidatedTreeVerdict | None = None,
+) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
+    base = _base_buildup_state(ctx.worktree, ctx.expected, base_snapshot, fixed_files, base_verdict)
+    kept: list[tuple[str, str]] = []
+    drops: list[_DroppedPatch] = []
+    current_snapshot = base_snapshot
+    last_failure: str | None = None
+    for key, text in applied_patches:
+        fids = ctx.finding_ids_by_key.get(key, ())
+        _restore_clean_snapshot(ctx.worktree, ctx.expected, current_snapshot)
+        new_snapshot, paths = _try_apply_patch(ctx.worktree, text, current_snapshot)
+        if new_snapshot is None:
+            drop = _DroppedPatch(key, fids, "conflict", ", ".join(paths), paths=paths)
+            drops.append(drop)
+            last_failure = _format_drop_reason(drop)
+            continue
+        msg_keys = (*[k for k, _ in kept], key)
+        run_git(["commit", "-m", ctx.message_for(msg_keys)], cwd=ctx.worktree, env=_review_git_env(os.environ))
+        step_verdict = _verify_fixed_selection(ctx.worktree, fixed_files)
+        if _buildup_step_accepts(ctx.worktree, fixed_files, step_verdict, base):
+            kept.append((key, text))
+            current_snapshot = new_snapshot
+        else:
+            drops.append(
+                _DroppedPatch(key, fids, "failed_verification", step_verdict.output_tail, check=step_verdict.step)
+            )
+            last_failure = f"{step_verdict.step} failed on single patch {key}: {step_verdict.output_tail}"
+        _restore_clean_snapshot(ctx.worktree, ctx.expected, current_snapshot)
+    return _finalize_buildup(ctx, kept, drops, (base_snapshot, current_snapshot, fixed_files, base, last_failure))
+
+
+def _finalize_buildup(
+    ctx: Any,
+    kept: list[tuple[str, str]],
+    drops: list[_DroppedPatch],
+    state: tuple[str, str, tuple[str, ...], _BaseBuildupState, str | None],
+) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
+    base_snapshot, current_snapshot, fixed_files, base, last_failure = state
+    first_err = (
+        f"{ctx.initial_verdict.step} failed on the consolidated tree: {ctx.initial_verdict.output_tail}"
+        if ctx.initial_verdict is not None
+        else (last_failure or "all single-patch tries failed verification")
+    )
+    if not kept:
+        return ctx.expected, (), tuple(drops), first_err, None
+    keys = tuple(key for key, _ in kept)
+    _restore_clean_snapshot(ctx.worktree, ctx.expected, current_snapshot)
+    run_git(["commit", "-m", ctx.message_for(keys)], cwd=ctx.worktree, env=_review_git_env(os.environ))
+    final_verdict = _verify_fixed_selection(ctx.worktree, fixed_files)
+    if final_verdict.lint_passed and final_verdict.tests_passed:
+        _restore_clean_snapshot(ctx.worktree, ctx.expected, current_snapshot)
+        run_git(["commit", "-m", ctx.message_for(keys)], cwd=ctx.worktree, env=_review_git_env(os.environ))
+        new_sha = run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=ctx.worktree).stdout.strip()
+        return new_sha, keys, tuple(drops), None, final_verdict
+    detail = _final_buildup_drop_detail(ctx.worktree, fixed_files, final_verdict, base)
+    _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
+    for key, _text in kept:
+        drops.append(
+            _DroppedPatch(
+                key, ctx.finding_ids_by_key.get(key, ()), "failed_verification", detail, check=final_verdict.step
+            )
+        )
+    return ctx.expected, (), tuple(drops), first_err, None
+
+
+def _verify_subset_tree(
+    iso: _IsolationContext, patches: Sequence[tuple[str, str]], extra_ids: set[str]
+) -> tuple[_ConsolidatedTreeVerdict | None, str, list[tuple[str, str]], list[_DroppedPatch]]:
+    snapshot, kept, conflict_drops = _build_subset_snapshot(iso.worktree, iso.expected, patches, iso.finding_ids_by_key)
+    if not kept:
+        return None, snapshot, kept, conflict_drops
+    keys = tuple(key for key, _ in kept)
+    run_git(["commit", "-m", iso.message_for(keys)], cwd=iso.worktree, env=_review_git_env(os.environ))
+    verdict = iso.combined_verify(iso.worktree, tuple(sorted(extra_ids)))
+    _restore_clean_snapshot(iso.worktree, iso.expected, snapshot)
+    return verdict, snapshot, kept, conflict_drops
+
+
+def _failure_drop_detail(
+    verdict: _ConsolidatedTreeVerdict, base_failed_ids: frozenset[str], base_lint_failed: bool = False
+) -> str:
+    if _is_lint_verdict(verdict) and base_lint_failed:
+        return _ALREADY_FAILING_REASON
+    ids = set(_failed_test_ids(verdict))
+    only_base_tests = not _is_lint_verdict(verdict) and ids and ids <= base_failed_ids
+    if only_base_tests and (not _verdict_lint_failed(verdict) or base_lint_failed):
+        return _ALREADY_FAILING_REASON
+    return verdict.output_tail
+
+
+def _drop_all_remaining(
+    iso: _IsolationContext,
+    remaining: Sequence[tuple[str, str]],
+    verdict: _ConsolidatedTreeVerdict,
+    drops: list[_DroppedPatch],
+) -> None:
+    detail = _failure_drop_detail(verdict, iso.base_failed_ids, iso.base_lint_failed)
+    for key, _text in remaining:
+        drops.append(
+            _DroppedPatch(key, iso.finding_ids_by_key.get(key, ()), "failed_verification", detail, check=verdict.step)
+        )
+
+
+def _try_leave_one_out(
+    iso: _IsolationContext,
+    remaining: list[tuple[str, str]],
+    key: str,
+    current: _ConsolidatedTreeVerdict,
+    extra_ids: set[str],
+) -> tuple[list[tuple[str, str]], _ConsolidatedTreeVerdict, str, list[_DroppedPatch]] | None:
+    candidate = [(k, t) for k, t in remaining if k != key]
+    if len(candidate) == len(remaining):
+        return None
+    verdict, snap, kept, c_drops = _verify_subset_tree(iso, candidate, extra_ids)
+    if verdict is None or _failing_ids_incomplete(verdict):
+        return None
+    extra_ids.update(_failed_test_ids(verdict))
+    if not _verdict_improved(current, verdict):
+        return None
+    culprit = _DroppedPatch(
+        key, iso.finding_ids_by_key.get(key, ()), "failed_verification", current.output_tail, check=current.step
+    )
+    return kept, verdict, snap, [culprit, *c_drops]
+
+
+def _isolate_combined_culprits(
+    iso: _IsolationContext,
+    accepted: Sequence[tuple[str, str]],
+    initial_combined: _ConsolidatedTreeVerdict,
+    extra_ids: set[str],
+) -> tuple[list[tuple[str, str]], str, list[_DroppedPatch], _ConsolidatedTreeVerdict | None]:
+    remaining = list(accepted)
+    current = initial_combined
+    current_snap = ""
+    drops: list[_DroppedPatch] = []
+    if _failing_ids_incomplete(current) or _has_unreadable_test_failure(current):
+        _drop_all_remaining(iso, remaining, current, drops)
+        return [], "", drops, None
+    extra_ids.update(_failed_test_ids(current))
+    for key, _text in reversed(list(accepted)):
+        if len(remaining) < 2:
+            break
+        trial = _try_leave_one_out(iso, remaining, key, current, extra_ids)
+        if trial is None:
+            continue
+        remaining, current, current_snap, step_drops = trial
+        drops.extend(step_drops)
+        if current.lint_passed and current.tests_passed:
+            return remaining, current_snap, drops, current
+    if remaining and current.lint_passed and current.tests_passed:
+        return remaining, current_snap, drops, current
+    _drop_all_remaining(iso, remaining, current, drops)
+    return [], "", drops, None

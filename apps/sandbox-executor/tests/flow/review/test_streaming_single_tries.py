@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import sys
+import venv
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -354,6 +356,20 @@ def test_single_resolver_partial_land_logs_ledgers_and_annotates_mixed_applied_a
     assert "mixed applied and open" in carried_by_id["FIND-SHARED-2"].recommendation
 
 
+def _ensure_local_pytest_venv(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    vdir = root / ".venv"
+    if not vdir.exists():
+        venv.create(vdir, symlinks=True, with_pip=False)
+        sp = vdir / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+        (sp / "local_pytest.pth").write_text(f"{Path(pytest.__file__).resolve().parent.parent}\n", encoding="utf-8")
+        py_exe = vdir / "bin" / "python"
+        pt_exe = vdir / "bin" / "pytest"
+        pt_exe.write_text(f"#!{py_exe}\nimport sys, pytest\nsys.exit(pytest.main())\n", encoding="utf-8")
+        pt_exe.chmod(pt_exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(vdir))
+    return vdir
+
+
 def _run_real_pytest(cwd: str, targets: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
     root = os.path.realpath(cwd)
     env = dict(os.environ)
@@ -365,7 +381,10 @@ def _run_real_pytest(cwd: str, targets: tuple[str, ...]) -> subprocess.Completed
 def _wire_real_pytest(
     monkeypatch: pytest.MonkeyPatch,
     targets_for_named: Callable[[list[str]], tuple[str, ...]],
+    repo_root: Path | None = None,
 ) -> None:
+    if repo_root is not None:
+        _ensure_local_pytest_venv(repo_root, monkeypatch)
     monkeypatch.setattr(
         consolidated_verification,
         "_runner",
@@ -485,7 +504,7 @@ def test_collect_only_inherited_test_method_drops_breaker_and_lands_selector(
             ),
         },
     )
-    _wire_real_pytest(monkeypatch, lambda named: ("tests/test_inherited.py",) if "helper.py" in named else ())
+    _wire_real_pytest(monkeypatch, lambda named: ("tests/test_inherited.py",) if "helper.py" in named else (), repo)
     outcome, coord = _run_real_pytest_streaming(
         repo,
         base_sha,
@@ -513,7 +532,7 @@ def test_collect_only_added_failing_param_case_drops_only_patch_one(
             ),
         },
     )
-    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_params.py",))
+    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_params.py",), repo)
     outcome, coord = _run_real_pytest_streaming(
         repo,
         base_sha,
@@ -541,7 +560,7 @@ def test_collect_only_renamed_test_drops_only_patch_one(tmp_path: Path, monkeypa
         tmp_path,
         {"b.py": "B = 1\n", "tests/test_rename.py": "def test_old_name():\n    assert True\n"},
     )
-    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_rename.py",))
+    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_rename.py",), repo)
     outcome, coord = _run_real_pytest_streaming(
         repo,
         base_sha,
@@ -577,7 +596,7 @@ def test_collect_only_nested_class_test_drops_breaker_and_lands_selector(
             ),
         },
     )
-    _wire_real_pytest(monkeypatch, lambda named: ("tests/test_nested.py",) if "helper.py" in named else ())
+    _wire_real_pytest(monkeypatch, lambda named: ("tests/test_nested.py",) if "helper.py" in named else (), repo)
     outcome, coord = _run_real_pytest_streaming(
         repo,
         base_sha,
@@ -609,7 +628,7 @@ def test_collect_only_fixture_parametrised_test_drops_only_patch_one(
             ),
         },
     )
-    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_fixture_param.py",))
+    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_fixture_param.py",), repo)
     outcome, coord = _run_real_pytest_streaming(
         repo,
         base_sha,
@@ -647,9 +666,10 @@ def test_collect_only_broken_import_fails_patch_and_lands_good_patch(
     (broken_tree / "tests/test_imp.py").write_text(
         "import nonexistent_module_xyz_12345\n\ndef test_ok():\n    assert True\n", encoding="utf-8"
     )
+    _ensure_local_pytest_venv(broken_tree, monkeypatch)
     assert _test_id_exists_in_tree(str(broken_tree), "tests/test_imp.py::test_ok") is True
 
-    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_imp.py",))
+    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_imp.py",), repo)
     outcome, coord = _run_real_pytest_streaming(
         repo,
         base_sha,
@@ -757,12 +777,13 @@ def test_guard_syntax_error_not_counted_as_test_absent(tmp_path: Path, monkeypat
     broken_tree = tmp_path / "syntax_broken"
     (broken_tree / "tests").mkdir(parents=True)
     (broken_tree / "tests/test_syn.py").write_text("def test_ok(:\n    assert True\n", encoding="utf-8")
+    _ensure_local_pytest_venv(broken_tree, monkeypatch)
     assert _test_id_exists_in_tree(str(broken_tree), "tests/test_syn.py::test_ok") is True
     assert _existing_test_ids_in_tree(str(broken_tree), ("tests/test_syn.py::test_ok",)) == (
         "tests/test_syn.py::test_ok",
     )
 
-    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_syn.py",))
+    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_syn.py",), repo)
     outcome, coord = _run_real_pytest_streaming(
         repo,
         base_sha,
@@ -777,9 +798,12 @@ def test_guard_syntax_error_not_counted_as_test_absent(tmp_path: Path, monkeypat
     assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)
 
 
-def test_unattributed_conftest_collection_error_with_file_error_keeps_all_ids(tmp_path: Path) -> None:
+def test_unattributed_conftest_collection_error_with_file_error_keeps_all_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     tree = tmp_path / "mixed_errors"
     (tree / "tests" / "sub").mkdir(parents=True)
+    _ensure_local_pytest_venv(tree, monkeypatch)
     (tree / "tests" / "test_broken.py").write_text("def test_bad(:\n    assert True\n", encoding="utf-8")
     (tree / "tests" / "sub" / "conftest.py").write_text("import nonexistent_conftest_pkg_xyz\n", encoding="utf-8")
     (tree / "tests" / "sub" / "test_good.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
@@ -788,9 +812,10 @@ def test_unattributed_conftest_collection_error_with_file_error_keeps_all_ids(tm
     assert _existing_test_ids_in_tree(str(tree), ids) == tuple(sorted(ids))
 
 
-def test_collect_only_symlinked_worktree_resolves_node_ids(tmp_path: Path) -> None:
+def test_collect_only_symlinked_worktree_resolves_node_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real_tree = tmp_path / "real_tree"
     (real_tree / "tests").mkdir(parents=True)
+    _ensure_local_pytest_venv(real_tree, monkeypatch)
     (real_tree / "tests" / "test_hidden.py").write_text("def test_hidden():\n    assert True\n", encoding="utf-8")
     (real_tree / "tests" / "test_broken.py").write_text("import nonexistent_symlink_pkg_xyz\n", encoding="utf-8")
     link_tree = tmp_path / "link_tree"

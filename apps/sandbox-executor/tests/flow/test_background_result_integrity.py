@@ -16,6 +16,7 @@ import pytest
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult, run_failing_ids
 from sandbox_executor.entrypoint.test_failure_record import recorded_failures
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, measure_from_result, run_in_process_group
+from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.flow import FlowContext, StageResult, StageStatus, run_review_stage
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review import loop as review_loop
@@ -166,7 +167,7 @@ def test_real_child_pytest_test_writing_to_record_file_is_flagged_as_tampered(tm
     root = tmp_path.resolve()
     rec_dir = root / "rec"
     rec_dir.mkdir()
-    base_env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "COV_CORE_"))}
+    base_env = {k: v for k, v in frozen_env(cwd=str(root)).items() if not k.startswith(("PYTEST_", "COV_CORE_"))}
     overlaid, record_path, nonce = _prepare_run_record(str(rec_dir), base_env)
     test_file = root / "test_tamper.py"
     test_file.write_text(

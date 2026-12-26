@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from sandbox_executor.entrypoint.test_failure_record import recorded_failures
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, measure_from_result, run_in_process_group
+from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.flow import FlowContext, StageResult, StageStatus, run_review_stage
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review import loop as review_loop
@@ -196,7 +197,7 @@ def test_background_suite_record_plugin_runs_under_overlaid_environment_and_catc
         "def test_fail_two():\n    assert False\n",
         encoding="utf-8",
     )
-    base_env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "COV_CORE_"))}
+    base_env = {k: v for k, v in frozen_env(cwd=str(root)).items() if not k.startswith(("PYTEST_", "COV_CORE_"))}
 
     full_dir = root / "rec_full"
     full_dir.mkdir()

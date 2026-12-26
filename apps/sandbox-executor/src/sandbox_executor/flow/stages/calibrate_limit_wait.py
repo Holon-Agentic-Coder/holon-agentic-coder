@@ -13,6 +13,8 @@ from sandbox_executor.flow.calibrate_target_sync import (
     _retry_safe,
     make_calibrate_retry_sync,
 )
+from sandbox_executor.flow.checkpoint import save_checkpoint
+from sandbox_executor.flow.checkpoint_guard import kept_dry_run_checkpoint
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.limit_wait import (
     LIMIT_WAIT_KEY,
@@ -119,6 +121,10 @@ class _CalibrateLimitWaitController:
             start_time=self.start_time,
             payload=payload,
         )
+        if self.context.checkpoint_path:
+            kept_dry_run_checkpoint(self.context, self.context.checkpoint_path) or save_checkpoint(
+                self.context, self.context.checkpoint_path
+            )
         self.context.log(
             f"Usage limit: {runner.agent} / {runner.model} is out of quota on stage {FlowStage.CALIBRATE.value}; "
             f"waiting {decision.seconds:.0f}s until {record.get('resume_after')} "

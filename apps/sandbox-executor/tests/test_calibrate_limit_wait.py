@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from sandbox_executor.flow.limit_wait import (
     BEYOND_WINDOW,
     LIMIT_WAIT_KEY,
     NO_RESET_TIME,
+    WAITING,
     LimitClock,
     limit_parked_exit_code,
 )
@@ -61,10 +63,18 @@ def test_account_limit_inside_window_waits_and_resumes_without_duplicates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ctx = _setup_context(tmp_path)
+    checkpoint = tmp_path / "flow_checkpoint.json"
+    ctx.checkpoint_path = str(checkpoint)
     # why: 20 minutes exceeds the 900s reviewer ceiling, proving HOLON_LIMIT_WAIT_MAX_SECONDS governs calibration.
     monkeypatch.setenv("HOLON_REVIEW_QUOTA_WAIT_SECONDS", "60")
     sleeps: list[float] = []
-    monkeypatch.setattr(calibrate_limit_wait, "_DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
+    checkpoints_during_sleep: list[dict[str, Any]] = []
+
+    def record_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        checkpoints_during_sleep.append(json.loads(checkpoint.read_text(encoding="utf-8")))
+
+    monkeypatch.setattr(calibrate_limit_wait, "_DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=record_sleep))
     calls: list[dict[str, Any]] = []
 
     def fake_run_calibrate(**kwargs: Any) -> _FakeReport:
@@ -81,6 +91,12 @@ def test_account_limit_inside_window_waits_and_resumes_without_duplicates(
     assert len(calls) == 2
     assert len(sleeps) == 1
     assert sleeps[0] == pytest.approx(1260.0)
+    assert len(checkpoints_during_sleep) == 1
+    waiting_stage = checkpoints_during_sleep[0]["context"]["stage_results"]["calibrate"]
+    assert waiting_stage["status"] == StageStatus.WAITING_FOR_LIMIT.value
+    assert waiting_stage["payload"][QUOTA_PARK_KEY]["status"] == PARKED_QUOTA
+    assert waiting_stage["payload"][LIMIT_WAIT_KEY]["status"] == WAITING
+    assert waiting_stage["payload"][LIMIT_WAIT_KEY]["resume_after"] == "2026-12-01T06:21:00Z"
     assert any("Stage calibrate parked_quota:" in line for line in ctx.logs)
     assert any("Usage limit:" in line and "HOLON_LIMIT_WAIT_MAX_SECONDS=3600" in line for line in ctx.logs)
     assert any("Usage limit reset passed; resuming stage calibrate" in line for line in ctx.logs)

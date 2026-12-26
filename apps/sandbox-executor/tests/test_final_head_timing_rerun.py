@@ -8,7 +8,13 @@ import pytest
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github import ci_reverify
-from sandbox_executor.flow.github.ci_failure_detail import STEP_LOOKUP_TIMEOUT_SECONDS, failure_detail
+from sandbox_executor.flow.github.ci_failure_detail import (
+    ROLLUP_VERIFY_STEP,
+    STEP_LOOKUP_TIMEOUT_SECONDS,
+    failure_detail,
+    gh_detail_lookup,
+    rollup_failure_detail,
+)
 from sandbox_executor.flow.github.ci_final_head import FinalHeadSeams, check_final_head_ci
 from sandbox_executor.flow.github.ci_reverify import reverify_and_report, reverify_final_head
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
@@ -395,3 +401,116 @@ def test_the_registration_wait_polls_the_injected_adapter(tmp_path: Path) -> Non
     assert record["state"] == "success"
     assert github.methods() == ["ci_checks"] * 3
     assert fakes.sleeps == []
+
+
+def _gh_jobs_runner(jobs: list[dict[str, object]]):
+    import json
+    import subprocess
+
+    def _run(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], 0, stdout=json.dumps({"jobs": jobs}), stderr="")
+
+    return _run
+
+
+def test_unit_rollup_timing_only_shard_failure_triggers_automatic_rerun(tmp_path: Path) -> None:
+    jobs = [
+        {"name": "unit-ubuntu-shard (shard 1 of 3)", "conclusion": "success", "steps": []},
+        {
+            "name": "unit-ubuntu-shard (shard 2 of 3)",
+            "conclusion": "failure",
+            "steps": [{"name": GATE, "conclusion": "failure"}],
+        },
+        {"name": "unit-ubuntu-shard (shard 3 of 3)", "conclusion": "success", "steps": []},
+        {
+            "name": "unit (ubuntu-latest)",
+            "conclusion": "failure",
+            "steps": [{"name": ROLLUP_VERIFY_STEP, "conclusion": "failure"}],
+        },
+    ]
+    lookup = gh_detail_lookup(str(tmp_path), {}, run=_gh_jobs_runner(jobs))
+    detail = lookup(_check("unit (ubuntu-latest)", "fail"))
+    assert detail is not None and detail["timing_gate"] is True
+
+    fakes = RerunFakes(
+        _status([_check("unit (ubuntu-latest)", "fail")]),
+        _status([_check("unit (ubuntu-latest)", "pass")]),
+    )
+    seams = dataclasses.replace(fakes.seams(), detail_lookup=lookup)
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+    assert record["state"] == "success"
+    assert fakes.dispatched == ["42"]
+
+
+def test_survival_rollup_timing_only_shard_failure_triggers_automatic_rerun(tmp_path: Path) -> None:
+    jobs = [
+        {
+            "name": "Workspace survival shard (shard 1 of 3)",
+            "conclusion": "failure",
+            "steps": [{"name": "Timing gate", "conclusion": "failure"}],
+        },
+        {"name": "Workspace survival shard (shard 2 of 3)", "conclusion": "success", "steps": []},
+        {"name": "Workspace survival shard (shard 3 of 3)", "conclusion": "success", "steps": []},
+        {
+            "name": "Workspace survival (ubuntu-latest)",
+            "conclusion": "failure",
+            "steps": [{"name": ROLLUP_VERIFY_STEP, "conclusion": "failure"}],
+        },
+    ]
+    lookup = gh_detail_lookup(str(tmp_path), {}, run=_gh_jobs_runner(jobs))
+    fakes = RerunFakes(
+        _status([_check("Workspace survival (ubuntu-latest)", "fail")]),
+        _status([_check("Workspace survival (ubuntu-latest)", "pass")]),
+    )
+    seams = dataclasses.replace(fakes.seams(), detail_lookup=lookup)
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+    assert record["state"] == "success"
+    assert fakes.dispatched == ["42"]
+
+
+@pytest.mark.parametrize(
+    "other_shard",
+    [
+        {
+            "name": "unit-ubuntu-shard (shard 3 of 3)",
+            "conclusion": "failure",
+            "steps": [{"name": "Run unit tests", "conclusion": "failure"}],
+        },
+        {"name": "unit-ubuntu-shard (shard 3 of 3)", "conclusion": "cancelled", "steps": []},
+        {"name": "unit-ubuntu-shard (shard 3 of 3)", "conclusion": "skipped", "steps": []},
+    ],
+)
+def test_rollup_mixed_or_cancelled_shard_failure_is_not_timing_only(
+    tmp_path: Path, other_shard: dict[str, object]
+) -> None:
+    rollup = {
+        "name": "unit (ubuntu-latest)",
+        "conclusion": "failure",
+        "steps": [{"name": ROLLUP_VERIFY_STEP, "conclusion": "failure"}],
+    }
+    jobs = [
+        {"name": "unit-ubuntu-shard (shard 1 of 3)", "conclusion": "success", "steps": []},
+        {
+            "name": "unit-ubuntu-shard (shard 2 of 3)",
+            "conclusion": "failure",
+            "steps": [{"name": GATE, "conclusion": "failure"}],
+        },
+        other_shard,
+        rollup,
+    ]
+    assert rollup_failure_detail("unit (ubuntu-latest)", rollup, jobs)["timing_gate"] is False
+    lookup = gh_detail_lookup(str(tmp_path), {}, run=_gh_jobs_runner(jobs))
+    fakes = RerunFakes(_status([_check("unit (ubuntu-latest)", "fail")]))
+    seams = dataclasses.replace(fakes.seams(), detail_lookup=lookup)
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+    assert record["state"] == "failed"
+    assert fakes.dispatched == []
+
+
+def test_rollup_with_no_shard_jobs_fails_closed() -> None:
+    rollup = {
+        "name": "unit (ubuntu-latest)",
+        "conclusion": "failure",
+        "steps": [{"name": ROLLUP_VERIFY_STEP, "conclusion": "failure"}],
+    }
+    assert rollup_failure_detail("unit (ubuntu-latest)", rollup, [rollup])["timing_gate"] is False

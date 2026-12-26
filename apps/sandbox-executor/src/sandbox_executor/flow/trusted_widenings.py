@@ -8,7 +8,7 @@ import logging
 import os
 import stat
 import tempfile
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -164,6 +164,22 @@ def _record_widening(repo_dir: str, plan_id: str, paths: Sequence[str], reason: 
             widenings.append(widening)
 
     _update_plan(repo_dir, plan_id, append_new_widening)
+
+
+def _record_amended_intent(repo_dir: str, plan_id: str, fields: Mapping[str, Any]) -> None:
+    amended = {**fields, "recorded_at": utc_now_z()}
+    _update_plan(repo_dir, plan_id, lambda plan: plan.update(amended_intent=amended))
+
+
+def _read_amended_intent(repo_dir: str, plan_id: str) -> Mapping[str, Any] | None:
+    try:
+        state = _loaded_state(_state_file(repo_dir))
+    except (OSError, _TrustedStateLocationError) as exc:
+        _logger.warning("Ignoring trusted widening state: %s", exc)
+        return None
+    plan = state["plans"].get(plan_id) if state is not None else None
+    amended = plan.get("amended_intent") if isinstance(plan, dict) else None
+    return amended if isinstance(amended, dict) else None
 
 
 def _plan_record_from(plan: Any) -> _PlanRecord | None:

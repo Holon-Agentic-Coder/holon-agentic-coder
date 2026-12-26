@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-import ast
 import os
+import re
+import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -26,6 +28,9 @@ if TYPE_CHECKING:
 
 _CombinedVerifier = Callable[[str, tuple[str, ...]], _ConsolidatedTreeVerdict]
 _ALREADY_FAILING_REASON = "already failing before the round"
+_COLLECT_ERROR_RE = re.compile(r"ERROR collecting (.+?)(?:\s+_|$)")
+_COLLECT_TIMEOUT_CAP_SECONDS = 60.0
+_COLLECT_FLAGS = ("-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider")
 
 
 def _reconcile_unlanded_patches(
@@ -72,63 +77,71 @@ def _has_unreadable_test_failure(verdict: _ConsolidatedTreeVerdict) -> bool:
     return not _is_lint_verdict(verdict) and not _failed_test_ids(verdict)
 
 
-def _ast_has_node(body: Sequence[ast.stmt], node_parts: Sequence[str]) -> bool:
-    current = body
-    for part in node_parts[:-1]:
-        match = next((n for n in current if isinstance(n, ast.ClassDef) and n.name == part), None)
-        if match is None:
-            return False
-        current = match.body
-    target = node_parts[-1].split("[", 1)[0]
-    return any(
-        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == target for n in current
+def _collect_test_ids(worktree: str, files: Sequence[str]) -> tuple[frozenset[str], frozenset[str], bool]:
+    normalized = {f.replace("\\", "/").removeprefix("./") for f in files}
+    env = _frozen_env(worktree)
+    env.pop("PYTEST_ADDOPTS", None)
+    timeout = min(float(local_tests.configured_timeout()), _COLLECT_TIMEOUT_CAP_SECONDS)
+    cmd = [sys.executable, *_COLLECT_FLAGS, f"--rootdir={worktree}", *files]
+    try:
+        result = subprocess.run(
+            cmd, cwd=worktree, env=env, capture_output=True, text=True, check=False, timeout=timeout
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return frozenset(), frozenset(), True
+    collected: set[str] = set()
+    errored: set[str] = set()
+    for raw in f"{result.stdout}\n{result.stderr}".splitlines():
+        line = raw.strip()
+        if "::" in line:
+            norm = line.replace("\\", "/").removeprefix("./")
+            if norm.split("::", 1)[0] in normalized:
+                collected.add(norm)
+        elif (match := _COLLECT_ERROR_RE.search(line)) is not None:
+            path = match.group(1).strip().replace("\\", "/").removeprefix("./")
+            if path in normalized:
+                errored.add(path)
+    if result.returncode in (0, 5):
+        return frozenset(collected), frozenset(), False
+    return frozenset(collected), frozenset(errored), not errored
+
+
+def _existing_test_ids_in_tree(worktree: str, test_ids: Sequence[str]) -> tuple[str, ...]:
+    candidates: list[tuple[str, str, str]] = []
+    for tid in sorted(set(test_ids)):
+        rel = tid.split("::", 1)[0].strip().replace("\\", "/").removeprefix("./")
+        if not rel or not os.path.isfile(os.path.join(worktree, rel)):
+            continue
+        candidates.append((tid, rel, tid.strip().replace("\\", "/").removeprefix("./")))
+    files = list(dict.fromkeys(rel for _, rel, _ in candidates))
+    if not files:
+        return ()
+    collected, errored, batch_errored = _collect_test_ids(worktree, files)
+    return tuple(
+        tid
+        for tid, rel, norm in candidates
+        if batch_errored
+        or rel in errored
+        or norm in collected
+        or any(c.startswith((f"{norm}::", f"{norm}[")) for c in collected)
     )
 
 
 def _test_id_exists_in_tree(worktree: str, test_id: str) -> bool:
-    parts = test_id.split("::")
-    rel_path = parts[0].strip()
-    if not rel_path:
+    rel = test_id.split("::", 1)[0].strip().replace("\\", "/").removeprefix("./")
+    if not rel or not os.path.isfile(os.path.join(worktree, rel)):
         return False
-    full_path = os.path.join(worktree, rel_path)
-    if not os.path.isfile(full_path):
-        return False
-    if len(parts) == 1:
-        return True
-    try:
-        with open(full_path, encoding="utf-8") as handle:
-            tree = ast.parse(handle.read(), filename=full_path)
-    except SyntaxError:
-        return True
-    except OSError:
-        return False
-    return _ast_has_node(tree.body, parts[1:])
+    return bool(_existing_test_ids_in_tree(worktree, (test_id,)))
 
 
 def _merge_extra_rerun(
     verdict: _ConsolidatedTreeVerdict, extra_tail: str, extra_seconds: float
 ) -> _ConsolidatedTreeVerdict:
-    total_seconds = (verdict.test_seconds or 0.0) + extra_seconds
+    tail = extra_tail if verdict.tests_passed else bounded_output_tail(f"{verdict.output_tail}\n{extra_tail}".strip())
+    step = _TARGETED_STEP if verdict.tests_passed else (verdict.step or _TARGETED_STEP)
     mode = verdict.test_mode or "targeted"
-    if verdict.tests_passed:
-        return _ConsolidatedTreeVerdict(
-            verdict.lint_passed,
-            False,
-            _TARGETED_STEP,
-            extra_tail,
-            tests_measured=True,
-            test_mode=mode,
-            test_seconds=total_seconds,
-        )
-    merged = bounded_output_tail(f"{verdict.output_tail}\n{extra_tail}".strip())
     return _ConsolidatedTreeVerdict(
-        verdict.lint_passed,
-        False,
-        verdict.step or _TARGETED_STEP,
-        merged,
-        tests_measured=True,
-        test_mode=mode,
-        test_seconds=total_seconds,
+        verdict.lint_passed, False, step, tail, True, mode, (verdict.test_seconds or 0.0) + extra_seconds
     )
 
 
@@ -144,37 +157,21 @@ def _measure_lint_and_targeted(
     if tests_failed:
         detail = bounded_output_tail(measurement.run_error or measurement.output_excerpt or "")
         verdict = _ConsolidatedTreeVerdict(
-            lint_failed is None,
-            False,
-            _TARGETED_STEP,
-            detail,
-            tests_measured=True,
-            test_mode=mode,
-            test_seconds=measurement.seconds,
+            lint_failed is None, False, _TARGETED_STEP, detail, True, mode, measurement.seconds
         )
     elif lint_failed is not None:
+        measured = measurement.rate is not None
         verdict = _ConsolidatedTreeVerdict(
-            False,
-            True,
-            lint_failed.step,
-            lint_failed.output_tail,
-            tests_measured=measurement.rate is not None,
-            test_mode=mode,
-            test_seconds=measurement.seconds,
+            False, True, lint_failed.step, lint_failed.output_tail, measured, mode, measurement.seconds
         )
     else:
         verdict = _ConsolidatedTreeVerdict(
-            True,
-            True,
-            tests_measured=measurement.rate is not None,
-            test_mode=mode,
-            test_seconds=measurement.seconds,
+            True, True, tests_measured=measurement.rate is not None, test_mode=mode, test_seconds=measurement.seconds
         )
-    existing = tuple(tid for tid in sorted(set(extra_ids)) if _test_id_exists_in_tree(worktree, tid))
+    existing = _existing_test_ids_in_tree(worktree, extra_ids)
     if not existing:
         return verdict
-    env = _short_summary_env(_frozen_env(worktree))
-    rerun = local_tests.run_failing_ids(existing, env, worktree)
+    rerun = local_tests.run_failing_ids(existing, _short_summary_env(_frozen_env(worktree)), worktree)
     if rerun.passed:
         return verdict
     return _merge_extra_rerun(verdict, bounded_output_tail(rerun.output), rerun.seconds or 0.0)
@@ -243,7 +240,7 @@ def _verify_subset_tree(
         return None, snapshot, kept, conflict_drops
     keys = tuple(key for key, _ in kept)
     run_git(["commit", "-m", iso.message_for(keys)], cwd=iso.worktree, env=_review_git_env(os.environ))
-    existing = tuple(tid for tid in sorted(set(extra_ids)) if _test_id_exists_in_tree(iso.worktree, tid))
+    existing = _existing_test_ids_in_tree(iso.worktree, sorted(extra_ids))
     verdict = iso.combined_verify(iso.worktree, existing)
     _restore_clean_snapshot(iso.worktree, iso.expected, snapshot)
     return verdict, snapshot, kept, conflict_drops

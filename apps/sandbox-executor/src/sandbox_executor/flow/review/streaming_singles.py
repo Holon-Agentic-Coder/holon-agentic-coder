@@ -12,6 +12,7 @@ from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_
 from sandbox_executor.flow.review.streaming_landing import (
     _build_subset_snapshot,
     _CombinedVerifier,
+    _existing_test_ids_in_tree,
     _failed_test_ids,
     _has_unreadable_test_failure,
     _is_lint_verdict,
@@ -19,7 +20,6 @@ from sandbox_executor.flow.review.streaming_landing import (
     _IsolationContext,
     _measure_lint_and_targeted,
     _restore_clean_snapshot,
-    _test_id_exists_in_tree,
     _verdict_lint_failed,
     _verify_subset_tree,
 )
@@ -86,7 +86,7 @@ def _base_tree_baseline(ctx: _SingleTryContext, base_snapshot: str, round_failed
     if ctx.combined_verify is None:
         return _BaseBaseline()
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
-    existing = tuple(tid for tid in sorted(round_failed_ids) if _test_id_exists_in_tree(ctx.worktree, tid))
+    existing = _existing_test_ids_in_tree(ctx.worktree, sorted(round_failed_ids))
     verdict = ctx.combined_verify(ctx.worktree, existing)
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
     base_ids = frozenset(_failed_test_ids(verdict))

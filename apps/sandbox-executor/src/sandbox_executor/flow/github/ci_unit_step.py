@@ -10,7 +10,6 @@ from sandbox_executor.flow.github.ci_failure_detail import parse_run_id
 from sandbox_executor.flow.github.ci_final_head_rerun import BOOKKEEPING_PATH_PREFIXES
 from sandbox_executor.flow.github.ci_head_checks import (
     CHECK_RUNS_JQ,
-    PASSING_CONCLUSIONS,
     latest_checks_for_head,
     parse_check_runs,
 )
@@ -68,13 +67,25 @@ def _job_unit_step_passed(github: Any, run_id: str, repo_dir: str) -> bool | Non
     return _unit_step_passed_in_jobs(jobs) if isinstance(jobs, list) else None
 
 
+def _safe_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (ValueError, TypeError):
+        return None
+
+
 def _commit_unit_run_id(github: Any, sha: str, repo_dir: str) -> str | None:
     argv = ["api", "--paginate", f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs", "--jq", CHECK_RUNS_JQ]
     proc = _gh_view(github, argv, repo_dir)
     if proc is None or getattr(proc, "returncode", 1) != 0:
         return None
     stdout = str(getattr(proc, "stdout", "") or "")
-    checks = latest_checks_for_head(parse_check_runs(stdout), sha)
+    try:
+        checks = latest_checks_for_head(parse_check_runs(stdout), sha)
+    except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
+        return None
     links: dict[int, str] = {}
     for line in stdout.splitlines():
         if not line.strip():
@@ -83,18 +94,25 @@ def _commit_unit_run_id(github: Any, sha: str, repo_dir: str) -> str | None:
             raw = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(raw, dict):
-            links[int(raw.get("id") or 0)] = str(raw.get("details_url") or "")
+        if isinstance(raw, dict) and (raw_id := _safe_int(raw.get("id"))) is not None:
+            links[raw_id] = str(raw.get("details_url") or "")
     for check in checks:
-        if str(check.get("name") or "").strip() == _UNIT_JOB_NAME and check.get("conclusion") in PASSING_CONCLUSIONS:
-            return parse_run_id(links.get(int(check.get("check_run_id") or 0), ""))
+        if not isinstance(check, dict):
+            continue
+        conclusion = str(check.get("conclusion") or "").strip().lower()
+        if str(check.get("name") or "").strip() == _UNIT_JOB_NAME and conclusion == "success":
+            check_id = _safe_int(check.get("check_run_id"))
+            return parse_run_id(links.get(check_id, "")) if check_id is not None else None
     return None
 
 
 def _resolve_head_sha(repo_dir: str, head_sha: str | None) -> str:
     if head_sha and head_sha.strip():
         return head_sha.strip()
-    proc = run_git(["rev-parse", "HEAD"], cwd=repo_dir, check=False)
+    try:
+        proc = run_git(["rev-parse", "HEAD"], cwd=repo_dir, check=False)
+    except OSError:
+        return ""
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
@@ -130,12 +148,24 @@ def _mark_unmeasured(ci_status: dict[str, Any], reason: str) -> tuple[bool, str]
     return False, reason
 
 
+def _is_unit_check_success(unit_check: Mapping[str, Any]) -> bool:
+    state = str(unit_check.get("state") or "").strip().upper()
+    conclusion = str(unit_check.get("conclusion") or "").strip().lower()
+    if state in ("NEUTRAL", "SKIPPED") or conclusion in ("neutral", "skipped"):
+        return False
+    if conclusion:
+        return conclusion == "success"
+    if state:
+        return state == "SUCCESS"
+    return _is_passed(dict(unit_check))
+
+
 def _unit_check_unmeasured_reason(unit_check: dict[str, Any], repo_dir: str, resolved_head: str, github: Any) -> str:
     if _is_skipped(unit_check):
         if _earlier_head_unit_step_passed(repo_dir, resolved_head, github):
             return ""
         return f"{_UNIT_JOB_NAME} was skipped with no earlier passing unit test head; tests not measured"
-    if not _is_passed(unit_check):
+    if not _is_unit_check_success(unit_check):
         return f"{_UNIT_JOB_NAME} did not pass; tests not measured"
     run_id = parse_run_id(unit_check.get("link"))
     step_passed = _job_unit_step_passed(github, run_id, repo_dir) if run_id else None
@@ -151,7 +181,12 @@ def _unit_check_unmeasured_reason(unit_check: dict[str, Any], repo_dir: str, res
 
 
 def _verify_unit_test_step(
-    ci_status: dict[str, Any], repo_dir: str, head_sha: str | None, github: Any
+    ci_status: dict[str, Any],
+    repo_dir: str,
+    head_sha: str | None,
+    github: Any,
+    *,
+    require_unit_job: bool = False,
 ) -> tuple[bool, str]:
     if ci_status.get("source") != "github_cli" or ci_status.get("failed", 0) > 0 or ci_status.get("pending", 0) > 0:
         return True, ""
@@ -159,6 +194,10 @@ def _verify_unit_test_step(
         return _mark_unmeasured(ci_status, "all CI checks were skipped; tests not measured")
     unit_check = _unit_check_in(ci_status)
     if unit_check is None:
-        return True, ""
+        if not require_unit_job:
+            return True, ""
+        if _earlier_head_unit_step_passed(repo_dir, _resolve_head_sha(repo_dir, head_sha), github):
+            return True, ""
+        return _mark_unmeasured(ci_status, f"{_UNIT_JOB_NAME} job is absent; tests not measured")
     reason = _unit_check_unmeasured_reason(unit_check, repo_dir, _resolve_head_sha(repo_dir, head_sha), github)
     return _mark_unmeasured(ci_status, reason) if reason else (True, "")

@@ -199,3 +199,23 @@ def test_a_pending_or_local_status_is_no_pipeline_run(tmp_path):
     inspect_ci(_inputs(PENDING, reviewer_objected=True), context)
     inspect_ci(_inputs({**GREEN, "source": "local_tests"}, is_dirty=True), context)
     assert accounting_of(context) is None
+
+
+class _UnmeasuredTestGate:
+    def evidence(self, ci_status: dict[str, Any], dry_run: bool = False) -> tuple[float | None, bool]:
+        del ci_status, dry_run
+        return None, False
+
+    def needs_ci_registration(self) -> bool:
+        return False
+
+
+def test_head_without_unit_job_halts_when_local_selection_is_not_measured(tmp_path):
+    lint_only = {**GREEN, "checks": [{"name": "lint", "bucket": "pass", "state": "SUCCESS"}]}
+    result = inspect_ci(
+        _inputs(lint_only, repo_dir=str(tmp_path), test_gate=_UnmeasuredTestGate()),
+        unreduced_agent_context(repo_dir=str(tmp_path)),
+    )
+    assert result.tests_not_measured is True
+    assert result.ci_status["all_passed"] is False
+    assert result.ci_green is None

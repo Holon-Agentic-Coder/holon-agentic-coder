@@ -316,19 +316,81 @@ def test_unreadable_job_steps_fail_closed_as_not_measured(tmp_path: Path, monkey
     assert ci_status["all_passed"] is False
 
 
-def test_head_without_unit_job_and_passing_check_still_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_head_without_unit_job_halts_review_when_local_selection_is_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo, _first, head = _init_repo(tmp_path, "docs/guide.md")
     checks = [{"name": "lint", "bucket": "pass", "state": "SUCCESS", "link": RUN_URL_HEAD}]
     _install_fake_gh(tmp_path, monkeypatch, {"pr_checks": {"code": 0, "out": json.dumps(checks)}})
     adapter = GitHubAdapter(str(repo))
 
     inspection = _run_review_inspection(repo, head, adapter)
-    assert inspection.tests_not_measured is False
-    assert inspection.ci_status["all_passed"] is True
-    assert inspection.ci_green is True
+    assert inspection.tests_not_measured is True
+    assert inspection.ci_status["all_passed"] is False
+    assert inspection.ci_green is None
 
     final_head = _run_final_head(repo, head, adapter)
     assert final_head["state"] == "success"
 
     terminal = _run_terminal_gate_ci(repo, head, adapter)
     assert terminal.ready is True
+
+
+@pytest.mark.parametrize(
+    "bad_output",
+    [
+        '{"id": "not-a-number", "name": "unit (ubuntu-latest)", "conclusion": "success", "head_sha": "SHA"}\n',
+        '{"id": 101, "name": "unit (ubuntu-latest)"\n',
+        "[1, 2, 3]\n",
+        "not json at all\n",
+    ],
+)
+def test_malformed_or_unreadable_check_runs_fail_closed_without_raising(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_output: str
+) -> None:
+    repo, first, head = _init_repo(tmp_path, "executions/E-1.md")
+    checks = [{"name": _UNIT_JOB_NAME, "bucket": "skipping", "state": "SKIPPED", "link": RUN_URL_HEAD}]
+    _install_fake_gh(
+        tmp_path,
+        monkeypatch,
+        {
+            "pr_checks": {"code": 0, "out": json.dumps(checks)},
+            "commit_checks": {first: {"code": 0, "out": bad_output.replace("SHA", first)}},
+        },
+    )
+    adapter = GitHubAdapter(str(repo))
+
+    ci_status = summarise_ci_checks([{"name": "lint", "bucket": "pass", "state": "SUCCESS"}, *checks])
+    passed, _reason = _verify_unit_test_step(ci_status, str(repo), head, adapter)
+    assert passed is False
+    assert ci_status["measured"] is False
+    assert ci_status["all_passed"] is False
+
+
+@pytest.mark.parametrize("conclusion", ["neutral", "skipped"])
+def test_neutral_or_skipped_unit_conclusion_never_counts_as_passed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conclusion: str
+) -> None:
+    repo, first, head = _init_repo(tmp_path, "executions/E-1.md")
+    checks = [
+        {"name": "lint", "bucket": "pass", "state": "SUCCESS", "link": RUN_URL_HEAD},
+        {"name": _UNIT_JOB_NAME, "bucket": "pass", "state": conclusion.upper(), "link": RUN_URL_HEAD},
+    ]
+    _install_fake_gh(
+        tmp_path,
+        monkeypatch,
+        {
+            "pr_checks": {"code": 0, "out": json.dumps(checks)},
+            "run_view": {
+                "9001": {"code": 0, "out": _jobs_payload(conclusion)},
+                "8001": {"code": 0, "out": _jobs_payload("success")},
+            },
+            "commit_checks": {first: {"code": 0, "out": _commit_check_runs_line(first, RUN_URL_PREV, conclusion)}},
+        },
+    )
+    adapter = GitHubAdapter(str(repo))
+
+    inspection = _run_review_inspection(repo, head, adapter)
+    assert inspection.tests_not_measured is True
+    assert inspection.ci_status["all_passed"] is False
+    assert inspection.ci_green is None

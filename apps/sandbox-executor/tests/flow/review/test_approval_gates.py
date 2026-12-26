@@ -334,7 +334,7 @@ def _step(conclusion="success", name=UNIT_STEP):
 
 
 def _jobs(*steps, name=UNIT_CHECK):
-    return json.dumps({"jobs": [{"name": name, "steps": list(steps)}]})
+    return {"jobs": [{"name": name, "steps": list(steps)}]}
 
 
 PROVEN = _jobs(_step(name="Checkout repository"), _step(), _step("skipped", "Upload timing record"))
@@ -349,7 +349,8 @@ def _fake_github(monkeypatch, check_runs, jobs=PROVEN):
         if any(argument.endswith("/check-suites") for argument in argv):
             return json.dumps({"id": 1, "status": "completed"})
         if argv[1:3] == ["run", "view"]:
-            return jobs.get(argv[3]) if isinstance(jobs, dict) else jobs
+            answer = jobs.get(argv[3], jobs) if isinstance(jobs, dict) else jobs
+            return json.dumps(answer) if isinstance(answer, dict) else answer
         return ""
 
     monkeypatch.setattr(ci_head_checks, "_run_gh", SimpleNamespace(stdout=stdout))

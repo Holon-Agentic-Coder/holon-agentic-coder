@@ -45,14 +45,9 @@ NEW_HEAD = "2" * 40
 REFLOG = " ".join(NEWEST_HEAD_REFLOG_ENTRY_READ)
 PARENTS_OF_OLD_HEAD = f"rev-list --parents -n 1 {OLD_HEAD}"
 MESSAGE_OF_NEW_HEAD = " ".join([*COMMIT_MESSAGE_READ, NEW_HEAD])
-TREE_OF_OLD_HEAD = f"ls-tree --full-tree --full-name -r -z {OLD_HEAD}"
-TREE_OF_NEW_HEAD = f"ls-tree --full-tree --full-name -r -z {NEW_HEAD}"
-PROOF_READS = {PLACES, WORK_TREE_ROOT, WORK_TREE, CONFIGURED_PROGRAMS, REFLOG, PARENTS_OF_OLD_HEAD} | {
-    f"rev-list --parents -n 1 {NEW_HEAD}",
-    MESSAGE_OF_NEW_HEAD,
-    TREE_OF_OLD_HEAD,
-    TREE_OF_NEW_HEAD,
-}
+PROOF_READS = frozenset(
+    {PLACES, WORK_TREE_ROOT, WORK_TREE, CONFIGURED_PROGRAMS, REFLOG, PARENTS_OF_OLD_HEAD, MESSAGE_OF_NEW_HEAD}
+)
 
 
 read = functools.partial(subprocess.CompletedProcess, ["git"])
@@ -118,11 +113,13 @@ class ScriptedGit:
 
     def _places_of(self, stored: Stored) -> subprocess.CompletedProcess[str]:
         is_on_main = not stored.head or f"{stored.head} {MAIN}\n" in stored.packed_refs
-        files = {"HEAD": f"ref: {MAIN}" if is_on_main else stored.head, "packed-refs": stored.packed_refs}
+        files = {
+            "HEAD": f"ref: {MAIN}" if is_on_main else stored.head,
+            "index": stored.index,
+            "packed-refs": stored.packed_refs,
+        }
         for name, content in files.items():
             (self.git_dir / name).write_text(content, encoding="utf-8")
-        index_path = self.git_dir / "index"
-        index_path.write_text(stored.index, encoding="utf-8") if stored.index else index_path.unlink(missing_ok=True)
         answered_absolute = [str(self.git_dir / place) for place in ("hooks", "", "", "index", "objects")]
         lines = ["false", "true", "files", "sha1", "hooks", *answered_absolute, "", *filter(None, [stored.head])]
         return read(0 if stored.head else 1, "".join(f"{line}\n" for line in lines))
@@ -402,13 +399,7 @@ def newest_reflog_entry(parents: str, subject: str, commit: str = NEW_HEAD) -> l
 
 def moved_head(*reflog_entry: str) -> dict[str, list[Any]]:
     reflog = newest_reflog_entry(*reflog_entry) if reflog_entry else [read(0, "")]
-    return {
-        PLACES: [Stored(OLD_HEAD), Stored(NEW_HEAD)],
-        REFLOG: reflog,
-        MESSAGE_OF_NEW_HEAD: [read(0, "x\n")],
-        TREE_OF_OLD_HEAD: [read(0, f"100644 blob {'4' * 40}\ta.txt\0")],
-        TREE_OF_NEW_HEAD: [read(0, "")],
-    }
+    return {PLACES: [Stored(OLD_HEAD), Stored(NEW_HEAD)], REFLOG: reflog}
 
 
 @pytest.mark.parametrize(
@@ -515,11 +506,9 @@ def test_a_first_commit_that_landed_on_an_unborn_branch_returns_success(waits: l
     probes: dict[str, list[Any]] = {
         PLACES: [Stored(), Stored(NEW_HEAD, packed_refs=f"{NEW_HEAD} {MAIN}\n")],
         REFLOG: newest_reflog_entry("", "commit (initial): x"),
-        MESSAGE_OF_NEW_HEAD: [read(0, "x\n")],
-        TREE_OF_NEW_HEAD: [read(0, "")],
     }
     git = ScriptedGit(UNREADABLE_READ, SUCCEEDED, probes=probes)
-    assert GitRepository(repo, runner=git).run(["commit", "--allow-empty", "-m", "x"]).returncode == 0
+    assert GitRepository(repo, runner=git).run(["commit", "-m", "x"]).returncode == 0
     assert len(git.runs) == 1
 
 

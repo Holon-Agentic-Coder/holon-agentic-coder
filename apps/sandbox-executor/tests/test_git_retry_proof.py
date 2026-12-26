@@ -210,17 +210,9 @@ def test_a_git_that_echoes_the_ref_format_option_it_does_not_know_gives_a_readab
 
 
 def test_a_commit_that_landed_is_done_and_so_is_an_amended_one(repo: Path) -> None:
-    landed = _verdict(
-        ["git", "commit", "--allow-empty", "-m", "two"],
-        repo,
-        lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "two"),
-    )
+    landed = _verdict(COMMIT, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "two"))
     assert landed == RetryVerdict(False, commit_landed=True)
-    amended = _verdict(
-        ["git", "commit", "--allow-empty", "--amend", "-m", "three"],
-        repo,
-        lambda: _git(repo, "commit", "-q", "--allow-empty", "--amend", "-m", "three"),
-    )
+    amended = _verdict(COMMIT, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "--amend", "-m", "three"))
     assert amended == RetryVerdict(False, commit_landed=True)
     moved_back = _verdict(COMMIT, repo, lambda: _git(repo, "reset", "-q", "--soft", "HEAD~1"))
     assert moved_back == RetryVerdict(False, "the first run changed HEAD, a ref")
@@ -229,7 +221,7 @@ def test_a_commit_that_landed_is_done_and_so_is_an_amended_one(repo: Path) -> No
 def test_a_commit_whose_input_is_not_held_is_done_when_it_landed_and_keeps_its_refusal_when_it_did_not(
     repo: Path,
 ) -> None:
-    from_input = ["git", "commit", "--allow-empty", "-F", "-"]
+    from_input = ["git", "commit", "-F", "-"]
     assert _verdict(from_input, repo) == RetryVerdict(False, STANDARD_INPUT_NOT_HELD)
     landed = _verdict(from_input, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "two"))
     assert landed == RetryVerdict(False, commit_landed=True)

@@ -12,7 +12,6 @@ from sandbox_executor.git_retry_proof import (
     record_before_first_run,
 )
 from sandbox_executor.git_retry_state import (
-    positional_arguments,
     reads_standard_input,
     resolve_long_option,
     split_global_options,
@@ -105,23 +104,6 @@ def test_standard_input_detection_respects_abbreviations_and_option_values(
     subcommand: str, arguments: list[str], expected: bool
 ) -> None:
     assert reads_standard_input(subcommand, arguments) is expected
-
-
-@pytest.mark.parametrize(
-    ("subcommand", "arguments", "expected"),
-    [
-        ("commit", ["--mess", "--no-verify", "a.txt"], ["a.txt"]),
-        ("commit", ["--mess=--amend", "--", "-n", "a.txt"], ["-n", "a.txt"]),
-        ("commit", ["-am", "msg", "a.txt"], ["a.txt"]),
-        ("add", ["--pathspec-fr", "paths.txt"], []),
-        ("add", ["--chmod=+x", "a.txt"], ["a.txt"]),
-        ("add", ["--", "--all", "a.txt"], ["--all", "a.txt"]),
-    ],
-)
-def test_positional_arguments_skip_options_and_their_values(
-    subcommand: str, arguments: list[str], expected: list[str]
-) -> None:
-    assert positional_arguments(subcommand, arguments) == expected
 
 
 def test_real_git_commit_with_abbreviated_message_option_keeps_pre_commit_in_reach(

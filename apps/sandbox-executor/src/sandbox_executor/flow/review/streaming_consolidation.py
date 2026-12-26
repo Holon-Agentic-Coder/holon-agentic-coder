@@ -149,9 +149,25 @@ def _fast_forward_holder(holder: str, branch: str, base_sha: str, new_sha: str) 
     run_git(["merge", "--ff-only", new_sha], cwd=holder)
 
 
+def _applied_finding_ids_and_severities(issues: Sequence[_Issue]) -> tuple[list[str], list[str]]:
+    ids: list[str] = []
+    severities: list[str] = []
+    for issue in issues:
+        disps = getattr(issue.outcome, "dispositions", ()) or ()
+        if disps:
+            applied = [d for d in disps if getattr(d, "disposition", None) == "applied"]
+            ids.extend(str(d.id) for d in applied if getattr(d, "id", ""))
+            severities.extend(str(d.severity) for d in applied if getattr(d, "severity", ""))
+        else:
+            ids.extend(str(f.id) for f in issue.findings if getattr(f, "id", ""))
+            severities.extend(str(f.severity) for f in issue.findings if getattr(f, "severity", ""))
+    return list(dict.fromkeys(ids)), severities
+
+
 def _consolidated_message(iteration: int, ok: list[_Issue]) -> str:
-    ids = ", ".join(dict.fromkeys(f.id for i in ok for f in i.findings if f.id)) or f"ITER-{iteration}"
-    severities = [f.severity for i in ok for f in i.findings if f.severity] or ["nit"]
+    raw_ids, raw_severities = _applied_finding_ids_and_severities(ok)
+    ids = ", ".join(raw_ids) or f"ITER-{iteration}"
+    severities = raw_severities or ["nit"]
     worst = max(severities, key=lambda s: _SEVERITY_RANK.get(s, 1))
     return (
         f"fix(review): consolidate streaming resolver fixes {ids} (iteration {iteration})\n\n"

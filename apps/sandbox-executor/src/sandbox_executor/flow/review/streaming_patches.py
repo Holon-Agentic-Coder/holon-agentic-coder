@@ -36,6 +36,17 @@ def _legacy_uncommitted_patch(worktree: str, base: str, committed: bool) -> tupl
     return run_git(["diff", "--cached", "--binary", base], cwd=worktree).stdout, None
 
 
+_PARTIAL_ISOLATION_MARKER = "mixed applied and open"
+
+
+def _partial_isolation_reason(dispositions: Sequence[Any]) -> str | None:
+    for item in dispositions:
+        evidence = str(getattr(item, "evidence", "") or "").strip()
+        if _PARTIAL_ISOLATION_MARKER in evidence:
+            return evidence
+    return None
+
+
 def _extract_issue_patch(
     worktree: str,
     base_sha: str,
@@ -53,7 +64,7 @@ def _extract_issue_patch(
         return _legacy_uncommitted_patch(worktree, base, committed)
     dispositions = getattr(outcome, "dispositions", ()) or ()
     if not any(getattr(d, "disposition", None) == "applied" for d in dispositions):
-        return "", None
+        return "", _partial_isolation_reason(dispositions)
     if not committed:
         return "", "applied finding has no commit"
     patch = run_git(["diff", "--binary", f"{base}..HEAD"], cwd=worktree).stdout

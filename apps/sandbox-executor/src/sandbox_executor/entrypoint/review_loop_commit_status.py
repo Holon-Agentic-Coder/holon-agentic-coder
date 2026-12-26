@@ -17,6 +17,38 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 RunCmd = Callable[..., subprocess.CompletedProcess[str]]
 _ERROR_CONTEXT_MAX_CHARS = 2000
+_LEDGER_PRESERVE_PREFIX = "holon-knowledge/ledger/pending/"
+_EXECUTIONS_LEDGER_PATH = "holon-knowledge/ledger/executions.jsonl"
+
+
+def commits_since(repo_dir: str, base_sha: str | None, run_cmd: RunCmd) -> int:
+    if not base_sha:
+        return 0
+    res = run_cmd(["git", "rev-list", "--count", f"{base_sha}..HEAD"], cwd=repo_dir, check=False)
+    if res.returncode != 0:
+        return -1
+    raw = (res.stdout or "").strip()
+    return int(raw) if raw.isdigit() else -1
+
+
+def _is_preserved_untracked(rel_path: str) -> bool:
+    norm = rel_path.replace("\\", "/")
+    return is_failure_mode_leftover(norm) or norm.startswith(_LEDGER_PRESERVE_PREFIX) or norm == _EXECUTIONS_LEDGER_PATH
+
+
+def discard_uncommitted_changes(repo_dir: str, reset_target: str, run_cmd: RunCmd) -> str | None:
+    reset = run_cmd(["git", "reset", "--hard", reset_target], cwd=repo_dir, check=False)
+    if reset.returncode != 0:
+        return status_failure_detail(reset, "git reset failed")
+    untracked = run_cmd(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=repo_dir, check=False)
+    if untracked.returncode != 0:
+        return status_failure_detail(untracked, "git ls-files failed")
+    for rel_path in (untracked.stdout or "").split("\0"):
+        if not rel_path or _is_preserved_untracked(rel_path):
+            continue
+        with contextlib.suppress(FileNotFoundError, IsADirectoryError):
+            os.remove(os.path.join(repo_dir, rel_path))
+    return None
 
 
 def status_failure_detail(result: subprocess.CompletedProcess[str], fallback: str) -> str:

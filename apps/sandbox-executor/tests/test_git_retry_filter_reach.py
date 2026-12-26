@@ -134,3 +134,34 @@ def test_unreadable_touched_files_or_attributes_fail_closed(work: Path, failing_
     command = ["git", "add", "--", "a.txt"]
     before = record_before_first_run(command, probe, input_is_held=False)
     assert decide_retry(command, before, probe) == RetryVerdict(False, CONFIGURED_PROGRAM_COULD_HAVE_RUN)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("add", "--renormalize", "."),
+        ("add", "--renormalize", "--", "b.bin"),
+    ],
+)
+def test_add_renormalize_on_clean_filtered_file_runs_at_most_once(
+    work: Path, tmp_path: Path, arguments: tuple[str, ...]
+) -> None:
+    log = tmp_path / "filter-runs.txt"
+    (work / ".gitattributes").write_text("*.bin filter=track\n", encoding="utf-8")
+    checked_git(work, "add", "--", ".gitattributes")
+    checked_git(work, "commit", "-q", "-m", "assign filter")
+    checked_git(work, "config", "filter.track.clean", f"sh -c 'echo run >> \"{log}\"; cat'")
+    retried = RetriedGit(work, arguments, first_read_is_denied=True, first_run_is_made=True)
+    _run_once_stopped(retried)
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_add_renormalize_with_unused_filter_lfs_still_retries(work: Path) -> None:
+    _configure_lfs_filter(work)
+    _run_twice(RetriedGit(work, ("add", "--renormalize", "."), first_read_is_denied=True))
+
+
+def test_unknown_long_option_with_configured_filter_fails_closed(work: Path) -> None:
+    _configure_lfs_filter(work)
+    (work / "a.txt").write_text("changed\n", encoding="utf-8")
+    _run_once_stopped(RetriedGit(work, ("add", "--unknown-future-option", "--", "a.txt"), first_read_is_denied=True))

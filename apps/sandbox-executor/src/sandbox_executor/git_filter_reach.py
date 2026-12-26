@@ -4,6 +4,7 @@ import os
 import re
 from collections.abc import Sequence
 
+from sandbox_executor.git_retry_options import KNOWN_LONG_OPTIONS
 from sandbox_executor.git_retry_record import RepositoryPlaces
 from sandbox_executor.git_retry_state import (
     GitRead,
@@ -17,23 +18,28 @@ from sandbox_executor.git_retry_state import (
 _DIFF_FILES_READ = ("diff-files", "--name-only", "-z")
 _CHECK_ATTR_READ = ("check-attr", "-z", "filter", "--")
 _CHECK_ATTR_FIELDS = 3
-_BROAD_ADD_LONG_OPTIONS = frozenset({"--all", "--no-ignore-removal", "--update", "--renormalize"})
+_CHECK_ATTR_BATCH_SIZE = 500
+_BROAD_ADD_LONG_OPTIONS = frozenset({"--all", "--no-ignore-removal", "--update"})
 _BROAD_ADD_SHORT_OPTION = re.compile(r"-[A-Za-z]*[Au][A-Za-z]*")
 _FORCE_ADD_SHORT_OPTION = re.compile(r"-[A-Za-z]*f[A-Za-z]*")
 _PATHSPEC_FROM_FILE_OPTION = "--pathspec-from-file"
 
 
-def _has_pathspec_from_file(subcommand: str, arguments: Sequence[str]) -> bool:
+def _has_opaque_option(subcommand: str, arguments: Sequence[str]) -> bool:
+    known = KNOWN_LONG_OPTIONS.get(subcommand, frozenset())
     for token, _ in options_with_next_argument(subcommand, arguments):
-        option = token.partition("=")[0]
-        if resolve_long_option(subcommand, option) == _PATHSPEC_FROM_FILE_OPTION:
+        if not token.startswith("--"):
+            continue
+        canonical = resolve_long_option(subcommand, token.partition("=")[0])
+        if canonical == _PATHSPEC_FROM_FILE_OPTION or canonical not in known:
             return True
     return False
 
 
-def _add_flags(arguments: Sequence[str]) -> tuple[bool, bool]:
+def _add_flags(arguments: Sequence[str]) -> tuple[bool, bool, bool]:
     is_broad = False
     is_forced = False
+    is_renormalize = False
     for token, _ in options_with_next_argument("add", arguments):
         option, assigned, _ = token.partition("=")
         canonical = resolve_long_option("add", option)
@@ -43,7 +49,11 @@ def _add_flags(arguments: Sequence[str]) -> tuple[bool, bool]:
             is_broad = True
         if not assigned and (canonical == "--force" or _FORCE_ADD_SHORT_OPTION.fullmatch(token) is not None):
             is_forced = True
-    return is_broad, is_forced
+        if not assigned and canonical == "--renormalize":
+            is_renormalize = True
+        elif not assigned and canonical == "--no-renormalize":
+            is_renormalize = False
+    return is_broad, is_forced, is_renormalize
 
 
 def _split_nul_paths(listing: str | None) -> set[str] | None:
@@ -52,32 +62,63 @@ def _split_nul_paths(listing: str | None) -> set[str] | None:
     return set(filter(None, listing.split("\0")))
 
 
+def _touched_paths_for_renormalize(
+    split: SplitCommand, way_up: str, pathspecs: list[str], flags: tuple[bool, bool], read_after_failure: GitRead
+) -> set[str] | None:
+    is_broad, is_forced = flags
+    target = tuple(pathspecs) if pathspecs else (way_up or ".",)
+    cached = _split_nul_paths(
+        read_listing(
+            read_after_failure, split.global_options, ("ls-files", "--cached", "--full-name", "-z", "--", *target)
+        )
+    )
+    if cached is None or not is_broad:
+        return cached
+    if is_forced:
+        return None
+    root = way_up or "."
+    others = _split_nul_paths(
+        read_listing(
+            read_after_failure,
+            split.global_options,
+            ("ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", root),
+        )
+    )
+    return None if others is None else (cached | others)
+
+
 def _touched_paths_for_add(split: SplitCommand, way_up: str, read_after_failure: GitRead) -> set[str] | None:
     pathspecs = positional_arguments("add", split.arguments)
-    is_broad, is_forced = _add_flags(split.arguments)
+    is_broad, is_forced, is_renormalize = _add_flags(split.arguments)
+    if is_renormalize:
+        return _touched_paths_for_renormalize(split, way_up, pathspecs, (is_broad, is_forced), read_after_failure)
+    modified = _split_nul_paths(read_listing(read_after_failure, split.global_options, _DIFF_FILES_READ))
+    if modified is None:
+        return None
     if not pathspecs or is_broad:
         # why: with -f and a whole-tree add, ignored files may also be staged and filtered
         if is_forced:
             return None
         root = way_up or "."
         args = ("ls-files", "--modified", "--others", "--exclude-standard", "--full-name", "-z", "--", root)
-        return _split_nul_paths(read_listing(read_after_failure, split.global_options, args))
+        added = _split_nul_paths(read_listing(read_after_failure, split.global_options, args))
+        return None if added is None else (modified | added)
     args_list = ["ls-files", "--cached", "--modified", "--others", "--full-name", "-z"]
     if not is_forced:
         args_list.append("--exclude-standard")
     args_list.extend(["--", *pathspecs])
-    return _split_nul_paths(read_listing(read_after_failure, split.global_options, args_list))
+    added = _split_nul_paths(read_listing(read_after_failure, split.global_options, args_list))
+    return None if added is None else (modified | added)
 
 
 def _touched_paths(split: SplitCommand, way_up: str, read_after_failure: GitRead) -> set[str] | None:
-    if _has_pathspec_from_file(split.subcommand, split.arguments):
+    if _has_opaque_option(split.subcommand, split.arguments):
         return None
+    if split.subcommand == "add":
+        return _touched_paths_for_add(split, way_up, read_after_failure)
     modified = _split_nul_paths(read_listing(read_after_failure, split.global_options, _DIFF_FILES_READ))
     if modified is None:
         return None
-    if split.subcommand == "add":
-        added = _touched_paths_for_add(split, way_up, read_after_failure)
-        return None if added is None else (modified | added)
     pathspecs = positional_arguments("commit", split.arguments)
     if not pathspecs:
         return modified
@@ -124,5 +165,9 @@ def filter_could_run(
     if not touched:
         return False
     check_paths = [os.path.join(places.way_up_to_the_work_tree, path) for path in sorted(touched)]
-    listing = read_listing(read_after_failure, split.global_options, (*_CHECK_ATTR_READ, *check_paths))
-    return _matches_configured_filter(listing, len(check_paths), configured_filters)
+    for start in range(0, len(check_paths), _CHECK_ATTR_BATCH_SIZE):
+        batch = check_paths[start : start + _CHECK_ATTR_BATCH_SIZE]
+        listing = read_listing(read_after_failure, split.global_options, (*_CHECK_ATTR_READ, *batch))
+        if _matches_configured_filter(listing, len(batch), configured_filters):
+            return True
+    return False

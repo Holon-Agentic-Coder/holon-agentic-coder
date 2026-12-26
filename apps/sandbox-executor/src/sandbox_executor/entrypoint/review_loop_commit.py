@@ -263,12 +263,12 @@ def _commit_resolution(
     repair_targets = _own_markdown_repair_targets(head_branch, dispositions)
     own_markdown_formatted = _prettier_format_own_flow_markdown(repo_dir, head_branch, repair_targets)
     has_worktree_changes, status_err = check_worktree_has_changes(repo_dir, _RESOLVER_PATHSPEC, cb.run_cmd)
-    if status_err is not None:
-        return dispositions, initial_head, False, False, status_err
     applied_items = [d for d in dispositions if d.disposition == "applied"]
-
-    if (not applied_items and not own_notes_formatted and not own_markdown_formatted) or not has_worktree_changes:
-        return dispositions, initial_head, False, False, budget_refusal
+    no_changes = (
+        not applied_items and not own_notes_formatted and not own_markdown_formatted
+    ) or not has_worktree_changes
+    if status_err is not None or no_changes:
+        return dispositions, initial_head, False, False, status_err or budget_refusal
 
     touch_refusal = _touch_set_commit_refusal(repo_dir, touch_set, callbacks=cb, head_branch=head_branch)
     if touch_refusal:

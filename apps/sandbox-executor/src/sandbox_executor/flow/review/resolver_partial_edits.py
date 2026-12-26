@@ -148,11 +148,10 @@ def _preserve_partial_resolver_edits(context: FlowContext, iteration: int, outco
     try:
         paths = _uncommitted_resolver_paths(repo)
         saved = _save_partial_edits(repo, iteration, paths) if paths else None
-    except _PartialEditsError as exc:
+    except (_PartialEditsError, OSError, UnicodeError) as exc:
         context.log(f"[Review Loop] Could not save partial resolver edits: {exc}; worktree left as it was.")
-        return dataclasses.replace(outcome, error=f"{_worktree_edits_note(repo, exc)}; {outcome.error}")
-    except (OSError, UnicodeError) as exc:
-        context.log(f"[Review Loop] Could not save partial resolver edits: {exc}; worktree left as it was.")
+        if isinstance(exc, _PartialEditsError) and os.path.exists(os.path.join(repo, ".git")):
+            return dataclasses.replace(outcome, error=f"{_worktree_edits_note(repo, exc)}; {outcome.error}")
         return outcome
     if saved is None:
         return outcome

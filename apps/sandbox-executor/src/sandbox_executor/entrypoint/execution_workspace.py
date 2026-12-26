@@ -95,8 +95,11 @@ def find_worktree_sidecar_scratch(repo_dir: str) -> list[str]:
     return sorted(found)
 
 
-def _stderr_detail(result: subprocess.CompletedProcess[str]) -> str:
-    return (result.stderr or result.stdout or "").strip()
+def _stderr_detail(result: subprocess.CompletedProcess[str], fallback: str = "") -> str:
+    text = (result.stderr or result.stdout or "").strip()
+    if text:
+        return text
+    return fallback
 
 
 def _is_unreadable_detail(detail: str) -> bool:
@@ -208,36 +211,48 @@ def _resume_refusal(partial_branch: str, plan_branch_prefix: str) -> str | None:
     return None
 
 
+def _resolve_partial_branch_tip(repo: GitRepository, branch_ref: str) -> tuple[str | None, str | None]:
+    tip = repo.rev_parse(f"{branch_ref}^{{commit}}", verify=True)
+    if tip.returncode == 0:
+        return (tip.stdout or "").strip(), None
+    detail = _stderr_detail(tip)
+    if detail and _is_unreadable_detail(detail):
+        return None, f"could not read branch tip '{branch_ref}': {detail}"
+    return None, None
+
+
+def _checked_partial_head_sha(repo: GitRepository, branch_ref: str, exec_id: str) -> tuple[str | None, str | None]:
+    from sandbox_executor.flow.partial_head import failed_partial_head
+
+    sha = failed_partial_head(repo.repo_dir, branch_ref, exec_id)
+    if not sha or not _SHA_RE.match(sha):
+        return None, "no partial_head"
+    cat_res = repo.run(["cat-file", "-e", f"{sha}^{{commit}}"], check=False)
+    if cat_res.returncode != 0:
+        detail = _stderr_detail(cat_res)
+        suffix = f": {detail}" if detail and _is_unreadable_detail(detail) else ""
+        return None, f"the partial head is not on the fetched branch{suffix}"
+    return sha, None
+
+
 def resolve_partial_head(
     repo: GitRepository, partial_branch: str, plan_tip: str | None, plan_branch_prefix: str
 ) -> ResumeStart:
     if not plan_tip:
         return ResumeStart(None, "the plan tip is unknown")
-    refusal = _resume_refusal(partial_branch, plan_branch_prefix)
-    if refusal:
+    if refusal := _resume_refusal(partial_branch, plan_branch_prefix):
         return ResumeStart(None, refusal)
-    from sandbox_executor.flow.partial_head import failed_partial_head
-
     exec_id = from_branch_ref(partial_branch).rsplit("/", 1)[-1]
     branch_ref = f"refs/remotes/origin/{partial_branch}"
-    sha = failed_partial_head(repo.repo_dir, branch_ref, exec_id)
-    if not sha or not _SHA_RE.match(sha):
-        return ResumeStart(None, "no partial_head")
-    cat_res = repo.run(["cat-file", "-e", f"{sha}^{{commit}}"], check=False)
-    if cat_res.returncode != 0:
-        detail = _stderr_detail(cat_res)
-        suffix = f": {detail}" if detail and _is_unreadable_detail(detail) else ""
-        return ResumeStart(None, f"the partial head is not on the fetched branch{suffix}")
+    sha, sha_err = _checked_partial_head_sha(repo, branch_ref, exec_id)
+    if sha is None:
+        return ResumeStart(None, sha_err or "no partial_head")
     intent_tip = intent_branch_tip(repo, plan_branch_prefix)
-    lineage_refusal = plan_lineage_refusal(repo, plan_tip, sha, intent_tip)
-    if lineage_refusal:
+    if lineage_refusal := plan_lineage_refusal(repo, plan_tip, sha, intent_tip):
         return ResumeStart(None, lineage_refusal)
-    tip = repo.rev_parse(f"{branch_ref}^{{commit}}", verify=True)
-    if tip.returncode != 0:
-        detail = _stderr_detail(tip)
-        if detail and _is_unreadable_detail(detail):
-            return ResumeStart(None, f"could not read branch tip '{branch_ref}': {detail}")
-    branch_tip = (tip.stdout or "").strip() if tip.returncode == 0 else None
+    branch_tip, tip_err = _resolve_partial_branch_tip(repo, branch_ref)
+    if tip_err is not None:
+        return ResumeStart(None, tip_err)
     return resume_from_branch_tip(repo, branch_tip, sha, (plan_tip, intent_tip), _ENGINE_OWNED_EXCLUDES)
 
 

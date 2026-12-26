@@ -65,6 +65,9 @@ class ClockSource:
             return self.boot_id()
         return current_boot_id()
 
+    def read_monotonic(self) -> float | None:
+        return self.monotonic() if self.monotonic is not None else None
+
 
 @dataclass(frozen=True)
 class SlotObservation:
@@ -77,6 +80,7 @@ class SlotObservation:
     boot_id: str | None = None
     failed_intervals_from: float | None = None
     disabled: tuple[str, ...] = ()
+    failed_intervals_mono: float | None = None
 
 
 @dataclass(frozen=True)
@@ -88,22 +92,16 @@ class PassElapsed:
 
 
 def _text_map(raw: object) -> dict[str, str] | None:
-    if not isinstance(raw, dict):
-        return None
-    return {str(key): str(value) for key, value in raw.items()}
+    return {str(key): str(value) for key, value in raw.items()} if isinstance(raw, dict) else None
 
 
 def _text_tuple(raw: object) -> tuple[str, ...]:
-    if not isinstance(raw, list | tuple):
-        return ()
-    return tuple(str(item) for item in raw)
+    return tuple(str(item) for item in raw) if isinstance(raw, list | tuple) else ()
 
 
 def _optional_float(raw: Mapping[str, object], key: str) -> float | None:
     value = raw.get(key)
-    if isinstance(value, int | float) and not isinstance(value, bool):
-        return float(value)
-    return None
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
 def _optional_str(raw: Mapping[str, object], key: str) -> str | None:
@@ -131,7 +129,16 @@ def parsed_observation(raw: object) -> SlotObservation | None:
         boot_id=_optional_str(raw, "boot_id"),
         failed_intervals_from=_optional_float(raw, "failed_intervals_from"),
         disabled=_text_tuple(raw.get("disabled")),
+        failed_intervals_mono=_optional_float(raw, "failed_intervals_mono"),
     )
+
+
+def elapsed_between(start_wall: float, start_mono: float | None, end_wall: float, end_mono: float | None) -> float:
+    if start_mono is not None and end_mono is not None:
+        mono_delta = end_mono - start_mono
+        if mono_delta >= 0.0:
+            return mono_delta
+    return max(0.0, end_wall - start_wall)
 
 
 def _previous_pass_work(previous: SlotObservation) -> float:
@@ -178,13 +185,15 @@ def _running_slot_intervals(
         return [SlotRunningInterval(slot_id, start, end, entry_id, running_seconds=duration)]
     running_part = max(0.0, min(duration, wait_start - start))
     wait_part = max(0.0, duration - running_part)
-    split_wall = start + running_part if end >= start else end
-    intervals: list[SlotInterval] = []
-    if running_part > 0.0:
-        intervals.append(SlotRunningInterval(slot_id, start, split_wall, entry_id, running_seconds=running_part))
-    if wait_part > 0.0:
-        intervals.append(SlotIdleInterval(slot_id, split_wall, end, AWAITING_NEXT_PASS, idle_seconds=wait_part))
-    return intervals
+    if wait_part <= 0.0:
+        return [SlotRunningInterval(slot_id, start, end, entry_id, running_seconds=duration)]
+    if running_part <= 0.0:
+        return [SlotIdleInterval(slot_id, start, end, AWAITING_NEXT_PASS, idle_seconds=duration)]
+    split_wall = start + running_part
+    return [
+        SlotRunningInterval(slot_id, start, split_wall, entry_id, running_seconds=running_part),
+        SlotIdleInterval(slot_id, split_wall, end, AWAITING_NEXT_PASS, idle_seconds=wait_part),
+    ]
 
 
 def _slot_intervals_for_span(
@@ -287,21 +296,19 @@ def _row_bounds_and_duration(row: Mapping[str, Any]) -> tuple[float, float, floa
     duration_field = _ROW_DURATION_FIELDS.get(str(row.get("kind", "")))
     if duration_field is None:
         return None
-    start = _optional_float(row, "started_at")
-    end = _optional_float(row, "ended_at")
+    start, end = _optional_float(row, "started_at"), _optional_float(row, "ended_at")
     if start is None or end is None:
         return None
     duration = _optional_float(row, duration_field)
-    if duration is None:
-        duration = max(0.0, end - start)
-    return start, end, max(0.0, duration)
+    return start, end, max(0.0, end - start if duration is None else duration)
 
 
 def project_slot_time_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     projected = list(rows)
     cumulative_shift = 0.0
-    pending_key: tuple[float, float] | None = None
+    pending_end: float | None = None
     pending_step = 0.0
+    split_head: tuple[str, float] | None = None
     for index in range(len(rows) - 1, -1, -1):
         row = rows[index]
         parsed = _row_bounds_and_duration(row)
@@ -310,16 +317,30 @@ def project_slot_time_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any
         start, end, duration = parsed
         step = _optional_float(row, CLOCK_STEP_FIELD)
         if step is not None and abs(step) > _STEP_TOLERANCE:
-            key = (start, end)
-            if pending_key is not None and key != pending_key:
+            if pending_end is not None and end != pending_end:
                 cumulative_shift += pending_step
-            pending_key, pending_step = key, step
+            pending_end, pending_step = end, step
+            split_head = (
+                (str(row.get("slot_id", "")), start)
+                if row.get("kind") == SLOT_IDLE_ROW and row.get("idle_cause") == AWAITING_NEXT_PASS
+                else None
+            )
             new_end = end + cumulative_shift
             projected[index] = {**row, "started_at": new_end - duration, "ended_at": new_end}
+        elif (
+            pending_end is not None
+            and split_head is not None
+            and row.get("kind") == SLOT_RUNNING_ROW
+            and (str(row.get("slot_id", "")), end) == split_head
+        ):
+            split_head = None
+            shift = cumulative_shift + pending_step
+            projected[index] = {**row, "started_at": start + shift, "ended_at": end + shift}
         else:
-            if pending_key is not None:
+            if pending_end is not None:
                 cumulative_shift += pending_step
-                pending_key, pending_step = None, 0.0
+                pending_end, pending_step = None, 0.0
+            split_head = None
             if cumulative_shift != 0.0:
                 projected[index] = {**row, "started_at": start + cumulative_shift, "ended_at": end + cumulative_shift}
     return projected

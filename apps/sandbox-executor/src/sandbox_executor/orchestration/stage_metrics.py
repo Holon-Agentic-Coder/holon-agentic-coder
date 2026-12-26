@@ -63,7 +63,7 @@ SLOT_RUNNING_SCHEMA: dict[str, str] = {
     "slot_id": "string",
     "started_at": "epoch seconds (float)",
     "ended_at": "epoch seconds (float)",
-    "running_seconds": "float seconds, ended_at minus started_at",
+    "running_seconds": "float seconds, sleep-counting elapsed duration",
     "entry_id": "string",
 }
 SLOT_MISSING_SCHEMA: dict[str, str] = {

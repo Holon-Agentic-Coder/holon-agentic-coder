@@ -164,20 +164,18 @@ class SlotOrchestrator:
             self._seams.post_merge.check_awaiting()
         rows = load_slot_table(self._slot_table_path)
         now = self._seams.now()
-        running = self._running_slots()
-        self._apply_exit_actions(running, exit_codes, {row.slot_id: row for row in rows}, now)
+        if self._seams.idle_time is not None:
+            self._seams.idle_time.begin_pass()
+        self._apply_exit_actions(self._running_slots(), exit_codes, {row.slot_id: row for row in rows}, now)
         self._draining = draining_slots(rows, self._running)
         # why: one gate read serves the signal and the fill, so a slot opened mid-pass waits for the next board sync
         free_rows = tuple(row for row in open_rows(rows, self._state_dir) if row.slot_id not in self._running)
         self._seams.slot_free(bool(free_rows))
         raw_cards = tuple(self._seams.read_intent_cards())
-        queue, budget_parked = self._stage_budgets.split_parked(
-            [*build_work_entries(raw_cards, self._seams.read_finished_flows()), *self._pending]
-        )
-        unparked, cards_by_id, parked_any = self._card_parking.prepare_pass(
-            queue, raw_cards, self._seams.readiness, now
-        )
-        launchable, held = self._launch_refusals.split_held(unparked, cards_by_id, now)
+        entries = [*build_work_entries(raw_cards, self._seams.read_finished_flows()), *self._pending]
+        queue, budget_parked = self._stage_budgets.split_parked(entries)
+        open_q, cards_by_id, parked_any = self._card_parking.prepare_pass(queue, raw_cards, self._seams.readiness, now)
+        launchable, held = self._launch_refusals.split_held(open_q, cards_by_id, now)
         unheld = self._resumes.split_held(launchable, cards_by_id, self._running, persist=True)
         parked_any = parked_any or bool(budget_parked) or bool(held) or bool(unheld.held)
         held_cards = tuple(entry.entry_id for entry in (*queue, *budget_parked) if entry not in unheld.launchable)
@@ -189,7 +187,7 @@ class SlotOrchestrator:
         return build_status_payload(
             slots=status_slots(rows, self._running, self._draining, self._state_dir),
             queue=(*status_queue(state.remaining, state.skipped), *self._resumes.waiting_rows()),
-            launch_refusals=self._launch_refusals.split_held(unparked, cards_by_id, now)[1],
+            launch_refusals=self._launch_refusals.split_held(open_q, cards_by_id, now)[1],
         )
 
     def _queued_entries(self, raw_cards: Iterable[dict[str, object]]) -> list[WorkEntry]:
@@ -213,9 +211,9 @@ class SlotOrchestrator:
                 running.setdefault(
                     slot_id,
                     WorkEntry(
-                        entry_id=str(row["entry_id"]),
-                        pick_class=str(row.get("entry_class", "")),
-                        files=tuple(str(entry) for entry in row.get("files", [])),
+                        str(row["entry_id"]),
+                        str(row.get("entry_class", "")),
+                        tuple(str(entry) for entry in row.get("files", [])),
                     ),
                 )
         self._running.update({slot: entry for slot, entry in running.items() if slot not in self._running})

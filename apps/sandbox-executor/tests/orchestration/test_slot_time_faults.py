@@ -9,9 +9,20 @@ from typing import Any
 import pytest
 from sandbox_executor import cli
 from sandbox_executor.orchestration import slot_running_time
+from sandbox_executor.orchestration.slot_idle_causes import AWAITING_NEXT_PASS
 from sandbox_executor.orchestration.slot_idle_time import OBSERVATION_FILE
+from sandbox_executor.orchestration.slot_running_time import (
+    SlotObservation,
+    closed_slot_intervals,
+    project_slot_time_rows,
+)
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
-from sandbox_executor.orchestration.stage_metrics import SlotIdleInterval, StageMetricsLog
+from sandbox_executor.orchestration.stage_metrics import (
+    CLOCK_STEP_FIELD,
+    SlotIdleInterval,
+    SlotRunningInterval,
+    StageMetricsLog,
+)
 from tests.orchestration.slot_rigs import LOOP_POLL_SECONDS, LOOP_START, TableModeLoop
 from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
 
@@ -305,3 +316,145 @@ def test_f7_measuring_exceptions_log_traceback_do_not_stop_loop_and_read_as_inco
     assert payload["slot_time"]["incomplete"] is True
     if fault_kind == "clock_runtime":
         assert payload["slot_time"]["per_slot"]["slot-1"]["missing_seconds"] > 0.0
+
+
+def test_forward_wall_clock_step_mid_pass_does_not_invent_elapsed_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    stepped = {"done": False}
+    original_read = loop._card_seams
+
+    def stepping_seams(args: object, state_dir: Path, stage: object) -> Any:
+        seams = original_read(args, state_dir, stage)
+        orig_cards = seams.read_intent_cards
+
+        def cards_with_mid_pass_step() -> Any:
+            if not stepped["done"]:
+                stepped["done"] = True
+                loop.step_wall_clock(3600.0)
+            return orig_cards()
+
+        return seams.__class__(**{**seams.__dict__, "read_intent_cards": cards_with_mid_pass_step})
+
+    monkeypatch.setattr(slot_running_time, "current_boot_id", lambda: "boot-1")
+    monkeypatch.setattr("sandbox_executor.cli.commands.watch_slots.card_seams", stepping_seams)
+    loop.run(3)
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+    slot = payload["slot_time"]["per_slot"]["slot-1"]
+    assert payload["slot_time"]["incomplete"] is False
+    assert slot["idle_seconds"] == pytest.approx(120.0)
+    assert slot["missing_seconds"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("split_first", [True, False], ids=["split_then_full", "full_then_split"])
+@pytest.mark.parametrize("step_delta", [3600.0, -3600.0], ids=["forward_step", "backward_step"])
+def test_project_slot_time_rows_deduplicates_step_with_split_exit_and_sibling_slot(
+    split_first: bool, step_delta: float
+) -> None:
+    pass1_end = 1000.0 + 60.0 + step_delta
+    earlier = [
+        SlotIdleInterval("slot-1", 940.0, 1000.0, "queue_empty", idle_seconds=60.0).to_row(),
+        SlotRunningInterval("slot-2", 940.0, 1000.0, "card-1", running_seconds=60.0).to_row(),
+    ]
+    split_rows = [
+        SlotRunningInterval("slot-2", 1000.0, 1020.0, "card-1", running_seconds=20.0).to_row(),
+        SlotIdleInterval("slot-2", 1020.0, pass1_end, AWAITING_NEXT_PASS, idle_seconds=40.0).to_row(),
+    ]
+    full_row = [SlotIdleInterval("slot-1", 1000.0, pass1_end, "queue_empty", idle_seconds=60.0).to_row()]
+    pass_rows = [*split_rows, *full_row] if split_first else [*full_row, *split_rows]
+    projected = project_slot_time_rows([*earlier, *pass_rows])
+    expected_earlier_start = 940.0 + step_delta
+    expected_earlier_end = 1000.0 + step_delta
+    assert (projected[0]["started_at"], projected[0]["ended_at"]) == pytest.approx(
+        (expected_earlier_start, expected_earlier_end)
+    )
+    assert (projected[1]["started_at"], projected[1]["ended_at"]) == pytest.approx(
+        (expected_earlier_start, expected_earlier_end)
+    )
+    for row in projected[2:]:
+        assert row["started_at"] >= expected_earlier_end - 1e-6
+        assert row["ended_at"] <= pass1_end + 1e-6
+
+
+def test_backward_step_zero_running_part_preserves_clock_step_seconds() -> None:
+    previous = SlotObservation(1000.0, 1000.0, {}, {"slot-1": "card-1"}, 1000.0, 1000.0, "boot-1")
+    current = SlotObservation(-2540.0, -2540.0, {"slot-1": "queue_empty"}, {}, 1060.0, 1060.0, "boot-1")
+    intervals = closed_slot_intervals(previous, current, {"slot-1": 1000.0}, 180.0, same_process=True)
+    assert len(intervals) == 1
+    row = intervals[0].to_row()
+    assert row["started_at"] == pytest.approx(1000.0)
+    assert row["ended_at"] == pytest.approx(-2540.0)
+    assert row["idle_seconds"] == pytest.approx(60.0)
+    assert row[CLOCK_STEP_FIELD] == pytest.approx(-3600.0)
+
+
+@pytest.mark.parametrize("step_delta", [-3600.0, 3600.0], ids=["backward_step", "forward_step"])
+def test_metrics_write_failure_recovers_using_monotonic_elapsed_across_wall_clock_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    step_delta: float,
+) -> None:
+    original_record = StageMetricsLog.record
+    calls = {"count": 0}
+
+    def fail_first_write(self: StageMetricsLog, measurement: Any) -> None:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        original_record(self, measurement)
+
+    monkeypatch.setattr(StageMetricsLog, "record", fail_first_write)
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.between_passes = [lambda: loop.step_wall_clock(step_delta)]
+    loop.run(4)
+    saved = json.loads((loop.state_dir / OBSERVATION_FILE).read_text(encoding="utf-8"))
+    assert saved["failed_intervals_from"] is None
+    assert saved["failed_intervals_mono"] is None
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+    slot = payload["slot_time"]["per_slot"]["slot-1"]
+    assert payload["slot_time"]["incomplete"] is True
+    assert slot["missing_seconds"] == pytest.approx(60.0)
+    assert slot["idle_seconds"] == pytest.approx(120.0)
+
+
+def test_sustained_multi_pass_enospc_reports_missing_not_no_orchestrator(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original_record = StageMetricsLog.record
+    original_replace = slot_running_time.replace_state_file
+    enospc = {"active": False}
+
+    def flaky_record(self: StageMetricsLog, measurement: Any) -> None:
+        if enospc["active"]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        original_record(self, measurement)
+
+    def flaky_replace(path: Path, text: str) -> None:
+        if enospc["active"]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        original_replace(path, text)
+
+    monkeypatch.setattr(StageMetricsLog, "record", flaky_record)
+    monkeypatch.setattr(slot_running_time, "replace_state_file", flaky_replace)
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.between_passes = [
+        lambda: enospc.__setitem__("active", True),
+        lambda: None,
+        lambda: None,
+        lambda: None,
+        lambda: None,
+        lambda: enospc.__setitem__("active", False),
+    ]
+    loop.run(8)
+    payload = _slot_metrics_json(
+        capsys, loop.state_dir / METRICS_FILE, "--since", str(LOOP_START), "--until", str(loop.now)
+    )
+    slot = payload["slot_time"]["per_slot"]["slot-1"]
+    assert payload["slot_time"]["incomplete"] is True
+    assert slot["no_orchestrator_seconds"] == pytest.approx(0.0)
+    assert slot["missing_seconds"] == pytest.approx(360.0)
+    assert slot["idle_seconds"] == pytest.approx(60.0)

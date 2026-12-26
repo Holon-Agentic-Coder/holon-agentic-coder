@@ -265,6 +265,8 @@ def test_an_expected_probe_for_an_object_that_does_not_exist_is_unchanged(tmp_pa
     assert told_by_git.returncode != 0
     assert (result.returncode, result.stdout) == (told_by_git.returncode, told_by_git.stdout)
     assert _lines_of_each_process(result.stderr) == _lines_of_each_process(told_by_git.stderr)
+    assert RESUME_MARK not in result.stderr
+    assert "git could not read object" not in result.stderr
 
 
 @pytest.mark.parametrize(

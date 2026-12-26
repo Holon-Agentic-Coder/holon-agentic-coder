@@ -145,7 +145,7 @@ def _continue_on_another_model(state: _SyncLimitState, tier: str, stop: QuotaSto
         return _NextDispatch(named_model)
     untried_model = _next_untried_fallback_model(state, tier, now) or state.first_untried_ladder_tier
     if untried_model is None:
-        return _halted(state, f"{exhausted}; every other model was tried or is cooling down.")
+        return _halted(state, f"{exhausted}; no untried model is left for the conflict resolver.")
     state.log(f"{exhausted}; continuing on {untried_model}.")
     return _NextDispatch(untried_model)
 

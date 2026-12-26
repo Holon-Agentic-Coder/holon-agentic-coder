@@ -519,7 +519,7 @@ def test_a_model_limit_halts_and_says_so_once_every_model_of_the_ladder_was_trie
     assert synced.tiers == [HAIKU, SONNET, OPUS_5_6, FABLE, OPUS]
     assert synced.test_result == (
         f"Model limit: claude-agent / {OPUS} is out of quota (no reset time was named); "
-        "every other model was tried or is cooling down."
+        "no untried model is left for the conflict resolver."
     )
     assert synced.test_result in synced.log_text
 

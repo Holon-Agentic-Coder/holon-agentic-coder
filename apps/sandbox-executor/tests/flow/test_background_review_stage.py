@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -12,6 +13,7 @@ from sandbox_executor.calibration_outcome import latest_summary_row
 from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, StageResult, StageStatus, run_review_stage
+from sandbox_executor.flow.github.ci_unit_step import _UNIT_JOB_NAME, _UNIT_STEP_NAME
 from sandbox_executor.flow.review import background_stage_lifetime, ledger_commit, local_tests
 from sandbox_executor.flow.review import loop as review_loop
 from sandbox_executor.flow.review.background_measurement_record import is_passing_row, worktree_execution_rows
@@ -22,7 +24,7 @@ from sandbox_executor.flow.stages import review as review_stage
 from sandbox_executor.review_ensemble import ConsensusVerdict
 from sandbox_executor.test_slots import SlotSettings, full_suite_slot
 
-from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view
+from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
 from tests.flow.helpers import DEFERRED_EXECUTION_BRANCH as EXECUTION_BRANCH
 from tests.flow.helpers import (
     SUITE_PASSED,
@@ -74,12 +76,25 @@ def _real_pass(context: FlowContext, github: FakeGitHub | None = None) -> dict[s
     return REAL_REVIEW_LOOP(context, auto_pr=False, max_iterations=1, ci_registration_timeout=0, github=github)
 
 
+_UNIT_JOB_VIEW = json.dumps(
+    {"jobs": [{"name": _UNIT_JOB_NAME, "steps": [{"name": _UNIT_STEP_NAME, "conclusion": "success"}]}]}
+)
+
+
+def _unit_step_cli(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
+    if len(args) == 5 and args[:2] == ["run", "view"] and args[3:] == ["--json", "jobs"]:
+        return subprocess.CompletedProcess(args, 0, stdout=_UNIT_JOB_VIEW, stderr="")
+    raise AssertionError(f"FakeGitHub has no cli backend for gh {args}")
+
+
 def _green_ci_pass(context: FlowContext) -> dict[str, Any]:
-    checks = checks_for({"source": "github_cli", "all_passed": True})
+    checks = ci_checks_payload(passed=1, names=[_UNIT_JOB_NAME])
     head = _git(Path(context.target_worktree), "rev-parse", "HEAD")
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("shutil.which", lambda *_a, **_k: "/usr/bin/gh")
-        return _real_pass(context, FakeGitHub(standing_view=merge_view(), checks=checks, head_sha=head))
+        return _real_pass(
+            context, FakeGitHub(standing_view=merge_view(), checks=checks, head_sha=head, cli=_unit_step_cli)
+        )
 
 
 def _quota_result() -> dict[str, Any]:

@@ -52,12 +52,15 @@ WAIT_BOUND_SECONDS = 30.0
 SKIPPED = '<skipped message="skipped"/>'
 PASSING_CHECK = {
     "bucket": "pass",
-    "name": "ci",
+    "name": "unit (ubuntu-latest)",
     "state": "SUCCESS",
     "event": "pull_request",
     "workflow": "CI",
     "link": "https://github.com/o/r/actions/runs/100/job/1",
 }
+PASSING_UNIT_JOB_VIEW = json.dumps(
+    {"jobs": [{"name": "unit (ubuntu-latest)", "steps": [{"name": "Run unit tests", "conclusion": "success"}]}]}
+)
 
 
 def failed_suite(failed: int = 1, named: tuple[str, ...] = (FAILING_ID,), exit_code: int = 1) -> TestMeasurement:
@@ -147,6 +150,7 @@ class StubHosting:
             "pr ready": self._made_ready,
             "pr comment": self._commented,
             "pr checks": lambda _args: json.dumps([PASSING_CHECK]),
+            "run view": lambda _args: PASSING_UNIT_JOB_VIEW,
             "pr edit": lambda _args: "",
             "pr review": lambda _args: "",
         }

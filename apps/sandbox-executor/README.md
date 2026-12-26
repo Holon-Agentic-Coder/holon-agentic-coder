@@ -296,30 +296,49 @@ current code state is appended as a later execution summary row of the measured 
 result the review consulted. The flow log and the `background_test_measurement` step timing record the suite, waited and
 saved seconds.
 
-A background result approves in two cases only. Either the run ended with exit code 0, pass rate 1.0 and no failed or
-errored test. Or the run ended with exit code 1, its output names exactly as many failing test ids as it counts failed
-plus errored tests, and every one of these ids passed every re-run. Everything else blocks approval: any other exit code
-(interrupted run, internal error, usage error, no test collected, timeout or signal) even when a partial summary names
-failures, a run that could not start or left no pass rate, more failures than named ids, and a re-run that did not pass.
-A failure that also fails on the base branch blocks as any other failure does; the pre-existing exemption applies to a
-foreground run only. The failing tests of a blocked run reach the resolver as a local test failure does.
+A background result approves in two cases only. Either the run ended with exit code 0, pass rate 1.0, no failed or
+errored test, and a verified runner record showing an outcome for every collected test. Or the run ended with exit code
+1, its runner record is complete and agrees with the exit code and output, its output names exactly as many failing test
+ids as it counts failed plus errored tests, and every one of these ids passed every re-run. Everything else blocks
+approval: any other exit code (interrupted run, internal error, usage error, no test collected, timeout or signal) even
+when a partial summary names failures, a run that stopped before every collected test had an outcome (such as an xdist
+worker restart limit or `--maxfail`), a missing, tampered, or contradictory runner record, conflicting summary lines in
+the output, a run that could not start or left no pass rate, more failures than named ids, and any re-run that did not
+pass. A failure that also fails on the base branch blocks as any other failure does; the pre-existing exemption applies
+to a foreground run only. The failing tests of a blocked run reach the resolver as a local test failure does.
 
 The ids of a complete failed run are re-run by id before the result blocks. Each re-run uses its own fresh detached
-checkout of the measured commit, never the flow worktree, and removes it afterwards. The outcome of a re-run is read
-from the test runner's own result record together with its exit code, never from printed text: an id that the record
-shows as skipped, expected to fail or unknown, an id the record does not hold, and a record that is missing, unreadable
+checkout of the measured commit, never the flow worktree, and removes it afterwards. Before the runner starts, the flow
+durably appends a `background_rerun_started` action row to `executions.jsonl`; as soon as the runner ends (before the
+failure loop takes its next step), it appends `background_rerun_passed` or `background_rerun_failed`, and on any failed,
+timed-out, or unknown outcome immediately appends the linked `failed_rerun` summary row. Any started re-run without a
+matching recorded pass counts as failed, so a flow interrupted or killed during or after a re-run can never turn that
+commit into a pass on resume. The outcome of a re-run is read from the test runner's own result record together with its
+exit code and output consistency, never from printed text alone: an id that the record shows as skipped, expected to
+fail or unknown, an id the record does not hold, conflicting printed summaries, and a record that is missing, unreadable
 or contradicts the exit code all count as failed. When every id passes every re-run, the result is recorded as
 `test_outcome: "passed_with_flaky"` with `flaky_test_ids`, in a later row linked to the failed row by `flaky_of`, and
 the review approves with those tests named as flaky. When a re-run does not pass, a later row linked to the failed row
 by `failed_rerun_of` records `test_outcome: "failed_rerun"` with the ids that did not pass, and the result stays
 blocked.
 
-A resume keeps the switch and reuses a recorded row of the same code state. A row with exit code 0, pass rate 1.0 and no
-failed or errored test approves, and so does a failed row with its linked flaky-pass row. A failed row with a linked
-failed re-run row blocks without a new suite and without a new re-run, whatever a re-run would show now. A complete
-failed row without a linked row has its ids re-run instead of the suite, and a failed row that names fewer ids than it
-counts failures blocks without a re-run. A row with any other exit code, a pending row and a run that never completed
-are measured again.
+For one commit, a recorded failed outcome is final: a failed row paired with a passing row for the same commit (in
+either order) stays blocked. A resume keeps the switch and reuses a recorded row of the same code state. A row with exit
+code 0, pass rate 1.0 and no failed or errored test approves when no unresolved failed row exists for that commit, and
+so does a failed row with its linked flaky-pass row when no failed or unmatched re-run exists. A failed row with a
+linked failed re-run row or an unmatched started re-run blocks without a new suite and without a new re-run, whatever a
+re-run would show now. A complete failed row without a linked row or started re-run has its ids re-run instead of the
+suite, and a failed row that names fewer ids than it counts failures blocks without a re-run. A row with any other exit
+code, a pending row and a run that never completed are measured again. When a new head with a new code state is
+committed in the same process, any attached background measurement of an earlier code state is closed and detached so
+the new head receives its own full measurement.
+
+**Integrity boundary (residual limitation).** Cross-source checks between the process exit code, stdout summary lines,
+and the per-run nonce-tagged runner record reject a measured test that writes to the result file, prints a forged
+summary, or tampers with `PYTEST_ADDOPTS`. Because the measured tests run without OS-level user or process isolation
+from the flow process, an adversarial test with the same OS rights as the flow could still hook pytest internals in
+memory or modify writable files owned by the same OS user (such as the ledger or temporary record directory outside the
+plugin's tamper check); closing that residual risk requires OS-level isolation.
 
 The run writes a record with the measured commit and the checkout path to the worktree's git directory before it creates
 the checkout and before it waits for a full-suite slot; the record gains the process id and the process start time when

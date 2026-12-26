@@ -575,14 +575,11 @@ def test_the_names_of_a_blocked_failed_run_reach_the_resolver_on_the_first_run_a
     assert flow.session.calls == []
 
 
-RESUMES_WITHOUT_A_LINKED_ROW = [
-    (PASSING, GRANTED(reruns=3, rows=FLAKY_PASS.rows)),
-    (FAILING, BLOCKED_BY_IDS(reruns=2, rows=FAILED_RERUN.rows)),
-]
+RESUMES_AFTER_KILLED_RERUN = [PASSING, FAILING]
 
 
-@pytest.mark.parametrize(("rerun", "expected"), RESUMES_WITHOUT_A_LINKED_ROW, ids=["passing", "failing"])
-def test_a_flow_killed_at_an_id_rerun_is_cleaned_up_and_judged_by_the_reruns_of_the_resume(flow, rerun, expected):
+@pytest.mark.parametrize("rerun", RESUMES_AFTER_KILLED_RERUN, ids=["passing", "failing"])
+def test_a_flow_killed_at_an_id_rerun_is_cleaned_up_and_stays_blocked_on_resume(flow, rerun):
     flow.arrange(FAILS_ONE)
     flow.session.killed_at_the_rerun = True
     flow.start()
@@ -593,8 +590,9 @@ def test_a_flow_killed_at_an_id_rerun_is_cleaned_up_and_judged_by_the_reruns_of_
     flow.session.killed_at_the_rerun = False
     flow.arrange(PASSES, rerun)
 
-    assert flow.run() == expected
-    assert [left.parent.name in call.temp_names for call in flow.session.calls] == [True, *[False] * expected.reruns]
+    assert flow.run() == BLOCKED(rows=(FAILED_ROW,))
+    assert not left.exists()
+    assert len(flow.session.calls) == 1
 
 
 @pytest.mark.parametrize(

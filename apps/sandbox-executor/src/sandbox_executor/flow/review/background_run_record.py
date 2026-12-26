@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -98,9 +99,16 @@ def _prepare_run_record(record_dir: str, env: Mapping[str, str]) -> tuple[dict[s
     module_name = f"{_PLUGIN_PREFIX}{nonce}"
     shim_path = os.path.join(resolved_dir, f"{module_name}.py")
     shim_source = (
-        "from sandbox_executor.flow.review.background_run_record import _RecordPlugin\n\n\n"
-        "def pytest_configure(config):\n"
-        f"    config.pluginmanager.register(_RecordPlugin({record_path!r}, {nonce!r}), name={module_name!r})\n"
+        "from __future__ import annotations\n"
+        "import json\n"
+        "import os\n"
+        "from typing import Any\n\n"
+        f"_SCHEMA = {_SCHEMA!r}\n\n"
+        f"{inspect.getsource(_outcome_for_report)}\n"
+        f"{inspect.getsource(_RecordPlugin)}\n"
+        "def pytest_configure(config: Any) -> None:\n"
+        f"    plugin = _RecordPlugin({record_path!r}, {nonce!r})\n"
+        f"    config.pluginmanager.register(plugin, name={f'{module_name}_plugin'!r})\n"
     )
     with open(shim_path, "w", encoding="utf-8") as handle:
         handle.write(shim_source)

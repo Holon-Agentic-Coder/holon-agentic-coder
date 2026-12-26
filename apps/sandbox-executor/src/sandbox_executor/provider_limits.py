@@ -145,9 +145,9 @@ _TAIL_PREDICATE_RE = re.compile(
 _QUOTED_SPAN_RE = re.compile(
     r""""[^"\n]*"|`[^`\n]*`|(?<![A-Za-z0-9_])'(?:[^'\n]|(?<=[A-Za-z0-9_])'(?=[A-Za-z0-9_]))*'(?![A-Za-z0-9_])"""
 )
-# why: httpx quotes the status in its own error line, where the quote is no copied text; the hint line follows it.
+# why: httpx quotes the status in its own error line, so only a quote around the whole error shows a copy.
 _HTTPX_STATUS_RE = re.compile(
-    r"(?m)((?:^|[:(\]]|\b(?:got|with|due to|ERROR(?: [\w.-]++)?)\b)[ \t]*Client error )'(429[\w ]*)'(?= for url\b)"
+    rf"(?m)^((?:[^\"`'\n]|(?<=\w)'|(?>{_QUOTED_SPAN_RE.pattern}))*?)\bClient error '(429[\w ]*)'(?= for url\b)"
 )
 _HTTPX_HINT = "For more information check: http"
 
@@ -191,7 +191,7 @@ def named_limit(text: str, now: datetime) -> LimitVerdict:
 
 
 def strip_quoted_spans(text: str, *, keep_length: bool = False) -> str:
-    stated = _HTTPX_STATUS_RE.sub(r"\1 \2 ", text or "")
+    stated = _HTTPX_STATUS_RE.sub(rf"\1{'HTTP':<14}\2 ", text or "")
     return _QUOTED_SPAN_RE.sub(lambda span: " " * len(span.group()) if keep_length else "", stated)
 
 
@@ -342,7 +342,7 @@ def limit_scope_of_probe(exit_code: int | None, *streams: str, runner_error: str
 
 
 def _final_error_block(text: str) -> str:
-    lines = [line for line in (text or "").splitlines() if line.strip() and not line.startswith(_HTTPX_HINT)]
+    lines = [line for line in (text or "").splitlines() if line.strip() and not line.lstrip().startswith(_HTTPX_HINT)]
     kept = 1
     is_runner_line = len(lines) >= 2 and lines[-2].lstrip().startswith(_AGY_ERROR_PREFIX)
     if is_runner_line and _STANDALONE_RESET_LINE_RE.match(lines[-1]):

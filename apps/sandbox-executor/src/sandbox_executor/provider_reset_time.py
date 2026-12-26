@@ -75,7 +75,8 @@ _ZONE_CANDIDATE_RE = re.compile(
     r"(?:(?P<offset>(?:(?:UTC|GMT)[ \t]*[+-][ \t]*|[+-])\d+(?:[:.]\d+)?|[+-][ \t]+\d{1,2}:\d{2})(?![A-Za-z0-9_])"
     r"|(?:[\u2014-][ \t]*)?(?:[(\[][ \t]*(?P<bracketed>[^()\[\]\n]+?)[ \t]*[)\]]"
     r"|(?P<region>[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+|[A-Za-z]{2,5}\d{1,2}[A-Za-z]{2,5}"
-    r"|(?![a-z_]*_(?:[a-z]+ed|errors?|limits?|quota|code|status|after|at|id)\b)[a-z]+(?:_[a-z]+)+)(?![A-Za-z0-9_/])"
+    r"|(?![a-z_]*_(?:[a-z]+ed|errors?|limits?|requests?|quota|code|status|type|after|at|id)\b)"
+    r"[a-z]+(?:_[a-z]+)+)(?![A-Za-z0-9_/])"
     r"|(?P<words>[A-Za-z]+(?:[ \t]+[A-Za-z]+){0,4})(?![A-Za-z0-9_]|\.\w)))"
 )
 _NAMED_ZONES_PATTERN = "|".join(sorted({*_KNOWN_ZONES, *_AMBIGUOUS_ABBREVS} - {"z", *_PROSE_ABBREVS}, key=len)[::-1])

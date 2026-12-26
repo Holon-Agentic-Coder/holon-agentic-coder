@@ -151,6 +151,9 @@ def test_unknown_or_ambiguous_zone_forms_never_default_to_utc(text, expected_unk
         "resets 9am daily",
         "resets 9am RESOURCE_EXHAUSTED",
         "resets 9am rate_limit_error",
+        "resets 9am too_many_requests",
+        "resets 9am invalid_request",
+        "resets 9am error_type",
     ],
 )
 def test_trailing_lowercase_prose_words_are_not_misread_as_unknown_zones(text):

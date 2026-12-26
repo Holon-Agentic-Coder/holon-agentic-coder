@@ -14,6 +14,7 @@ from sandbox_executor.flow.review.approval_fingerprint import (
     _git_bytes,
     approval_fingerprint_of,
     pr_change_fingerprint,
+    reviewable_pathspecs,
 )
 from sandbox_executor.git_object_retry import WaitBudget, run_completed_with_object_retry
 from sandbox_executor.git_retry_state import subprocess_probe
@@ -97,6 +98,42 @@ def test_real_git_pr_change_and_approval_fingerprint_retry_denied_loose_object(
     assert recorded == [0.5]
 
     recorded = readable_after_first_wait(_loose_object(repo, changed_blob))
+    assert approval_fingerprint_of(str(repo), head, "main") == baseline
+    assert recorded == [0.5]
+
+
+@skip_if_root
+def test_real_git_raw_diff_fails_without_retry_and_succeeds_with_retry_on_denied_tree_object(
+    tmp_path: Path, readable_after_first_wait: Callable[[Path], list[float]]
+) -> None:
+    repo, head, _changed_blob = _repo_with_reviewable_change(tmp_path)
+    baseline = pr_change_fingerprint(str(repo), head, "refs/remotes/origin/main")
+    assert baseline is not None
+    changed_tree = _git(repo, "rev-parse", "HEAD:src").strip()
+    base_sha = _git(repo, "merge-base", head, "refs/remotes/origin/main").strip()
+    tree_object = _loose_object(repo, changed_tree)
+
+    tree_object.chmod(0o000)
+    try:
+        unretried = subprocess.run(
+            ["git", "diff", "--raw", "--no-abbrev", "-z", "--no-renames", base_sha, head, *reviewable_pathspecs()],
+            cwd=str(repo),
+            capture_output=True,
+            check=False,
+        )
+    finally:
+        tree_object.chmod(0o444)
+
+    assert unretried.returncode != 0
+    assert UNREADABLE_LINE.encode() in unretried.stderr
+    assert b"Permission denied" in unretried.stderr
+    assert changed_tree.encode() in unretried.stderr
+
+    recorded = readable_after_first_wait(tree_object)
+    assert pr_change_fingerprint(str(repo), head, "refs/remotes/origin/main") == baseline
+    assert recorded == [0.5]
+
+    recorded = readable_after_first_wait(tree_object)
     assert approval_fingerprint_of(str(repo), head, "main") == baseline
     assert recorded == [0.5]
 

@@ -149,6 +149,9 @@ def test_serial_isolation_failure_round_is_not_counted_and_is_resumable(
     assert res["total_iterations"] == 0
     assert res["consensus"]["passes"] == 0
     assert res["consensus"]["status"] == "failed"
+    assert "could not be isolated" in res["error"]
+    assert "isolated copy" not in res["error"].lower()
+    assert "copy" not in res["error"].lower()
     assert "not counted" in res["error"]
     assert "resumable" in res["error"]
     assert "review_stall_stop" not in ctx.review_state

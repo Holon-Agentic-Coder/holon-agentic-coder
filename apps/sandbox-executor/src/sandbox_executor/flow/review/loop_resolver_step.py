@@ -7,7 +7,14 @@ from typing import Any
 
 from sandbox_executor.flow.git_refs import _append_ledger_row
 from sandbox_executor.flow.github.ci import _extract_failed_ci_check_names
-from sandbox_executor.flow.review import acceptance_check, carried_findings, delta_review, loop_state, records
+from sandbox_executor.flow.review import (
+    acceptance_check,
+    carried_findings,
+    delta_review,
+    loop_state,
+    records,
+    streaming_drops,
+)
 from sandbox_executor.flow.review import (
     adjudication as review_adjudication,
 )
@@ -91,6 +98,8 @@ def _run_resolver_step(
     ci_finding: bool,
     fingerprint_of: Callable[[str, str | None, str | None], str | None],
 ) -> bool:
+    if state.resolver_error:
+        return False
     to_resolve = _collect_resolver_findings(rt, state, adjudication, ci_finding)
     if not rt.resolver_enabled or not to_resolve or state.is_dirty or not state.resolved_target or state.blocked_on:
         suffix = f": {'; '.join(state.blockers)})." if state.blockers else ")."
@@ -182,6 +191,7 @@ def _dispatch_and_apply(
     # why: recompute carried_rows against recorder-accepted dispositions in case a rejection lacked evidence.
     state.carried_rows = undisposed_findings(to_resolve, state.all_dispositions)
     if transition.pushed_head:
+        streaming_drops._clear_no_code_rounds(rt.context)
         acceptance_check.clear_unmet_on_new_head(state)
         rt.context.log(
             f"[Review Loop] Resolver pushed new head '{transition.pushed_head}' at iteration {state.iteration}; "
@@ -194,6 +204,8 @@ def _dispatch_and_apply(
                 pushed=resolver_outcome.pushed,
                 tests_passed=resolver_outcome.tests_passed,
             )
+    elif streaming_drops._halt_on_single_resolver_no_code(rt.context, state, current_sha, resolver_outcome):
+        return None
     return resolver_outcome
 
 

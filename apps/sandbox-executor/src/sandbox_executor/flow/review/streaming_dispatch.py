@@ -1,32 +1,31 @@
 from __future__ import annotations
 
-import functools
 import shutil
 import tempfile
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_failure_detail import gh_detail_lookup
 from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS
-from sandbox_executor.flow.github.ci_wait import _notify_transitions, pending_checks_by_name, wait_for_pending_ci
-from sandbox_executor.flow.review import adjudication, carried_findings, fixed_run_failures, local_tests
+from sandbox_executor.flow.github.ci_wait import _notify_transitions, wait_for_pending_ci
+from sandbox_executor.flow.review import (
+    carried_findings,
+    fixed_run_failures,
+    streaming_consolidation,
+    streaming_drops,
+    streaming_patches,
+)
 from sandbox_executor.flow.review import test_run_record as run_record
-from sandbox_executor.flow.review.ci_failure_routing import DEFECT, NOISE_CLASSES
+from sandbox_executor.flow.review.ci_failure_routing import NOISE_CLASSES
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.ci_noise_rerun import _dispatch as _rerun_run
-from sandbox_executor.flow.review.consolidated_verification import (
-    _ConsolidatedTreeVerdict,
-    _TreeVerifier,
-    _verify_consolidated_tree,
-    _verify_targeted_tree,
-)
+from sandbox_executor.flow.review.consolidated_verification import _TreeVerifier
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
-from sandbox_executor.flow.review.loop_state import _apply_resolver_outcome, _ReviewLoopState, undisposed_findings
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import _push_resolver_head, _run_resolver_pass
 from sandbox_executor.flow.review.resolver_normalize import ResolverInput, ResolverOutcome, _normalize_resolver_result
 
@@ -34,13 +33,15 @@ from sandbox_executor.flow.review.resolver_normalize import ResolverInput, Resol
 # why: import from here; the redundant aliases keep the re-exported ones importable instead of unused.
 from sandbox_executor.flow.review.streaming_consolidation import (
     _WORKTREE_FAILURES,
-    _consolidate_with_verification,
-    _consolidated_message,
+    _consolidate_passing_patches,
+    _consolidated_tree_verifier,
     _ConsolidationRequest,
     _create_worktree,
     _is_commit,
     _Issue,
+    _note_consolidated_verdict,
     _remove_worktree,
+    _VerdictRecorder,
 )
 from sandbox_executor.flow.review.streaming_consolidation import (
     _advance_branch as _advance_branch,
@@ -48,7 +49,9 @@ from sandbox_executor.flow.review.streaming_consolidation import (
 from sandbox_executor.flow.review.streaming_consolidation import (
     _apply_patch as _apply_patch,
 )
-from sandbox_executor.git import run_git
+from sandbox_executor.flow.review.streaming_consolidation import (
+    _consolidate_with_verification as _consolidate_with_verification,
+)
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
@@ -67,16 +70,8 @@ class _StreamingConfig:
     rejected_findings: tuple[FindingDisposition, ...] = ()
     push_fn: Callable[[FlowContext, ReviewTarget, str, str | None], tuple[bool, str | None]] | None = None
     verify_fn: _TreeVerifier | None = None
-
-
-class _VerdictRecorder:
-    def __init__(self, verify: _TreeVerifier) -> None:
-        self._verify = verify
-        self.verdict: _ConsolidatedTreeVerdict | None = None
-
-    def __call__(self, worktree: str) -> _ConsolidatedTreeVerdict:
-        self.verdict = self._verify(worktree)
-        return self.verdict
+    exec_file: str = ""
+    review_target: str = ""
 
 
 class _StreamingCoordinator:
@@ -88,21 +83,29 @@ class _StreamingCoordinator:
         self._futures: dict[str, Any] = {}
         self._seen, self._rerun_ids = set(), set()
         self._entries: dict[str, dict[str, Any]] = {}
+        self._claimed_tests: dict[str, _Issue] = {}
+        self._issues: tuple[_Issue, ...] = ()
+        self.dropped_patches: tuple[streaming_drops._DroppedPatch, ...] = ()
+        self.dropped_findings: tuple[FindingRow, ...] = ()
         self._recorder: _VerdictRecorder | None = None
         ci = cfg.ci_inputs
         self._detail = ci.detail_lookup or gh_detail_lookup(ci.repo_dir, ci.proxy_env)
         self._logs = ci.log_lookup or fixed_run_failures.gh_failed_log_lookup(ci.repo_dir, ci.proxy_env)
         self._root = tempfile.mkdtemp(prefix="holon-stream-wt-")
 
+    def _enqueue_unlocked(self, issue: _Issue) -> bool:
+        if issue.issue_key in self._seen:
+            return False
+        self._seen.add(issue.issue_key)
+        if self._executor is None:
+            self._queued.append(issue)
+        else:
+            self._futures[issue.issue_key] = self._executor.submit(self._resolve_issue, issue)
+        return True
+
     def _submit(self, issue: _Issue) -> None:
         with self._lock:
-            if issue.issue_key in self._seen:
-                return
-            self._seen.add(issue.issue_key)
-            if self._executor is None:
-                self._queued.append(issue)
-            else:
-                self._futures[issue.issue_key] = self._executor.submit(self._resolve_issue, issue)
+            self._enqueue_unlocked(issue)
 
     def submit_findings(self, rows: Sequence[FindingRow]) -> None:
         grouped: dict[str, list[FindingRow]] = {}
@@ -111,19 +114,22 @@ class _StreamingCoordinator:
         for key, group in grouped.items():
             self._submit(_Issue(key, tuple(group)))
 
-    def _route_check(self, check: dict[str, Any]) -> None:
-        entry = fixed_run_failures._check_entry(check, self._detail, self._logs)
-        name = str(entry.get("name") or "")
-        if not name:
+    def _submit_ci_group(self, group: list[dict[str, Any]]) -> None:
+        names = tuple(dict.fromkeys(str(e["name"]) for e in group if e.get("name")))
+        if not names:
             return
         with self._lock:
-            self._entries[name] = entry
-        if entry.get("classification") in NOISE_CLASSES:
-            self._rerun_noise(entry)
-            return
-        carried = [fixed_run_failures._handover_finding(self._cfg.iteration, [dict(entry)])]
-        rows = fixed_run_failures.deserialize_carried(carried)[0]
-        self._submit(_Issue(f"ci:{name}", (rows[0],), name))
+            existing, dispatch = streaming_patches._match_claimed_ci_group(group, self._claimed_tests)
+            if existing is not None:
+                existing.check_names = tuple(dict.fromkeys((*existing.check_names, *names)))
+                self._cfg.context.log(
+                    f"[Review Loop] Grouped CI check(s) {', '.join(names)} with resolver {existing.issue_key}."
+                )
+            elif dispatch:
+                key, d_names, test_ids, row = streaming_patches._ci_group_spec(self._cfg.iteration, dispatch)
+                issue = _Issue(key, (row,), d_names[0], check_names=d_names)
+                if self._enqueue_unlocked(issue):
+                    self._claimed_tests.update(dict.fromkeys(test_ids, issue))
 
     def _rerun_noise(self, entry: Mapping[str, Any]) -> None:
         run_id = str(entry.get("run_id") or "")
@@ -135,9 +141,22 @@ class _StreamingCoordinator:
         self._cfg.context.log(f"[Review Loop] Streaming CI noise '{entry.get('name')}': rerunning run {run_id}.")
 
     def on_transition(self, finished: list[dict[str, Any]]) -> None:
+        defects: list[dict[str, Any]] = []
         for check in finished:
-            if str(check.get("bucket") or "").lower() in _FAILED_BUCKETS:
-                self._route_check(check)
+            if str(check.get("bucket") or "").lower() not in _FAILED_BUCKETS:
+                continue
+            entry = fixed_run_failures._check_entry(check, self._detail, self._logs)
+            name = str(entry.get("name") or "")
+            if not name:
+                continue
+            with self._lock:
+                self._entries[name] = entry
+            if entry.get("classification") in NOISE_CLASSES:
+                self._rerun_noise(entry)
+            else:
+                defects.append(entry)
+        for group in streaming_patches._group_ci_defect_entries(defects):
+            self._submit_ci_group(group)
 
     def _resolve_issue(self, issue: _Issue) -> _Issue:
         cfg, base = self._cfg, self._cfg.target.head_sha
@@ -150,6 +169,7 @@ class _StreamingCoordinator:
             run_record._join_recording_window(cfg.context, worker_ctx)
             resolver_input = ResolverInput(list(issue.findings), cfg.action_ids, tuple(cfg.rejected_findings))
             if cfg.run_resolver_fn is None or not worktree:
+                allow_legacy = False
                 issue.outcome = _run_resolver_pass(
                     worker_ctx, cfg.target, cfg.iteration, resolver_input, cfg.run_resolver_fn
                 )
@@ -162,10 +182,12 @@ class _StreamingCoordinator:
                     rejected_findings=list(cfg.rejected_findings),
                     worktree=worktree,
                 )
+                allow_legacy = not streaming_patches._raw_supplied_dispositions(raw)
                 issue.outcome = _normalize_resolver_result(raw, cfg.target.head_sha, cfg.iteration, resolver_input)
-            if worktree and issue.outcome.error is None:
-                run_git(["add", "-A"], cwd=worktree)
-                issue.patch = run_git(["diff", "--cached", "--binary", base], cwd=worktree).stdout
+            patch, empty_reason = streaming_patches._extract_issue_patch(
+                worktree, base, issue.outcome, allow_legacy_uncommitted=allow_legacy
+            )
+            issue.patch, issue.empty_reason = patch, empty_reason or ""
         except _WORKTREE_FAILURES as exc:
             issue.outcome = ResolverOutcome(head_sha=base, pushed=False, error=redact_agent_secrets(str(exc)))
         finally:
@@ -200,40 +222,25 @@ class _StreamingCoordinator:
 
     def _head_and_consolidation(self, ok: list[_Issue]) -> tuple[str, tuple[str, ...], str | None]:
         base = self._cfg.target.head_sha
+        empty_drops = streaming_drops._empty_drops_for(ok)
+        self.dropped_patches = empty_drops
         if not _is_commit(self._cfg.context.target_worktree, base):
             heads = [i.outcome.head_sha for i in ok if i.outcome.head_sha not in ("", base)]
-            return heads[-1] if heads else base, tuple(i.issue_key for i in ok), None
+            return heads[-1] if heads else base, tuple(i.issue_key for i in ok if not i.empty_reason), None
         self._recorder = _VerdictRecorder(self._cfg.verify_fn) if self._cfg.verify_fn is not None else None
         branch = self._cfg.target.head_branch or str(self._cfg.context.execution_branch or "")
-        request = _ConsolidationRequest(
-            self._cfg.context.target_worktree,
-            branch,
-            base,
-            [(i.issue_key, i.patch) for i in ok if i.patch.strip()],
-            _consolidated_message(self._cfg.iteration, ok),
-        )
-        consolidated = _consolidate_with_verification(request, self._recorder)
+        patches = [(i.issue_key, i.patch) for i in ok if i.patch.strip()]
+        request = _ConsolidationRequest(self._cfg.context.target_worktree, branch, base, patches, "")
+        if _consolidate_with_verification is not streaming_consolidation._consolidate_with_verification:
+            result = _consolidate_with_verification(request, self._recorder)
+        elif not patches:
+            return base, (), None
+        else:
+            res = _consolidate_passing_patches(request, ok, self._recorder, self._cfg.iteration)
+            self.dropped_patches, result = (*empty_drops, *res.drops), (res.head_sha, res.applied, res.error)
         verdict = self._recorder.verdict if self._recorder is not None else None
-        reported = verdict.reported_test_run() if verdict is not None else {}
-        run = run_record._started_test_run(run_record._SOURCE_CONSOLIDATED_TREE, reported, self._cfg.iteration)
-        run_record._note_test_run(self._cfg.context, run)
-        if verdict is not None and not verdict.tests_measured:
-            self._cfg.context.log(
-                "[Review Loop] Consolidated tree: no targeted tests selected, so tests were not measured; "
-                "merge-request CI runs every test."
-            )
-        return consolidated
-
-    def _record_fixed_run(self, settled: Mapping[str, Any], resolved: tuple[str, ...]) -> tuple[str, ...]:
-        base = self._cfg.target.head_sha
-        if settled.get("source") != fixed_run_failures.GITHUB_CLI_SOURCE or not base:
-            return ()
-        entries = list(self._entries.values())
-        record = {"checks": entries, "handed": list(resolved), "pending": list(pending_checks_by_name(dict(settled)))}
-        record["recorded_at"] = datetime.now(UTC).strftime(fixed_run_failures.RECORDED_AT_FORMAT)
-        fixed_run_failures._record_fixed_run(self._cfg.context, base, record)
-        defects = (entry for entry in entries if entry.get("classification") == DEFECT and entry.get("name"))
-        return tuple(str(entry["name"]) for entry in defects if entry["name"] not in resolved)
+        _note_consolidated_verdict(self._cfg.context, self._cfg.iteration, verdict)
+        return result
 
     def _push(self, head: str, error: str | None) -> tuple[bool, str | None]:
         if error or not head or head == self._cfg.target.head_sha:
@@ -250,9 +257,13 @@ class _StreamingCoordinator:
         return verified and all(i.outcome.lint_passed for i in ok), verified
 
     def _pushed_outcome(
-        self, ok: list[_Issue], head: str, applied: tuple[str, ...], pushed: bool, failure: str | None
+        self,
+        ok: list[_Issue],
+        head: str,
+        dispositions: tuple[FindingDisposition, ...],
+        pushed: bool,
+        failure: str | None,
     ) -> ResolverOutcome:
-        dispositions = tuple(d for i in ok if i.issue_key in applied for d in i.outcome.dispositions)
         lint_passed, tests_passed = self._verified_flags(ok, failure)
         return ResolverOutcome(
             dispositions=dispositions,
@@ -265,63 +276,51 @@ class _StreamingCoordinator:
         )
 
     def _finalize(self, settled: dict[str, Any], issues: list[_Issue]) -> tuple[Any, ...]:
+        self._issues = tuple(issues)
         ok = [issue for issue in issues if issue.outcome.error is None]
-        head, applied, error = self._head_and_consolidation(ok)
-        resolved = tuple(dict.fromkeys(i.check_name for i in ok if i.check_name and i.issue_key in applied))
-        error = error or (next((i.outcome.error for i in issues if i.outcome.error), None) if not applied else None)
+        head, applied, err = self._head_and_consolidation(ok)
+        target_name = self._cfg.review_target or self._cfg.target.raw
+        streaming_drops._log_dropped_patches(self._cfg.context, self._cfg.iteration, self.dropped_patches)
+        streaming_drops._record_dropped_patches(
+            self._cfg.context, self._cfg.exec_file, target_name, self._cfg.iteration, self.dropped_patches
+        )
+        first_err = next((i.outcome.error for i in issues if i.outcome.error), None) if not applied else None
+        error = err or first_err
         pushed, push_error = self._push(head, error)
-        outcome = self._pushed_outcome(ok, head, applied, pushed, error or push_error)
-        unseen = self._record_fixed_run(settled, resolved)
+        in_git = _is_commit(self._cfg.context.target_worktree, self._cfg.target.head_sha)
+        landed = applied if (pushed or not in_git) else ()
+        drop_by_key = {drop.issue_key: streaming_drops._format_drop_reason(drop) for drop in self.dropped_patches}
+        self.dropped_findings = streaming_patches._dropped_findings_for(ok, drop_by_key)
+        dispositions = streaming_patches._outcome_dispositions(ok, landed, drop_by_key)
+        resolved = streaming_patches._resolved_check_names(ok, landed)
+        outcome = self._pushed_outcome(ok, head, dispositions, pushed, error or push_error)
+        unseen = streaming_drops._record_streaming_fixed_run(
+            self._cfg.context, self._cfg.target.head_sha, settled, list(self._entries.values()), resolved
+        )
         return outcome, settled, tuple(sorted(self._rerun_ids)), resolved, unseen
-
-
-def _drop_streamed_ci_flake_observations(context: FlowContext, state: _ReviewLoopState, head_sha: str) -> None:
-    rejected = (*state.all_dispositions, *state.rejected_history.values())
-    flaked = [
-        row
-        for row in state.carried_rows
-        if carried_findings._carried_ci_flake_cleared_on_newer_head((row,), state.last_ci_status, rejected)
-    ]
-    if not flaked:
-        return
-    flaked_ids = {row.id for row in flaked}
-    # why: the streaming-continue path never rewrites iter_findings, so a leftover row would resurrect the flaked
-    # why: finding in the next iteration's blocker merge and force CHANGES_REQUESTED after the clear
-    state.carried_rows = [row for row in state.carried_rows if row.id not in flaked_ids]
-    state.iter_findings = [row for row in state.iter_findings if row.id not in flaked_ids]
-    state.pending_dispositions = tuple(d for d in state.pending_dispositions if d.id not in flaked_ids)
-    checks = ", ".join(
-        dict.fromkeys(name for row in flaked for name in carried_findings._CI_CHECK_IN_SUMMARY.findall(row.summary))
-    )
-    context.log(
-        f"[Review Loop] Cleared carried CI flake findings {', '.join(sorted(flaked_ids))} as a non-blocking "
-        f"flaky observation: checks {checks} passed on {head_sha[:8] or 'current head'} and the resolver could "
-        "not reproduce the failure."
-    )
-
-
-def _consolidated_tree_verifier(context: FlowContext, findings: Sequence[FindingRow]) -> _TreeVerifier:
-    if not context.targeted_review_tests:
-        return _verify_consolidated_tree
-    named = sorted({row.path for row in findings if row.path})
-    # why: the consolidated commit is part of the branch diff, so its changed modules select tests here too.
-    return functools.partial(
-        _verify_targeted_tree,
-        lambda tree: local_tests.run_measurement(tree, **local_tests._targeted_request(context, tree, named)),
-    )
 
 
 def _run_streaming_pass(rt: _LoopRuntime, state: _ReviewLoopState, actionable: Sequence[FindingRow]) -> bool:
     ci, target = state.last_ci_status, state.resolved_target
-    if not rt.resolver_enabled or rt.effective_dry_run or target is None:
+    current_sha = target.head_sha or "" if target is not None else ""
+    if (
+        not rt.resolver_enabled
+        or rt.effective_dry_run
+        or target is None
+        or ci.get("source") != fixed_run_failures.GITHUB_CLI_SOURCE
+        or int(ci.get("pending", 0) or 0) <= 0
+        or int(ci.get("failed", 0) or 0) <= 0
+        or not _is_commit(rt.repo_dir, current_sha)
+    ):
         return False
-    if ci.get("source") != fixed_run_failures.GITHUB_CLI_SOURCE or int(ci.get("pending", 0) or 0) <= 0:
-        return False
-    if int(ci.get("failed", 0) or 0) <= 0 or not _is_commit(rt.repo_dir, target.head_sha or ""):
+    if streaming_drops._use_single_resolver(rt.context, current_sha):
+        rt.context.log(
+            f"[Review Loop] Skipping streaming at iteration {state.iteration} after a no-code round; "
+            "running one resolver on the branch."
+        )
         return False
     # why: actionable alone would drop carried findings when carried_rows is recomputed against it below
     to_resolve = carried_findings.merge_findings(list(actionable), state.carried_rows)
-    rejected = tuple(state.rejected_history.values())
     cfg = _StreamingConfig(
         rt.context,
         target,
@@ -329,19 +328,12 @@ def _run_streaming_pass(rt: _LoopRuntime, state: _ReviewLoopState, actionable: S
         rt.ci_seams,
         rt.run_resolver_fn,
         state.finding_action_ids,
-        rejected,
+        tuple(state.rejected_history.values()),
         verify_fn=_consolidated_tree_verifier(rt.context, to_resolve),
+        exec_file=getattr(rt, "exec_file", ""),
+        review_target=getattr(rt, "review_target", target.raw),
     )
-    outcome, settled, _rerun, _resolved, _unseen = _StreamingCoordinator(cfg).run(ci, to_resolve)
+    coord = _StreamingCoordinator(cfg)
+    outcome, settled, _rerun, _resolved, _unseen = coord.run(ci, to_resolve)
     state.last_ci_status = settled
-    current_sha = target.head_sha or ""
-    transition = _apply_resolver_outcome(state, outcome, to_resolve, current_sha)
-    if transition.rejected_now:
-        adjudication.record_nit_rejections(state.rejected_history, transition.rejected_now)
-        rt.test_gate.accept_resolver_evidence(current_sha, transition.rejected_now)
-    dispositions = (*transition.rejected_now, *transition.to_record)
-    state.suppressed_ledger_records += rt.recorder.record(state.iteration, dispositions)
-    if to_resolve:
-        state.carried_rows = undisposed_findings(to_resolve, state.all_dispositions)
-    _drop_streamed_ci_flake_observations(rt.context, state, current_sha)
-    return True
+    return streaming_drops._apply_streaming_pass_outcome(rt, state, to_resolve, coord, outcome)

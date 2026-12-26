@@ -7,12 +7,12 @@
 - **Intent Branch:** `I-1798240454-hac-resolver-base-failure-clears/_`
 - **Evaluating Agent:** `antigravity-agent/gemini-4-neon`
 - **Plan Agent:** `antigravity-agent/gemini-4-neon`
-- **Evaluation Timestamp:** `2026-12-26T14:37:34.000Z`
-- **Evaluated Commit SHA:** `73591ebc9ad208eeeb48187be496c3ad263d9ad2`
-- **Base SHA:** `1ce1e2dc7954ea7bdebd81e896f0e1fa284a9abf`
-- **Merge-Base SHA:** `1ce1e2dc7954ea7bdebd81e896f0e1fa284a9abf`
-- **Merged Commits:** `12`
-- **Patch Size Base:** `target_merge_base` (merge-base `1ce1e2dc7954ea7bdebd81e896f0e1fa284a9abf` with the target
+- **Evaluation Timestamp:** `2026-12-26T22:04:15.000Z`
+- **Evaluated Commit SHA:** `b5b1526095afaab00859867e3c0669719fe5e9e3`
+- **Base SHA:** `9139d4c7faeb56251936245c0f90aa77c717032e`
+- **Merge-Base SHA:** `9139d4c7faeb56251936245c0f90aa77c717032e`
+- **Merged Commits:** `13`
+- **Patch Size Base:** `target_merge_base` (merge-base `9139d4c7faeb56251936245c0f90aa77c717032e` with the target
   branch)
 - **Actual Tokens:** `358,015`
 - **Execution Duration:** `1866.4s`
@@ -83,15 +83,15 @@ Declared entries the diff did not touch:
 
 ## 6. Review Churn
 
-- **Full reviews:** `13`
+- **Full reviews:** `14`
 - **Scoped reviews:** `3`
 - **Approval carry-overs:** `0`
-- **Pipeline runs:** `7`
+- **Pipeline runs:** `8`
 - **Pipeline reruns:** `1`
 - **Non-defect churn (target merge):** `4`
 - **Non-defect churn (bookkeeping):** `0`
 - **Non-defect churn (CI noise):** `1`
-- **Review iterations:** `11` of cap `25`; converged: `yes`
+- **Review iterations:** `12` of cap `25`; converged: `yes`
 
 ---
 

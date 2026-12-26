@@ -131,6 +131,28 @@ def agy_step_key(step: Mapping[str, Any], fallback: int) -> str:
     return str(next((v for k in ("step_id", "call_id") if (v := step.get(k)) is not None and v != ""), fallback))
 
 
+def _retain_measured_metrics(previous: Mapping[str, Any], current: Mapping[str, Any], merged: dict[str, Any]) -> None:
+    if not isinstance(current.get("duration_seconds"), (int, float)):
+        merged["duration_seconds"] = previous.get("duration_seconds", current.get("duration_seconds"))
+    if isinstance(current.get("_lines"), bool) or not isinstance(current.get("_lines"), int):
+        merged["_lines"] = previous.get("_lines", current.get("_lines"))
+    if not isinstance(current.get("_passed"), bool):
+        merged["_passed"] = previous.get("_passed", current.get("_passed"))
+
+
+def _merged_kind(
+    previous: Mapping[str, Any],
+    current: Mapping[str, Any],
+    merged: Mapping[str, Any],
+    classify_kind: Callable[[str, str], str] | None,
+) -> Any:
+    if classify_kind is not None and (merged["command"] or merged["tool"]):
+        return classify_kind(merged["tool"] or "shell", merged["command"])
+    retained_command = not current.get("command") and bool(previous.get("command"))
+    retained_tool = not current.get("tool") and bool(previous.get("tool"))
+    return previous.get("kind", current.get("kind")) if retained_command or retained_tool else current.get("kind")
+
+
 def merge_step_tool_call(
     previous: Mapping[str, Any] | None,
     current: dict[str, Any],
@@ -143,14 +165,6 @@ def merge_step_tool_call(
     merged["command"] = current["command"] or str(previous.get("command") or "")
     merged["files"] = current["files"] or list(previous.get("files") or ())
     merged["argument_keys"] = sorted({*(previous.get("argument_keys") or ()), *(current.get("argument_keys") or ())})
-    if not isinstance(current.get("duration_seconds"), (int, float)):
-        merged["duration_seconds"] = previous.get("duration_seconds", current.get("duration_seconds"))
-    if isinstance(current.get("_lines"), bool) or not isinstance(current.get("_lines"), int):
-        merged["_lines"] = previous.get("_lines", current.get("_lines"))
-    if not isinstance(current.get("_passed"), bool):
-        merged["_passed"] = previous.get("_passed", current.get("_passed"))
-    if classify_kind is not None and (merged["command"] or merged["tool"]):
-        merged["kind"] = classify_kind(merged["tool"] or "shell", merged["command"])
-    elif (not current.get("command") and previous.get("command")) or (not current.get("tool") and previous.get("tool")):
-        merged["kind"] = previous.get("kind", current.get("kind"))
+    _retain_measured_metrics(previous, current, merged)
+    merged["kind"] = _merged_kind(previous, current, merged, classify_kind)
     return merged

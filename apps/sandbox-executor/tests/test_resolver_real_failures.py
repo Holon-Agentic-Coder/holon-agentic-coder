@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -147,7 +146,8 @@ def test_real_doc_only_repo_scan_clears_existing_and_blocks_tmp_folder_swap(
     _enable_real_resolver(monkeypatch)
 
     def real_run_cmd(args: list[str], cwd: str | None = None, env: dict[str, str] | None = None, check: bool = True):
-        merged = {**(env or dict(os.environ)), "UV_PROJECT_ENVIRONMENT": sys.prefix}
+        base_env = env if env is not None else frozen_env(cwd=cwd)
+        merged = {**base_env, "UV_PROJECT_ENVIRONMENT": sys.prefix}
         return subprocess.run(args, cwd=cwd, env=merged, capture_output=True, text=True, check=check)
 
     callbacks = review_loop_verify.VerifyCallbacks(

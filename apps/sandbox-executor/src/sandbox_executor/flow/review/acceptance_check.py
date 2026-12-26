@@ -10,12 +10,14 @@ from typing import Any
 
 from sandbox_executor.acceptance_contract import (
     ACCEPTANCE_RECORD_KEY,
+    COVERS_HEAD_KEY,
     AcceptanceReplyFailure,
     CriterionVerdict,
     acceptance_record,
     acceptance_record_reusable,
     acceptance_request,
     criteria_verdicts,
+    evaluated_record,
     normalised_criterion,
 )
 from sandbox_executor.flow.conflict_resolver_role import _transport_file
@@ -61,7 +63,6 @@ UNMET = "unmet"
 FAILED = "failed"
 ACCEPTANCE_STATUSES = (NOT_APPLICABLE, MET, UNMET, FAILED)
 ACCEPTANCE_FAILURE_KEY = "acceptance_failure"
-COVERS_HEAD_KEY = "covers_head_sha"
 ACCEPTANCE_FINDING_PREFIX = "ACC"
 _CONTAINER_TRANSPORT = "/tmp/review_result.json"
 
@@ -215,9 +216,7 @@ def evaluate_record_at_head(
     )
     evaluated = evaluate_boxes(issue_state.boxes, evidence, issue_state.earlier_met)
     unmet = tuple((str(box["text"]), str(box["reason"])) for box in evaluated if not box["met"])
-    if record.get("head_sha") != head_eval.head_sha:
-        record = {**record, COVERS_HEAD_KEY: head_eval.head_sha}
-    return AcceptanceOutcome(UNMET if unmet else MET, record, unmet)
+    return AcceptanceOutcome(UNMET if unmet else MET, evaluated_record(record, head_eval.head_sha, unmet), unmet)
 
 
 def check_approved_head(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> AcceptanceOutcome:

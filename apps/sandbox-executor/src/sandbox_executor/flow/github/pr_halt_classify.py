@@ -6,12 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from sandbox_executor.acceptance_contract import (
-    ACCEPTANCE_RECORD_KEY,
-    AcceptanceReplyFailure,
-    criteria_verdicts,
-    unmet_criteria,
-)
+from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY, unmet_in_record
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.review.acceptance_check import review_consensus
 from sandbox_executor.redaction import redact_agent_secrets
@@ -75,12 +70,8 @@ _SCOPE_SIGNALS: tuple[tuple[str, str], ...] = (
 
 
 def last_record_unmet_criteria(context: FlowContext) -> tuple[tuple[str, str], ...]:
-    record = review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
-    if not isinstance(record, dict):
-        return ()
-    criteria = record.get("criteria")
-    verdicts = criteria_verdicts(record.get("verdicts"), criteria if isinstance(criteria, list) else [])
-    return () if isinstance(verdicts, AcceptanceReplyFailure) else tuple(unmet_criteria(verdicts))
+    unmet = unmet_in_record(review_consensus(context).get(ACCEPTANCE_RECORD_KEY))
+    return () if unmet is None else tuple(unmet)
 
 
 def format_on_hold_body(

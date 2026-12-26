@@ -787,7 +787,6 @@
     "ACCEPTANCE_FINDING_PREFIX",
     "ACCEPTANCE_STATUSES",
     "AcceptanceOutcome",
-    "COVERS_HEAD_KEY",
     "MET",
     "NOT_APPLICABLE",
     "UNMET",

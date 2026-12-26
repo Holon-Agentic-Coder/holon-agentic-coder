@@ -5,7 +5,7 @@ import subprocess
 from typing import Any
 
 import pytest
-from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY
+from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY, unmet_in_record
 
 from tests.flow.review.test_acceptance_check import (
     CRITERIA,
@@ -97,6 +97,18 @@ def test_the_loop_decides_a_ci_only_criterion_from_a_measured_ci_result(tmp_path
 
     assert res["consensus"]["approved"] is approved
     assert ("acceptance_failure" in res["consensus"]) is False
+
+
+def test_green_ci_overrules_a_raw_unmet_verdict_on_a_ci_only_criterion_in_the_stored_unmet_list(tmp_path):
+    green = {"all_passed": True, "total": 1, "passed": 1, "source": "github_cli"}
+    setup = LoopSetup(body="## Acceptance\n- [ ] CI checks pass\n", max_iterations=1, stubs=_LoopStubs(ci=green))
+
+    res, _ctx = run_loop(tmp_path, ScriptedCheck(verdicts_reply("CI checks pass")), setup)
+
+    record = res["consensus"][ACCEPTANCE_RECORD_KEY]
+    assert res["consensus"]["approved"] is True
+    assert [entry["verdict"] for entry in record["verdicts"]] == ["unmet"]
+    assert unmet_in_record(record) == []
 
 
 @pytest.mark.parametrize(
@@ -409,6 +421,7 @@ def test_loop_routes_gate_rule_violations_to_resolver_and_records_no_consensus(t
     assert resolver.findings
     summaries = [row.summary for row in resolver.findings[0] if row.id.startswith("ACC-")]
     assert summaries == [f"Acceptance criterion unmet: {line}" for line in body_lines]
+    assert [criterion for criterion, _ in unmet_in_record(res["consensus"][ACCEPTANCE_RECORD_KEY])] == body_lines
 
 
 @pytest.mark.parametrize("reporting_pr", ["77", "40"], ids=["own_report", "report_of_another_pull_request"])

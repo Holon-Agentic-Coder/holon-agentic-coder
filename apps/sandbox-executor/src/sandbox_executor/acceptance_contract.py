@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 ACCEPTANCE_RECORD_KEY = "acceptance_record"
+COVERS_HEAD_KEY = "covers_head_sha"
+EVALUATED_UNMET_KEY = "evaluated_unmet"
 MET = "met"
 UNMET = "unmet"
 NOT_SHOWN_BY_DIFF = "not shown by a diff"
@@ -204,6 +206,30 @@ def acceptance_record_reusable(
 
 def unmet_criteria(verdicts: Iterable[CriterionVerdict]) -> list[tuple[str, str]]:
     return [(verdict.criterion, verdict.reason) for verdict in verdicts if verdict.verdict == UNMET]
+
+
+def evaluated_record(record: dict[str, Any], head_sha: str, unmet: Iterable[tuple[str, str]]) -> dict[str, Any]:
+    covered_head = {} if record.get("head_sha") == head_sha else {COVERS_HEAD_KEY: head_sha}
+    evaluated = [{"criterion": criterion, "reason": reason} for criterion, reason in unmet]
+    return {**record, **covered_head, EVALUATED_UNMET_KEY: evaluated}
+
+
+def unmet_in_record(record: Any) -> list[tuple[str, str]] | None:
+    if not isinstance(record, dict):
+        return None
+    criteria = record.get("criteria")
+    verdicts = criteria_verdicts(record.get("verdicts"), criteria if isinstance(criteria, list) else [])
+    if isinstance(verdicts, AcceptanceReplyFailure):
+        return None
+    # why: a record of an earlier version holds only the verdicts of the judge, without the result of the gate rules
+    if EVALUATED_UNMET_KEY not in record:
+        return unmet_criteria(verdicts)
+    evaluated = record[EVALUATED_UNMET_KEY]
+    if not isinstance(evaluated, list) or not all(isinstance(entry, dict) for entry in evaluated):
+        return None
+    named = [(entry.get("criterion"), entry.get("reason")) for entry in evaluated]
+    well_formed = [(text, reason) for text, reason in named if isinstance(text, str) and isinstance(reason, str)]
+    return well_formed if len(well_formed) == len(named) else None
 
 
 def _evidence_payload(body: str) -> dict[str, Any] | None:

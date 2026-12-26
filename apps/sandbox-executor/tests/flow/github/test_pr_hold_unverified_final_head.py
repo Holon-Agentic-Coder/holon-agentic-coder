@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.acceptance_contract import evaluated_record
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.pr_halt import hold_halted_pr, is_flow_approved, on_hold_marker
@@ -230,6 +231,36 @@ def test_unmet_acceptance_criteria_keep_the_pr_draft_and_name_every_criterion(tm
     assert "2 acceptance criteria unmet" in comment
     assert all(f"{text}: diff judged {text[:10]}" in comment for text in ACCEPTANCE_CRITERIA)
     assert on_hold_marker("acceptance-unmet") in comment
+
+
+def test_a_criterion_green_ci_decided_as_met_never_holds_the_pr_on_the_raw_unmet_verdict(tmp_path: Path) -> None:
+    raw_unmet = _acceptance_record(ACCEPTANCE_HEAD, ACCEPTANCE_CRITERIA[0])
+    context = _approved_with_issue(tmp_path, {"acceptance_record": evaluated_record(raw_unmet, ACCEPTANCE_HEAD, ())})
+
+    assert is_flow_approved(context) is True
+    run, outcome = _hold_pr(context, is_draft=False)
+    assert outcome["reason"] == "not_held"
+    assert run.comment_bodies() == []
+
+
+def test_a_met_verdict_a_gate_rule_refused_keeps_the_pr_draft_and_is_named(tmp_path: Path) -> None:
+    refused = (ACCEPTANCE_CRITERIA[1], "met verdict cited no evidence")
+    record = evaluated_record(_acceptance_record("b" * 40), ACCEPTANCE_HEAD, [refused])
+    context = _approved_with_issue(tmp_path, {"acceptance_record": record})
+
+    assert is_flow_approved(context) is False
+    run, _outcome = _hold_pr(context, is_draft=False)
+    [comment] = run.comment_bodies()
+    assert "1 acceptance criteria unmet" in comment
+    assert f"{refused[0]}: {refused[1]}" in comment
+    assert ACCEPTANCE_CRITERIA[0] not in comment
+
+
+@pytest.mark.parametrize("evaluated", [None, "none", ["The loop"], [{"criterion": "The loop"}]])
+def test_a_malformed_evaluated_list_never_counts_as_a_covering_record(tmp_path: Path, evaluated: Any) -> None:
+    record = {**_acceptance_record(), "evaluated_unmet": evaluated}
+
+    assert is_flow_approved(_approved_with_issue(tmp_path, {"acceptance_record": record})) is False
 
 
 def test_a_failed_acceptance_check_keeps_the_pr_draft_and_names_the_cause(tmp_path: Path) -> None:

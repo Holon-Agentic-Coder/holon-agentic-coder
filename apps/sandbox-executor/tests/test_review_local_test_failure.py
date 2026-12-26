@@ -1,15 +1,24 @@
 from __future__ import annotations
 
 import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
+from sandbox_executor.entrypoint.test_failure_classify import (
+    Diagnosis,
+    FailureClass,
+    RerunResult,
+    pre_existing_untouched,
+)
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import parked_record_from_ci_status, run_review_loop
 from sandbox_executor.flow.review import local_tests
+from sandbox_executor.flow.review.head_test_evidence import head_pre_existing_ids
 from sandbox_executor.review_target import DiffVerdict
 
 from tests.flow.github.fake_github import FakeGitHub
+from tests.process_helpers import checked_git
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers, objecting_reviewer
 from tests.test_review_ci_wait import CLEAN_MERGE, EXEC_TARGET, PENDING, FakeTime, _context
 
@@ -105,3 +114,41 @@ def test_run_review_loop_surfaces_blocked_on_and_parked_record(tmp_path, monkeyp
     assert normalized["signature"] == "sig-exh"
     assert normalized["checkpoint_path"] == ctx.checkpoint_path
     assert normalized["rows"] == rows
+
+
+def test_review_local_test_path_blocks_on_strict_failure_comparison(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_a.py").write_text("def test_alpha(): assert False\n", encoding="utf-8")
+    (repo / "app.py").write_text("X = 1\n", encoding="utf-8")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "app.py").write_text("X = 2\n", encoding="utf-8")
+    checked_git(repo, "commit", "-q", "-am", "change")
+
+    test_id = "tests/test_a.py::test_alpha"
+    same_out = (
+        f"___ test_alpha ___\nE   AssertionError: expected 1, got 2\n"
+        f"FAILED {test_id} - AssertionError: expected 1, got 2\n1 failed in 0.1s"
+    )
+    base_out = (
+        f"___ test_alpha ___\nE   AssertionError: expected 1, got 3\n"
+        f"FAILED {test_id} - AssertionError: expected 1, got 3\n1 failed in 0.1s"
+    )
+    diagnosis = Diagnosis(
+        FailureClass.PRE_EXISTING,
+        same_env=RerunResult(passed=False, failing_ids=(test_id,), exit_code=1, output=same_out),
+        base=RerunResult(passed=False, failing_ids=(test_id,), exit_code=1, output=base_out),
+    )
+    outcome = LoopOutcome(
+        "blocked",
+        TestMeasurement(0.0, 0, 1, 0, 1, None, ""),
+        FailureClass.PRE_EXISTING.value,
+        failing_ids=(test_id,),
+        diagnosis=diagnosis,
+    )
+    loop = SimpleNamespace(ports=SimpleNamespace(base_rerun=SimpleNamespace(target_ref="main")))
+
+    assert head_pre_existing_ids(str(repo), loop, outcome, pre_existing_untouched) == ()

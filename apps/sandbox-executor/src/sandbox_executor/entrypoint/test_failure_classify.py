@@ -20,6 +20,11 @@ from sandbox_executor.entrypoint.base_snapshot import (
 from sandbox_executor.entrypoint.base_snapshot import (
     _merge_base as _merge_base,
 )
+from sandbox_executor.entrypoint.failure_comparison import (
+    failures_match_base,
+    has_setup_or_collection_error,
+    parsed_failing_ids,
+)
 from sandbox_executor.entrypoint.review_failure_detail import with_short_summary
 from sandbox_executor.entrypoint.test_failure_record import (
     IDENTITY_PREFIXES,
@@ -89,6 +94,7 @@ class Diagnosis:
     base: RerunResult = NOT_RUN
     base_check: str = "not_run"
     environment_suspects: tuple[str, ...] = field(default_factory=tuple)
+    first_output: str = field(default="", compare=False)
 
 
 def scrubbed_environment(env: Mapping[str, str], home: str, tmpdir: str) -> dict[str, str]:
@@ -106,6 +112,8 @@ def base_check_of(base: RerunResult) -> str:
         return "unavailable"
     if base.exit_code in (PYTEST_USAGE_ERROR, PYTEST_NO_TESTS_COLLECTED) or _PYTEST_NOT_FOUND.search(base.output):
         return "absent"
+    if not base.passed and has_setup_or_collection_error(base.output):
+        return "unmeasured"
     return "passed" if base.passed else "failed"
 
 
@@ -238,6 +246,11 @@ def signatures_match_base(failing_ids: tuple[str, ...], diagnosis: Diagnosis | N
     return failure_signature(failing_ids, same_excerpts) == failure_signature(failing_ids, base_excerpts)
 
 
+def _all_failing_ids(failing_ids: tuple[str, ...], diagnosis: Diagnosis) -> tuple[str, ...]:
+    extra = (*parsed_failing_ids(diagnosis.same_env.output), *parsed_failing_ids(diagnosis.first_output))
+    return tuple(dict.fromkeys((*failing_ids, *extra)))
+
+
 def pre_existing_refusal_reason(
     workspace: str,
     target_ref: str,
@@ -255,12 +268,12 @@ def pre_existing_refusal_reason(
         or not set(failing_ids) <= set(diagnosis.base.failing_ids)
     ):
         return "tests did not all fail on the base"
-    if not signatures_match_base(failing_ids, diagnosis, workspace=workspace):
+    if not failures_match_base(failing_ids, diagnosis, workspace=workspace, first_output=diagnosis.first_output):
         return "failure signatures differ from the base"
     changed_paths = changed_paths_since_merge_base(workspace, target_ref)
     if changed_paths is None:
         return "changed files could not be read"
-    if not failing_files_untouched(failing_ids, changed_paths):
+    if not failing_files_untouched(_all_failing_ids(failing_ids, diagnosis), changed_paths):
         return "a failing test file was changed"
     return None
 

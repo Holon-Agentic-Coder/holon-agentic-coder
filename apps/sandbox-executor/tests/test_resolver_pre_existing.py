@@ -109,8 +109,20 @@ def _install_loop(
 def test_pre_existing_only_failure_clears_the_gate(tmp_path: Path, monkeypatch, caplog) -> None:
     caplog.set_level(logging.INFO, logger=review_loop.logger.name)
     repo = _init_repo(tmp_path)
-    same_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: boom at 0x1111 in /tmp/run1/f.py line 10")])
-    base_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: boom at 0x2222 in /tmp/run2/f.py line 42")])
+    same_out = (
+        "___ test_known ___\n"
+        "tests/test_pre.py:10: in test_known\n"
+        "E   AssertionError: boom at 0x1111 in /tmp/run1/f.py\n"
+        f"FAILED {PRE_EXISTING_ID} - AssertionError: boom at 0x1111 in /tmp/run1/f.py\n"
+        "1 failed, 2 passed in 0.1s"
+    )
+    base_out = (
+        "___ test_known ___\n"
+        "tests/test_pre.py:42: in test_known\n"
+        "E   AssertionError: boom at 0x2222 in /tmp/run2/f.py\n"
+        f"FAILED {PRE_EXISTING_ID} - AssertionError: boom at 0x2222 in /tmp/run2/f.py\n"
+        "1 failed, 2 passed in 0.1s"
+    )
     same = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=same_out)
     base = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=base_out)
     recorded = _install_loop(monkeypatch, same_env=same, base=base)
@@ -335,3 +347,70 @@ def test_differing_relative_paths_under_tree_roots_still_block(tmp_path: Path, m
 
     assert verdict.cleared is False
     assert "failure signatures differ from the base" in verdict.note
+
+
+def test_digits_only_message_difference_blocks_pre_existing_clear(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    same_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: count 1 != 2")])
+    base_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: count 1 != 3")])
+    same = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=same_out)
+    base = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=base_out)
+    _install_loop(monkeypatch, same_env=same, base=base)
+    _install_serial_rerun_spy(monkeypatch)
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(same_out))
+
+    assert verdict.cleared is False
+    assert "failure signatures differ from the base" in verdict.note
+
+
+def test_shortened_pytest_location_clears_pre_existing(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    same_out = _pytest_output([(PRE_EXISTING_ID, f"AssertionError: bad {repo}/apps/sandbox-executor/docs/a.md")])
+    base_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: bad .../sandbox-executor/docs/a.md")])
+    same = _rerun_at(str(repo), same_out)
+    base = _rerun_at("/tmp/holon-test-base-abc123", base_out)
+    _install_loop(monkeypatch, same_env=same, base=base)
+    _install_serial_rerun_spy(monkeypatch)
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(same_out))
+
+    assert verdict.cleared is True
+
+
+def test_base_setup_error_classifies_as_introduced_and_blocks(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    same_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: real failure")])
+    base_out = (
+        "=== ERRORS ===\n"
+        "___ ERROR at setup of test_known ___\n"
+        "E   subprocess.CalledProcessError: git failed\n"
+        f"ERROR {PRE_EXISTING_ID} - subprocess.CalledProcessError: git failed\n"
+        "1 error in 0.1s"
+    )
+    same = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=same_out)
+    base = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=base_out)
+    recorded = _install_loop(monkeypatch, same_env=same, base=base)
+    _install_serial_rerun_spy(monkeypatch)
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(same_out))
+
+    assert verdict.cleared is False
+    assert recorded[-1].classification == FailureClass.INTRODUCED.value
+    assert recorded[-1].base_check == "unmeasured"
+
+
+def test_parallel_only_and_unexplained_suite_failures_block(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    serial_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: old")])
+    parallel_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: old"), (NEW_ID, "AssertionError: race")])
+    unexplained_out = (
+        f"___ test_known ___\nE   AssertionError: old\nFAILED {PRE_EXISTING_ID} - AssertionError: old\n"
+        "1 failed, 1 error in 0.1s"
+    )
+    rerun = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=serial_out)
+    _install_loop(monkeypatch, same_env=rerun, base=rerun)
+    _install_serial_rerun_spy(monkeypatch)
+
+    assert not resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(parallel_out)).cleared
+    assert not resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(unexplained_out)).cleared

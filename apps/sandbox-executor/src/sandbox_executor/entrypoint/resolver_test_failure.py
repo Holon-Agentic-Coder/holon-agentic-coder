@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES, failed_test_ids
@@ -191,6 +191,8 @@ def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str], selection:
             False, _failed_again_note(crash_rerun, failed), test_runs=_serial_rerun_entries(crash_rerun)
         )
     outcome, target_ref = diagnosed
+    if outcome.diagnosis is not None and not outcome.diagnosis.first_output:
+        outcome = replace(outcome, diagnosis=replace(outcome.diagnosis, first_output=output))
     return _loop_verdict(repo_dir, outcome, crash_rerun, failed, target_ref)
 
 

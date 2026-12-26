@@ -229,6 +229,20 @@ def test_tree_dependent_paths_addresses_traceback_lines_and_shortened_locations_
     )
 
 
+def test_differing_footer_durations_after_short_summary_banner_still_match() -> None:
+    node_id = "tests/test_a.py::test_alpha"
+    same = _pytest_output(
+        [(node_id, "AssertionError: boom", ["tests/test_a.py:5: in test_alpha", "E   AssertionError: boom"])],
+        footer="1 failed in 0.09s",
+    )
+    base = _pytest_output(
+        [(node_id, "AssertionError: boom", ["tests/test_a.py:5: in test_alpha", "E   AssertionError: boom"])],
+        footer="1 failed in 0.14s",
+    )
+
+    assert failures_match_base((node_id,), _diagnosis(same, base, (node_id,)))
+
+
 def test_renamed_or_differently_parametrised_test_blocks() -> None:
     same_id = "tests/test_a.py::test_case[2]"
     base_id = "tests/test_a.py::test_case[1]"

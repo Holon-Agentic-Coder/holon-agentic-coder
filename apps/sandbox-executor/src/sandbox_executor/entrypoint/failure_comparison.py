@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _OUTCOME_LINE = re.compile(r"^(?:\[gw\d+\]\s*)?(?P<kind>FAILED|ERROR)\s+(?P<id>.+?)(?:\s+-\s.*)?$")
 _SECTION_HEADER = re.compile(r"^_+\s+(?P<name>.+?)\s+_+$")
-_SECTION_END = re.compile(r"^(?:={3,}|_+\s+.+?\s+_+)$")
+_SECTION_END = re.compile(r"^(?:={3,}|_+\s+.+?\s+_+$|(?:\[gw\d+\]\s*)?(?:FAILED|ERROR)\s+)")
 _SUMMARY_FOOTER = re.compile(r"^=*\s*(?P<body>[^=\n]+?\bin\s+\d+(?:\.\d+)?s(?:\s*\([^)]*\))?)\s*=*$")
 _FAILED_COUNT = re.compile(r"\b(\d+)\s+failed\b")
 _ERROR_COUNT = re.compile(r"\b(\d+)\s+errors?\b")

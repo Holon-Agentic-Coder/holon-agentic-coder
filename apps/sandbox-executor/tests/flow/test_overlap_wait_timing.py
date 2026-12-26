@@ -4,8 +4,13 @@ import json
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import FlowContext, admission, admission_state
-from sandbox_executor.flow.admission import AdmissionDecision, record_admission
+from sandbox_executor.flow import FlowContext, StageStatus, admission, admission_state
+from sandbox_executor.flow.admission import (
+    AdmissionConflict,
+    AdmissionDecision,
+    admission_stage_failure,
+    record_admission,
+)
 from sandbox_executor.flow.admission_state import (
     ADMISSION_ADMITTED,
     ADMISSION_BLOCKED,
@@ -156,3 +161,27 @@ def test_save_admission_failure_rolls_back_overlap_wait_step_timing(tmp_path, mo
     assert not failed.admitted
     assert "overlap_wait" not in context.step_timings
     assert not any("overlap wait ended" in line for line in context.logs)
+
+
+def test_override_record_failure_rolls_back_overlap_wait_step_timing(tmp_path, monkeypatch):
+    _patch_clock(monkeypatch, T1, T2)
+    context, checkpoint_path = _context(tmp_path)
+    context.plan_branch = "I-9/P-1/_"
+    record_admission(context, AdmissionDecision(False, blocked_by=(ENTRY_7,)))
+
+    overridden = AdmissionDecision(
+        True,
+        conflicts=(AdmissionConflict("PR #7", ("src/app.py",)),),
+        overridden=True,
+    )
+    monkeypatch.setattr(admission, "check_admission", lambda ctx, *_args, **_kwargs: record_admission(ctx, overridden))
+    monkeypatch.setattr(admission, "override_already_recorded", lambda _wt, _branch: False)
+    monkeypatch.setattr(admission, "_record_admission_override", lambda _ctx, _decision: "push rejected")
+
+    result = admission_stage_failure(context, T2)
+    assert result is not None and result.status == StageStatus.FAILED
+    assert "overlap_wait" not in context.step_timings
+    disk = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    assert disk["admission"]["state"] == ADMISSION_BLOCKED
+    assert disk["admission"]["blocked_since"] == T1
+    assert "overlap_wait" not in disk["context"]["step_timings"]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -12,7 +13,9 @@ from sandbox_executor.flow.review import adjudication, carried_findings, fixed_r
 from sandbox_executor.flow.review.ci_failure_routing import DEFECT
 from sandbox_executor.flow.review.loop_state import _apply_resolver_outcome, undisposed_findings
 from sandbox_executor.flow.review.records import _bounded_error_context, record_review_action
+from sandbox_executor.git import run_git
 from sandbox_executor.ledger import generate_action_id
+from sandbox_executor.ledger.fragments import select_ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 
 _DROP_REASONS = frozenset({"conflict", "failed_verification", "empty"})
@@ -80,11 +83,26 @@ def _record_dropped_patches(
         record_review_action(context, exec_file, row)
 
 
+def _same_code_head(context: FlowContext, recorded_sha: str, head_sha: str) -> bool:
+    if not recorded_sha or not head_sha:
+        return False
+    if recorded_sha == head_sha:
+        return True
+    repo_dir = context.target_worktree
+    if not repo_dir or not os.path.exists(os.path.join(repo_dir, ".git")):
+        return False
+    diff = run_git(["diff", "--name-only", "--no-renames", recorded_sha, head_sha], cwd=repo_dir, check=False)
+    if diff.returncode != 0:
+        return False
+    paths = [line.strip() for line in (diff.stdout or "").splitlines() if line.strip()]
+    return not paths or select_ledger_commit_paths(paths) == paths
+
+
 def _use_single_resolver(context: FlowContext, head_sha: str) -> bool:
     record = context.review_state.get(_NO_CODE_KEY)
-    if not isinstance(record, Mapping):
+    if not isinstance(record, Mapping) or int(record.get("count", 0) or 0) < 1:
         return False
-    return str(record.get("head_sha") or "") == head_sha and int(record.get("count", 0) or 0) >= 1
+    return _same_code_head(context, str(record.get("head_sha") or ""), head_sha)
 
 
 def _record_no_code_round(
@@ -94,7 +112,7 @@ def _record_no_code_round(
     reasons: Sequence[str],
 ) -> tuple[int, str]:
     record = context.review_state.get(_NO_CODE_KEY)
-    if isinstance(record, Mapping) and str(record.get("head_sha") or "") == head_sha:
+    if isinstance(record, Mapping) and _same_code_head(context, str(record.get("head_sha") or ""), head_sha):
         prev_count = int(record.get("count", 0) or 0)
         prev_reasons = [str(item) for item in record.get("reasons") or [] if str(item).strip()]
     else:

@@ -116,23 +116,21 @@ class _StreamingCoordinator:
             self._submit(_Issue(key, tuple(group)))
 
     def _submit_ci_group(self, group: list[dict[str, Any]]) -> None:
-        if not any(e.get("name") for e in group):
+        names = tuple(dict.fromkeys(str(e["name"]) for e in group if e.get("name")))
+        if not names:
             return
-        key, names, test_ids, row = streaming_patches._ci_group_spec(self._cfg.iteration, group)
         with self._lock:
-            existing = next((self._claimed_tests[tid] for tid in test_ids if tid in self._claimed_tests), None)
+            existing, dispatch = streaming_patches._match_claimed_ci_group(group, self._claimed_tests)
             if existing is not None:
                 existing.check_names = tuple(dict.fromkeys((*existing.check_names, *names)))
-                for tid in test_ids:
-                    self._claimed_tests[tid] = existing
                 self._cfg.context.log(
                     f"[Review Loop] Grouped CI check(s) {', '.join(names)} with resolver {existing.issue_key}."
                 )
-                return
-            issue = _Issue(key, (row,), names[0], check_names=names)
-            if self._enqueue_unlocked(issue):
-                for tid in test_ids:
-                    self._claimed_tests[tid] = issue
+            elif dispatch:
+                key, d_names, test_ids, row = streaming_patches._ci_group_spec(self._cfg.iteration, dispatch)
+                issue = _Issue(key, (row,), d_names[0], check_names=d_names)
+                if self._enqueue_unlocked(issue):
+                    self._claimed_tests.update(dict.fromkeys(test_ids, issue))
 
     def _rerun_noise(self, entry: Mapping[str, Any]) -> None:
         run_id = str(entry.get("run_id") or "")

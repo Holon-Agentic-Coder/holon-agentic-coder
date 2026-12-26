@@ -449,3 +449,125 @@ def test_ci_checks_group_by_failing_tests_within_batch_and_across_polls(tmp_path
     assert any(TEST_B in s and "other-suite" in s for s in dispatched)
     assert set(resolved) == {"unit", "Workspace survival", "late-survival", "other-suite"}
     assert unseen == ()
+
+
+def test_ledger_only_commit_preserves_no_code_streak_and_halts_on_second_round(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    ledger = tmp_path / "executions.jsonl"
+    mixed = _status(_check("Unit", "fail", "101"), _check("Lint", "pending", "102"))
+    settled = _status(_check("Unit", "fail", "101"), _check("Lint", "pass", "102"))
+    f1 = _finding("FIND-1", "alpha.py")
+
+    def r1_resolver(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        sha = _commit_file(worktree, "alpha.py", "VAL = 2\n")
+        return ResolverOutcome(dispositions=(_disp(findings[0], "applied", sha),), head_sha=sha)
+
+    from sandbox_executor.flow.review import streaming_dispatch
+
+    monkeypatch.setattr(
+        streaming_dispatch,
+        "_consolidated_tree_verifier",
+        lambda _ctx, _rows: lambda _tree: _ConsolidatedTreeVerdict(False, False, "uv run task lint", "lint fail"),
+    )
+    state = _ReviewLoopState.create(1, 5, False, review_target="feature/drop")
+    state.iteration = 1
+    state.resolved_target = _target(base_sha)
+    state.last_ci_status = mixed
+    rt = _make_runtime(repo, ledger, _ci_inputs(lambda: settled), r1_resolver, state)
+
+    assert _run_streaming_pass(rt, state, [f1]) is True
+
+    ledger_sha = _commit_file(str(repo), "holon-knowledge/ledger/executions.jsonl", '{"action_id":"ACT-1"}\n', "ledger")
+    assert ledger_sha != base_sha
+    state.iteration = 2
+    state.resolved_target = _target(ledger_sha)
+    state.last_ci_status = mixed
+    assert _run_streaming_pass(rt, state, [f1]) is False
+
+    def single_no_code(*, findings: list[FindingRow], **_kwargs: Any) -> ResolverOutcome:
+        return ResolverOutcome(dispositions=tuple(_disp(f, "open") for f in findings), head_sha=ledger_sha)
+
+    rt.run_resolver_fn = single_no_code
+    continued = _run_resolver_step(
+        rt, state, review_adjudication.Adjudication(actionable=(f1,)), False, lambda *_a: "fp"
+    )
+    assert continued is False
+    assert state.resolver_error is not None
+    assert "uv run task lint" in state.resolver_error
+    assert "single resolver on branch committed no code" in state.resolver_error
+
+
+def test_multiple_dropped_ci_groups_all_stay_in_carried_rows(tmp_path: Path, monkeypatch: Any) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n", "beta.py": "VAL = 1\n"})
+    ledger = tmp_path / "executions.jsonl"
+    mixed = _status(
+        _check("unit", "fail", "101"), _check("other-suite", "fail", "102"), _check("Lint", "pending", "103")
+    )
+    settled = _status(
+        _check("unit", "fail", "101"), _check("other-suite", "fail", "102"), _check("Lint", "pass", "103")
+    )
+
+    def resolver_fn(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        row = findings[0]
+        target_file = "alpha.py" if TEST_A in row.summary else "beta.py"
+        sha = _commit_file(worktree, target_file, "VAL = 2\n")
+        return ResolverOutcome(dispositions=(_disp(row, "applied", sha),), head_sha=sha)
+
+    from sandbox_executor.flow.review import streaming_dispatch
+
+    monkeypatch.setattr(
+        streaming_dispatch,
+        "_consolidated_tree_verifier",
+        lambda _ctx, _rows: lambda _tree: _ConsolidatedTreeVerdict(False, False, "uv run task lint", "lint fail"),
+    )
+    state = _ReviewLoopState.create(1, 5, False, review_target="feature/drop")
+    state.iteration = 1
+    state.resolved_target = _target(base_sha)
+    state.last_ci_status = mixed
+    logs = {"unit": LOG_A, "other-suite": LOG_B}
+    rt = _make_runtime(repo, ledger, _ci_inputs(lambda: settled, logs=logs), resolver_fn, state)
+
+    assert _run_streaming_pass(rt, state, []) is True
+    summaries = [row.summary for row in state.carried_rows]
+    assert len(summaries) == 2
+    assert any("unit" in s and TEST_A in s for s in summaries)
+    assert any("other-suite" in s and TEST_B in s for s in summaries)
+    assert all("uv run task lint" in row.recommendation for row in state.carried_rows)
+
+
+def test_late_ci_check_with_additional_failing_test_dispatches_uncovered_test(tmp_path: Path) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n", "beta.py": "VAL = 1\n"})
+    poll1 = _status(_check("unit", "fail", "101"), _check("late-mixed", "pending", "102"))
+    poll2 = _status(_check("unit", "fail", "101"), _check("late-mixed", "fail", "102"))
+    polls = iter([poll2])
+    dispatched: list[str] = []
+
+    def resolver_fn(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        row = findings[0]
+        dispatched.append(row.summary)
+        target_file = "beta.py" if "late-mixed" in row.summary else "alpha.py"
+        sha = _commit_file(worktree, target_file, "VAL = 2\n")
+        return ResolverOutcome(dispositions=(_disp(row, "applied", sha),), head_sha=sha)
+
+    logs = {"unit": LOG_A, "late-mixed": f"{LOG_A}{LOG_B}"}
+    ctx = FlowContext(repo_dir=str(repo), execution_branch="feature/drop")
+    cfg = _StreamingConfig(
+        context=ctx,
+        target=_target(base_sha),
+        iteration=1,
+        ci_inputs=_ci_inputs(lambda: next(polls, poll2), logs=logs),
+        run_resolver_fn=resolver_fn,
+        verify_fn=lambda _tree: _ConsolidatedTreeVerdict(True, True),
+    )
+    outcome, _settled, _rerun, resolved, unseen = _StreamingCoordinator(cfg).run(poll1)
+
+    assert outcome.pushed is True and outcome.error is None
+    assert len(dispatched) == 2
+    assert any("unit" in s and f"failing tests: {TEST_A})" in s for s in dispatched)
+    assert any("late-mixed" in s and f"failing tests: {TEST_B})" in s for s in dispatched)
+    assert (repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 2\n"
+    assert (repo / "beta.py").read_text(encoding="utf-8") == "VAL = 2\n"
+    assert set(resolved) == {"unit", "late-mixed"}
+    assert unseen == ()

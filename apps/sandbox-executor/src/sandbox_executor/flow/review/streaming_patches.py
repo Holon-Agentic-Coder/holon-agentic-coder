@@ -5,7 +5,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sandbox_executor.flow.review import fixed_run_failures
+from sandbox_executor.flow.review import carried_findings, fixed_run_failures
 from sandbox_executor.git import run_git
 
 _PATCH_FAILED_RE = re.compile(r"^error:\s+patch failed:\s+(.+?):\d+", re.MULTILINE)
@@ -120,10 +120,28 @@ def _annotate_dropped_findings(findings: Sequence[Any], reason_text: str) -> tup
     return tuple(annotated)
 
 
+def _match_claimed_ci_group(
+    group: list[dict[str, Any]], claimed: Mapping[str, Any]
+) -> tuple[Any | None, list[dict[str, Any]]]:
+    all_ids = tuple(dict.fromkeys(tid for e in group for tid in _entry_test_ids(e)))
+    owners = {id(claimed[tid]): claimed[tid] for tid in all_ids if tid in claimed}
+    if all_ids and len(owners) == 1 and all(tid in claimed for tid in all_ids):
+        return next(iter(owners.values())), []
+    if not owners:
+        return None, group
+    filtered: list[dict[str, Any]] = []
+    for entry in group:
+        uncovered = [tid for tid in _entry_test_ids(entry) if tid not in claimed]
+        if uncovered:
+            filtered.append({**entry, "failing_test_ids": uncovered})
+    return None, filtered
+
+
 def _merge_dropped_carried(base_carried: Sequence[Any], dropped_findings: Sequence[Any]) -> list[Any]:
-    by_id = {row.id: row for row in dropped_findings}
-    merged = [by_id.pop(row.id, row) for row in base_carried]
-    merged.extend(by_id.values())
+    sig = carried_findings.finding_signature
+    by_sig = {sig(row.severity, row.path, row.line, row.summary): row for row in dropped_findings}
+    merged = [by_sig.pop(sig(row.severity, row.path, row.line, row.summary), row) for row in base_carried]
+    merged.extend(by_sig.values())
     return merged
 
 

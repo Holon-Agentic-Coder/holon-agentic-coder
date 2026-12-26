@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +12,12 @@ from sandbox_executor.entrypoint.test_failure_classify import RerunResult
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
-from sandbox_executor.flow.review import consolidated_verification, local_tests, targeted_local_tests
+from sandbox_executor.flow.review import (
+    consolidated_verification,
+    local_tests,
+    streaming_dispatch,
+    targeted_local_tests,
+)
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
 from sandbox_executor.flow.review.git_identity import _review_git_env
@@ -22,7 +29,12 @@ from sandbox_executor.flow.review.streaming_consolidation import (
 )
 from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch
-from sandbox_executor.flow.review.streaming_singles import _single_patch_verifier
+from sandbox_executor.flow.review.streaming_landing import _existing_test_ids_in_tree, _test_id_exists_in_tree
+from sandbox_executor.flow.review.streaming_singles import (
+    _single_patch_verifier,
+    _SingleTryContext,
+    _try_patches_singly,
+)
 from sandbox_executor.git import run_git
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
@@ -340,3 +352,425 @@ def test_single_resolver_partial_land_logs_ledgers_and_annotates_mixed_applied_a
     carried_by_id = {row.id: row for row in state.carried_rows}
     assert "mixed applied and open" in carried_by_id["FIND-SHARED-1"].recommendation
     assert "mixed applied and open" in carried_by_id["FIND-SHARED-2"].recommendation
+
+
+def _run_real_pytest(cwd: str, targets: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
+    cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", f"--rootdir={cwd}", "-rfE", *targets]
+    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False, timeout=60.0)
+
+
+def _wire_real_pytest(
+    monkeypatch: pytest.MonkeyPatch,
+    targets_for_named: Callable[[list[str]], tuple[str, ...]],
+) -> None:
+    monkeypatch.setattr(
+        consolidated_verification,
+        "_runner",
+        lambda args, **_kw: subprocess.CompletedProcess(list(args), 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(local_tests, "changed_paths_since_merge_base", lambda _tree, _ref: frozenset())
+
+    def measure_real(tree: str, **kwargs: Any) -> TestMeasurement:
+        _changed, named = kwargs["targeted"]
+        targets = targets_for_named(list(named))
+        if not targets:
+            return TestMeasurement(1.0, 0, 0, 0, 0, None, "", mode="targeted", seconds=0.05)
+        res = _run_real_pytest(tree, targets)
+        output = f"{res.stdout}\n{res.stderr}".strip()
+        rate = 1.0 if res.returncode == 0 else 0.0
+        return TestMeasurement(
+            rate,
+            1 if res.returncode == 0 else 0,
+            0 if res.returncode == 0 else 1,
+            0,
+            res.returncode,
+            None,
+            output,
+            mode="targeted",
+            seconds=0.1,
+        )
+
+    def rerun_real(ids: tuple[str, ...], _env: Any, cwd: str) -> RerunResult:
+        res = _run_real_pytest(cwd, ids)
+        output = f"{res.stdout}\n{res.stderr}".strip()
+        return RerunResult(res.returncode == 0, ids if res.returncode != 0 else (), True, output, res.returncode, 0.1)
+
+    monkeypatch.setattr(local_tests, "run_measurement", measure_real)
+    monkeypatch.setattr(local_tests, "run_failing_ids", rerun_real)
+
+
+def _run_real_pytest_streaming(
+    repo: Path,
+    base_sha: str,
+    edits: Mapping[str, tuple[str, str]],
+    finding_specs: list[tuple[str, str]],
+    combined_targets: tuple[str, ...],
+) -> tuple[ResolverOutcome, _StreamingCoordinator]:
+    env = _review_git_env(os.environ)
+
+    def resolve(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        row = findings[0]
+        rel, content = edits[row.id]
+        path = Path(worktree) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        run_git(["add", rel], cwd=worktree)
+        run_git(["commit", "-m", f"fix {row.id}"], cwd=worktree, env=env)
+        sha = run_git(["rev-parse", "HEAD"], cwd=worktree).stdout.strip()
+        disp = FindingDisposition(
+            row.id, row.severity, row.path, row.line, row.summary, disposition="applied", commit_sha=sha
+        )
+        return ResolverOutcome(dispositions=(disp,), head_sha=sha)
+
+    def verify_initial(tree: str) -> _ConsolidatedTreeVerdict:
+        res = _run_real_pytest(tree, combined_targets)
+        output = f"{res.stdout}\n{res.stderr}".strip()
+        return _ConsolidatedTreeVerdict(
+            True, res.returncode == 0, "" if res.returncode == 0 else "targeted tests", output
+        )
+
+    ci_inputs = CiInspectionInputs(
+        repo_dir=str(repo),
+        review_target="feature/singles",
+        proxy_env={},
+        github=None,
+        test_gate=None,
+        ci_policy=CiWaitPolicy(60.0, 1.0, clock=lambda: 0.0, sleep=lambda _s: None),
+        probe_ci=lambda: {"source": "github_cli", "total": 0, "passed": 0, "failed": 0, "pending": 0, "checks": []},
+        wait_registration=lambda *_a, **_k: None,
+        pr_allowed=True,
+        ci_registration_timeout=None,
+        ci_poll_interval=1.0,
+        clock=lambda: 0.0,
+        sleep=lambda _s: None,
+    )
+    ctx = FlowContext(
+        repo_dir=str(repo), target_worktree=str(repo), execution_branch="feature/singles", targeted_review_tests=True
+    )
+    target = ReviewTarget(raw="feature/singles", head_branch="feature/singles", head_sha=base_sha, base_branch="main")
+    cfg = _StreamingConfig(
+        context=ctx,
+        target=target,
+        iteration=1,
+        ci_inputs=ci_inputs,
+        run_resolver_fn=resolve,
+        push_fn=lambda *_a: (True, None),
+        verify_fn=verify_initial,
+        review_target="feature/singles",
+    )
+    coord = _StreamingCoordinator(cfg)
+    findings = [FindingRow(fid, "important", rel, 1, (), f"fix {fid}", f"update {rel}") for fid, rel in finding_specs]
+    outcome, *_rest = coord.run({"source": "github_cli", "checks": []}, findings)
+    return outcome, coord
+
+
+def test_collect_only_inherited_test_method_drops_breaker_and_lands_selector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_repo(
+        tmp_path,
+        {
+            "app.py": "VAL = 1\n",
+            "helper.py": "H = 1\n",
+            "tests/test_inherited.py": (
+                "import app\n\n"
+                "class BaseSuite:\n"
+                "    def test_inherited(self):\n"
+                "        assert app.VAL == 1\n\n"
+                "class TestChild(BaseSuite):\n"
+                "    pass\n"
+            ),
+        },
+    )
+    _wire_real_pytest(monkeypatch, lambda named: ("tests/test_inherited.py",) if "helper.py" in named else ())
+    outcome, coord = _run_real_pytest_streaming(
+        repo,
+        base_sha,
+        {"F1": ("app.py", "VAL = 0\n"), "F2": ("helper.py", "H = 2\n")},
+        [("F1", "app.py"), ("F2", "helper.py")],
+        ("tests/test_inherited.py",),
+    )
+
+    assert outcome.pushed is True and outcome.error is None
+    assert (repo / "app.py").read_text(encoding="utf-8") == "VAL = 1\n"
+    assert (repo / "helper.py").read_text(encoding="utf-8") == "H = 2\n"
+    assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)
+
+
+def test_collect_only_added_failing_param_case_drops_only_patch_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_repo(
+        tmp_path,
+        {
+            "b.py": "B = 1\n",
+            "c.py": "C = 1\n",
+            "tests/test_params.py": (
+                "import pytest\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_positive(x):\n    assert x > 0\n"
+            ),
+        },
+    )
+    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_params.py",))
+    outcome, coord = _run_real_pytest_streaming(
+        repo,
+        base_sha,
+        {
+            "F1": (
+                "tests/test_params.py",
+                "import pytest\n\n@pytest.mark.parametrize('x', [1, 2, -1])\ndef test_positive(x):\n    assert x > 0\n",
+            ),
+            "F2": ("b.py", "B = 2\n"),
+            "F3": ("c.py", "C = 2\n"),
+        },
+        [("F1", "tests/test_params.py"), ("F2", "b.py"), ("F3", "c.py")],
+        ("tests/test_params.py",),
+    )
+
+    assert outcome.pushed is True and outcome.error is None
+    assert "-1" not in (repo / "tests/test_params.py").read_text(encoding="utf-8")
+    assert (repo / "b.py").read_text(encoding="utf-8") == "B = 2\n"
+    assert (repo / "c.py").read_text(encoding="utf-8") == "C = 2\n"
+    assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)
+
+
+def test_collect_only_renamed_test_drops_only_patch_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, base_sha = _init_repo(
+        tmp_path,
+        {"b.py": "B = 1\n", "tests/test_rename.py": "def test_old_name():\n    assert True\n"},
+    )
+    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_rename.py",))
+    outcome, coord = _run_real_pytest_streaming(
+        repo,
+        base_sha,
+        {
+            "F1": ("tests/test_rename.py", "def test_new_name():\n    assert False\n"),
+            "F2": ("b.py", "B = 2\n"),
+        },
+        [("F1", "tests/test_rename.py"), ("F2", "b.py")],
+        ("tests/test_rename.py",),
+    )
+
+    assert outcome.pushed is True and outcome.error is None
+    text = (repo / "tests/test_rename.py").read_text(encoding="utf-8")
+    assert "test_old_name" in text and "test_new_name" not in text
+    assert (repo / "b.py").read_text(encoding="utf-8") == "B = 2\n"
+    assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)
+
+
+def test_collect_only_nested_class_test_drops_breaker_and_lands_selector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_repo(
+        tmp_path,
+        {
+            "app.py": "VAL = 1\n",
+            "helper.py": "H = 1\n",
+            "tests/test_nested.py": (
+                "import app\n\n"
+                "class TestOuter:\n"
+                "    class TestInner:\n"
+                "        def test_nested(self):\n"
+                "            assert app.VAL == 1\n"
+            ),
+        },
+    )
+    _wire_real_pytest(monkeypatch, lambda named: ("tests/test_nested.py",) if "helper.py" in named else ())
+    outcome, coord = _run_real_pytest_streaming(
+        repo,
+        base_sha,
+        {"F1": ("app.py", "VAL = 0\n"), "F2": ("helper.py", "H = 2\n")},
+        [("F1", "app.py"), ("F2", "helper.py")],
+        ("tests/test_nested.py",),
+    )
+
+    assert outcome.pushed is True and outcome.error is None
+    assert (repo / "app.py").read_text(encoding="utf-8") == "VAL = 1\n"
+    assert (repo / "helper.py").read_text(encoding="utf-8") == "H = 2\n"
+    assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)
+
+
+def test_collect_only_fixture_parametrised_test_drops_only_patch_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_repo(
+        tmp_path,
+        {
+            "b.py": "B = 1\n",
+            "tests/test_fixture_param.py": (
+                "import pytest\n\n"
+                "@pytest.fixture(params=[1, 2])\n"
+                "def item(request):\n"
+                "    return request.param\n\n"
+                "def test_item_positive(item):\n"
+                "    assert item > 0\n"
+            ),
+        },
+    )
+    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_fixture_param.py",))
+    outcome, coord = _run_real_pytest_streaming(
+        repo,
+        base_sha,
+        {
+            "F1": (
+                "tests/test_fixture_param.py",
+                "import pytest\n\n"
+                "@pytest.fixture(params=[1, 2, -1])\n"
+                "def item(request):\n"
+                "    return request.param\n\n"
+                "def test_item_positive(item):\n"
+                "    assert item > 0\n",
+            ),
+            "F2": ("b.py", "B = 2\n"),
+        },
+        [("F1", "tests/test_fixture_param.py"), ("F2", "b.py")],
+        ("tests/test_fixture_param.py",),
+    )
+
+    assert outcome.pushed is True and outcome.error is None
+    assert "-1" not in (repo / "tests/test_fixture_param.py").read_text(encoding="utf-8")
+    assert (repo / "b.py").read_text(encoding="utf-8") == "B = 2\n"
+    assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)
+
+
+def test_collect_only_broken_import_fails_patch_and_lands_good_patch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_repo(
+        tmp_path,
+        {"b.py": "B = 1\n", "tests/test_imp.py": "def test_ok():\n    assert True\n"},
+    )
+    broken_tree = tmp_path / "broken_import"
+    (broken_tree / "tests").mkdir(parents=True)
+    (broken_tree / "tests/test_imp.py").write_text(
+        "import nonexistent_module_xyz_12345\n\ndef test_ok():\n    assert True\n", encoding="utf-8"
+    )
+    assert _test_id_exists_in_tree(str(broken_tree), "tests/test_imp.py::test_ok") is True
+
+    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_imp.py",))
+    outcome, coord = _run_real_pytest_streaming(
+        repo,
+        base_sha,
+        {
+            "F1": (
+                "tests/test_imp.py",
+                "import nonexistent_module_xyz_12345\n\ndef test_ok():\n    assert True\n",
+            ),
+            "F2": ("b.py", "B = 2\n"),
+        },
+        [("F1", "tests/test_imp.py"), ("F2", "b.py")],
+        ("tests/test_imp.py",),
+    )
+
+    assert outcome.pushed is True and outcome.error is None
+    assert "nonexistent_module_xyz_12345" not in (repo / "tests/test_imp.py").read_text(encoding="utf-8")
+    assert (repo / "b.py").read_text(encoding="utf-8") == "B = 2\n"
+    assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)
+
+
+def test_guard_production_path_drops_uncommitted_edit_when_allow_legacy_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"a.py": "A = 1\n"})
+    finding = FindingRow("FIND-A", "important", "a.py", 1, (), "fix a", "update a")
+
+    def fake_resolver_pass(worker_ctx: FlowContext, target: ReviewTarget, *_args: Any) -> ResolverOutcome:
+        (Path(worker_ctx.target_worktree) / "a.py").write_text("A = 2\n", encoding="utf-8")
+        disp = FindingDisposition(
+            finding.id, finding.severity, finding.path, finding.line, finding.summary, disposition="applied"
+        )
+        return ResolverOutcome(dispositions=(disp,), head_sha=target.head_sha, pushed=False)
+
+    monkeypatch.setattr(streaming_dispatch, "_run_resolver_pass", fake_resolver_pass)
+    ci_inputs = CiInspectionInputs(
+        repo_dir=str(repo),
+        review_target="feature/singles",
+        proxy_env={},
+        github=None,
+        test_gate=None,
+        ci_policy=CiWaitPolicy(60.0, 1.0, clock=lambda: 0.0, sleep=lambda _s: None),
+        probe_ci=lambda: {"source": "github_cli", "total": 0, "passed": 0, "failed": 0, "pending": 0, "checks": []},
+        wait_registration=lambda *_a, **_k: None,
+        pr_allowed=True,
+        ci_registration_timeout=None,
+        ci_poll_interval=1.0,
+        clock=lambda: 0.0,
+        sleep=lambda _s: None,
+    )
+    ctx = FlowContext(repo_dir=str(repo), target_worktree=str(repo), execution_branch="feature/singles")
+    target = ReviewTarget(raw="feature/singles", head_branch="feature/singles", head_sha=base_sha, base_branch="main")
+    cfg = _StreamingConfig(
+        context=ctx,
+        target=target,
+        iteration=1,
+        ci_inputs=ci_inputs,
+        run_resolver_fn=None,
+        push_fn=lambda *_a: (True, None),
+        verify_fn=lambda _tree: _ConsolidatedTreeVerdict(True, True),
+        review_target="feature/singles",
+    )
+    coord = _StreamingCoordinator(cfg)
+    outcome, *_rest = coord.run({"source": "github_cli", "checks": []}, [finding])
+
+    assert outcome.pushed is False
+    assert (repo / "a.py").read_text(encoding="utf-8") == "A = 1\n"
+    assert len(coord.dropped_patches) == 1
+    assert coord.dropped_patches[0].reason == "empty"
+    assert coord.dropped_patches[0].finding_ids == ("FIND-A",)
+
+
+def test_guard_conflict_inside_single_tries_is_recorded(tmp_path: Path) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"a.py": "A = 1\n", "b.py": "B = 1\n"})
+    patches = [
+        ("issue-1", _patch_for("a.py", "A = 1", "A = 2")),
+        ("issue-2", _patch_for("a.py", "A = 1", "A = 3")),
+        ("issue-3", _patch_for("b.py", "B = 1", "B = 2")),
+    ]
+    ctx = _SingleTryContext(
+        worktree=str(repo),
+        expected=base_sha,
+        finding_ids_by_key={"issue-1": ("FIND-1",), "issue-2": ("FIND-2",), "issue-3": ("FIND-3",)},
+        single_verify=lambda _k, _wt: _ConsolidatedTreeVerdict(True, True),
+        message_for=lambda keys: f"accepted: {', '.join(keys)}",
+        combined_verify=None,
+    )
+    new_sha, applied, drops, error, _verdict = _try_patches_singly(ctx, patches)
+
+    assert error is None and new_sha != base_sha
+    assert applied == ("issue-1", "issue-3")
+    assert (repo / "a.py").read_text(encoding="utf-8") == "A = 2\n"
+    assert (repo / "b.py").read_text(encoding="utf-8") == "B = 2\n"
+    assert len(drops) == 1
+    assert drops[0].issue_key == "issue-2"
+    assert drops[0].reason == "conflict"
+    assert drops[0].finding_ids == ("FIND-2",)
+    assert drops[0].paths == ("a.py",)
+
+
+def test_guard_syntax_error_not_counted_as_test_absent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, base_sha = _init_repo(
+        tmp_path,
+        {"b.py": "B = 1\n", "tests/test_syn.py": "def test_ok():\n    assert True\n"},
+    )
+    broken_tree = tmp_path / "syntax_broken"
+    (broken_tree / "tests").mkdir(parents=True)
+    (broken_tree / "tests/test_syn.py").write_text("def test_ok(:\n    assert True\n", encoding="utf-8")
+    assert _test_id_exists_in_tree(str(broken_tree), "tests/test_syn.py::test_ok") is True
+    assert _existing_test_ids_in_tree(str(broken_tree), ("tests/test_syn.py::test_ok",)) == (
+        "tests/test_syn.py::test_ok",
+    )
+
+    _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_syn.py",))
+    outcome, coord = _run_real_pytest_streaming(
+        repo,
+        base_sha,
+        {"F1": ("tests/test_syn.py", "def test_ok(:\n    assert True\n"), "F2": ("b.py", "B = 2\n")},
+        [("F1", "tests/test_syn.py"), ("F2", "b.py")],
+        ("tests/test_syn.py",),
+    )
+
+    assert outcome.pushed is True and outcome.error is None
+    assert "def test_ok():" in (repo / "tests/test_syn.py").read_text(encoding="utf-8")
+    assert (repo / "b.py").read_text(encoding="utf-8") == "B = 2\n"
+    assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)

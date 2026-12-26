@@ -207,7 +207,12 @@ def _verify_and_isolate_combined(
     surviving, surv_snap, iso_drops, surv_verdict, saw_incomplete = _isolate_combined_culprits(
         iso, kept, final_verdict, round_failed_ids
     )
-    if (not surviving or surv_verdict is None) and saw_incomplete and baseline.fixed_files:
+    if (
+        (not surviving or surv_verdict is None)
+        and saw_incomplete
+        and baseline.fixed_files
+        and not _is_full_suite_verdict(ctx.initial_verdict)
+    ):
         sha, keys, buildup_drops, err, verdict = _build_up_patches(ctx, kept, baseline.snapshot, baseline.fixed_files)
         return sha, keys, (*drops, *buildup_drops), err, verdict
     drops.extend(iso_drops)
@@ -288,7 +293,12 @@ def _try_patches_singly(
         return early
     round_failed_ids = set(_failed_test_ids(ctx.initial_verdict)) if ctx.initial_verdict is not None else set()
     baseline, base_verdict = _base_tree_baseline(ctx, base_snapshot, round_failed_ids, fixed_files)
-    if fixed_files and base_verdict is not None and _failing_ids_incomplete(base_verdict):
+    if (
+        fixed_files
+        and not _is_full_suite_verdict(ctx.initial_verdict)
+        and base_verdict is not None
+        and _failing_ids_incomplete(base_verdict)
+    ):
         return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files, base_verdict)
     accepted, accepted_verdicts, drops, last_failure = _run_single_tries_loop(
         ctx, applied_patches, base_snapshot, baseline, round_failed_ids

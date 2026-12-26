@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.flow.github.stage5_test_failure import (
+    _MAX_RECORDED_IDS,
     _UNIT_TEST_MARKER_SELECTION,
-    MAX_RECORDED_IDS,
     _failed_test_ids_from_output,
     _run_targeted_selection,
     _select_targeted_tests,
@@ -73,7 +73,7 @@ def _failing_ids_incomplete(verdict: _ConsolidatedTreeVerdict) -> bool:
     if verdict.tests_passed or _is_lint_verdict(verdict):
         return False
     ids = _failed_test_ids(verdict)
-    if not ids or len(ids) >= MAX_RECORDED_IDS:
+    if not ids or len(ids) >= _MAX_RECORDED_IDS:
         return True
     tail = verdict.output_tail or ""
     reported = _reported_failure_count(tail)

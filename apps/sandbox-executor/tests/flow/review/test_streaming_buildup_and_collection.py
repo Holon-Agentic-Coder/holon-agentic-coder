@@ -29,7 +29,12 @@ from sandbox_executor.flow.review.streaming_landing import (
     _measure_lint_and_targeted,
     _resolve_extra_ids,
 )
-from sandbox_executor.flow.review.streaming_singles import _BaseBaseline, _single_try_passes
+from sandbox_executor.flow.review.streaming_singles import (
+    _BaseBaseline,
+    _single_try_passes,
+    _SingleTryContext,
+    _verify_and_isolate_combined,
+)
 from sandbox_executor.git import run_git
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
@@ -517,3 +522,46 @@ def test_incomplete_failing_ids_not_accepted_or_mislabeled_as_preexisting() -> N
     assert _single_try_passes(verdict, baseline, True, round_ids) is False
     assert _failure_drop_detail(verdict, base_ids) == tail
     assert _failure_drop_detail(verdict, base_ids) != _ALREADY_FAILING_REASON
+
+
+def test_verify_and_isolate_combined_skips_buildup_for_full_suite_initial_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_real_repo(
+        tmp_path,
+        monkeypatch,
+        {
+            "mod1.py": "V = 1\n",
+            "tests/test_mod1.py": "import mod1\n\ndef test_mod1():\n    assert mod1.V >= 1\n",
+            "tests/test_unselected.py": "import mod1\n\ndef test_unselected():\n    assert mod1.V == 1\n",
+        },
+    )
+    base_snapshot = run_git(["rev-parse", "HEAD^{tree}"], cwd=str(repo)).stdout.strip()
+    (repo / "mod1.py").write_text("V = 2\n", encoding="utf-8")
+    patch_text = run_git(["diff"], cwd=str(repo)).stdout
+    run_git(["checkout", "--", "mod1.py"], cwd=str(repo))
+
+    incomplete_tail = "…\nFAILED tests/test_unselected.py::test_unselected\n2 failed in 0.1s"
+    initial = _ConsolidatedTreeVerdict(
+        True, False, "uv run task test", "FAILED tests/test_unselected.py::test_unselected", test_mode="full"
+    )
+    ctx = _SingleTryContext(
+        worktree=str(repo),
+        expected=base_sha,
+        finding_ids_by_key={"k1": ("F1",)},
+        single_verify=lambda _k, _wt: _ConsolidatedTreeVerdict(True, True),
+        message_for=lambda keys: f"apply {','.join(keys)}",
+        combined_verify=lambda _wt, _extra: _ConsolidatedTreeVerdict(True, False, "targeted tests", incomplete_tail),
+        initial_verdict=initial,
+    )
+    baseline = _BaseBaseline(snapshot=base_snapshot, fixed_files=("tests/test_mod1.py",))
+    sha, keys, drops, err, verdict = _verify_and_isolate_combined(
+        ctx, [("k1", patch_text)], [], baseline, {"tests/test_unselected.py::test_unselected"}
+    )
+
+    assert sha == base_sha
+    assert keys == ()
+    assert verdict is None
+    assert err is not None
+    assert len(drops) == 1 and drops[0].finding_ids == ("F1",)
+    assert run_git(["rev-parse", "HEAD"], cwd=str(repo)).stdout.strip() == base_sha

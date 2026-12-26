@@ -21,9 +21,9 @@ class _PlanCorrectionFacts:
 
 def _effective_touch_set_at(rt: _LoopRuntime, head_sha: str) -> TouchSet | None:
     # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
-    from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
+    from sandbox_executor.flow.stages.touch_set_guard import _advisory_touch_set
 
-    return _resolve_effective_touch_set(rt.context, head_ref=head_sha or None)
+    return _advisory_touch_set(rt.context, head_ref=head_sha or None)
 
 
 def _plan_rows_of_both_branches(repo_dir: str, ledger_ref: str, plan_branch: str) -> list[dict[str, Any]]:

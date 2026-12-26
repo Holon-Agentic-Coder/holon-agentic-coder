@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -15,10 +16,11 @@ from sandbox_executor.flow.stages.plan_scope_guard import (
     _out_of_scope_touch_set_paths,
 )
 from sandbox_executor.flow.stages.plan_support import _synthesize_fast_path_metrics
+from sandbox_executor.flow.trusted_widenings import _read_plan_record
 from sandbox_executor.git import run_git
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.ledger import read_merged_rows, validate_ledger_file_unique_ids
-from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
+from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file, split_plan_branch
 
 from tests.flow.helpers import FakeRoleAgents, _dispatch_context, _git
 
@@ -264,3 +266,19 @@ class TestPlanStageIntegration:
         result = run_plan_stage(context)
         assert result.status is StageStatus.SUCCESS
         assert agents.roles().count("planner") == 1
+
+    def test_the_accepted_fast_path_plan_records_its_touch_set_on_the_host(self, flow_repos, tmp_path):
+        context, _agents = self._planning_flow(flow_repos, tmp_path)
+        result = run_plan_stage(context)
+        assert result.status is StageStatus.SUCCESS
+        record = _read_plan_record(context.target_worktree, split_plan_branch(str(context.plan_branch))[1])
+        assert record is not None and record.accepted
+        assert record.widened == ()
+
+    def test_a_refused_planner_plan_records_no_touch_set(self, flow_repos, tmp_path):
+        context, _agents = self._planning_flow(flow_repos, tmp_path, "I-slow/_", fast_plan=False)
+        context.intent_data["scope"] = ["docs/x.md"]
+        result = run_plan_stage(context)
+        assert result.status is StageStatus.FAILED
+        trust_dir = Path(os.environ["HOME"]) / ".holon" / "flow-trust"
+        assert not trust_dir.exists() or [name for name in os.listdir(trust_dir) if name.endswith(".json")] == []

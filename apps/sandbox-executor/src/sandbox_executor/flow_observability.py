@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor import agy_tool_arguments as _agy_args
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
 from sandbox_executor.turn_streams import TOOL_CALL_ROW, tool_call_fields, tool_fields
 
@@ -99,14 +100,6 @@ def _seq(val: Any) -> Sequence[Any]:
     return val if isinstance(val, Sequence) and not isinstance(val, (str, bytes, bytearray)) else ()
 
 
-def _extract_files(m: Mapping[str, Any]) -> list[str]:
-    items = [m.get(k) for k in ("path", "file_path", "target_file", "filename")]
-    raw = m.get("files") or m.get("paths") or m.get("changes")
-    seq = (raw,) if isinstance(raw, (str, Mapping)) else _seq(raw)
-    items.extend(x.get("path") if isinstance(x, Mapping) else x for x in seq)
-    return list(dict.fromkeys(c for c in items if isinstance(c, str) and c.strip()))
-
-
 def _lines_changed(m: Mapping[str, Any]) -> int | str:
     if (explicit := _as_int(m.get("lines_changed"))) is not None:
         return explicit
@@ -178,12 +171,13 @@ def _model_wait(events: Sequence[Mapping[str, Any]]) -> float | str:
 def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
     comb = tool_fields(raw, extra)
     name = str(comb.get("tool_name") or comb.get("name") or comb.get("type") or "shell")
-    cmd, dur = str(comb.get("command") or comb.get("cmd") or ""), _duration(comb)
+    cmd, dur = _agy_args.extract_tool_command(raw, extra), _duration(comb)
     return {
         "kind": classify_tool_kind(name, cmd),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
         **tool_call_fields(raw, cmd),
-        "files": _extract_files(comb),
+        "files": _agy_args.extract_tool_files(raw, extra),
+        "argument_keys": _agy_args.extract_argument_keys(raw),
         "_lines": _lines_changed(comb),
         "_passed": _passed(comb),
     }
@@ -206,12 +200,6 @@ def _collect_claude(ev: Mapping[str, Any], calls: dict[str, dict[str, Any]], out
                 e["_passed"] = p
 
 
-def _agy_key(step: Mapping[str, Any], fallback: int) -> str:
-    if not isinstance(idx := step.get("step_index"), bool) and isinstance(idx, int):
-        return str(idx)
-    return str(next((v for k in ("step_id", "call_id") if (v := step.get(k)) is not None and v != ""), fallback))
-
-
 def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     claude_calls, agy_calls, ordered = {}, {}, []
     for ev in events:
@@ -224,7 +212,10 @@ def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str,
         if ev.get("event") == "step_update":
             step = _map(ev.get("step_update"))
             if step.get("step_type") in _AGY_TOOLS or step.get("tool_name") or step.get("tool_info"):
-                agy_calls[_agy_key(step, len(agy_calls))] = _normalize_tool(step)
+                key = _agy_args.agy_step_key(step, len(agy_calls))
+                agy_calls[key] = _agy_args.merge_step_tool_call(
+                    agy_calls.get(key), _normalize_tool(step), classify_tool_kind
+                )
             continue
         _collect_claude(ev, claude_calls, ordered)
     return [*ordered, *agy_calls.values()]

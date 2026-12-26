@@ -45,8 +45,10 @@ def test_a_tool_that_is_not_a_command_tool_never_refuses_the_review(event: dict[
 
 @pytest.mark.parametrize("event", UNMEASURED_EVENTS)
 def test_a_command_tool_or_nameless_event_without_command_text_is_refused_as_unmeasured(event: dict[str, Any]) -> None:
+    (call,) = recorded_calls(event)
+    tool_label = call["tool"] or "unknown"
     reason = scoped_refusal(event)
-    assert reason is not None and reason.startswith(UNMEASURED_REFUSAL)
+    assert reason == f"{UNMEASURED_REFUSAL}: a command call carried no command (tool {tool_label}, argument keys: none)"
 
 
 @pytest.mark.parametrize(

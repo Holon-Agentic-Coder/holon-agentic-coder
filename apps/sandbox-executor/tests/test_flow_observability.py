@@ -359,7 +359,14 @@ def test_run_turn_records_observability_jsonl_without_changing_turn_result(tmp_p
     assert row["model"] == "claude-sonnet-4-6"
     assert row["wall_seconds"] == 2.5
     assert row["tool_calls"] == [
-        {"kind": "read", "tool": "read_file", "duration_seconds": 0.2, "command": "", "files": ["x.py"]}
+        {
+            "kind": "read",
+            "tool": "read_file",
+            "duration_seconds": 0.2,
+            "command": "",
+            "files": ["x.py"],
+            "argument_keys": ["path"],
+        }
     ]
 
 

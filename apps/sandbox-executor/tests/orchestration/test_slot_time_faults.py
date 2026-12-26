@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import errno
-import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -248,15 +247,7 @@ def test_f6_reboot_without_boot_id_and_larger_uptime_reports_true_36000s_outage(
     assert outage == pytest.approx(36_000.0, abs=LOOP_POLL_SECONDS)
 
 
-@pytest.mark.parametrize("fault_kind", ["clock_runtime", "read_oserror", "deep_observation", "huge_digits_log"])
-def test_f7_measuring_exceptions_log_traceback_do_not_stop_loop_and_read_as_incomplete(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    capsys: pytest.CaptureFixture[str],
-    fault_kind: str,
-) -> None:
-    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+def _inject_measuring_fault(loop: TableModeLoop, monkeypatch: pytest.MonkeyPatch, fault_kind: str) -> None:
     if fault_kind == "clock_runtime":
         calls = {"n": 0}
 
@@ -285,6 +276,18 @@ def test_f7_measuring_exceptions_log_traceback_do_not_stop_loop_and_read_as_inco
     else:
         loop.state_dir.mkdir(parents=True, exist_ok=True)
         (loop.state_dir / METRICS_FILE).write_text('{"x": ' + ("9" * 5000) + "}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("fault_kind", ["clock_runtime", "read_oserror", "deep_observation", "huge_digits_log"])
+def test_f7_measuring_exceptions_log_traceback_do_not_stop_loop_and_read_as_incomplete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    fault_kind: str,
+) -> None:
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    _inject_measuring_fault(loop, monkeypatch, fault_kind)
     with caplog.at_level(logging.ERROR):
         loop.run(4)
     if fault_kind in ("clock_runtime", "read_oserror"):

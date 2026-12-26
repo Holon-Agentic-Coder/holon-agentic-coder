@@ -5,12 +5,14 @@ import os
 import shlex
 import shutil
 import tempfile
+import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 from xml.etree import ElementTree
 
 from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, measurement_output
 from sandbox_executor.flow.review.background_rerun_checkout import _checkout_environment, _clean_checkout
+from sandbox_executor.flow.review.background_run_record import _summary_lines_disagree
 from sandbox_executor.flow.review.background_verdict import _ids_not_passed, _may_rerun, _passed, _result_facts
 
 FLAKY_PASSED = "flaky_passed"
@@ -20,9 +22,20 @@ _RECORD_DIR_PREFIX = "holon-background-rerun-record-"
 _RECORD_NAME = "result.xml"
 _NO_CHECKOUT_NAME = "no-checkout"
 _RUNNER_PASS_STATUS = 0
+_RUNNER_TIMEOUT_STATUS = 124
 _TOTALS_OF_CHILD_TAGS = {"failures": "failure", "errors": "error", "skipped": "skipped"}
 _CHILD_TAGS_OF_A_PASS = frozenset({"properties", "system-out", "system-err"})
 _CaseKey = tuple[str, str]
+
+
+@dataclasses.dataclass(frozen=True)
+class _UnrunRerunResult:
+    passed: bool = False
+    failing_ids: tuple[str, ...] = ()
+    ran: bool = False
+    output: str = ""
+    exit_code: int = 1
+    seconds: float | None = 0.0
 
 
 def judged_flaky_pass(measurement: Any) -> Any:
@@ -83,13 +96,31 @@ def _case_keys(failing_ids: tuple[str, ...], recorded: set[_CaseKey]) -> dict[st
     return matches[0] if len(matches) == 1 else None
 
 
-def _rerun_outcomes(failing_ids: tuple[str, ...], runner_status: Any, record_path: str) -> dict[str, bool]:
+def _rerun_outcomes(
+    failing_ids: tuple[str, ...],
+    runner_status: Any,
+    record_path: str,
+    output: str = "",
+    recorded_failures: Callable[[str], tuple[tuple[str, ...], Any]] | None = None,
+) -> dict[str, bool]:
     none_passed = dict.fromkeys(failing_ids, False)
     if type(runner_status) is not int or runner_status != _RUNNER_PASS_STATUS:
+        return none_passed
+    if output and _summary_lines_disagree(output):
+        return none_passed
+    if output and recorded_failures is not None and recorded_failures(output)[0]:
         return none_passed
     cases = _recorded_cases(record_path)
     keys = _case_keys(failing_ids, set(cases)) if cases else None
     return {test_id: cases[key] for test_id, key in keys.items()} if cases and keys else none_passed
+
+
+def _rerun_outcome_label(runner_status: Any, ran: bool, outcomes: Mapping[str, bool]) -> str:
+    if not ran:
+        return "timed_out" if runner_status == _RUNNER_TIMEOUT_STATUS else "unknown"
+    if outcomes and all(outcomes.values()):
+        return "passed"
+    return "timed_out" if runner_status == _RUNNER_TIMEOUT_STATUS else "failed"
 
 
 def _with_record_option(env: Mapping[str, str], record_path: str) -> dict[str, str]:
@@ -100,24 +131,53 @@ def _with_record_option(env: Mapping[str, str], record_path: str) -> dict[str, s
 class _CleanCheckoutReruns:
     def __init__(self, rerun_ids: Callable[..., Any], background: Any, evidence: list[dict[str, bool]]) -> None:
         self._rerun_ids = rerun_ids
+        self._background = background
         self._repo_dir = background.repo_dir
         self._commit = background.commit
         self._evidence = evidence
+        self._recorded_failures = getattr(getattr(background, "_suite", None), "recorded_failures", None)
+
+    def _record_end(
+        self, rerun_id: str, failing_ids: tuple[str, ...], not_passed: tuple[str, ...], outcome_label: str
+    ) -> None:
+        if (on_end := getattr(self._background, "on_rerun_end", None)) is not None:
+            on_end(rerun_id, {"failing_ids": failing_ids, "not_passed": not_passed, "outcome": outcome_label})
+        if not_passed and (rerun_failed := getattr(self._background, "rerun_failed", None)) is not None:
+            rerun_failed(not_passed)
 
     def __call__(self, failing_ids: tuple[str, ...], env: Mapping[str, str]) -> Any:
+        rerun_id = uuid.uuid4().hex
+        if (on_start := getattr(self._background, "on_rerun_start", None)) is not None and not on_start(
+            rerun_id, failing_ids
+        ):
+            self._evidence.append(dict.fromkeys(failing_ids, False))
+            self._record_end(rerun_id, failing_ids, failing_ids, "unknown")
+            return _UnrunRerunResult(failing_ids=failing_ids)
         # why: a fresh directory per re-run, so the record of an earlier re-run is never read.
-        record_dir = tempfile.mkdtemp(prefix=_RECORD_DIR_PREFIX)
+        record_dir = os.path.realpath(tempfile.mkdtemp(prefix=_RECORD_DIR_PREFIX))
         record_path = os.path.join(record_dir, _RECORD_NAME)
+        outcomes = dict.fromkeys(failing_ids, False)
+        ran = False
+        outcome_label = "unknown"
+        completed = False
         try:
             with _clean_checkout(self._repo_dir, self._commit) as checkout:
                 # why: without a checkout nothing may run in the flow worktree; a missing directory starts no process.
                 directory = checkout or os.path.join(record_dir, _NO_CHECKOUT_NAME)
                 environment = _with_record_option(_checkout_environment(env, self._repo_dir, directory), record_path)
                 result = self._rerun_ids(failing_ids, environment, cwd=directory)
-                outcomes = _rerun_outcomes(failing_ids, result.exit_code, record_path)
+                ran = bool(checkout) and bool(result.ran)
+                if ran:
+                    outcomes = _rerun_outcomes(
+                        failing_ids, result.exit_code, record_path, result.output, self._recorded_failures
+                    )
+                outcome_label = _rerun_outcome_label(result.exit_code, ran, outcomes)
+                completed = True
         finally:
             shutil.rmtree(record_dir, ignore_errors=True)
-        ran = bool(checkout) and bool(result.ran)
+            if completed:
+                not_passed = tuple(test_id for test_id in failing_ids if outcomes.get(test_id) is not True)
+                self._record_end(rerun_id, failing_ids, not_passed, outcome_label)
         if ran:
             self._evidence.append(outcomes)
         return dataclasses.replace(result, ran=ran, passed=ran and bool(outcomes) and all(outcomes.values()))

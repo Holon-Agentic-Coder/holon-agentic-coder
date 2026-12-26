@@ -30,6 +30,7 @@ from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.stage_metrics import (
     ORCHESTRATOR_GAP_ROW,
     SLOT_IDLE_ROW,
+    SLOT_RUNNING_ROW,
     STAGE_ATTEMPT_ROW,
     StageMetricsLog,
 )
@@ -93,6 +94,14 @@ def attempt_intervals(state_dir: Path) -> list[tuple[str, float, float]]:
     ]
 
 
+def running_intervals(state_dir: Path) -> list[tuple[str, float, float, str]]:
+    return [
+        (row["slot_id"], row["started_at"], row["ended_at"], row["entry_id"])
+        for row in StageMetricsLog(state_dir / METRICS_FILE).rows()
+        if row["kind"] == SLOT_RUNNING_ROW
+    ]
+
+
 def orchestrator_gaps(state_dir: Path) -> list[tuple[float, float]]:
     return [
         (row["started_at"], row["ended_at"])
@@ -120,7 +129,8 @@ class RefusedChild:
 class TableModeLoop(SlotRig):
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launcher: FlowLauncher) -> None:
         super().__init__(tmp_path, [])
-        self.now = LOOP_START
+        self._now = LOOP_START
+        self.monotonic = LOOP_START
         self.launcher = launcher
         self.seams: dict[str, Any] = {}
         self.between_passes: list[Callable[[], None]] = []
@@ -131,6 +141,19 @@ class TableModeLoop(SlotRig):
         monkeypatch.setenv("HOME", "host-home-value")
         monkeypatch.setattr(watch_slots, "card_seams", self._card_seams)
         monkeypatch.setattr(watch_slots, "PushWakeListener", lambda repo=None: self)
+
+    @property
+    def now(self) -> float:
+        return self._now
+
+    @now.setter
+    def now(self, value: float) -> None:
+        delta = value - self._now
+        self._now = value
+        self.monotonic += delta
+
+    def step_wall_clock(self, delta: float) -> None:
+        self._now += delta
 
     def run(self, passes: int, *options: str) -> None:
         self._waits_left = passes - 1
@@ -179,6 +202,7 @@ class TableModeLoop(SlotRig):
         wired: dict[str, Any] = {
             "launcher": self.launcher,
             "now": lambda: self.now,
+            "monotonic": lambda: self.monotonic,
             "sleep": lambda seconds: None,
             "host_probe": lambda: HostReading(cpu_load=0.5, free_memory_mb=8_192.0),
             "read_open_pr_files": lambda: frozenset(),

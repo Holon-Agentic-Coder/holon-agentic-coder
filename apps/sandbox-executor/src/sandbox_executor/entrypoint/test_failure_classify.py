@@ -32,7 +32,7 @@ PYTEST_NO_TESTS_COLLECTED = 5
 PYTEST_USAGE_ERROR = 4
 # why: a selected id missing on the merged base means the test is new there, not failing, whatever the exit code.
 _PYTEST_NOT_FOUND = re.compile(r"^ERROR: not found: ", re.MULTILINE)
-_BASE_SNAPSHOT_PREFIX = re.compile(r"(?:/private)?/(?:tmp|var/folders)/[^/\s]*holon-test-base-[^/\s]*")
+_BASE_SNAPSHOT_PREFIX = re.compile(r"(?:/private)?/(?:tmp|var/folders)/(?:[^/\s]+/)*holon-test-base-[^/\s]*")
 # why: xdist start-up dominates for a handful of ids, and a serial run keeps each excerpt readable.
 RERUN_COMMAND = (
     "uv",

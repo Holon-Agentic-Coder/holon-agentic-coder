@@ -419,3 +419,31 @@ def test_failed_isolation_round_is_not_counted_across_a_resume(tmp_path: Path, m
     assert resumed["total_iterations"] == 1
     assert recorded_before_resume == set()
     assert _review_iterations(tmp_path) == {1}
+
+
+def test_copy_timeout_after_retries_reports_attempts_and_is_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    @contextmanager
+    def timed_out_copy(*_args: Any, **_kwargs: Any) -> Any:
+        raise TimeoutError("copy timed out after 3 attempts: Git command timed out after 300s: git fetch")
+        yield
+
+    monkeypatch.setattr(review_ensemble, "isolated_reviewer", timed_out_copy)
+    monkeypatch.setattr(review_ensemble, "_record", lambda _request, results, result: results.append(result))
+    request = ReviewRequest(str(tmp_path), "head", "main", "title", "body", "diff", 1)
+    slots = review_ensemble._ReviewerSlots(request, "fake-agent", "fake-model", {}, OnceSleeper(lambda _s: None))
+    results: list[Any] = []
+    for index in (1, 2, 3):
+        review_ensemble._record_isolated_reviewer(slots, str(tmp_path), results, index)
+
+    rt, state = _stub_round(results)
+    assert _handle_all_stall_round(rt, state) is True
+    assert state.iteration == 2
+    assert rt.counted_passes == 0
+    assert state.infra_error is not None
+    assert (
+        "3 of 3 reviewers could not get an isolated copy, so this round is not counted and the flow is resumable:"
+        in state.infra_error
+    )
+    assert "copy timed out after 3 attempts" in state.infra_error

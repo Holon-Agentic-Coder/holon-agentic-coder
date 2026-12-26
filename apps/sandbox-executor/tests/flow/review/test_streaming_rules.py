@@ -674,7 +674,12 @@ def test_m2_base_lint_red_allows_good_and_fix_patches_and_drops_test_breaker_wit
 ) -> None:
     repo, base_sha = _init_repo(
         tmp_path,
-        {"a.py": "A = 1\n", "b.py": "B = BAD_LINT\n", "c.py": "C = 1\n", "tests/test_c.py": "def test_c():\n    pass\n"},
+        {
+            "a.py": "A = 1\n",
+            "b.py": "B = BAD_LINT\n",
+            "c.py": "C = 1\n",
+            "tests/test_c.py": "def test_c():\n    pass\n",
+        },
     )
 
     def fake_runner(args: Any, cwd: str, **_kw: Any) -> subprocess.CompletedProcess[str]:

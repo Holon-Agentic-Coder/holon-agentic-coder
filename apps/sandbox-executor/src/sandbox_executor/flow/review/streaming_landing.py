@@ -112,10 +112,6 @@ def _test_id_exists_in_tree(worktree: str, test_id: str) -> bool:
     return _ast_has_node(tree.body, parts[1:])
 
 
-def _existing_test_ids(worktree: str, extra_ids: Sequence[str] | set[str]) -> tuple[str, ...]:
-    return tuple(tid for tid in sorted(set(extra_ids)) if _test_id_exists_in_tree(worktree, tid))
-
-
 def _merge_extra_rerun(
     verdict: _ConsolidatedTreeVerdict, extra_tail: str, extra_seconds: float
 ) -> _ConsolidatedTreeVerdict:
@@ -181,7 +177,7 @@ def _measure_lint_and_targeted(
             test_mode=mode,
             test_seconds=measurement.seconds,
         )
-    existing = _existing_test_ids(worktree, extra_ids)
+    existing = tuple(tid for tid in sorted(set(extra_ids)) if _test_id_exists_in_tree(worktree, tid))
     if not existing:
         return verdict
     env = _short_summary_env(_frozen_env(worktree))
@@ -254,7 +250,8 @@ def _verify_subset_tree(
         return None, snapshot, kept, conflict_drops
     keys = tuple(key for key, _ in kept)
     run_git(["commit", "-m", iso.message_for(keys)], cwd=iso.worktree, env=_review_git_env(os.environ))
-    verdict = iso.combined_verify(iso.worktree, _existing_test_ids(iso.worktree, extra_ids))
+    existing = tuple(tid for tid in sorted(set(extra_ids)) if _test_id_exists_in_tree(iso.worktree, tid))
+    verdict = iso.combined_verify(iso.worktree, existing)
     _restore_clean_snapshot(iso.worktree, iso.expected, snapshot)
     return verdict, snapshot, kept, conflict_drops
 
@@ -279,9 +276,9 @@ def _failure_drop_detail(
     if _is_lint_verdict(verdict) and base_lint_failed:
         return _ALREADY_FAILING_REASON
     ids = set(_failed_test_ids(verdict))
-    if not _is_lint_verdict(verdict) and ids and ids <= base_failed_ids:
-        if not _verdict_lint_failed(verdict) or base_lint_failed:
-            return _ALREADY_FAILING_REASON
+    only_base_tests = not _is_lint_verdict(verdict) and ids and ids <= base_failed_ids
+    if only_base_tests and (not _verdict_lint_failed(verdict) or base_lint_failed):
+        return _ALREADY_FAILING_REASON
     return verdict.output_tail
 
 

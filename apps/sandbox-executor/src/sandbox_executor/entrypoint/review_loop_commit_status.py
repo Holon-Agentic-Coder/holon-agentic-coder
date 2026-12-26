@@ -40,6 +40,31 @@ def _is_preserved_path(rel_path: str) -> bool:
     return is_failure_mode_leftover(norm) or is_ledger_path(norm)
 
 
+def _restore_non_ledger_paths(
+    repo_dir: str,
+    tracked_in_head: Sequence[str],
+    not_in_head: Sequence[str],
+    run_cmd: RunCmd,
+) -> str | None:
+    if tracked_in_head:
+        restore = run_cmd(
+            ["git", "restore", "--source=HEAD", "--staged", "--worktree", "--", *tracked_in_head],
+            cwd=repo_dir,
+            check=False,
+        )
+        if restore.returncode != 0:
+            return status_failure_detail(restore, "git restore failed")
+    if not not_in_head:
+        return None
+    rm_res = run_cmd(["git", "rm", "-q", "--cached", "--ignore-unmatch", "--", *not_in_head], cwd=repo_dir, check=False)
+    if rm_res.returncode != 0:
+        return status_failure_detail(rm_res, "git rm failed")
+    for rel_path in not_in_head:
+        with contextlib.suppress(FileNotFoundError, IsADirectoryError):
+            os.remove(os.path.join(repo_dir, rel_path))
+    return None
+
+
 def discard_uncommitted_changes(repo_dir: str, reset_target: str, run_cmd: RunCmd) -> str | None:
     if reset_target and reset_target != "HEAD":
         reset = run_cmd(["git", "reset", "--soft", reset_target], cwd=repo_dir, check=False)
@@ -57,26 +82,7 @@ def discard_uncommitted_changes(repo_dir: str, reset_target: str, run_cmd: RunCm
     head_tracked = {p for p in (tree_res.stdout or "").split("\0") if p}
     tracked_in_head = [p for p in non_preserved if p in head_tracked]
     not_in_head = [p for p in non_preserved if p not in head_tracked]
-    if tracked_in_head:
-        restore = run_cmd(
-            ["git", "restore", "--source=HEAD", "--staged", "--worktree", "--", *tracked_in_head],
-            cwd=repo_dir,
-            check=False,
-        )
-        if restore.returncode != 0:
-            return status_failure_detail(restore, "git restore failed")
-    if not_in_head:
-        rm_res = run_cmd(
-            ["git", "rm", "-q", "--cached", "--ignore-unmatch", "--", *not_in_head],
-            cwd=repo_dir,
-            check=False,
-        )
-        if rm_res.returncode != 0:
-            return status_failure_detail(rm_res, "git rm failed")
-        for rel_path in not_in_head:
-            with contextlib.suppress(FileNotFoundError, IsADirectoryError):
-                os.remove(os.path.join(repo_dir, rel_path))
-    return None
+    return _restore_non_ledger_paths(repo_dir, tracked_in_head, not_in_head, run_cmd)
 
 
 def status_failure_detail(result: subprocess.CompletedProcess[str], fallback: str) -> str:

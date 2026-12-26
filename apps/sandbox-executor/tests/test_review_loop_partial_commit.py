@@ -575,7 +575,8 @@ def test_m6_single_resolver_on_branch_reports_mixed_applied_and_open_in_log_ledg
     assert any("mixed applied and open" in line for line in ctx.logs)
     rows = [json.loads(line) for line in exec_file.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert any(
-        "mixed applied and open" in row.get("error_context", "") and set(row.get("review_finding_ids", [])) >= {"FIND-1", "FIND-2"}
+        "mixed applied and open" in row.get("error_context", "")
+        and set(row.get("review_finding_ids", [])) >= {"FIND-1", "FIND-2"}
         for row in rows
     )
     assert len(state.carried_rows) == 2

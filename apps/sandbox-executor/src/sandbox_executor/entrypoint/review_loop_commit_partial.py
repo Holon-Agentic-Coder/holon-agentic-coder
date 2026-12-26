@@ -17,8 +17,12 @@ PARTIAL_ISOLATION_REASON_PREFIX = "mixed applied and open"
 
 
 def _shared_applied_open_paths(dispositions: Sequence[FindingDisposition]) -> tuple[str, ...]:
-    applied = {normalise_touch_path(d.path) for d in dispositions if d.disposition == "applied" and d.path and d.path.strip()}
-    opened = {normalise_touch_path(d.path) for d in dispositions if d.disposition == "open" and d.path and d.path.strip()}
+    applied = {
+        normalise_touch_path(d.path) for d in dispositions if d.disposition == "applied" and d.path and d.path.strip()
+    }
+    opened = {
+        normalise_touch_path(d.path) for d in dispositions if d.disposition == "open" and d.path and d.path.strip()
+    }
     return tuple(sorted(applied & opened))
 
 

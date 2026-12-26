@@ -12,7 +12,6 @@ from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_
 from sandbox_executor.flow.review.streaming_landing import (
     _build_subset_snapshot,
     _CombinedVerifier,
-    _existing_test_ids,
     _failed_test_ids,
     _has_unreadable_test_failure,
     _is_lint_verdict,
@@ -20,6 +19,7 @@ from sandbox_executor.flow.review.streaming_landing import (
     _IsolationContext,
     _measure_lint_and_targeted,
     _restore_clean_snapshot,
+    _test_id_exists_in_tree,
     _verdict_lint_failed,
     _verify_subset_tree,
 )
@@ -86,7 +86,8 @@ def _base_tree_baseline(ctx: _SingleTryContext, base_snapshot: str, round_failed
     if ctx.combined_verify is None:
         return _BaseBaseline()
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
-    verdict = ctx.combined_verify(ctx.worktree, _existing_test_ids(ctx.worktree, round_failed_ids))
+    existing = tuple(tid for tid in sorted(round_failed_ids) if _test_id_exists_in_tree(ctx.worktree, tid))
+    verdict = ctx.combined_verify(ctx.worktree, existing)
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
     base_ids = frozenset(_failed_test_ids(verdict))
     round_failed_ids.update(base_ids)
@@ -101,16 +102,12 @@ def _single_try_passes(
 ) -> bool:
     if verdict.lint_passed and verdict.tests_passed:
         return True
-    if not has_combined:
+    if not has_combined or (_verdict_lint_failed(verdict) and not baseline.lint_failed):
         return False
-    if _verdict_lint_failed(verdict) and not baseline.lint_failed:
-        return False
-    if verdict.tests_passed:
+    if verdict.tests_passed or (_is_lint_verdict(verdict) and baseline.lint_failed):
         return True
     ids = set(_failed_test_ids(verdict))
     if ids and ids <= baseline.failed_ids:
-        return True
-    if _is_lint_verdict(verdict) and baseline.lint_failed:
         return True
     round_failed_ids.update(ids)
     return False

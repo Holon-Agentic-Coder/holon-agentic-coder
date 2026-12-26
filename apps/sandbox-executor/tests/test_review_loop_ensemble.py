@@ -426,6 +426,72 @@ def test_host_run_dispatches_review_loop_container_when_unsandboxed(tmp_path, mo
     assert len(stubs.posts()) == 1
     assert len(_rows(tmp_path, "ACT-REV")) >= 3
     assert len(_rows(tmp_path, "ACT-POST")) == 1
+    assert "review_copy_worktree" not in ctx.step_timings
+
+
+def test_host_container_dispatch_records_copy_seconds_in_step_timings_and_logs(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from sandbox_executor.flow import run_review_loop
+    from sandbox_executor.review_ensemble import (
+        ConsensusVerdict,
+        ParsedTrailer,
+        ReviewCounts,
+        ReviewerResult,
+        ReviewerVerdict,
+        serialize_review_outcome,
+    )
+
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+
+    def fake_dispatch(role, runner, model, args, **kwargs):
+        result_file = kwargs.get("result_file")
+        assert result_file is not None
+        p1 = ParsedTrailer(ReviewerVerdict.APPROVED, ReviewCounts(), ())
+        reviewers = [
+            replace(ReviewerResult.completed(1, "fake-agent", "fake-model", "r1.md", "", p1), copy_seconds=0.5),
+            replace(ReviewerResult.completed(2, "fake-agent", "fake-model", "r2.md", "", p1), copy_seconds=0.75),
+            replace(ReviewerResult.completed(3, "fake-agent", "fake-model", "r3.md", "", p1), copy_seconds=1.0),
+        ]
+        payload = serialize_review_outcome(reviewers, ConsensusVerdict.APPROVED)
+        with open(result_file, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        return 0
+
+    ctx = _ensemble_ctx(tmp_path, dispatcher=fake_dispatch)
+    logged: list[str] = []
+    ctx.log = logged.append
+    with _LoopStubs(), monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.review.loop_iteration.run_ensemble", _forbid_host_reviewer)
+        res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1)
+
+    assert res["consensus"]["approved"] is True
+    timing = ctx.step_timings["review_copy_worktree"]
+    assert timing["wall_seconds"] == 2.25
+    assert timing["stage"] == "review"
+    assert timing["metadata"] == {"iteration": 1, "per_reviewer_seconds": {"1": 0.5, "2": 0.75, "3": 1.0}}
+    assert any("Reviewer copy times" in line and "total 2.250s" in line for line in logged)
+
+
+def test_in_process_ensemble_records_copy_seconds_in_step_timings(tmp_path):
+    from dataclasses import replace
+
+    from sandbox_executor.flow import run_review_loop
+    from tests.review_fakes import FakeEnsemble, clean_reviewer
+
+    reviewers = [replace(clean_reviewer(i), copy_seconds=0.25 * i) for i in (1, 2, 3)]
+    ctx = _ensemble_ctx(tmp_path)
+    logged: list[str] = []
+    ctx.log = logged.append
+    with _LoopStubs():
+        res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1, run_ensemble_fn=FakeEnsemble(reviewers))
+
+    assert res["consensus"]["approved"] is True
+    timing = ctx.step_timings["review_copy_worktree"]
+    assert timing["wall_seconds"] == 1.5
+    assert timing["metadata"]["per_reviewer_seconds"] == {"1": 0.25, "2": 0.5, "3": 0.75}
+    assert any("Reviewer copy times" in line for line in logged)
 
 
 def test_stage4_on_the_host_fails_closed_when_container_dispatch_fails(tmp_path, monkeypatch):

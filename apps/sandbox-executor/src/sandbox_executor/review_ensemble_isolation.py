@@ -6,34 +6,46 @@ import os
 import shutil
 import tempfile
 import threading
-from collections.abc import Generator, Mapping
+import time
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any
 
+from sandbox_executor import review_isolation_failure as _iso
 from sandbox_executor.agent_id import normalise_agent_id
 from sandbox_executor.agent_runner import get_runner
 from sandbox_executor.flow_observability import DEFAULT_LOG_RELPATH
-from sandbox_executor.git import run_git
+from sandbox_executor.review_ensemble_copy import CopyConfig, prepare_reviewer_copy
+from sandbox_executor.review_ensemble_types import ReviewerResult
 from sandbox_executor.review_request import ReviewRequest
 from sandbox_executor.runners import RUNNER_SPECS
 from sandbox_executor.runners.spec import ReviewerPrivateState
 from sandbox_executor.turn_supervision import build_turn_env
 from sandbox_executor.turns import TurnResult, TurnRunner, run_turn
 
-__all__ = ["has_private_agent_state", "isolated_reviewer", "shared_credentials", "unlistable_reviewer_root"]
+__all__ = [
+    "COPY_LOCK_SEAM",
+    "COPY_SLEEP_SEAM",
+    "COPY_TIMING_CALLBACK_SEAM",
+    "concurrent_reviewer_session",
+    "has_private_agent_state",
+    "isolate_earlier_reviewers",
+    "isolated_reviewer",
+    "shared_credentials",
+    "unlistable_reviewer_root",
+]
 
 logger = logging.getLogger(__name__)
 
 _ENTER_WITHOUT_LISTING = 0o300
 _OWNER_ONLY = 0o700
-_COPY_TIMEOUT_SECONDS = 300
-_CLONE_REMOTE = "reviewed"
-# why: another uid may own the workspace, and git hides the caller's `-c` settings from the upload-pack it starts. The
-# why: wildcard covers only the source, the one repository upload-pack opens; clone and fetch check different paths.
-_UPLOAD_PACK = "--upload-pack=git -c 'safe.directory=*' upload-pack"
 _VENV_VARIABLE = "UV_PROJECT_ENVIRONMENT"
 _KEPT_LOG_SUFFIX = ".turns.jsonl"
+COPY_LOCK_SEAM = "_copy_lock"
+COPY_SLEEP_SEAM = "_copy_sleep"
+COPY_TIMING_CALLBACK_SEAM = "_copy_timing_callback"
+_INTERNAL_COPY_SEAMS = (COPY_LOCK_SEAM, COPY_SLEEP_SEAM, COPY_TIMING_CALLBACK_SEAM)
 
 
 # why: an agent CLI keeps transcripts in its state directory, so each reviewer gets its own and only the entries that
@@ -89,6 +101,15 @@ def unlistable_reviewer_root(repo_dir: str) -> Generator[str]:
 
 
 @contextmanager
+def concurrent_reviewer_session(
+    repo_dir: str, seams: Mapping[str, Any], sleep: Callable[[float], None]
+) -> Generator[tuple[str, dict[str, Any]]]:
+    copy_lock = threading.Lock()
+    with unlistable_reviewer_root(repo_dir) as root, shared_credentials(seams) as shared:
+        yield root, {**shared, COPY_LOCK_SEAM: copy_lock, COPY_SLEEP_SEAM: sleep}
+
+
+@contextmanager
 def isolated_reviewer(
     request: ReviewRequest, seams: Mapping[str, Any], root: str, agent: str
 ) -> Generator[tuple[ReviewRequest, dict[str, Any]]]:
@@ -97,37 +118,29 @@ def isolated_reviewer(
         raise ValueError(f"runner '{agent}' cannot keep its transcripts private; use a reviewer concurrency of 1")
     private_dir = tempfile.mkdtemp(dir=root)
     tree = os.path.join(private_dir, "tree")
+    record_copy = seams.get(COPY_TIMING_CALLBACK_SEAM)
+    config = CopyConfig(
+        copy_lock=seams.get(COPY_LOCK_SEAM),
+        sleep=seams.get(COPY_SLEEP_SEAM) or time.sleep,
+    )
+    started = time.monotonic()
     try:
-        _copy_reviewed_commit(request, tree)
+        try:
+            copy_seconds = prepare_reviewer_copy(request, tree, config=config)
+        except (TimeoutError, OSError, RuntimeError, ValueError):
+            if record_copy is not None:
+                record_copy(round(time.monotonic() - started, 3))
+            raise
+        if record_copy is not None:
+            record_copy(copy_seconds)
         yield replace(request, repo_dir=tree), _private_seams(seams, private_dir, state)
     finally:
         _keep_turn_log(tree, private_dir)
         shutil.rmtree(private_dir, ignore_errors=True)
 
 
-def _copy_reviewed_commit(request: ReviewRequest, tree: str) -> None:
-    source = os.path.abspath(request.repo_dir)
-    run_git(
-        ["clone", "--quiet", "--shared", "--no-checkout", _UPLOAD_PACK, f"--origin={_CLONE_REMOTE}", source, tree],
-        timeout=_COPY_TIMEOUT_SECONDS,
-    )
-    # why: git refuses to fetch into the branch that is checked out, so the copy is detached before the fetch.
-    run_git(["checkout", "--quiet", "--detach", request.head_sha], cwd=tree, timeout=_COPY_TIMEOUT_SECONDS)
-    # why: a clone files the source's local branches as remote ones, which could shadow the source's own `origin/*`.
-    run_git(["remote", "remove", _CLONE_REMOTE], cwd=tree)
-    refspecs = ["+refs/heads/*:refs/heads/*", "+refs/remotes/*:refs/remotes/*"]
-    run_git(
-        ["fetch", "--quiet", "--no-tags", _UPLOAD_PACK, source, *refspecs],
-        cwd=tree,
-        timeout=_COPY_TIMEOUT_SECONDS,
-    )
-    origin = run_git(["remote", "get-url", "origin"], cwd=source, check=False)
-    if origin.returncode == 0:
-        run_git(["remote", "add", "origin", origin.stdout.strip()], cwd=tree)
-
-
 def _private_seams(seams: Mapping[str, Any], private_dir: str, state: ReviewerPrivateState) -> dict[str, Any]:
-    private = dict(seams)
+    private = {key: value for key, value in seams.items() if key not in _INTERNAL_COPY_SEAMS}
     # why: the real path would differ per reviewer and break the shared prompt prefix, or name the shared tree.
     private["template_text"] = private["template_text"].replace("{repo_dir}", ".")
     private["turn_runner"] = _with_private_env(private.get("turn_runner", run_turn), private_dir, state)
@@ -181,6 +194,26 @@ def _keep_turn_log(tree: str, private_dir: str) -> None:
             os.replace(turn_log, f"{private_dir}{_KEPT_LOG_SUFFIX}")
     except OSError as error:
         logger.warning("Could not keep a reviewer's turn log (%s).", type(error).__name__)
+
+
+def isolate_earlier_reviewers(
+    repo_dir: str,
+    earlier: Sequence[ReviewerResult],
+    remove_scratch: Callable[[str, str], None],
+    *,
+    consequence: str,
+    level: int,
+) -> str | None:
+    prefix = _iso.EARLIER_REVIEWERS_ISOLATION_PREFIX
+    for result in earlier:
+        try:
+            remove_scratch(repo_dir, os.path.dirname(result.report_path))
+        except (OSError, ValueError) as error:
+            logger.log(level, "Could not remove reviewer %d's scratch directory; %s.", result.index, consequence)
+            return _iso.isolation_failure_reason(prefix, error)
+        if os.path.lexists(os.path.join(repo_dir, result.report_path)):
+            return _iso.isolation_failure_reason(prefix, "an earlier report is still present")
+    return None
 
 
 # why: called once every reviewer has returned, so no reviewer in flight can read another's recorded commands.

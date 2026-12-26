@@ -274,7 +274,40 @@ def test_concurrent_ensemble_overlaps_reviewer_slots_and_keeps_consensus(
     assert [result.index for result in results] == [1, 2, 3]
     assert all(result.status is ReviewerStatus.COMPLETED for result in results)
     assert all(result.verdict is ReviewerVerdict.APPROVED for result in results)
+    assert all(result.copy_seconds is not None and result.copy_seconds >= 0.0 for result in results)
     assert decide_consensus(results, 3, True, True) is ConsensusVerdict.APPROVED
+
+
+def test_concurrent_ensemble_serializes_copy_creation_while_turns_overlap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sandbox_executor import review_ensemble_copy
+
+    request = replace(make_request(tmp_path), head_sha=commit_reviewed_repo(tmp_path))
+    real_create = review_ensemble_copy._create_copy_once
+    state_lock = threading.Lock()
+    copy_active = 0
+    copy_peak = 0
+
+    def tracked_create(source: str, req: ReviewRequest, tree: str, timeout: int, git: Any) -> int:
+        nonlocal copy_active, copy_peak
+        with state_lock:
+            copy_active += 1
+            copy_peak = max(copy_peak, copy_active)
+        time.sleep(0.03)
+        try:
+            return real_create(source, req, tree, timeout, git)
+        finally:
+            with state_lock:
+                copy_active -= 1
+
+    monkeypatch.setattr(review_ensemble_copy, "_create_copy_once", tracked_create)
+    reviewer = _BarrierReviewer(3)
+    monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", reviewer)
+    results = run_ensemble(request, agent="claude-agent", model="model-x", size=3, concurrency=3)
+    assert copy_peak == 1
+    assert reviewer.peak_active == 3
+    assert all(result.copy_seconds is not None and result.copy_seconds >= 0.0 for result in results)
 
 
 def test_serial_mode_keeps_scratch_isolation_between_reviewers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

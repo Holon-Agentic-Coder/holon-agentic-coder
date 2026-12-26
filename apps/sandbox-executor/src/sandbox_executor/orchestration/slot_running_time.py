@@ -7,7 +7,7 @@ import math
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,6 @@ _ROW_DURATION_FIELDS = {
     sm.SLOT_DISABLED_ROW: "disabled_seconds",
     sm.ORCHESTRATOR_GAP_ROW: "gap_seconds",
 }
-_STEP_TOLERANCE = 1e-6
 _OPTIONAL_FLOAT_KEYS = ("monotonic_time", "monotonic_ended_at", "failed_intervals_from", "failed_intervals_mono")
 
 
@@ -281,9 +280,13 @@ def closed_slot_intervals(
     )
 
 
-def record_intervals_safely(metrics_log: sm.StageMetricsLog, intervals: Sequence[SlotInterval]) -> bool:
+def record_intervals_safely(
+    metrics_log: sm.StageMetricsLog, intervals: Sequence[SlotInterval], allowed_gap_seconds: float | None = None
+) -> bool:
     all_recorded = True
     for interval in intervals:
+        if allowed_gap_seconds is not None and interval.allowed_gap_seconds is None:
+            interval = replace(interval, allowed_gap_seconds=allowed_gap_seconds)
         try:
             metrics_log.record(interval)
         except MEASURING_ERRORS as exc:
@@ -303,10 +306,8 @@ def replace_observation_safely(path: Path, observation: SlotObservation) -> bool
 
 def _row_bounds_and_duration(row: Mapping[str, Any]) -> tuple[float, float, float] | None:
     duration_field = _ROW_DURATION_FIELDS.get(str(row.get("kind", "")))
-    if duration_field is None:
-        return None
     start, end = finite_float(row.get("started_at")), finite_float(row.get("ended_at"))
-    if start is None or end is None:
+    if duration_field is None or start is None or end is None:
         return None
     duration = finite_float(row.get(duration_field))
     return start, end, max(0.0, end - start if duration is None else duration)
@@ -323,7 +324,7 @@ def project_slot_time_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any
             continue
         start, end, duration = parsed
         step = finite_float(row.get(sm.CLOCK_STEP_FIELD))
-        if step is not None and abs(step) > _STEP_TOLERANCE:
+        if step is not None and abs(step) > sm.CLOCK_NOISE_TOLERANCE_SECONDS:
             if pending_end is not None and end != pending_end:
                 cumulative_shift += pending_step
             pending_end, pending_step = end, step

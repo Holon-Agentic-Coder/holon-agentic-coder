@@ -4,11 +4,16 @@ import os
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
-from sandbox_executor.review_scoped_guard import SCOPED_TEST_FILE_LIMIT, read_guard_record, scoped_turn_env
+from sandbox_executor.review_scoped_guard import (
+    SCOPED_TEST_FILE_LIMIT,
+    read_guard_record,
+    scoped_turn_env,
+    targeted_turn_env,
+)
 
 PLUGIN_SOURCE = Path(__file__).resolve().parents[1] / "entrypoint" / "pytest_guard"
 TEST_FILES = 25
@@ -172,4 +177,48 @@ def test_the_uv_spellings_are_refused_when_they_run_offline(project: ScratchProj
     project.record.unlink(missing_ok=True)
     result = project.run(launcher)
     assert result.returncode != 0 and REFUSAL in result.stdout + result.stderr
+    assert not project.marker.exists()
+
+
+STRIPPING_CONFTEST = """import os
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def no_ambient_holon(monkeypatch):
+    for name in list(os.environ):
+        if name.startswith("HOLON_"):
+            monkeypatch.delenv(name, raising=False)
+"""
+STRESS_TEST = f"""import os
+import subprocess
+import sys
+
+import pytest
+
+
+@pytest.mark.stress
+def test_starts_a_child_run():
+    child = f"import pathlib; pathlib.Path({{os.environ['{MARKER_VARIABLE}']!r}}).write_text('ran')"
+    subprocess.run([sys.executable, "-c", child], check=True)
+"""
+
+
+@pytest.mark.parametrize("workers", ["", "-n 2"], ids=["one-process", "xdist"])
+def test_targeted_mode_refuses_a_stress_test_before_its_fixtures_strip_the_guard(
+    project: ScratchProject, workers: str
+) -> None:
+    (project.tree / "conftest.py").write_text(STRIPPING_CONFTEST, encoding="utf-8")
+    (project.tree / "pytest.ini").write_text(f"{INI}markers =\n    stress: starts the suite\n", encoding="utf-8")
+    (project.tree / "tests" / "test_survival.py").write_text(STRESS_TEST, encoding="utf-8")
+    env = targeted_turn_env(
+        str(project.tree), base=project.env, plugin_dir=project.env["PYTHONPATH"].split(os.pathsep)[0]
+    )
+    assert env is not None
+
+    result = replace(project, env=env).run(f"pytest {workers} tests/test_survival.py")
+
+    assert result.returncode == pytest.ExitCode.TESTS_FAILED, result.stdout + result.stderr
+    assert "refusing a test marked stress" in result.stdout
     assert not project.marker.exists()

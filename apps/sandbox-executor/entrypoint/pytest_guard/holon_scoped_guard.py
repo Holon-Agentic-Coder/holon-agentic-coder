@@ -233,6 +233,23 @@ def pytest_configure(config: pytest.Config) -> None:
         config.pluginmanager.register(_XdistControllerGuard(config), "holon_scoped_guard_xdist")
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    # why: judged before any fixture, because a suite may strip the guard variable from the environment of its tests,
+    # why: and the child run such a test starts would then be unguarded.
+    targeted = _targeted_settings()
+    if targeted is None or item.get_closest_marker("stress") is None:
+        return
+    _, command, record = targeted
+    if record is not None:
+        _append_record(record, REFUSED, files=[item.nodeid], command=command)
+    pytest.fail(
+        f"holon targeted tests: refusing a test marked stress, which starts the whole suite; run only the targeted "
+        f"tests instead: {command}",
+        pytrace=False,
+    )
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
     if not _is_worker(session.config):
         _judge_run(session.config, (Path(item.path) for item in session.items))

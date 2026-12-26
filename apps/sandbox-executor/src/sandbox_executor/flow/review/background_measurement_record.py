@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,12 +15,16 @@ from sandbox_executor.flow.review.background_verdict import (
     _FAILED_RERUN_IDS,
     _FAILED_RERUN_OF,
     _PASSED_WITH_FLAKY,
+    _RERUN_CATEGORY,
+    _RERUN_FAILED,
+    _RERUN_PASSED,
+    _RERUN_STARTED,
+    _ROW_FAILED,
     _ROW_PASSED,
-    _ROW_UNFINISHED,
+    _commit_verdict,
     _completed_failure,
     _failed_rerun_ids,
     _flaky_link,
-    _ids_of,
     _may_rerun,
     _measured,
     _measurement_id,
@@ -140,23 +145,37 @@ class ReusableRow:
     rerun_failed_ids: tuple[str, ...] = ()
 
 
+def _worktree_rerun_events(context: FlowContext, commit: str) -> list[dict[str, Any]]:
+    execution_id = execution_id_of(context.execution_branch or "")
+    if not execution_id:
+        return []
+    ledger = os.path.join(context.target_worktree, *_EXECUTIONS_LEDGER_REL)
+    return [
+        row
+        for row in read_merged_rows(ledger)
+        if row.get("entry_type") == "action"
+        and row.get("category") == _RERUN_CATEGORY
+        and str(row.get("execution_id") or "") == execution_id
+        and row.get("head_sha") == commit
+    ]
+
+
 def reusable_row(context: FlowContext, commit: str) -> ReusableRow | None:
     rows = recorded_background_rows(context, commit)
-    if (flaky := latest_summary_row([row for row in rows if is_linked_flaky_row(rows, row)])) is not None:
-        return ReusableRow(flaky, _ids_of(flaky["flaky_test_ids"]) or ())
-    # why: a completed failed run is adopted as it stands, so a resume never measures a failed code state again.
-    complete = [row for row in rows if _row_class(row) != _ROW_UNFINISHED]
-    if (latest := latest_summary_row(complete)) is None:
-        return None
-    return ReusableRow(latest, rerun_failed_ids=_failed_rerun_ids(latest, rows))
+    decision = _commit_verdict(rows, _worktree_rerun_events(context, commit))
+    return ReusableRow(dict(decision.row), decision.flaky_ids, decision.rerun_failed_ids) if decision else None
 
 
 def background_suite_deferred(context: FlowContext) -> bool:
     rows = worktree_execution_rows(context)
     latest_row = latest_summary_row(rows) or {}
     marker = latest_row.get("test_measurement")
-    passed = is_passing_row(latest_row) or is_linked_flaky_row(rows, latest_row)
-    return marker == BACKGROUND_PENDING or (marker == BACKGROUND and not passed)
+    if marker != BACKGROUND:
+        return marker == BACKGROUND_PENDING
+    commit = str(latest_row.get("head_sha") or "")
+    commit_rows = [row for row in rows if row.get("test_measurement") == BACKGROUND and row.get("head_sha") == commit]
+    decision = _commit_verdict(commit_rows, _worktree_rerun_events(context, commit))
+    return decision is None or not decision.passed
 
 
 def _measured_test_fields(measurement: Any) -> dict[str, Any]:
@@ -243,13 +262,49 @@ def _superseded(context: FlowContext, result: BackgroundResult) -> bool:
     return not same_code_state(context.target_worktree, result.commit, git_head(context.target_worktree))
 
 
-def _append_execution_row(context: FlowContext, row: dict[str, Any]) -> None:
-    try_append_ledger_line(
+def _append_execution_row(context: FlowContext, row: dict[str, Any]) -> bool:
+    return try_append_ledger_line(
         os.path.join(context.target_worktree, *_EXECUTIONS_LEDGER_REL),
         row,
         label="Stage 4 background test measurement",
         log_fn=context.log,
     )
+
+
+def _append_rerun_event(context: FlowContext, commit: str, action: str, payload: Mapping[str, Any]) -> bool:
+    rows = recorded_background_rows(context, commit)
+    failed_row = latest_summary_row([row for row in rows if _row_class(row) == _ROW_FAILED and _measurement_id(row)])
+    if failed_row is None:
+        return False
+    base = {
+        "entry_type": "action",
+        "action_id": f"ACT-BGRR-{uuid.uuid4().hex[:12]}",
+        "execution_id": execution_id_of(context.execution_branch or ""),
+        "category": _RERUN_CATEGORY,
+        "action": action,
+        "target": commit,
+        "head_sha": commit,
+        "rerun_of": failed_row["test_measurement_id"],
+        "created_at": utc_now_z(),
+    }
+    return _append_execution_row(context, {**base, **payload})
+
+
+def _record_rerun_started(context: FlowContext, commit: str, rerun_id: str, failing_ids: tuple[str, ...]) -> bool:
+    payload = {"outcome": "pending", "rerun_id": rerun_id, "rerun_test_ids": list(failing_ids)}
+    return _append_rerun_event(context, commit, _RERUN_STARTED, payload)
+
+
+def _record_rerun_finished(context: FlowContext, commit: str, rerun_id: str, detail: Mapping[str, Any]) -> bool:
+    not_passed = list(detail.get("not_passed") or ())
+    payload = {
+        "outcome": "failure" if not_passed else "success",
+        "rerun_id": rerun_id,
+        "rerun_test_ids": list(detail.get("failing_ids") or ()),
+        "rerun_not_passed_ids": not_passed,
+        "rerun_outcome": str(detail.get("outcome") or "unknown"),
+    }
+    return _append_rerun_event(context, commit, _RERUN_FAILED if not_passed else _RERUN_PASSED, payload)
 
 
 def _record_rerun_outcome(context: FlowContext, result: BackgroundResult) -> None:
@@ -259,11 +314,15 @@ def _record_rerun_outcome(context: FlowContext, result: BackgroundResult) -> Non
     if failed_row is None or _superseded(context, result):
         return
     # why: one linked row per outcome; a recorded failed re-run is final and is written even next to a flaky pass.
-    flaky_pass_recorded = not result.rerun_failed_ids and _passed(_row_facts(failed_row, rows))
-    if _failed_rerun_ids(failed_row, rows) or flaky_pass_recorded:
+    if result.rerun_failed_ids:
+        if _failed_rerun_ids(failed_row, rows):
+            return
+        _append_execution_row(context, _failed_rerun_row(failed_row, result, utc_now_z()))
         return
-    linked_row = _failed_rerun_row if result.rerun_failed_ids else flaky_summary_row
-    _append_execution_row(context, linked_row(failed_row, result, utc_now_z()))
+    events = _worktree_rerun_events(context, result.commit)
+    if _failed_rerun_ids(failed_row, rows, events) or _passed(_row_facts(failed_row, rows, events)):
+        return
+    _append_execution_row(context, flaky_summary_row(failed_row, result, utc_now_z()))
 
 
 def record_background_result(context: FlowContext, result: BackgroundResult) -> None:

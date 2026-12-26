@@ -10,6 +10,8 @@ from sandbox_executor.flow.review.background_code_state import git_head, same_co
 from sandbox_executor.flow.review.background_measurement_record import (
     BACKGROUND,
     BACKGROUND_PENDING,
+    _record_rerun_finished,
+    _record_rerun_started,
     background_suite_deferred,
     record_background_result,
     reusable_row,
@@ -67,6 +69,8 @@ def _started(context: FlowContext, commit: str, repo_dir: str, suite: Background
     measurement = BackgroundTestMeasurement(
         commit, suite, repo_dir, functools.partial(record_background_result, context)
     )
+    measurement.on_rerun_start = functools.partial(_record_rerun_started, context, commit)
+    measurement.on_rerun_end = functools.partial(_record_rerun_finished, context, commit)
     setattr(context, STAGE_MEASUREMENT_ATTR, measurement)
     for record_path in (suite_record_path(repo_dir), _rerun_record_path(repo_dir)):
         if stop_left_behind(repo_dir, record_path, suite.read_start_time, suite.kill_group):

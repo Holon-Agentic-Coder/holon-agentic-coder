@@ -6,7 +6,7 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -89,6 +89,8 @@ class BackgroundTestMeasurement:
         self._measurement: Any = None
         self._result: BackgroundResult | None = None
         self.flaky_selection: Any = None
+        self.on_rerun_start: Callable[[str, tuple[str, ...]], bool] | None = None
+        self.on_rerun_end: Callable[[str, Mapping[str, Any]], bool] | None = None
 
     def start(self, temp_root: str | None = None) -> None:
         try:

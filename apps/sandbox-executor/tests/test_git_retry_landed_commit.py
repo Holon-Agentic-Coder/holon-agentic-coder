@@ -227,7 +227,7 @@ def test_a_commit_that_landed_in_a_repository_without_a_head_reflog_is_reported_
     shutil.rmtree(repo / ".git" / "logs")
     old_head = checked_git(repo, "rev-parse", "HEAD")
     command = ["git", "commit", "--allow-empty", "-m", "x"]
-    probe = subprocess_probe(str(repo), dict(os.environ))
+    probe = subprocess_probe(str(repo), None)
     before = record_before_first_run(command, probe, False)
     checked_git(repo, "commit", "-q", "--allow-empty", "-m", "x")
     verdict = decide_retry(command, before, probe)

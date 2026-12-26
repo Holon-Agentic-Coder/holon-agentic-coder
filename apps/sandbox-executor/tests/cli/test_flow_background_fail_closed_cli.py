@@ -293,7 +293,7 @@ class Start(NamedTuple):
     expected: Seen
 
 
-GRANTED = partial(Seen, 4, 0, "approved")
+GRANTED = partial(Seen, 0, 0, "approved")
 BLOCKED = partial(Seen, 1, 0, "failed", findings=(SUITE_FINDING,))
 BLOCKED_BY_IDS = partial(Seen, 1, 0, "failed", findings=(IDS_FINDING,))
 

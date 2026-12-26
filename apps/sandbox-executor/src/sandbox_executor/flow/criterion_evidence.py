@@ -157,27 +157,30 @@ def _file_defines_symbols(repo_dir: str, head_sha: str, path: str, symbols: Sequ
     return tree is not None and _symbol_exists_in_body(tree.body, symbols)
 
 
-def _bare_test_defined_in_file(repo_dir: str, head_sha: str, path: str, symbols: Sequence[str]) -> bool:
-    if len(symbols) > 1:
-        return _file_defines_symbols(repo_dir, head_sha, path, symbols)
+def _bare_test_nodes_in_file(repo_dir: str, head_sha: str, path: str, symbols: tuple[str, ...]) -> list[str]:
     tree = _parse_at_head(repo_dir, head_sha, path)
-    if tree is None:
-        return False
-    target = symbols[0]
-    return any(
-        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == target for node in ast.walk(tree)
-    )
+    pending: list[tuple[ast.AST, tuple[str, ...]]] = [] if tree is None else [(tree, ())]
+    found: list[str] = []
+    while pending:
+        node, classes = pending.pop()
+        if isinstance(node, ast.ClassDef):
+            classes = (*classes, node.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            qualified = (*classes, node.name)
+            if qualified[-len(symbols) :] == symbols:
+                found.append("::".join((path, *qualified)))
+        pending.extend((child, classes) for child in ast.iter_child_nodes(node))
+    return found
 
 
-def _bare_test_exists_at_head(repo_dir: str, head_sha: str, symbols: Sequence[str]) -> bool:
-    fn_name = symbols[-1]
-    listed = _git_output(repo_dir, ["grep", "-l", "-z", "-F", f"def {fn_name}(", head_sha, "--", "*.py"])
-    prefix = f"{head_sha}:"
-    for name in (listed or "").split("\0"):
-        rel_path = name.removeprefix(prefix)
-        if rel_path and _bare_test_defined_in_file(repo_dir, head_sha, rel_path, symbols):
-            return True
-    return False
+def _bare_test_nodes_at_head(repo_dir: str, head_sha: str, item: str) -> tuple[str, ...]:
+    plain = item.strip()
+    if not head_sha or head_sha.startswith("-") or _BARE_TEST_NAME_RE.fullmatch(plain) is None:
+        return ()
+    symbols = tuple(_PARAM_SUFFIX_RE.sub("", plain).split("::"))
+    listed = _git_output(repo_dir, ["grep", "-l", "-z", "-F", f"def {symbols[-1]}(", head_sha, "--", "*.py"])
+    paths = [name.removeprefix(f"{head_sha}:") for name in (listed or "").split("\0") if name]
+    return tuple(node for path in paths for node in _bare_test_nodes_in_file(repo_dir, head_sha, path, symbols))
 
 
 def test_exists_at_head(repo_dir: str, head_sha: str, item: str) -> bool:
@@ -189,18 +192,26 @@ def test_exists_at_head(repo_dir: str, head_sha: str, item: str) -> bool:
         parts = unparam.split("::")
         file_path = parts[0].removeprefix("./")
         return _file_defines_symbols(repo_dir, head_sha, file_path, parts[1:])
-    if _BARE_TEST_NAME_RE.fullmatch(plain) is not None:
-        unparam = _PARAM_SUFFIX_RE.sub("", plain)
-        return _bare_test_exists_at_head(repo_dir, head_sha, unparam.split("::"))
-    return False
+    return bool(_bare_test_nodes_at_head(repo_dir, head_sha, plain))
+
+
+def _fork_point(repo_dir: str, base_branch: str, head_sha: str) -> str:
+    fork = _run_against_base(repo_dir, base_branch, head_sha, lambda base_ref: ["merge-base", base_ref, head_sha])
+    return (fork or "").strip()
 
 
 def cited_test_exists(repo_dir: str, base_branch: str, head_sha: str, item: str) -> bool:
     if test_exists_at_head(repo_dir, head_sha, item):
         return True
-    fork = _run_against_base(repo_dir, base_branch, head_sha, lambda base_ref: ["merge-base", base_ref, head_sha])
     # why: a test at the merge base that is gone from the head was deleted or renamed by this change
-    return fork is not None and test_exists_at_head(repo_dir, fork.strip(), item)
+    return test_exists_at_head(repo_dir, _fork_point(repo_dir, base_branch, head_sha), item)
+
+
+def bare_test_nodes(repo_dir: str, base_branch: str, head_sha: str, item: str) -> tuple[str, ...]:
+    if _BARE_TEST_NAME_RE.fullmatch(item.strip()) is None:
+        return ()
+    revisions = (head_sha, _fork_point(repo_dir, base_branch, head_sha))
+    return tuple(dict.fromkeys(node for rev in revisions for node in _bare_test_nodes_at_head(repo_dir, rev, item)))
 
 
 def is_test_identifier(plain: str) -> bool:
@@ -212,16 +223,6 @@ def normalised_evidence_item(item: str) -> str:
     suffix_re = _PARAM_SUFFIX_RE if is_test_identifier(plain) else _LINE_SUFFIX_RE
     unsuffixed = suffix_re.sub("", plain)
     return str(PurePosixPath(unsuffixed)) if unsuffixed else ""
-
-
-def _is_already_named(item: str, named: str) -> bool:
-    item_parts, named_parts = normalised_evidence_item(item).split("::"), normalised_evidence_item(named).split("::")
-    # why: a node id names its file and its class too, while a test in a file named earlier is a narrower, new proof
-    if named_parts[: len(item_parts)] == item_parts:
-        return True
-    # why: a bare test name is the tail of its own node id, so both spellings name one test
-    shorter, longer = sorted((item_parts, named_parts), key=len)
-    return longer[-len(shorter) :] == shorter
 
 
 def resolution_marker(pr_number: str) -> str:
@@ -291,23 +292,6 @@ def read_earlier_reports(
         earlier_resolution_body(issue_data, pr_number), (body for body in reports if own_marker not in body)
     )
     return EarlierReports(met=met, cleared=cleared, engine_ticks=engine_ticks, next_order=next_order)
-
-
-def repeats_earlier_met_report(
-    text: str,
-    cited: Iterable[str],
-    earlier_met: Mapping[str, Iterable[str]],
-    *,
-    evidence_exists_at_head: Callable[[str], bool] | None = None,
-) -> bool:
-    earlier_items = earlier_met.get(normalised_criterion(text))
-    if earlier_items is None:
-        return False
-    named_earlier = tuple(earlier_items)
-    new_items = [item for item in cited if not any(_is_already_named(item, named) for named in named_earlier)]
-    if evidence_exists_at_head is None:
-        return True
-    return not any(evidence_exists_at_head(item) for item in new_items)
 
 
 @dataclass(frozen=True)

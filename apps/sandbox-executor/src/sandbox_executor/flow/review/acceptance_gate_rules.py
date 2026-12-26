@@ -10,7 +10,7 @@ from functools import partial
 from typing import Any
 
 from sandbox_executor.acceptance_contract import MET, CriterionVerdict, is_test_or_ci_criterion
-from sandbox_executor.flow.criterion_evidence import UNTICKED_WITHOUT_NEW_EVIDENCE_REASON, repeats_earlier_met_report
+from sandbox_executor.flow.criterion_evidence import UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
 from sandbox_executor.flow.issue_criteria import (
     STRUCK_RE,
     is_among_intent_criteria,
@@ -19,13 +19,14 @@ from sandbox_executor.flow.issue_criteria import (
     without_paired_markup,
 )
 from sandbox_executor.flow.review.acceptance_verdict import (
-    LEADING_DOT_SEGMENTS_RE,
     MISSING_TEST_REASON,
     OPEN_FOR_PERSON_REASON,
     decide_without_cited_evidence,
     evidence_item_exists_at_head,
+    glob_matches_changed,
     missing_named_test,
     path_matches_changed,
+    repeats_earlier_met_report,
     validate_met_evidence,
 )
 
@@ -50,8 +51,6 @@ _SLASHED_FILE_PATH_RE = re.compile(rf"/?(?:{_PATH_CHAR}+/)+{_PATH_CHAR}*{_ANY_EX
 _DOTTED_NAME_RE = re.compile(rf"{_PATH_CHAR}*[A-Za-z0-9_-]{_ANY_EXTENSION}")
 _GLOB_TOKEN_RE = re.compile(r"[A-Za-z0-9_.\[\]*?/-]+")
 _GLOB_TAIL_RE = re.compile(rf"(?:{_KNOWN_EXTENSION}|\.\*)$")
-_GLOB_WILDCARD_RE = re.compile(r"(\*\*/?|\*|\?)")
-_GLOB_WILDCARD_PATTERNS = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 _PATH_RUN_RE = re.compile(r"[A-Za-z0-9_./-]+")
 _EXTENSION_END_RE = re.compile(rf"(?<=[A-Za-z0-9_.-]){_KNOWN_EXTENSION}\b")
 _DOUBLE_SLASH_RE = re.compile(r"/(?=/)")
@@ -95,6 +94,7 @@ class PullRequestEvidence:
     file_exists_at_head: Callable[[str], bool] = lambda _path: False
     tracked_paths_at_head: Callable[[], Iterable[str]] = tuple
     test_exists_at_head: Callable[[str], bool] = lambda _item: False
+    bare_test_nodes: Callable[[str], Iterable[str]] = lambda _item: ()
     slice_card_delivers: Callable[[str, str], bool] = lambda _card, _criterion: False
     deleted_or_renamed_paths: tuple[str, ...] = ()
     is_code_name: Callable[[str], bool] = lambda _token: False
@@ -179,12 +179,6 @@ def _extract_path_tokens(text: str) -> NamedPaths:
     return NamedPaths(paths=paths, globs=globs, dotted_names=tuple(dict.fromkeys(dotted)))
 
 
-def _glob_matches_changed(glob: str, changed_paths: list[str]) -> bool:
-    parts = _GLOB_WILDCARD_RE.split(LEADING_DOT_SEGMENTS_RE.sub("", glob))
-    whole_or_suffix = re.compile("(?:.*/)?" + "".join(_GLOB_WILDCARD_PATTERNS.get(p, re.escape(p)) for p in parts))
-    return any(whole_or_suffix.fullmatch(path) for path in changed_paths)
-
-
 def _is_lifted_by_run_only_path(path: str, verdict: CriterionVerdict | None, evidence: PullRequestEvidence) -> bool:
     plain = path.removeprefix("./")
     return (
@@ -236,7 +230,7 @@ def _check_named_paths(text: str, verdict: CriterionVerdict | None, evidence: Pu
             if not (path_matches_changed(p, all_pr_paths) or _is_lifted_by_run_only_path(p, verdict, evidence))
         ),
         None,
-    ) or next((g for g in named.globs if not _glob_matches_changed(g, all_pr_paths)), None)
+    ) or next((g for g in named.globs if not glob_matches_changed(g, all_pr_paths)), None)
     if unproven:
         return _PathCheck(unmet=unproven)
     return _check_dotted_names(named.dotted_names, all_pr_paths, verdict, evidence)
@@ -340,7 +334,13 @@ def evaluate_boxes(
         if (
             met
             and not was_checked
-            and repeats_earlier_met_report(text, proof, earlier_met, evidence_exists_at_head=exists)
+            and repeats_earlier_met_report(
+                text,
+                proof,
+                earlier_met,
+                evidence_exists_at_head=exists,
+                bare_test_nodes=evidence.bare_test_nodes,
+            )
         ):
             met, reason = False, UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
             held = {"held_evidence": tuple(earlier_met[key])}

@@ -14,11 +14,15 @@ from sandbox_executor.acceptance_contract import (
     NOT_SHOWN_BY_DIFF,
     UNMET,
     CriterionVerdict,
+    acceptance_record,
     acceptance_record_reusable,
     normalised_criterion,
 )
 from sandbox_executor.flow.criterion_evidence import (
     UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
+    AskedIssueState,
+    HeadEvalContext,
+    bare_test_nodes,
     changed_paths_at_head,
     cited_test_exists,
     deleted_or_renamed_at_head,
@@ -27,10 +31,10 @@ from sandbox_executor.flow.criterion_evidence import (
     exists_at_head,
     file_exists_at_head,
     read_earlier_reports,
-    repeats_earlier_met_report,
     resolution_marker,
     tracked_paths_at_head,
 )
+from sandbox_executor.flow.review.acceptance_check import evaluate_record_at_head
 from sandbox_executor.flow.review.acceptance_gate_rules import (
     NAMED_FILE_NOT_IN_DIFF_REASON,
     RECORDED_MET_REASON,
@@ -47,6 +51,7 @@ from sandbox_executor.flow.review.acceptance_verdict import (
     evidence_item_exists_at_head,
     is_ci_passing_criterion,
     path_matches_changed,
+    repeats_earlier_met_report,
     validate_met_evidence,
 )
 
@@ -121,6 +126,17 @@ def _evidence_check(repo: Path, head: str) -> Callable[[str], bool]:
         deleted_or_renamed_paths=deleted_or_renamed_at_head(str(repo), "main", head) or (),
         file_exists_at_head=partial(file_exists_at_head, str(repo), head),
         test_exists_at_head=partial(cited_test_exists, str(repo), "main", head),
+    )
+
+
+def _repeats_earlier(evidence_repo: tuple[Path, str], earlier_item: str, cited: tuple[str, ...]) -> bool:
+    repo, head = evidence_repo
+    return repeats_earlier_met_report(
+        "Feature works",
+        cited,
+        {"Feature works": [earlier_item]},
+        evidence_exists_at_head=_evidence_check(repo, head),
+        bare_test_nodes=partial(bare_test_nodes, str(repo), "main", head),
     )
 
 
@@ -224,21 +240,9 @@ def test_a_test_missing_at_the_head_is_no_evidence_when_the_base_is_unreadable(e
 
 
 def test_repeats_earlier_met_report_rejects_invented_test_and_accepts_existing(evidence_repo: tuple[Path, str]) -> None:
-    repo, head = evidence_repo
-    exists = _evidence_check(repo, head)
-    earlier = {"Feature works": ["src/feature.py"]}
-
-    assert repeats_earlier_met_report(
-        "Feature works",
-        ("src/feature.py", "test_does_not_exist_anywhere"),
-        earlier,
-        evidence_exists_at_head=exists,
-    )
-    assert not repeats_earlier_met_report(
-        "Feature works",
-        ("src/feature.py", "tests/test_feature.py::test_feature_runs"),
-        earlier,
-        evidence_exists_at_head=exists,
+    assert _repeats_earlier(evidence_repo, "src/feature.py", ("src/feature.py", "test_does_not_exist_anywhere"))
+    assert not _repeats_earlier(
+        evidence_repo, "src/feature.py", ("src/feature.py", "tests/test_feature.py::test_feature_runs")
     )
 
 
@@ -258,41 +262,63 @@ def test_repeats_earlier_met_report_rejects_invented_test_and_accepts_existing(e
         ("tests/test_feature.py::test_feature_runs", "tests/test_feature.py"),
         ("tests/test_feature.py::TestSuite::test_in_class[case]", "./tests/test_feature.py:3"),
         ("tests/test_feature.py::TestSuite::test_in_class", "tests/test_feature.py::TestSuite"),
+        ("test_feature_runs", "tests/test_feature.py"),
+        ("test_feature_runs[case]", "./tests/test_feature.py:9"),
+        ("test_in_class", "tests/test_feature.py"),
+        ("test_in_class", "tests/test_feature.py::TestSuite"),
+        ("TestSuite::test_in_class", "tests/test_feature.py"),
+        ("TestSuite::test_in_class", "tests/test_feature.py::TestSuite"),
+        ("test_deleted_file", "tests/test_deleted.py"),
+        ("test_in_renamed_file", "tests/test_before.py"),
+        ("test_in_renamed_file", "tests/test_after.py"),
     ],
 )
 def test_a_respelled_earlier_item_is_not_new_evidence(
     evidence_repo: tuple[Path, str], earlier_item: str, respelled: str
 ) -> None:
     repo, head = evidence_repo
-    exists = _evidence_check(repo, head)
-    earlier = {"Feature works": [earlier_item]}
 
-    assert exists(respelled)
-    assert repeats_earlier_met_report("Feature works", (respelled,), earlier, evidence_exists_at_head=exists)
-    assert not repeats_earlier_met_report(
-        "Feature works", (respelled, "src/keep.py:1"), earlier, evidence_exists_at_head=exists
-    )
+    assert _evidence_check(repo, head)(respelled)
+    assert _repeats_earlier(evidence_repo, earlier_item, (respelled,))
+    assert not _repeats_earlier(evidence_repo, earlier_item, (respelled, "src/keep.py:1"))
 
 
 @pytest.mark.parametrize(
-    ("earlier_item", "narrower"),
+    ("earlier_item", "unproven"),
     [
         ("tests/test_feature.py", "tests/test_feature.py::test_feature_runs"),
         ("tests/test_feature.py::TestSuite", "tests/test_feature.py::TestSuite::test_in_class"),
         ("tests/test_feature.py::test_feature_runs", "tests/test_feature.py::TestSuite"),
+        ("test_feature_runs", "tests/test_feature.py::TestSuite"),
+        ("test_feature_runs", "tests/test_feature.py::test_async_runs"),
+        ("test_feature_runs", "tests/test_untouched.py"),
+        ("TestSuite::test_in_class", "tests/test_feature.py::test_feature_runs"),
     ],
 )
-def test_a_test_inside_an_earlier_named_file_or_class_is_new_evidence(
-    evidence_repo: tuple[Path, str], earlier_item: str, narrower: str
+def test_a_test_or_file_the_earlier_item_does_not_prove_is_new_evidence(
+    evidence_repo: tuple[Path, str], earlier_item: str, unproven: str
+) -> None:
+    assert not _repeats_earlier(evidence_repo, earlier_item, (unproven,))
+
+
+@pytest.mark.parametrize(
+    ("cited", "unmet"),
+    [
+        ("tests/test_feature.py", (("Feature works", UNTICKED_WITHOUT_NEW_EVIDENCE_REASON),)),
+        ("tests/test_feature.py::test_async_runs", ()),
+    ],
+)
+def test_the_review_loop_holds_a_box_whose_earlier_bare_test_name_is_in_the_cited_file(
+    evidence_repo: tuple[Path, str], cited: str, unmet: tuple[tuple[str, str], ...]
 ) -> None:
     repo, head = evidence_repo
+    box = {"source": "body", "comment_id": None, "line_index": 0, "checked": False, "text": "Feature works"}
+    asked = AskedIssueState((box,), {"Feature works": ["test_feature_runs"]}, ())
+    record = acceptance_record(head, ["Feature works"], [CriterionVerdict("Feature works", MET, "ok", (cited,))])
 
-    assert not repeats_earlier_met_report(
-        "Feature works",
-        (narrower,),
-        {"Feature works": [earlier_item]},
-        evidence_exists_at_head=_evidence_check(repo, head),
-    )
+    outcome = evaluate_record_at_head(record, asked, HeadEvalContext(str(repo), "main", head, ci_green=True))
+
+    assert outcome.unmet == unmet
 
 
 def test_tracked_paths_are_those_of_the_head_and_none_for_an_unreadable_head(evidence_repo: tuple[Path, str]) -> None:
@@ -500,6 +526,29 @@ def test_acceptance_record_reusable_rejects_legacy_met_without_evidence_key() ->
         ("Every existing test continues to pass", True),
         ("The existing tests keep passing", True),
         ("Full uv run pytest and uv run task lint pass.", True),
+        ("uv run pytest and uv run task lint both pass", True),
+        ("`uv run pytest` and `uv run task lint` are both green.", True),
+        ("Both uv run pytest and uv run task lint pass", True),
+        ("All new and existing tests pass", True),
+        ("All existing and new unit tests pass via 'uv run pytest'.", True),
+        ("The new, updated and existing tests pass", True),
+        ("All new tests and all existing tests pass", True),
+        ("CI is green at the head SHA", True),
+        ("CI is green on the PR head commit", True),
+        ("CI is green at head", True),
+        ("All CI checks at the head SHA of this PR have passed.", True),
+        ("The CI checks of this pull request are all green", True),
+        ("All unit and lint tasks pass cleanly via 'uv run pytest' and 'make lint'.", True),
+        ("The new and existing cards both pass", False),
+        ("New and existing pass", False),
+        ("The new card passes", False),
+        ("The code is new and existing tests pass", False),
+        ("The tests and the parked card both pass", False),
+        ("Both cards are green", False),
+        ("CI is green at the head SHA of main", False),
+        ("CI passes on an earlier head SHA", False),
+        ("CI is green at the merged head commit", False),
+        ("All tests pass via 'make release'.", False),
         ("All tests pass (see the parked card)", False),
         ("All tests pass ('uv run pytest' on the parked card)", False),
         ("All tests pass: the card is moved", False),
@@ -597,6 +646,10 @@ def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool)
         "tests pass" + ": pytest" * 2000 + " ?",
         "tests pass" + " on the head of this pr" * 2000 + " ?",
         "tests" + " on this pr" * 2000 + " ? pass",
+        "new and " * 2000 + "existing ? pass",
+        "both " * 2000 + "? pass",
+        "ci green at the head" + " sha" * 2000 + " ?",
+        "tests pass" + " on the pr head commit of this pr" * 2000 + " ?",
     ],
     ids=[
         "no_predicate",
@@ -625,6 +678,10 @@ def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool)
         "long_colons",
         "long_heads",
         "long_subject_scopes",
+        "long_test_ages",
+        "long_both",
+        "long_head_nouns",
+        "long_head_commits",
     ],
 )
 def test_a_long_near_miss_ci_criterion_is_rejected_promptly(criterion: str) -> None:

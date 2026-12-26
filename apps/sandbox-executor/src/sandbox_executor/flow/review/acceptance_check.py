@@ -25,6 +25,7 @@ from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.criterion_evidence import (
     AskedIssueState,
     HeadEvalContext,
+    bare_test_nodes,
     changed_paths_at_head,
     cited_test_exists,
     deleted_or_renamed_at_head,
@@ -211,6 +212,7 @@ def evaluate_record_at_head(
         file_exists_at_head=functools.partial(file_exists_at_head, head_eval.repo_dir, head_eval.head_sha),
         tracked_paths_at_head=functools.partial(tracked_paths_at_head, head_eval.repo_dir, head_eval.head_sha),
         test_exists_at_head=functools.partial(cited_test_exists, *diff_range),
+        bare_test_nodes=functools.partial(bare_test_nodes, *diff_range),
         deleted_or_renamed_paths=deleted_or_renamed,
         is_code_name=functools.partial(resolves_to_source_code_name, head_eval.repo_dir, head_eval.head_sha),
     )
@@ -246,8 +248,7 @@ def check_approved_head(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
 
 def clear_unmet_on_new_head(state: loop_state._ReviewLoopState) -> None:
     state.acceptance_unmet = ()
-    prefix = f"{ACCEPTANCE_FINDING_PREFIX}-"
-    state.carried_rows = [row for row in state.carried_rows if not row.id.startswith(prefix)]
+    state.carried_rows = [row for row in state.carried_rows if not row.id.startswith(f"{ACCEPTANCE_FINDING_PREFIX}-")]
 
 
 def drop_stale_unmet(state: loop_state._ReviewLoopState) -> None:

@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY, MET, UNMET, CriterionVerdict
+from sandbox_executor.cli.commands import _flow_terminal_acceptance as acceptance_mod
 from sandbox_executor.flow.criterion_evidence import UNTICKED_WITHOUT_NEW_EVIDENCE_REASON, resolution_marker
 from sandbox_executor.turns import TurnResult
 
@@ -432,6 +433,27 @@ def test_a_box_met_for_another_pull_request_and_then_unticked_needs_new_evidence
     assert f"- {box} {BEHAVIOUR}" in gh.issue_body
     held = state["acceptance_verification"]["boxes"][0]["reason"] == UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
     assert held is (box == "[ ]")
+
+
+def test_the_terminal_gate_holds_a_box_whose_earlier_bare_test_name_is_in_the_cited_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    node = "src/feature.py::test_reads_header"
+    monkeypatch.setattr(acceptance_mod, "cited_test_exists", lambda *_args: True)
+    monkeypatch.setattr(
+        acceptance_mod, "bare_test_nodes", lambda _repo, _base, _head, item: (node,) if "::" not in item else ()
+    )
+    gh = HeadFakeGh("abc1234", issue_body=f"- [ ] {BEHAVIOUR}\n")
+    first = _recorded_context(tmp_path, "abc1234", [CriterionVerdict(BEHAVIOUR, MET, "ok", ("test_reads_header",))])
+    assert _gate(monkeypatch, tmp_path, gh, first)[0] == 0
+    assert f"- [x] {BEHAVIOUR}" in gh.issue_body
+    gh.issue_body = gh.issue_body.replace("- [x]", "- [ ]")
+
+    again = _recorded_context(tmp_path, "abc1234", [CriterionVerdict(BEHAVIOUR, MET, "ok", ("src/feature.py",))])
+    _exit_code, state = _gate(monkeypatch, tmp_path, gh, again)
+
+    assert f"- [ ] {BEHAVIOUR}" in gh.issue_body
+    assert state["acceptance_verification"]["boxes"][0]["reason"] == UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
 
 
 @pytest.mark.parametrize("record_head", ["abc1234", "def5678"], ids=["not_checked", "judged_at_the_new_head"])

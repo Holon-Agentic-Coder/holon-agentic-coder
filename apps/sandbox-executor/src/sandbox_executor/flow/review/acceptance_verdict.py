@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import PurePosixPath
 
 from sandbox_executor.acceptance_contract import (
@@ -9,6 +9,7 @@ from sandbox_executor.acceptance_contract import (
     NOT_SHOWN_BY_DIFF,
     UNMET,
     CriterionVerdict,
+    normalised_criterion,
 )
 from sandbox_executor.flow.criterion_evidence import (
     is_plain_repository_path,
@@ -25,14 +26,19 @@ MISSING_TEST_REASON = "named test does not exist at head"
 _NON_CI_QUALIFIER_RE = re.compile(r"\b(?:live|manual|staging|production|deploy|deployed|deployment|smoke)\b")
 _SUITE_KIND = r"(?:unit|integration|cli|flow)"
 _CI_QUALIFIER_RE = re.compile(
-    r"^(?:(?:all|of|the|every|each|full|complete|whole|entire|existing|affected|targeted|listed|relevant|touched|changed|automated"
-    rf"|required|pr|pull request|project|repository|repo|{_SUITE_KIND})\s+)*"
+    r"^(?:(?:all|both|of|the|every|each|full|complete|whole|entire|new|existing|affected|targeted|listed|relevant|touched"
+    rf"|updated|changed|automated|required|pr|pull request|project|repository|repo|{_SUITE_KIND})\s+)*"
 )
 _EARLIER_JOINED_KIND_RE = re.compile(
     rf"\b{_SUITE_KIND}(?:\s*,\s*(?:and\s+)?|\s+and\s+)(?={_SUITE_KIND}\b)", re.IGNORECASE
 )
+_TEST_AGE = r"(?:new|existing|updated|changed|touched)"
+_EARLIER_JOINED_AGE_RE = re.compile(
+    rf"\b{_TEST_AGE}(?:\s*,\s*(?:and\s+)?|\s+and\s+)(?=(?:(?:all|the)\s+)?{_TEST_AGE}\b)", re.IGNORECASE
+)
 _CI_COMMAND = (
     r"(?:uv\s+run\s+task\s+(?:test(?:-stress|-integration)?|lint(?:-docs|-json|-yaml|-shell)?|check|typecheck(?:-ty)?)"
+    r"|make\s+(?:test|lint(?:-docs|-json|-yaml|-shell)?|check)"
     r"|(?:uv\s+run\s+)?(?:ruff(?:\s+check|\s+lint|\s+format(?:\s+--check)?)?|ty\s+check|mypy)"
     r"|(?:npx\s+)?prettier(?:\s+(?:--)?check)?)"
 )
@@ -68,34 +74,39 @@ _CI_TOOL = (
     rf"(?:{_CI_COMMAND}|{_CI_PYTEST}(?:\s+{_PYTEST_ARGUMENT})*)"
 )
 _CI_TOOL_RE = re.compile(_CI_TOOL)
-_TOOL_START = r"(?:uv run|npx|pytest|ruff|prettier|mypy)\b"
+_TOOL_START = r"(?:uv run|npx|make|pytest|ruff|prettier|mypy)\b"
 _QUOTED_TOOL_RE = re.compile(rf"(?P<quote>['\"])\s*(?P<tool>{_TOOL_START}.*?)(?P=quote)", re.IGNORECASE)
 _BRACKETED_TOOL_RE = re.compile(rf"\(\s*(?:(?:via|with|under|using)\s+)?(?P<tool>{_TOOL_START}[^()]*)\)", re.IGNORECASE)
 _COLON_BEFORE_TOOL_RE = re.compile(rf":\s+(?={_TOOL_START})", re.IGNORECASE)
 _CI_CLAUSE_SEPARATOR_RE = re.compile(r"\s*(?:[,;]|\.(?=\s))\s*(?:and\s+)?|\s*&&\s*|\s+and\s+", re.IGNORECASE)
 _BY_TOOL = rf"(?:via|with|under|using)\s+{_CI_TOOL}"
 _FOR_NAMED_TESTS = (
-    rf"(?:for|on)\s+(?:the\s+)?(?:(?:full|whole|existing|affected|targeted|listed|touched|changed|{_SUITE_KIND})\s+)*"
+    rf"(?:for|on)\s+(?:the\s+)?(?:(?:full|whole|new|existing|affected|targeted|listed|touched|changed|{_SUITE_KIND})\s+)*"
     r"(?:tests?|suites?|(?:test\s+)?files?)"
 )
 _PULL_REQUEST = r"(?:pr|pull\s+request)"
 _ON_JUDGED_HEAD = (
-    rf"(?:(?:on|at)\s+(?:the|this)\s+(?:(?:judged|final|{_PULL_REQUEST})\s+)?head"
+    rf"(?:(?:on|at|for)\s+(?:(?:the|this)\s+)?(?:(?:judged|final|latest|current|{_PULL_REQUEST})\s+)?"
+    r"(?:head(?:\s+(?:commit|sha))*|commit)"
     rf"(?:\s+of\s+(?:the|this)\s+{_PULL_REQUEST})?"
-    rf"|(?:on|in|for)\s+(?:the|this)\s+{_PULL_REQUEST}(?!\s+head))"
+    rf"|(?:on|in|for)\s+(?:the|this)\s+{_PULL_REQUEST}(?!\s+head\b))"
 )
 _CI_PASS_RE = re.compile(
-    r"(?:^|\s+)(?:all\s+)?(?:(?:must|should|shall|will)\s+)?(?:still\s+)?(?:continues?\s+to\s+)?(?:"
-    r"pass|passes|passing|passed|succeed|succeeds|succeeding|succeeded"
-    r"|(?:(?:is|are|be|stay|stays|remain|remains|keep|keeps)\s+)?(?:green|passing|clean)"
+    r"(?:^|\s+)(?:(?:all|both)\s+)?(?:(?:must|should|shall|will)\s+)?(?:still\s+)?(?:continues?\s+to\s+)?(?:"
+    r"pass|passes|passing|(?:(?:has|have)\s+)?(?:passed|succeeded)|succeed|succeeds|succeeding"
+    r"|(?:(?:is|are|be|stay|stays|remain|remains|keep|keeps)\s+)?(?:(?:all|both|fully)\s+)?(?:green|passing|clean)"
     rf")(?:\s+(?:cleanly|without\s+(?:any\s+)?(?:errors?|failures?|regressions?)"
     r"|with\s+(?:zero|no)\s+(?:errors?|failures?|regressions?)"
     rf"|(?P<tool>{_BY_TOOL})|{_IN_PATH}|{_FOR_NAMED_TESTS}|(?:in|on)\s+ci|{_ON_JUDGED_HEAD}))*$"
 )
 _TEST_KINDS = frozenset({"unit", "integration"})
-LEADING_DOT_SEGMENTS_RE = re.compile(r"^(?:\.*/)+")
+_LEADING_DOT_SEGMENTS_RE = re.compile(r"^(?:\.*/)+")
+_GLOB_WILDCARD_RE = re.compile(r"(\*\*/?|\*|\?)")
+_GLOB_WILDCARD_PATTERNS = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 _CI_RUN_RE = re.compile(rf"\s+(?:(?:are\s+)?run\s+)?{_BY_TOOL}$")
-_SUBJECT_SCOPE_RE = re.compile(rf"\s+(?:(?:run\s+)?{_BY_TOOL}|(?:in|on)\s+ci|{_ON_JUDGED_HEAD})$")
+_SUBJECT_SCOPE_RE = re.compile(
+    rf"\s+(?:(?:run\s+)?{_BY_TOOL}|(?:in|on)\s+ci|{_ON_JUDGED_HEAD}|of\s+(?:the|this)\s+{_PULL_REQUEST})$"
+)
 
 
 def _criterion_clauses(text: str) -> list[str]:
@@ -114,8 +125,9 @@ def is_ci_passing_criterion(text: str) -> bool:
     lowered = text.lower()
     if _NON_CI_QUALIFIER_RE.search(lowered) is not None:
         return False
+    joined = _EARLIER_JOINED_AGE_RE.sub("", _EARLIER_JOINED_KIND_RE.sub("", lowered))
     asks_to_pass = awaits_predicate = lists_tools = False
-    for clause in _criterion_clauses(_EARLIER_JOINED_KIND_RE.sub("", lowered)):
+    for clause in _criterion_clauses(joined):
         passes = _CI_PASS_RE.search(clause)
         predicate = passes or _CI_RUN_RE.search(clause)
         named = clause if predicate is None else clause[: predicate.start()]
@@ -146,7 +158,7 @@ def decide_without_cited_evidence(criterion: str, verdict: CriterionVerdict, ci_
 
 
 def path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
-    clean = LEADING_DOT_SEGMENTS_RE.sub("", tok)
+    clean = _LEADING_DOT_SEGMENTS_RE.sub("", tok)
     if tok.endswith("/"):
         dir_base = clean.rstrip("/")
         if not dir_base:
@@ -154,6 +166,12 @@ def path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
         dir_prefix = f"{dir_base}/"
         return any(p.startswith(dir_prefix) or f"/{dir_prefix}" in p for p in changed_paths)
     return any(p == clean or p.endswith(f"/{clean}") for p in changed_paths)
+
+
+def glob_matches_changed(glob: str, changed_paths: list[str]) -> bool:
+    parts = _GLOB_WILDCARD_RE.split(_LEADING_DOT_SEGMENTS_RE.sub("", glob))
+    whole_or_suffix = re.compile("(?:.*/)?" + "".join(_GLOB_WILDCARD_PATTERNS.get(p, re.escape(p)) for p in parts))
+    return any(whole_or_suffix.fullmatch(path) for path in changed_paths)
 
 
 def _named_test_paths(criterion: str) -> list[str]:
@@ -232,6 +250,33 @@ def validate_met_evidence(
             None,
         )
     return (True, "") if missing is None else (False, f"{MISSING_EVIDENCE_REASON}: {missing}")
+
+
+def _is_already_named(item: str, named: str) -> bool:
+    item_parts, named_parts = normalised_evidence_item(item).split("::"), normalised_evidence_item(named).split("::")
+    # why: a node id names its file and its class too, while a test in a file named earlier is a narrower, new proof
+    if named_parts[: len(item_parts)] == item_parts:
+        return True
+    # why: a bare test name is the tail of its own node id, so both spellings name one test
+    shorter, longer = sorted((item_parts, named_parts), key=len)
+    return longer[-len(shorter) :] == shorter
+
+
+def repeats_earlier_met_report(
+    text: str,
+    cited: Iterable[str],
+    earlier_met: Mapping[str, Iterable[str]],
+    *,
+    evidence_exists_at_head: Callable[[str], bool],
+    bare_test_nodes: Callable[[str], Iterable[str]],
+) -> bool:
+    earlier_items = earlier_met.get(normalised_criterion(text))
+    if earlier_items is None:
+        return False
+    # why: a bare test name hides its file and its class, so citing either of them later would look like new evidence
+    named_earlier = [spelling for item in earlier_items for spelling in (item, *bare_test_nodes(item))]
+    new_items = (item for item in cited if not any(_is_already_named(item, named) for named in named_earlier))
+    return not any(evidence_exists_at_head(item) for item in new_items)
 
 
 def summarise_verdict_counts(verdicts: Iterable[CriterionVerdict]) -> tuple[int, int, int]:

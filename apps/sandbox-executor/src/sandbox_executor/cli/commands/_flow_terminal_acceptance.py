@@ -39,6 +39,7 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
 from sandbox_executor.cli.commands._flow_terminal_record import (
     ACCEPTANCE_CRITERIA_NOT_PARSED,
     asked_texts,
+    bare_test_nodes,
     cited_test_exists,
     deleted_or_renamed_at_head,
     exists_at_head,
@@ -298,6 +299,7 @@ def _evaluate_issue(
         file_exists_at_head=partial(file_exists_at_head, adapter.repo_dir, verdict.head_sha),
         tracked_paths_at_head=partial(tracked_paths_at_head, adapter.repo_dir, verdict.head_sha),
         test_exists_at_head=partial(cited_test_exists, adapter.repo_dir, context.target_branch, verdict.head_sha),
+        bare_test_nodes=partial(bare_test_nodes, adapter.repo_dir, context.target_branch, verdict.head_sha),
         slice_card_delivers=partial(slice_card_delivers, adapter),
         deleted_or_renamed_paths=deleted_or_renamed,
         is_code_name=partial(resolves_to_source_code_name, adapter.repo_dir, verdict.head_sha),

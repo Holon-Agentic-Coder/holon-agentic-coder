@@ -141,6 +141,7 @@ class _Case:
     excerpts: Mapping[str, str]
     signature: str
     diagnosis: Diagnosis | None = None
+    output: str = ""
 
 
 def measurement_passed(measurement: TestMeasurement) -> bool:
@@ -175,7 +176,7 @@ def fix_prompt(request: FixRequest) -> str:
 
 def _case_of(measurement: TestMeasurement, output: str) -> _Case:
     ids, excerpts = recorded_failures(output)
-    return _Case(measurement, ids, excerpts, failure_signature(ids, excerpts))
+    return _Case(measurement, ids, excerpts, failure_signature(ids, excerpts), output=output)
 
 
 def _resolve_blocked_on(case: _Case, ports: LoopPorts) -> str:
@@ -273,8 +274,9 @@ class TestFailureLoop:
         return outcome
 
     def _diagnose(self, case: _Case) -> _Case:
-        case.diagnosis = diagnose(
-            case.failing_ids, self.ports.rerun_ids, self.ports.base_rerun, self.ports.environment()
+        case.diagnosis = replace(
+            diagnose(case.failing_ids, self.ports.rerun_ids, self.ports.base_rerun, self.ports.environment()),
+            first_output=case.output,
         )
         self.test_runs.extend(diagnosis_entries(case.diagnosis))
         self._record(case, case.diagnosis.classification.value)

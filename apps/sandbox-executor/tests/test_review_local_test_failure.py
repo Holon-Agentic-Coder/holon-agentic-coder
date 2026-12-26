@@ -10,7 +10,7 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     RerunResult,
     pre_existing_untouched,
 )
-from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
+from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import parked_record_from_ci_status, run_review_loop
 from sandbox_executor.flow.review import local_tests
@@ -151,4 +151,81 @@ def test_review_local_test_path_blocks_on_strict_failure_comparison(tmp_path: Pa
     )
     loop = SimpleNamespace(ports=SimpleNamespace(base_rerun=SimpleNamespace(target_ref="main")))
 
+    assert head_pre_existing_ids(str(repo), loop, outcome, pre_existing_untouched) == ()
+
+
+def _feature_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_a.py").write_text("def test_alpha(): assert False\n", encoding="utf-8")
+    (repo / "app.py").write_text("X = 1\n", encoding="utf-8")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "app.py").write_text("X = 2\n", encoding="utf-8")
+    checked_git(repo, "commit", "-q", "-am", "change")
+    return repo
+
+
+def _loop_with_matching_reruns(test_id: str, shared_output: str) -> TestFailureLoop:
+    shared_result = RerunResult(passed=False, failing_ids=(test_id,), exit_code=1, output=shared_output)
+
+    class _BaseRerun:
+        target_ref = "main"
+
+        def __call__(self, _ids: tuple[str, ...]) -> RerunResult:
+            return shared_result
+
+    ports = LoopPorts(
+        run_selection=lambda: (TestMeasurement(0.0, 0, 1, 0, 1, None, ""), shared_output),
+        rerun_ids=lambda _ids, _env: shared_result,
+        base_rerun=_BaseRerun(),
+        record=lambda _evidence: None,
+        stage="stage_4",
+        environment=dict,
+    )
+    return TestFailureLoop(ports)
+
+
+def test_review_local_test_path_blocks_parallel_only_mismatch_via_test_failure_loop(tmp_path: Path) -> None:
+    repo = _feature_repo(tmp_path)
+    test_id = "tests/test_a.py::test_alpha"
+    serial_out = (
+        f"___ test_alpha ___\nE   AssertionError: expected 1, got 3\n"
+        f"FAILED {test_id} - AssertionError: expected 1, got 3\n1 failed in 0.1s"
+    )
+    parallel_first_out = (
+        f"___ test_alpha ___\nE   AssertionError: parallel race 1 != 2\n"
+        f"[gw0] FAILED {test_id} - AssertionError: parallel race 1 != 2\n1 failed in 0.1s"
+    )
+    loop = _loop_with_matching_reruns(test_id, serial_out)
+    outcome = loop.run(TestMeasurement(0.0, 0, 1, 0, 1, None, ""), parallel_first_out)
+
+    assert outcome.diagnosis is not None
+    assert outcome.diagnosis.first_output == parallel_first_out
+    assert outcome.classification == FailureClass.PRE_EXISTING.value
+    assert not pre_existing_untouched(str(repo), "main", outcome.classification, outcome.failing_ids, outcome.diagnosis)
+    assert head_pre_existing_ids(str(repo), loop, outcome, pre_existing_untouched) == ()
+
+
+def test_review_local_test_path_blocks_unexplained_first_run_via_test_failure_loop(tmp_path: Path) -> None:
+    repo = _feature_repo(tmp_path)
+    test_id = "tests/test_a.py::test_alpha"
+    serial_out = (
+        f"___ test_alpha ___\nE   AssertionError: expected 1, got 3\n"
+        f"FAILED {test_id} - AssertionError: expected 1, got 3\n1 failed in 0.1s"
+    )
+    unexplained_first_out = (
+        f"___ test_alpha ___\nE   AssertionError: expected 1, got 3\n"
+        f"FAILED {test_id} - AssertionError: expected 1, got 3\n"
+        "INTERNALERROR> session-level gate failed\n1 failed in 0.1s"
+    )
+    loop = _loop_with_matching_reruns(test_id, serial_out)
+    outcome = loop.run(TestMeasurement(0.0, 0, 1, 0, 1, None, ""), unexplained_first_out)
+
+    assert outcome.diagnosis is not None
+    assert outcome.diagnosis.first_output == unexplained_first_out
+    assert outcome.classification == FailureClass.PRE_EXISTING.value
+    assert not pre_existing_untouched(str(repo), "main", outcome.classification, outcome.failing_ids, outcome.diagnosis)
     assert head_pre_existing_ids(str(repo), loop, outcome, pre_existing_untouched) == ()

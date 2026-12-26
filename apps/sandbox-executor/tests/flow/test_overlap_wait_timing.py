@@ -23,8 +23,8 @@ T3 = "2026-12-20T01:12:30.500000Z"
 T4 = "2026-12-20T02:00:00.000000Z"
 
 
-def _blocked_entry(number: int = 7) -> BlockedBy:
-    return BlockedBy(BLOCKED_BY_PULL_REQUEST, ("src/app.py",), number=number, branch=f"I-{number}/P-1/E-1/_")
+ENTRY_7 = BlockedBy(BLOCKED_BY_PULL_REQUEST, ("src/app.py",), number=7, branch="I-7/P-1/E-1/_")
+ENTRY_8 = BlockedBy(BLOCKED_BY_PULL_REQUEST, ("src/app.py",), number=8, branch="I-8/P-1/E-1/_")
 
 
 def _context(tmp_path: Path) -> tuple[FlowContext, Path]:
@@ -44,7 +44,7 @@ def _patch_clock(monkeypatch: pytest.MonkeyPatch, *timestamps: str) -> None:
 
 
 def test_admitted_record_sets_waited_until_and_round_trips():
-    blocked = blocked_record(None, (_blocked_entry(),), T1)
+    blocked = blocked_record(None, (ENTRY_7,), T1)
     admitted = admitted_record(None, blocked, now=T2)
     assert admitted.waited_since == T1
     assert admitted.waited_until == T2
@@ -55,14 +55,14 @@ def test_admitted_record_sets_waited_until_and_round_trips():
 
 def test_admitted_record_defaults_waited_until_to_utc_now(monkeypatch):
     _patch_clock(monkeypatch, T2)
-    blocked = blocked_record(None, (_blocked_entry(),), T1)
+    blocked = blocked_record(None, (ENTRY_7,), T1)
     admitted = admitted_record(None, blocked)
     assert admitted.waited_since == T1
     assert admitted.waited_until == T2
 
 
 def test_admitted_record_preserves_waited_until_on_resume():
-    blocked = blocked_record(None, (_blocked_entry(),), T1)
+    blocked = blocked_record(None, (ENTRY_7,), T1)
     admitted = admitted_record(None, blocked, now=T2)
     resumed = admitted_record(None, admitted, now=T3)
     assert resumed.waited_since == T1
@@ -90,14 +90,14 @@ def test_repeated_overlap_refusals_and_admission_record_one_overlap_wait(tmp_pat
     _patch_clock(monkeypatch, T1, T2, T3)
     context, checkpoint_path = _context(tmp_path)
 
-    first_refusal = record_admission(context, AdmissionDecision(False, blocked_by=(_blocked_entry(7),)))
+    first_refusal = record_admission(context, AdmissionDecision(False, blocked_by=(ENTRY_7,)))
     assert not first_refusal.admitted
     first_disk = json.loads(checkpoint_path.read_text(encoding="utf-8"))
     assert first_disk["admission"]["state"] == ADMISSION_BLOCKED
     assert first_disk["admission"]["blocked_since"] == T1
     assert "overlap_wait" not in first_disk["context"]["step_timings"]
 
-    second_refusal = record_admission(context, AdmissionDecision(False, blocked_by=(_blocked_entry(8),)))
+    second_refusal = record_admission(context, AdmissionDecision(False, blocked_by=(ENTRY_8,)))
     assert not second_refusal.admitted
     second_disk = json.loads(checkpoint_path.read_text(encoding="utf-8"))
     assert second_disk["admission"]["blocked_since"] == T1
@@ -119,7 +119,7 @@ def test_repeated_overlap_refusals_and_admission_record_one_overlap_wait(tmp_pat
 def test_resuming_already_admitted_flow_does_not_overwrite_or_relog_overlap_wait(tmp_path, monkeypatch):
     _patch_clock(monkeypatch, T1, T3, T4)
     context, checkpoint_path = _context(tmp_path)
-    record_admission(context, AdmissionDecision(False, blocked_by=(_blocked_entry(),)))
+    record_admission(context, AdmissionDecision(False, blocked_by=(ENTRY_7,)))
     record_admission(context, AdmissionDecision(True))
 
     resumed = load_checkpoint(str(checkpoint_path)).context
@@ -149,7 +149,7 @@ def test_first_check_admission_records_no_overlap_wait_timing_or_log(tmp_path):
 def test_save_admission_failure_rolls_back_overlap_wait_step_timing(tmp_path, monkeypatch):
     _patch_clock(monkeypatch, T1, T2)
     context, _checkpoint_path = _context(tmp_path)
-    record_admission(context, AdmissionDecision(False, blocked_by=(_blocked_entry(),)))
+    record_admission(context, AdmissionDecision(False, blocked_by=(ENTRY_7,)))
     monkeypatch.setattr(admission, "save_admission", lambda _ctx, _record: "disk full")
 
     failed = record_admission(context, AdmissionDecision(True))

@@ -3,13 +3,17 @@ from __future__ import annotations
 import functools
 import os
 import re
-from collections.abc import Callable, Sequence
+import struct
+from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 
+from sandbox_executor.git_caller_content import (
+    CommitPreRunContext,
+    caller_content_matches_commit,
+)
 from sandbox_executor.git_commit_options import CommitOptions, parse_commit_options
-from sandbox_executor.git_retry_record import SYMBOLIC_REF_PREFIX, RepositorySnapshot, index_entry_map
-from sandbox_executor.git_retry_state import GitRead, SplitCommand, read_answer, read_listing
+from sandbox_executor.git_retry_record import SYMBOLIC_REF_PREFIX, RepositorySnapshot
+from sandbox_executor.git_retry_state import GitRead, SplitCommand, read_listing
 
 # why: the reflog names what moved HEAD; a reset or a checkout by a hook writes another subject than a commit does
 NEWEST_HEAD_REFLOG_ENTRY_READ = ("log", "-g", "-1", "--no-show-signature", "--format=%H%x00%P%x00%gs", "HEAD")
@@ -26,14 +30,101 @@ _COMMIT_ACTIONS = (*_PLAIN_COMMIT_ACTIONS, _FIRST_COMMIT_ACTION, _AMENDED_COMMIT
 _ENTRY_OF_A_COMMIT = re.compile(rf"(?P<action>{'|'.join(map(re.escape, _COMMIT_ACTIONS))}):(?: .*)?")
 # why: git logs the first line of the message with each run of these as one space
 _BLANKS_IN_A_REFLOG_ENTRY = re.compile(r"[ \t\r]+")
+_HEX_DIGITS = frozenset("0123456789abcdef")
+_OBJECT_ID_BYTES = {"sha1": 20, "sha256": 32}
+_PACK_IDX_V2_MAGIC = b"\xfftOc\x00\x00\x00\x02"
+_PACK_FANOUT = struct.Struct(">256I")
+_OTHER_CONTENT_REASON = "commit {commit} may have landed with other content"
 
 
 @dataclass(frozen=True)
-class _TreeContext:
-    before_tree: dict[str, tuple[int, str]]
-    after_tree: dict[str, tuple[int, str]]
-    before_index: dict[str, tuple[int, str]]
-    after_index: dict[str, tuple[int, str]]
+class ObjectInventory:
+    loose_objects: frozenset[str]
+    pack_indexes: tuple[str, ...]
+    has_alternates: bool
+
+
+@dataclass(frozen=True)
+class LandedCommitStatus:
+    landed: bool
+    reason: str = ""
+
+
+def _has_non_empty_alternates(object_directory: str) -> bool:
+    alternates_path = os.path.join(object_directory, "info", "alternates")
+    try:
+        with open(alternates_path, encoding="utf-8", errors="surrogateescape") as file:
+            return any(line.strip() and not line.startswith("#") for line in file)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _read_pack_indexes(object_directory: str) -> tuple[str, ...]:
+    pack_dir = os.path.join(object_directory, "pack")
+    try:
+        return tuple(os.path.join(pack_dir, name) for name in sorted(os.listdir(pack_dir)) if name.endswith(".idx"))
+    except (FileNotFoundError, NotADirectoryError):
+        return ()
+
+
+def read_object_inventory(object_directory: str) -> ObjectInventory | None:
+    try:
+        loose: set[str] = set()
+        for bucket in os.listdir(object_directory):
+            if len(bucket) != 2 or not set(bucket) <= _HEX_DIGITS:
+                continue
+            bucket_path = os.path.join(object_directory, bucket)
+            if os.path.isdir(bucket_path):
+                loose.update(bucket + entry for entry in os.listdir(bucket_path))
+        return ObjectInventory(
+            frozenset(loose), _read_pack_indexes(object_directory), _has_non_empty_alternates(object_directory)
+        )
+    except OSError:
+        return None
+
+
+def _pack_idx_contains(idx_path: str, target: bytes, object_id_bytes: int) -> bool:
+    try:
+        with open(idx_path, "rb") as file:
+            if file.read(len(_PACK_IDX_V2_MAGIC)) != _PACK_IDX_V2_MAGIC:
+                return True
+            fanout_raw = file.read(_PACK_FANOUT.size)
+            if len(fanout_raw) != _PACK_FANOUT.size:
+                return True
+            fanout = _PACK_FANOUT.unpack(fanout_raw)
+            first = target[0]
+            lo = 0 if first == 0 else fanout[first - 1]
+            hi = fanout[first]
+            oids_offset = len(_PACK_IDX_V2_MAGIC) + _PACK_FANOUT.size
+            while lo < hi:
+                mid = (lo + hi) // 2
+                file.seek(oids_offset + mid * object_id_bytes)
+                candidate = file.read(object_id_bytes)
+                if len(candidate) != object_id_bytes:
+                    return True
+                if candidate == target:
+                    return True
+                if candidate < target:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            return False
+    except OSError:
+        return True
+
+
+def _object_existed_before(object_id: str, inventory: ObjectInventory | None, object_id_bytes: int) -> bool:
+    if inventory is None or inventory.has_alternates:
+        return True
+    if object_id in inventory.loose_objects:
+        return True
+    try:
+        target = bytes.fromhex(object_id)
+    except ValueError:
+        return True
+    if len(target) != object_id_bytes:
+        return True
+    return any(_pack_idx_contains(idx_path, target, object_id_bytes) for idx_path in inventory.pack_indexes)
 
 
 def _parents_of(read: GitRead, global_options: list[str], commit: str) -> list[str] | None:
@@ -66,6 +157,22 @@ def _parents_fit_commit_options(
     return parents == [old_head] or (len(parents) > 1 and parents[0] == old_head)
 
 
+def _parents_fit_without_reflog(
+    options: CommitOptions,
+    parents: list[str],
+    old_head: str,
+    merge_heads: tuple[str, ...],
+    parents_of_old_head: Callable[[], list[str] | None],
+) -> bool:
+    if options.amends:
+        return bool(old_head) and not merge_heads and parents == parents_of_old_head()
+    if not old_head:
+        return not parents and not merge_heads
+    if merge_heads:
+        return parents == [old_head, *merge_heads]
+    return parents == [old_head]
+
+
 def _is_logged_with_its_own_message(subject: str, message: str) -> bool:
     first_line = _BLANKS_IN_A_REFLOG_ENTRY.sub(" ", message.split("\n", 1)[0]).strip(" ")
     return bool(first_line) and subject.endswith(f": {first_line}")
@@ -78,191 +185,71 @@ def _is_on_the_same_branch_or_stays_detached(before: RepositorySnapshot, after: 
     return True
 
 
-def _normalize_message(text: str) -> str:
-    lines = [line.rstrip() for line in text.replace("\r\n", "\n").split("\n")]
-    start = next((i for i, line in enumerate(lines) if line), len(lines))
-    end = len(lines) - next((i for i, line in enumerate(reversed(lines)) if line), len(lines))
-    collapsed: list[str] = []
-    for line in lines[start:end]:
-        if line or (collapsed and collapsed[-1]):
-            collapsed.append(line)
-    return "\n".join(collapsed)
-
-
-def _read_message_file(global_options: Sequence[str], cwd: str | None, file_argument: str) -> str | None:
-    base = Path(cwd or ".")
-    for index, option in enumerate(global_options[:-1]):
-        if option == "-C":
-            base = base / global_options[index + 1]
-    try:
-        return (base / file_argument).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
-def _message_matches(options: CommitOptions, global_options: Sequence[str], cwd: str | None, message: str) -> bool:
-    if not options.allow_empty_message and not message.strip():
-        return False
-    if options.uses_other_message_source:
-        return True
-    if options.messages and options.message_file is None:
-        return _normalize_message(message) == _normalize_message("\n\n".join(options.messages))
-    if options.message_file is not None and options.message_file != "-":
-        expected = _read_message_file(global_options, cwd, options.message_file)
-        return expected is not None and _normalize_message(message) == _normalize_message(expected)
-    return True
-
-
-def _reflog_and_parents_match(
+def _reflog_proves_new_commit(
     read: GitRead,
     global_options: list[str],
     options: CommitOptions,
     heads: tuple[str, str],
-    message: str,
+    told: list[str],
 ) -> bool:
     before_head, after_head = heads
     parents_of_old_head = functools.partial(_parents_of, read, global_options, before_head)
+    subject, parents = told[2], told[1].split()
+    by_a_commit = _ENTRY_OF_A_COMMIT.fullmatch(subject)
+    if by_a_commit:
+        return _parents_fit_the_action(
+            by_a_commit["action"], parents, before_head, parents_of_old_head
+        ) and _parents_fit_commit_options(options, parents, before_head, parents_of_old_head)
+    # why: under GIT_REFLOG_ACTION every command logs the caller's words; only a commit ends them with its message
+    message = read_listing(read, global_options, [*COMMIT_MESSAGE_READ, after_head])
+    if message is None or not _is_logged_with_its_own_message(subject, message):
+        return False
+    return _parents_fit_commit_options(options, parents, before_head, parents_of_old_head)
+
+
+def _new_commit_proven(
+    read: GitRead,
+    global_options: list[str],
+    options: CommitOptions,
+    snapshots: tuple[RepositorySnapshot, RepositorySnapshot],
+    pre_run: tuple[ObjectInventory | None, tuple[str, ...]],
+) -> bool:
+    before, after = snapshots
+    inventory, merge_heads = pre_run
     newest_entry = read_listing(read, global_options, NEWEST_HEAD_REFLOG_ENTRY_READ) or ""
     told = newest_entry.removesuffix("\n").split("\0")
-    if len(told) == _REFLOG_ENTRY_FIELDS and told[0] == after_head:
-        subject, parents = told[2], told[1].split()
-        by_a_commit = _ENTRY_OF_A_COMMIT.fullmatch(subject)
-        if by_a_commit:
-            return _parents_fit_the_action(
-                by_a_commit["action"], parents, before_head, parents_of_old_head
-            ) and _parents_fit_commit_options(options, parents, before_head, parents_of_old_head)
-        # why: under GIT_REFLOG_ACTION every command logs the caller's words; only a commit ends them with its message
-        if not _is_logged_with_its_own_message(subject, message):
-            return False
-        return _parents_fit_commit_options(options, parents, before_head, parents_of_old_head)
+    if len(told) == _REFLOG_ENTRY_FIELDS and told[0] == after.head:
+        return _reflog_proves_new_commit(read, global_options, options, (before.head, after.head), told)
     if newest_entry:
         return False
-    parents = _parents_of(read, global_options, after_head)
-    return parents is not None and _parents_fit_commit_options(options, parents, before_head, parents_of_old_head)
-
-
-def _tree_entries(read: GitRead, global_options: list[str], commit: str) -> dict[str, tuple[int, str]] | None:
-    if not commit:
-        return {}
-    listing = read_listing(read, global_options, ("ls-tree", "-r", "-z", commit))
-    if listing is None:
-        return None
-    entries: dict[str, tuple[int, str]] = {}
-    for record in listing.split("\0"):
-        if not record:
-            continue
-        meta, tab, path = record.partition("\t")
-        parts = meta.split(" ")
-        if not tab or len(parts) != 3:
-            return None
-        try:
-            entries[path] = (int(parts[0], 8), parts[2])
-        except ValueError:
-            return None
-    return entries
-
-
-def _work_tree_matches_index(read: GitRead, global_options: list[str], pathspecs: Sequence[str] = ()) -> bool:
-    args = ["diff-files", "--quiet", *(["--", *pathspecs] if pathspecs else [])]
-    answer = read_answer(read, global_options, args)
-    return answer is not None and answer.returncode == 0
-
-
-def _matched_named_paths(
-    read: GitRead, global_options: list[str], pathspecs: tuple[str, ...], heads: tuple[str, str]
-) -> set[str] | None:
-    before_head, after_head = heads
-    queries: list[Sequence[str]] = [
-        ("ls-files", "--cached", "--full-name", "-z", "--", *pathspecs),
-        ("ls-tree", "-r", "--name-only", "-z", after_head, "--", *pathspecs),
-    ]
-    if before_head:
-        queries.append(("ls-tree", "-r", "--name-only", "-z", before_head, "--", *pathspecs))
-    listings = [read_listing(read, global_options, query) for query in queries]
-    if any(listing is None for listing in listings):
-        return None
-    return {path for listing in listings if listing for path in listing.split("\0") if path}
-
-
-def _named_only_commit_matches(
-    read: GitRead, split: SplitCommand, options: CommitOptions, heads: tuple[str, str], trees: _TreeContext
-) -> bool:
-    matched = _matched_named_paths(read, split.global_options, options.pathspecs, heads)
-    if matched is None or any(trees.after_index.get(path) != trees.after_tree.get(path) for path in matched):
+    object_id_bytes = _OBJECT_ID_BYTES.get(before.places.object_format)
+    if object_id_bytes is None or _object_existed_before(after.head, inventory, object_id_bytes):
         return False
-    if not _work_tree_matches_index(read, split.global_options, options.pathspecs):
+    parents = _parents_of(read, global_options, after.head)
+    if parents is None:
         return False
-    unmatched = (set(trees.before_tree) | set(trees.after_tree)) - matched
-    if any(trees.after_tree.get(path) != trees.before_tree.get(path) for path in unmatched):
-        return False
-    return options.allow_empty or options.amends or trees.after_tree != trees.before_tree
+    parents_of_old_head = functools.partial(_parents_of, read, global_options, before.head)
+    return _parents_fit_without_reflog(options, parents, before.head, merge_heads, parents_of_old_head)
 
 
-def _load_tree_context(
-    read: GitRead, global_options: list[str], before: RepositorySnapshot, after: RepositorySnapshot
-) -> _TreeContext | None:
-    before_index, after_index = index_entry_map(before.index), index_entry_map(after.index)
-    before_tree = _tree_entries(read, global_options, before.head)
-    after_tree = _tree_entries(read, global_options, after.head)
-    if before_index is None or after_index is None or before_tree is None or after_tree is None:
-        return None
-    return _TreeContext(before_tree, after_tree, before_index, after_index)
-
-
-def _staged_paths_match_commit(read: GitRead, global_options: list[str], trees: _TreeContext, way_up: str) -> bool:
-    staged_before = {
-        path
-        for path in set(trees.before_index) | set(trees.before_tree)
-        if trees.before_index.get(path) != trees.before_tree.get(path)
-    }
-    for path in staged_before:
-        if trees.after_tree.get(path) == trees.before_index.get(path):
-            continue
-        if trees.after_tree.get(path) == trees.before_tree.get(path):
-            return False
-        if not _work_tree_matches_index(read, global_options, (os.path.join(way_up, path),)):
-            return False
-    return True
-
-
-def _work_tree_flags_match(read: GitRead, global_options: list[str], options: CommitOptions) -> bool:
-    if options.all_tracked and not _work_tree_matches_index(read, global_options):
-        return False
-    return not (
-        options.include_paths
-        and options.pathspecs
-        and not _work_tree_matches_index(read, global_options, options.pathspecs)
-    )
-
-
-def _tree_and_index_match(
-    read: GitRead, split: SplitCommand, options: CommitOptions, before: RepositorySnapshot, after: RepositorySnapshot
-) -> bool:
-    trees = _load_tree_context(read, split.global_options, before, after)
-    if trees is None:
-        return False
-    if options.pathspecs and not options.include_paths:
-        return _named_only_commit_matches(read, split, options, (before.head, after.head), trees)
-    if trees.after_index != trees.after_tree or not _staged_paths_match_commit(
-        read, split.global_options, trees, after.places.way_up_to_the_work_tree or ""
+def commit_landed_status(
+    read: GitRead,
+    split: SplitCommand,
+    snapshots: tuple[RepositorySnapshot, RepositorySnapshot],
+    context: CommitPreRunContext | None,
+    inventory: ObjectInventory | None = None,
+) -> LandedCommitStatus:
+    before, after = snapshots
+    if (
+        context is None
+        or not after.head
+        or after.head == before.head
+        or not _is_on_the_same_branch_or_stays_detached(before, after)
     ):
-        return False
-    if not _work_tree_flags_match(read, split.global_options, options):
-        return False
-    return options.allow_empty or options.amends or trees.after_tree != trees.before_tree
-
-
-def commit_landed(
-    read: GitRead, split: SplitCommand, before: RepositorySnapshot, after: RepositorySnapshot, cwd: str | None = None
-) -> bool:
-    if not after.head or after.head == before.head or not _is_on_the_same_branch_or_stays_detached(before, after):
-        return False
+        return LandedCommitStatus(False)
     options = parse_commit_options(split.arguments)
-    if options.has_pathspec_from_file:
-        return False
-    message = read_listing(read, split.global_options, [*COMMIT_MESSAGE_READ, after.head])
-    if message is None or not _message_matches(options, split.global_options, cwd, message):
-        return False
-    if not _reflog_and_parents_match(read, split.global_options, options, (before.head, after.head), message):
-        return False
-    return _tree_and_index_match(read, split, options, before, after)
+    if not _new_commit_proven(read, split.global_options, options, snapshots, (inventory, context.merge_heads)):
+        return LandedCommitStatus(False)
+    if caller_content_matches_commit(read, split, options, snapshots, context):
+        return LandedCommitStatus(True)
+    return LandedCommitStatus(False, _OTHER_CONTENT_REASON.format(commit=after.head))

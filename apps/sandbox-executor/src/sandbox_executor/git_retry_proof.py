@@ -3,12 +3,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from sandbox_executor.git_caller_content import CommitPreRunContext, read_commit_pre_run_context
 from sandbox_executor.git_filter_reach import filter_could_run
 from sandbox_executor.git_hook_reach import configured_programs, hook_could_run
 from sandbox_executor.git_landed_commit import (
     COMMIT_MESSAGE_READ,
     NEWEST_HEAD_REFLOG_ENTRY_READ,
-    commit_landed,
+    ObjectInventory,
+    commit_landed_status,
+    read_object_inventory,
 )
 from sandbox_executor.git_retry_record import (
     RepositorySnapshot,
@@ -64,6 +67,8 @@ _ELIGIBLE_CHECKOUT_OPTION = "--detach"
 class FirstRunRecord:
     refusal: str = ""
     snapshot: RepositorySnapshot | None = None
+    commit_context: CommitPreRunContext | None = None
+    object_inventory: ObjectInventory | None = None
 
 
 @dataclass(frozen=True)
@@ -121,7 +126,15 @@ def record_before_first_run(command: Sequence[str], probe: GitProbe | None, inpu
     is_recorded = split.subcommand == "commit" or (not refusal and _is_eligible_writer(split))
     if probe is None or not is_recorded:
         return FirstRunRecord(refusal)
-    return FirstRunRecord(refusal, read_record(probe.read, split.global_options, _lists_the_work_tree(split)))
+    snapshot = read_record(probe.read, split.global_options, _lists_the_work_tree(split))
+    if split.subcommand == "commit" and snapshot is not None:
+        return FirstRunRecord(
+            refusal,
+            snapshot,
+            read_commit_pre_run_context(split, snapshot, probe.cwd),
+            read_object_inventory(snapshot.places.object_directory),
+        )
+    return FirstRunRecord(refusal, snapshot)
 
 
 def _changed_parts(before: RepositorySnapshot, after: RepositorySnapshot) -> list[str]:
@@ -172,8 +185,14 @@ def _writer_verdict(split: SplitCommand, before: FirstRunRecord, probe: GitProbe
     after = read_record(read_after_failure, split.global_options, _lists_the_work_tree(split))
     if after is None or after.places != recorded.places:
         return RetryVerdict(False, before.refusal or (UNREADABLE_PROOF if after is None else READ_IN_ANOTHER_PLACE))
-    if split.subcommand == "commit" and commit_landed(read_after_failure, split, recorded, after, probe.cwd):
-        return RetryVerdict(False, commit_landed=True)
+    if split.subcommand == "commit":
+        status = commit_landed_status(
+            read_after_failure, split, (recorded, after), before.commit_context, before.object_inventory
+        )
+        if status.landed:
+            return RetryVerdict(False, commit_landed=True)
+        if status.reason:
+            return RetryVerdict(False, status.reason)
     reason = before.refusal or _reason_not_to_run_again(split, recorded, after, read_after_failure)
     return RetryVerdict(not reason, reason)
 

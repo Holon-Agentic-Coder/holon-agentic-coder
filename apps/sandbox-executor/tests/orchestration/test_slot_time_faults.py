@@ -1,26 +1,33 @@
 from __future__ import annotations
 
 import errno
+import json
 import logging
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor import cli
 from sandbox_executor.orchestration import slot_running_time
 from sandbox_executor.orchestration.slot_idle_time import OBSERVATION_FILE
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.stage_metrics import SlotIdleInterval, StageMetricsLog
-from tests.orchestration.slot_rigs import (
-    LOOP_POLL_SECONDS,
-    LOOP_START,
-    TableModeLoop,
-    slot_metrics_json,
-    slot_metrics_text,
-)
+from tests.orchestration.slot_rigs import LOOP_POLL_SECONDS, LOOP_START, TableModeLoop
 from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
 
-_slot_metrics_json = slot_metrics_json
-_slot_metrics_text = slot_metrics_text
+
+def _slot_metrics_json(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> dict[str, Any]:
+    capsys.readouterr()
+    args = cli.build_parser().parse_args(["slot-metrics", "--log", str(log_path), "--json", *extra])
+    assert args._run(args) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def _slot_metrics_text(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> str:
+    capsys.readouterr()
+    args = cli.build_parser().parse_args(["slot-metrics", "--log", str(log_path), *extra])
+    assert args._run(args) == 0
+    return capsys.readouterr().out
 
 
 def test_b1_enospc_on_metrics_row_append_logs_continues_and_reports_missing(

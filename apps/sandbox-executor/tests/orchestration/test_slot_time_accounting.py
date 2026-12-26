@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor import cli
 from sandbox_executor.orchestration.flow_exit import slot_state_path
 from sandbox_executor.orchestration.slot_idle_causes import ALL_CARDS_PARKED, OVERLAP_OPEN_PR
 from sandbox_executor.orchestration.slot_stage_budgets import BUDGETS_FILE, METRICS_FILE
@@ -15,14 +16,24 @@ from tests.orchestration.slot_rigs import (
     TableModeLoop,
     idle_intervals,
     running_intervals,
-    slot_metrics_json,
-    slot_metrics_text,
 )
 from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
 
 LAUNCH_READY_CARD: dict[str, object] = {"entry_id": "42", "files": ["pkg/a.py"], "launch_ready": True}
-_slot_metrics_json = slot_metrics_json
-_slot_metrics_text = slot_metrics_text
+
+
+def _slot_metrics_json(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> dict[str, Any]:
+    capsys.readouterr()
+    args = cli.build_parser().parse_args(["slot-metrics", "--log", str(log_path), "--json", *extra])
+    assert args._run(args) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def _slot_metrics_text(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> str:
+    capsys.readouterr()
+    args = cli.build_parser().parse_args(["slot-metrics", "--log", str(log_path), *extra])
+    assert args._run(args) == 0
+    return capsys.readouterr().out
 
 
 def test_a1_restart_mid_flow_reports_full_6000s_running_and_zero_missing(
@@ -228,7 +239,7 @@ def test_f1_after_sleep_or_forward_step_last_wall_hour_reads_3600s_running(
     loop.cards.append(LAUNCH_READY_CARD)
     loop.run(2)
     if mode == "sleep":
-        loop.sleep_host(3600.0)
+        loop.now += 3600.0
     else:
         loop.step_wall_clock(3600.0)
     active = TableModeLoop(tmp_path, monkeypatch, StubLauncher()) if restart else loop
@@ -254,7 +265,7 @@ def test_f2_two_hour_host_sleep_with_no_bounds_reports_full_elapsed_wall_window(
 ) -> None:
     loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
     loop.run(2)
-    loop.sleep_host(7200.0)
+    loop.now += 7200.0
     loop.run(2)
     payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
     slot = payload["slot_time"]["per_slot"]["slot-1"]

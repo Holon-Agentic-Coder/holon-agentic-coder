@@ -158,11 +158,22 @@ def test_a_closed_pull_request_is_not_ready() -> None:
     assert verdict.reason == "pull_request_not_open"
 
 
-def test_a_draft_pull_request_is_not_ready() -> None:
+def test_a_draft_pull_request_is_still_judged_and_waits_for_the_independent_check() -> None:
     gh = FakeGh(view=(0, _view_payload(isDraft=True)))
+    verdict = evaluate_terminal_gate(GateSeams(adapter=GitHubAdapter("/repo", run=gh)), EXECUTION_BRANCH, 42)
+    line = terminal_gate_report_line(verdict)
+    assert verdict.awaits_independent_check is True
+    assert "pr checks" in gh.subcommands()
+    assert "calibration report in head" in line
+    assert verdict.ci is not None and f"ci {verdict.ci['passed']}/{verdict.ci['total']} passed" in line
+    assert "finished, waits for the independent check: the pull request is a draft" in line
+
+
+def test_a_draft_pull_request_without_a_calibration_report_is_a_failure() -> None:
+    gh = FakeGh(view=(0, _view_payload(isDraft=True)), diff=(0, "plans/x.md\n"))
     verdict = _refused_verdict(gh)
-    assert verdict.reason == "draft_pull_request"
-    assert gh.subcommands() == ["pr view"]
+    assert verdict.reason == "calibration_report_missing"
+    assert verdict.awaits_independent_check is False
 
 
 def test_a_conflicting_pull_request_is_not_ready() -> None:

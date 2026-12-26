@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from sandbox_executor.orchestration.card_moves import EVENT_PARK
-from sandbox_executor.orchestration.flow_exit import FlowExitClassification
+from sandbox_executor.orchestration.flow_exit import FINISHED_FLOW_CLASSES, FlowExitClassification
 from sandbox_executor.orchestration.launch_ledger import (
     FAILED_OUTCOME,
     LAUNCHED_OUTCOME,
@@ -112,7 +112,7 @@ class StageExitHooks:
             stage=str(state.get("stage") or "flow"),
             agent=row.agent,
             model=row.model,
-            outcome=OUTCOME_ADVANCED if classification.flow_class == "ready" else OUTCOME_STOPPED,
+            outcome=OUTCOME_ADVANCED if classification.flow_class in FINISHED_FLOW_CLASSES else OUTCOME_STOPPED,
             detail=halt_cause_from_state(state, classification),
         )
         self.log.append(record, self.now())

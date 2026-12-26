@@ -29,6 +29,7 @@ def _write_state(state_dir: Path, slot_id: str, payload: dict[str, object]) -> N
     ("status", "expected_class", "expected_action"),
     [
         ("ready", "ready", "request_acceptance_check"),
+        ("awaiting_independent_check", "awaiting_independent_check", "request_acceptance_check"),
         ("not_ready", "not_ready", "requeue_resume"),
         ("halted", "halted", "requeue_resume"),
         ("parked", "parked", "park_and_notify_once"),

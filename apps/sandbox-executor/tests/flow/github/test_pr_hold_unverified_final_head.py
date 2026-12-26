@@ -100,12 +100,12 @@ def test_unverified_final_head_reverts_ready_pr_to_draft(tmp_path: Path) -> None
     ],
     ids=["green", "skipped", "absent"],
 )
-def test_verified_or_absent_final_head_marks_draft_ready(tmp_path: Path, ci_verdict: Any) -> None:
+def test_verified_or_absent_final_head_reports_the_flow_finished(tmp_path: Path, ci_verdict: Any) -> None:
     run, _ = _hold_pr(_approved_context(tmp_path, ci_verdict), is_draft=True)
 
-    assert ["gh", "pr", "ready", str(PR_NUMBER)] in run.argvs
+    assert ["gh", "pr", "ready", str(PR_NUMBER)] not in run.argvs
     [body] = run.comment_bodies()
-    assert "Hold Cleared — Ready for Merge" in body
+    assert "flow finished, do not merge yet" in body
 
 
 def test_green_final_head_clears_earlier_unverified_hold(tmp_path: Path) -> None:
@@ -114,9 +114,9 @@ def test_green_final_head_clears_earlier_unverified_hold(tmp_path: Path) -> None
 
     run, _ = _hold_pr(_approved_context(tmp_path, green), is_draft=True, comments=[earlier_hold])
 
-    assert ["gh", "pr", "ready", str(PR_NUMBER)] in run.argvs
+    assert ["gh", "pr", "ready", str(PR_NUMBER)] not in run.argvs
     [body] = run.comment_bodies()
-    assert "Hold Cleared — Ready for Merge" in body
+    assert "flow finished, do not merge yet" in body
 
 
 def test_halted_flow_on_hold_comment_is_unchanged(tmp_path: Path) -> None:

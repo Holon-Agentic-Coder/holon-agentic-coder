@@ -183,8 +183,9 @@ The pipeline provides crash resilience and state preservation via atomic checkpo
 
 1. **Human-Only Merging**:
    - The flow runner will never execute `git merge` into `main`.
-   - On consensus approval, the pipeline outputs `[REVIEW APPROVED]` and leaves the PR ready for maintainer merge
-     (`[SAFETY HALT]` applies only to dry-run or safety halts).
+   - On consensus approval, the pipeline outputs `[REVIEW APPROVED]` and leaves the PR a draft until the independent
+     acceptance check has passed (exit code 4: finished, waits for that check) (`[SAFETY HALT]` applies only to dry-run
+     or safety halts).
 2. **Rebase Collisions**:
    - If upstream changes conflict during execution branch rebase, the pipeline halts with `FAILED` in the execute stage
      and saves checkpoint state.

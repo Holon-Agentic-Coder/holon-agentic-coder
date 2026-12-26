@@ -11,7 +11,7 @@ from sandbox_executor.cli.commands import _flow_terminal_acceptance as acceptanc
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_acceptance import verify_and_sync_acceptance
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
-from sandbox_executor.cli.commands._flow_terminal_record import recorded_verdicts
+from sandbox_executor.cli.commands._flow_terminal_record import RecordedVerdicts, recorded_verdicts
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.pr_body_limit import FILES_IN_SCOPE_HEADING, GITHUB_PR_BODY_LIMIT
@@ -200,7 +200,7 @@ def test_all_met_boxes_tick_issue_post_resolution_comment_and_mark_ready(
     assert "`abc1234`" in comment_body
     assert "<!-- holon-acceptance-sync:pr-42 -->" in comment_body
     assert len(gh.pr_comments) == 1
-    assert "Ready to merge" in gh.pr_comments[0]
+    assert "Terminal gate passed" in gh.pr_comments[0]
     assert notices == [("demo-acceptance", 42)]
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert state["status"] == "ready"
@@ -232,7 +232,7 @@ def test_unmet_box_rewrites_closes_to_refs_names_it_on_the_issue_and_still_repor
     )
     assert "Refs #1502" in gh.pr_body
     assert "Closes #1502" not in gh.pr_body
-    assert len(gh.pr_comments) == 1 and "Ready to merge" in gh.pr_comments[0]
+    assert len(gh.pr_comments) == 1 and "Terminal gate passed" in gh.pr_comments[0]
     assert notices == [("demo-acceptance", 42)]
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert state["status"] == "ready"
@@ -578,7 +578,7 @@ def test_superseding_the_last_unmet_criterion_replaces_the_section_and_comment_o
     superseded = "- [ ] ~~Add `src/dropped.py`~~ _superseded by #9_\n"
     gh.issue_body = gh.issue_body.replace("- [ ] Add `src/dropped.py`\n", superseded)
     gh.head_sha = "2222bbbb"
-    assert apply_terminal_gate(ctx, 0, rerun_result) == 1
+    assert apply_terminal_gate(ctx, 0, rerun_result) == 4
 
     section, _, criteria = gh.issue_body.partition("<!-- holon-pull-request-section:end -->\n\n")
     assert criteria == superseded
@@ -599,13 +599,30 @@ def test_an_issue_without_a_counted_criterion_or_an_earlier_section_is_refused_w
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
 
-    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 4
 
     assert not {"issue edit", "issue comment", "pr comment"} & set(gh.subcommands())
     assert gh.issue_body.startswith("Notes only\n") and gh.issue_comments == []
     acceptance = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))["acceptance_verification"]
     assert "verified" not in acceptance and acceptance["boxes"] == [] and "summary" not in acceptance
     assert acceptance["error"] == "acceptance_criteria_not_parsed"
+
+
+def test_a_criterion_the_engine_cannot_check_from_the_diff_exits_with_the_waiting_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", lambda *_args: RecordedVerdicts())
+    gh = RecordingGh(issue_body="- [ ] No docstrings anywhere\n")
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 4
+
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert state["status"] == "awaiting_independent_check"
+    assert state["acceptance_verification"]["error"] == "acceptance_unverified"
+    assert "finished, waits for the independent check: " in capsys.readouterr().err
+    assert gh.pr_comments == []
 
 
 def test_a_criterion_absent_from_the_intent_criteria_is_unmet_and_never_ticked(
@@ -725,7 +742,6 @@ def test_evidence_with_commas_or_newlines_round_trips_as_a_list_and_holds_untick
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evidence_items: tuple[str, ...]
 ) -> None:
     from sandbox_executor.acceptance_contract import MET, CriterionVerdict
-    from sandbox_executor.cli.commands._flow_terminal_record import RecordedVerdicts
     from sandbox_executor.flow.issue_criteria import normalised_criterion
 
     criterion = "Update `src/feature.py`"
@@ -761,7 +777,6 @@ def test_unticked_criterion_requires_new_head_file_or_test_not_reworded_prose(
     expected_ticked: bool,
 ) -> None:
     from sandbox_executor.acceptance_contract import MET, CriterionVerdict
-    from sandbox_executor.cli.commands._flow_terminal_record import RecordedVerdicts
     from sandbox_executor.flow.issue_criteria import normalised_criterion
 
     criterion = "Update `src/feature.py`"
@@ -787,7 +802,6 @@ def test_legacy_resolution_comment_without_structured_marker_still_holds_unticke
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sandbox_executor.acceptance_contract import MET, CriterionVerdict
-    from sandbox_executor.cli.commands._flow_terminal_record import RecordedVerdicts
     from sandbox_executor.flow.issue_criteria import normalised_criterion
 
     criterion = "Update `src/feature.py`"
@@ -820,7 +834,6 @@ def test_unticked_criterion_with_empty_earlier_evidence_stays_held_beside_anothe
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sandbox_executor.acceptance_contract import MET, CriterionVerdict
-    from sandbox_executor.cli.commands._flow_terminal_record import RecordedVerdicts
     from sandbox_executor.flow.issue_criteria import normalised_criterion
 
     held_criterion = "General readiness verified"

@@ -22,6 +22,12 @@ from sandbox_executor.cli.commands._flow_terminal_gate import (
     evaluate_terminal_gate,
     terminal_gate_report_line,
 )
+from sandbox_executor.cli.commands._flow_terminal_independent_check import (
+    report_unmet_acceptance,
+    unmet_acceptance_exit_code,
+    unmet_acceptance_status,
+    verdict_status,
+)
 from sandbox_executor.cli.commands._flow_terminal_tokens import stage_token_totals
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
@@ -31,6 +37,7 @@ from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
 from sandbox_executor.flow.stages.intent import release_flow_work_item
 from sandbox_executor.flow_completion_notice import send_completion_notice
 from sandbox_executor.flow_limits import LIMIT_PARKED_EXIT_CODE
+from sandbox_executor.orchestration.flow_exit import AWAITING_INDEPENDENT_CHECK_EXIT_CODE
 from sandbox_executor.redaction import redact_agent_secrets
 
 _STAGE_ORDER = ("intent", "plan", "execute", "review", "calibrate")
@@ -123,12 +130,7 @@ def _limit_parked_state(context: FlowContext, path: str) -> dict[str, Any]:
 
 
 def _verdict_state(context: FlowContext, verdict: TerminalVerdict, path: str) -> dict[str, Any]:
-    status = "ready" if verdict.ready else "not_ready"
-    next_action = (
-        "the maintainer merges the pull request"
-        if verdict.ready
-        else f"clear the cause and rerun holon flow: {verdict.cause}"
-    )
+    status, next_action = verdict_status(verdict)
     return {
         "status": status,
         "pr_number": verdict.pr_number,
@@ -193,17 +195,6 @@ def _notify_calibrated(context: FlowContext, verdict: TerminalVerdict) -> None:
         send_completion_notice(context.flow_slug, pr_number)
 
 
-def _report_unmet_acceptance(acceptance: dict[str, Any]) -> None:
-    unmet_boxes = acceptance.get("unmet_boxes") or []
-    if cause := acceptance.get("cause"):
-        print(f"Acceptance criteria not checked: {cause}", file=sys.stderr)
-        if not unmet_boxes:
-            return
-    print("Unmet acceptance criteria (follow-up slice required):", file=sys.stderr)
-    for box in unmet_boxes:
-        print(f"  - {box}", file=sys.stderr)
-
-
 def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, Any]) -> dict[str, Any]:
     cause = "unmet acceptance criteria on linked issue"
     next_action = "address the unmet acceptance criteria in a follow-up slice and rerun holon flow"
@@ -214,7 +205,7 @@ def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, An
             next_action = f"{next_action}; address the unmet acceptance criteria in a follow-up slice"
     return {
         **base_state,
-        "status": "not_ready",
+        "status": unmet_acceptance_status(acceptance),
         "acceptance_verification": acceptance,
         "cause": cause,
         "next_action": next_action,
@@ -226,12 +217,12 @@ def _record_acceptance(path: str, state: dict[str, Any], acceptance: dict[str, A
         return state
     if acceptance.get("verified") is not True:
         _write_state_file(path, _unmet_acceptance_state(state, acceptance))
-        _report_unmet_acceptance(acceptance)
+        report_unmet_acceptance(acceptance)
         return None
     verified_state = {**state, "acceptance_verification": acceptance}
     _write_state_file(path, verified_state)
     if acceptance.get("unmet_boxes"):
-        _report_unmet_acceptance(acceptance)
+        report_unmet_acceptance(acceptance)
     return verified_state
 
 
@@ -261,7 +252,7 @@ def _ready_record_errors(adapter: GitHubAdapter, verdict: TerminalVerdict, summa
     errors: dict[str, str] = {}
     if comment_error := post_ready_comment(adapter, verdict, summary):
         print(
-            f"WARNING: Failed to post the Ready to merge comment on PR {verdict.pr_number}: {comment_error}",
+            f"WARNING: Failed to post the terminal gate comment on PR {verdict.pr_number}: {comment_error}",
             file=sys.stderr,
         )
         errors["comment_error"] = comment_error
@@ -274,6 +265,10 @@ def _ready_record_errors(adapter: GitHubAdapter, verdict: TerminalVerdict, summa
 def _finish_ready_gate(
     adapter: GitHubAdapter, context: FlowContext, path: str, verdict: TerminalVerdict, state: dict[str, Any]
 ) -> int:
+    if verdict.awaits_independent_check:
+        _withdraw_earlier_ready_comments(adapter, verdict, None, verdict.cause)
+        _notify_calibrated(context, verdict)
+        return AWAITING_INDEPENDENT_CHECK_EXIT_CODE
     acceptance = state.get("acceptance_verification") or {}
     record_errors = _ready_record_errors(adapter, verdict, acceptance.get("summary"))
     if record_errors:
@@ -334,5 +329,5 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
     if state_with_acceptance is None:
         cause = str(acceptance.get("cause") or "the acceptance criteria could not be verified")
         _withdraw_earlier_ready_comments(seams.adapter, verdict, None, f"not ready: {cause}")
-        return 1
+        return unmet_acceptance_exit_code(acceptance)
     return _finish_ready_gate(seams.adapter, context, path, verdict, state_with_acceptance)

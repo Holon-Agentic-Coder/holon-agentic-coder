@@ -316,7 +316,7 @@ def test_hold_halted_pr_reverts_to_draft_on_non_resourcing_halt(error: str, expe
 
 def test_hold_halted_pr_approved_resume_clears_hold_via_clear_held_pr() -> None:
     comments = [{"body": f"held earlier\n{on_hold_marker('execute-failed')}"}]
-    run = RecordingRun((0, _pr_view_json(is_draft=True, comments=comments), ""), (0, "", ""), (0, "", ""))
+    run = RecordingRun((0, _pr_view_json(is_draft=True, comments=comments), ""), (0, "", ""))
     context = _context(
         {
             "review": StageResult(
@@ -330,10 +330,10 @@ def test_hold_halted_pr_approved_resume_clears_hold_via_clear_held_pr() -> None:
 
     outcome = hold_halted_pr(context, github=gh_adapter(run=run))
 
-    assert outcome["ok"] is True and outcome["marked_ready"] is True and outcome["commented"] is True
-    assert run.calls[1] == ["gh", "pr", "ready", str(PR_NUMBER)]
-    assert "Hold Cleared — Ready for Merge" in run.calls[2][5]
-    assert hold_cleared_marker(1) in run.calls[2][5]
+    assert outcome["ok"] is True and outcome["commented"] is True
+    assert run.calls[1][:3] == ["gh", "pr", "comment"]
+    assert "flow finished, do not merge yet" in run.calls[1][5]
+    assert hold_cleared_marker(1) in run.calls[1][5]
 
 
 def test_hold_halted_pr_preserves_unmet_criteria_on_non_approval_halt_and_long_description() -> None:

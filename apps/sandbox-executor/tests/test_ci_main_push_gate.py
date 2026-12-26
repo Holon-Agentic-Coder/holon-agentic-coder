@@ -557,3 +557,34 @@ def test_the_module_keeps_python_39_syntax() -> None:
     source = Path(ci_main_push_gate.__file__).read_text(encoding="utf-8")
 
     ast.parse(source, filename=ci_main_push_gate.__file__, feature_version=(3, 9))
+
+
+def test_main_push_never_reuses_pr_head_when_any_required_shard_was_skipped_or_missing() -> None:
+    legs = ("shard 1 of 3", "shard 2 of 3", "shard 3 of 3")
+    shard_context = push_context(job_name="unit-shard", os_name="shard 1 of 3", required_legs=legs)
+    rollup_green = job("unit (ubuntu-latest)", marker=FULL_RUN_DONE)
+
+    skipped_shards = merged_scene(
+        rollup_green,
+        *(job(f"unit-shard (ubuntu-latest, {leg})", marker=FULL_RUN_SKIPPED) for leg in legs),
+    )
+    decision_skipped = safe_decide(shard_context, skipped_shards.client)
+    assert decision_skipped.skip is False
+    assert decision_skipped.rule == "main-push-head-skip-unproven"
+
+    missing_shard = merged_scene(
+        rollup_green,
+        job("unit-shard (ubuntu-latest, shard 1 of 3)", marker=FULL_RUN_DONE),
+        job("unit-shard (ubuntu-latest, shard 2 of 3)", marker=FULL_RUN_DONE),
+    )
+    decision_missing = safe_decide(shard_context, missing_shard.client)
+    assert decision_missing.skip is False
+    assert decision_missing.rule == "main-push-head-job-missing"
+
+    all_ran = merged_scene(
+        rollup_green,
+        *(job(f"unit-shard (ubuntu-latest, {leg})", marker=FULL_RUN_DONE) for leg in legs),
+    )
+    decision_all = safe_decide(shard_context, all_ran.client)
+    assert decision_all.skip is True
+    assert decision_all.rule == "main-push-tested-tree"

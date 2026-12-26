@@ -43,6 +43,7 @@ class JobQuery:
     os_name: str
     run_number: int
     target_sha: str
+    required_legs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,41 @@ def _is_match(name: str, job_name: str, os_name: str) -> bool:
 def match_job(jobs: Sequence[dict[str, object]], job_name: str, os_name: str) -> dict[str, object] | None:
     matches = [job for job in jobs if _is_match(str(job.get("name", "")), job_name, os_name)]
     return matches[0] if len(matches) == 1 else None
+
+
+def match_required_jobs(
+    jobs: Sequence[dict[str, object]],
+    job_name: str,
+    os_name: str,
+    required_legs: tuple[str, ...] = (),
+) -> list[dict[str, object]] | None:
+    if not required_legs:
+        matched = match_job(jobs, job_name, os_name)
+        return [matched] if matched is not None else None
+    found: list[dict[str, object]] = []
+    for leg in required_legs:
+        matched = match_job(jobs, job_name, leg)
+        if matched is None:
+            return None
+        found.append(matched)
+    return found
+
+
+def classify_jobs(jobs: Sequence[dict[str, object]]) -> tuple[str, dict[str, object] | None]:
+    pairs = [(classify_job(job), job) for job in jobs]
+    for kind, job in pairs:
+        if kind == NOT_SUCCESSFUL:
+            return NOT_SUCCESSFUL, job
+    for kind, job in pairs:
+        if kind == UNVERIFIED:
+            return UNVERIFIED, job
+    kinds = {kind for kind, _ in pairs}
+    if kinds == {REAL_SUCCESS}:
+        return REAL_SUCCESS, None
+    if kinds == {GATE_SKIPPED}:
+        return GATE_SKIPPED, None
+    # why: mixed real-success and gate-skipped legs indicate a partial run that must never be reused.
+    return UNVERIFIED, None
 
 
 def classify_job(job: dict[str, object]) -> str:
@@ -224,18 +260,19 @@ def _visit_or_cancelled(client: GateClient, run: RunRef, query: JobQuery) -> tup
         return untrusted, walkable
     where = f"run {run.run_number}"
     jobs = list_jobs(client, run.run_id)
-    job = match_job(jobs, query.job_name, query.os_name)
-    if job is None:
+    matched = match_required_jobs(jobs, query.job_name, query.os_name, query.required_legs)
+    if matched is None:
         return _missing_job_result(jobs, query.job_name, where)
-    kind = classify_job(job)
+    kind, failing = classify_jobs(matched)
     if kind == REAL_SUCCESS:
         return ChainResult(run.head_sha, RULE_PREVIOUS_RUN_SUCCEEDED, where), False
     if kind == GATE_SKIPPED:
         return None, False
     if kind == UNVERIFIED:
         return ChainResult(None, RULE_PREVIOUS_RUN_UNVERIFIED, f"no '{FULL_RUN_STEP}' step in {where}"), False
-    outcome = job.get("conclusion") or job.get("status") or "unknown"
-    return ChainResult(None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, f"{outcome} in {where}"), _is_cancelled_job(job)
+    target = failing or matched[0]
+    outcome = target.get("conclusion") or target.get("status") or "unknown"
+    return ChainResult(None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, f"{outcome} in {where}"), _is_cancelled_job(target)
 
 
 def _walk_runs(

@@ -23,10 +23,10 @@ from scripts.ci_bookkeeping_chain import (
     Decision,
     JobQuery,
     MergeChain,
-    classify_job,
+    classify_jobs,
     find_merge_chain,
     find_real_success_for_merge_chain,
-    match_job,
+    match_required_jobs,
     verify_bookkeeping_chain,
 )
 from scripts.ci_merge_push_imports import related_pair
@@ -205,7 +205,13 @@ def _previous_head_check(
 ) -> str | Decision:
     pr_parent = found.merge.parents[0]
     query = JobQuery(
-        context.workflow_file, context.branch, context.job_name, context.os_name, context.run_number, pr_parent
+        context.workflow_file,
+        context.branch,
+        context.job_name,
+        context.os_name,
+        context.run_number,
+        pr_parent,
+        context.required_legs,
     )
     start_shas = (context.before, pr_parent, found.merge.sha, *found.post_shas)
     chain, walked_cancelled = find_real_success_for_merge_chain(client, query, start_shas)
@@ -223,18 +229,26 @@ def _previous_head_check(
 
 def _base_run_check(context: GateContext, client: GateClient, sha: str) -> Decision | None:
     runs = list_push_runs(client, context.workflow_file, context.base_ref, sha)[:MAX_BASE_RUNS]
-    jobs = (
-        (run.run_number, match_job(list_jobs(client, run.run_id), context.job_name, context.os_name)) for run in runs
+    jobs_iter = (
+        (
+            run.run_number,
+            match_required_jobs(
+                list_jobs(client, run.run_id), context.job_name, context.os_name, context.required_legs
+            ),
+        )
+        for run in runs
     )
-    found = next(((number, job) for number, job in jobs if job is not None), None)
+    found = next(((number, jobs) for number, jobs in jobs_iter if jobs is not None), None)
     if found is None:
         return Decision(False, RULE_BASE_RUN_MISSING, f"no single matching job on {sha[:12]}")
     where = f"run {found[0]} on {sha[:12]}"
-    if found[1].get("status") != "completed":
-        return Decision(False, RULE_BASE_RUN_NOT_FINISHED, f"{found[1].get('status') or 'unknown'} in {where}")
-    kind = classify_job(found[1])
+    unfinished = next((job for job in found[1] if job.get("status") != "completed"), None)
+    if unfinished is not None:
+        return Decision(False, RULE_BASE_RUN_NOT_FINISHED, f"{unfinished.get('status') or 'unknown'} in {where}")
+    kind, failing = classify_jobs(found[1])
     if kind == NOT_SUCCESSFUL:
-        return Decision(False, RULE_BASE_RUN_NOT_SUCCESSFUL, f"{found[1].get('conclusion') or 'unknown'} in {where}")
+        target = failing or found[1][0]
+        return Decision(False, RULE_BASE_RUN_NOT_SUCCESSFUL, f"{target.get('conclusion') or 'unknown'} in {where}")
     if kind != REAL_SUCCESS:
         return Decision(False, RULE_BASE_RUN_UNVERIFIED, f"{kind}, no successful '{FULL_RUN_STEP}' in {where}")
     return None

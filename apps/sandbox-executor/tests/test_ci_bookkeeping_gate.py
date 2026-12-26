@@ -604,3 +604,17 @@ def test_decision_line_names_the_rule_and_replaces_unprintable_characters() -> N
         Decision(False, "non-bookkeeping-change", "src/a\nb::warning::\x1b[0m.py").line()
         == "bookkeeping-gate: decision=RUN rule=non-bookkeeping-change detail=src/a?b::warning::?[0m.py"
     )
+
+
+def test_bookkeeping_only_push_skips_sharded_job_only_when_all_required_legs_ran() -> None:
+    legs = ("shard 1 of 3", "shard 2 of 3", "shard 3 of 3")
+    shard_jobs = [job(f"unit-shard (ubuntu-latest, {leg})", marker=FULL_RUN_DONE) for leg in legs]
+    gate_context = context(job_name="unit-shard", os_name="shard 1 of 3", required_legs=legs)
+
+    complete = FakeGitHub().add_comparison(SHA_B, SHA_C, PLAN_FILE).add_run(49, SHA_B, *shard_jobs)
+    assert safe_decide(gate_context, complete.client).skip is True
+
+    incomplete = FakeGitHub().add_comparison(SHA_B, SHA_C, PLAN_FILE).add_run(49, SHA_B, *shard_jobs[:2])
+    decision = safe_decide(gate_context, incomplete.client)
+    assert decision.skip is False
+    assert decision.rule == "previous-run-missing"

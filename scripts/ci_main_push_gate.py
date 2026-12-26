@@ -21,9 +21,9 @@ from scripts.ci_bookkeeping_chain import (
     UNVERIFIED,
     Decision,
     JobQuery,
-    classify_job,
+    classify_jobs,
     find_real_success,
-    match_job,
+    match_required_jobs,
 )
 from scripts.ci_main_push_superseded import superseded_check
 from scripts.ci_merge_push_gate import GateRules
@@ -116,13 +116,15 @@ def _ran_for(run: RunRef, pull: PullRef) -> bool:
     return any(number == pull.number and base in ("", MAIN_BRANCH) for number, base in run.pull_requests)
 
 
-def _head_job(context: GateContext, client: GateClient, pull: PullRef) -> tuple[int, dict[str, object] | None]:
+def _head_job(context: GateContext, client: GateClient, pull: PullRef) -> tuple[int, list[dict[str, object]] | None]:
     for run in list_head_runs(client, context.workflow_file, pull.head_sha)[:MAX_HEAD_RUNS]:
         if not _ran_for(run, pull):
             continue
-        job = match_job(list_jobs(client, run.run_id), context.job_name, context.os_name)
-        if job is not None:
-            return run.run_number, job
+        jobs = match_required_jobs(
+            list_jobs(client, run.run_id), context.job_name, context.os_name, context.required_legs
+        )
+        if jobs is not None:
+            return run.run_number, jobs
     return 0, None
 
 
@@ -132,7 +134,13 @@ def _skip_check(context: GateContext, client: GateClient, pull: PullRef, run_num
         return f"#{pull.number} names no head branch"
     # why: the head run itself is the first run of the walk.
     query = JobQuery(
-        context.workflow_file, pull.head_ref, context.job_name, context.os_name, run_number + 1, pull.head_sha
+        context.workflow_file,
+        pull.head_ref,
+        context.job_name,
+        context.os_name,
+        run_number + 1,
+        pull.head_sha,
+        context.required_legs,
     )
     chain = find_real_success(client, query)
     if chain.real_sha is None:
@@ -143,31 +151,33 @@ def _skip_check(context: GateContext, client: GateClient, pull: PullRef, run_num
 
 def _settled_head_job(
     context: GateContext, client: GateClient, pull: PullRef, sleep: Sleep
-) -> tuple[int, dict[str, object] | None, int]:
-    run_number, job = _head_job(context, client, pull)
+) -> tuple[int, list[dict[str, object]] | None, int]:
+    run_number, jobs = _head_job(context, client, pull)
     waited = 0
-    while job is not None and job.get("status") != "completed" and waited < HEAD_JOB_WAIT_SECONDS:
+    while jobs is not None and any(job.get("status") != "completed" for job in jobs) and waited < HEAD_JOB_WAIT_SECONDS:
         sleep(HEAD_JOB_POLL_SECONDS)
         waited += HEAD_JOB_POLL_SECONDS
-        run_number, job = _head_job(context, client, pull)
-    return run_number, job, waited
+        run_number, jobs = _head_job(context, client, pull)
+    return run_number, jobs, waited
 
 
 def _head_job_check(
     context: GateContext, client: GateClient, pull: PullRef, rules: GateRules, sleep: Sleep
 ) -> Decision:
-    run_number, job, waited = _settled_head_job(context, client, pull, sleep)
-    if job is None:
+    run_number, jobs, waited = _settled_head_job(context, client, pull, sleep)
+    if jobs is None:
         return Decision(False, RULE_HEAD_JOB_MISSING, f"no single matching job on {pull.head_sha[:12]}")
     where = f"run {run_number}"
-    if job.get("status") != "completed":
-        status = job.get("status") or "unknown"
+    unfinished = next((job for job in jobs if job.get("status") != "completed"), None)
+    if unfinished is not None:
+        status = unfinished.get("status") or "unknown"
         return Decision(False, RULE_HEAD_JOB_NOT_FINISHED, f"{status} in {where} after {waited} s")
-    kind = classify_job(job)
+    kind, failing = classify_jobs(jobs)
     if kind == UNVERIFIED:
         return Decision(False, RULE_HEAD_JOB_UNVERIFIED, f"no '{FULL_RUN_STEP}' step in {where}")
     if kind not in (REAL_SUCCESS, GATE_SKIPPED):
-        return Decision(False, RULE_HEAD_JOB_NOT_SUCCESSFUL, f"{job.get('conclusion') or 'unknown'} in {where}")
+        target = failing or jobs[0]
+        return Decision(False, RULE_HEAD_JOB_NOT_SUCCESSFUL, f"{target.get('conclusion') or 'unknown'} in {where}")
     unproven = _skip_check(context, client, pull, run_number, rules) if kind == GATE_SKIPPED else ""
     if unproven:
         # why: a merge-push skip proves the two parents, not the merged tree, so it never proves a push to main.

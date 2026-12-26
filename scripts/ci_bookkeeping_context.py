@@ -21,6 +21,7 @@ class GateContext:
     sha: str = ""
     ref: str = ""
     base_ref: str = ""
+    required_legs: tuple[str, ...] = ()
 
 
 def _text(value: object) -> str:
@@ -46,7 +47,13 @@ def load_event(path: str) -> dict[str, object]:
     return payload if isinstance(payload, dict) else {}
 
 
-def context_from(environ: Mapping[str, str], payload: Mapping[str, object], job_name: str, os_name: str) -> GateContext:
+def context_from(
+    environ: Mapping[str, str],
+    payload: Mapping[str, object],
+    job_name: str,
+    os_name: str,
+    required_legs: tuple[str, ...] = (),
+) -> GateContext:
     workflow_file = _text(environ.get("GITHUB_WORKFLOW_REF")).partition("@")[0].rpartition("/")[2]
     pull_request = _child(payload, "pull_request")
     head = _child(pull_request, "head")
@@ -65,4 +72,5 @@ def context_from(environ: Mapping[str, str], payload: Mapping[str, object], job_
         sha=_text(environ.get("GITHUB_SHA")),
         ref=_text(environ.get("GITHUB_REF")),
         base_ref=_text(_child(pull_request, "base").get("ref")),
+        required_legs=required_legs,
     )

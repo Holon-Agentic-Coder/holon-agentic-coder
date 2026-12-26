@@ -834,3 +834,44 @@ def test_find_real_success_with_walk_cancelled_false_fails_closed_on_active_and_
         RULE_PREVIOUS_RUN_NOT_SUCCESSFUL,
         "cancelled in run 49",
     )
+
+
+def test_rollup_lookup_never_matches_shard_job_names() -> None:
+    unit_jobs = names(
+        "unit (ubuntu-latest)",
+        "unit-shard (ubuntu-latest, shard 1 of 3)",
+        "unit-shard (ubuntu-latest, shard 2 of 3)",
+        "unit-shard (ubuntu-latest, shard 3 of 3)",
+    )
+    survival_jobs = names(
+        "Workspace survival (ubuntu-latest)",
+        "Workspace survival shard (ubuntu-latest, shard 1 of 3)",
+        "Workspace survival shard (ubuntu-latest, shard 2 of 3)",
+        "Workspace survival shard (ubuntu-latest, shard 3 of 3)",
+    )
+
+    assert match_job(unit_jobs, "unit", "ubuntu-latest")["name"] == "unit (ubuntu-latest)"
+    assert (
+        match_job(survival_jobs, "Workspace survival", "ubuntu-latest")["name"] == "Workspace survival (ubuntu-latest)"
+    )
+
+
+def test_required_legs_require_every_shard_to_have_real_success() -> None:
+    legs = ("shard 1 of 3", "shard 2 of 3", "shard 3 of 3")
+    shard_jobs = [job(f"unit-shard (ubuntu-latest, {leg})", marker=FULL_RUN_DONE) for leg in legs]
+    shard_query = query(SHA_B, job_name="unit-shard", os_name="shard 1 of 3", required_legs=legs)
+
+    complete = FakeGitHub().add_run(49, SHA_B, *shard_jobs)
+    assert find_real_success(complete.client, shard_query).real_sha == SHA_B
+
+    missing_one = FakeGitHub().add_run(49, SHA_B, *shard_jobs[:2])
+    assert find_real_success(missing_one.client, shard_query).rule == RULE_PREVIOUS_RUN_MISSING
+
+    partial_skip = FakeGitHub().add_run(
+        49,
+        SHA_B,
+        shard_jobs[0],
+        shard_jobs[1],
+        job("unit-shard (ubuntu-latest, shard 3 of 3)", marker=FULL_RUN_SKIPPED),
+    )
+    assert find_real_success(partial_skip.client, shard_query).rule == RULE_PREVIOUS_RUN_UNVERIFIED

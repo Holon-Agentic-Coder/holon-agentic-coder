@@ -142,7 +142,13 @@ def decide(context: GateContext, client: GateClient) -> Decision:
         if blocked is not None:
             return merge_push_or(blocked, context, client)
     query = JobQuery(
-        context.workflow_file, context.branch, context.job_name, context.os_name, context.run_number, target
+        context.workflow_file,
+        context.branch,
+        context.job_name,
+        context.os_name,
+        context.run_number,
+        target,
+        context.required_legs,
     )
     chain = find_real_success(client, query, walk_cancelled=synchronize, diff_rule=diff_rule if synchronize else None)
     if chain.real_sha is None:
@@ -179,8 +185,16 @@ def main(
         parser = argparse.ArgumentParser(description="Decide whether this CI job may skip its expensive steps.")
         parser.add_argument("--job-name", required=True, help="the job's base name, without the matrix part")
         parser.add_argument("--os", dest="os_name", default="", help="the runner label of a matrix job")
+        parser.add_argument("--required-legs", default="", help="comma-separated legs that must all have evidence")
         args = parser.parse_args(argv)
-        context = context_from(env, load_event(env.get("GITHUB_EVENT_PATH", "")), args.job_name, args.os_name)
+        required_legs = tuple(part.strip() for part in args.required_legs.split(",") if part.strip())
+        context = context_from(
+            env,
+            load_event(env.get("GITHUB_EVENT_PATH", "")),
+            args.job_name,
+            args.os_name,
+            required_legs,
+        )
         decision = safe_decide(
             context, GateClient(env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_TOKEN", ""), opener)
         )

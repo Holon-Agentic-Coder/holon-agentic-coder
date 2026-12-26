@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github import ci_reverify
-from sandbox_executor.flow.github.ci_failure_detail import STEP_LOOKUP_TIMEOUT_SECONDS, failure_detail
+from sandbox_executor.flow.github.ci_failure_detail import (
+    STEP_LOOKUP_TIMEOUT_SECONDS,
+    failure_detail,
+    gh_detail_lookup,
+)
 from sandbox_executor.flow.github.ci_final_head import FinalHeadSeams, check_final_head_ci
 from sandbox_executor.flow.github.ci_reverify import reverify_and_report, reverify_final_head
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
@@ -395,3 +401,72 @@ def test_the_registration_wait_polls_the_injected_adapter(tmp_path: Path) -> Non
     assert record["state"] == "success"
     assert github.methods() == ["ci_checks"] * 3
     assert fakes.sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("rollup_name", "shard_prefix", "timing_step"),
+    [
+        ("unit (ubuntu-latest)", "unit-shard (ubuntu-latest, ", GATE),
+        ("Workspace survival (ubuntu-latest)", "Workspace survival shard (ubuntu-latest, ", "Timing gate"),
+    ],
+)
+def test_rollup_failure_detail_marks_timing_only_shard_failures_for_rerun(
+    tmp_path: Path, rollup_name: str, shard_prefix: str, timing_step: str
+) -> None:
+    rollup_job = {
+        "name": rollup_name,
+        "conclusion": "failure",
+        "steps": [{"name": "Verify shard roll-up", "conclusion": "failure"}],
+    }
+    check = _check(rollup_name, "fail")
+
+    def _lookup_with_jobs(jobs: list[dict[str, object]]) -> dict[str, object] | None:
+        lookup = gh_detail_lookup(
+            str(tmp_path),
+            {},
+            run=lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout=json.dumps({"jobs": jobs}), stderr=""),
+        )
+        return lookup(check)
+
+    timing_only_jobs = [
+        rollup_job,
+        {"name": f"{shard_prefix}shard 1 of 3)", "conclusion": "success", "steps": []},
+        {
+            "name": f"{shard_prefix}shard 2 of 3)",
+            "conclusion": "failure",
+            "steps": [{"name": timing_step, "conclusion": "failure"}],
+        },
+        {"name": f"{shard_prefix}shard 3 of 3)", "conclusion": "success", "steps": []},
+    ]
+    timing_detail = _lookup_with_jobs(timing_only_jobs)
+    assert timing_detail is not None and timing_detail["timing_gate"] is True
+
+    test_failure_jobs = [
+        rollup_job,
+        {
+            "name": f"{shard_prefix}shard 1 of 3)",
+            "conclusion": "failure",
+            "steps": [{"name": "Run unit tests", "conclusion": "failure"}],
+        },
+        {
+            "name": f"{shard_prefix}shard 2 of 3)",
+            "conclusion": "failure",
+            "steps": [{"name": timing_step, "conclusion": "failure"}],
+        },
+        {"name": f"{shard_prefix}shard 3 of 3)", "conclusion": "success", "steps": []},
+    ]
+    test_detail = _lookup_with_jobs(test_failure_jobs)
+    assert test_detail is not None and test_detail["timing_gate"] is False
+
+    cancelled_jobs = [
+        rollup_job,
+        {"name": f"{shard_prefix}shard 1 of 3)", "conclusion": "cancelled", "steps": []},
+        {
+            "name": f"{shard_prefix}shard 2 of 3)",
+            "conclusion": "failure",
+            "steps": [{"name": timing_step, "conclusion": "failure"}],
+        },
+        {"name": f"{shard_prefix}shard 3 of 3)", "conclusion": "success", "steps": []},
+    ]
+    cancelled_detail = _lookup_with_jobs(cancelled_jobs)
+    assert cancelled_detail is not None and cancelled_detail["timing_gate"] is False

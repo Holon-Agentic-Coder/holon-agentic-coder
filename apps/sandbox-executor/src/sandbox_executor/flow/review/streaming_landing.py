@@ -97,31 +97,36 @@ def _match_requested_file(path: str, normalized: set[str]) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def _record_collection_line(
+    line: str, normalized: set[str], sets: tuple[set[str], set[str], set[str], set[str]]
+) -> bool:
+    collected, collected_files, errored, not_found = sets
+    if "::" in line and not line.startswith(("ERROR", "FAILED", "WARNING")):
+        file_part, node_part = line.split("::", 1)
+        matched = _match_requested_file(file_part, normalized)
+        if matched is not None and node_part and not node_part[0].isspace():
+            collected.add(f"{matched}::{node_part}")
+            collected_files.add(matched)
+        return False
+    if (match := _COLLECT_ERROR_RE.search(line)) is not None:
+        matched = _match_requested_file(match.group(1), normalized)
+        if matched is None:
+            return True
+        errored.add(matched)
+        return False
+    if (match := _NOT_FOUND_FILE_RE.match(line)) is not None:
+        matched = _match_requested_file(match.group(1), normalized)
+        if matched is not None:
+            not_found.add(matched)
+    return False
+
+
 def _parse_collection_output(output: str, normalized: set[str]) -> tuple[set[str], set[str], set[str], set[str], bool]:
-    collected: set[str] = set()
-    collected_files: set[str] = set()
-    errored: set[str] = set()
-    not_found: set[str] = set()
-    unattributed_error = False
+    sets: tuple[set[str], set[str], set[str], set[str]] = (set(), set(), set(), set())
+    unattributed = False
     for raw in output.splitlines():
-        line = raw.strip()
-        if "::" in line and not line.startswith(("ERROR", "FAILED", "WARNING")):
-            file_part, node_part = line.split("::", 1)
-            matched = _match_requested_file(file_part, normalized)
-            if matched is not None and node_part and not node_part[0].isspace():
-                collected.add(f"{matched}::{node_part}")
-                collected_files.add(matched)
-        elif (match := _COLLECT_ERROR_RE.search(line)) is not None:
-            matched = _match_requested_file(match.group(1), normalized)
-            if matched is not None:
-                errored.add(matched)
-            else:
-                unattributed_error = True
-        elif (match := _NOT_FOUND_FILE_RE.match(line)) is not None:
-            matched = _match_requested_file(match.group(1), normalized)
-            if matched is not None:
-                not_found.add(matched)
-    return collected, collected_files, errored, not_found, unattributed_error
+        unattributed = _record_collection_line(raw.strip(), normalized, sets) or unattributed
+    return (*sets, unattributed)
 
 
 def _collect_test_ids(worktree: str, files: Sequence[str], extra_args: Sequence[str] = ()) -> _CollectionResult:
@@ -155,34 +160,32 @@ def _has_unclosed_bracket(node_id: str) -> bool:
     return "[" in node_id and node_id.count("[") > node_id.count("]")
 
 
+def _resolve_candidate_id(tid: str, rel: str, norm: str, collection: _CollectionResult) -> list[str]:
+    unreadable = (
+        collection.unattributed_unreadable or rel in collection.unreadable_files or rel in collection.errored_files
+    )
+    if _has_unclosed_bracket(norm):
+        return [norm.split("[", 1)[0]] if unreadable else sorted(c for c in collection.collected if c.startswith(norm))
+    matched = (
+        unreadable
+        or norm in collection.collected
+        or any(c.startswith((f"{norm}::", f"{norm}[")) for c in collection.collected)
+    )
+    return [tid] if matched else []
+
+
 def _resolve_extra_ids(worktree: str, test_ids: Sequence[str]) -> tuple[tuple[str, ...], _CollectionResult]:
     root = os.path.realpath(worktree)
     candidates: list[tuple[str, str, str]] = []
     for tid in sorted(set(test_ids)):
         rel = tid.split("::", 1)[0].strip().replace("\\", "/").removeprefix("./")
-        if not rel or not os.path.isfile(os.path.join(root, rel)):
-            continue
-        candidates.append((tid, rel, tid.strip().replace("\\", "/").removeprefix("./")))
+        if rel and os.path.isfile(os.path.join(root, rel)):
+            candidates.append((tid, rel, tid.strip().replace("\\", "/").removeprefix("./")))
     files = list(dict.fromkeys(rel for _, rel, _ in candidates))
     if not files:
         return (), _CollectionResult()
     collection = _collect_test_ids(worktree, files)
-    resolved: list[str] = []
-    for tid, rel, norm in candidates:
-        unreadable = (
-            collection.unattributed_unreadable or rel in collection.unreadable_files or rel in collection.errored_files
-        )
-        if _has_unclosed_bracket(norm):
-            if unreadable:
-                resolved.append(norm.split("[", 1)[0])
-            else:
-                resolved.extend(sorted(c for c in collection.collected if c.startswith(norm)))
-        elif (
-            unreadable
-            or norm in collection.collected
-            or any(c.startswith((f"{norm}::", f"{norm}[")) for c in collection.collected)
-        ):
-            resolved.append(tid)
+    resolved = [item for tid, rel, norm in candidates for item in _resolve_candidate_id(tid, rel, norm, collection)]
     return tuple(dict.fromkeys(resolved)), collection
 
 

@@ -52,6 +52,8 @@ class _SingleTryContext:
 class _BaseBaseline:
     failed_ids: frozenset[str] = frozenset()
     lint_failed: bool = False
+    snapshot: str = ""
+    fixed_files: tuple[str, ...] = ()
 
 
 def _single_patch_verifier(context: FlowContext, issues: Sequence[Any]) -> _SingleVerifier:
@@ -88,16 +90,24 @@ def _first_failure_message(ctx: _SingleTryContext, fallback: str | None) -> str:
 
 
 def _base_tree_baseline(
-    ctx: _SingleTryContext, base_snapshot: str, round_failed_ids: set[str]
+    ctx: _SingleTryContext, base_snapshot: str, round_failed_ids: set[str], fixed_files: tuple[str, ...]
 ) -> tuple[_BaseBaseline, _ConsolidatedTreeVerdict | None]:
     if ctx.combined_verify is None:
-        return _BaseBaseline(), None
+        return _BaseBaseline(snapshot=base_snapshot, fixed_files=fixed_files), None
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
     verdict = ctx.combined_verify(ctx.worktree, tuple(sorted(round_failed_ids)))
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
     base_ids = frozenset(_failed_test_ids(verdict))
     round_failed_ids.update(base_ids)
-    return _BaseBaseline(failed_ids=base_ids, lint_failed=_verdict_lint_failed(verdict)), verdict
+    return (
+        _BaseBaseline(
+            failed_ids=base_ids,
+            lint_failed=_verdict_lint_failed(verdict),
+            snapshot=base_snapshot,
+            fixed_files=fixed_files,
+        ),
+        verdict,
+    )
 
 
 def _single_try_passes(
@@ -113,7 +123,7 @@ def _single_try_passes(
     if verdict.tests_passed or (_is_lint_verdict(verdict) and baseline.lint_failed):
         return True
     ids = set(_failed_test_ids(verdict))
-    if ids and ids <= baseline.failed_ids:
+    if ids and not _failing_ids_incomplete(verdict) and ids <= baseline.failed_ids:
         return True
     round_failed_ids.update(ids)
     return False
@@ -194,9 +204,12 @@ def _verify_and_isolate_combined(
         return ctx.expected, (), tuple(drops), _first_failure_message(ctx, None), None
     if final_verdict.lint_passed and final_verdict.tests_passed:
         return _finalize_accepted_commit(ctx, kept, final_snap, drops, final_verdict)
-    surviving, surv_snap, iso_drops, surv_verdict = _isolate_combined_culprits(
+    surviving, surv_snap, iso_drops, surv_verdict, saw_incomplete = _isolate_combined_culprits(
         iso, kept, final_verdict, round_failed_ids
     )
+    if (not surviving or surv_verdict is None) and saw_incomplete and baseline.fixed_files:
+        sha, keys, buildup_drops, err, verdict = _build_up_patches(ctx, kept, baseline.snapshot, baseline.fixed_files)
+        return sha, keys, (*drops, *buildup_drops), err, verdict
     drops.extend(iso_drops)
     if not surviving or surv_verdict is None:
         return ctx.expected, (), tuple(drops), _first_failure_message(ctx, None), None
@@ -225,49 +238,56 @@ def _finalize_without_combined(
     return _finalize_accepted_commit(ctx, kept, snapshot, drops, _merged_single_verdict(accepted_verdicts))
 
 
-def _try_patches_singly(
+def _round_fixed_files(ctx: _SingleTryContext, applied_patches: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+    if not isinstance(ctx.combined_verify, _CombinedTreeVerifier):
+        return ()
+    return _fixed_round_selection(
+        ctx.worktree,
+        applied_patches,
+        ctx.combined_verify.finding_paths_by_key,
+        ctx.combined_verify.target_branch,
+    )
+
+
+def _handle_initial_verdict(
     ctx: _SingleTryContext,
     applied_patches: Sequence[tuple[str, str]],
-) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
-    fixed_files = (
-        _fixed_round_selection(
-            ctx.worktree,
-            applied_patches,
-            ctx.combined_verify.finding_paths_by_key,
-            ctx.combined_verify.target_branch,
-        )
-        if isinstance(ctx.combined_verify, _CombinedTreeVerifier)
-        else ()
-    )
-    run_git(["reset", "--hard", ctx.expected], cwd=ctx.worktree)
-    run_git(["clean", "-fd"], cwd=ctx.worktree, check=False)
-    base_snapshot = run_git(["rev-parse", "HEAD^{tree}"], cwd=ctx.worktree).stdout.strip()
-    if (
-        fixed_files
-        and ctx.initial_verdict is not None
-        and not _is_full_suite_verdict(ctx.initial_verdict)
-        and _failing_ids_incomplete(ctx.initial_verdict)
-    ):
+    base_snapshot: str,
+    fixed_files: tuple[str, ...],
+) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None] | None:
+    initial = ctx.initial_verdict
+    if initial is None:
+        return None
+    if fixed_files and not _is_full_suite_verdict(initial) and _failing_ids_incomplete(initial):
         return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files)
-    unreadable_initial = (
-        ctx.combined_verify is not None
-        and ctx.initial_verdict is not None
-        and _has_unreadable_test_failure(ctx.initial_verdict)
-    )
-    if unreadable_initial and ctx.initial_verdict is not None:
+    if ctx.combined_verify is not None and _has_unreadable_test_failure(initial):
         unreadable_drops = tuple(
             _DroppedPatch(
                 key,
                 ctx.finding_ids_by_key.get(key, ()),
                 "failed_verification",
-                ctx.initial_verdict.output_tail,
-                check=ctx.initial_verdict.step,
+                initial.output_tail,
+                check=initial.step,
             )
             for key, _ in applied_patches
         )
         return ctx.expected, (), unreadable_drops, _first_failure_message(ctx, None), None
+    return None
+
+
+def _try_patches_singly(
+    ctx: _SingleTryContext,
+    applied_patches: Sequence[tuple[str, str]],
+) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
+    fixed_files = _round_fixed_files(ctx, applied_patches)
+    run_git(["reset", "--hard", ctx.expected], cwd=ctx.worktree)
+    run_git(["clean", "-fd"], cwd=ctx.worktree, check=False)
+    base_snapshot = run_git(["rev-parse", "HEAD^{tree}"], cwd=ctx.worktree).stdout.strip()
+    early = _handle_initial_verdict(ctx, applied_patches, base_snapshot, fixed_files)
+    if early is not None:
+        return early
     round_failed_ids = set(_failed_test_ids(ctx.initial_verdict)) if ctx.initial_verdict is not None else set()
-    baseline, base_verdict = _base_tree_baseline(ctx, base_snapshot, round_failed_ids)
+    baseline, base_verdict = _base_tree_baseline(ctx, base_snapshot, round_failed_ids, fixed_files)
     if fixed_files and base_verdict is not None and _failing_ids_incomplete(base_verdict):
         return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files, base_verdict)
     accepted, accepted_verdicts, drops, last_failure = _run_single_tries_loop(

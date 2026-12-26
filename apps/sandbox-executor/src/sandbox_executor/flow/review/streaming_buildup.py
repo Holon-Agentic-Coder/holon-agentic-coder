@@ -272,8 +272,10 @@ def _failure_drop_detail(
     if _is_lint_verdict(verdict) and base_lint_failed:
         return _ALREADY_FAILING_REASON
     ids = set(_failed_test_ids(verdict))
-    only_base_tests = not _is_lint_verdict(verdict) and ids and ids <= base_failed_ids
-    if only_base_tests and (not _verdict_lint_failed(verdict) or base_lint_failed):
+    only_base = (
+        not _is_lint_verdict(verdict) and not _failing_ids_incomplete(verdict) and ids and ids <= base_failed_ids
+    )
+    if only_base and (not _verdict_lint_failed(verdict) or base_lint_failed):
         return _ALREADY_FAILING_REASON
     return verdict.output_tail
 
@@ -297,20 +299,22 @@ def _try_leave_one_out(
     key: str,
     current: _ConsolidatedTreeVerdict,
     extra_ids: set[str],
-) -> tuple[list[tuple[str, str]], _ConsolidatedTreeVerdict, str, list[_DroppedPatch]] | None:
+) -> tuple[tuple[list[tuple[str, str]], _ConsolidatedTreeVerdict, str, list[_DroppedPatch]] | None, bool]:
     candidate = [(k, t) for k, t in remaining if k != key]
     if len(candidate) == len(remaining):
-        return None
+        return None, False
     verdict, snap, kept, c_drops = _verify_subset_tree(iso, candidate, extra_ids)
-    if verdict is None or _failing_ids_incomplete(verdict):
-        return None
+    if verdict is None:
+        return None, False
+    if _failing_ids_incomplete(verdict) or _has_unreadable_test_failure(verdict):
+        return None, True
     extra_ids.update(_failed_test_ids(verdict))
     if not _verdict_improved(current, verdict):
-        return None
+        return None, False
     culprit = _DroppedPatch(
         key, iso.finding_ids_by_key.get(key, ()), "failed_verification", current.output_tail, check=current.step
     )
-    return kept, verdict, snap, [culprit, *c_drops]
+    return (kept, verdict, snap, [culprit, *c_drops]), False
 
 
 def _isolate_combined_culprits(
@@ -318,26 +322,28 @@ def _isolate_combined_culprits(
     accepted: Sequence[tuple[str, str]],
     initial_combined: _ConsolidatedTreeVerdict,
     extra_ids: set[str],
-) -> tuple[list[tuple[str, str]], str, list[_DroppedPatch], _ConsolidatedTreeVerdict | None]:
+) -> tuple[list[tuple[str, str]], str, list[_DroppedPatch], _ConsolidatedTreeVerdict | None, bool]:
     remaining = list(accepted)
     current = initial_combined
     current_snap = ""
     drops: list[_DroppedPatch] = []
     if _failing_ids_incomplete(current) or _has_unreadable_test_failure(current):
         _drop_all_remaining(iso, remaining, current, drops)
-        return [], "", drops, None
+        return [], "", drops, None, True
     extra_ids.update(_failed_test_ids(current))
+    saw_incomplete = False
     for key, _text in reversed(list(accepted)):
         if len(remaining) < 2:
             break
-        trial = _try_leave_one_out(iso, remaining, key, current, extra_ids)
+        trial, incomplete = _try_leave_one_out(iso, remaining, key, current, extra_ids)
+        saw_incomplete = saw_incomplete or incomplete
         if trial is None:
             continue
         remaining, current, current_snap, step_drops = trial
         drops.extend(step_drops)
         if current.lint_passed and current.tests_passed:
-            return remaining, current_snap, drops, current
+            return remaining, current_snap, drops, current, False
     if remaining and current.lint_passed and current.tests_passed:
-        return remaining, current_snap, drops, current
+        return remaining, current_snap, drops, current, False
     _drop_all_remaining(iso, remaining, current, drops)
-    return [], "", drops, None
+    return [], "", drops, None, saw_incomplete

@@ -15,17 +15,21 @@ from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import consolidated_verification, local_tests, streaming_landing
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
+from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.resolver import ResolverOutcome
+from sandbox_executor.flow.review.streaming_buildup import _failure_drop_detail
 from sandbox_executor.flow.review.streaming_consolidation import _consolidated_tree_verifier
 from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
 from sandbox_executor.flow.review.streaming_landing import (
+    _ALREADY_FAILING_REASON,
     _collect_test_ids,
     _CollectionResult,
     _existing_test_ids_in_tree,
     _measure_lint_and_targeted,
     _resolve_extra_ids,
 )
+from sandbox_executor.flow.review.streaming_singles import _BaseBaseline, _single_try_passes
 from sandbox_executor.git import run_git
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
@@ -452,3 +456,64 @@ def test_e2e_buildup_base_red_long_output_drops_breaker_and_lands_repair(
     assert len(coord.dropped_patches) == 1
     assert coord.dropped_patches[0].finding_ids == ("F1",)
     assert coord.dropped_patches[0].reason == "failed_verification"
+
+
+def test_e2e_combined_incomplete_after_lint_initial_falls_back_to_buildup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_real_repo(
+        tmp_path,
+        monkeypatch,
+        {
+            "data1.txt": "ok\n",
+            "mod2.py": "V = 1\n",
+            "mod3.py": "V = 1\n",
+            "tests/test_bulk.py": (
+                "from pathlib import Path\nimport pytest\nimport mod3\n\n"
+                '@pytest.mark.parametrize("i", range(20))\n'
+                "def test_part1(i):\n"
+                '    msg = f"part1 failure detail {i} " + ("A" * 160)\n'
+                '    assert Path("data1.txt").read_text().strip() == "ok", msg\n\n'
+                "def test_mod3():\n"
+                "    assert mod3.V >= 1\n"
+            ),
+        },
+    )
+
+    def lint_check(worktree: str) -> _ConsolidatedTreeVerdict | None:
+        if "BAD_LINT" in (Path(worktree) / "mod2.py").read_text(encoding="utf-8"):
+            return _ConsolidatedTreeVerdict(False, False, "uv run task lint", "lint error in mod2.py")
+        return None
+
+    monkeypatch.setattr(consolidated_verification, "_failed_lint", lint_check)
+    monkeypatch.setattr(streaming_landing, "_failed_lint", lint_check)
+
+    outcome, coord = _run_e2e_streaming(
+        repo,
+        base_sha,
+        {
+            "F1": ("data1.txt", "bad\n"),
+            "F2": ("mod2.py", "BAD_LINT = 1\n"),
+            "F3": ("mod3.py", "V = 2\n"),
+        },
+        [("F1", "data1.txt"), ("F2", "mod2.py"), ("F3", "mod3.py")],
+    )
+
+    assert outcome.pushed is True and outcome.error is None
+    assert (repo / "data1.txt").read_text(encoding="utf-8") == "ok\n"
+    assert (repo / "mod2.py").read_text(encoding="utf-8") == "V = 1\n"
+    assert (repo / "mod3.py").read_text(encoding="utf-8") == "V = 2\n"
+    dropped_fids = {fid for drop in coord.dropped_patches for fid in drop.finding_ids}
+    assert dropped_fids == {"F1", "F2"}
+
+
+def test_incomplete_failing_ids_not_accepted_or_mislabeled_as_preexisting() -> None:
+    tail = "…\nFAILED tests/test_a.py::test_base\n2 failed in 0.1s"
+    verdict = _ConsolidatedTreeVerdict(True, False, "targeted tests", tail)
+    base_ids = frozenset({"tests/test_a.py::test_base"})
+    baseline = _BaseBaseline(failed_ids=base_ids, lint_failed=False)
+    round_ids: set[str] = set()
+
+    assert _single_try_passes(verdict, baseline, True, round_ids) is False
+    assert _failure_drop_detail(verdict, base_ids) == tail
+    assert _failure_drop_detail(verdict, base_ids) != _ALREADY_FAILING_REASON

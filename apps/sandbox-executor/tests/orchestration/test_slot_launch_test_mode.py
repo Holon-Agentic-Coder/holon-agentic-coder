@@ -34,7 +34,8 @@ def test_slot_launcher_invokes_holon_flow_without_test_switches_and_inherits_tar
 
     class FakePopen:
         def __init__(self, argv: list[str], **_kwargs: Any) -> None:
-            launched_argvs.append(list(argv))
+            self.argv = list(argv)
+            launched_argvs.append(self.argv)
 
         def poll(self) -> int | None:
             return None

@@ -7,6 +7,7 @@ import os
 import shutil
 import socket
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Callable, Generator
@@ -27,6 +28,7 @@ OWNER_FILE = "owner.json"
 STEP = "tests:slot-wait"
 TIMED_OUT = "timeout, ran without a slot"
 UNAVAILABLE = "slot dir unavailable, ran without a slot"
+CANCELLED = "cancelled"
 
 
 def pid_is_alive(pid: int) -> bool:
@@ -37,13 +39,6 @@ def pid_is_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
-
-
-def _configured_count() -> int:
-    try:
-        return int(env_value(SLOTS_ENV, str(DEFAULT_SLOTS)))
-    except ValueError:
-        return DEFAULT_SLOTS
 
 
 def _configured_wait_seconds() -> float:
@@ -68,7 +63,11 @@ class SlotSettings:
 
     @classmethod
     def from_environment(cls) -> SlotSettings:
-        return cls(count=_configured_count(), wait_seconds=_configured_wait_seconds())
+        try:
+            count = int(env_value(SLOTS_ENV, str(DEFAULT_SLOTS)))
+        except ValueError:
+            count = DEFAULT_SLOTS
+        return cls(count=count, wait_seconds=_configured_wait_seconds())
 
 
 @dataclass(frozen=True)
@@ -76,6 +75,7 @@ class _Claim:
     settings: SlotSettings
     token: str
     lease_seconds: float
+    cancelled: threading.Event = field(default_factory=threading.Event)
 
     def owner_record(self) -> dict[str, object]:
         now = self.settings.clock()
@@ -224,6 +224,8 @@ def _acquire(root: str, claim: _Claim) -> str | None:
     settings = claim.settings
     deadline = settings.clock() + settings.wait_seconds
     while True:
+        if claim.cancelled.is_set():
+            return None
         slot = _first_free_slot(root, claim)
         if slot is not None or settings.clock() >= deadline:
             return slot
@@ -238,7 +240,9 @@ def _acquire_outcome(workspace: str, claim: _Claim) -> tuple[str | None, str]:
         slot = _acquire(root, claim)
     except OSError:
         return None, UNAVAILABLE
-    return slot, os.path.basename(slot) if slot is not None else TIMED_OUT
+    if slot is None:
+        return None, CANCELLED if claim.cancelled.is_set() else TIMED_OUT
+    return slot, os.path.basename(slot)
 
 
 def _report(settings: SlotSettings, line: str) -> None:
@@ -268,12 +272,13 @@ def full_suite_slot(
     workspace: str,
     run_timeout_seconds: float = DEFAULT_RUN_TIMEOUT_SECONDS,
     settings: SlotSettings | None = None,
+    cancelled: threading.Event | None = None,
 ) -> Generator[str | None]:
     chosen = settings or SlotSettings.from_environment()
     if chosen.count <= 0:
         yield None
         return
-    claim = _Claim(chosen, uuid.uuid4().hex, run_timeout_seconds + LEASE_GRACE_SECONDS)
+    claim = _Claim(chosen, uuid.uuid4().hex, run_timeout_seconds + LEASE_GRACE_SECONDS, cancelled or threading.Event())
     slot = _wait_for_slot(workspace, claim)
     try:
         yield slot

@@ -11,6 +11,7 @@ from sandbox_executor.config_env_keys import DOCUMENTED_KEYS, HOST_SET_KEYS
 PACKAGE = Path(__file__).resolve().parents[1]
 REPO = PACKAGE.parents[1]
 DOC = REPO / "docs" / "environment_variables.md"
+DOC_TEXT = DOC.read_text(encoding="utf-8")
 REGISTRY = PACKAGE / "src" / "sandbox_executor" / "env_registry.py"
 
 NAME_PATTERN = re.compile(r"(?<![A-Za-z0-9_])HOLON_[A-Z0-9_]*[A-Z0-9](?![A-Za-z0-9_*{])")
@@ -41,10 +42,6 @@ def python_names(path: Path) -> set[str]:
     return names
 
 
-def text_names(path: Path) -> set[str]:
-    return set(NAME_PATTERN.findall(path.read_text(encoding="utf-8", errors="replace")))
-
-
 def _python_sources(repo: Path) -> Iterable[Path]:
     package_src = repo / "apps" / "sandbox-executor" / "src"
     registry_dir = package_src / "sandbox_executor"
@@ -69,7 +66,7 @@ def source_names(repo: Path) -> set[str]:
     for path in _python_sources(repo):
         names |= python_names(path)
     for path in _text_sources(repo):
-        names |= text_names(path)
+        names.update(NAME_PATTERN.findall(path.read_text(encoding="utf-8", errors="replace")))
     return names - NOT_ENVIRONMENT_NAMES
 
 
@@ -107,10 +104,6 @@ def _drift_message(where: Path, missing: set[str], stale: set[str]) -> str:
     )
 
 
-def _doc_text() -> str:
-    return DOC.read_text(encoding="utf-8")
-
-
 def test_source_scan_is_rooted():
     assert (PACKAGE / "src" / "sandbox_executor").is_dir()
     names = source_names(REPO)
@@ -137,12 +130,12 @@ def test_registry_matches_source():
 
 
 def test_doc_matches_source():
-    missing, stale = drift(source_names(REPO), set(doc_names(_doc_text())))
+    missing, stale = drift(source_names(REPO), set(doc_names(DOC_TEXT)))
     assert not missing and not stale, _drift_message(DOC, missing, stale)
 
 
 def test_doc_rows_are_unique():
-    names = doc_names(_doc_text())
+    names = doc_names(DOC_TEXT)
     assert len(names) == len(set(names)), sorted({name for name in names if names.count(name) > 1})
 
 
@@ -162,22 +155,22 @@ def test_secret_flags_agree():
         assert variable.secret == config_env.is_secret_key(variable.name), variable.name
         if variable.secret:
             assert variable.default == "unset", variable.name
-    doc_secret = {row[0].strip("`") for row in doc_rows(_doc_text()) if row[7] == "yes"}
+    doc_secret = {row[0].strip("`") for row in doc_rows(DOC_TEXT) if row[7] == "yes"}
     assert doc_secret == {v.name for v in env_registry.ENVIRONMENT_VARIABLES if v.secret}
 
 
 def test_doc_rows_have_every_column():
-    assert {len(row) for row in doc_rows(_doc_text())} == {9}
+    assert {len(row) for row in doc_rows(DOC_TEXT)} == {9}
 
 
 def test_doc_groups_follow_registry_areas():
-    sections = doc_sections(_doc_text())
+    sections = doc_sections(DOC_TEXT)
     for variable in env_registry.ENVIRONMENT_VARIABLES:
         assert sections.get(variable.name) == variable.area.value.lower(), variable.name
 
 
 def test_doc_marks_internal_variables():
-    purposes = {row[0].strip("`"): row[1] for row in doc_rows(_doc_text())}
+    purposes = {row[0].strip("`"): row[1] for row in doc_rows(DOC_TEXT)}
     for variable in env_registry.ENVIRONMENT_VARIABLES:
         assert purposes[variable.name].startswith("(internal)") == variable.internal, variable.name
 
@@ -197,7 +190,7 @@ def expected_row(variable: env_registry.EnvironmentVariable) -> list[str]:
 
 
 def test_doc_cells_match_registry():
-    rows = {row[0].strip("`"): row for row in doc_rows(_doc_text())}
+    rows = {row[0].strip("`"): row for row in doc_rows(DOC_TEXT)}
     for variable in env_registry.ENVIRONMENT_VARIABLES:
         assert rows[variable.name] == expected_row(variable), variable.name
 
@@ -210,7 +203,7 @@ def test_layered_config_defaults_match_registry():
 
 
 def test_doc_has_no_secret_values():
-    text = _doc_text()
+    text = DOC_TEXT
     assert not [prefix for prefix in TOKEN_PREFIXES if prefix in text]
     for variable in env_registry.ENVIRONMENT_VARIABLES:
         if variable.secret:

@@ -23,7 +23,7 @@ from sandbox_executor.flow.target_probe import TargetProbe, TargetProbeError, pr
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, SyncResult
 from sandbox_executor.out_of_touch_set_evidence import collect_requests
-from sandbox_executor.review_accounting import count_target_merge_churn
+from sandbox_executor.review_accounting import NON_DEFECT_CHURN, count_accounting
 from sandbox_executor.review_target import ReviewTarget
 
 _STRICT_BOUNDARIES = frozenset({SyncBoundary.PUSH, SyncBoundary.CALIBRATE})
@@ -49,13 +49,13 @@ def _precheck_review_sync(
     if _bare_branch(branch) in PROTECTED_BRANCHES:
         return SyncResult("blocked", "", "", "", error=f"refusing to push to protected branch '{branch}'")
     worktree = context.target_worktree
-    if not _hooks._can_sync_worktree(worktree, target_branch):
-        err = f"fetching '{target_branch}' and '{branch}' failed" if strict else ""
-        return SyncResult("blocked" if strict else "unchanged", "", "", "", error=err)
-    if _resolve_branch_ref(worktree, branch, prefer_remote=True) is None:
-        err = f"branch '{branch}' could not be resolved" if strict else ""
-        return SyncResult("blocked" if strict else "unchanged", "", "", "", error=err)
-    return None
+    if not _hooks._syncable_target_sha(worktree, target_branch):
+        err = f"fetching '{target_branch}' and '{branch}' failed"
+    elif _resolve_branch_ref(worktree, branch, prefer_remote=True) is None:
+        err = f"branch '{branch}' could not be resolved"
+    else:
+        return None
+    return SyncResult("blocked", "", "", "", error=err) if strict else SyncResult("unchanged", "", "", "")
 
 
 def _settled_sync_result(context: FlowContext, boundary: SyncBoundary, probe: Any) -> SyncResult | None:
@@ -67,7 +67,8 @@ def _settled_sync_result(context: FlowContext, boundary: SyncBoundary, probe: An
 
 
 def _record_merged_sync(context: FlowContext, branch: str, result: SyncResult, push: bool) -> None:
-    count_target_merge_churn(context, result.target_sha, result.head_after)
+    event = f"target_merge:{result.head_after or result.target_sha}"
+    count_accounting(context, NON_DEFECT_CHURN, "target_merge", event=event)
     if push:
         _track_local_branch(context, branch)
     elif result.head_after:
@@ -100,7 +101,7 @@ def sync_review_head(
                 os.path.join(worktree, _hooks._LEDGER_REL),
                 _hooks._execution_id_of(branch, stage, boundary),
             )
-            resolver = _ConflictCodeResolver(context)
+            resolver = _ConflictCodeResolver(context, context.targeted_tests_for(stage))
             req = SyncRequest(
                 worktree, branch, target_branch, stage.value, boundary, ledger, exec_id, probe, resolver, push=push
             )

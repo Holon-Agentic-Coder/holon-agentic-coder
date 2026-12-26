@@ -9,6 +9,7 @@ from typing import Any
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_wait_timing import _slowest_suffix, _TimingLookup
+from sandbox_executor.github_rate_limit_scope import marking_running_ci_wait
 
 CI_WAIT_POLL_CEILING_SECONDS = 15.0
 _PENDING_BUCKET = "pending"
@@ -16,10 +17,6 @@ _PENDING_BUCKET = "pending"
 _TRANSITION_ERRORS = (OSError, LookupError, ValueError, TypeError, AttributeError, RuntimeError)
 _PENDING_CHECK_STATES = ("IN_PROGRESS", "QUEUED", "PENDING")
 _QUEUED_STATE = "QUEUED"
-
-
-def next_poll_interval(current: float, ceiling: float = CI_WAIT_POLL_CEILING_SECONDS) -> float:
-    return min(current * 2, ceiling)
 
 
 @dataclass(frozen=True)
@@ -63,8 +60,8 @@ def _named_checks(ci_status: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]
     return [(name, c) for c in checks if (name := str(c.get("name") or "").strip())]
 
 
-def pending_check_names(ci_status: dict[str, Any]) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(name for name, check in _named_checks(ci_status) if _is_pending(check)))
+def pending_checks_by_name(ci_status: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {name: check for name, check in _named_checks(ci_status) if _is_pending(check)}
 
 
 def _check_conclusions(ci_status: dict[str, Any]) -> dict[str, str]:
@@ -75,11 +72,11 @@ def _check_conclusions(ci_status: dict[str, Any]) -> dict[str, str]:
 
 
 def _finished_checks(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
-    still_pending = pending_check_names(after)
+    still_pending = pending_checks_by_name(after)
     first_entry_by_name = dict(reversed(_named_checks(after)))
     return [
         first_entry_by_name.get(name, {"name": name})
-        for name in pending_check_names(before)
+        for name in pending_checks_by_name(before)
         if name not in still_pending
     ]
 
@@ -133,7 +130,7 @@ def _wait_for_next_probe(policy: CiWaitPolicy, interval: float, remaining: float
 
 
 def _log_transitions(context: FlowContext, before: dict[str, Any], after: dict[str, Any]) -> None:
-    pending_before, pending_after = pending_check_names(before), pending_check_names(after)
+    pending_before, pending_after = pending_checks_by_name(before), pending_checks_by_name(after)
     remaining = int(after.get("pending", 0) or 0)
     finished = [name for name in pending_before if name not in pending_after]
     conclusions = _check_conclusions(after)
@@ -201,14 +198,14 @@ def wait_for_pending_ci(
             break
         waited_step = _wait_for_next_probe(policy, interval, remaining)
         queued_credit = _credit_queued(queued_credit, waited_step, ci_status, policy.queued_allowance_seconds)
-        interval = next_poll_interval(interval, policy.ceiling)
+        interval = min(interval * 2, policy.ceiling)
         previous, ci_status = ci_status, probe()
         _log_transitions(context, previous, ci_status)
         transitions = _finished_checks(previous, ci_status)
         finished = transitions or finished
         _notify_transitions(policy.on_transition, transitions)
     waited = max(0.0, policy.clock() - start)
-    result = CiWaitResult(exhausted, waited, policy.budget_seconds, pending_check_names(ci_status))
+    result = CiWaitResult(exhausted, waited, policy.budget_seconds, tuple(pending_checks_by_name(ci_status)))
     if tracking:
         suffix = "" if exhausted else _slowest_suffix(finished, policy.check_timing)
         _log_queued_credit(context, queued_credit, policy)
@@ -227,4 +224,5 @@ def settle_pending_ci(
         return ci_status, None
     # why: only the review gate grants it; the fixed-run settle derives its policy from the review policy
     review_policy = replace(policy, queued_allowance_seconds=policy.budget_seconds)
-    return wait_for_pending_ci(context, probe, ci_status, review_policy)
+    with marking_running_ci_wait():
+        return wait_for_pending_ci(context, probe, ci_status, review_policy)

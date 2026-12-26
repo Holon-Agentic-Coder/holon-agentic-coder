@@ -9,17 +9,13 @@ from sandbox_executor.touch_set_overlap import broad_entries
 _NEW_SUFFIX_RE = re.compile(r"\s+\(new\)$", re.IGNORECASE)
 
 
-def _clean_scope_entry(entry: str) -> str:
-    return _NEW_SUFFIX_RE.sub("", entry.strip()).strip()
-
-
 def is_file_scoped_intent(intent_data: Mapping | None) -> bool:
     if not isinstance(intent_data, Mapping):
         return False
     scope = intent_data.get("scope")
     if not isinstance(scope, list) or not scope or not all(isinstance(item, str) for item in scope):
         return False
-    cleaned = [_clean_scope_entry(item) for item in scope]
+    cleaned = [_NEW_SUFFIX_RE.sub("", item.strip()).strip() for item in scope]
     if not all(cleaned):
         return False
     return not broad_entries(TouchSet(tuple(TouchSetEntry(path) for path in cleaned)))

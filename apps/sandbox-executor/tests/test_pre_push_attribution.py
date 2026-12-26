@@ -10,6 +10,8 @@ from sandbox_executor.entrypoint.executor import pre_push
 from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher
 from sandbox_executor.git import GitRepository
 
+from tests.process_helpers import checked_git
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 CHECKER_MODULES = (
     "check_self_explaining.py",
@@ -24,18 +26,14 @@ EXEC_ID = "E-4-attribution"
 TRAILER = "Co-authored-by: Holon Executor Agent <executor@holon.local>"
 
 
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-
-
 def write_lines(repo: Path, name: str, lines: list[str]) -> None:
     (repo / name).parent.mkdir(parents=True, exist_ok=True)
     (repo / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def commit_all(repo: Path, message: str) -> None:
-    git(repo, "add", "-A")
-    git(repo, "commit", "-q", "-m", message)
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", message)
 
 
 def make_run(work: Path) -> SimpleNamespace:
@@ -45,7 +43,7 @@ def make_run(work: Path) -> SimpleNamespace:
         exec_entry={"execution_id": EXEC_ID, "status": "success", "ledger_revision": 1},
         exec_id=EXEC_ID,
         ledger_dir=str(work / "holon-knowledge" / "ledger"),
-        plan_tip=git(work, "rev-parse", "HEAD"),
+        plan_tip=checked_git(work, "rev-parse", "HEAD"),
         intent_data={"target_branch": "main"},
         exec_branch="feature",
         exec_status="success",
@@ -66,16 +64,16 @@ def attribution_repository(tmp_path: Path) -> Path:
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
     for key, value in (("user.email", "t@holon.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
-        git(work, "config", key, value)
+        checked_git(work, "config", key, value)
     (work / "scripts").mkdir()
     for module in CHECKER_MODULES:
         shutil.copy(REPO_ROOT / "scripts" / module, work / "scripts" / module)
     write_lines(work, LEDGER, [json.dumps({"execution_id": "E-base"})])
     commit_all(work, "base")
-    git(work, "remote", "add", "origin", str(origin))
-    git(work, "push", "-q", "origin", "main")
-    git(work, "fetch", "-q", "origin")
-    git(work, "checkout", "-q", "-b", "feature")
+    checked_git(work, "remote", "add", "origin", str(origin))
+    checked_git(work, "push", "-q", "origin", "main")
+    checked_git(work, "fetch", "-q", "origin")
+    checked_git(work, "checkout", "-q", "-b", "feature")
     return work
 
 
@@ -108,7 +106,7 @@ def test_pre_push_refuses_a_branch_carrying_a_holon_coauthor_trailer(
 
     assert run.branch_recorded is False
     assert sync_calls == []
-    assert git(attribution_repository, "ls-remote", "origin", "feature") == ""
+    assert checked_git(attribution_repository, "ls-remote", "origin", "feature") == ""
     assert TRAILER in capsys.readouterr().err
 
 
@@ -137,7 +135,7 @@ def test_pre_push_allows_a_clean_branch_through_both_gates(attribution_repositor
 
 
 def test_pre_push_skips_the_target_script_when_absent(attribution_repository: Path, sync_calls: list[str]) -> None:
-    git(attribution_repository, "rm", "-q", "scripts/check_commit_trailers.py")
+    checked_git(attribution_repository, "rm", "-q", "scripts/check_commit_trailers.py")
     commit_all(attribution_repository, "remove trailer checker")
     run = make_run(attribution_repository)
 

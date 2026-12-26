@@ -1,25 +1,33 @@
 from __future__ import annotations
 
 import logging
-import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sandbox_executor.flow.base_files import base_branch_name, list_base_files
+from sandbox_executor.flow.base_files import list_base_files
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _dispatch_role, _stage_failure
 from sandbox_executor.flow.git_refs import (
+    _branch_prefix_refspec,
     _discover_child_branch,
-    _fetch_branch_prefix_error,
+    _fetch_refspecs_error,
     _git_show_text,
-    _read_ledger_rows,
     _snapshot_child_branches,
     _track_local_branch,
 )
 from sandbox_executor.flow.host_remote import new_local_child_branches, remote_error
 from sandbox_executor.flow.in_flight import AdmissionUnavailable
-from sandbox_executor.flow.stages import plan_fast_path, plan_scope_guard
+from sandbox_executor.flow.stages import plan_decision, plan_fast_path, plan_scope_guard
+from sandbox_executor.flow.stages.excluded_retry_support import _context_excluded_refusals
+from sandbox_executor.flow.stages.plan_amend import (
+    _AmendedPlanSteps,
+    _applying_in_place_amendment,
+    dry_run_plan_stage,
+    revise_plan_args,
+)
+from sandbox_executor.flow.stages.plan_child import _ChildPlanSteps, _plans_owner_of
 from sandbox_executor.flow.stages.plan_resume import (
     AMBIGUOUS_PLAN_BRANCHES_HINT,
     _clear_downstream_stage_results,
@@ -27,30 +35,30 @@ from sandbox_executor.flow.stages.plan_resume import (
     adopt_existing_plan,
     publish_planned_branches,
 )
-from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals, _plan_exclusion_failure_message
+from sandbox_executor.flow.stages.plan_scope_exclusion import _plan_exclusion_failure_message
 from sandbox_executor.flow.stages.plan_support import (
-    dry_run_plan_result,
+    _next_model_rung,
     plan_metrics,
     plan_stage_payload,
     replan_feedback_env,
 )
 from sandbox_executor.flow.stages.stage_support import consult_knowledge, stage_success
 from sandbox_executor.flow.stages.touch_set_widening import (
+    _EXECUTE_WIDENING_STAGE,
     _PLAN_WIDENING_STAGE,
-    _follows_touch_set_violation,
     _record_scope_expansion,
+    _stored_expansions,
     _widening_entries,
 )
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary, consume_target_merge_notice
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
-from sandbox_executor.ledger import build_plan_id
+from sandbox_executor.intent_refresh import ENGINE_RECORDED_STAGE_KEY
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
 from sandbox_executor.plan_attempt import settle_failed_plan_attempt, snapshot_plan_attempt
-from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
-from sandbox_executor.quota_park import RECORD_TIME_FORMAT, ExhaustedRunner, park_plan, read_quota_stop
+from sandbox_executor.plan_paths import is_child_plan_branch, is_row_of_plan, recorded_plan_file
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
-from sandbox_executor.quota_step_down import is_stall_text, step_down_for_quota, step_down_for_stall
 
 logger = logging.getLogger(__name__)
 
@@ -77,20 +85,17 @@ class PlanStage:
             f"{self.context.intent_branch}; refusing to fabricate a plan."
         )
 
-    def fail(self, message: str, **payload: Any) -> StageResult:
-        return _stage_failure(self.context, FlowStage.PLAN, self.start_time, message, **payload)
-
     def resolve_suffix(self) -> StageResult | None:
         try:
             self.preferred_suffix = f"-{ticker_for(self.context.agent)}-{model_code(self.context.model)}"
         except MissingTickerError as exc:
-            return self.fail(f"Plan stage failed: {exc}")
+            return _stage_failure(self.context, FlowStage.PLAN, self.start_time, f"Plan stage failed: {exc}")
         return None
 
     def adopt_existing(self) -> StageResult | None:
         branch, error = adopt_existing_plan(self.context, self.intent_prefix)
         if error is not None:
-            return self.fail(f"Plan stage failed: {error}")
+            return _stage_failure(self.context, FlowStage.PLAN, self.start_time, f"Plan stage failed: {error}")
         self.plan_branch = branch
         return None
 
@@ -99,7 +104,7 @@ class PlanStage:
         if mismatch is None:
             return None
         message, payload = mismatch
-        return self.fail(message, **payload)
+        return _stage_failure(self.context, FlowStage.PLAN, self.start_time, message, **payload)
 
     def produce(self) -> StageResult | None:
         if (failure := self.prepare() or self.check_intent_scope() or self.adopt_existing()) is not None:
@@ -128,7 +133,7 @@ class PlanStage:
 
     def prepare(self) -> StageResult | None:
         if self.context.skip_push:
-            return self.fail(SKIP_PUSH_DISPATCH_ERROR)
+            return _stage_failure(self.context, FlowStage.PLAN, self.start_time, SKIP_PUSH_DISPATCH_ERROR)
         if (failure := at_stage_boundary(self.context, FlowStage.PLAN, SyncBoundary.STAGE_START)) is not None:
             return failure
         return self.snapshot_existing_plans()
@@ -136,9 +141,12 @@ class PlanStage:
     def snapshot_existing_plans(self) -> StageResult | None:
         existing_plans = _snapshot_child_branches(self.repo_dir, self.intent_prefix, "P")
         if existing_plans is None:
-            return self.fail(
+            return _stage_failure(
+                self.context,
+                FlowStage.PLAN,
+                self.start_time,
                 f"Plan stage failed: could not fetch origin branches under {self.intent_prefix} before dispatching "
-                "the planner."
+                "the planner.",
             )
         local = new_local_child_branches(self.repo_dir, self.intent_prefix, "P", set())
         self.existing_plans = existing_plans | set(local)
@@ -146,7 +154,7 @@ class PlanStage:
 
     def dispatch_with_step_down(self) -> StageResult | None:
         while (failure := self.dispatch_planner()) is not None:
-            if (record := self.next_rung_after(failure)) is None:
+            if (record := _next_model_rung(self.context, failure)) is None:
                 return failure
             self.model_step_downs.append(record)
             # why: the refreshed snapshot holds the failed attempt's salvage branch, so it is never adopted.
@@ -154,70 +162,80 @@ class PlanStage:
                 return retry_failure
         return None
 
-    def next_rung_after(self, failure: StageResult) -> dict[str, Any] | None:
-        exhausted = ExhaustedRunner(self.context.agent, self.context.model)
-        stop = read_quota_stop(failure.error)
-        if stop is None:
-            return step_down_for_stall(self.context, exhausted) if is_stall_text(failure.error) else None
-        record = step_down_for_quota(self.context, exhausted, stop)
-        if record is None:
-            recorded_at = datetime.now(UTC).strftime(RECORD_TIME_FORMAT)
-            park_plan(failure.payload, exhausted, stop, recorded_at, self.context.log)
-        return record
-
     def dispatch_planner(self) -> StageResult | None:
         context = self.context
         intent_branch = cast("str", context.intent_branch)
         replan_feedback = str(context.intent_data.get("replan_feedback") or "").strip()
         with replan_feedback_env(replan_feedback, consume_target_merge_notice(context)):
-            attempt_before = snapshot_plan_attempt(self.repo_dir, intent_branch)
-            exit_code = _dispatch_role(context, "planner", [intent_branch, context.agent, context.model])
-        # why: the host pushes every plan branch the container committed, a failed planner's salvage commit included.
-        push_error = publish_planned_branches(
-            context, self.intent_prefix, self.existing_plans, self.preferred_suffix, remote_error
-        )
+            attempt_before = snapshot_plan_attempt(self.repo_dir, _plans_owner_of(intent_branch))
+            revise = revise_plan_args(context, self.intent_prefix)
+            exit_code = _dispatch_role(context, "planner", [intent_branch, context.agent, context.model, *revise])
+        push_failure = self.publish_planned(exit_code)
         if exit_code != 0:
             # why: a failed attempt leaves no untracked plan file, and its own failure detail names the cause.
-            detail = settle_failed_plan_attempt(self.repo_dir, intent_branch, attempt_before)
+            detail = settle_failed_plan_attempt(self.repo_dir, _plans_owner_of(intent_branch), attempt_before)
             cause = f"Plan stage failed: {detail}" if detail else self.no_plan_error
-            return self.fail(f"{cause} (planner agent exited with code {exit_code})")
-        if push_error is not None:
-            return self.fail(f"Plan stage failed: {push_error}")
-        return None
+            error = f"{cause} (planner agent exited with code {exit_code})"
+            return _stage_failure(context, FlowStage.PLAN, self.start_time, error)
+        return push_failure
+
+    def publish_planned(self, exit_code: int) -> StageResult | None:
+        # why: the host pushes every plan branch the container committed, a failed planner's salvage commit included.
+        push_error = publish_planned_branches(
+            self.context, self.intent_prefix, self.existing_plans, self.preferred_suffix, remote_error
+        )
+        if push_error is None or exit_code != 0:
+            return None
+        return _stage_failure(self.context, FlowStage.PLAN, self.start_time, f"Plan stage failed: {push_error}")
 
     def adopt_plan_branch(self) -> StageResult | None:
-        fetch_error = _fetch_branch_prefix_error(self.repo_dir, self.intent_prefix)
+        fetch_error = _fetch_refspecs_error(self.repo_dir, [_branch_prefix_refspec(self.intent_prefix)])
         if fetch_error is not None:
-            return self.fail(
+            return _stage_failure(
+                self.context,
+                FlowStage.PLAN,
+                self.start_time,
                 f"Plan stage failed: the planner agent exited 0 but origin branches under {self.intent_prefix} "
-                f"could not be fetched to adopt its plan branch: {fetch_error}"
+                f"could not be fetched to adopt its plan branch: {fetch_error}",
             )
         plan_branch, ambiguity = _discover_child_branch(
             self.repo_dir, self.intent_prefix, "P", before=self.existing_plans, preferred_suffix=self.preferred_suffix
         )
         if ambiguity:
-            return self.fail(f"Plan stage failed: {ambiguity}; {AMBIGUOUS_PLAN_BRANCHES_HINT}.")
+            return _stage_failure(
+                self.context,
+                FlowStage.PLAN,
+                self.start_time,
+                f"Plan stage failed: {ambiguity}; {AMBIGUOUS_PLAN_BRANCHES_HINT}.",
+            )
         if not plan_branch:
-            return self.fail(self.no_plan_error)
+            return _stage_failure(self.context, FlowStage.PLAN, self.start_time, self.no_plan_error)
         self.plan_branch = plan_branch
         return None
 
     def read_plan(self) -> StageResult | None:
         plan_ref = f"refs/remotes/origin/{self.plan_branch}"
         plan_rows = [
-            r for r in _read_ledger_rows(self.repo_dir, plan_ref, "plans.jsonl") if is_row_of_plan(r, self.plan_branch)
+            r
+            for r in read_merged_rows_at_ref(self.repo_dir, plan_ref, "plans.jsonl")
+            if is_row_of_plan(r, self.plan_branch)
         ]
         self.plan_row = plan_rows[-1] if plan_rows else {}
         self.plan_file = recorded_plan_file(self.plan_row.get("plan_file"), self.plan_branch)
         plan_content = _git_show_text(self.repo_dir, plan_ref, self.plan_file)
         if plan_content is None:
-            return self.fail(self.no_plan_error, plan_branch=self.plan_branch)
+            return _stage_failure(
+                self.context, FlowStage.PLAN, self.start_time, self.no_plan_error, plan_branch=self.plan_branch
+            )
         self.plan_content = plan_content
         return self.check_touch_set()
 
     def check_touch_set(self) -> StageResult | None:
         if missing_reason := plan_scope_guard._missing_touch_set_reason(self.plan_content, self.plan_row):
-            return self.fail(
+            return _stage_failure(
+                self.context,
+                FlowStage.PLAN,
+                self.start_time,
                 plan_scope_guard._missing_touch_set_failure_message(self.plan_branch, missing_reason),
                 plan_branch=self.plan_branch,
                 plan_file=self.plan_file,
@@ -237,9 +255,12 @@ class PlanStage:
 
     def widen_or_refuse(self, out_of_scope: list[str]) -> StageResult | None:
         intent_data = self.context.intent_data
-        if refusals := _excluded_path_refusals(intent_data, out_of_scope):
+        if refusals := _context_excluded_refusals(self.context, out_of_scope):
             message = _plan_exclusion_failure_message(self.plan_branch, refusals)
-        elif not _follows_touch_set_violation(intent_data):
+        elif not any(
+            isinstance(item, Mapping) and item.get(ENGINE_RECORDED_STAGE_KEY) == _EXECUTE_WIDENING_STAGE
+            for item in _stored_expansions(intent_data)
+        ):
             message = plan_scope_guard._plan_scope_failure_message(self.plan_branch, out_of_scope)
         else:
             reason = f"plan {self.plan_branch} lists the file on the re-plan after a touch-set violation"
@@ -247,7 +268,10 @@ class PlanStage:
             _record_scope_expansion(intent_data, self.scope_widening)
             self.context.log(f"Stage 2 widened the intent scope expansion with {', '.join(out_of_scope)}.")
             return None
-        return self.fail(
+        return _stage_failure(
+            self.context,
+            FlowStage.PLAN,
+            self.start_time,
             message,
             plan_branch=self.plan_branch,
             plan_file=self.plan_file,
@@ -256,7 +280,7 @@ class PlanStage:
         )
 
     def base_files(self) -> frozenset[str]:
-        listed = list_base_files(self.repo_dir, base_branch_name(self.context))
+        listed = list_base_files(self.repo_dir, self.context.target_branch)
         if isinstance(listed, AdmissionUnavailable):
             return frozenset()
         return listed
@@ -264,13 +288,24 @@ class PlanStage:
     def fail_malformed_touch_set(
         self, malformed: list[tuple[int, str]], short_paths: list[tuple[int | None, str, list[str]]]
     ) -> StageResult:
-        return self.fail(
+        return _stage_failure(
+            self.context,
+            FlowStage.PLAN,
+            self.start_time,
             plan_scope_guard._touch_set_format_failure_message(self.plan_branch, malformed, short_paths),
             plan_branch=self.plan_branch,
             plan_file=self.plan_file,
             failure_reason=plan_scope_guard.PLAN_TOUCH_SET_MALFORMED,
             malformed_touch_set=plan_scope_guard._malformed_touch_set_payload(malformed, short_paths),
         )
+
+
+class _ChildPlanStage(_ChildPlanSteps, PlanStage):
+    pass
+
+
+class _AmendedPlanStage(_AmendedPlanSteps, PlanStage):
+    pass
 
 
 def run_plan_stage(context: FlowContext) -> StageResult:
@@ -284,14 +319,14 @@ def run_plan_stage(context: FlowContext) -> StageResult:
         return StageResult(stage=FlowStage.PLAN, status=StageStatus.FAILED, start_time=start_time, error=err)
 
     intent_prefix = context.intent_branch.removesuffix("/_").rstrip("/")
-    stage = PlanStage(context, start_time, intent_prefix, context.target_worktree)
-    failure = stage.resolve_suffix()
-    if failure is not None:
+    amended_type = PlanStage if _applying_in_place_amendment(context) is None else _AmendedPlanStage
+    stage_type = _ChildPlanStage if is_child_plan_branch(intent_prefix) else amended_type
+    stage = stage_type(context, start_time, intent_prefix, context.target_worktree)
+    if (failure := stage.resolve_suffix()) is not None:
         return failure
     consulted_ids = consult_knowledge(context, context.intent_data, match="any", purpose="plan", log=logger)
     if context.dry_run:
-        plan_id = build_plan_id(int(time.time()), intent_prefix, context.agent, context.model)
-        return dry_run_plan_result(context, start_time, f"{intent_prefix}/{plan_id}/_", consulted_ids)
+        return dry_run_plan_stage(context, start_time, intent_prefix, consulted_ids)
     failure = stage.produce()
     if failure is not None:
         if stage.model_step_downs:
@@ -300,15 +335,11 @@ def run_plan_stage(context: FlowContext) -> StageResult:
 
     metrics = plan_metrics(stage.repo_dir, stage.plan_content, stage.plan_row)
     context.plan_branch = stage.plan_branch
+    plan_decision._record_accepted_plan(context, stage.plan_branch, stage.plan_row)
     _track_local_branch(context, stage.plan_branch)
     if (end_failure := at_stage_boundary(context, FlowStage.PLAN, SyncBoundary.STAGE_END)) is not None:
         return end_failure
-    # why: only the fast path stamps generated_by on its ledger row, so this names the real producer.
-    producer = (
-        "the deterministic Stage 2 fast path"
-        if stage.plan_row.get("generated_by") == plan_fast_path._FAST_PATH_GENERATOR
-        else "the planner agent"
-    )
+    producer = plan_fast_path._plan_producer(stage.plan_row)
     context.log(f"Stage 2 completed: {producer} produced '{stage.plan_file}' on '{stage.plan_branch}'.")
     payload = plan_stage_payload(context, stage.plan_branch, stage.plan_file, metrics, consulted_ids)
     if stage.model_step_downs:
@@ -316,9 +347,3 @@ def run_plan_stage(context: FlowContext) -> StageResult:
     if stage.scope_widening:
         payload["scope_widening"] = stage.scope_widening
     return stage_success(context, FlowStage.PLAN, "plan", start_time, payload)
-
-
-def _format_entropy(value: Any) -> str:
-    if isinstance(value, int | float) and not isinstance(value, bool):
-        return f"{float(value):g}"
-    return str(value) if value is not None else "unknown"

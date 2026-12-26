@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import logging
 import os
@@ -9,6 +8,13 @@ from collections.abc import Callable
 from typing import Any, NotRequired, Required, TypedDict, Unpack
 
 from sandbox_executor.calibration_format import repository_prettier_failure
+from sandbox_executor.entrypoint.review_loop_commit_status import (
+    RunCmd,
+    check_worktree_has_changes,
+    restore_budget_config_checked,
+    status_failure_detail,
+    worktree_changed_paths_or_error,
+)
 from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition, _parse_touch_set
 from sandbox_executor.execution_notes_format import (
     format_own_execution_notes,
@@ -16,15 +22,11 @@ from sandbox_executor.execution_notes_format import (
     own_execution_notes_for_branch,
     resolver_stage_pathspec,
 )
+from sandbox_executor.failure_mode_leftovers import untracked_leftover_excludes
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.ledger.fragments import PENDING_EXCLUDE_PATHSPEC
-from sandbox_executor.module_budget_guard import (
-    MODULE_BUDGET_CONFIG,
-    module_budget_change_authorised,
-    refusal_message,
-)
 from sandbox_executor.plan_artifact_format import (
     artifact_bytes,
     format_own_plan_artifacts,
@@ -32,6 +34,7 @@ from sandbox_executor.plan_artifact_format import (
     is_own_plan_or_legacy_artifact,
     own_plan_artifacts_for_branch,
 )
+from sandbox_executor.plan_ledger_agent_edit import worktree_plan_ledger_refusal
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.touch_set import entry_matches, normalise_touch_path, out_of_set_files
 
@@ -41,8 +44,6 @@ _FORBIDDEN_GIT_FLAGS = frozenset({"--force", "-f", "--force-with-lease", "--amen
 _SEVERITY_ORDER = {"clean": 0, "nit": 1, "important": 2, "critical": 3}
 # why: the host loop's uncommitted ledger rows in the shared worktree stay out of the resolver commit
 _RESOLVER_PATHSPEC = ["--", ".", ":(exclude)holon-knowledge/ledger/executions.jsonl", PENDING_EXCLUDE_PATHSPEC]
-
-RunCmd = Callable[..., subprocess.CompletedProcess[str]]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -78,28 +79,8 @@ def _assert_safe_git_args(args: list[str]) -> None:
 
 
 def _worktree_changed_paths(repo_dir: str, *, callbacks: CommitCallbacks) -> list[str] | None:
-    cmd = ["git", "status", "--porcelain", "-z", "--untracked-files=all", *_RESOLVER_PATHSPEC]
-    status_proc = callbacks.run_cmd(cmd, cwd=repo_dir, check=False)
-    if status_proc.returncode != 0:
-        return None
-    raw = status_proc.stdout or ""
-    if not raw:
-        return []
-    tokens = raw.split("\0")
-    paths: list[str] = []
-    idx = 0
-    while idx < len(tokens):
-        token = tokens[idx]
-        idx += 1
-        if len(token) <= 3:
-            continue
-        status = token[:2]
-        paths.append(token[3:])
-        if ("R" in status or "C" in status) and idx < len(tokens):
-            if tokens[idx]:
-                paths.append(tokens[idx])
-            idx += 1
-    return list(dict.fromkeys(paths))
+    paths, _err = worktree_changed_paths_or_error(repo_dir, _RESOLVER_PATHSPEC, callbacks.run_cmd)
+    return paths
 
 
 def _is_disallowed_flow_artifact(path: str, declared: Any, head_branch: str) -> bool:
@@ -167,8 +148,10 @@ def _touch_set_commit_refusal(
     declared = _parse_touch_set(touch_set)
     if declared is None:
         return None
-    changed = _worktree_changed_paths(repo_dir, callbacks=callbacks)
+    changed, status_err = worktree_changed_paths_or_error(repo_dir, _RESOLVER_PATHSPEC, callbacks.run_cmd)
     if changed is None:
+        if status_err:
+            return f"touch_set_violation: failed to inspect worktree changes via git status: {status_err}"
         return "touch_set_violation: failed to inspect worktree changes via git status"
     violating_paths = list(out_of_set_files(declared, changed))
     if head_branch:
@@ -206,7 +189,9 @@ def _reset_to_pre_resolver_head(
     if pre_resolver_head and current_head != pre_resolver_head:
         reset_cmd = ["git", "reset", "--soft", pre_resolver_head]
         _assert_safe_git_args(reset_cmd)
-        cb.run_cmd(reset_cmd, cwd=repo_dir, check=True)
+        reset_res = cb.run_cmd(reset_cmd, cwd=repo_dir, check=False)
+        if reset_res.returncode != 0:
+            raise RuntimeError(f"Resolver head reset failed: {status_failure_detail(reset_res, 'git reset failed')}")
     return pre_resolver_head or current_head
 
 
@@ -228,7 +213,15 @@ def _stage_and_commit_resolution(
     cb = callbacks
     applied_items = [d for d in dispositions if d.disposition == "applied"]
     stage_pathspec = _stage_pathspec(repo_dir, head_branch, bool(applied_items))
-    cb.run_cmd(["git", "add", "-A", *stage_pathspec], cwd=repo_dir, check=True)
+    # why: only untracked failure mode leftovers stay out; tracked failure mode edits are committed like any fix
+    status_cmd = ["git", "status", "--porcelain", "--untracked-files=all", *stage_pathspec]
+    status_res = cb.run_cmd(status_cmd, cwd=repo_dir, check=False)
+    if status_res.returncode != 0:
+        return dispositions, None, f"Resolver status failed: {status_failure_detail(status_res, 'git status failed')}"
+    leftover_excludes = untracked_leftover_excludes(status_res.stdout)
+    add_res = cb.run_cmd(["git", "add", "-A", *stage_pathspec, *leftover_excludes], cwd=repo_dir, check=False)
+    if add_res.returncode != 0:
+        return dispositions, None, f"Resolver staging failed: {status_failure_detail(add_res, 'git add failed')}"
     commit_cmd = ["git", "commit", "-m", _resolver_commit_message(iteration, applied_items)]
     _assert_safe_git_args(commit_cmd)
     # why: the review git identity reaches only the resolver commit, never the process environment
@@ -241,6 +234,34 @@ def _stage_and_commit_resolution(
         dataclasses.replace(d, commit_sha=new_head) if d.disposition == "applied" else d for d in dispositions
     )
     return updated, new_head, None
+
+
+def _prepare_worktree_for_commit(
+    repo_dir: str,
+    head_branch: str,
+    dispositions: tuple[FindingDisposition, ...],
+    intent_data: dict[str, Any],
+    cb: CommitCallbacks,
+) -> tuple[bool, str | None]:
+    # why: an early warning only; the host snapshot restores plans rows after the role and refuses the push
+    if ledger_warning := worktree_plan_ledger_refusal(repo_dir):
+        cb.log_stderr(f"Resolver: warning: {ledger_warning}")
+    budget_refusal = cb.restore_budget_config(repo_dir, intent_data)
+    if budget_refusal and budget_refusal.startswith("Resolver "):
+        return False, budget_refusal
+    # why: the flow wrote its execution notes itself, so a hygiene failure on them is repaired here instead of looping
+    own_notes_formatted = format_own_execution_notes(repo_dir, head_branch)
+    repair_targets = _own_markdown_repair_targets(head_branch, dispositions)
+    own_markdown_formatted = _prettier_format_own_flow_markdown(repo_dir, head_branch, repair_targets)
+    has_worktree_changes, status_err = check_worktree_has_changes(repo_dir, _RESOLVER_PATHSPEC, cb.run_cmd)
+    has_applied = any(d.disposition == "applied" for d in dispositions)
+    if (
+        status_err is not None
+        or not has_worktree_changes
+        or not (has_applied or own_notes_formatted or own_markdown_formatted)
+    ):
+        return False, status_err or budget_refusal
+    return True, None
 
 
 def _commit_resolution(
@@ -261,17 +282,11 @@ def _commit_resolution(
     if opts.dry_run:
         return dispositions, initial_head, False, False, None
 
-    budget_refusal = cb.restore_budget_config(repo_dir, opts.intent_data)
-    # why: the flow wrote its execution notes itself, so a hygiene failure on them is repaired here instead of looping
-    own_notes_formatted = format_own_execution_notes(repo_dir, head_branch)
-    repair_targets = _own_markdown_repair_targets(head_branch, dispositions)
-    own_markdown_formatted = _prettier_format_own_flow_markdown(repo_dir, head_branch, repair_targets)
-    status_proc = cb.run_cmd(["git", "status", "--porcelain", *_RESOLVER_PATHSPEC], cwd=repo_dir, check=False)
-    has_worktree_changes = bool((status_proc.stdout or "").strip())
-    applied_items = [d for d in dispositions if d.disposition == "applied"]
-
-    if (not applied_items and not own_notes_formatted and not own_markdown_formatted) or not has_worktree_changes:
-        return dispositions, initial_head, False, False, budget_refusal
+    should_commit, preflight_err = _prepare_worktree_for_commit(
+        repo_dir, head_branch, dispositions, opts.intent_data, cb
+    )
+    if not should_commit:
+        return dispositions, initial_head, False, False, preflight_err
 
     touch_refusal = _touch_set_commit_refusal(repo_dir, touch_set, callbacks=cb, head_branch=head_branch)
     if touch_refusal:
@@ -310,21 +325,4 @@ def _restore_budget_config(
     *,
     callbacks: CommitCallbacks,
 ) -> str | None:
-    if module_budget_change_authorised(intent_data):
-        return None
-    runner = callbacks.run_cmd
-    status = runner(["git", "status", "--porcelain", "--", MODULE_BUDGET_CONFIG], cwd=repo_dir, check=False)
-    if not (status.stdout or "").strip():
-        return None
-    tracked = runner(["git", "cat-file", "-e", f"HEAD:{MODULE_BUDGET_CONFIG}"], cwd=repo_dir, check=False)
-    if tracked.returncode == 0:
-        restore = ["git", "restore", "--source=HEAD", "--staged", "--worktree", "--", MODULE_BUDGET_CONFIG]
-        runner(restore, cwd=repo_dir, check=True)
-    else:
-        rm_cmd = ["git", "rm", "-q", "--cached", "--ignore-unmatch", "--", MODULE_BUDGET_CONFIG]
-        runner(rm_cmd, cwd=repo_dir, check=True)
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(os.path.join(repo_dir, MODULE_BUDGET_CONFIG))
-    refusal = refusal_message()
-    callbacks.log_stderr(f"Resolver: {refusal}")
-    return refusal
+    return restore_budget_config_checked(repo_dir, intent_data, callbacks.run_cmd, callbacks.log_stderr)

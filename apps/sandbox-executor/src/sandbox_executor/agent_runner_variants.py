@@ -7,6 +7,7 @@ from sandbox_executor.agent_runner_base import (
     EnvMapping,
     StandardAgentRunner,
     _sync_prompt_file,
+    _with_output_format,
     claude_code_mode_enabled,
     skip_permissions_enabled,
 )
@@ -17,6 +18,8 @@ from sandbox_executor.runners.antigravity import supports_effort as antigravity_
 
 class AntigravityAgentRunner(StandardAgentRunner):
     uses_stdin: bool = False
+    # why: resolver turns run through run_turn, which decodes stream-json into plain text and token usage.
+    turn_output_format: str | None = "stream-json"
 
     def __init__(
         self,
@@ -75,10 +78,6 @@ class AntigravityAgentRunner(StandardAgentRunner):
             return self.compose_cmd(model_name, f"@{prompt_file}", stream_json=True)
         return self.compose_cmd(model_name, full_prompt, stream_json=True)
 
-    # why: resolver turns run through run_turn, which decodes stream-json into plain text and token usage.
-    def build_command(self, prompt: str, model_name: str) -> list[str]:
-        return self.compose_cmd(model_name, prompt, stream_json=True)
-
 
 class PiAgentRunner(StandardAgentRunner):
     uses_stdin: bool = True
@@ -102,15 +101,9 @@ class PiAgentRunner(StandardAgentRunner):
         )
 
 
-def _with_json_output(cmd: list[str]) -> list[str]:
-    if "-p" not in cmd or "--output-format" in cmd:
-        return cmd
-    print_flag = cmd.index("-p")
-    return [*cmd[:print_flag], "--output-format", "json", *cmd[print_flag:]]
-
-
 class ClaudeAgentRunner(StandardAgentRunner):
     uses_stdin: bool = True
+    turn_output_format: str | None = "json"
 
     def __init__(
         self,
@@ -141,11 +134,11 @@ class ClaudeAgentRunner(StandardAgentRunner):
         full_prompt: str = "",
     ) -> list[str]:
         cmd = super().build_cmd(model_name, prompt_file, intent_file, full_prompt)
-        return _with_json_output(self._with_private_settings(cmd))
+        return _with_output_format(self._with_private_settings(cmd), "json")
 
     def build_command(self, prompt: str, model_name: str) -> list[str]:
-        cmd = self.compose_cmd(model_name, prompt)
-        return _with_json_output(self._with_private_settings(cmd) if env_value("HOLON_AGENT_SETTINGS") else cmd)
+        cmd = super().build_command(prompt, model_name)
+        return self._with_private_settings(cmd) if env_value("HOLON_AGENT_SETTINGS") else cmd
 
     def _with_private_settings(self, cmd: list[str]) -> list[str]:
         default_env = {CLAUDE_EXPERIMENTAL_CODE_MODE_ENV: "1"} if claude_code_mode_enabled() else None

@@ -12,10 +12,6 @@ BLOCKED_BY_LOCAL_FLOW = "local_flow"
 _STATES = frozenset({ADMISSION_BLOCKED, ADMISSION_ADMITTED})
 
 
-def utc_now() -> str:
-    return utc_now_z()
-
-
 def _int_or_none(value: Any) -> int | None:
     try:
         return int(value) if value is not None else None
@@ -135,7 +131,7 @@ def admitted_record(
     admitted = previous if previous is not None and not previous.blocked else None
     if ended_wait and previous is not None:
         waited_since: str | None = previous.blocked_since
-        waited_until: str | None = now if now is not None else utc_now()
+        waited_until: str | None = now if now is not None else utc_now_z()
     else:
         waited_since = admitted.waited_since if admitted else None
         waited_until = admitted.waited_until if admitted else None

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
-from sandbox_executor.flow.github.pr_halt import hold_halted_pr, on_hold_marker
+from sandbox_executor.flow.github.pr_halt import hold_halted_pr, is_flow_approved, on_hold_marker
 
 PR_NUMBER = 51
 UNVERIFIED_REPORT = "CI on final head abc1234 is not verified (pending). Not merge-ready."
@@ -33,13 +33,13 @@ class RecordingGhRun:
         return [argv[argv.index("--body") + 1] for argv in self.argvs if argv[:3] == ["gh", "pr", "comment"]]
 
 
-def _recording_run(*, is_draft: bool, comments: list[dict[str, str]] | None = None) -> RecordingGhRun:
+def _hold_pr(
+    context: FlowContext, *, is_draft: bool, comments: list[dict[str, str]] | None = None
+) -> tuple[RecordingGhRun, dict[str, Any]]:
     view = {"number": PR_NUMBER, "state": "OPEN", "isDraft": is_draft, "comments": comments or []}
-    return RecordingGhRun(json.dumps(view))
-
-
-def _adapter(tmp_path: Path, run: RecordingGhRun) -> GitHubAdapter:
-    return GitHubAdapter(str(tmp_path), run=run, which=lambda _: "/usr/bin/gh")
+    run = RecordingGhRun(json.dumps(view))
+    github = GitHubAdapter(context.target_worktree, run=run, which=lambda _: "/usr/bin/gh")
+    return run, hold_halted_pr(context, github=github)
 
 
 def _calibrate_payload(ci_verdict: Any) -> dict[str, Any]:
@@ -71,9 +71,7 @@ def _unverified_verdict() -> dict[str, str]:
 
 
 def test_unverified_final_head_keeps_draft_pr_on_hold(tmp_path: Path) -> None:
-    run = _recording_run(is_draft=True)
-
-    result = hold_halted_pr(_approved_context(tmp_path, _unverified_verdict()), github=_adapter(tmp_path, run))
+    run, result = _hold_pr(_approved_context(tmp_path, _unverified_verdict()), is_draft=True)
 
     assert run.commands() == [["gh", "pr", "view"], ["gh", "pr", "comment"]]
     assert not any("ready" in argv for argv in run.argvs)
@@ -86,9 +84,7 @@ def test_unverified_final_head_keeps_draft_pr_on_hold(tmp_path: Path) -> None:
 
 
 def test_unverified_final_head_reverts_ready_pr_to_draft(tmp_path: Path) -> None:
-    run = _recording_run(is_draft=False)
-
-    result = hold_halted_pr(_approved_context(tmp_path, _unverified_verdict()), github=_adapter(tmp_path, run))
+    run, result = _hold_pr(_approved_context(tmp_path, _unverified_verdict()), is_draft=False)
 
     assert ["gh", "pr", "ready", "--undo", str(PR_NUMBER)] in run.argvs
     assert ["gh", "pr", "ready", str(PR_NUMBER)] not in run.argvs
@@ -105,9 +101,7 @@ def test_unverified_final_head_reverts_ready_pr_to_draft(tmp_path: Path) -> None
     ids=["green", "skipped", "absent"],
 )
 def test_verified_or_absent_final_head_marks_draft_ready(tmp_path: Path, ci_verdict: Any) -> None:
-    run = _recording_run(is_draft=True)
-
-    hold_halted_pr(_approved_context(tmp_path, ci_verdict), github=_adapter(tmp_path, run))
+    run, _ = _hold_pr(_approved_context(tmp_path, ci_verdict), is_draft=True)
 
     assert ["gh", "pr", "ready", str(PR_NUMBER)] in run.argvs
     [body] = run.comment_bodies()
@@ -116,10 +110,9 @@ def test_verified_or_absent_final_head_marks_draft_ready(tmp_path: Path, ci_verd
 
 def test_green_final_head_clears_earlier_unverified_hold(tmp_path: Path) -> None:
     earlier_hold = {"body": f"**On Hold (Holon Flow Halted)**\n\n{UNVERIFIED_MARKER}"}
-    run = _recording_run(is_draft=True, comments=[earlier_hold])
     green = {"verdict": "green", "report": "CI on final head def5678 passed."}
 
-    hold_halted_pr(_approved_context(tmp_path, green), github=_adapter(tmp_path, run))
+    run, _ = _hold_pr(_approved_context(tmp_path, green), is_draft=True, comments=[earlier_hold])
 
     assert ["gh", "pr", "ready", str(PR_NUMBER)] in run.argvs
     [body] = run.comment_bodies()
@@ -127,7 +120,6 @@ def test_green_final_head_clears_earlier_unverified_hold(tmp_path: Path) -> None
 
 
 def test_halted_flow_on_hold_comment_is_unchanged(tmp_path: Path) -> None:
-    run = _recording_run(is_draft=True)
     context = FlowContext(
         target_worktree=str(tmp_path),
         execution_branch="feat/halted",
@@ -147,7 +139,7 @@ def test_halted_flow_on_hold_comment_is_unchanged(tmp_path: Path) -> None:
         },
     )
 
-    hold_halted_pr(context, github=_adapter(tmp_path, run))
+    run, _ = _hold_pr(context, is_draft=True)
 
     assert run.comment_bodies() == [
         "**On Hold (Holon Flow Halted)**\n\n"
@@ -155,3 +147,105 @@ def test_halted_flow_on_hold_comment_is_unchanged(tmp_path: Path) -> None:
         "- **Cause:** Stage `calibrate` failed: end-of-flow sync blocked\n\n"
         "<!-- holon-pr-on-hold:calibrate-failed -->"
     ]
+
+
+ACCEPTANCE_HEAD = "a" * 40
+ACCEPTANCE_CRITERIA = ["The loop records the verdict", "A failed check halts the flow"]
+
+
+def _acceptance_record(head_sha: str = ACCEPTANCE_HEAD, *unmet: str) -> dict[str, Any]:
+    verdicts = [
+        {"criterion": text, "verdict": "unmet" if text in unmet else "met", "reason": f"diff judged {text[:10]}"}
+        for text in ACCEPTANCE_CRITERIA
+    ]
+    return {"head_sha": head_sha, "criteria": list(ACCEPTANCE_CRITERIA), "verdicts": verdicts}
+
+
+def _approved_with_issue(
+    tmp_path: Path, consensus_extra: dict[str, Any], closing_issue: str | None = "#42"
+) -> FlowContext:
+    consensus = {"approved": True, "target_commit": ACCEPTANCE_HEAD, **consensus_extra}
+    context = FlowContext(
+        target_worktree=str(tmp_path),
+        execution_branch="feat/acceptance",
+        token_reduce=False,
+        stage_results={
+            "review": StageResult(
+                stage=FlowStage.REVIEW,
+                status=StageStatus.APPROVED,
+                payload={"pr": {"pr_number": PR_NUMBER}, "consensus": consensus},
+            ),
+            "calibrate": StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
+        },
+    )
+    context.closing_issue = closing_issue
+    return context
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        _acceptance_record(),
+        {**_acceptance_record("b" * 40), "covers_head_sha": ACCEPTANCE_HEAD},
+        {"head_sha": ACCEPTANCE_HEAD, "criteria": [], "verdicts": []},
+    ],
+)
+def test_an_approved_flow_with_a_covering_acceptance_record_leaves_draft(
+    tmp_path: Path, record: dict[str, Any]
+) -> None:
+    context = _approved_with_issue(tmp_path, {"acceptance_record": record})
+
+    assert is_flow_approved(context) is True
+    run, outcome = _hold_pr(context, is_draft=False)
+    assert outcome["reason"] == "not_held"
+    assert run.comment_bodies() == []
+    assert ["gh", "pr", "ready", "--undo", str(PR_NUMBER)] not in run.argvs
+
+
+@pytest.mark.parametrize(
+    "consensus_extra",
+    [{}, {"acceptance_record": _acceptance_record("c" * 40)}, {"acceptance_record": {"head_sha": ACCEPTANCE_HEAD}}],
+)
+def test_an_approved_flow_without_a_covering_record_stays_draft(
+    tmp_path: Path, consensus_extra: dict[str, Any]
+) -> None:
+    context = _approved_with_issue(tmp_path, consensus_extra)
+
+    assert is_flow_approved(context) is False
+    run, outcome = _hold_pr(context, is_draft=False)
+    assert outcome["ok"] is True
+    assert ["gh", "pr", "ready", "--undo", str(PR_NUMBER)] in run.argvs
+    [comment] = run.comment_bodies()
+    assert f"No acceptance record covers head {ACCEPTANCE_HEAD}." in comment
+    assert on_hold_marker("acceptance-unverified") in comment
+
+
+def test_unmet_acceptance_criteria_keep_the_pr_draft_and_name_every_criterion(tmp_path: Path) -> None:
+    record = _acceptance_record(ACCEPTANCE_HEAD, *ACCEPTANCE_CRITERIA)
+    context = _approved_with_issue(tmp_path, {"acceptance_record": record})
+
+    assert is_flow_approved(context) is False
+    run, _outcome = _hold_pr(context, is_draft=False)
+    [comment] = run.comment_bodies()
+    assert "2 acceptance criteria unmet" in comment
+    assert all(f"{text}: diff judged {text[:10]}" in comment for text in ACCEPTANCE_CRITERIA)
+    assert on_hold_marker("acceptance-unmet") in comment
+
+
+def test_a_failed_acceptance_check_keeps_the_pr_draft_and_names_the_cause(tmp_path: Path) -> None:
+    context = _approved_with_issue(tmp_path, {"acceptance_failure": "the judge wrote no reply"})
+
+    assert is_flow_approved(context) is False
+    run, _outcome = _hold_pr(context, is_draft=False)
+    [comment] = run.comment_bodies()
+    assert "Acceptance check failed: the judge wrote no reply" in comment
+    assert on_hold_marker("acceptance-check-failed") in comment
+
+
+@pytest.mark.parametrize("consensus_extra", [{}, {"status": "merged"}])
+def test_a_flow_without_a_linked_issue_or_with_a_merged_pr_keeps_todays_ready_rule(
+    tmp_path: Path, consensus_extra: dict[str, Any]
+) -> None:
+    closing_issue = None if not consensus_extra else "#42"
+
+    assert is_flow_approved(_approved_with_issue(tmp_path, consensus_extra, closing_issue)) is True

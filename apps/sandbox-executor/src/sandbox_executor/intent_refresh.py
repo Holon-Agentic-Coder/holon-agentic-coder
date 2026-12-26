@@ -5,7 +5,7 @@ import logging
 import os
 import re
 from collections.abc import Mapping
-from typing import Any, TypeGuard
+from typing import Any
 
 from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.touch_set import normalise_touch_path
@@ -61,10 +61,6 @@ def align_stage_intent_with_intent_data(context: Any) -> None:
         stage_intent[field] = context.intent_data[field]
 
 
-def is_engine_recorded_expansion(item: object) -> TypeGuard[Mapping[str, Any]]:
-    return isinstance(item, Mapping) and ENGINE_RECORDED_STAGE_KEY in item
-
-
 def listed_expansion_path(item: object) -> str:
     raw = item.get("path") if isinstance(item, Mapping) else item
     return normalise_touch_path(scope_path(raw)) if isinstance(raw, str) else ""
@@ -77,7 +73,9 @@ def with_engine_recorded_expansions(file_value: Any, stored_value: Any) -> Any:
     engine_recorded = [
         item
         for item in stored_value
-        if is_engine_recorded_expansion(item) and listed_expansion_path(item) not in listed_in_file
+        if isinstance(item, Mapping)
+        and ENGINE_RECORDED_STAGE_KEY in item
+        and listed_expansion_path(item) not in listed_in_file
     ]
     return [*file_value, *engine_recorded]
 

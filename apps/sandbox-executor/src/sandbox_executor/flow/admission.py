@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from sandbox_executor.flow import admission_state
 from sandbox_executor.flow.admission_decision import AdmissionConflict, AdmissionDecision, decide_admission
 from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_lock
 from sandbox_executor.flow.admission_record import ADMISSION_OVERRIDE_KIND, override_already_recorded
@@ -64,11 +63,11 @@ def record_admission(context: FlowContext, decision: AdmissionDecision) -> Admis
     if decision.admitted:
         ended_wait = previous is not None and previous.blocked and bool(previous.blocked_since)
         overridden = [conflict.to_dict() for conflict in decision.conflicts] if decision.overridden else None
-        record = admitted_record(overridden, previous, now=admission_state.utc_now() if ended_wait else None)
+        record = admitted_record(overridden, previous, now=utc_now_z() if ended_wait else None)
         if ended_wait:
             timing_snapshot = _record_overlap_wait(context, record)
     elif decision.blocked_by:
-        record = blocked_record(previous, decision.blocked_by, admission_state.utc_now())
+        record = blocked_record(previous, decision.blocked_by, utc_now_z())
     else:
         return decision
     if (error := save_admission(context, record.to_dict())) is None:

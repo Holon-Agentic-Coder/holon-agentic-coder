@@ -9,16 +9,17 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from sandbox_executor.entrypoint.review_failure_detail import with_short_summary
 from sandbox_executor.entrypoint.test_failure_record import (
     IDENTITY_PREFIXES,
     excerpts_by_test,
-    failing_ids_from_output,
     failure_signature,
+    recorded_failures,
 )
 from sandbox_executor.entrypoint.test_measurement import configured_timeout, run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import frozen_env
@@ -60,6 +61,7 @@ class RerunResult:
     ran: bool = True
     output: str = ""
     exit_code: int = 0
+    seconds: float | None = field(default=None, compare=False)
 
 
 NOT_RUN = RerunResult(passed=False, ran=False)
@@ -158,12 +160,15 @@ def rerun_ids_command(failing_ids: tuple[str, ...]) -> list[str]:
 def run_failing_ids(
     failing_ids: tuple[str, ...], env: Mapping[str, str], cwd: str, session: SessionRun = run_in_process_group
 ) -> RerunResult:
+    started = time.monotonic()
     try:
         result = session(rerun_ids_command(failing_ids), cwd, configured_timeout(), env)
     except (OSError, subprocess.SubprocessError):
-        return NOT_RUN
+        return replace(NOT_RUN, seconds=time.monotonic() - started)
+    seconds = time.monotonic() - started
     output = "\n".join(part for part in (result.stdout, result.stderr) if part)
-    return RerunResult(result.returncode == 0, failing_ids_from_output(output), True, output, result.returncode)
+    ids, _excerpts = recorded_failures(output)
+    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds)
 
 
 def _merge_base(workspace: str, target_ref: str) -> str | None:
@@ -241,11 +246,20 @@ def pre_existing_untouched(
 
 
 def _extract_snapshot(workspace: str, commit: str, root: str) -> bool:
-    with subprocess.Popen(["git", "archive", "--format=tar", commit], cwd=workspace, stdout=subprocess.PIPE) as proc:
-        assert proc.stdout is not None
-        with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+    archive_dir = tempfile.mkdtemp(prefix="holon-test-base-archive-")
+    tar_path = os.path.join(archive_dir, "base.tar")
+    try:
+        # why: a streamed archive cannot be retried after a failed object read; a file archive is rewritten by a retry
+        archive_command = ["archive", "--format=tar", "-o", tar_path, commit]
+        archived = run_git(archive_command, cwd=workspace, check=False, timeout=None)
+        if archived.returncode != 0:
+            logger.warning("Baseline snapshot of %s could not be archived: %s", commit, archived.stderr.strip())
+            return False
+        with tarfile.open(tar_path) as archive:
             archive.extractall(root, filter="data")
-        return proc.wait() == 0
+        return True
+    finally:
+        shutil.rmtree(archive_dir, ignore_errors=True)
 
 
 class BaseSnapshot:

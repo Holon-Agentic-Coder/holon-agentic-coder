@@ -1,4 +1,5 @@
 import pytest
+from sandbox_executor import git_ref_helpers
 from sandbox_executor.flow import (
     FlowContext,
     FlowStage,
@@ -6,7 +7,6 @@ from sandbox_executor.flow import (
     StageStatus,
     create_or_update_pr,
     generate_semantic_pr_metadata,
-    git_refs,
     post_pr_review_consensus,
     run_review_loop,
 )
@@ -15,7 +15,7 @@ from sandbox_executor.flow.github.review_post import _GhCall, _post_discussion_c
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.ledger.fragments import iter_fragment_files
 
-from tests.flow.github.fake_github import FakeGitHub, checks_for, spawn_failure, view_for
+from tests.flow.github.fake_github import SPAWN_TIMED_OUT, FakeGitHub, checks_for, view_for
 from tests.review_fakes import clean_reviewer
 
 FAILED_REVIEW = ReviewAttempt(True, "--comment", False, False, "Official review submission failed (exit code 1):")
@@ -270,7 +270,7 @@ class TestSemanticPRAndConsensusReview:
         assert "Review posting failed" in res["diagnostics"]
 
     def test_post_pr_review_consensus_spawn_failure_is_reported_as_an_exception(self):
-        github = FakeGitHub(review_results=[spawn_failure()], comment_result=spawn_failure())
+        github = FakeGitHub(review_results=[SPAWN_TIMED_OUT], comment_result=SPAWN_TIMED_OUT)
 
         res = post_pr_review_consensus(repo_dir="/tmp", target="42", consensus_data={"approved": True}, github=github)
 
@@ -326,7 +326,9 @@ class TestSemanticPRAndConsensusReview:
             checks=checks_for({"all_passed": True, "passed": 1, "total": 1, "source": "github_cli"}),
             head_sha="stage3-head",
         )
-        monkeypatch.setattr(git_refs, "_execution_effective_diff", lambda *args, **kwargs: (True, "1 file changed"))
+        monkeypatch.setattr(
+            git_ref_helpers, "_execution_effective_diff", lambda *args, **kwargs: (True, "1 file changed")
+        )
         res = run_review_loop(
             ctx,
             target="I-100-intent/P-200-plan/E-300-exec/_",

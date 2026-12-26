@@ -14,28 +14,26 @@ from sandbox_executor.cli.commands._flow_resume import (
     discover_resume_checkpoint,
     resolve_resumed_runner,
 )
-from sandbox_executor.exit_errors import CliRefusal
+from sandbox_executor.cli.commands._flow_resume_guard import judge_review_done_children
+from sandbox_executor.exit_errors import CliRefusal, HolonExitError
 from sandbox_executor.flow import FlowContext, FlowStage
 from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names
 from sandbox_executor.flow.github.issues import GitHubIssues, load_open_issue
 from sandbox_executor.flow.github.pr_links import IssueReference, qualify_issue_reference
 from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
+from sandbox_executor.flow.stages.split_resume_stage import _amended_split_resume_stage, _is_amended_split_parent
 from sandbox_executor.issue_assumptions import issue_assumption_fields
 from sandbox_executor.issue_blockers import blockers_refusal, load_open_blockers
 from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
 from sandbox_executor.issue_overlap import overlap_refusal
 from sandbox_executor.issue_scope import infer_scope, scope_fields, tracked_paths
 from sandbox_executor.launcher import coherence
-from sandbox_executor.ref_names import root_intent_slug
+from sandbox_executor.ref_names import recorded_intent_id, root_intent_slug
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE
 
 logger = logging.getLogger(__name__)
 
 _PLACEHOLDER_SLUGS = ("unknown", "default")
-
-
-def _seed_issue_slug(intent: dict[str, Any], issue_number: int) -> str:
-    return root_intent_slug(intent, intent["goal"] or "task") or f"issue-{issue_number}"
 
 
 def _restore_checkpoint_slug(checkpoint: Any, context: Any) -> None:
@@ -48,7 +46,7 @@ def _restore_checkpoint_slug(checkpoint: Any, context: Any) -> None:
         if stripped and stripped not in _PLACEHOLDER_SLUGS:
             intent_data["slug"] = stripped
             return
-    if intent_data.get("branch"):
+    if recorded_intent_id(intent_data):
         derived_slug, _ = _checkpoint_names(intent_data)
         if derived_slug and derived_slug != "default":
             intent_data["slug"] = derived_slug
@@ -73,8 +71,13 @@ def _resolve_checkpoint_and_intent(
         checkpoint = _load_resume_checkpoint(args.checkpoint)
         context = checkpoint.context
         _restore_checkpoint_slug(checkpoint, context)
-        apply_intent_amendment(args, context, args.checkpoint)
-        if not args.from_stage and checkpoint.current_stage != FlowStage.COMPLETED:
+        # why: a dry run of an amended split flow ends here, so it writes no file and runs no stage
+        if (decision := apply_intent_amendment(args, context, args.checkpoint)) is not None:
+            raise HolonExitError(decision, exit_code=0)
+        judge_review_done_children(args, context)
+        if _is_amended_split_parent(context):
+            args.from_stage = _amended_split_resume_stage(context, checkpoint.current_stage.value, args.from_stage)
+        elif not args.from_stage and checkpoint.current_stage != FlowStage.COMPLETED:
             args.from_stage = checkpoint.current_stage.value
 
     if context is None:
@@ -176,7 +179,7 @@ def _intent_from_issue(args: argparse.Namespace) -> dict[str, Any]:
     inferred_scope = scope_fields(inferred_files)
     seeded = {
         **intent,
-        "slug": _seed_issue_slug(intent, args.issue.number),
+        "slug": root_intent_slug(intent, intent["goal"] or "task") or f"issue-{args.issue.number}",
         **inferred_scope,
         **issue_assumption_fields(inferred_files, intent["acceptance_criteria"]),
     }
@@ -249,6 +252,9 @@ def _build_flow_context(
             proxy_attach=proxy_choice.attach_running_proxy,
             mitm_web=bool(args.mitm_web) and proxy_choice.spawn_sidecar,
             allow_overlap=bool(getattr(args, "allow_overlap", False)),
+            targeted_execute_tests=bool(getattr(args, "targeted_execute_tests", False)),
+            targeted_review_tests=bool(getattr(args, "targeted_review_tests", False)),
+            background_test_measurement=bool(getattr(args, "background_test_measurement", False)),
             superseded_pull_requests=sorted(set(getattr(args, "supersedes", None) or [])),
             closing_issue=_closing_issue(args, target_worktree),
             **kw,

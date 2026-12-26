@@ -13,10 +13,12 @@ from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.entrypoint.execution_workspace import validate_mounted_workspace
 from sandbox_executor.entrypoint.executor import pre_push as executor_pre_push
 from sandbox_executor.entrypoint.executor import seams
+from sandbox_executor.git import GitRepository
 from sandbox_executor.launcher import mounts as mounts_module
 
 from tests.env_file_capture import DockerEnvFileRecorder
-from tests.test_host_worktree_sandbox import _git, _worktrees, create_flow_worktree, prepare_sandbox_repo
+from tests.process_helpers import checked_git
+from tests.test_host_worktree_sandbox import _worktrees, create_flow_worktree, prepare_sandbox_repo
 
 # why: a child process plays the review-loop container so it can die with the OOM-kill exit code before any cleanup
 _OOM_KILLED_REVIEW_CONTAINER_SNIPPET = """
@@ -35,14 +37,8 @@ os._exit(137)
 """
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return prepare_sandbox_repo(tmp_path, monkeypatch, tmp_path_factory)
-
-
-@pytest.fixture
-def flow_worktree(repo: Path) -> Path:
-    return create_flow_worktree(repo)
+repo = pytest.fixture(prepare_sandbox_repo)
+flow_worktree = pytest.fixture(create_flow_worktree)
 
 
 def test_b_entrypoint_prepares_the_mounted_worktree_without_any_destructive_git_command(
@@ -63,7 +59,7 @@ def test_b_entrypoint_prepares_the_mounted_worktree_without_any_destructive_git_
         mp.setattr(review_loop_prepare, "run_cmd", spy)
         target = review_loop_prepare._prepare_workspace(str(flow_worktree), "flow-demo")
 
-    assert target.head_sha == _git(flow_worktree, "rev-parse", "HEAD")
+    assert target.head_sha == checked_git(flow_worktree, "rev-parse", "HEAD")
     verbs = {c[1] for c in calls if c[0] == "git"}
     assert verbs.isdisjoint({"clone", "fetch", "reset", "clean", "checkout", "pull"}), calls
     assert (flow_worktree / "README.md").read_text(encoding="utf-8") == "dirty edit\n"
@@ -71,7 +67,7 @@ def test_b_entrypoint_prepares_the_mounted_worktree_without_any_destructive_git_
 
 
 def test_c_d_container_writes_are_on_the_host_at_once_and_survive_an_abrupt_exit(flow_worktree: Path) -> None:
-    head = _git(flow_worktree, "rev-parse", "HEAD")
+    head = checked_git(flow_worktree, "rev-parse", "HEAD")
     env = {
         **os.environ,
         "HOLON_TARGET_WORKTREE": str(flow_worktree),
@@ -92,9 +88,9 @@ def test_c_d_container_writes_are_on_the_host_at_once_and_survive_an_abrupt_exit
     assert (flow_worktree / "README.md").read_text(encoding="utf-8") == "seed\nuncommitted edit\n"
     assert (flow_worktree / "notes.txt").read_text(encoding="utf-8") == "untracked scratch\n"
     assert (flow_worktree / "tmp" / "review" / "iter-1" / "pytest.log").read_text(encoding="utf-8") == "1 passed\n"
-    assert _git(flow_worktree, "rev-parse", "HEAD") == head
-    assert _git(flow_worktree, "diff", "--name-only") == "README.md"
-    untracked = _git(flow_worktree, "ls-files", "--others").splitlines()
+    assert checked_git(flow_worktree, "rev-parse", "HEAD") == head
+    assert checked_git(flow_worktree, "diff", "--name-only") == "README.md"
+    untracked = checked_git(flow_worktree, "ls-files", "--others").splitlines()
     assert sorted(untracked) == ["notes.txt", "tmp/review/iter-1/pytest.log"]
 
 
@@ -158,8 +154,8 @@ def test_h_the_resolver_commits_its_fix_but_never_the_host_loops_uncommitted_led
     ledger = flow_worktree / "holon-knowledge" / "ledger" / "executions.jsonl"
     ledger.parent.mkdir(parents=True)
     ledger.write_text('{"action_id": "ACT-1"}\n', encoding="utf-8")
-    _git(flow_worktree, "add", "-A")
-    _git(flow_worktree, "commit", "-qm", "seed ledger")
+    checked_git(flow_worktree, "add", "-A")
+    checked_git(flow_worktree, "commit", "-qm", "seed ledger")
     uncommitted_host_loop_row = '{"action_id": "ACT-HOST"}\n'
     with ledger.open("a", encoding="utf-8") as f:
         f.write(uncommitted_host_loop_row)
@@ -173,8 +169,8 @@ def test_h_the_resolver_commits_its_fix_but_never_the_host_loops_uncommitted_led
         )
 
     assert result[4] is None, result
-    assert _git(flow_worktree, "show", "--name-only", "--format=", "HEAD") == "fix.py"
-    assert _git(flow_worktree, "status", "--porcelain") == "M holon-knowledge/ledger/executions.jsonl"
+    assert checked_git(flow_worktree, "show", "--name-only", "--format=", "HEAD") == "fix.py"
+    assert checked_git(flow_worktree, "status", "--porcelain") == "M holon-knowledge/ledger/executions.jsonl"
 
 
 @pytest.mark.parametrize("dispatched", [True, False])
@@ -343,20 +339,20 @@ _PLAN = "I-1-demo/P-1/_"
 
 def _push_over_budget_plan(repo: Path, slug: str = "demo") -> str:
     # why: an over-budget plan makes the executor record a refusal without running an agent
-    _git(repo, "checkout", "-q", "-b", "plan-seed")
+    checked_git(repo, "checkout", "-q", "-b", "plan-seed")
     ledger = repo / "holon-knowledge" / "ledger"
     ledger.mkdir(parents=True)
     (ledger / "intents.jsonl").write_text(f'{{"branch": "I-1-demo/_", "slug": "{slug}"}}\n', encoding="utf-8")
     (ledger / "plans.jsonl").write_text(
         '{"plan_id": "P-1", "intent_branch": "I-1-demo/_", "entropy": 8.0, "entropy_budget": 5.0}\n', encoding="utf-8"
     )
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "plan")
-    _git(repo, "push", "-q", str(repo.parent / "remote.git"), f"HEAD:refs/heads/{_PLAN}")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-qm", "plan")
+    checked_git(repo, "push", "-q", str(repo.parent / "remote.git"), f"HEAD:refs/heads/{_PLAN}")
     # why: newer git records a remote-tracking ref even for a push by URL to origin; none may exist before the fetch
-    _git(repo, "update-ref", "-d", f"refs/remotes/origin/{_PLAN}")
-    tip = _git(repo, "rev-parse", "HEAD")
-    _git(repo, "checkout", "-q", "main")
+    checked_git(repo, "update-ref", "-d", f"refs/remotes/origin/{_PLAN}")
+    tip = checked_git(repo, "rev-parse", "HEAD")
+    checked_git(repo, "checkout", "-q", "main")
     return tip
 
 
@@ -375,8 +371,6 @@ def _install_executor_spy(monkeypatch: pytest.MonkeyPatch, calls: list[list[str]
 def test_b_executor_starts_from_the_host_fetched_plan_tip_without_cloning_or_fetching(
     repo: Path, flow_worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sandbox_executor.entrypoint import executor
-
     tip = _push_over_budget_plan(repo)
     git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", SANDBOX_WORKSPACE_MOUNT)
@@ -384,34 +378,35 @@ def test_b_executor_starts_from_the_host_fetched_plan_tip_without_cloning_or_fet
 
     with monkeypatch.context() as mp:
         _install_executor_spy(mp, calls)
-        assert validate_mounted_workspace(executor._get_repo(str(flow_worktree)), str(flow_worktree), _PLAN) == tip
+        repo_at_worktree = GitRepository(str(flow_worktree), runner=seams.run_cmd)
+        assert validate_mounted_workspace(repo_at_worktree, str(flow_worktree), _PLAN) == tip
 
     verbs = {c[1] for c in calls if c[0] == "git"}
     assert verbs.isdisjoint({"clone", "fetch", "reset", "clean", "checkout", "pull"}), calls
     # why: the mounted repository's config is the host's and read-only, so safe.directory goes in the global config
-    assert str(flow_worktree) in _git(flow_worktree, "config", "--global", "--get-all", "safe.directory")
+    assert str(flow_worktree) in checked_git(flow_worktree, "config", "--global", "--get-all", "safe.directory")
 
 
 def test_b_executor_refuses_a_plan_branch_the_host_has_not_fetched(repo: Path, flow_worktree: Path) -> None:
-    from sandbox_executor.entrypoint import executor
-
     _push_over_budget_plan(repo)
 
+    repo_at_worktree = GitRepository(str(flow_worktree), runner=seams.run_cmd)
+
     with pytest.raises(RuntimeError, match="the host fetches it before dispatch"):
-        validate_mounted_workspace(executor._get_repo(str(flow_worktree)), str(flow_worktree), _PLAN)
+        validate_mounted_workspace(repo_at_worktree, str(flow_worktree), _PLAN)
 
 
 def test_d_executor_refuses_a_dirty_mounted_worktree_and_leaves_its_edits_on_the_host(
     repo: Path, flow_worktree: Path
 ) -> None:
-    from sandbox_executor.entrypoint import executor
-
     _push_over_budget_plan(repo)
     git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
     (flow_worktree / "README.md").write_text("edit left by a crashed run\n", encoding="utf-8")
 
+    repo_at_worktree = GitRepository(str(flow_worktree), runner=seams.run_cmd)
+
     with pytest.raises(RuntimeError, match="uncommitted changes, which are kept on the host"):
-        validate_mounted_workspace(executor._get_repo(str(flow_worktree)), str(flow_worktree), _PLAN)
+        validate_mounted_workspace(repo_at_worktree, str(flow_worktree), _PLAN)
 
     assert (flow_worktree / "README.md").read_text(encoding="utf-8") == "edit left by a crashed run\n"
 
@@ -447,10 +442,10 @@ def test_c_executor_commits_its_execution_branch_in_the_mounted_worktree_and_lea
     _run_executor_on_mounted_worktree(repo, flow_worktree, monkeypatch, calls)
 
     assert not any(c[:2] == ["git", "clone"] or c[:2] == ["git", "clean"] for c in calls), calls
-    branch = _git(flow_worktree, "symbolic-ref", "--short", "HEAD")
+    branch = checked_git(flow_worktree, "symbolic-ref", "--short", "HEAD")
     assert branch.startswith("I-1-demo/P-1/E-") and branch.endswith("/_")
-    assert _git(flow_worktree, "rev-parse", "HEAD~1") == tip
-    assert _git(flow_worktree, "status", "--porcelain") == ""
+    assert checked_git(flow_worktree, "rev-parse", "HEAD~1") == tip
+    assert checked_git(flow_worktree, "status", "--porcelain") == ""
     # why: the host pushes after the container returns, so the container never publishes the branch
     remote = repo.parent / "remote.git"
     assert subprocess.run(["git", "rev-parse", "--verify", "-q", f"refs/heads/{branch}"], cwd=remote).returncode != 0
@@ -463,7 +458,7 @@ def test_c_executor_runs_no_remote_git_command_even_when_the_hosts_origin_is_unr
 ) -> None:
     _push_over_budget_plan(repo)
     git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
-    _git(repo, "remote", "set-url", "origin", "git@unreachable.invalid:holon/demo.git")
+    checked_git(repo, "remote", "set-url", "origin", "git@unreachable.invalid:holon/demo.git")
     calls: list[list[str]] = []
 
     _run_executor_on_mounted_worktree(repo, flow_worktree, monkeypatch, calls)
@@ -480,9 +475,9 @@ def test_g_holon_execute_provisions_the_plans_flow_worktree_off_a_default_branch
     worktree = execution_worktree(_PLAN, str(repo))
 
     assert worktree == str(repo.parent / "flow-demo")
-    assert _git(worktree, "symbolic-ref", "--short", "HEAD") == "flow-demo"
-    assert _git(worktree, "rev-parse", f"refs/remotes/origin/{_PLAN}") == tip
-    assert _git(repo, "symbolic-ref", "--short", "HEAD") == "main"
+    assert checked_git(worktree, "symbolic-ref", "--short", "HEAD") == "flow-demo"
+    assert checked_git(worktree, "rev-parse", f"refs/remotes/origin/{_PLAN}") == tip
+    assert checked_git(repo, "symbolic-ref", "--short", "HEAD") == "main"
 
 
 def test_g_holon_execute_names_the_flow_worktree_after_the_intent_ledger_slug(repo: Path) -> None:
@@ -505,12 +500,11 @@ def test_g_holon_execute_reuses_an_existing_flow_worktree(repo: Path, flow_workt
 
 
 def test_d_executor_ignores_a_dirty_engine_owned_ledger(repo: Path, flow_worktree: Path) -> None:
-    from sandbox_executor.entrypoint import executor
-
     tip = _push_over_budget_plan(repo)
     git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
     ledger = flow_worktree / "holon-knowledge" / "ledger" / "executions.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_text('{"dirty": true}\n', encoding="utf-8")
 
-    assert validate_mounted_workspace(executor._get_repo(str(flow_worktree)), str(flow_worktree), _PLAN) == tip
+    repo_at_worktree = GitRepository(str(flow_worktree), runner=seams.run_cmd)
+    assert validate_mounted_workspace(repo_at_worktree, str(flow_worktree), _PLAN) == tip

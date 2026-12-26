@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import logging
 import math
 import os
 import uuid
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure
+from sandbox_executor.entrypoint.targeted_test_mode import run_targeted_selection, select_targeted_tests
 from sandbox_executor.entrypoint.test_failure_blocker import blocker_from_text
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseRerun,
@@ -20,11 +21,11 @@ from sandbox_executor.entrypoint.test_failure_classify import (
 from sandbox_executor.entrypoint.test_failure_record import (
     TestFailureEvidence,
     environment_summary,
-    excerpts_by_test,
-    failing_ids_from_output,
     failure_signature,
+    recorded_failures,
 )
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
+from sandbox_executor.entrypoint.test_run_entries import diagnosis_entries, rerun_entry, run_entry
 from sandbox_executor.model_tiers import next_tier
 
 # why: each full selection can take up to the configured test timeout, so the loop must stay inside the stage budget.
@@ -74,6 +75,7 @@ class LoopOutcome:
     blocked_on: str | None = None
     checkpoint_path: str | None = None
     diagnosis: Diagnosis | None = None
+    test_runs: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def parked(self) -> bool:
@@ -145,9 +147,20 @@ def measurement_passed(measurement: TestMeasurement) -> bool:
     return measurement.run_error is None and measurement.exit_code == 0 and (measurement.rate or 0.0) >= 1.0
 
 
-def measure_selection(workspace: str, runner: ShortSummaryRunner | None = None) -> tuple[TestMeasurement, str]:
+TargetedPaths = tuple[Sequence[str], Sequence[str]]
+
+
+def measure_selection(
+    workspace: str, runner: ShortSummaryRunner | None = None, *, targeted: TargetedPaths | None = None
+) -> tuple[TestMeasurement, str]:
     summary_runner = runner or ShortSummaryRunner()
-    measurement = run_test_task(workspace, runner=summary_runner)
+    if targeted is None:
+        measurement = run_test_task(workspace, runner=summary_runner)
+    else:
+        # why: a plain (changed paths, named paths) pair lets the host engine ask for a targeted run with no new import.
+        changed_paths, named_paths = targeted
+        selection = select_targeted_tests(workspace, changed_paths, named_paths)
+        measurement = run_targeted_selection(workspace, selection, summary_runner)
     return measurement, summary_runner.last_output or measurement.output_excerpt
 
 
@@ -161,8 +174,7 @@ def fix_prompt(request: FixRequest) -> str:
 
 
 def _case_of(measurement: TestMeasurement, output: str) -> _Case:
-    ids = failing_ids_from_output(output)
-    excerpts = excerpts_by_test(output, ids)
+    ids, excerpts = recorded_failures(output)
     return _Case(measurement, ids, excerpts, failure_signature(ids, excerpts))
 
 
@@ -190,8 +202,22 @@ class TestFailureLoop:
         self.tier = ports.start_tier
         self.fix_turns = 0
         self.flaky_seen = False
+        self.test_runs: list[dict[str, Any]] = []
 
     def run(self, first: TestMeasurement, first_output: str) -> LoopOutcome:
+        outcome = self._diagnosed_outcome(first, first_output)
+        # why: the outcome's pair stands for the first process only; every re-run is an entry of its own.
+        if outcome.measurement is not first:
+            outcome.measurement = replace(outcome.measurement, mode=first.mode, seconds=first.seconds)
+        outcome.test_runs = list(self.test_runs)
+        return outcome
+
+    def _rerun_selection(self) -> tuple[TestMeasurement, str]:
+        measurement, output = self.ports.run_selection()
+        self.test_runs.append(run_entry("selection_rerun", measurement.mode, measurement.seconds or 0.0))
+        return measurement, output
+
+    def _diagnosed_outcome(self, first: TestMeasurement, first_output: str) -> LoopOutcome:
         if measurement_passed(first):
             return LoopOutcome("passed", first)
         if first.rate is None:
@@ -250,6 +276,7 @@ class TestFailureLoop:
         case.diagnosis = diagnose(
             case.failing_ids, self.ports.rerun_ids, self.ports.base_rerun, self.ports.environment()
         )
+        self.test_runs.extend(diagnosis_entries(case.diagnosis))
         self._record(case, case.diagnosis.classification.value)
         return case
 
@@ -271,10 +298,12 @@ class TestFailureLoop:
         self.flaky_seen = True
         for _ in range(MAX_FLAKY_RERUNS):
             rerun = self.ports.rerun_ids(case.failing_ids, self.ports.environment())
+            if (entry := rerun_entry("flaky_rerun", rerun)) is not None:
+                self.test_runs.append(entry)
             self._record(case, FailureClass.FLAKY.value, "success" if rerun.passed else "failure")
             if not rerun.passed:
                 return self._finish("blocked", case, "flaky test failed again on re-run")
-        measurement, output = self.ports.run_selection()
+        measurement, output = self._rerun_selection()
         if measurement_passed(measurement):
             case.measurement = measurement
             return self._finish("flaky_passed", case)
@@ -300,9 +329,9 @@ class TestFailureLoop:
         try:
             fix_turn(request)
         except Exception as exc:
-            log_swallowed_failure("fix turn", exc)
+            logging.getLogger(__name__).warning("fix turn failed (%s)", type(exc).__name__)
             return self._finish("blocked", case, f"fix turn failed: {exc}")
-        measurement, output = self.ports.run_selection()
+        measurement, output = self._rerun_selection()
         if measurement_passed(measurement):
             case.measurement = measurement
             self._record(case, FailureClass.INTRODUCED.value, "success")

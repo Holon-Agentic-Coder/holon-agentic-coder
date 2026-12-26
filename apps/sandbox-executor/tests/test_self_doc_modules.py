@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from tests.self_doc_scanner import (
-    count_lines,
     find_comments,
     find_disallowed_comments,
     find_docstrings_and_string_statements,
@@ -127,10 +126,10 @@ GOVERNED_MODULES_BY_PACKAGE: dict[str, tuple[str, ...]] = {
         "merge_method.py",
         "mergeability_policy.py",
         "pr.py",
-        "pr_head.py",
         "pr_metadata.py",
         "review_policy.py",
         "review_post.py",
+        "pr_lifecycle.py",
         "token_scopes.py",
     ),
     "knowledge": (
@@ -169,16 +168,20 @@ GOVERNED_MODULES_BY_PACKAGE: dict[str, tuple[str, ...]] = {
         "__init__.py",
         "commit_trailers.py",
         "fragments.py",
+        "index_merge.py",
         "lock.py",
         "merged.py",
         "order.py",
+        "plan_revisions.py",
         "promote.py",
         "promote_insert.py",
         "promote_threshold.py",
+        "promoted_fragment.py",
         "query.py",
         "query_filters.py",
         "reconcile.py",
         "route.py",
+        "row_clash.py",
         "row_schema.py",
         "rows.py",
         "sourced_rows.py",
@@ -196,16 +199,12 @@ GOVERNED_MODULES: tuple[str, ...] = tuple(
 BASELINE_LINE_CEILINGS: dict[str, int] = {"git_flow.py": 1008, "local_llm.py": 1049}
 
 
-def _read_module(relative_path: str) -> str:
-    return (PACKAGE_DIR / relative_path).read_text(encoding="utf-8")
-
-
 def _under_ceiling(source: str, ceiling: int) -> bool:
-    return count_lines(source) < ceiling
+    return len(source.splitlines()) < ceiling
 
 
-def test_registry_has_152_unique_modules() -> None:
-    assert len(GOVERNED_MODULES) == 152
+def test_registry_has_156_unique_modules() -> None:
+    assert len(GOVERNED_MODULES) == 156
     assert len(set(GOVERNED_MODULES)) == len(GOVERNED_MODULES)
     assert set(BASELINE_LINE_CEILINGS) <= set(GOVERNED_MODULES)
 
@@ -217,20 +216,22 @@ def test_governed_module_exists(relative_path: str) -> None:
 
 @pytest.mark.parametrize("relative_path", GOVERNED_MODULES)
 def test_governed_module_has_no_docstrings_or_string_statements(relative_path: str) -> None:
-    findings = find_docstrings_and_string_statements(_read_module(relative_path))
+    findings = find_docstrings_and_string_statements((PACKAGE_DIR / relative_path).read_text(encoding="utf-8"))
     assert findings == [], f"{relative_path} contains docstrings or string statements: {findings}"
 
 
 @pytest.mark.parametrize("relative_path", GOVERNED_MODULES)
 def test_governed_module_has_no_disallowed_comments(relative_path: str) -> None:
-    findings = find_disallowed_comments(_read_module(relative_path), allow_why=True)
+    findings = find_disallowed_comments((PACKAGE_DIR / relative_path).read_text(encoding="utf-8"), allow_why=True)
     assert findings == [], f"{relative_path} contains non-allowlisted comments: {findings}"
 
 
 @pytest.mark.parametrize(("relative_path", "ceiling"), BASELINE_LINE_CEILINGS.items())
 def test_module_stays_under_baseline_line_ceiling(relative_path: str, ceiling: int) -> None:
-    source = _read_module(relative_path)
-    assert _under_ceiling(source, ceiling), f"{relative_path} has {count_lines(source)} lines; expected < {ceiling}"
+    source = (PACKAGE_DIR / relative_path).read_text(encoding="utf-8")
+    assert _under_ceiling(source, ceiling), (
+        f"{relative_path} has {len(source.splitlines())} lines; expected < {ceiling}"
+    )
 
 
 def test_ledger_registry_matches_package_directory() -> None:
@@ -239,12 +240,13 @@ def test_ledger_registry_matches_package_directory() -> None:
 
 
 def test_ledger_lock_keeps_type_ignore_pragma() -> None:
-    comments = [text for _, text in find_comments(_read_module("ledger/lock.py"))]
+    comments = [text for _, text in find_comments((PACKAGE_DIR / "ledger/lock.py").read_text(encoding="utf-8"))]
     assert "# type: ignore[assignment]" in comments
 
 
 def test_intent_creator_keeps_shebang() -> None:
-    assert _read_module("entrypoint/intent_creator.py").splitlines()[0] == "#!/usr/bin/env python3"
+    source = (PACKAGE_DIR / "entrypoint/intent_creator.py").read_text(encoding="utf-8")
+    assert source.splitlines()[0] == "#!/usr/bin/env python3"
 
 
 @pytest.mark.parametrize(
@@ -366,20 +368,20 @@ def test_detector_ignores_strings_inside_expressions() -> None:
 
 
 def test_inserted_docstring_fails_governed_module_check() -> None:
-    mutated = '"""Inserted module docstring."""\n' + _read_module("ledger/route.py")
+    mutated = '"""Inserted module docstring."""\n' + (PACKAGE_DIR / "ledger/route.py").read_text(encoding="utf-8")
     assert find_docstrings_and_string_statements(mutated) == [(1, "docstring:<module>")]
 
 
 def test_inserted_comment_fails_governed_module_check() -> None:
-    source = _read_module("ledger/route.py")
+    source = (PACKAGE_DIR / "ledger/route.py").read_text(encoding="utf-8")
     mutated = source + "# Explain why this exists.\n"
-    assert find_disallowed_comments(mutated) == [(count_lines(mutated), "# Explain why this exists.")]
+    assert find_disallowed_comments(mutated) == [(len(mutated.splitlines()), "# Explain why this exists.")]
 
 
 @pytest.mark.parametrize(("relative_path", "ceiling"), BASELINE_LINE_CEILINGS.items())
 def test_lines_past_baseline_fail_ceiling_check(relative_path: str, ceiling: int) -> None:
-    source = _read_module(relative_path)
+    source = (PACKAGE_DIR / relative_path).read_text(encoding="utf-8")
     assert source.endswith("\n")
-    mutated = source + "\n" * (ceiling - count_lines(source))
-    assert count_lines(mutated) == ceiling
+    mutated = source + "\n" * (ceiling - len(source.splitlines()))
+    assert len(mutated.splitlines()) == ceiling
     assert not _under_ceiling(mutated, ceiling)

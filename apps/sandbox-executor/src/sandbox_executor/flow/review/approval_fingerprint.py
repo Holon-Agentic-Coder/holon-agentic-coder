@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import posixpath
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from sandbox_executor.flow.github.ci_final_head import BOOKKEEPING_PATH_PREFIXES
 from sandbox_executor.git import run_git
+from sandbox_executor.git_object_retry import run_completed_with_object_retry
+from sandbox_executor.git_retry_state import subprocess_probe
+from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
+from sandbox_executor.ref_names import from_branch_ref
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +29,12 @@ FINGERPRINT_EXCLUDED_PATHSPECS = tuple(
     for suffix in BOOKKEEPING_PATH_SUFFIXES
 )
 APPROVAL_RECORD_KEYS = ("target_commit", "approval_fingerprint", "base_branch", "carried_from", "carried_to")
+_INTENT_REVISION_KEY = "intent_revision"
 _GIT_TIMEOUT_SECONDS = 60
 _RAW_DIFF_FIELD_COUNT = 5
+_INTENT_LEDGER = "intents.jsonl"
+_INTENT_LEDGER_PATHS = (f"{LEDGER_DIR_REL}/{_INTENT_LEDGER}", pending_rel_dir(_INTENT_LEDGER))
+_AMENDED_STATUS = "amended"
 
 
 def reviewable_pathspecs() -> tuple[str, ...]:
@@ -38,13 +47,23 @@ def is_bookkeeping_path(path: str) -> bool:
 
 
 def _git_bytes(repo_dir: str, args: list[str], stdin: bytes | None = None) -> bytes | None:
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=repo_dir,
-        input=stdin,
-        capture_output=True,
-        check=False,
-        timeout=_GIT_TIMEOUT_SECONDS,
+    command = ["git", *args]
+
+    def attempt(data: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            command,
+            cwd=repo_dir,
+            input=data,
+            capture_output=True,
+            check=False,
+            timeout=_GIT_TIMEOUT_SECONDS,
+        )
+
+    proc = run_completed_with_object_retry(
+        command,
+        attempt,
+        subprocess_probe(repo_dir, None, _GIT_TIMEOUT_SECONDS),
+        stdin_text=stdin,
     )
     return proc.stdout if proc.returncode == 0 else None
 
@@ -92,7 +111,54 @@ def approval_fingerprint_of(repo_dir: str, head: str | None, base_branch: str | 
         return None
 
 
-def is_bookkeeping_only_move(repo_dir: str, approved: str, head: str) -> bool:
+def _added_rows(diff: bytes) -> list[Any]:
+    rows = []
+    for line in diff.decode("utf-8", "replace").splitlines():
+        if not line.startswith("+") or line.startswith("+++"):
+            continue
+        try:
+            rows.append(json.loads(line[1:]))
+        except json.JSONDecodeError:
+            continue
+    return rows
+
+
+def _own_amendment_branches(context: Any) -> frozenset[str]:
+    intent_data = getattr(context, "intent_data", None)
+    recorded = intent_data.get("branch") if isinstance(intent_data, Mapping) else None
+    names = (recorded, getattr(context, "intent_branch", None))
+    return frozenset(from_branch_ref(name) for name in names if isinstance(name, str) and from_branch_ref(name))
+
+
+def _is_own_row(row: Mapping[str, Any], branches: Collection[str] | None) -> bool:
+    branch = row.get("branch")
+    # why: a row without a branch cannot be shown to belong to another flow, so it withdraws the approval
+    return not branches or not isinstance(branch, str) or from_branch_ref(branch) in branches
+
+
+# why: an amendment row changes what the reviewers must hold the work to, so it never rides on an earlier approval
+def _adds_amendment_row(
+    repo_dir: str, approved: str, head: str, branches: Collection[str] | None = None
+) -> bool | None:
+    try:
+        span = [approved, head, "--", *_INTENT_LEDGER_PATHS]
+        diff = _git_bytes(repo_dir, ["diff", "--unified=0", "--no-renames", *span])
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("Could not diff the intent ledger %s..%s: %s", approved, head, exc)
+        return None
+    # why: None is "could not read", which is neither answer: an approval may name a commit this clone has not fetched
+    if diff is None:
+        return None
+    # why: a base merge brings other flows' amended rows, which change nothing this approval was held to
+    return any(
+        isinstance(row, dict) and row.get("status") == _AMENDED_STATUS and _is_own_row(row, branches)
+        for row in _added_rows(diff)
+    )
+
+
+def is_bookkeeping_only_move(repo_dir: str, approved: str, head: str, branches: Collection[str] | None = None) -> bool:
+    if _adds_amendment_row(repo_dir, approved, head, branches) is not False:
+        return False
     try:
         names = run_git(["diff", "--name-only", "--no-renames", approved, head], cwd=repo_dir, check=False)
     except (OSError, TimeoutError) as exc:
@@ -103,8 +169,13 @@ def is_bookkeeping_only_move(repo_dir: str, approved: str, head: str) -> bool:
 
 
 def approval_record(consensus_data: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: consensus_data.get(key) for key in APPROVAL_RECORD_KEYS}
+    record = {key: consensus_data.get(key) for key in APPROVAL_RECORD_KEYS}
+    if consensus_data.get(_INTENT_REVISION_KEY):
+        record[_INTENT_REVISION_KEY] = consensus_data[_INTENT_REVISION_KEY]
+    return record
 
 
 def fingerprints_match(first: str | None, second: str | None) -> bool:
-    return bool(first and second) and first == second
+    if not first or not second:
+        return False
+    return first == second

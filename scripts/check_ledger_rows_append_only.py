@@ -4,6 +4,7 @@ import argparse
 import json
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -155,30 +156,47 @@ def _signature_index(raw_rows: Sequence[bytes]) -> dict[str, set[bytes]]:
     return index
 
 
-def _has_other_raw_row(row: bytes, earlier: set[bytes], canonical: Sequence[bytes] | set[bytes]) -> bool:
-    return any(other != row for other in earlier) or any(other != row for other in canonical)
-
-
 def duplicate_intent_rows(
     path: str,
     base_rows: list[bytes],
     head_rows: list[bytes],
     canonical_head_rows: Sequence[bytes] = (),
+    *,
+    moved_rows: Counter[bytes] | None = None,
 ) -> list[str]:
     base_set = set(base_rows)
+    unclaimed_moves = Counter(moved_rows)
     is_fragment = classify(path) == ("fragment", "intents")
     canonical_by_sig = _signature_index(canonical_head_rows) if is_fragment else {}
-    seen_in_head = _signature_index(base_rows)
+    seen_in_head = _signature_index([*base_rows, *unclaimed_moves.elements()])
     problems: list[str] = []
     for number, row in enumerate(head_rows, start=1):
         signature = _intent_signature(row)
         if signature is None:
             continue
         earlier = seen_in_head.setdefault(signature, set())
-        if row not in base_set and _has_other_raw_row(row, earlier, canonical_by_sig.get(signature, ())):
+        if _newly_added(row, base_set, unclaimed_moves) and (earlier | canonical_by_sig.get(signature, set())) - {row}:
             problems.append(f"{path}:{number}: duplicate intent row differing only in created_at")
         earlier.add(row)
     return cap_problems(path, problems)
+
+
+def _newly_added(row: bytes, base_set: set[bytes], unclaimed_moves: Counter[bytes]) -> bool:
+    if row in base_set:
+        return False
+    if unclaimed_moves[row] > 0:
+        # why: promotion moves each base fragment row verbatim, so each one excuses exactly one canonical occurrence.
+        unclaimed_moves[row] -= 1
+        return False
+    return True
+
+
+def _removed_fragment_intent_rows(base_blobs: dict[str, bytes], head_blobs: dict[str, bytes]) -> Counter[bytes]:
+    removed_rows: Counter[bytes] = Counter()
+    for path, data in base_blobs.items():
+        if path not in head_blobs and classify(path) == ("fragment", "intents"):
+            removed_rows.update(row for row in rows(data) if row.strip())
+    return removed_rows
 
 
 def check_append_only(repo: Path, base: str, head: str) -> tuple[list[str], int]:
@@ -194,12 +212,16 @@ def check_append_only(repo: Path, base: str, head: str) -> tuple[list[str], int]
             problems += [removed] if removed else []
             continue
         problems += compare_rows(path, rows(base_blobs[path]), rows(head_blobs[path]))
-    canonical_intent_rows = rows(head_blobs.get(canonical_path("intents"), b""))
+    canonical_intents = canonical_path("intents")
+    canonical_intent_rows = rows(head_blobs.get(canonical_intents, b""))
+    removed_fragment_rows = _removed_fragment_intent_rows(base_blobs, head_blobs)
     for path, blob in head_blobs.items():
         if _is_canonical_ledger(path):
             problems += out_of_order_rows(path, rows(blob))
         if _is_intent_ledger(path):
-            problems += duplicate_intent_rows(path, rows(base_blobs.get(path, b"")), rows(blob), canonical_intent_rows)
+            moved_rows = removed_fragment_rows if path == canonical_intents else None
+            base_rows = rows(base_blobs.get(path, b""))
+            problems += duplicate_intent_rows(path, base_rows, rows(blob), canonical_intent_rows, moved_rows=moved_rows)
     return problems, len(base_paths)
 
 

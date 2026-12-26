@@ -260,6 +260,110 @@ PR) when the execution changes nothing outside `holon-knowledge/ledger/`, `plans
 only accepted with `--dry-run`, which validates without dispatching. See
 [the flow equivalence guarantee](../../docs/git_flow.md#flow-equivalence-guarantee).
 
+Two independent switches, both off by default, limit the tests the engine itself runs to a targeted selection: the tests
+the plan or the review findings name plus the tests that import the changed modules. Merge-request CI stays the
+full-suite gate in every case.
+
+| Switch                     | Stage       | Engine runs limited to the targeted selection                                                       |
+| -------------------------- | ----------- | --------------------------------------------------------------------------------------------------- |
+| `--targeted-execute-tests` | 3 (execute) | Pre-check, measurement, failure loop, codemod fast path and merge-conflict verification.            |
+| `--targeted-review-tests`  | 4 (review)  | Resolver verification, review test gate, consolidated verification and merge-conflict verification. |
+
+With a switch on, the agent prompt of that stage asks for the same targeted tests only. The execute, review and resolver
+test results record `test_mode` (`targeted` or `full`) and `test_seconds` in both modes; a review iteration ledger row
+carries the two fields only for a targeted iteration, so a row without them is a full-suite iteration. An empty
+selection is recorded as "not measured": it is never a pass and never falls back to the full suite. Without
+merge-request CI, a review iteration whose targeted selection is empty, or is above the selection cap with no named
+test, therefore ends as `not_measured` and the review loop halts without consensus; re-run without
+`--targeted-review-tests` to measure such a change. A review without `--targeted-review-tests` never accepts a targeted
+Stage 3 result as its test evidence: it takes merge-request CI or runs the full suite itself. With both switches off,
+prompts, dispatched arguments and payloads are unchanged. A `--from-stage` resume applies the switches given on its own
+command line, not the ones stored in the checkpoint.
+
+`--background-test-measurement` (off by default) moves the execute stage's full test suite off the critical path. Stage
+3 still runs its impacted-test pre-check, self-check and codemod path, but records its result as not yet measured
+(`test_measurement: "background_pending"`), never as passed. Before the first reviewers are dispatched, Stage 4 compares
+the current head with the tested commit and, for the same code state, starts one full suite run of that commit on a
+temporary detached checkout outside the flow worktree. Two commits are the same code state when
+`git diff --name-only --no-renames` between them lists only ledger, plan, calibration or execution-notes paths. Renames
+are not followed, so a source file moved into such a path counts as a removed source file and makes a new code state.
+One run serves every review pass of the stage, step-down passes included, and the review stage close ends it. When the
+loop reads test evidence for a head of that code state, it waits for the run and uses its result, even when the CI
+checks of that head are green. A head with a new code state stops the run with its whole process group before any other
+suite starts and is judged by today's rules; the older result neither approves nor refuses it. A measured result of the
+current code state is appended as a later execution summary row of the measured commit
+(`test_measurement: "background"`, with `test_waited_seconds` and `test_saved_seconds`); saved seconds count only a
+result the review consulted. The flow log and the `background_test_measurement` step timing record the suite, waited and
+saved seconds.
+
+A background result follows one general rule: once a background run of a commit has started, only its own complete pass
+counts; anything else stays blocked and names how to go on (commit a new code state to run a fresh measurement). Before
+the suite starts, the flow durably records the start both in a per-worktree state file
+(`holon-background-run-state.json` in the worktree's git directory) and as a schema-validated `background_suite_started`
+action row (`category: "test"`, `outcome: "blocked"`, `action_origin: "pr_review"`) in `executions.jsonl`; if the start
+cannot be recorded, the suite never starts and the review stays blocked. A background result approves in two cases only.
+Either the run ended with exit code 0, pass rate 1.0, no failed or errored test, and a verified runner record showing an
+outcome for every collected test (including unexpectedly passing reasonless `@pytest.mark.xfail` tests recorded as
+`xpassed`, matching the foreground parser). Or the run ended with exit code 1, its runner record is complete and agrees
+with the exit code and output, its output names exactly as many failing test ids as it counts failed plus errored tests,
+and every one of these ids passed every re-run of that same run. Every non-passing suite end — failed, incomplete
+(`--maxfail` or xdist worker restart limit), timed out, cut off, any non-zero exit code (including 2, 3, 4, 5, 124, or
+`-9`), missing or tampered runner record, conflicting summary lines, or unable to start — is recorded for its commit in
+`executions.jsonl` and permanently blocks that commit. A failure that also fails on the base branch blocks as any other
+failure does; the pre-existing exemption applies to a foreground run only. The failing tests of a blocked run reach the
+resolver as a local test failure does.
+
+The ids of a complete failed run are re-run by id before the result blocks. Each re-run uses its own fresh detached
+checkout of the measured commit, never the flow worktree, and removes it afterwards. Before the runner starts, the flow
+durably appends a `background_rerun_started` action row (`category: "test"`, `outcome: "blocked"`,
+`action_origin: "pr_review"`) to `executions.jsonl`; as soon as the runner ends (before the failure loop takes its next
+step), it appends `background_rerun_passed` (`outcome: "success"`) or `background_rerun_failed` (`outcome: "failure"`),
+and on any failed, timed-out, or unknown outcome immediately appends the linked `failed_rerun` summary row. Every
+background action row and summary row conforms to `ActionRecord` / `SummaryRecord` validation. Any started re-run
+without a matching recorded pass counts as failed — including legacy interrupted re-run state left behind in
+`holon-background-rerun.json` without a start row — so a flow interrupted or killed during or after a re-run can never
+turn that commit into a pass on resume. The outcome of a re-run is read from the test runner's own result record
+together with its exit code and output consistency, never from printed text alone: an id that the record shows as
+skipped, expected to fail or unknown, an id the record does not hold, conflicting printed summaries, and a record that
+is missing, unreadable or contradicts the exit code all count as failed. When every id passes every re-run, the result
+is recorded as `test_outcome: "passed_with_flaky"` with `flaky_test_ids`, in a later row linked to the failed row by
+`flaky_of`, and the review approves with those tests named as flaky. When a re-run does not pass, a later row linked to
+the failed row by `failed_rerun_of` records `test_outcome: "failed_rerun"` with the ids that did not pass, and the
+result stays blocked.
+
+For one commit, any recorded non-passing outcome or unmatched suite start is final: a failed or unfinished row paired
+with a passing row for the same commit (in either order) stays blocked, and a flow killed before the result row or
+unable to write to the ledger stays blocked on resume with guidance naming how to proceed. A resume keeps the switch and
+reuses a recorded row of the same code state. A row with exit code 0, pass rate 1.0 and no failed or errored test
+approves only when no unfinished row, unresolved failed row, or interrupted re-run exists for that commit, and so does a
+failed row with its linked flaky-pass row when no unfinished row, failed re-run, or unmatched re-run exists. A failed
+row with a linked failed re-run row or an unmatched started re-run blocks without a new suite and without a new re-run,
+whatever a re-run would show now. A complete failed row without a linked row or started re-run has its ids re-run
+instead of the suite, and a failed row that names fewer ids than it counts failures blocks without a re-run. When a new
+head with a new code state is committed before resume or in the same process, any left-behind suite process/checkout is
+stopped and removed, stale run-start state is cleared, and any attached background measurement of an earlier code state
+is closed and detached so the new head receives its own full measurement.
+
+**Integrity boundary (residual limitation).** To capture the per-run nonce-tagged runner record, the background suite
+overlays `PYTHONPATH` and `PYTEST_ADDOPTS` on the spawned command, which affects `uv`, `taskipy` (`task`), the `pytest`
+controller, `pytest-xdist` workers, and nested Python or `pytest` test subprocesses; the temporary plugin strips its
+`PYTHONPATH` entry and `-p` option during the controller's `pytest_configure` before workers or nested test subprocesses
+start so only the outer `pytest` controller writes `run-record.json`. Cross-source checks between the process exit code,
+stdout summary lines, and the per-run nonce-tagged runner record reject a measured test that writes to the result file,
+prints a forged summary, or tampers with `PYTEST_ADDOPTS`. Because the measured tests run without OS-level user or
+process isolation from the flow process, an adversarial test with the same OS rights as the flow could still hook pytest
+internals in memory or modify writable files owned by the same OS user (such as the ledger or temporary record directory
+outside the plugin's tamper check); closing that residual risk requires OS-level isolation.
+
+The run writes a record with the measured commit and the checkout path to the worktree's git directory before it creates
+the checkout and before it waits for a full-suite slot; the record gains the process id and the process start time when
+the suite starts, and it is removed only after the checkout is removed. The next start removes a checkout left behind by
+a killed flow and stops a left-behind suite only when process id and start time both match exactly. When Stage 4
+returns, on any path, no suite process and no temporary checkout remain, and a waiting full-suite slot request is
+cancelled. The switch is ignored with a targeted test switch, in a dry run and in a decomposed child flow, except that a
+targeted review of a flow whose Stage 3 deferred its suite still runs the full suite once; with the switch off,
+dispatched arguments and ledger rows are unchanged.
+
 ```bash
 # Run complete lifecycle
 ./holon flow intents/my-task.json
@@ -272,6 +376,12 @@ only accepted with `--dry-run`, which validates without dispatching. See
 
 # Skip the calibration stage
 ./holon flow intents/quick-task.json --skip-calibrate
+
+# Run only the targeted tests in the execute and review stages
+./holon flow intents/my-task.json --targeted-execute-tests --targeted-review-tests
+
+# Run the execute stage's full suite in the background while the reviewers work
+./holon flow intents/my-task.json --background-test-measurement
 ```
 
 ### `holon flow-watchdog`
@@ -669,3 +779,16 @@ uv run task check
 # Automatically format Python and markdown files
 uv run task format
 ```
+
+### Image build context from an installed package
+
+The `holon` wheel and sdist carry the sandbox image build inputs: the `Dockerfile`, the bake file and the entrypoint
+directory, next to the `sandbox_executor` source itself.
+`sandbox_executor.image_build_context.assemble_image_build_context` assembles a context root shaped like the repository,
+from a checkout or from an installed package, so the unchanged bake file resolves from that root. The module is the
+source of truth for what is copied and what is left out.
+
+The function returns the directory, a content digest and the source commit. The digest covers the relative path and
+bytes of every assembled file, so a checkout and a wheel built from it give the same digest. The commit comes from the
+stamp `hatch_build.py` writes at build time, else from the installer's VCS metadata, else from the git checkout, and is
+`unknown` when none of them knows it. Building from a checkout with `make build-images` is unchanged.

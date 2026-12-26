@@ -3,9 +3,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import functools
 import json
 import os
-import re
 import sys
 import time
 from collections.abc import Callable
@@ -15,6 +15,7 @@ from typing import Any
 from sandbox_executor.agent_runner import get_runner
 from sandbox_executor.budgets import load_budgets
 from sandbox_executor.entrypoint.rejected_attempt import load_rejected_attempt, read_saved_patch
+from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
 from sandbox_executor.entrypoint.resolver_turn_failure import (
     exit_description,
     run_turn_retrying_network_failures,
@@ -25,6 +26,7 @@ from sandbox_executor.entrypoint.review_loop_prompt import (
     FindingRow,
     serialize_finding_disposition,
 )
+from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
 from sandbox_executor.flow_limits import active_flow_limits, flow_limits_scope
 from sandbox_executor.quota_park import (
     PARKED_QUOTA,
@@ -39,10 +41,9 @@ from sandbox_executor.quota_park import (
 from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
 from sandbox_executor.quota_step_down import step_down_for_quota
-from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, bounded_output_tail
+from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, TEST_RUNS_KEY, bounded_output_tail
 from sandbox_executor.turns import TurnResult, run_turn
 
-_USAGE_LIMIT = re.compile(r"session limit|usage limit|rate limit", re.IGNORECASE)
 _clock = time.monotonic
 
 
@@ -72,17 +73,53 @@ def _turn_result_of(outcome: Any, code: int) -> TurnResult:
     )
 
 
-def _classify_resolver_turn_failure(code: int, outcome: Any, output: str) -> tuple[str, QuotaStop | None, str | None]:
+def _classify_resolver_turn_failure(code: int, outcome: Any) -> tuple[str, QuotaStop | None, str | None]:
     cause = rendered_quota_cause(_turn_result_of(outcome, code), datetime.now(UTC))
     if cause:
         label = f"exited with code {code} ({cause})"
-        stop = read_quota_stop(label) or QuotaStop()
-        if _USAGE_LIMIT.search(output):
-            label = f"{label}: usage limit reached"
-        return label, stop, cause
-    if _USAGE_LIMIT.search(output):
-        return f"exited with code {code} (quota): usage limit reached", QuotaStop(), "quota"
-    return exit_description(code), None, None
+        return label, read_quota_stop(label) or QuotaStop(), cause
+    start_error = getattr(outcome, "start_error", None)
+    label = f"exited with code {code} ({start_error})" if start_error else exit_description(code)
+    return label, None, None
+
+
+def run_budgeted_turn(repo_dir: str, agent_name: str, model_name: str, prompt: str, role: str = "Resolver") -> None:
+    runner = get_runner(agent_name)
+    # why: the HOLON_TURN_*_SECONDS budgets of the executor and planner apply to the resolver too
+    turn_budgets = load_budgets(os.environ).turn
+    with delivered_prompt(runner, model_name, prompt) as delivery:
+        if delivery is None:
+            raise AttributeError(
+                f"Runner for agent '{agent_name}' satisfies neither 'build_command' nor 'compose_cmd' contract"
+            )
+        run_delivered_turn = functools.partial(
+            run_turn,
+            delivery.cmd,
+            cwd=repo_dir,
+            turn_budgets=turn_budgets,
+            watch_tree=repo_dir,
+            **delivery.run_turn_kwargs,
+        )
+        started = _clock()
+        outcome = run_turn_retrying_network_failures(run_delivered_turn)
+        elapsed_seconds = max(0.0, _clock() - started)
+    # why: a failed turn decides nothing, so its exit code is checked before any dispositions file it left behind
+    code = getattr(outcome, "returncode", getattr(outcome, "exit_code", 0))
+    output = f"{getattr(outcome, 'stdout', '') or ''}\n{getattr(outcome, 'stderr', '') or ''}"
+    breach = getattr(outcome, "breach", None)
+    if breach is not None:  # why: a timed-out turn decides nothing, even when the runner exits 0 on SIGTERM
+        raise ResolverTurnError(
+            f"{role} agent timed out: {breach} after {elapsed_seconds:.0f}s",
+            bounded_output_tail(without_benign_warnings(output)),
+        )
+    if code != 0:
+        label, quota_stop, quota_cause = _classify_resolver_turn_failure(code, outcome)
+        raise ResolverTurnError(
+            f"{role} agent {label} after {elapsed_seconds:.0f}s",
+            bounded_output_tail(without_benign_warnings(output)),
+            quota_stop=quota_stop,
+            quota_cause=quota_cause,
+        )
 
 
 def _run_resolver_agent(
@@ -93,39 +130,7 @@ def _run_resolver_agent(
     dispositions_path: str,
 ) -> list[dict[str, Any]]:
     os.makedirs(os.path.dirname(dispositions_path), exist_ok=True)
-    runner = get_runner(agent_name)
-    if hasattr(runner, "build_command") and callable(runner.build_command):
-        cmd = runner.build_command(prompt, model_name)
-    elif hasattr(runner, "compose_cmd") and callable(runner.compose_cmd):
-        cmd = runner.compose_cmd(model_name, prompt)
-    else:
-        raise AttributeError(
-            f"Runner for agent '{agent_name}' satisfies neither 'build_command' nor 'compose_cmd' contract"
-        )
-    # why: the HOLON_TURN_*_SECONDS budgets of the executor and planner apply to the resolver too
-    turn_budgets = load_budgets(os.environ).turn
-    started = _clock()
-    outcome = run_turn_retrying_network_failures(
-        lambda: run_turn(cmd, cwd=repo_dir, turn_budgets=turn_budgets, watch_tree=repo_dir)
-    )
-    elapsed_seconds = max(0.0, _clock() - started)
-    # why: a failed turn decides nothing, so its exit code is checked before any dispositions file it left behind
-    code = getattr(outcome, "returncode", getattr(outcome, "exit_code", 0))
-    output = f"{getattr(outcome, 'stdout', '') or ''}\n{getattr(outcome, 'stderr', '') or ''}"
-    breach = getattr(outcome, "breach", None)
-    if breach is not None:  # why: a timed-out turn decides nothing, even when the runner exits 0 on SIGTERM
-        raise ResolverTurnError(
-            f"Resolver agent timed out: {breach} after {elapsed_seconds:.0f}s",
-            bounded_output_tail(without_benign_warnings(output)),
-        )
-    if code != 0:
-        label, quota_stop, quota_cause = _classify_resolver_turn_failure(code, outcome, output)
-        raise ResolverTurnError(
-            f"Resolver agent {label} after {elapsed_seconds:.0f}s",
-            bounded_output_tail(without_benign_warnings(output)),
-            quota_stop=quota_stop,
-            quota_cause=quota_cause,
-        )
+    run_budgeted_turn(repo_dir, agent_name, model_name, prompt)
     with contextlib.suppress(OSError, ValueError), open(dispositions_path, encoding="utf-8") as f:
         parsed = json.load(f)
         if isinstance(parsed, dict) and isinstance(parsed.get("dispositions"), list):
@@ -149,9 +154,12 @@ class _ResolverStepDownTarget:
     model: str
     execute_turn: Callable[..., _ResolverTurnAttempt]
     no_fallback: bool = False
-
-    def log(self, message: str) -> None:
-        print(message, file=sys.stderr)
+    log: Callable[..., None] = dataclasses.field(
+        default_factory=lambda: lambda message: print(message, file=sys.stderr),
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -164,6 +172,7 @@ class _ResolverRunOutcome:
     output_tail: str
     quota_park: dict[str, Any] | None = None
     model_step_downs: tuple[dict[str, Any], ...] = ()
+    test_fields: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
 def _run_resolver_with_step_down(
@@ -227,7 +236,10 @@ def _build_resolver_outcome(
         "rejected_patch_text": read_saved_patch(repo_dir, rejected) if rejected else "",
         "failed_tests": list(rejected.failed_tests) if rejected else [],
         "test_summary": rejected.summary if rejected else None,
+        **result.test_fields,
     }
+    if test_runs := drained(RESOLVER_PRE_PUSH_RUNS):
+        payload[TEST_RUNS_KEY] = test_runs
     if result.quota_park is not None:
         payload[QUOTA_PARK_KEY] = result.quota_park
     if result.model_step_downs:

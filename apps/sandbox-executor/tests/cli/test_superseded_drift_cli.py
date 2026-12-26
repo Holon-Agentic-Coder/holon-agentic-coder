@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -43,7 +44,9 @@ def _view(state: str) -> dict[str, Any]:
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, gh: ScriptedGh) -> ScriptedGh:
-    monkeypatch.setattr(superseded_drift_command, "run_gh", gh)
+    monkeypatch.setattr(
+        superseded_drift_command, "worktree_runner", lambda tool, worktree: functools.partial(gh, worktree=worktree)
+    )
     return gh
 
 

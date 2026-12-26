@@ -1,7 +1,10 @@
 import dataclasses
 import json
 import string
+import subprocess
+from collections.abc import Callable
 
+from sandbox_executor.entrypoint.test_failure_classify import run_failing_ids
 from sandbox_executor.entrypoint.test_failure_record import (
     EXCERPT_CHARS_PER_TEST,
     MAX_RECORDED_IDS,
@@ -10,7 +13,6 @@ from sandbox_executor.entrypoint.test_failure_record import (
     TestFailureEvidence,
     environment_summary,
     excerpts_by_test,
-    failing_ids_from_output,
     failure_signature,
     record_test_failure,
 )
@@ -45,16 +47,27 @@ def _output(message: str = "assert 1 == 2", line: int = 12, tmp: str = "/tmp/pyt
     )
 
 
-def test_failing_ids_are_sorted_unique_and_read_through_xdist_prefixes() -> None:
-    ids = failing_ids_from_output(_output() + "\nFAILED tests/test_a.py::test_beta - again")
-
-    assert ids == ("tests/test_a.py::test_alpha", "tests/test_a.py::test_beta")
+def _session_returning(output: str) -> Callable[..., subprocess.CompletedProcess[str]]:
+    return lambda argv, cwd, timeout, env: subprocess.CompletedProcess(argv, 0, output, "")
 
 
-def test_failing_ids_are_capped() -> None:
+def test_rerun_output_ids_are_sorted_unique_and_read_through_xdist_prefixes() -> None:
+    result = run_failing_ids(
+        ("tests/test_a.py::test_alpha",),
+        {},
+        "/nonexistent",
+        _session_returning(_output() + "\nFAILED tests/test_a.py::test_beta - again"),
+    )
+
+    assert result.failing_ids == ("tests/test_a.py::test_alpha", "tests/test_a.py::test_beta")
+
+
+def test_rerun_output_ids_are_capped() -> None:
     output = "\n".join(f"FAILED tests/test_many.py::test_{n:03d}" for n in range(MAX_RECORDED_IDS + 10))
 
-    assert len(failing_ids_from_output(output)) == MAX_RECORDED_IDS
+    result = run_failing_ids(("tests/test_many.py::test_000",), {}, "/nonexistent", _session_returning(output))
+
+    assert len(result.failing_ids) == MAX_RECORDED_IDS
 
 
 def test_excerpts_join_the_summary_line_and_the_traceback_section() -> None:

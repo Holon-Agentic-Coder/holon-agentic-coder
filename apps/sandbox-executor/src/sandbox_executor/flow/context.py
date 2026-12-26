@@ -11,6 +11,7 @@ from sandbox_executor.agent_defaults import LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT
 from sandbox_executor.budgets import format_stage_summary
 from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE
 from sandbox_executor.flow.constants import CURRENT_CONTEXT_SCHEMA_VERSION
+from sandbox_executor.flow.recut_guard import has_parent_intent
 from sandbox_executor.flow.stage_status import (
     REVIEW_BOUNDARY_STATUSES,
     SUMMARY_STATUS_WORDS,
@@ -98,8 +99,8 @@ class StageResult:
         )
 
 
-def _checkpoint_dict_field(data: dict[str, Any], key: str) -> dict[str, Any]:
-    return dict(data.get(key) or {})
+def _checkpoint_dict_fields(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {key: dict(data.get(key) or {}) for key in ("review_state", "step_timings", "token_usage")}
 
 
 def _checkpoint_text_field(data: dict[str, Any], key: str) -> str | None:
@@ -148,6 +149,9 @@ class FlowContext:
     review_ensemble_size: int = DEFAULT_ENSEMBLE_SIZE
     mitm_web: bool = False
     allow_overlap: bool = False
+    targeted_execute_tests: bool = False
+    targeted_review_tests: bool = False
+    background_test_measurement: bool = False
     superseded_pull_requests: list[int] = field(default_factory=list)
     closing_issue: str | None = None
     admission: dict[str, Any] | None = None
@@ -167,6 +171,8 @@ class FlowContext:
     token_usage: dict[str, Any] = field(default_factory=dict)
     # why: never checkpointed; False once merged-head CI restarts of Stage 4 hit their cap.
     merged_head_restart_allowed: bool = field(default=True, repr=False, compare=False)
+    # why: never checkpointed; the amendment is applied before the pipeline resumes in the same process
+    intent_amended: bool = field(default=False, repr=False, compare=False)
     # why: never checkpointed; None means launcher.role_dispatch.dispatch_role_agent.
     dispatcher: Callable[..., int] | None = field(default=None, repr=False, compare=False)
     # why: never checkpointed.
@@ -179,6 +185,27 @@ class FlowContext:
     @repo_dir.setter
     def repo_dir(self, value: str) -> None:
         self.target_worktree = value
+
+    @property
+    def target_branch(self) -> str:
+        return str(self.intent_data.get("target_branch") or "main")
+
+    @property
+    def flow_slug(self) -> str:
+        return str(self.intent_data.get("slug") or "").strip() or "default"
+
+    def targeted_tests_for(self, stage: FlowStage | str) -> bool:
+        return (stage == FlowStage.EXECUTE and self.targeted_execute_tests) or (
+            stage == FlowStage.REVIEW and self.targeted_review_tests
+        )
+
+    def background_measurement_active(self) -> bool:
+        targeted = self.targeted_execute_tests or self.targeted_review_tests
+        return self.background_test_measurement and not targeted and not self.dry_run and not self.is_child_flow
+
+    @property
+    def is_child_flow(self) -> bool:
+        return has_parent_intent(self.intent_data)
 
     def __post_init__(self) -> None:
         if self.token_reduce is None:
@@ -215,6 +242,9 @@ class FlowContext:
             "review_ensemble_size": self.review_ensemble_size,
             "mitm_web": self.mitm_web,
             "allow_overlap": self.allow_overlap,
+            "targeted_execute_tests": self.targeted_execute_tests,
+            "targeted_review_tests": self.targeted_review_tests,
+            "background_test_measurement": self.background_test_measurement,
             "superseded_pull_requests": self.superseded_pull_requests,
             "closing_issue": self.closing_issue,
             "admission": self.admission,
@@ -241,6 +271,7 @@ class FlowContext:
                 f"Supported version is {CURRENT_CONTEXT_SCHEMA_VERSION}."
             )
         target_worktree = data.get("target_worktree") or data.get("repo_dir", ".")
+        dict_fields = _checkpoint_dict_fields(data)
         return cls(
             schema_version=schema_version,
             target_worktree=target_worktree,
@@ -262,6 +293,9 @@ class FlowContext:
             review_ensemble_size=int(data.get("review_ensemble_size") or DEFAULT_ENSEMBLE_SIZE),
             mitm_web=data.get("mitm_web", False),
             allow_overlap=bool(data.get("allow_overlap", False)),
+            targeted_execute_tests=data.get("targeted_execute_tests") is True,
+            targeted_review_tests=data.get("targeted_review_tests") is True,
+            background_test_measurement=data.get("background_test_measurement") is True,
             superseded_pull_requests=sorted({int(n) for n in data.get("superseded_pull_requests") or []}),
             closing_issue=_checkpoint_text_field(data, "closing_issue"),
             admission=data.get("admission"),
@@ -269,9 +303,9 @@ class FlowContext:
             review_iterations_done=int(data.get("review_iterations_done") or 0),
             carried_review_findings=list(data.get("carried_review_findings") or []),
             review_scope_paths=list(data.get("review_scope_paths") or []),
-            review_state=dict(data.get("review_state") or {}),
-            step_timings=_checkpoint_dict_field(data, "step_timings"),
-            token_usage=_checkpoint_dict_field(data, "token_usage"),
+            review_state=dict_fields["review_state"],
+            step_timings=dict_fields["step_timings"],
+            token_usage=dict_fields["token_usage"],
             stage_results=parsed_results,
             logs=data.get("logs", []),
         )

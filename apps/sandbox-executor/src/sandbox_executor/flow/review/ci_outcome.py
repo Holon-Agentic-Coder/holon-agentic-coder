@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from sandbox_executor.flow.github.ci import _ci_green, _extract_failed_ci_check_names
-from sandbox_executor.flow.github.ci_wait import is_pending_only, pending_check_names
+from sandbox_executor.flow.github.ci_wait import is_pending_only, pending_checks_by_name
 from sandbox_executor.flow.review.ci_failure_routing import CLASS_LABELS
 
 NO_BLOCKER_RECORDED = "Autonomous review consensus failed: no specific blocker was recorded."
@@ -39,7 +39,7 @@ def describe_ci_outcome(
         return f"Autonomous review consensus failed: CI failed: {_routed(routing)}{', '.join(failed)}."
     if not (ci_wait and ci_wait.get("state") == "pending") and is_pending_only(ci_status):
         # why: pending that no wait explains stays pending, never "no blocker"
-        names = ", ".join(pending_check_names(ci_status)) or "checks"
+        names = ", ".join(pending_checks_by_name(ci_status)) or "checks"
         return f"Autonomous review stopped: CI still pending and not waited for: {names} still running; no test failed."
     if ci_wait and ci_wait.get("state") == "pending":
         names = ", ".join(ci_wait.get("pending_checks") or []) or "checks"

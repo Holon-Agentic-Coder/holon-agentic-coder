@@ -295,7 +295,7 @@ def test_real_images_have_binaries(agent_id: str) -> None:
     if not docker_image_available(image_name):
         pytest.skip(f"Docker image '{image_name}' is not built in this environment.")
 
-    cmd = ["docker", "run", "--rm", image_name, runner.binary_name, "--help"]
+    cmd = ["docker", "run", "--pull=never", "--rm", image_name, runner.binary_name, "--help"]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         assert result.returncode != COMMAND_NOT_FOUND_EXIT, (
@@ -326,7 +326,7 @@ def test_real_images_get_version(agent_id: str) -> None:
         f"version = get_runner('{agent_id}').get_version(); "
         f"print(version)"
     )
-    cmd = ["docker", "run", "--rm", image_name, "python3", "-c", code]
+    cmd = ["docker", "run", "--pull=never", "--rm", image_name, "python3", "-c", code]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         assert result.returncode == 0, (
@@ -384,10 +384,8 @@ def test_get_version_fallback(monkeypatch: pytest.MonkeyPatch):
 def test_get_version_nonzero_returncode(monkeypatch: pytest.MonkeyPatch):
     runner = get_runner("pi")
 
-    def fake_run(cmd, **_kwargs):
-        return subprocess.CompletedProcess(args=cmd, returncode=1, stdout="pi 0.84.3", stderr="Error: execution failed")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    failed = subprocess.CompletedProcess(["pi"], returncode=1, stdout="pi 0.84.3", stderr="Error: execution failed")
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: failed)
     try:
         runner._resolved_version = None
         assert runner.get_version() == "unknown"
@@ -785,20 +783,22 @@ def test_clear_dir_contents_removes_readonly_symlink_and_nested_dir(
         chmod_calls.append(path)
         real_chmod(path, mode, *args, **kwargs)
 
-    monkeypatch.setattr(os, "unlink", flaky_unlink)
-    monkeypatch.setattr(os, "chmod", tracking_chmod)
-    _clear_dir_contents(str(target_dir))
-    assert list(target_dir.iterdir()) == []
-    assert outside_target.exists()
-    assert str(readonly_file) in chmod_calls
-    assert str(symlink_entry) not in chmod_calls
+    # why: the shared monkeypatch is undone only after tmp_path teardown removes the directory, which needs os.unlink.
+    with monkeypatch.context() as scoped_patch:
+        scoped_patch.setattr(os, "unlink", flaky_unlink)
+        scoped_patch.setattr(os, "chmod", tracking_chmod)
+        _clear_dir_contents(str(target_dir))
+        assert list(target_dir.iterdir()) == []
+        assert outside_target.exists()
+        assert str(readonly_file) in chmod_calls
+        assert str(symlink_entry) not in chmod_calls
 
-    symlink_entry.symlink_to(outside_target)
-    chmod_calls.clear()
-    monkeypatch.setattr(os, "unlink", lambda _p: (_ for _ in ()).throw(PermissionError("denied")))
-    _clear_dir_contents(str(target_dir))
-    assert chmod_calls == []
-    assert "Warning: Failed to remove" in capsys.readouterr().err
+        symlink_entry.symlink_to(outside_target)
+        chmod_calls.clear()
+        scoped_patch.setattr(os, "unlink", lambda _p: (_ for _ in ()).throw(PermissionError("denied")))
+        _clear_dir_contents(str(target_dir))
+        assert chmod_calls == []
+        assert "Warning: Failed to remove" in capsys.readouterr().err
 
 
 def test_clear_dir_contents_error_modes_warn_or_raise(

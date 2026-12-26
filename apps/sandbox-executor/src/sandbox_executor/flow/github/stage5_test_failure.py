@@ -10,12 +10,12 @@ from sandbox_executor.entrypoint.test_failure_record import (
     STAGE_5,
     TestFailureEvidence,
     excerpts_by_test,
-    failing_ids_from_output,
     record_test_failure,
+    recorded_failures,
 )
 from sandbox_executor.failure_classification import UNDIAGNOSED_CLASSIFICATION
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.host_remote import DEFAULT_REMOTE, push_branch, remote_error
+from sandbox_executor.flow.host_remote import DEFAULT_REMOTE, push_commit, remote_error
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.redaction import redact_agent_secrets
@@ -25,10 +25,12 @@ _LOG_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*Z ?")
 _GH_LOG_PREFIX_COLUMNS = 2
 
 
-def check_log_text(output: str) -> str:
-    return "\n".join(
+def check_log_failures(output: str) -> tuple[tuple[str, ...], str]:
+    text = "\n".join(
         _LOG_TIMESTAMP.sub("", line.split("\t", _GH_LOG_PREFIX_COLUMNS)[-1]) for line in output.splitlines()
     )
+    ids, _excerpts = recorded_failures(text)
+    return ids, text
 
 
 def _commit_and_push_ledger(context: FlowContext, branch: str) -> str | None:
@@ -49,14 +51,13 @@ def _commit_and_push_ledger(context: FlowContext, branch: str) -> str | None:
     if context.skip_push:
         return None
     ledger_head = run_git(["rev-parse", "HEAD"], cwd=repo_dir).stdout.strip()
-    if remote_error(push_branch, repo_dir, branch, DEFAULT_REMOTE, context.log) is not None:
+    if remote_error(push_commit, repo_dir, f"refs/heads/{branch}", branch, DEFAULT_REMOTE, context.log) is not None:
         return None
     return ledger_head
 
 
 def record_stage5_test_failure(context: FlowContext, final_head: str, output: str) -> dict[str, Any] | None:
-    text = check_log_text(output)
-    ids = failing_ids_from_output(text)
+    ids, text = check_log_failures(output)
     if not ids:
         return None
     branch = context.execution_branch or context.intent_branch or ""

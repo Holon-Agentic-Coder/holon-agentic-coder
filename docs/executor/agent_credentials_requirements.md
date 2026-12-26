@@ -75,8 +75,9 @@ overwriting `/etc/shadow` or `/usr/bin/`).
     value, including an empty one, opts out.
   - `GITHUB_TOKEN` / `GH_TOKEN`: Authenticates `gh` API calls inside the container. Git fetches and pushes never run in
     a container: the host fetches and pushes with its own credentials. The `./holon` host CLI retrieves this token using
-    `find_github_token()`, falling back to the local `gh` CLI credentials if not set in the environment. It reaches the
-    container as described in [How the GitHub token reaches the container](#how-the-github-token-reaches-the-container).
+    `resolve_github_token()`, falling back to the local `gh` CLI credentials if not set in the environment. It reaches
+    the container as described in
+    [How the GitHub token reaches the container](#how-the-github-token-reaches-the-container).
 
 #### How the GitHub token reaches the container
 
@@ -318,15 +319,20 @@ makes the exit code `1`, and `--json` still prints one valid document. The text 
 character the terminal cannot encode (a lone surrogate, or a non-UTF-8 byte from the environment) is printed
 backslash-escaped instead of raising `UnicodeEncodeError`; encodable text is printed unchanged.
 
-| Status            | Meaning                                                                                          | Remediation                                                                                                                                                                                                                                               |
-| ----------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`              | Exit 0 with an answer; an `OK` reply wins over any logged noise.                                 | None.                                                                                                                                                                                                                                                     |
-| `quota_exhausted` | `429`, `RESOURCE_EXHAUSTED`, quota or rate-limit messages.                                       | Wait for the quota to reset, or choose another runner (`--agent`, `HOLON_AGENT`).                                                                                                                                                                         |
-| `not_logged_in`   | No credential (for `claude`, no claude token or key) and no session to mount, or a login prompt. | Set `HOLON_AGENT_KEY` or initialise and mount the session (Tier 3 above). For `claude`, store the credential in the OS keychain (see [`claude`](#2-claude)), or set `CLAUDE_CODE_OAUTH_TOKEN` (`sk-ant-oat...`) or `ANTHROPIC_API_KEY` (`sk-ant-api...`). |
-| `expired_key`     | Expired or invalid key, `401`, `UNAUTHENTICATED`.                                                | Renew `HOLON_AGENT_KEY` or re-authorise the mounted session.                                                                                                                                                                                              |
-| `unknown`         | Anything else, including a timeout or a rejected model name.                                     | Read the redacted output; check `--model` / `HOLON_MODEL` and the image.                                                                                                                                                                                  |
+| Status            | Meaning                                                                                                        | Remediation                                                                                                                                                                                                                                               |
+| ----------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`              | Exit 0 with an answer; an `OK` reply wins over any logged noise.                                               | None.                                                                                                                                                                                                                                                     |
+| `quota_exhausted` | `429`, `RESOURCE_EXHAUSTED`, quota or rate-limit messages.                                                     | Wait for the quota to reset, or choose another runner (`--agent`, `HOLON_AGENT`).                                                                                                                                                                         |
+| `not_logged_in`   | No credential (for `claude`, no claude token or key) and no session to mount, or a login prompt.               | Set `HOLON_AGENT_KEY` or initialise and mount the session (Tier 3 above). For `claude`, store the credential in the OS keychain (see [`claude`](#2-claude)), or set `CLAUDE_CODE_OAUTH_TOKEN` (`sk-ant-oat...`) or `ANTHROPIC_API_KEY` (`sk-ant-api...`). |
+| `expired_key`     | Expired or invalid key, `401`, `UNAUTHENTICATED`.                                                              | Renew `HOLON_AGENT_KEY` or re-authorise the mounted session.                                                                                                                                                                                              |
+| `image_missing`   | Engine exit `125` with `No such image`: Holon passes `--pull=never`, so a missing local image is never pulled. | Build the image in a Holon checkout with `make build-images`. The status is not retried and starts no outage wait or cooldown.                                                                                                                            |
+| `unknown`         | Anything else, including a timeout or a rejected model name.                                                   | Read the redacted output; check `--model` / `HOLON_MODEL` and the image.                                                                                                                                                                                  |
 
 Probe output is redacted before it is printed. A timeout usually means the runner is waiting for an interactive login.
+
+Role containers and the probe always run with `--pull=never`, so only locally built images ever receive credentials. A
+role launch that exits `125` while `docker image inspect` reports the image missing prints a refusal naming the image
+and `make build-images`, and exits `1`, so the transient container retry does not repeat it.
 
 ### Gating of `plan`, `execute` and `flow`
 

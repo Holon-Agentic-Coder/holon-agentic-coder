@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import functools
 import json
-import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,6 +19,7 @@ from sandbox_executor.flow.review.head_test_evidence import _LocalTestOutcome
 from sandbox_executor.git import run_git
 
 from tests.flow.github.test_ci import TestUnmeasuredTestsStopEarly as _Harness
+from tests.process_helpers import assert_log_lines, checked_git
 
 HARNESS = _Harness()
 PRE_EXISTING_ID = "tests/test_base_red.py::test_known_red"
@@ -31,24 +31,20 @@ PASSING_CI_REJECTION = [
 ]
 
 
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
-
-
 def _review_repo(repo: Path, *, target_branch: str = "main") -> Path:
     (repo / "tests").mkdir(parents=True, exist_ok=True)
     (repo / "tests" / "test_base_red.py").write_text("def test_known_red(): assert False\n")
     (repo / "tests" / "test_new.py").write_text("def test_introduced(): assert True\n")
     (repo / "app.py").write_text("VALUE = 1\n")
-    _git(repo, "init", "-q", "-b", target_branch)
-    _git(repo, "config", "user.name", "Review Gate Test")
-    _git(repo, "config", "user.email", "review-gate@example.com")
-    _git(repo, "config", "commit.gpgsign", "false")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-q", "-m", "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "init", "-q", "-b", target_branch)
+    checked_git(repo, "config", "user.name", "Review Gate Test")
+    checked_git(repo, "config", "user.email", "review-gate@example.com")
+    checked_git(repo, "config", "commit.gpgsign", "false")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     (repo / "app.py").write_text("VALUE = 2\n")
-    _git(repo, "commit", "-q", "-am", "unrelated app change")
+    checked_git(repo, "commit", "-q", "-am", "unrelated app change")
     return repo
 
 
@@ -66,11 +62,7 @@ def _failed_rerun(failures: list[tuple[str, str]]) -> RerunResult:
 BASE_RED_RERUN = _failed_rerun([(PRE_EXISTING_ID, BASE_RED_ERROR)])
 
 
-def _failing_measurement(output: str, *, failed: int = 1, errored: int = 0) -> TestMeasurement:
-    return TestMeasurement(0.5, 1, failed, errored, 1, None, output)
-
-
-BASE_RED_MEASUREMENT = _failing_measurement(BASE_RED_RERUN.output)
+BASE_RED_MEASUREMENT = TestMeasurement(0.5, 1, 1, 0, 1, None, BASE_RED_RERUN.output)
 
 
 def _context(repo: Path, stage_3_payload: dict[str, Any] | None = None) -> FlowContext:
@@ -103,8 +95,8 @@ def _local_tests_check_failed(probe: dict[str, Any]) -> bool:
     ]
 
 
-def _evidence_log(context: FlowContext) -> str:
-    return "\n".join(line for line in context.logs if "[Review Loop] Test evidence for" in line)
+def _evidence_lines(context: FlowContext) -> list[str]:
+    return [line for line in context.logs if "[Review Loop] Test evidence for" in line]
 
 
 def _marked_stage_3_payload(head_sha: str, **overrides: Any) -> dict[str, Any]:
@@ -194,7 +186,7 @@ def real_review_workspace_head(monkeypatch: pytest.MonkeyPatch, stub_review_work
 def test_a_marked_stage_3_payload_is_not_a_failed_test_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _review_repo(tmp_path / "repo")
     _forbid_head_measurement(monkeypatch)
-    context = _context(repo, _marked_stage_3_payload(_git(repo, "rev-parse", "HEAD")))
+    context = _context(repo, _marked_stage_3_payload(checked_git(repo, "rev-parse", "HEAD")))
     gate = local_tests._ReviewTestGate(context, str(repo))
 
     assert gate.stage_3_evidence == (0.5, False)
@@ -211,16 +203,14 @@ def test_a_marked_stage_3_payload_is_not_a_failed_test_run(tmp_path: Path, monke
     assert probe["pre_existing_test_failures"] == [PRE_EXISTING_ID]
     assert probe["test_counts"] == {"passed": 1, "failed": 1, "errored": 0}
     assert "test_failure" not in probe
-    log = _evidence_log(context)
-    assert PRE_EXISTING_ID in log
-    assert "pre-existing on the base and not blocking" in log
-    assert "rate 0.5" in log
+    not_blocking = "pre-existing on the base and not blocking"
+    assert_log_lines(_evidence_lines(context), PRE_EXISTING_ID, not_blocking, "rate 0.5")
 
 
 def test_the_ids_reported_for_a_marked_stage_3_payload_are_a_copy(tmp_path: Path, monkeypatch) -> None:
     repo = _review_repo(tmp_path / "repo")
     _forbid_head_measurement(monkeypatch)
-    payload = _marked_stage_3_payload(_git(repo, "rev-parse", "HEAD"))
+    payload = _marked_stage_3_payload(checked_git(repo, "rev-parse", "HEAD"))
     gate = local_tests._ReviewTestGate(_context(repo, payload), str(repo))
 
     _tests_failed, probe = _guarded_evidence(gate)
@@ -259,7 +249,7 @@ def test_a_stage_3_payload_that_is_not_marked_pre_existing_only_stays_failed(
 ) -> None:
     repo = _review_repo(tmp_path / "repo")
     _forbid_head_measurement(monkeypatch)
-    context = _context(repo, _marked_stage_3_payload(_git(repo, "rev-parse", "HEAD"), **overrides))
+    context = _context(repo, _marked_stage_3_payload(checked_git(repo, "rev-parse", "HEAD"), **overrides))
     gate = local_tests._ReviewTestGate(context, str(repo))
 
     assert gate.stage_3_evidence == (0.5, True)
@@ -269,7 +259,7 @@ def test_a_stage_3_payload_that_is_not_marked_pre_existing_only_stays_failed(
     assert _local_tests_check_failed(probe)
     assert probe["test_source"] == "stage_3"
     assert "pre_existing_test_failures" not in probe
-    assert "rate 0.5, failed=True" in _evidence_log(context)
+    assert_log_lines(_evidence_lines(context), "rate 0.5, failed=True")
 
 
 def test_a_marked_stage_3_payload_seeds_an_approving_review_loop(tmp_path: Path, monkeypatch) -> None:
@@ -303,7 +293,7 @@ def test_an_unmarked_failing_stage_3_payload_still_ends_the_review_loop_unapprov
 
 def test_a_pre_existing_only_head_failure_is_marked_and_not_failed(tmp_path: Path, monkeypatch) -> None:
     repo = _review_repo(tmp_path / "repo")
-    head = _git(repo, "rev-parse", "HEAD")
+    head = checked_git(repo, "rev-parse", "HEAD")
     head_run = _HeadRun().install(monkeypatch, tmp_path)
     context = _context(repo)
     gate = local_tests._ReviewTestGate(context, str(repo))
@@ -322,14 +312,12 @@ def test_a_pre_existing_only_head_failure_is_marked_and_not_failed(tmp_path: Pat
     assert "test_failure" not in direct_status
     assert head_run.measured_repos == [str(repo)]
     assert head_run.diagnosed_repos == [str(repo)]
-    log = _evidence_log(context)
-    assert PRE_EXISTING_ID in log
-    assert "pre-existing on the base and not blocking" in log
+    assert_log_lines(_evidence_lines(context), PRE_EXISTING_ID, "pre-existing on the base and not blocking")
 
 
 def test_a_cleared_head_keeps_its_measured_rate_and_its_blocked_ledger_row(tmp_path: Path, monkeypatch) -> None:
     repo = _review_repo(tmp_path / "repo")
-    head = _git(repo, "rev-parse", "HEAD")
+    head = checked_git(repo, "rev-parse", "HEAD")
     head_run = _HeadRun().install(monkeypatch, tmp_path)
     gate = local_tests._ReviewTestGate(_context(repo), str(repo))
 
@@ -379,14 +367,15 @@ def _assert_head_stays_failed(gate: local_tests._ReviewTestGate, classification:
     assert probe["test_failure"]["classification"] == classification
     assert probe["test_failure"]["failing_ids"] == failing_ids
     assert probe["test_failure"]["status"] == "blocked"
-    assert "rate 0.5, failed=True" in _evidence_log(gate._context)
+    assert_log_lines(_evidence_lines(gate._context), "rate 0.5, failed=True")
 
 
 def test_a_new_failing_test_still_fails_with_its_test_failure_evidence(tmp_path: Path, monkeypatch) -> None:
     repo = _review_repo(tmp_path / "repo")
     introduced = _failed_rerun([(NEW_ID, "AssertionError: new regression")])
     green_base = RerunResult(passed=True)
-    head_run = _HeadRun(_failing_measurement(introduced.output), introduced, green_base).install(monkeypatch, tmp_path)
+    measurement = replace(BASE_RED_MEASUREMENT, output_excerpt=introduced.output)
+    head_run = _HeadRun(measurement, introduced, green_base).install(monkeypatch, tmp_path)
     gate = local_tests._ReviewTestGate(_context(repo), str(repo))
 
     _assert_head_stays_failed(gate, "introduced", [NEW_ID])
@@ -397,27 +386,21 @@ def test_a_new_failing_test_still_fails_with_its_test_failure_evidence(tmp_path:
 def test_a_new_failure_beside_a_pre_existing_one_still_fails(tmp_path: Path, monkeypatch) -> None:
     repo = _review_repo(tmp_path / "repo")
     both = _failed_rerun([(PRE_EXISTING_ID, BASE_RED_ERROR), (NEW_ID, "AssertionError: new regression")])
-    _HeadRun(_failing_measurement(both.output, failed=2), same_env=both).install(monkeypatch, tmp_path)
+    measurement = replace(BASE_RED_MEASUREMENT, failed=2, output_excerpt=both.output)
+    _HeadRun(measurement, same_env=both).install(monkeypatch, tmp_path)
     gate = local_tests._ReviewTestGate(_context(repo), str(repo))
 
     _assert_head_stays_failed(gate, "introduced", [PRE_EXISTING_ID, NEW_ID])
 
 
-def _touch_in_a_commit(repo: Path) -> None:
-    (repo / "tests" / "test_base_red.py").write_text("def test_known_red(): assert 1 == 2\n")
-    _git(repo, "commit", "-q", "-am", "edit the base-red test")
-
-
-def _touch_in_the_working_tree(repo: Path) -> None:
-    (repo / "tests" / "test_base_red.py").write_text("def test_known_red(): assert 1 == 2\n")
-
-
-@pytest.mark.parametrize("touch", [_touch_in_a_commit, _touch_in_the_working_tree])
+@pytest.mark.parametrize("committed", [True, False], ids=["in-a-commit", "in-the-working-tree"])
 def test_a_pre_existing_failure_in_a_test_file_the_change_touches_still_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, touch: Any
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, committed: bool
 ) -> None:
     repo = _review_repo(tmp_path / "repo")
-    touch(repo)
+    (repo / "tests" / "test_base_red.py").write_text("def test_known_red(): assert 1 == 2\n")
+    if committed:
+        checked_git(repo, "commit", "-q", "-am", "edit the base-red test")
     _HeadRun().install(monkeypatch, tmp_path)
     gate = local_tests._ReviewTestGate(_context(repo), str(repo))
 
@@ -477,7 +460,7 @@ def test_a_failure_count_above_the_named_ids_still_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed: int, errored: int
 ) -> None:
     repo = _review_repo(tmp_path / "repo")
-    miscounted = _failing_measurement(BASE_RED_RERUN.output, failed=failed, errored=errored)
+    miscounted = replace(BASE_RED_MEASUREMENT, failed=failed, errored=errored)
     _HeadRun(miscounted).install(monkeypatch, tmp_path)
     gate = local_tests._ReviewTestGate(_context(repo), str(repo))
 
@@ -505,7 +488,7 @@ def test_a_crashed_failure_loop_still_fails_without_a_marker(tmp_path: Path, mon
 
 def test_a_cleared_head_never_becomes_resolver_evidence(tmp_path: Path, monkeypatch) -> None:
     repo = _review_repo(tmp_path / "repo")
-    head = _git(repo, "rev-parse", "HEAD")
+    head = checked_git(repo, "rev-parse", "HEAD")
     _HeadRun().install(monkeypatch, tmp_path)
     gate = local_tests._ReviewTestGate(_context(repo), str(repo))
 
@@ -535,7 +518,7 @@ def test_resolver_evidence_requires_a_genuinely_passing_run_even_when_not_failed
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, measurement: TestMeasurement, accepted: bool
 ) -> None:
     repo = _review_repo(tmp_path / "repo")
-    head = _git(repo, "rev-parse", "HEAD")
+    head = checked_git(repo, "rev-parse", "HEAD")
     _forbid_head_measurement(monkeypatch)
     gate = local_tests._ReviewTestGate(_context(repo), str(repo))
     gate._tester._cache[head] = _LocalTestOutcome(measurement.rate, False, measurement)
@@ -549,13 +532,13 @@ def test_a_ledger_only_commit_keeps_the_pre_existing_marker_without_a_new_measur
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _review_repo(tmp_path / "repo")
-    code_head = _git(repo, "rev-parse", "HEAD")
+    code_head = checked_git(repo, "rev-parse", "HEAD")
     head_run = _HeadRun().install(monkeypatch, tmp_path)
     gate = local_tests._ReviewTestGate(_context(repo), str(repo))
     _guarded_evidence(gate)
 
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "ledger-only commit")
-    ledger_head = _git(repo, "rev-parse", "HEAD")
+    checked_git(repo, "commit", "-q", "--allow-empty", "-m", "ledger-only commit")
+    ledger_head = checked_git(repo, "rev-parse", "HEAD")
     gate.advance_ledger_head(code_head, ledger_head)
     tests_failed, probe = _guarded_evidence(gate)
 

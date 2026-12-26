@@ -19,6 +19,8 @@ from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspe
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 
+from tests.flow.github.fake_github import ci_check_row
+
 HEAD = "c" * 40
 
 
@@ -40,31 +42,6 @@ class _Clock:
 
     def sleep(self, seconds: float) -> None:
         self.now += seconds
-
-
-def _check(name: str, run_id: str, bucket: str, state: str) -> dict[str, Any]:
-    return {
-        "name": name,
-        "bucket": bucket,
-        "state": state,
-        "link": f"https://github.com/o/r/actions/runs/{run_id}/job/{run_id}0",
-    }
-
-
-def _cancelled(name: str, run_id: str) -> dict[str, Any]:
-    return _check(name, run_id, "cancel", "CANCELLED")
-
-
-def _failed(name: str, run_id: str) -> dict[str, Any]:
-    return _check(name, run_id, "fail", "FAILURE")
-
-
-def _pending(name: str, run_id: str) -> dict[str, Any]:
-    return _check(name, run_id, "pending", "IN_PROGRESS")
-
-
-def _passed(name: str, run_id: str) -> dict[str, Any]:
-    return _check(name, run_id, "pass", "SUCCESS")
 
 
 def _never_read(*_args: Any) -> Any:
@@ -90,8 +67,7 @@ class _SequencePipeline:
         self.clock = _Clock()
         self.github = SimpleNamespace(
             available=True,
-            rerun_run=lambda run_id: self._record("run", run_id),
-            rerun_failed=lambda run_id: self._record("failed", run_id),
+            rerun_run=lambda run_id, *, failed_only=False: self._record("failed" if failed_only else "run", run_id),
         )
 
     def _record(self, kind: str, run_id: str) -> bool:
@@ -128,11 +104,11 @@ class _SequencePipeline:
 def test_cancelled_run_while_sibling_pending_reruns_and_settles_green(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     pipeline = _SequencePipeline(
-        [_cancelled("test", "11"), _pending("lint", "12")],
+        [ci_check_row("test", "11", "cancel"), ci_check_row("lint", "12", "pending")],
         [
-            [_pending("test", "11"), _pending("lint", "12")],
-            [_passed("test", "11"), _pending("lint", "12")],
-            [_passed("test", "11"), _passed("lint", "12")],
+            [ci_check_row("test", "11", "pending"), ci_check_row("lint", "12", "pending")],
+            [ci_check_row("test", "11", "pass"), ci_check_row("lint", "12", "pending")],
+            [ci_check_row("test", "11", "pass"), ci_check_row("lint", "12", "pass")],
         ],
     )
     inputs = pipeline.inputs()
@@ -150,8 +126,10 @@ def test_cancelled_run_while_sibling_pending_reruns_and_settles_green(tmp_path: 
 
 def test_cancelled_run_while_sibling_pending_spends_budget_when_rerun_stays_red(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    still_cancelled = [_cancelled("test", "11"), _passed("lint", "12")]
-    pipeline = _SequencePipeline([_cancelled("test", "11"), _pending("lint", "12")], [still_cancelled])
+    still_cancelled = [ci_check_row("test", "11", "cancel"), ci_check_row("lint", "12", "pass")]
+    pipeline = _SequencePipeline(
+        [ci_check_row("test", "11", "cancel"), ci_check_row("lint", "12", "pending")], [still_cancelled]
+    )
     inputs = pipeline.inputs()
     first = inspect_ci(inputs, ctx)
     after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)
@@ -166,7 +144,14 @@ def test_cancelled_run_while_sibling_pending_spends_budget_when_rerun_stays_red(
 
 def test_mixed_cancelled_and_failure_while_sibling_pending_does_not_rerun_or_read_baseline(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    pipeline = _SequencePipeline([_cancelled("test", "11"), _failed("lint", "12"), _pending("docs", "13")], [])
+    pipeline = _SequencePipeline(
+        [
+            ci_check_row("test", "11", "cancel"),
+            ci_check_row("lint", "12", "fail"),
+            ci_check_row("docs", "13", "pending"),
+        ],
+        [],
+    )
     inputs = pipeline.inputs()
     first = inspect_ci(inputs, ctx)
     assert first.ci_green is False and first.ci_status["pending"] == 1
@@ -178,7 +163,7 @@ def test_mixed_cancelled_and_failure_while_sibling_pending_does_not_rerun_or_rea
 
 def test_cancelled_run_while_sibling_pending_never_reruns_on_reviewer_objection(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    pipeline = _SequencePipeline([_cancelled("test", "11"), _pending("lint", "12")], [])
+    pipeline = _SequencePipeline([ci_check_row("test", "11", "cancel"), ci_check_row("lint", "12", "pending")], [])
     inputs = pipeline.inputs(reviewer_objected=True)
     first = inspect_ci(inputs, ctx)
     after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)

@@ -9,12 +9,18 @@ from typing import Any
 from sandbox_executor.git_repository import run_git
 
 _PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[A-Za-z0-9_-]+")
+NEW_FILE_MARKER = " (new)"
 
 
 @dataclass(frozen=True)
 class InferredFile:
     path: str
     reason: str
+    marked_new: bool = False
+
+    @property
+    def scope_entry(self) -> str:
+        return self.path + NEW_FILE_MARKER if self.marked_new else self.path
 
 
 def _candidate_tokens(body: str) -> Iterator[str]:
@@ -65,7 +71,10 @@ def infer_scope(body: str, tracked_paths: Collection[str]) -> list[InferredFile]
 def scope_fields(files: Sequence[InferredFile]) -> dict[str, Any]:
     if not files:
         return {}
-    return {"scope": [file.path for file in files], "scope_reasons": {file.path: file.reason for file in files}}
+    return {
+        "scope": [file.scope_entry for file in files],
+        "scope_reasons": {file.scope_entry: file.reason for file in files},
+    }
 
 
 def tracked_paths(worktree: str | None) -> list[str]:

@@ -24,10 +24,13 @@ class WaitingEntry:
     reason: str
 
 
-def build_status_payload(*, slots: Iterable[SlotStateRow], queue: Iterable[WaitingEntry]) -> dict[str, object]:
+def build_status_payload(
+    *, slots: Iterable[SlotStateRow], queue: Iterable[WaitingEntry], launch_refusals: Iterable[WaitingEntry] = ()
+) -> dict[str, object]:
     slot_rows = tuple(slots)
+    held_rows = tuple(launch_refusals)
     return {
         "slots": [asdict(row) for row in slot_rows],
-        "queue": [asdict(entry) for entry in queue],
-        "all_idle": not any(row.state in (STATE_RUNNING, STATE_DRAINING) for row in slot_rows),
+        "queue": [asdict(entry) for entry in (*queue, *held_rows)],
+        "all_idle": not held_rows and not any(row.state in (STATE_RUNNING, STATE_DRAINING) for row in slot_rows),
     }

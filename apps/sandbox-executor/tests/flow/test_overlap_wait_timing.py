@@ -39,7 +39,8 @@ def _context(tmp_path: Path) -> tuple[FlowContext, Path]:
 
 def _patch_clock(monkeypatch: pytest.MonkeyPatch, *timestamps: str) -> None:
     readings = iter(timestamps)
-    monkeypatch.setattr(admission_state, "utc_now", lambda: next(readings))
+    for module in (admission, admission_state):
+        monkeypatch.setattr(module, "utc_now_z", lambda: next(readings))
 
 
 def test_admitted_record_sets_waited_until_and_round_trips():

@@ -9,10 +9,9 @@ import pytest
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
 from tests.hermetic_fixtures import (
-    create_seeded_remote,
     remote_path,
     remote_volume_args,
-    remove_remote_volume,
+    seeded_remote,
 )
 
 _AGENT_IMAGES = {
@@ -40,6 +39,7 @@ def _assert_agent_fails_fast(volume: str, intent_branch: str, agent: str) -> Non
     cmd = [
         "docker",
         "run",
+        "--pull=never",
         "--rm",
         "--network",
         "none",
@@ -83,7 +83,7 @@ def test_planner_docker_usage() -> None:
     if not _is_docker_available():
         pytest.skip("Docker daemon is not available in test environment.")
 
-    cmd = ["docker", "run", "--rm", "-e", "HOLON_ROLE=planner", "holon/orchestrator"]
+    cmd = ["docker", "run", "--pull=never", "--rm", "-e", "HOLON_ROLE=planner", "holon/orchestrator"]
 
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -100,8 +100,7 @@ def test_planner_docker_execution_all_agents_fail_fast(tmp_path: Path) -> None:
         pytest.skip("Docker daemon is not available in test environment.")
 
     # why: a named volume owns its uid so the container commits without host/container uid negotiation.
-    volume = create_seeded_remote()
-    try:
+    with seeded_remote() as volume:
         intent_json_path = tmp_path / "intent.json"
         intent_data = {
             **default_assumptions_fields(),
@@ -115,6 +114,7 @@ def test_planner_docker_execution_all_agents_fail_fast(tmp_path: Path) -> None:
         creator_cmd = [
             "docker",
             "run",
+            "--pull=never",
             "--rm",
             "--network",
             "none",
@@ -144,5 +144,3 @@ def test_planner_docker_execution_all_agents_fail_fast(tmp_path: Path) -> None:
 
         for agent in _AGENT_IMAGES:
             _assert_agent_fails_fast(volume, intent_branch, agent)
-    finally:
-        remove_remote_volume(volume)

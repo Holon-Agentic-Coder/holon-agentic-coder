@@ -16,19 +16,20 @@ from sandbox_executor.entrypoint.execution_workspace import (
     format_skipped_scratch_message,
     split_sidecar_scratch_paths,
 )
+from sandbox_executor.failure_mode_leftovers import is_untracked_failure_mode_leftover
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.execution_publish import publish_with_first_row
 from sandbox_executor.flow.git_refs import (
     EXECUTOR_GIT_ENV,
     _append_superseding_execution_row,
-    _fetch_branch_prefix_error,
+    _branch_prefix_refspec,
+    _fetch_refspecs_error,
     _is_ancestor_commit,
     _latest_execution_summary,
     _origin_has_branch,
-    _read_ledger_rows,
     _snapshot_child_branches,
 )
-from sandbox_executor.flow.host_remote import push_branch, remote_error
+from sandbox_executor.flow.host_remote import _refuse_agent_plan_ledger_edit, push_commit, remote_error
 from sandbox_executor.flow.unrecorded_branch_adoption import (
     _blocking_checkout_error,
     _checkout_blocking_paths,
@@ -37,6 +38,7 @@ from sandbox_executor.flow.unrecorded_branch_adoption import (
     _UnrecordedBranch,
 )
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -78,7 +80,8 @@ def _status_paths(
     )
     if res.returncode != 0 or not isinstance(res.stdout, str):
         raise SalvageError(f"could not read the worktree status: {redact_agent_secrets((res.stderr or '').strip())}")
-    return split_sidecar_scratch_paths([entry[3:] for entry in res.stdout.split("\0") if entry])
+    entries = [entry for entry in res.stdout.split("\0") if entry and not is_untracked_failure_mode_leftover(entry)]
+    return split_sidecar_scratch_paths([entry[3:] for entry in entries])
 
 
 def _current_branch(repo_dir: str) -> str | None:
@@ -120,7 +123,7 @@ def _salvage_row(
     context: FlowContext, target: tuple[str, str], sha: str, file_count: int, extras: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     branch, exec_id = target
-    local = _read_ledger_rows(context.target_worktree, f"refs/remotes/origin/{branch}", "executions.jsonl")
+    local = read_merged_rows_at_ref(context.target_worktree, f"refs/remotes/origin/{branch}", "executions.jsonl")
     prior = _latest_execution_summary(local, exec_id, branch) or {}
     try:
         revision = int(prior.get("ledger_revision") or 0) + 1
@@ -161,8 +164,16 @@ def _publish_partial(
     repo_dir = context.target_worktree
     branch = target[0]
     if _origin_has_branch(repo_dir, branch):
-        error = remote_error(push_branch, repo_dir, branch) if _local_ahead_of_origin(repo_dir, branch) else None
-        error = error or _fetch_branch_prefix_error(repo_dir, plan_prefix)
+        local_ref = f"refs/heads/{branch}"
+        error = (
+            (
+                remote_error(_refuse_agent_plan_ledger_edit, repo_dir, local_ref, branch)
+                or remote_error(push_commit, repo_dir, local_ref, branch)
+            )
+            if _local_ahead_of_origin(repo_dir, branch)
+            else None
+        )
+        error = error or _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(plan_prefix)])
         error = error or _append_superseding_execution_row(context, branch, row())
     else:
         # why: a never-pushed branch reaches origin with its row committed first, never without one.
@@ -178,7 +189,7 @@ def _unrecorded_salvage_commit(repo_dir: str, branch: str, exec_id: str) -> tupl
         return None
     sha, committed_at = parts[:2]
     recorded = _latest_execution_summary(
-        _read_ledger_rows(repo_dir, f"refs/remotes/origin/{branch}", "executions.jsonl"), exec_id, branch
+        read_merged_rows_at_ref(repo_dir, f"refs/remotes/origin/{branch}", "executions.jsonl"), exec_id, branch
     )
     try:
         if recorded and datetime.fromisoformat(recorded["created_at"]) > datetime.fromisoformat(committed_at):

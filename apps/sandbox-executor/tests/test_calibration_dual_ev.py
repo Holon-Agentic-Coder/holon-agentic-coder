@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import asdict
+from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,15 +19,13 @@ from sandbox_executor.calibration import (
 from sandbox_executor.calibration_ev import evaluate_dual_ev_outcomes
 from sandbox_executor.calibration_rows import is_infrastructure_failure, row_stage
 
-
-def _completed_process(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+from tests.process_helpers import ProcessResult
 
 
-def _fake_diff_subprocess(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+def _fake_diff_subprocess(cmd: list[str], **_kwargs: object) -> ProcessResult:
     if "diff" in cmd:
-        return _completed_process(0, "1 file changed, 10 insertions(+), 2 deletions(-)\n")
-    return _completed_process(0)
+        return ProcessResult(0, "1 file changed, 10 insertions(+), 2 deletions(-)\n")
+    return ProcessResult(0)
 
 
 def test_clean_run_single_success_row_has_zero_drag_and_equal_evs() -> None:
@@ -241,9 +240,9 @@ def test_format_markdown_report_renders_dual_ev_and_bug_drag() -> None:
         "model_name": "gemini-3.8-flash-medium",
         "timestamp": "2026-11-09T04:00:00.000Z",
         "evaluated_commit_sha": "abc1234567890abcdef1234567890abcdef1234",
-        "predicted": pred.to_dict(),
-        "actual": act.to_dict(),
-        "deltas": deltas.to_dict(),
+        "predicted": asdict(pred),
+        "actual": asdict(act),
+        "deltas": asdict(deltas),
         "entropy_factors": EntropyFactors().to_dict(),
         "accuracy_ratings": ratings,
         "bias_directions": biases,
@@ -357,15 +356,16 @@ def _ledger_row(execution_id: str, status: str, minute: int, **extra: Any) -> di
     }
 
 
-def _matrix_drag(rows: list[dict[str, Any]]) -> float:
-    return evaluate_dual_ev_outcomes(rows, "E-0", MATRIX_PLAN, predicted_impact=50.0, cost_effort=5.0).bug_ev_drag
+_matrix_ev = partial(
+    evaluate_dual_ev_outcomes, execution_id="E-0", plan_branch=MATRIX_PLAN, predicted_impact=50.0, cost_effort=5.0
+)
 
 
 @pytest.mark.parametrize("order", sorted(ORDERS))
 @pytest.mark.parametrize("status", ["failed", "sync_conflict", "success"])
 @pytest.mark.parametrize("kind", ["execution", "review", "calibrate"])
 def test_dual_ev_matrix_adds_drag_only_for_unresolved_stage3_failure(kind: str, status: str, order: str) -> None:
-    drag = _matrix_drag(_matrix_rows(kind, status, order))
+    drag = _matrix_ev(_matrix_rows(kind, status, order)).bug_ev_drag
     if kind == "execution" and status != "success" and order != "failure_then_success":
         assert drag == 50.0
     else:
@@ -384,7 +384,7 @@ def test_dual_ev_matrix_adds_drag_only_for_unresolved_stage3_failure(kind: str, 
 def test_infrastructure_failure_after_delivery_adds_no_drag(summary: str) -> None:
     rows = [_ledger_row("E-1", "success", 1), _ledger_row("E-2", "failed", 2, summary=summary)]
     assert is_infrastructure_failure(rows[1])
-    assert _matrix_drag(rows) == 0.0
+    assert _matrix_ev(rows).bug_ev_drag == 0.0
 
 
 @pytest.mark.parametrize(
@@ -393,7 +393,7 @@ def test_infrastructure_failure_after_delivery_adds_no_drag(summary: str) -> Non
 def test_real_failure_after_delivery_adds_drag(summary: str) -> None:
     rows = [_ledger_row("E-1", "success", 1), _ledger_row("E-2", "failed", 2, summary=summary)]
     assert not is_infrastructure_failure(rows[1])
-    assert _matrix_drag(rows) == 50.0
+    assert _matrix_ev(rows).bug_ev_drag == 50.0
 
 
 def test_failure_reason_and_error_fields_are_read() -> None:
@@ -466,23 +466,23 @@ def test_row_stage_accepts_the_plan_execution_id_as_execution() -> None:
 
 def test_failed_status_with_a_zero_exit_code_is_a_failure() -> None:
     rows = [_ledger_row("E-1", "success", 1), {**_ledger_row("E-2", "failed", 2), "exit_code": 0}]
-    assert _matrix_drag(rows) == 50.0
+    assert _matrix_ev(rows).bug_ev_drag == 50.0
 
 
 def test_final_sync_conflict_with_a_zero_exit_code_is_unresolved() -> None:
     rows = [_ledger_row("E-1", "success", 1), {**_ledger_row("E-2", "sync_conflict", 2), "exit_code": 0}]
-    assert _matrix_drag(rows) == 50.0
+    assert _matrix_ev(rows).bug_ev_drag == 50.0
 
 
 def test_a_later_row_of_the_same_execution_moves_to_its_own_place_in_flow_order() -> None:
     rows = [_ledger_row("E-1", "failed", 1), _ledger_row("E-2", "failed", 2), _ledger_row("E-1", "success", 3)]
-    assert _matrix_drag(rows) == 0.0
+    assert _matrix_ev(rows).bug_ev_drag == 0.0
 
 
 def test_rows_without_an_id_supersede_each_other_in_flow_order() -> None:
     no_id = {key: value for key, value in _ledger_row("", "success", 1).items() if key != "execution_id"}
     rows = [no_id, _ledger_row("E-2", "failed", 2), {**no_id, "created_at": "2026-11-20T01:03:00Z"}]
-    assert _matrix_drag(rows) == 0.0
+    assert _matrix_ev(rows).bug_ev_drag == 0.0
 
 
 @pytest.mark.parametrize(("approval_first", "drag"), [(False, 0.0), (True, 50.0)])
@@ -490,12 +490,12 @@ def test_sync_conflict_and_approval_at_the_same_instant_follow_ledger_order(appr
     conflict = {**_ledger_row("E-1", "sync_conflict", 2), "exit_code": 0}
     approval = {**_ledger_row("REV-1", "approved", 2), "exit_code": 0}
     tail = [approval, conflict] if approval_first else [conflict, approval]
-    assert _matrix_drag([_ledger_row("E-0", "success", 1), *tail]) == drag
+    assert _matrix_ev([_ledger_row("E-0", "success", 1), *tail]).bug_ev_drag == drag
 
 
 def test_another_plans_rows_are_never_used_when_the_plan_has_rows() -> None:
     other = {**_ledger_row("E-9", "failed", 5), "plan_branch": "I-other/P-other/_"}
-    assert _matrix_drag([_ledger_row("E-1", "success", 1), other]) == 0.0
+    assert _matrix_ev([_ledger_row("E-1", "success", 1), other]).bug_ev_drag == 0.0
 
 
 def test_legacy_fallback_uses_every_execution_summary_row() -> None:
@@ -523,7 +523,7 @@ def test_execution_rows_match_by_id_without_a_plan_branch() -> None:
 def test_execution_rows_without_a_plan_branch_match_by_id() -> None:
     own = {key: value for key, value in _ledger_row("E-0", "success", 1).items() if key != "plan_branch"}
     other = {**_ledger_row("E-9", "failed", 2), "plan_branch": "I-other/P-other/_"}
-    assert _matrix_drag([own, other]) == 0.0
+    assert _matrix_ev([own, other]).bug_ev_drag == 0.0
 
 
 def test_legacy_fallback_ignores_action_rows() -> None:

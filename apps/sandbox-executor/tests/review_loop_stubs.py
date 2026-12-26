@@ -1,20 +1,27 @@
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.ledger import read_merged_rows
 
-from tests.flow.github.fake_github import FakeGitHub, checks_for, ci_checks_payload, merge_view, view_for
+from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view, view_for
+from tests.flow.github.fake_github import ci_checks_payload as ci_checks_payload
 
 EXEC_TARGET = "I-100-intent/P-200-plan/E-300-exec/_"
+EXEC_REF = f"refs/heads/{EXEC_TARGET}"
+
+execution_context = partial(FlowContext, execution_branch=EXEC_TARGET)
+
 _CLEAN_MERGE = {"is_dirty": False, "merge_state_status": "CLEAN", "mergeable": "MERGEABLE"}
 _GREEN_CI = {"all_passed": True, "passed": 1, "failed": 0, "pending": 0, "total": 1, "source": "github_cli"}
 
 
 def _ensemble_ctx(tmp_path: Path, **kwargs):
-    from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+    from sandbox_executor.flow import FlowStage, StageResult, StageStatus
 
     (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True, exist_ok=True)
     ctx = FlowContext(
@@ -31,12 +38,18 @@ def _ensemble_ctx(tmp_path: Path, **kwargs):
     return ctx
 
 
-def _ledger(tmp_path: Path) -> list[dict]:
-    return read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
+def ledger_rows(repo_dir: Path, *, entry_type: str | None = None, label: str | None = None) -> list[dict]:
+    rows = read_merged_rows(str(repo_dir / "holon-knowledge" / "ledger" / "executions.jsonl"))
+    return [
+        row
+        for row in rows
+        if (entry_type is None or row.get("entry_type") == entry_type)
+        and (label is None or label in row.get("labels", []))
+    ]
 
 
 def _rows(tmp_path: Path, prefix: str) -> list[dict]:
-    return [r for r in _ledger(tmp_path) if str(r.get("action_id", "")).startswith(prefix + "-")]
+    return [r for r in ledger_rows(tmp_path) if str(r.get("action_id", "")).startswith(prefix + "-")]
 
 
 class _CallSpy:
@@ -108,7 +121,7 @@ class _LoopStubs:
 
 
 def _loop_ctx(tmp_path: Path, target: str = "feature/x", dry_run: bool = False):
-    from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+    from sandbox_executor.flow import FlowStage, StageResult, StageStatus
 
     (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True, exist_ok=True)
     ctx = FlowContext(repo_dir=str(tmp_path), execution_branch=target, token_reduce=False, dry_run=dry_run)
@@ -142,10 +155,6 @@ def _green_loop_patches(verdict=None, post=None, which=None, ci=None):
         stack.close()
         raise
     return stack, verify, github
-
-
-def _green_github(**kwargs) -> FakeGitHub:
-    return FakeGitHub(**{"standing_view": merge_view(), "checks": ci_checks_payload(passed=1), **kwargs})
 
 
 def _pr_opens(github: FakeGitHub) -> list[tuple]:

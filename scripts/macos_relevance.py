@@ -28,7 +28,7 @@ from scripts.macos_relevance_judgement import (
     SKIP_SENTENCES,
     Judgement,
     judge_commit,
-    printable,
+    log_safe,
     verdict_line,
     verdicts_decision,
 )
@@ -103,8 +103,8 @@ def replay_range(runner: GitRunner, rev_range: str) -> list[str]:
         number = PULL_REQUEST_NUMBER.search(subject)
         if number:
             decision = replay_commit(runner, sha).decision
-            verdict, detail = ("skip", "-") if decision.skip else ("run", printable(decision.detail))
-            rows.append(markdown_row((f"#{number.group(1)}", verdict, decision.rule, detail)))
+            verdict, detail = ("skip", "-") if decision.skip else ("run", decision.detail)
+            rows.append(markdown_row(log_safe([f"#{number.group(1)}", verdict, decision.rule, detail])))
     return rows
 
 

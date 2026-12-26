@@ -50,10 +50,6 @@ def _approved_side_code(repo_dir: str, env: Mapping[str, str], approved: str, he
     return [path for path in approved_side if not path.startswith(BOOKKEEPING_PATH_PREFIXES)]
 
 
-def _net_changed_paths(repo_dir: str, env: Mapping[str, str], approved: str, head: str) -> list[str] | None:
-    return _git_lines(repo_dir, env, ["diff", "--name-only", f"{approved}...{head}", "--"])
-
-
 def _git_changed_paths(repo_dir: str, proxy_env: Mapping[str, str]) -> Callable[[str, str], list[str] | None]:
     env = {**os.environ, **proxy_env, "DOCKER_CLI_HINTS": "false"}
 
@@ -62,7 +58,7 @@ def _git_changed_paths(repo_dir: str, proxy_env: Mapping[str, str]) -> Callable[
         if dropped is None:
             logger.warning("Final-head diff %s...%s failed", head, approved)
             return None
-        paths = _net_changed_paths(repo_dir, env, approved, head)
+        paths = _git_lines(repo_dir, env, ["diff", "--name-only", f"{approved}...{head}", "--"])
         if paths is None:
             logger.warning("Final-head diff %s...%s failed", approved, head)
             return None
@@ -88,7 +84,7 @@ def _pr_own_changed_paths(repo_dir: str, proxy_env: Mapping[str, str]) -> Callab
         dropped = _approved_side_code(repo_dir, env, approved, head)
         if dropped is None:
             return None
-        net = _net_changed_paths(repo_dir, env, approved, head)
+        net = _git_lines(repo_dir, env, ["diff", "--name-only", f"{approved}...{head}", "--"])
         own_or_resolved = _own_and_resolved_paths(repo_dir, env, f"{approved}..{head}")
         if net is None or own_or_resolved is None:
             return None

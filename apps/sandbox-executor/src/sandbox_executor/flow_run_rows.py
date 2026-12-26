@@ -5,7 +5,6 @@ import json
 import os
 from collections.abc import Generator
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 try:
@@ -29,10 +28,6 @@ class RunAttempt:
     ended_at: str
     exit_code: int
     authorisation: dict[str, Any] | None = None
-
-
-def utc_clock_stamp() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def halt_kind_for_exit_code(exit_code: int) -> str:

@@ -7,7 +7,7 @@ from types import MappingProxyType
 from sandbox_executor.benchmark.pass_at_1 import BenchmarkTask, TaskHandler
 from sandbox_executor.credential_redactor import CredentialRedactor
 from sandbox_executor.github_token import resolve_github_token
-from sandbox_executor.harness_reference_patterns import sample_reference
+from sandbox_executor.harness_reference_patterns import SAMPLE_REFERENCES
 from sandbox_executor.intent_payload_rules import harness_reference_violations
 from sandbox_executor.redaction import (
     redact_agent_secrets,
@@ -76,7 +76,7 @@ def _named_by_every_violation(violations: list[str], mention: str, name: str) ->
 
 
 def _eval_intent_constraints_harness_reference(_task: BenchmarkTask) -> str:
-    payload = {"goal": "x", "constraints": [sample_reference(TASK_ID_LABEL)]}
+    payload = {"goal": "x", "constraints": [SAMPLE_REFERENCES[TASK_ID_LABEL]]}
     violations = harness_reference_violations(payload)
     field = _named_by_every_violation(violations, f"'{CONSTRAINTS_FIELD}'", CONSTRAINTS_FIELD)
     label = _named_by_every_violation(violations, TASK_ID_LABEL, TASK_ID_LABEL)

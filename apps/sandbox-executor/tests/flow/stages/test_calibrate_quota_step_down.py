@@ -4,6 +4,7 @@ import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from sandbox_executor.model_tiers import fallback_ladder
 from sandbox_executor.preflight_cooldown import model_marker_path
 
 from tests.flow.sleep_patch import scoped_sleep_patch
+from tests.test_provider_limits import FABLE_LIMIT, SESSION_LIMIT, SIX_MESSAGES
 
 NOW = datetime(2026, 11, 23, 8, 0, tzinfo=UTC)
 CEILING = 900.0
@@ -85,12 +87,12 @@ def _run_with_retries(
     return wrapped(evaluating_model="claude-opus-5-5", execution_branch=EXECUTION_BRANCH), logs
 
 
-def _context(model: str = "claude-opus-5-5") -> FlowContext:
-    return FlowContext(repo_dir=".", agent="claude-agent", model=model, execution_branch=EXECUTION_BRANCH)
-
-
-def _quota_failure(text: str) -> CalibrateFailure:
-    return CalibrateFailure(RetryKind.PERMANENT, text, quota_exhausted=True)
+def _step_down_after_quota(
+    text: str = QUOTA_WITH_RESET, model: str = "claude-opus-5-5"
+) -> tuple[FlowContext, str | None]:
+    context = FlowContext(repo_dir=".", agent="claude-agent", model=model, execution_branch=EXECUTION_BRANCH)
+    failure = CalibrateFailure(RetryKind.PERMANENT, text, quota_exhausted=True)
+    return context, _step_down_calibration_model(context, failure)
 
 
 @pytest.fixture
@@ -164,11 +166,7 @@ def _exhausted_run(hook: Callable[[CalibrateFailure], str | None] | None) -> tup
     wrapped = call_with_retries(calibrate, log_fn=logs.append, retry_safe=lambda: True, on_quota_exhausted=hook)
     with _scoped_sleep() as sleeps, pytest.raises(CalibrationRetriesExhausted):
         wrapped(evaluating_model="claude-opus-5-5", execution_branch=EXECUTION_BRANCH)
-    return len(calibrate.calls), sleeps, [_retry_decision(line) for line in logs]
-
-
-def _retry_decision(log_line: str) -> str:
-    return log_line.rsplit("; ", 1)[1].split(" in ")[0]
+    return len(calibrate.calls), sleeps, [line.rsplit("; ", 1)[1].split(" in ")[0] for line in logs]
 
 
 def test_without_a_hook_the_quota_is_waited_once_then_raised():
@@ -189,9 +187,9 @@ def test_an_unsafe_retry_never_calls_the_hook(sleeps):
 
 
 def test_the_adapter_steps_down_the_ladder_and_records_it(home):
-    context = _context()
+    context, replacement = _step_down_after_quota()
 
-    assert _step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) == NEXT_RUNG
+    assert replacement == NEXT_RUNG
     assert context.model == NEXT_RUNG
     [record] = vars(context)[_STEP_DOWNS_KEY]
     assert (record["exhausted_model"], record["replacement_model"]) == ("claude-opus-5-5", NEXT_RUNG)
@@ -200,47 +198,112 @@ def test_the_adapter_steps_down_the_ladder_and_records_it(home):
     assert marker.exists()
 
 
+def test_calibration_on_fable_steps_down_to_opus_5_6_and_logs_it(home):
+    context, replacement = _step_down_after_quota(model="claude-fable-5-2")
+
+    assert replacement == "claude-opus-5-6"
+    assert context.model == "claude-opus-5-6"
+    [record] = vars(context)[_STEP_DOWNS_KEY]
+    assert (record["exhausted_model"], record["replacement_model"]) == ("claude-fable-5-2", "claude-opus-5-6")
+    step_down_lines = [line for line in context.logs if "Quota step-down:" in line]
+    assert len(step_down_lines) == 1
+    assert "claude-fable-5-2" in step_down_lines[0]
+    assert "continuing on claude-opus-5-6" in step_down_lines[0]
+
+
 def test_the_adapter_stops_at_the_last_rung(home):
     last_rung = fallback_ladder("claude-agent")[-1]
-    context = _context(last_rung)
+    context, replacement = _step_down_after_quota(model=last_rung)
 
-    assert _step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) is None
+    assert replacement is None
     assert context.model == last_rung
 
 
 def test_the_adapter_honours_no_fallback(home):
-    context = _context()
-
     with flow_limits_scope(FlowLimits(no_fallback=True)):
-        assert _step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) is None
+        context, replacement = _step_down_after_quota()
+
+    assert replacement is None
     assert context.model == "claude-opus-5-5"
 
 
 def test_the_adapter_does_not_step_down_an_account_wide_quota(home):
-    context = _context()
+    context, replacement = _step_down_after_quota(ACCOUNT_WIDE_QUOTA)
 
-    assert _step_down_calibration_model(context, _quota_failure(ACCOUNT_WIDE_QUOTA)) is None
+    assert replacement is None
     assert context.model == "claude-opus-5-5"
 
 
 def test_a_quota_without_a_reset_still_steps_down(home):
-    context = _context()
+    context, replacement = _step_down_after_quota(QUOTA_WITHOUT_RESET)
 
-    assert _step_down_calibration_model(context, _quota_failure(QUOTA_WITHOUT_RESET)) == NEXT_RUNG
+    assert replacement == NEXT_RUNG
     assert vars(context)[_STEP_DOWNS_KEY][0]["reset_at"] is None
 
 
 def test_the_payload_holds_the_step_downs_only_after_one(home):
-    context = _context()
-    assert _step_down_payload(context) == {}
+    assert _step_down_payload(FlowContext(repo_dir=".", agent="claude-agent", model="claude-opus-5-5")) == {}
 
-    _step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET))
+    context, _replacement = _step_down_after_quota()
     assert _step_down_payload(context) == {"model_step_downs": vars(context)[_STEP_DOWNS_KEY]}
     assert len(_step_down_payload(context)["model_step_downs"]) == 1
 
 
 def test_a_context_without_a_model_is_not_stepped_down(home):
-    context = _context("")
+    _context, replacement = _step_down_after_quota(model="")
 
-    assert _step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) is None
+    assert replacement is None
     assert not Path(model_marker_path("claude-agent", "claude-opus-5-5")).parent.exists()
+
+
+@pytest.mark.parametrize(("message", "_scope", "_reset_at"), SIX_MESSAGES)
+def test_each_real_limit_message_is_a_calibration_quota_exhaustion(message, _scope, _reset_at):
+    assert classify_calibrate_error(RuntimeError(message), NOW, CEILING).quota_exhausted is True
+
+
+def test_a_session_limit_whose_reset_is_inside_the_ceiling_is_waited_for():
+    ten_minutes_before_the_reset = datetime(2026, 12, 1, 6, 30, tzinfo=UTC)
+
+    failure = classify_calibrate_error(RuntimeError(SESSION_LIMIT), ten_minutes_before_the_reset, CEILING)
+
+    assert (failure.kind, failure.quota_exhausted, failure.wait_seconds) == (RetryKind.QUOTA, True, 605.0)
+
+
+def test_a_fable_limit_steps_calibration_down_to_opus_5_6_without_waiting(sleeps, home):
+    context = FlowContext(
+        repo_dir=".", agent="claude-agent", model="claude-fable-5-2", execution_branch=EXECUTION_BRANCH
+    )
+    calibrate = _QuotaThenSuccess(failures=1, text=FABLE_LIMIT)
+
+    result, logs = _run_with_retries(calibrate, partial(_step_down_calibration_model, context))
+
+    assert result is SENTINEL
+    assert calibrate.calls[1]["evaluating_model"] == "claude-opus-5-6"
+    assert context.model == "claude-opus-5-6"
+    assert sleeps == [0.0]
+    assert any("stepping down to claude-opus-5-6" in line for line in logs)
+    [record] = vars(context)[_STEP_DOWNS_KEY]
+    assert (record["exhausted_model"], record["replacement_model"]) == ("claude-fable-5-2", "claude-opus-5-6")
+
+
+def test_a_session_limit_keeps_the_calibration_model_and_the_wait(sleeps, home, monkeypatch):
+    a_day_and_a_bit = 25 * 3600
+    # why: the retry reads the real clock, and the next 5:40pm in Melbourne is at most a day away.
+    monkeypatch.setenv("HOLON_REVIEW_QUOTA_WAIT_SECONDS", str(a_day_and_a_bit))
+    context = FlowContext(
+        repo_dir=".", agent="claude-agent", model="claude-fable-5-2", execution_branch=EXECUTION_BRANCH
+    )
+    calibrate = _QuotaThenSuccess(failures=1, text=SESSION_LIMIT)
+
+    result, _logs = _run_with_retries(calibrate, partial(_step_down_calibration_model, context))
+
+    assert result is SENTINEL
+    assert [call["evaluating_model"] for call in calibrate.calls] == ["claude-opus-5-5", "claude-opus-5-5"]
+    assert context.model == "claude-fable-5-2"
+    assert _STEP_DOWNS_KEY not in vars(context)
+    [waited] = sleeps
+    assert 0 < waited <= a_day_and_a_bit
+    [account_line] = [line for line in context.logs if "Account limit:" in line]
+    assert "covers the whole account" in account_line
+    assert "no other model is tried" in account_line
+    assert not Path(model_marker_path("claude-agent", "claude-fable-5-2")).exists()

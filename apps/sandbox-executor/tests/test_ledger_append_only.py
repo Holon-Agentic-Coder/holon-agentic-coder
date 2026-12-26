@@ -83,6 +83,7 @@ class FakeGit:
 def fake_git(monkeypatch: pytest.MonkeyPatch) -> FakeGit:
     fake = FakeGit()
     monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", fake)
+    monkeypatch.setattr("sandbox_executor.git_ref_helpers.run_git", fake)
     monkeypatch.setattr("sandbox_executor.flow.stage_conflicts.run_git", fake)
     monkeypatch.setattr(
         "sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_k: {"mergeable": "MERGEABLE"}
@@ -383,16 +384,16 @@ class TestAppendOnlyResolution:
         expected = [BASE_ROW, OURS_ROW, *THEIRS_ROWS, '{"execution_id":"E-next"}']
         assert ledger.read_text(encoding="utf-8") == "\n".join(expected) + "\n"
 
-    def test_stage_precheck_resolves_marker_conflict_without_staging(self, tmp_path: Path, fake_git: FakeGit) -> None:
+    def test_stage_precheck_stops_on_markers_without_index_stages(self, tmp_path: Path, fake_git: FakeGit) -> None:
         ledger = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
         ledger.parent.mkdir(parents=True)
         ledger.write_text(_conflicted(), encoding="utf-8")
         fake_git.porcelain = "UU holon-knowledge/ledger/executions.jsonl\n"
 
-        result = flow.check_and_resolve_stage_conflicts(str(tmp_path), stage_name="execute")
+        with pytest.raises(flow.ConflictResolutionError, match=r"holon-knowledge/ledger/executions\.jsonl refused"):
+            flow.check_and_resolve_stage_conflicts(str(tmp_path), stage_name="execute")
 
-        assert result["resolved_ledgers"] == ["holon-knowledge/ledger/executions.jsonl"]
-        assert ledger.read_text(encoding="utf-8").startswith(f"{BASE_ROW}\n{OURS_ROW}\n")
+        assert ledger.read_text(encoding="utf-8") == _conflicted()
         assert fake_git.ledger_adds() == []
 
 
@@ -423,13 +424,13 @@ class TestPrePushMerge:
         host, origin, _ = seeded_repos
         ledger = self._branch_with_intent_row(host)
         main_row = '{"slug":"main-row","created_at":"2026-10-30"}\n'
-        main_intents = self._advance_main(host, origin, tmp_path, "holon-knowledge/ledger/intents.jsonl", main_row)
+        self._advance_main(host, origin, tmp_path, "holon-knowledge/ledger/intents.jsonl", main_row)
 
         ok, msg = sync_and_reconcile_pre_push(str(host), target_branch="main")
 
         assert ok, msg
-        # why: the older branch row is the only addition and lands before every main row
-        assert ledger.read_bytes() == b'{"slug":"branch-row","created_at":"2026-09-01"}\n' + main_intents
+        # why: merge base rows stay in place on both sides, so the newer main row lands after the branch row
+        assert ledger.read_bytes() == _origin_ledger(host, "HEAD^1", "intents") + main_row.encode()
         assert _git(host, "status", "--porcelain", "--untracked-files=no") == ""
 
     def test_clean_merge_leaves_ledgers_as_git_merged_them(self, seeded_repos, tmp_path: Path) -> None:
@@ -453,7 +454,7 @@ class TestPrePushMerge:
         self._branch_with_intent_row(host)
         self._advance_main(host, origin, tmp_path, "holon-knowledge/ledger/intents.jsonl", '{"slug":"main-row"}\n')
         head = _git(host, "rev-parse", "HEAD")
-        monkeypatch.setattr(reconcile_module, "assert_resolution_keeps_rows", _report_resolution_rewrite)
+        monkeypatch.setattr(executor_module.pre_push_ledger, "resolve_ledger_conflicts", _report_resolution_rewrite)
 
         with pytest.raises(LedgerRewriteError):
             sync_and_reconcile_pre_push(str(host), target_branch="main")
@@ -465,14 +466,10 @@ class TestPrePushMerge:
 REPO_LEDGER_DIR = Path(__file__).resolve().parents[3] / "holon-knowledge" / "ledger"
 
 
-def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 @pytest.mark.skipif(not (REPO_LEDGER_DIR / "intents.jsonl").exists(), reason="repository ledgers are absent")
 def test_repository_ledgers_survive_precheck_and_reconcile_byte_for_byte(tmp_path: Path, fake_git: FakeGit) -> None:
     # why: one row of main's real ledgers mentions a diff3 marker, and the originals must only be read
-    originals = {n: _digest(REPO_LEDGER_DIR / f"{n}.jsonl") for n in LEDGER_NAMES}
+    originals = {n: hashlib.sha256((REPO_LEDGER_DIR / f"{n}.jsonl").read_bytes()).hexdigest() for n in LEDGER_NAMES}
     copy_dir = tmp_path / "holon-knowledge" / "ledger"
     copy_dir.mkdir(parents=True)
     for name in LEDGER_NAMES:
@@ -491,7 +488,9 @@ def test_repository_ledgers_survive_precheck_and_reconcile_byte_for_byte(tmp_pat
     merged = read_merged_rows(str(copy_dir / "intents.jsonl"))
     assert merged[:-1] == parse_jsonl_rows(before["intents"].decode("utf-8"))
     assert merged[-1]["slug"] == "appended"
-    assert {n: _digest(REPO_LEDGER_DIR / f"{n}.jsonl") for n in LEDGER_NAMES} == originals
+    assert {
+        n: hashlib.sha256((REPO_LEDGER_DIR / f"{n}.jsonl").read_bytes()).hexdigest() for n in LEDGER_NAMES
+    } == originals
 
 
 def _run_executor_main(
@@ -651,7 +650,8 @@ def test_superseding_row_commit_message_names_the_row_status(
 ) -> None:
     captured: list[str] = []
     monkeypatch.setattr(
-        "sandbox_executor.flow.git_refs._append_ledger_row", lambda _c, _b, _l, _r, msg: captured.append(msg)
+        "sandbox_executor.flow.git_refs._append_ledger_row",
+        lambda _c, _b, _l, _r, msg: captured.append(msg),
     )
     row = {"execution_id": "E-3", **({"status": status} if status else {})}
     flow._append_superseding_execution_row(_flow_context(tmp_path), "I-1/P-2/E-3/_", row)

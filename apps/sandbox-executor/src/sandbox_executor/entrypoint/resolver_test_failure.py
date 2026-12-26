@@ -6,7 +6,8 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES, failed_test_ids
 from sandbox_executor.entrypoint.test_failure_classify import (
@@ -18,7 +19,8 @@ from sandbox_executor.entrypoint.test_failure_classify import (
 )
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop, measure_selection
 from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_4, record_test_failure
-from sandbox_executor.entrypoint.test_measurement import measure_from_result
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement, measure_from_result
+from sandbox_executor.entrypoint.test_run_entries import rerun_entry
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import run_git
@@ -33,6 +35,7 @@ _WORKER_CRASH = re.compile(r"worker '(gw\d+)' crashed while running '([^']+)'")
 class ResolverTestVerdict:
     cleared: bool
     note: str
+    test_runs: tuple[dict[str, Any], ...] = field(default=(), compare=False)
 
 
 def crashed_test_ids(output: str) -> tuple[str, ...]:
@@ -48,10 +51,12 @@ def _git_output(repo_dir: str, *args: str) -> str:
     return res.stdout.strip() if res.returncode == 0 else ""
 
 
-def _default_resolver_failure_loop(repo_dir: str) -> TestFailureLoop:
+def _default_resolver_failure_loop(
+    repo_dir: str, run_selection: Callable[[], tuple[TestMeasurement, str]] | None = None
+) -> TestFailureLoop:
     branch = _git_output(repo_dir, "rev-parse", "--abbrev-ref", "HEAD")
     ports = LoopPorts(
-        run_selection=functools.partial(measure_selection, repo_dir),
+        run_selection=run_selection or functools.partial(measure_selection, repo_dir),
         rerun_ids=functools.partial(run_failing_ids, cwd=repo_dir),
         base_rerun=BaseSnapshot(repo_dir, env_value("HOLON_TARGET_BRANCH") or "main"),
         record=functools.partial(
@@ -69,7 +74,7 @@ def _default_resolver_failure_loop(repo_dir: str) -> TestFailureLoop:
 
 
 # why: a seam tests replace, so a scripted failing test run starts no diagnosis re-run.
-resolver_failure_loop: Callable[[str], TestFailureLoop | None] = _default_resolver_failure_loop
+resolver_failure_loop: Callable[..., TestFailureLoop | None] = _default_resolver_failure_loop
 
 
 def _default_resolver_serial_rerun(repo_dir: str, failing_ids: tuple[str, ...]) -> RerunResult:
@@ -91,6 +96,11 @@ def _rerun_cleared(rerun: RerunResult | None) -> bool:
     return rerun is not None and rerun.ran and rerun.passed
 
 
+def _serial_rerun_entries(rerun: RerunResult | None) -> tuple[dict[str, Any], ...]:
+    entry = rerun_entry("serial_rerun", rerun)
+    return () if entry is None else (entry,)
+
+
 def _crash_only_rerun(repo_dir: str, failed: tuple[str, ...], output: str) -> RerunResult | None:
     if not failed or not set(failed) <= set(crashed_test_ids(output)):
         return None
@@ -98,9 +108,10 @@ def _crash_only_rerun(repo_dir: str, failed: tuple[str, ...], output: str) -> Re
 
 
 def _diagnosis_outcome(
-    repo_dir: str, result: subprocess.CompletedProcess[str], output: str
+    repo_dir: str, result: subprocess.CompletedProcess[str], output: str, selection: dict[str, Any]
 ) -> tuple[LoopOutcome, str] | None:
-    loop = resolver_failure_loop(repo_dir)
+    # why: the selection is passed only for a targeted verification, so the default call keeps its single argument.
+    loop = resolver_failure_loop(repo_dir, **selection)
     if loop is None:
         return None
     target_ref = getattr(loop.ports.base_rerun, "target_ref", None) or "main"
@@ -130,43 +141,53 @@ def _loop_verdict(
     target_ref: str = "main",
 ) -> ResolverTestVerdict:
     note = _classification_note(outcome)
+    runs = (*_serial_rerun_entries(spent), *outcome.test_runs)
     if outcome.status == "flaky_passed":
-        return ResolverTestVerdict(True, f"{note} Cleared after a passing re-run.")
+        return ResolverTestVerdict(True, f"{note} Cleared after a passing re-run.", runs)
     if pre_existing_untouched(repo_dir, target_ref, outcome.classification, outcome.failing_ids, outcome.diagnosis):
         named = ", ".join(outcome.failing_ids[:MAX_NAMED_FAILURES])
         return ResolverTestVerdict(
             True,
             f"{note} Not blocking because the failure is pre-existing on the base with the same signature and"
             f" untouched by this change: {named}.",
+            runs,
         )
     rerun, rerun_ids = spent, spent_ids
     if outcome.classification == FailureClass.FLAKY and spent is None:
         rerun, rerun_ids = _bounded_rerun(repo_dir, outcome.failing_ids), outcome.failing_ids
+        runs = (*runs, *_serial_rerun_entries(rerun))
         if _rerun_cleared(rerun):
             return ResolverTestVerdict(
-                True, f"{note} Serial rerun passed: {', '.join(rerun_ids[:MAX_NAMED_FAILURES])}."
+                True, f"{note} Serial rerun passed: {', '.join(rerun_ids[:MAX_NAMED_FAILURES])}.", runs
             )
-    return ResolverTestVerdict(False, " ".join(part for part in (note, _failed_again_note(rerun, rerun_ids)) if part))
+    failed_note = " ".join(part for part in (note, _failed_again_note(rerun, rerun_ids)) if part)
+    return ResolverTestVerdict(False, failed_note, runs)
 
 
-def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str]) -> ResolverTestVerdict:
+def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str], selection: dict[str, Any]) -> ResolverTestVerdict:
     output = "\n".join(part for part in (result.stdout, result.stderr) if part)
     failed = tuple(failed_test_ids(output))
     crash_rerun = _crash_only_rerun(repo_dir, failed, output)
     if _rerun_cleared(crash_rerun):
         return ResolverTestVerdict(
-            True, f"Serial rerun passed for xdist worker crashes: {', '.join(failed[:MAX_NAMED_FAILURES])}."
+            True,
+            f"Serial rerun passed for xdist worker crashes: {', '.join(failed[:MAX_NAMED_FAILURES])}.",
+            test_runs=_serial_rerun_entries(crash_rerun),
         )
-    diagnosed = _diagnosis_outcome(repo_dir, result, output)
+    diagnosed = _diagnosis_outcome(repo_dir, result, output, selection)
     if diagnosed is None:
-        return ResolverTestVerdict(False, _failed_again_note(crash_rerun, failed))
+        return ResolverTestVerdict(
+            False, _failed_again_note(crash_rerun, failed), test_runs=_serial_rerun_entries(crash_rerun)
+        )
     outcome, target_ref = diagnosed
     return _loop_verdict(repo_dir, outcome, crash_rerun, failed, target_ref)
 
 
-def resolver_test_verdict(repo_dir: str, result: subprocess.CompletedProcess[str]) -> ResolverTestVerdict:
+def resolver_test_verdict(
+    repo_dir: str, result: subprocess.CompletedProcess[str], **selection: Any
+) -> ResolverTestVerdict:
     try:
-        return _verdict(repo_dir, result)
+        return _verdict(repo_dir, result, selection)
     except Exception:
         # why: a broken diagnosis must not hide the verification failure it was meant to explain.
         logger.exception("Resolver test failure loop failed")

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -43,6 +45,12 @@ def build_conflicting_repos(tmp_path: Path) -> tuple[Path, Path]:
     return origin, work
 
 
+def blob_bytes(work: Path, spec: str) -> bytes:
+    shown = subprocess.run(["git", "cat-file", "blob", spec], cwd=work, capture_output=True, check=True)
+    assert shown.returncode == 0, shown.stderr
+    return shown.stdout
+
+
 def refuse_test_runs(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def refuse(*_args, **_kwargs):
@@ -55,14 +63,18 @@ def refuse_test_runs(monkeypatch: pytest.MonkeyPatch) -> None:
 FLOW_BRANCH = "I-1-x/P-2-y/E-3-z/_"
 
 
-def build_flow_repos(tmp_path: Path, base_files: dict[str, str] | None = None) -> tuple[Path, Path]:
+def _write_file(work: Path, rel: str, content: str | bytes) -> None:
+    path = work / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+
+
+def build_flow_repos(tmp_path: Path, base_files: Mapping[str, str | bytes] | None = None) -> tuple[Path, Path]:
     origin, work = tmp_path / "origin.git", tmp_path / "work"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     _git(tmp_path, "clone", "-q", str(origin), str(work))
     for rel, text in (base_files or {"README.md": "base\n"}).items():
-        path = work / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        _write_file(work, rel, text)
     _git(work, "add", "-A")
     _git(work, "commit", "-q", "-m", "base")
     _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
@@ -72,7 +84,7 @@ def build_flow_repos(tmp_path: Path, base_files: dict[str, str] | None = None) -
     return origin, work
 
 
-def commit_on(work: Path, branch: str, files: dict[str, str | None], message: str) -> str:
+def commit_on(work: Path, branch: str, files: Mapping[str, str | bytes | None], message: str) -> str:
     current = _git(work, "rev-parse", "--abbrev-ref", "HEAD")
     if branch != current:
         _git(work, "checkout", "-q", "-B", branch, f"origin/{branch}")
@@ -80,9 +92,7 @@ def commit_on(work: Path, branch: str, files: dict[str, str | None], message: st
         if text is None:
             _git(work, "rm", "-q", rel)
             continue
-        path = work / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        _write_file(work, rel, text)
         _git(work, "add", rel)
     _git(work, "commit", "-q", "-m", message)
     sha = _git(work, "rev-parse", "HEAD")
@@ -90,3 +100,39 @@ def commit_on(work: Path, branch: str, files: dict[str, str | None], message: st
     if branch != current:
         _git(work, "checkout", "-q", current)
     return sha
+
+
+EXECUTIONS_FRAGMENT = "holon-knowledge/ledger/pending/executions/I-1-x.jsonl"
+PLANS_FRAGMENT = "holon-knowledge/ledger/pending/plans/I-1-x.jsonl"
+CANONICAL_OF_FRAGMENT = {
+    EXECUTIONS_FRAGMENT: "holon-knowledge/ledger/executions.jsonl",
+    PLANS_FRAGMENT: "holon-knowledge/ledger/plans.jsonl",
+}
+
+
+def build_promoted_fragment_repos(
+    tmp_path: Path,
+    base: Mapping[str, str | bytes],
+    flow: Mapping[str, str | bytes | None],
+    target: Mapping[str, str | bytes | None],
+) -> Path:
+    work = build_flow_repos(tmp_path, base)[1]
+    commit_on(work, FLOW_BRANCH, flow, "flow appends rows")
+    commit_on(work, "main", target, "target promotes the fragments")
+    _git(work, "fetch", "-q", "origin")
+    return work
+
+
+def build_ledger_stage_repos(tmp_path: Path, path: str, base: bytes, ours: bytes, theirs: bytes) -> Path:
+    work = build_promoted_fragment_repos(tmp_path, {path: base}, {path: ours}, {path: theirs})
+    _git(work, "config", "core.autocrlf", "false")
+    return work
+
+
+def ledger_tip_state(work: Path, path: str) -> dict[str, object]:
+    refs = ("HEAD", FLOW_BRANCH, "origin/main")
+    return {
+        "checked_out": _git(work, "rev-parse", "--abbrev-ref", "HEAD"),
+        "commits": {ref: _git(work, "rev-parse", ref) for ref in refs},
+        "ledger_bytes": {ref: blob_bytes(work, f"{ref}:{path}") for ref in refs},
+    }

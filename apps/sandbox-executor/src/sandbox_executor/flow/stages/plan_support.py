@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import os
 from collections.abc import Generator, Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.budgets import (
@@ -15,6 +16,8 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.stages.stage_support import stage_success
 from sandbox_executor.launcher import env_files
 from sandbox_executor.plan_paths import plan_file_rel
+from sandbox_executor.quota_park import RECORD_TIME_FORMAT, ExhaustedRunner, park_plan, read_quota_stop
+from sandbox_executor.quota_step_down import is_stall_text, step_down_for_quota, step_down_for_stall
 
 _ROW_METRIC_KEYS = ("p_success", "entropy", "impact", "cost", "learning_value", "ev")
 _EV_INPUT_KEYS = ("p_success", "impact", "learning_value", "entropy", "cost")
@@ -55,6 +58,18 @@ def dry_run_plan_result(
         "dry_run": True,
     }
     return stage_success(context, FlowStage.PLAN, "plan", start_time, payload)
+
+
+def _next_model_rung(context: FlowContext, failure: StageResult) -> dict[str, Any] | None:
+    exhausted = ExhaustedRunner(context.agent, context.model)
+    stop = read_quota_stop(failure.error)
+    if stop is None:
+        return step_down_for_stall(context, exhausted) if is_stall_text(failure.error) else None
+    record = step_down_for_quota(context, exhausted, stop)
+    if record is None:
+        recorded_at = datetime.now(UTC).strftime(RECORD_TIME_FORMAT)
+        park_plan(failure.payload, exhausted, stop, recorded_at, context.log)
+    return record
 
 
 def _synthesize_fast_path_metrics(repo_dir: str, inputs: Mapping[str, float]) -> dict[str, float]:

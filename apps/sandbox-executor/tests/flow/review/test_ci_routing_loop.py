@@ -1,17 +1,9 @@
-import pytest
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.review import ci_noise_rerun, loop_iteration, loop_resolver_step
 from sandbox_executor.flow.review.ci_outcome import describe_ci_outcome
 
 from tests.flow.github.fake_github import checks_for
-from tests.review_fakes import install_fake_reviewers
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs, _rows
-
-
-@pytest.fixture(autouse=True)
-def _sandboxed_clean_reviewers(monkeypatch):
-    install_fake_reviewers(monkeypatch)
-
 
 _RUN_LINK = "https://github.com/o/r/actions/runs/11/job/5"
 
@@ -72,7 +64,7 @@ def _routed_loop(monkeypatch, tmp_path, statuses, steps, container=False):
             clock=lambda: now[0],
             sleep=sleep,
         )
-    reruns = [args[0] for name, args in stubs.github.calls if name in ("rerun_failed", "rerun_run")]
+    reruns = [args[0] for name, args in stubs.github.calls if name == "rerun_run"]
     return res, resolver_calls, ensemble, reruns
 
 

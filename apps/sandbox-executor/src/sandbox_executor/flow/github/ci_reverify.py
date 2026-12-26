@@ -16,6 +16,7 @@ from sandbox_executor.flow.github.ci_failure_detail import (
 )
 from sandbox_executor.flow.github.stage5_test_failure import record_stage5_test_failure
 from sandbox_executor.git import run_git
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +120,7 @@ def blocked_error(reverified: Mapping[str, Any]) -> str:
 
 
 def _gh_stdout(args: list[str], repo_dir: str, run: Callable[..., Any]) -> str:
-    proc = run(
+    proc = GitHubRateLimitWait(run)(
         ["gh", *args],
         cwd=repo_dir,
         capture_output=True,
@@ -160,6 +161,6 @@ def reverify_and_report(
             failure_record = record_stage5_test_failure(context, final_head, output)
             reverified["test_failure_record"] = failure_record
             if failure_record and failure_record.get("head_after_push"):
-                ledger_head = short_sha(failure_record["head_after_push"])
+                ledger_head = short_sha(str(failure_record["head_after_push"]))
                 reverified["report"] += f" A ledger-only commit {ledger_head} followed the verified final head."
     return reverified

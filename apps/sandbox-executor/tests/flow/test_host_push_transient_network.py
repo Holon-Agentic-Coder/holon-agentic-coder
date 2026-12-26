@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import subprocess
-import time
 
 import pytest
 from sandbox_executor.flow.host_remote import HostRemoteError, push_commit
+
+from tests.flow.sleep_patch import time_with_sleep
 
 HOST_REMOTE = "sandbox_executor.flow.host_remote"
 SOURCE_SHA = "a" * 40
@@ -22,18 +23,9 @@ TRANSIENT_NETWORK_STDERRS = (
 )
 
 
-class _ScopedTime:
-    # why: patching host_remote.time instead of time.sleep avoids leaking into subprocess, threading, and ledger locks.
-    def __init__(self, sleep):
-        self.sleep = sleep
-
-    def __getattr__(self, name):
-        return getattr(time, name)
-
-
 def _patch_host_remote_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     sleeps: list[float] = []
-    monkeypatch.setattr(f"{HOST_REMOTE}.time", _ScopedTime(sleeps.append))
+    monkeypatch.setattr(f"{HOST_REMOTE}.time", time_with_sleep(sleeps.append))
     return sleeps
 
 

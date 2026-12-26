@@ -13,10 +13,7 @@ from tests.executor_fixtures import (
     _remote_git_cmds,
     _workspace_is_mounted,  # noqa: F401
 )
-
-
-def _git(cwd: str, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+from tests.process_helpers import checked_git
 
 
 @pytest.fixture
@@ -28,37 +25,37 @@ def pre_push_repo(tmp_path: Path) -> SimpleNamespace:
     subprocess.run(["git", "init", "--bare", "-b", "main", remote_dir], check=True, capture_output=True)
     subprocess.run(["git", "init", "-b", "main", work_dir], check=True, capture_output=True)
 
-    _git(work_dir, "config", "user.email", "test@holon.com")
-    _git(work_dir, "config", "user.name", "Test User")
+    checked_git(work_dir, "config", "user.email", "test@holon.com")
+    checked_git(work_dir, "config", "user.name", "Test User")
     ledger_dir = os.path.join(work_dir, "holon-knowledge", "ledger")
     os.makedirs(ledger_dir, exist_ok=True)
     exec_file = os.path.join(ledger_dir, "executions.jsonl")
     with open(exec_file, "w", encoding="utf-8") as f:
         f.write(json.dumps({"execution_id": "E-base", "created_at": "2026-10-06T09:00:00Z"}) + "\n")
-    _git(work_dir, "add", "-A")
-    _git(work_dir, "commit", "-m", "initial commit")
-    _git(work_dir, "remote", "add", "origin", remote_dir)
-    _git(work_dir, "push", "-u", "origin", "main")
+    checked_git(work_dir, "add", "-A")
+    checked_git(work_dir, "commit", "-m", "initial commit")
+    checked_git(work_dir, "remote", "add", "origin", remote_dir)
+    checked_git(work_dir, "push", "-u", "origin", "main")
     return SimpleNamespace(root=root, remote_dir=remote_dir, work_dir=work_dir)
 
 
 def test_pre_push_sync_reconciles_ledger_only_conflicts(pre_push_repo: SimpleNamespace) -> None:
-    _git(pre_push_repo.work_dir, "checkout", "-b", "feature")
+    checked_git(pre_push_repo.work_dir, "checkout", "-b", "feature")
     ledger_file = os.path.join(pre_push_repo.work_dir, "holon-knowledge", "ledger", "executions.jsonl")
     with open(ledger_file, "a", encoding="utf-8") as f:
         f.write(json.dumps({"execution_id": "E-feature", "created_at": "2026-10-06T10:00:00Z"}) + "\n")
-    _git(pre_push_repo.work_dir, "commit", "-am", "feature commit")
+    checked_git(pre_push_repo.work_dir, "commit", "-am", "feature commit")
 
     peer_dir = os.path.join(pre_push_repo.root, "peer")
     subprocess.run(["git", "clone", pre_push_repo.remote_dir, peer_dir], check=True, capture_output=True)
-    _git(peer_dir, "config", "user.email", "peer@holon.com")
-    _git(peer_dir, "config", "user.name", "Peer User")
+    checked_git(peer_dir, "config", "user.email", "peer@holon.com")
+    checked_git(peer_dir, "config", "user.name", "Peer User")
     peer_ledger = os.path.join(peer_dir, "holon-knowledge", "ledger", "executions.jsonl")
     with open(peer_ledger, "a", encoding="utf-8") as f:
         f.write(json.dumps({"execution_id": "E-remote", "created_at": "2026-10-06T09:30:00Z"}) + "\n")
-    _git(peer_dir, "commit", "-am", "peer commit")
-    _git(peer_dir, "push", "origin", "main")
-    _git(pre_push_repo.work_dir, "fetch", "-q", "origin")
+    checked_git(peer_dir, "commit", "-am", "peer commit")
+    checked_git(peer_dir, "push", "origin", "main")
+    checked_git(pre_push_repo.work_dir, "fetch", "-q", "origin")
 
     success, msg = sync_and_reconcile_pre_push(pre_push_repo.work_dir, target_branch="main")
     assert success, f"Pre-push sync failed: {msg}"
@@ -73,35 +70,35 @@ def test_pre_push_sync_reconciles_ledger_only_conflicts(pre_push_repo: SimpleNam
 
 
 def test_pre_push_sync_aborts_loudly_on_non_ledger_conflict(pre_push_repo: SimpleNamespace) -> None:
-    _git(pre_push_repo.work_dir, "checkout", "-b", "feature-conflict")
+    checked_git(pre_push_repo.work_dir, "checkout", "-b", "feature-conflict")
     code_file = os.path.join(pre_push_repo.work_dir, "code.py")
     with open(code_file, "w", encoding="utf-8") as f:
         f.write("x = 1\n")
-    _git(pre_push_repo.work_dir, "add", "code.py")
-    _git(pre_push_repo.work_dir, "commit", "-m", "feature code")
+    checked_git(pre_push_repo.work_dir, "add", "code.py")
+    checked_git(pre_push_repo.work_dir, "commit", "-m", "feature code")
 
     peer_dir = os.path.join(pre_push_repo.root, "peer2")
     subprocess.run(["git", "clone", pre_push_repo.remote_dir, peer_dir], check=True, capture_output=True)
-    _git(peer_dir, "config", "user.email", "peer@holon.com")
-    _git(peer_dir, "config", "user.name", "Peer User")
+    checked_git(peer_dir, "config", "user.email", "peer@holon.com")
+    checked_git(peer_dir, "config", "user.name", "Peer User")
     peer_code = os.path.join(peer_dir, "code.py")
     with open(peer_code, "w", encoding="utf-8") as f:
         f.write("x = 2\n")
-    _git(peer_dir, "add", "code.py")
-    _git(peer_dir, "commit", "-m", "peer conflicting code")
-    _git(peer_dir, "push", "origin", "main")
-    _git(pre_push_repo.work_dir, "fetch", "-q", "origin")
+    checked_git(peer_dir, "add", "code.py")
+    checked_git(peer_dir, "commit", "-m", "peer conflicting code")
+    checked_git(peer_dir, "push", "origin", "main")
+    checked_git(pre_push_repo.work_dir, "fetch", "-q", "origin")
 
     success, msg = sync_and_reconcile_pre_push(pre_push_repo.work_dir, target_branch="main")
     assert not success
     assert "Non-ledger merge conflicts detected" in msg
 
-    status = _git(pre_push_repo.work_dir, "status", "--porcelain").stdout.strip()
+    status = checked_git(pre_push_repo.work_dir, "status", "--porcelain")
     assert status == ""
 
 
 def test_pre_push_sync_without_a_fetched_target_ref_is_a_no_op(pre_push_repo: SimpleNamespace) -> None:
-    _git(pre_push_repo.work_dir, "remote", "remove", "origin")
+    checked_git(pre_push_repo.work_dir, "remote", "remove", "origin")
     success, msg = sync_and_reconcile_pre_push(pre_push_repo.work_dir, target_branch="main")
     assert success
     assert msg == "Remote branch origin/main not found"
@@ -113,10 +110,10 @@ def test_pre_push_sync_never_contacts_the_remote(
 ) -> None:
     peer_dir = os.path.join(pre_push_repo.root, "peer-unfetched")
     subprocess.run(["git", "clone", pre_push_repo.remote_dir, peer_dir], check=True, capture_output=True)
-    _git(peer_dir, "config", "user.email", "peer@holon.com")
-    _git(peer_dir, "config", "user.name", "Peer User")
-    _git(peer_dir, "commit", "--allow-empty", "-m", "peer")
-    _git(peer_dir, "push", "origin", "main")
+    checked_git(peer_dir, "config", "user.email", "peer@holon.com")
+    checked_git(peer_dir, "config", "user.name", "Peer User")
+    checked_git(peer_dir, "commit", "--allow-empty", "-m", "peer")
+    checked_git(peer_dir, "push", "origin", "main")
     commands: list[list[str]] = []
     real_run_cmd = executor.run_cmd
 
@@ -132,7 +129,7 @@ def test_pre_push_sync_never_contacts_the_remote(
 
 
 def test_pre_push_sync_multi_ledger_conflicts(pre_push_repo: SimpleNamespace) -> None:
-    _git(pre_push_repo.work_dir, "checkout", "-b", "feature-multi")
+    checked_git(pre_push_repo.work_dir, "checkout", "-b", "feature-multi")
     ledger_dir = os.path.join(pre_push_repo.work_dir, "holon-knowledge", "ledger")
     plan_file = os.path.join(ledger_dir, "plans.jsonl")
     exec_file = os.path.join(ledger_dir, "executions.jsonl")
@@ -141,13 +138,13 @@ def test_pre_push_sync_multi_ledger_conflicts(pre_push_repo: SimpleNamespace) ->
         f.write(json.dumps({"plan_id": "P-feat", "created_at": "2026-10-06T10:00:00Z"}) + "\n")
     with open(exec_file, "a", encoding="utf-8") as f:
         f.write(json.dumps({"execution_id": "E-feat", "created_at": "2026-10-06T10:05:00Z"}) + "\n")
-    _git(pre_push_repo.work_dir, "add", "-A")
-    _git(pre_push_repo.work_dir, "commit", "-m", "feature multi ledger")
+    checked_git(pre_push_repo.work_dir, "add", "-A")
+    checked_git(pre_push_repo.work_dir, "commit", "-m", "feature multi ledger")
 
     peer_dir = os.path.join(pre_push_repo.root, "peer-multi")
     subprocess.run(["git", "clone", pre_push_repo.remote_dir, peer_dir], check=True, capture_output=True)
-    _git(peer_dir, "config", "user.email", "peer@holon.com")
-    _git(peer_dir, "config", "user.name", "Peer User")
+    checked_git(peer_dir, "config", "user.email", "peer@holon.com")
+    checked_git(peer_dir, "config", "user.name", "Peer User")
     peer_ledger_dir = os.path.join(peer_dir, "holon-knowledge", "ledger")
     peer_plan_file = os.path.join(peer_ledger_dir, "plans.jsonl")
     peer_exec_file = os.path.join(peer_ledger_dir, "executions.jsonl")
@@ -156,10 +153,10 @@ def test_pre_push_sync_multi_ledger_conflicts(pre_push_repo: SimpleNamespace) ->
         f.write(json.dumps({"plan_id": "P-peer", "created_at": "2026-10-06T09:30:00Z"}) + "\n")
     with open(peer_exec_file, "a", encoding="utf-8") as f:
         f.write(json.dumps({"execution_id": "E-peer", "created_at": "2026-10-06T09:35:00Z"}) + "\n")
-    _git(peer_dir, "add", "-A")
-    _git(peer_dir, "commit", "-m", "peer multi ledger")
-    _git(peer_dir, "push", "origin", "main")
-    _git(pre_push_repo.work_dir, "fetch", "-q", "origin")
+    checked_git(peer_dir, "add", "-A")
+    checked_git(peer_dir, "commit", "-m", "peer multi ledger")
+    checked_git(peer_dir, "push", "origin", "main")
+    checked_git(pre_push_repo.work_dir, "fetch", "-q", "origin")
 
     success, msg = sync_and_reconcile_pre_push(pre_push_repo.work_dir, target_branch="main")
     assert success, f"Pre-push sync failed: {msg}"

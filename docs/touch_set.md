@@ -198,24 +198,39 @@ A flow whose intent scope misses a file the change proves it needs continues on 
 execution branch and pull request. The engine widens to the file and records it; it never asks for a new intent. Three
 guards apply one rule, and each of them checks the excluded lists before it widens.
 
-### Excluded paths halt
+### Excluded paths are refused
 
 An intent excludes a path by listing it under `out_of_scope` or `reserved`. An entry is a file, a directory ending in
-`/` or a pattern, matched like a touch-set entry. No stage widens to an excluded path. Each guard halts with the same
+`/` or a pattern, matched like a touch-set entry. No stage widens to an excluded path. Each guard refuses with the same
 reason wording: `<path> matched the intent's <out_of_scope or reserved> list; excluded by the intent`. An intent without
-either list widens as if both lists were empty.
+either list widens as if both lists were empty. A decomposed child intent carries copies of its parent's `constraints`,
+`out_of_scope` and `reserved` lists at every depth, so every guard checks a child the same way as its root. A child has
+no `scope` of its own, only `root_scope`.
 
-- Stage 2: a `## Touch Set` path outside the intent scope that an excluded entry matches fails the plan stage with
-  `plan_touch_set_out_of_scope`, also when the plan or the intent records a scope expansion for it. A path the intent
-  scope itself names is not a widening and is not checked against the excluded lists. An intent without a scope is
-  checked for excluded paths only.
-- Stage 3: a changed file outside the touch set and outside the intent scope that an excluded entry matches fails the
-  stage with `failure_reason: "touch_set_widening_excluded"` on the superseding summary row. The payload lists the files
-  under `touch_set_widening_excluded` and carries no `replan_requested`, so no re-plan follows.
-- Stage 4: a resolver request for an excluded path outside the intent scope halts the review loop with
-  `resolver needs out-of-touch-set edit(s) <paths> for finding(s) <ids>: <reason>`.
+An excluded file wins over any directory or glob that covers it, whether that entry sits in `scope`, `root_scope`, the
+touch set or a recorded scope expansion. Only naming that exact file in `scope` or `root_scope` allows it. Every guard
+resolves the paths of every list and entry through one shared normalisation before it compares them: a `./` or `../`
+segment resolves to the real path, a trailing line suffix such as `:12` is dropped, a case difference counts as the same
+file when the file system treats the two names as one file, and a path that climbs above the repository root matches
+nothing.
 
-Stages 3 and 4 skip the excluded lists for a path the intent scope names, as Stage 2 does.
+- Stage 2: a `## Touch Set` entry that overlaps an excluded entry fails the plan stage with
+  `plan_touch_set_out_of_scope`, also when the plan or the intent records a scope expansion for it. An entry overlaps
+  when either covers the other, or when both are directories or patterns whose fixed leading parts nest, so a directory,
+  a glob, `**` and the file itself are all refused. Such an entry never enters the scope expansion. An intent without a
+  scope is checked for excluded paths only.
+- Stage 3: every changed file is checked, also one a touch-set directory or glob covers. A changed file that an excluded
+  entry matches fails the stage with `failure_reason: "touch_set_widening_excluded"` on the superseding summary row. The
+  payload lists the files under `touch_set_widening_excluded` and records no scope widening, so the execution is never
+  preserved and the intent's scope expansion never gains the file. The flow returns to Stage 2 within the re-plan limit;
+  the planner feedback names each file and its list, says it stays excluded, and asks for a plan that does the work
+  without changing it. The executor of every retry is told the same in its own prompt, under an `## Excluded files`
+  heading: do the work without the file, and revert any change to it that is already on the execution branch with a new
+  commit. An amended resume whose execution branch already changed an excluded file gets that instruction before its
+  first executor run. At the limit the flow halts with a message naming the files. A module budget change is still
+  refused at once, with no re-plan.
+- Stage 4: a resolver request for an excluded path that the intent scope does not name exactly halts the review loop
+  with `resolver needs out-of-touch-set edit(s) <paths> for finding(s) <ids>: <reason>`.
 
 ### Stage 3
 
@@ -250,7 +265,11 @@ the paths. The decision before the resolver runs and the decision after it use t
 
 A widening appends a plans correction row (see [Ledger rows](#ledger-rows)) that adds the paths to `touch_set`, to
 `scope_expansion` and to a `scope_widening` list with `stage: "review"` and a reason naming the finding, and the
-resolver is dispatched again. Within one run a block halts once.
+resolver is dispatched again. A further request in the same review iteration is decided under the same rule at the
+current execution head: an allowed one appends the next correction row and dispatches the resolver again, a refused one
+halts with the refusal reason. At most five widenings happen per review iteration; a request after the fifth halts with
+a reason that names the limit. The count starts again with the next iteration and with a resumed run. Within one run a
+block halts once.
 
 The correction row is committed on the `origin` head of the execution branch. Ledger commits the local execution branch
 holds ahead of `origin` (a failed Stage 4 leaves its ledger rows local) are pushed first, so the local branch

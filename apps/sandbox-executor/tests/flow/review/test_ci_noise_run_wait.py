@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.budgets import StageTimer
 from sandbox_executor.flow.github.ci_failure_detail import short_sha
 from sandbox_executor.flow.github.ci_policy import local_tests_ci_status, summarise_ci_checks
 from sandbox_executor.flow.review.ci_failure_routing import (
@@ -19,15 +21,13 @@ from sandbox_executor.flow.review.ci_failure_routing import (
 from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.ci_noise_run_wait import _await_cancelled_runs_end
+from sandbox_executor.github_rate_limit_wait import rate_limit_wait_bound
 
+from tests.flow.github.fake_github import ci_check_row
 from tests.flow.review.test_ci_noise_cancel_routing import (
     HEAD,
     NEVER_READ,
-    _cancelled,
     _ctx,
-    _failed,
-    _passed,
-    _pending,
     _SequencePipeline,
 )
 from tests.flow.review.test_ci_routing_loop import _routed_loop
@@ -35,10 +35,10 @@ from tests.review_fakes import install_fake_reviewers
 
 RUN, OTHER_RUN = "11", "12"
 SHARD_1, SHARD_2 = "test (shard 1)", "test (shard 2)"
-CANCELLED_BESIDE_RUNNING_SIBLING = [_cancelled(SHARD_1, RUN), _pending(SHARD_2, RUN)]
-CANCELLED_AFTER_SIBLING_PASSED = [_cancelled(SHARD_1, RUN), _passed(SHARD_2, RUN)]
-RERUN_IN_PROGRESS = [_pending(SHARD_1, RUN), _pending(SHARD_2, RUN)]
-RERUN_PASSED = [_passed(SHARD_1, RUN), _passed(SHARD_2, RUN)]
+CANCELLED_BESIDE_RUNNING_SIBLING = [ci_check_row(SHARD_1, RUN, "cancel"), ci_check_row(SHARD_2, RUN, "pending")]
+CANCELLED_AFTER_SIBLING_PASSED = [ci_check_row(SHARD_1, RUN, "cancel"), ci_check_row(SHARD_2, RUN, "pass")]
+RERUN_IN_PROGRESS = [ci_check_row(SHARD_1, RUN, "pending"), ci_check_row(SHARD_2, RUN, "pending")]
+RERUN_PASSED = [ci_check_row(SHARD_1, RUN, "pass"), ci_check_row(SHARD_2, RUN, "pass")]
 WAIT_BUDGET_SECONDS = 60.0
 WAITING = f"waiting for run {RUN} to end before its rerun (1 job(s) still running)."
 BUDGET_SPENT = f"run {RUN} still running after 60s (1 job(s)); attempting its rerun."
@@ -61,9 +61,8 @@ def _has_running_job_of(ci_status: dict[str, Any], run_id: str) -> bool:
 class _CreditedTimer:
     def __init__(self) -> None:
         self.credits: list[float] = []
-
-    def credit(self, seconds: float) -> None:
-        self.credits.append(seconds)
+        self.credit = self.credits.append
+        self.marking_running_outside_budget_wait = contextlib.nullcontext
 
 
 class _RunInProgressRefusingPipeline(_SequencePipeline):
@@ -126,6 +125,29 @@ def test_a_cancelled_shard_is_rerun_once_only_after_its_running_sibling_shard_fi
     assert timer.credits.count(3.0) == 1
 
 
+def test_the_running_run_end_wait_leaves_the_iteration_time_left_and_is_credited_once(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    pipeline = _RunInProgressRefusingPipeline(
+        [CANCELLED_BESIDE_RUNNING_SIBLING, CANCELLED_BESIDE_RUNNING_SIBLING, CANCELLED_AFTER_SIBLING_PASSED],
+        [RERUN_IN_PROGRESS, RERUN_PASSED],
+    )
+    timer = StageTimer("review", 600.0, clock=pipeline.clock)
+    left_while_polling: list[float | None] = []
+    observed_probe = pipeline.probe
+
+    def probe() -> dict[str, Any]:
+        left_while_polling.append(timer.remaining())
+        return observed_probe()
+
+    inputs = pipeline.inputs(iteration_timer=timer, probe_ci=probe)
+    with rate_limit_wait_bound(lambda: timer.remaining_capped(3600.0), credit_timer=timer, credits_ci_wait=True):
+        after = rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=NEVER_READ)
+    assert after.ci_green is True
+    assert left_while_polling and set(left_while_polling) == {600.0}
+    assert timer.credited_seconds == pipeline.clock.now
+    assert timer.elapsed() == 0.0
+
+
 def test_a_shard_cancelled_again_beside_its_running_sibling_waits_before_the_second_rerun(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     pipeline = _RunInProgressRefusingPipeline(
@@ -156,8 +178,11 @@ def test_a_shard_cancelled_again_beside_its_running_sibling_waits_before_the_sec
 def test_a_cancelled_run_whose_pending_sibling_is_in_another_run_is_rerun_at_once(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     pipeline = _RunInProgressRefusingPipeline(
-        [[_cancelled(SHARD_1, RUN), _pending("lint", OTHER_RUN)]],
-        [[_pending(SHARD_1, RUN), _pending("lint", OTHER_RUN)], [_passed(SHARD_1, RUN), _passed("lint", OTHER_RUN)]],
+        [[ci_check_row(SHARD_1, RUN, "cancel"), ci_check_row("lint", OTHER_RUN, "pending")]],
+        [
+            [ci_check_row(SHARD_1, RUN, "pending"), ci_check_row("lint", OTHER_RUN, "pending")],
+            [ci_check_row(SHARD_1, RUN, "pass"), ci_check_row("lint", OTHER_RUN, "pass")],
+        ],
     )
     inputs = pipeline.inputs()
     first = inspect_ci(inputs, ctx)
@@ -174,7 +199,7 @@ def test_a_sibling_that_fails_with_a_defect_during_the_wait_goes_to_the_resolver
 ) -> None:
     ctx = _ctx(tmp_path)
     pipeline = _RunInProgressRefusingPipeline(
-        [CANCELLED_BESIDE_RUNNING_SIBLING, [_cancelled(SHARD_1, RUN), _failed(SHARD_2, RUN)]]
+        [CANCELLED_BESIDE_RUNNING_SIBLING, [ci_check_row(SHARD_1, RUN, "cancel"), ci_check_row(SHARD_2, RUN, "fail")]]
     )
     inputs = pipeline.inputs()
     after = rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=NEVER_READ)
@@ -207,10 +232,10 @@ def test_a_spent_wait_budget_still_attempts_the_rerun(tmp_path: Path) -> None:
     "checks",
     [
         RERUN_PASSED,
-        [_failed(SHARD_1, RUN), _pending(SHARD_2, RUN)],
+        [ci_check_row(SHARD_1, RUN, "fail"), ci_check_row(SHARD_2, RUN, "pending")],
         CANCELLED_AFTER_SIBLING_PASSED,
-        [_cancelled(SHARD_1, RUN), _pending("lint", OTHER_RUN)],
-        [{**_cancelled(SHARD_1, RUN), "link": ""}, _pending(SHARD_2, RUN)],
+        [ci_check_row(SHARD_1, RUN, "cancel"), ci_check_row("lint", OTHER_RUN, "pending")],
+        [{**ci_check_row(SHARD_1, RUN, "cancel"), "link": ""}, ci_check_row(SHARD_2, RUN, "pending")],
     ],
     ids=[
         "green",
@@ -238,7 +263,7 @@ def test_a_probe_that_loses_the_cancelled_run_does_not_end_the_wait(tmp_path: Pa
         [
             CANCELLED_BESIDE_RUNNING_SIBLING,
             local_tests_ci_status(),
-            [_passed("lint", OTHER_RUN)],
+            [ci_check_row("lint", OTHER_RUN, "pass")],
             CANCELLED_AFTER_SIBLING_PASSED,
         ],
         [RERUN_IN_PROGRESS, RERUN_PASSED],
@@ -255,7 +280,7 @@ def test_a_probe_that_loses_the_cancelled_run_does_not_end_the_wait(tmp_path: Pa
 def test_a_wait_that_only_sees_probes_without_the_cancelled_run_keeps_the_head_red(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     pipeline = _RunInProgressRefusingPipeline(
-        [CANCELLED_BESIDE_RUNNING_SIBLING, local_tests_ci_status(), [_passed("lint", OTHER_RUN)]]
+        [CANCELLED_BESIDE_RUNNING_SIBLING, local_tests_ci_status(), [ci_check_row("lint", OTHER_RUN, "pass")]]
     )
     inputs = pipeline.inputs()
     first = inspect_ci(inputs, ctx)

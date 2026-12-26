@@ -73,6 +73,7 @@ class ReviewerResult:
     failure_reason: str | None = None
     retry_after_seconds: float | None = None
     elapsed_seconds: float | None = None
+    guard_flags: tuple[str, ...] = ()
 
     @property
     def reason(self) -> str | None:

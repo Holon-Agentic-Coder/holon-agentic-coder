@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.flow import target_sync_hooks as _hooks
-from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
@@ -110,7 +109,7 @@ def _non_conflicting_outcome(rounds: int, verdict: dict[str, Any]) -> EndOfFlowS
 def _precheck_sync(worktree: str, branch: str, target_branch: str) -> str | None:
     if _bare_branch(branch) in PROTECTED_BRANCHES:
         return f"refusing to push to protected branch '{branch}'"
-    if not _hooks._can_sync_worktree(worktree, target_branch):
+    if not _hooks._syncable_target_sha(worktree, target_branch):
         return f"fetching '{target_branch}' and '{branch}' failed"
     if _resolve_branch_ref(worktree, branch, prefer_remote=True) is None:
         return f"branch '{branch}' could not be resolved"
@@ -196,7 +195,7 @@ def finish_flow(
         why = "dry run" if context.dry_run else "push skipped" if context.skip_push else "no execution branch"
         return EndOfFlowSyncResult(clean=True, skipped=True, reason=why)
     active_seams = seams or EndOfFlowSeams()
-    branch, target_branch, rounds = str(context.execution_branch), base_branch_name(context), 0
+    branch, target_branch, rounds = str(context.execution_branch), context.target_branch, 0
     while True:
         verdict = _probe_mergeability(context, branch, target_branch, active_seams)
         if (outcome := _non_conflicting_outcome(rounds, verdict)) is not None:

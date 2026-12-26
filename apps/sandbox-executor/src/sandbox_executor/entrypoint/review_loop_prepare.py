@@ -10,6 +10,8 @@ from typing import Any
 
 from sandbox_executor.entrypoint.review_loop_commit import RunCmd, _bounded_error_context
 from sandbox_executor.entrypoint.review_verification import missing_tool_result
+from sandbox_executor.git_object_retry import run_completed_with_object_retry
+from sandbox_executor.git_retry_state import subprocess_probe
 from sandbox_executor.ledger import generate_action_id, try_append_action_record
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
@@ -20,7 +22,7 @@ from sandbox_executor.review_target import (
     is_pr_reference,
     resolve_review_target,
 )
-from sandbox_executor.worktree_head import ReattachStatus, reattach_branch
+from sandbox_executor.worktree_head import GitRunner, ReattachOutcome, ReattachStatus, read_head_state, reattach_branch
 
 
 # why: git's own error messages can carry the GitHub token when a remote URL embeds it
@@ -31,10 +33,7 @@ def run_cmd(
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     print(f"Running: {redact_command(args)}", file=sys.stderr)
-    try:
-        result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, check=False)
-    except OSError as exc:
-        result = missing_tool_result(args, exc)
+    result = run_completed_with_object_retry(args, lambda: _run_once(args, cwd, env), subprocess_probe(cwd, env))
     if result.returncode != 0 and check:
         print(f"Command failed with code {result.returncode}", file=sys.stderr)
         if result.stdout:
@@ -43,6 +42,13 @@ def run_cmd(
             print(f"Stderr:\n{redact_agent_secrets(result.stderr)}", file=sys.stderr)
         sys.exit(result.returncode)
     return result
+
+
+def _run_once(args: list[str], cwd: str | None, env: dict[str, str] | None) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        return missing_tool_result(args, exc)
 
 
 class ReviewPreparationError(RuntimeError):
@@ -87,6 +93,21 @@ def _resolve_mounted_head_sha(repo_dir: str, run_cmd_fn: RunCmd | None = None) -
     return sha
 
 
+def _git_runner(runner: RunCmd) -> GitRunner:
+    return lambda args, **kwargs: runner(["git", *args], check=kwargs.pop("check", False), **kwargs)
+
+
+def _stay_detached_at_review_head(repo_dir: str, branch: str, outcome: ReattachOutcome, git: GitRunner) -> None:
+    state = read_head_state(repo_dir, branch, git)
+    if not state.detached_at_tip:
+        raise ReviewPreparationError(
+            "validate",
+            f"mounted workspace is on a detached HEAD {state.sha[:12]} that is not the tip of '{branch}', and "
+            f"{outcome.message}",
+        )
+    print(outcome.message, file=sys.stderr)
+
+
 def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget, run_cmd_fn: RunCmd | None = None) -> None:
     runner = run_cmd_fn or run_cmd
     if not target.head_branch:
@@ -94,11 +115,11 @@ def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget, run_cmd_fn
     branch_proc = runner(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)
     current_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
     if not current_branch and not target.is_pr:
-        outcome = reattach_branch(
-            repo_dir,
-            target.head_branch,
-            run=lambda args, **kwargs: runner(["git", *args], check=kwargs.pop("check", False), **kwargs),
-        )
+        git = _git_runner(runner)
+        outcome = reattach_branch(repo_dir, target.head_branch, run=git)
+        if outcome.held_by:
+            _stay_detached_at_review_head(repo_dir, target.head_branch, outcome, git)
+            return
         if outcome.status is not ReattachStatus.REATTACHED:
             raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {outcome.message}")
         print(outcome.message, file=sys.stderr)

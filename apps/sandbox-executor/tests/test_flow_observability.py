@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import datetime
+import string
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,10 +20,13 @@ from sandbox_executor.flow_observability import (
     read_observability_rows,
     record_turn_observability,
     summarise_flow_observability,
-    utc_now_iso,
 )
+from sandbox_executor.redaction import REDACTION_MARKER
+from sandbox_executor.review_turn_trace import SCOPED_REVIEW, full_suite_refusal
 from sandbox_executor.turn_telemetry import TokenUsage
 from sandbox_executor.turns import TurnConfig, TurnResult, run_turn
+
+from tests import seeded_secrets
 
 
 class _FakeClock:
@@ -219,7 +223,7 @@ def test_codex_and_agy_stream_json_events_are_normalised() -> None:
 
 
 def test_plain_text_runner_uses_not_measured_and_never_estimates() -> None:
-    ts = utc_now_iso()
+    ts = datetime.now(UTC).isoformat()
     assert datetime.fromisoformat(ts).tzinfo is not None
     record = build_turn_record(
         SimpleNamespace(stage="review"),
@@ -320,7 +324,9 @@ def test_record_turn_observability_does_not_raise_on_io_error(tmp_path: Path) ->
     blocker = tmp_path / "file_not_dir"
     blocker.write_text("x", encoding="utf-8")
     cfg = SimpleNamespace(stage="execute", observability_log_path=blocker / "turns.jsonl")
-    record = record_turn_observability(cfg, TurnResult(returncode=0, elapsed_seconds=1.0), "", utc_now_iso())
+    record = record_turn_observability(
+        cfg, TurnResult(returncode=0, elapsed_seconds=1.0), "", datetime.now(UTC).isoformat()
+    )
     assert record["wall_seconds"] == 1.0
 
 
@@ -352,7 +358,16 @@ def test_run_turn_records_observability_jsonl_without_changing_turn_result(tmp_p
     assert row["runner"] == "claude"
     assert row["model"] == "claude-sonnet-4-6"
     assert row["wall_seconds"] == 2.5
-    assert row["tool_calls"] == [{"kind": "read", "duration_seconds": 0.2, "command": "", "files": ["x.py"]}]
+    assert row["tool_calls"] == [
+        {
+            "kind": "read",
+            "tool": "read_file",
+            "duration_seconds": 0.2,
+            "command": "",
+            "files": ["x.py"],
+            "argument_keys": ["path"],
+        }
+    ]
 
 
 def test_extract_files_and_claude_content_guard_scalars_strings_and_mappings() -> None:
@@ -468,3 +483,176 @@ def test_agy_step_index_zero_deduplicates_updates_and_does_not_collide_with_step
     assert record["tool_calls"][0]["duration_seconds"] == 0.4
     assert record["tool_calls"][1]["files"] == ["a.py"]
     assert record["tool_calls"][2]["files"] == ["b.py"]
+
+
+def _recorded_calls(*events: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+    stdout = "\n".join(json.dumps(event) for event in events)
+    record = build_turn_record(TurnConfig(), TurnResult(0), stdout, "2026-12-25T00:00:00Z")
+    return tuple(record["tool_calls"])
+
+
+def _bash_event(command: str) -> dict[str, Any]:
+    block = {"type": "tool_use", "id": "call-1", "name": "Bash", "input": {"command": command}}
+    return {"type": "assistant", "session_id": "s-1", "message": {"content": [block]}}
+
+
+def _secret() -> str:
+    rng = seeded_secrets.generator("flow-observability:multi-line-command")
+    return "".join(rng.choice(string.ascii_letters) for _ in range(24))
+
+
+def test_an_antigravity_run_command_yields_its_command_with_the_newline_and_is_refused() -> None:
+    command = "cd apps/x\nuv run task test"
+    step = {"step_index": 3, "step_type": "tool", "tool_name": "run_command", "state": "DONE"}
+    tool_info = {"name": "run_command", "parameters": {"cmd": command}}
+    calls = _recorded_calls({"event": "step_update", "step_update": {**step, "tool_info": tool_info}})
+    assert [call["command"] for call in calls] == [command]
+    reason = full_suite_refusal([TurnResult(0, tool_calls=calls)])
+    assert reason is not None and reason.startswith(SCOPED_REVIEW)
+
+
+def test_a_claude_bash_command_keeps_its_newline() -> None:
+    command = "cd apps/x\nuv run pytest tests/test_a.py"
+    assert [call["command"] for call in _recorded_calls(_bash_event(command))] == [command]
+
+
+def test_a_secret_on_the_line_after_its_flag_or_in_a_second_line_assignment_is_redacted() -> None:
+    secret = _secret()
+    calls = _recorded_calls(
+        _bash_event(f"deploy --auth-token\n{secret}\nAPI_TOKEN={secret} uv run pytest tests/test_a.py")
+    )
+    recorded = calls[0]["command"]
+    assert secret not in recorded
+    assert recorded.split("\n")[1] == REDACTION_MARKER and REDACTION_MARKER in recorded.split("\n")[2]
+    assert secret not in (full_suite_refusal([TurnResult(0, tool_calls=calls)]) or "")
+
+
+def test_a_nameless_tool_use_whose_arguments_carry_a_name_stays_nameless_and_is_refused() -> None:
+    block = {"type": "tool_use", "id": "call-1", "input": {"name": "Read", "command": "uv run task test"}}
+    calls = _recorded_calls({"type": "assistant", "session_id": "s-1", "message": {"content": [block]}})
+    assert [call["tool"] for call in calls] == [""]
+    reason = full_suite_refusal([TurnResult(0, tool_calls=calls)])
+    assert reason is not None and reason.startswith(SCOPED_REVIEW)
+
+
+def test_agy_turn_record_keeps_redacted_event_shapes_and_round_trips(tmp_path: Path) -> None:
+    secret = _secret()
+    command = f"API_TOKEN={secret} uv run pytest tests/test_a.py"
+    file_path = "src/private_module.py"
+    free_text = "private model response output"
+    lines = [
+        json.dumps({"event": "init", "session_id": "s-agy-1"}),
+        json.dumps(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 1,
+                    "step_type": "tool",
+                    "tool_name": "read_file",
+                    "state": "DONE",
+                    "tool_info": {
+                        "name": "read_file",
+                        "parameters": {"Path": file_path, "StartLine": 10, "EndLine": 30},
+                    },
+                },
+            }
+        ),
+        json.dumps(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 2,
+                    "step_type": "tool",
+                    "tool_name": "run_command",
+                    "state": "DONE",
+                    "output": free_text,
+                    "tool_info": {
+                        "name": "run_command",
+                        "parameters": {"CommandLine": command, "conversation_id": "conv-42"},
+                    },
+                },
+            }
+        ),
+        json.dumps({"event": "result", "result": {"status": "OK", "response": free_text}}),
+    ]
+    log_path = tmp_path / "turns.jsonl"
+    legacy_row = {
+        "timestamp_utc": "2026-12-20T00:00:00Z",
+        "stage": "plan",
+        "runner": "agy",
+        "model": "gemini-4",
+        "model_wait_seconds": 1.0,
+        "tokens_in": 10,
+        "tokens_out": 5,
+        "tool_calls": [],
+        "edits": [],
+        "test_runs": [],
+        "idle_seconds": 0.5,
+        "wall_seconds": 1.5,
+    }
+    log_path.write_text(json.dumps(legacy_row) + "\n", encoding="utf-8")
+
+    cfg = SimpleNamespace(stage="execute", observability_log_path=log_path)
+    record = record_turn_observability(
+        cfg,
+        TurnResult(returncode=0, elapsed_seconds=2.0),
+        "\n".join(lines),
+        "2026-12-26T00:00:00Z",
+        cmd=["agy", "--model", "gemini-4"],
+    )
+    assert [(s["event"], s["step_type"], s["tool_name"]) for s in record["event_shapes"]] == [
+        ("init", "", ""),
+        ("step_update", "tool", "read_file"),
+        ("step_update", "tool", "run_command"),
+        ("result", "", ""),
+    ]
+    assert record["event_shapes"][1]["shape"]["step_update"]["tool_info"]["parameters"] == {
+        "Path": "str",
+        "StartLine": "int",
+        "EndLine": "int",
+    }
+    assert record["event_shapes"][2]["shape"]["step_update"]["tool_info"]["parameters"] == {
+        "CommandLine": "str",
+        "conversation_id": "str",
+    }
+    shapes_json = json.dumps(record["event_shapes"])
+    for forbidden in (secret, command, file_path, free_text):
+        assert forbidden not in shapes_json
+
+    rows = read_observability_rows(log_path)
+    assert len(rows) == 2
+    assert "event_shapes" not in rows[0]
+    assert rows[1]["event_shapes"] == record["event_shapes"]
+    summary = summarise_flow_observability(rows)
+    assert summary["stages"]["plan"]["turns"] == 1
+    assert summary["stages"]["execute"]["turns"] == 1
+
+
+def test_non_agy_runners_and_plain_text_omit_event_shapes() -> None:
+    claude_stdout = json.dumps(
+        {
+            "type": "assistant",
+            "message": {
+                "model": "claude-sonnet-4-6",
+                "content": [{"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "a.py"}}],
+            },
+        }
+    )
+    codex_stdout = json.dumps(
+        {
+            "type": "item.completed",
+            "item": {"type": "command_execution", "command": "git status", "exit_code": 0, "duration_seconds": 0.1},
+        }
+    )
+    claude_rec = build_turn_record(
+        SimpleNamespace(stage="execute"), TurnResult(0, elapsed_seconds=1.0), claude_stdout, "2026-12-26T00:00:00Z"
+    )
+    codex_rec = build_turn_record(
+        SimpleNamespace(stage="execute"), TurnResult(0, elapsed_seconds=1.0), codex_stdout, "2026-12-26T00:00:00Z"
+    )
+    plain_rec = build_turn_record(
+        SimpleNamespace(stage="execute"), TurnResult(0, elapsed_seconds=1.0), "plain text\n", "2026-12-26T00:00:00Z"
+    )
+    assert "event_shapes" not in claude_rec
+    assert "event_shapes" not in codex_rec
+    assert "event_shapes" not in plain_rec

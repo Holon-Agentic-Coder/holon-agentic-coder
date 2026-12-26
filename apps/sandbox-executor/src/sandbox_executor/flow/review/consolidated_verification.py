@@ -4,9 +4,13 @@ import logging
 import os
 import re
 import subprocess
+import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from typing import Any
 
+from sandbox_executor.flow.review.head_test_evidence import TestMeasurement
+from sandbox_executor.flow.test_evidence import _TEST_MODES
 from sandbox_executor.redaction import redact_command
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.test_slots import full_suite_slot
@@ -15,6 +19,9 @@ logger = logging.getLogger(__name__)
 
 _LINT_COMMAND = ("uv", "run", "task", "lint")
 _TEST_COMMAND = ("uv", "run", "task", "test")
+_TARGETED_STEP = "targeted tests"
+_NOT_MEASURED_REASON = "tests not measured"
+_FULL_MODE = _TEST_MODES[1]
 _LOCK_FILE = "uv.lock"
 _FROZEN_ENV_NAME = "UV_FROZEN"
 _ADDOPTS_ENV_NAME = "PYTEST_ADDOPTS"
@@ -34,17 +41,22 @@ class _ConsolidatedTreeVerdict:
     tests_passed: bool
     step: str = ""
     output_tail: str = ""
+    tests_measured: bool = True
+    # why: the measured test run is excluded from equality, so two verdicts with the same outcome stay equal.
+    test_mode: str = field(default="", compare=False)
+    test_seconds: float | None = field(default=None, compare=False)
+
+    def reported_test_run(self) -> dict[str, Any]:
+        if not self.test_mode:
+            return {}
+        reported: dict[str, Any] = {"test_mode": self.test_mode, "test_seconds": self.test_seconds}
+        if not self.tests_measured:
+            reported["test_run_error"] = _NOT_MEASURED_REASON
+        return reported
 
 
 _TreeVerifier = Callable[[str], _ConsolidatedTreeVerdict]
-
-
-def _passed_verdict() -> _ConsolidatedTreeVerdict:
-    return _ConsolidatedTreeVerdict(True, True)
-
-
-def _failed_verdict(step: str, output: str | None) -> _ConsolidatedTreeVerdict:
-    return _ConsolidatedTreeVerdict(False, False, step, bounded_output_tail(output))
+_TreeMeasure = Callable[[str], TestMeasurement]
 
 
 def _frozen_env(cwd: str) -> dict[str, str]:
@@ -87,19 +99,41 @@ def _run_in_tree(args: Sequence[str], cwd: str, env: Mapping[str, str]) -> subpr
         return _missing_tool_result(args, exc)
 
 
-def _command_output(result: subprocess.CompletedProcess[str]) -> str:
-    return "\n".join(part for part in (result.stderr, result.stdout) if part)
+def _failed_verdict_of(command: Sequence[str], result: subprocess.CompletedProcess[str]) -> _ConsolidatedTreeVerdict:
+    output = "\n".join(part for part in (result.stderr, result.stdout) if part)
+    return _ConsolidatedTreeVerdict(False, False, " ".join(command), bounded_output_tail(output))
 
 
 _runner: _TreeRunner = _run_in_tree
 
 
-def _verify_consolidated_tree(worktree: str) -> _ConsolidatedTreeVerdict:
+def _failed_lint(worktree: str) -> _ConsolidatedTreeVerdict | None:
     lint = _runner(_LINT_COMMAND, cwd=worktree, env=_frozen_env(worktree))
-    if lint.returncode != 0:
-        return _failed_verdict(" ".join(_LINT_COMMAND), _command_output(lint))
+    return _failed_verdict_of(_LINT_COMMAND, lint) if lint.returncode != 0 else None
+
+
+def _verify_targeted_tree(measure: _TreeMeasure, worktree: str) -> _ConsolidatedTreeVerdict:
+    if (failed := _failed_lint(worktree)) is not None:
+        return failed
+    # why: the targeted measurement takes no full-suite slot and never starts the full-suite command.
+    measurement = measure(worktree)
+    # why: no selected test is not a failure, so the fixes still consolidate; the verdict says it measured nothing.
+    verdict = _ConsolidatedTreeVerdict(True, True, tests_measured=measurement.rate is not None)
+    if measurement.exit_code != 0 or (measurement.rate is not None and measurement.rate < 1.0):
+        detail = measurement.run_error or measurement.output_excerpt or ""
+        verdict = _ConsolidatedTreeVerdict(False, False, _TARGETED_STEP, bounded_output_tail(detail))
+    return replace(verdict, test_mode=measurement.mode, test_seconds=measurement.seconds)
+
+
+def _verify_consolidated_tree(worktree: str) -> _ConsolidatedTreeVerdict:
+    if (failed := _failed_lint(worktree)) is not None:
+        return failed
+    test_env = _short_summary_env(_frozen_env(worktree))
     with full_suite_slot(worktree):
-        tests = _runner(_TEST_COMMAND, cwd=worktree, env=_short_summary_env(_frozen_env(worktree)))
-    if tests.returncode != 0:
-        return _failed_verdict(" ".join(_TEST_COMMAND), _command_output(tests))
-    return _passed_verdict()
+        started = time.monotonic()
+        tests = _runner(_TEST_COMMAND, cwd=worktree, env=test_env)
+        seconds = time.monotonic() - started
+    verdict = (
+        _failed_verdict_of(_TEST_COMMAND, tests) if tests.returncode != 0 else _ConsolidatedTreeVerdict(True, True)
+    )
+    return replace(verdict, test_mode=_FULL_MODE, test_seconds=seconds)

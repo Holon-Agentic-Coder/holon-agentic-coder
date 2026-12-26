@@ -158,13 +158,15 @@ def _fast_probe(inputs: CiInspectionInputs) -> CiInspection:
     )
 
 
-def _require_unit_job(ci_status: dict[str, Any], context: FlowContext, local_unmeasured: bool) -> bool:
+def _require_unit_job(
+    ci_status: dict[str, Any], context: FlowContext, local_unmeasured: bool, head_sha: str | None = None
+) -> bool:
     if local_unmeasured:
         return True
     return (
-        context.targeted_execute_tests
+        (context.targeted_execute_tests or context.targeted_review_tests)
         and ci_status.get("test_source") == TEST_SOURCE_CI_HEAD
-        and not _stage_3_ran_full_suite(context)
+        and not _stage_3_ran_full_suite(context, head_sha=head_sha)
     )
 
 
@@ -181,12 +183,13 @@ def _post_review_gate(
     tests_failed, unmeasured, local_unmeasured = _probe_test_evidence(
         inputs, ci_status, dry_run=False, blocked=False, unmeasured_blocks=True
     )
+    head_sha = current_decision(context).head
     if _apply_unit_step_gate(
         inputs,
         ci_status,
-        current_decision(context).head,
+        head_sha,
         unmeasured_blocks=True,
-        require_unit_job=_require_unit_job(ci_status, context, local_unmeasured),
+        require_unit_job=_require_unit_job(ci_status, context, local_unmeasured, head_sha=head_sha),
     ):
         unmeasured = True
     ci_green, ci_finding = gate_ci_flags(ci_status, tests_failed)
@@ -242,10 +245,12 @@ def _record_ci_wait_timing(context: FlowContext, waited: CiWaitResult) -> None:
     )
 
 
-def _stage_3_ran_full_suite(context: FlowContext) -> bool:
+def _stage_3_ran_full_suite(context: FlowContext, *, head_sha: str | None = None) -> bool:
     exec_result = context.stage_results.get("execute")
     payload = (exec_result.payload if exec_result else None) or {}
     if not isinstance(payload, dict):
+        return False
+    if head_sha and payload.get("head_sha") != head_sha:
         return False
     return (
         _recorded_test_pass_rate(payload.get("test_pass_rate")) is not None

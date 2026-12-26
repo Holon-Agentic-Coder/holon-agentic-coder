@@ -133,7 +133,9 @@ def _earlier_head_unit_step_passed(repo_dir: str, head_sha: str, github: Any) ->
         return False
     ancestors = [line.strip() for line in rev_list.stdout.splitlines() if line.strip()][1:]
     for ancestor in ancestors:
-        diff = run_git(["diff", "--name-only", f"{ancestor}..{head_sha}", "--"], cwd=repo_dir, check=False)
+        diff = run_git(
+            ["diff", "--name-only", "--no-renames", f"{ancestor}..{head_sha}", "--"], cwd=repo_dir, check=False
+        )
         if diff.returncode != 0:
             return False
         changed = [line.strip() for line in diff.stdout.splitlines() if line.strip()]

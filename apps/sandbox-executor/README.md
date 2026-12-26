@@ -270,16 +270,17 @@ stage independently (passing both switches for one stage is refused):
 | `--targeted-execute-tests` | `--full-execute-tests` | 3 (execute) | Pre-check, measurement, failure loop, codemod fast path and merge-conflict verification.            |
 | `--targeted-review-tests`  | `--full-review-tests`  | 4 (review)  | Resolver verification, review test gate, consolidated verification and merge-conflict verification. |
 
-In targeted mode, the planner prompt omits full-suite steps, the executor prompt rewrites any full-suite step in an
-existing or amended plan before the agent reads it, and the agent prompt of each stage asks for targeted tests only. The
-flow log names each stage's mode (`targeted` or `full`) and its source (`default`, `switch` or `checkpoint`). The
-execute, review and resolver test results record `test_mode` (`targeted` or `full`) and `test_seconds` in both modes; a
-review iteration ledger row carries the two fields only for a targeted iteration, so a row without them is a full-suite
-iteration. An empty selection or a passing targeted run without merge-request CI is recorded as "not measured": it is
-never a pass and never falls back to the full suite, and the review loop halts before approval; pass
-`--full-review-tests` when no pull request CI is available. A review with `--full-review-tests` never accepts a targeted
-Stage 3 result as its test evidence: it takes merge-request CI or runs the full suite itself. A resume keeps the mode
-recorded in the checkpoint (pre-change checkpoints without the fields stay in full mode) unless a switch overrides it.
+In targeted mode, the planner prompt omits full-suite steps, plan text reaches the executor and conflict-resolver agents
+unchanged, the agent prompt of each stage states that the full suite is not run, and the scoped pytest guard plugin
+refuses any full-suite test command with a message naming the targeted command. The flow log names each stage's mode
+(`targeted` or `full`) and its source (`default`, `switch` or `checkpoint`). The execute, review and resolver test
+results record `test_mode` (`targeted` or `full`) and `test_seconds` in both modes; a review iteration ledger row
+carries the two fields only for a targeted iteration, so a row without them is a full-suite iteration. An empty
+selection or a passing targeted run without merge-request CI is recorded as "not measured": it is never a pass and never
+falls back to the full suite, and the review loop halts before approval; pass `--full-review-tests` when no pull request
+CI is available. A review with `--full-review-tests` never accepts a targeted Stage 3 result as its test evidence: it
+takes merge-request CI or runs the full suite itself. A resume keeps the mode recorded in the checkpoint (pre-change
+checkpoints without the fields stay in full mode) unless a switch overrides it.
 
 `--background-test-measurement` (off by default) moves the execute stage's full test suite off the critical path. Stage
 3 still runs its impacted-test pre-check, self-check and codemod path, but records its result as not yet measured

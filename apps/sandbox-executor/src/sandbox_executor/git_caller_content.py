@@ -168,11 +168,8 @@ def _expand_sparse_dirs(
     head_dir_trees: dict[str, tuple[int, str]] = {}
     if before_head:
         dir_names = [path.rstrip("/") for path in sorted(sparse_dirs)]
-        parsed = _parse_ls_tree(
-            read_listing(
-                read, global_options, ("ls-tree", "--full-tree", "--full-name", "-d", "-z", before_head, "--", *dir_names)
-            )
-        )
+        query = ("ls-tree", "--full-tree", "--full-name", "-d", "-z", before_head, "--", *dir_names)
+        parsed = _parse_ls_tree(read_listing(read, global_options, query))
         if parsed is None:
             return None
         head_dir_trees = parsed

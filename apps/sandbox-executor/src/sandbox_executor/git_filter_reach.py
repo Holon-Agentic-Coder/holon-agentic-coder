@@ -165,9 +165,14 @@ def filter_could_run(
     if not touched:
         return False
     check_paths = [os.path.join(places.way_up_to_the_work_tree, path) for path in sorted(touched)]
-    for start in range(0, len(check_paths), _CHECK_ATTR_BATCH_SIZE):
-        batch = check_paths[start : start + _CHECK_ATTR_BATCH_SIZE]
-        listing = read_listing(read_after_failure, split.global_options, (*_CHECK_ATTR_READ, *batch))
-        if _matches_configured_filter(listing, len(batch), configured_filters):
-            return True
-    return False
+    return any(
+        _matches_configured_filter(
+            read_listing(read_after_failure, split.global_options, (*_CHECK_ATTR_READ, *batch)),
+            len(batch),
+            configured_filters,
+        )
+        for batch in (
+            check_paths[start : start + _CHECK_ATTR_BATCH_SIZE]
+            for start in range(0, len(check_paths), _CHECK_ATTR_BATCH_SIZE)
+        )
+    )

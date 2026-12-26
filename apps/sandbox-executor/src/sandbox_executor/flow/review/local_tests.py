@@ -43,7 +43,7 @@ from sandbox_executor.flow.review.background_code_state import git_head
 from sandbox_executor.flow.review.background_flaky_rerun import background_failure_loop, judge_flaky, judged_flaky_ids
 from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, measurement_output
 from sandbox_executor.flow.review.background_stage_lifetime import ensure_stage_measurement, full_run_required
-from sandbox_executor.flow.review.background_suite_run import _measure_background_suite
+from sandbox_executor.flow.review.background_suite_run import _measure_background_suite, _SuiteRunHooks
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_RESOLVER_EVIDENCE,
@@ -95,7 +95,8 @@ run_measurement: Callable[..., TestMeasurement] = _measure_with_short_summary
 
 def background_suite() -> background_run.BackgroundSuite:
     wait = background_run.suite_wait_bound(configured_timeout())
-    measure = functools.partial(_measure_background_suite, run_task=run_test_task)
+    hooks = _SuiteRunHooks(run_test_task, recorded_failures, TestMeasurement)
+    measure = functools.partial(_measure_background_suite, hooks=hooks)
     return background_run.BackgroundSuite(
         measure, ShortSummaryRunner, TestMeasurement, wait, run_in_process_group, recorded_failures
     )

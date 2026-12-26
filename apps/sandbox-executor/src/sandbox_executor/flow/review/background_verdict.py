@@ -170,3 +170,52 @@ def _same_run(row: Mapping[str, Any], facts: _Facts) -> bool:
         return False
     values = (recorded.rate, recorded.failed, recorded.errored, recorded.exit_code)
     return values == (facts.rate, facts.failed, facts.errored, facts.exit_code)
+
+
+def _record_counts_match(measurement: Any, outcomes: Mapping[str, str]) -> bool:
+    values = list(outcomes.values())
+    rec_counts = (values.count("passed"), values.count("failed"), values.count("error"))
+    return rec_counts == (measurement.passed, measurement.failed, measurement.errored)
+
+
+def _record_failures_reason(measurement: Any, record: Any, recorded_failure_ids: tuple[str, ...]) -> str | None:
+    rec_failing = {nodeid for nodeid, outcome in record.outcomes.items() if outcome in ("failed", "error")}
+    if measurement.exit_code == _PASS_EXIT_CODE and (rec_failing or recorded_failure_ids):
+        return "the runner record or output reports failures despite exit code 0"
+    if measurement.exit_code == _FAILED_RUN_EXIT_CODE and (
+        not rec_failing or not (set(recorded_failure_ids) <= rec_failing)
+    ):
+        return "the runner record failures disagree with the test output"
+    return None
+
+
+def _record_incomplete_reason(
+    measurement: Any,
+    record: Any,
+    recorded_failure_ids: tuple[str, ...],
+    extra_summary_disagreement: bool = False,
+) -> str | None:
+    if measurement.run_error:
+        return None
+    if record is None:
+        return "the background runner record is missing or invalid"
+    checks = (
+        (record.tampered, "the background runner record was tampered with"),
+        (extra_summary_disagreement, "the background test output has conflicting summary lines"),
+        (
+            not record.collected or set(record.collected) != set(record.outcomes),
+            "not every collected test has an outcome in the runner record",
+        ),
+        (
+            type(record.session_status) is not int or record.session_status != measurement.exit_code,
+            "the runner record status disagrees with the process exit code",
+        ),
+        (
+            not _record_counts_match(measurement, record.outcomes),
+            "the runner record counts disagree with the test summary",
+        ),
+    )
+    for broken, reason in checks:
+        if broken:
+            return reason
+    return _record_failures_reason(measurement, record, recorded_failure_ids)

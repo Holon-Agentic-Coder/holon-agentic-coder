@@ -119,7 +119,9 @@ def limit_stop_in_error_text(text: str, now: datetime, *, established_only: bool
 
 
 def strip_quoted_spans(text: str) -> str:
-    return _QUOTED_SPAN_RE.sub("", text or "")
+    if not text:
+        return ""
+    return _QUOTED_SPAN_RE.sub("", text)
 
 
 def limit_stop_of_turn(

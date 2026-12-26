@@ -13,7 +13,7 @@ from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
 from sandbox_executor.flow.review.resolver import ResolverOutcome
-from sandbox_executor.flow.review.streaming_consolidation import _Issue, _consolidated_message
+from sandbox_executor.flow.review.streaming_consolidation import _consolidated_message, _Issue
 from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
@@ -228,7 +228,13 @@ def test_consolidated_message_excludes_open_finding_ids() -> None:
             reviewers=("r",),
         ),
         FindingRow(
-            id="FIND-2", severity="critical", path="src/a.py", line=2, summary="two", recommendation="r2", reviewers=("r",)
+            id="FIND-2",
+            severity="critical",
+            path="src/a.py",
+            line=2,
+            summary="two",
+            recommendation="r2",
+            reviewers=("r",),
         ),
     )
     issue = _Issue("review:src/a.py", rows)

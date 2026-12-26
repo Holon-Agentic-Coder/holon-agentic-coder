@@ -32,11 +32,9 @@ def reconcile_unlanded_patches(
     landed_keys: Sequence[str],
     existing_drops: Sequence[_DroppedPatch],
     finding_ids_by_key: Mapping[str, tuple[str, ...]],
-    fallback_reason: str,
-    fallback_detail: str,
-    *,
-    fallback_check: str = "",
+    fallback: tuple[str, str],
 ) -> list[_DroppedPatch]:
+    fallback_reason, fallback_detail = fallback
     landed = set(landed_keys)
     recorded = {drop.issue_key for drop in existing_drops}
     reconciled = list(existing_drops)
@@ -49,7 +47,6 @@ def reconcile_unlanded_patches(
                 finding_ids_by_key.get(key, ()),
                 fallback_reason,
                 fallback_detail,
-                check=fallback_check,
             )
         )
         recorded.add(key)
@@ -110,7 +107,7 @@ def _combined_tree_verifier(context: FlowContext, issues: Sequence[Any]) -> _Com
         rerun = local_tests.run_failing_ids(extra_ids, env, worktree)
         if rerun.passed:
             return verdict
-        return _merge_extra_rerun(verdict, bounded_output_tail(rerun.output), rerun.seconds)
+        return _merge_extra_rerun(verdict, bounded_output_tail(rerun.output), rerun.seconds or 0.0)
 
     return verify_combined
 

@@ -23,8 +23,8 @@ from sandbox_executor.flow.review.records import _SEVERITY_RANK
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_drop_reason
 from sandbox_executor.flow.review.streaming_landing import (
-    _CombinedVerifier,
     _combined_tree_verifier,
+    _CombinedVerifier,
     reconcile_unlanded_patches,
 )
 from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
@@ -289,6 +289,30 @@ def _build_consolidation_request(
     )
 
 
+def _consolidate_in_worktree(
+    request: _ConsolidationRequest,
+    worktree: str,
+    expected: str,
+    verify: _TreeVerifier | None,
+    drops: list[_DroppedPatch],
+) -> tuple[str, tuple[str, ...], str | None, tuple[str, str]]:
+    applied, apply_drops = _apply_selective_patches(worktree, request.patches, request.finding_ids_by_key)
+    drops.extend(apply_drops)
+    if not applied or not run_git(["status", "--porcelain"], cwd=worktree).stdout.strip():
+        fallback = ("empty", "patch produced no diff")
+        err = _format_drop_reason(drops[0]) if drops else fallback[1]
+        return expected, (), err, fallback
+    new_sha, candidate_keys, verify_drops, verify_err = _commit_and_verify(request, worktree, expected, applied, verify)
+    drops.extend(verify_drops)
+    if verify_err is not None or not candidate_keys:
+        return expected, (), verify_err, ("failed_verification", verify_err or "verification failed")
+    advanced, advance_err = _advance_for_consolidation(request, expected, new_sha)
+    if not advanced:
+        detail = advance_err or "branch ahead"
+        return expected, (), detail, ("branch_ahead", detail)
+    return new_sha, candidate_keys, None, ("consolidation_error", "")
+
+
 def _consolidate_with_verification(
     request: _ConsolidationRequest, verify: _TreeVerifier | None
 ) -> tuple[str, tuple[str, ...], str | None]:
@@ -298,7 +322,7 @@ def _consolidate_with_verification(
         err = f"base '{base_sha}' is not a commit of '{repo_dir}'"
         _append_drops(
             request.drops,
-            reconcile_unlanded_patches(input_keys, (), (), request.finding_ids_by_key, "consolidation_error", err),
+            reconcile_unlanded_patches(input_keys, (), (), request.finding_ids_by_key, ("consolidation_error", err)),
         )
         return base_sha, (), err
     expected = run_git(["rev-parse", "--verify", f"{base_sha}^{{commit}}"], cwd=repo_dir).stdout.strip()
@@ -307,33 +331,17 @@ def _consolidate_with_verification(
     root, worktree = tempfile.mkdtemp(prefix="holon-stream-merge-"), ""
     drops: list[_DroppedPatch] = []
     landed_keys: tuple[str, ...] = ()
-    fallback_reason, fallback_detail = "consolidation_error", "consolidation failed"
+    fallback = ("consolidation_error", "consolidation failed")
     try:
         worktree = _create_worktree(repo_dir, expected, root, "consolidate")
-        applied, drops = _apply_selective_patches(worktree, request.patches, request.finding_ids_by_key)
-        if not applied or not run_git(["status", "--porcelain"], cwd=worktree).stdout.strip():
-            fallback_reason, fallback_detail = "empty", "patch produced no diff"
-            return expected, (), _format_drop_reason(drops[0]) if drops else fallback_detail
-        new_sha, candidate_keys, verify_drops, verify_err = _commit_and_verify(
-            request, worktree, expected, applied, verify
-        )
-        drops.extend(verify_drops)
-        if verify_err is not None or not candidate_keys:
-            fallback_reason, fallback_detail = "failed_verification", verify_err or "verification failed"
-            return expected, (), verify_err
-        advanced, advance_err = _advance_for_consolidation(request, expected, new_sha)
-        if not advanced:
-            fallback_reason, fallback_detail = "branch_ahead", advance_err or "branch ahead"
-            return expected, (), fallback_detail
-        landed_keys = candidate_keys
-        return new_sha, landed_keys, None
+        sha, landed_keys, err, fallback = _consolidate_in_worktree(request, worktree, expected, verify, drops)
+        return sha, landed_keys, err
     except _CONSOLIDATION_FAILURES as exc:
-        fallback_reason, fallback_detail = "consolidation_error", redact_agent_secrets(str(exc))
-        return expected, (), fallback_detail
+        detail = redact_agent_secrets(str(exc))
+        fallback = ("consolidation_error", detail)
+        return expected, (), detail
     finally:
-        reconciled = reconcile_unlanded_patches(
-            input_keys, landed_keys, drops, request.finding_ids_by_key, fallback_reason, fallback_detail
-        )
+        reconciled = reconcile_unlanded_patches(input_keys, landed_keys, drops, request.finding_ids_by_key, fallback)
         _append_drops(request.drops, reconciled)
         if worktree:
             _remove_worktree(repo_dir, worktree)

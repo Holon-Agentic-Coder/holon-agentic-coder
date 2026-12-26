@@ -46,18 +46,13 @@ def _make_coordinator(
     repo: Path,
     base_sha: str,
     resolver_fn: Callable[..., Any],
-    *,
-    verify_fn: Callable[[str], _ConsolidatedTreeVerdict] | None = None,
-    single_verify_fn: Callable[[str, str], _ConsolidatedTreeVerdict] | None = None,
-    combined_verify_fn: Callable[[str, tuple[str, ...]], _ConsolidatedTreeVerdict] | None = None,
-    targeted_review_tests: bool = True,
-    exec_file: str = "",
+    **options: Any,
 ) -> tuple[_StreamingCoordinator, FlowContext]:
     ctx = FlowContext(
         repo_dir=str(repo),
         target_worktree=str(repo),
         execution_branch=_BRANCH,
-        targeted_review_tests=targeted_review_tests,
+        targeted_review_tests=options.get("targeted_review_tests", True),
     )
     ci_inputs = CiInspectionInputs(
         repo_dir=str(repo),
@@ -82,10 +77,10 @@ def _make_coordinator(
         ci_inputs=ci_inputs,
         run_resolver_fn=resolver_fn,
         push_fn=lambda *_a: (True, None),
-        verify_fn=verify_fn,
-        single_verify_fn=single_verify_fn,
-        combined_verify_fn=combined_verify_fn,
-        exec_file=exec_file,
+        verify_fn=options.get("verify_fn"),
+        single_verify_fn=options.get("single_verify_fn"),
+        combined_verify_fn=options.get("combined_verify_fn"),
+        exec_file=options.get("exec_file", ""),
         review_target=_BRANCH,
     )
     return _StreamingCoordinator(cfg), ctx
@@ -139,7 +134,9 @@ def test_r1_case_a_patch_one_breaks_test_selected_only_by_patch_two_drops_patch_
     def fake_measure(tree: str, **kwargs: Any) -> TestMeasurement:
         _changed, named = kwargs["targeted"]
         if "b.py" in named and "BAD" in (Path(tree) / "a.py").read_text(encoding="utf-8"):
-            return TestMeasurement(0.0, 0, 1, 0, 1, None, "FAILED tests/test_b.py::test_b", mode="targeted", seconds=0.1)
+            return TestMeasurement(
+                0.0, 0, 1, 0, 1, None, "FAILED tests/test_b.py::test_b", mode="targeted", seconds=0.1
+            )
         return TestMeasurement(1.0, 1, 0, 0, 0, None, "", mode="targeted", seconds=0.1)
 
     def fake_rerun(ids: tuple[str, ...], _env: Any, cwd: str) -> RerunResult:
@@ -185,7 +182,9 @@ def test_r1_case_b_patch_two_edits_other_file_rejected_tree_never_pushed(
     def fake_measure(tree: str, **kwargs: Any) -> TestMeasurement:
         _changed, named = kwargs["targeted"]
         if "b.py" in named and "BAD" in (Path(tree) / "a.py").read_text(encoding="utf-8"):
-            return TestMeasurement(0.0, 0, 1, 0, 1, None, "FAILED tests/test_b.py::test_b", mode="targeted", seconds=0.1)
+            return TestMeasurement(
+                0.0, 0, 1, 0, 1, None, "FAILED tests/test_b.py::test_b", mode="targeted", seconds=0.1
+            )
         return TestMeasurement(1.0, 1, 0, 0, 0, None, "", mode="targeted", seconds=0.1)
 
     def fake_rerun(ids: tuple[str, ...], _env: Any, cwd: str) -> RerunResult:
@@ -376,9 +375,7 @@ def test_r1_without_targeted_switch_drops_all_patches_with_check_named(tmp_path:
 
 
 @pytest.mark.parametrize("bad_key", ["review:b.py", "review:c.py"])
-def test_r3_dirty_tracked_and_untracked_files_from_verifier_never_enter_commit(
-    tmp_path: Path, bad_key: str
-) -> None:
+def test_r3_dirty_tracked_and_untracked_files_from_verifier_never_enter_commit(tmp_path: Path, bad_key: str) -> None:
     repo, base_sha = _init_repo(tmp_path, {"a.py": "A = 1\n", "b.py": "B = 1\n", "c.py": "C = 1\n", "t.txt": "clean\n"})
     seen_clean: list[bool] = []
 
@@ -474,7 +471,13 @@ def test_r4_verifier_exception_after_conflict_reconciles_both_conflict_and_excep
         sha = run_git(["rev-parse", "HEAD"], cwd=worktree).stdout.strip()
         disps = tuple(
             FindingDisposition(
-                id=r.id, severity=r.severity, path=r.path, line=r.line, summary=r.summary, disposition="applied", commit_sha=sha
+                id=r.id,
+                severity=r.severity,
+                path=r.path,
+                line=r.line,
+                summary=r.summary,
+                disposition="applied",
+                commit_sha=sha,
             )
             for r in findings
         )

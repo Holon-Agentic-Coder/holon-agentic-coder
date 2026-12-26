@@ -73,9 +73,7 @@ def _first_failure_message(ctx: _SingleTryContext, fallback: str | None) -> str:
     return fallback or "all single-patch tries failed verification"
 
 
-def _base_tree_baseline(
-    ctx: _SingleTryContext, base_snapshot: str, round_failed_ids: set[str]
-) -> frozenset[str]:
+def _base_tree_baseline(ctx: _SingleTryContext, base_snapshot: str, round_failed_ids: set[str]) -> frozenset[str]:
     if ctx.combined_verify is None:
         return frozenset()
     restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
@@ -155,6 +153,32 @@ def _finalize_accepted_commit(
     return new_sha, keys, tuple(drops), None, verdict
 
 
+def _verify_and_isolate_combined(
+    ctx: _SingleTryContext,
+    accepted: Sequence[tuple[str, str]],
+    drops: list[_DroppedPatch],
+    base_failed_ids: frozenset[str],
+    round_failed_ids: set[str],
+) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
+    assert ctx.combined_verify is not None
+    iso = _IsolationContext(
+        ctx.worktree, ctx.expected, ctx.finding_ids_by_key, ctx.combined_verify, ctx.message_for, base_failed_ids
+    )
+    final_verdict, final_snap, kept, conflict_drops = verify_subset_tree(iso, accepted, round_failed_ids)
+    drops.extend(conflict_drops)
+    if final_verdict is None:
+        return ctx.expected, (), tuple(drops), _first_failure_message(ctx, None), None
+    if final_verdict.lint_passed and final_verdict.tests_passed:
+        return _finalize_accepted_commit(ctx, kept, final_snap, drops, final_verdict)
+    surviving, surv_snap, iso_drops, surv_verdict = isolate_combined_culprits(
+        iso, kept, final_verdict, round_failed_ids
+    )
+    drops.extend(iso_drops)
+    if not surviving or surv_verdict is None:
+        return ctx.expected, (), tuple(drops), _first_failure_message(ctx, None), None
+    return _finalize_accepted_commit(ctx, surviving, surv_snap, drops, surv_verdict)
+
+
 def _try_patches_singly(
     ctx: _SingleTryContext,
     applied_patches: Sequence[tuple[str, str]],
@@ -162,7 +186,12 @@ def _try_patches_singly(
     run_git(["reset", "--hard", ctx.expected], cwd=ctx.worktree)
     run_git(["clean", "-fd"], cwd=ctx.worktree, check=False)
     base_snapshot = run_git(["rev-parse", "HEAD^{tree}"], cwd=ctx.worktree).stdout.strip()
-    if ctx.combined_verify is not None and ctx.initial_verdict is not None and has_unreadable_test_failure(ctx.initial_verdict):
+    unreadable_initial = (
+        ctx.combined_verify is not None
+        and ctx.initial_verdict is not None
+        and has_unreadable_test_failure(ctx.initial_verdict)
+    )
+    if unreadable_initial and ctx.initial_verdict is not None:
         unreadable_drops = tuple(
             _DroppedPatch(
                 key,
@@ -189,17 +218,4 @@ def _try_patches_singly(
         if not kept:
             return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
         return _finalize_accepted_commit(ctx, kept, snapshot, drops, _merged_single_verdict(accepted_verdicts))
-    iso = _IsolationContext(
-        ctx.worktree, ctx.expected, ctx.finding_ids_by_key, ctx.combined_verify, ctx.message_for, base_failed_ids
-    )
-    final_verdict, final_snap, kept, conflict_drops = verify_subset_tree(iso, accepted, round_failed_ids)
-    drops.extend(conflict_drops)
-    if final_verdict is None:
-        return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
-    if final_verdict.lint_passed and final_verdict.tests_passed:
-        return _finalize_accepted_commit(ctx, kept, final_snap, drops, final_verdict)
-    surviving, surv_snap, iso_drops, surv_verdict = isolate_combined_culprits(iso, kept, final_verdict, round_failed_ids)
-    drops.extend(iso_drops)
-    if not surviving or surv_verdict is None:
-        return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
-    return _finalize_accepted_commit(ctx, surviving, surv_snap, drops, surv_verdict)
+    return _verify_and_isolate_combined(ctx, accepted, drops, base_failed_ids, round_failed_ids)

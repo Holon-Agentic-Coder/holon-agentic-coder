@@ -15,10 +15,6 @@ from sandbox_executor.touch_set import normalise_touch_path
 PARTIAL_ISOLATION_REASON_PREFIX = "mixed applied and open"
 
 
-def _distinct_finding_paths(dispositions: Sequence[FindingDisposition]) -> tuple[str, ...]:
-    return tuple(sorted({normalise_touch_path(d.path) for d in dispositions if d.path}))
-
-
 def _shared_applied_open_paths(dispositions: Sequence[FindingDisposition]) -> tuple[str, ...]:
     applied = {normalise_touch_path(d.path) for d in dispositions if d.disposition == "applied" and d.path}
     opened = {normalise_touch_path(d.path) for d in dispositions if d.disposition == "open" and d.path}
@@ -98,19 +94,12 @@ def _isolate_single_file_mixed(
     return updated, False, None
 
 
-def isolate_partial_file_edits(
+def _isolate_multi_file_shared(
     repo_dir: str,
     pre_resolver_head: str | None,
     dispositions: tuple[FindingDisposition, ...],
     run_cmd: RunCmd,
 ) -> tuple[tuple[FindingDisposition, ...], bool, str | None]:
-    has_applied = any(d.disposition == "applied" for d in dispositions)
-    has_open = any(d.disposition == "open" for d in dispositions)
-    if not (has_applied and has_open):
-        return dispositions, True, None
-    distinct_paths = _distinct_finding_paths(dispositions)
-    if len(distinct_paths) == 1:
-        return _isolate_single_file_mixed(repo_dir, pre_resolver_head, dispositions, distinct_paths[0], run_cmd)
     shared = _shared_applied_open_paths(dispositions)
     if not shared:
         return dispositions, True, None
@@ -130,6 +119,20 @@ def isolate_partial_file_edits(
     if restore.returncode != 0:
         detail = status_failure_detail(restore, "git checkout failed")
         return updated, False, f"Resolver partial-edit isolation failed: {detail}"
-    if not any(d.disposition == "applied" for d in updated):
-        return updated, False, None
-    return updated, True, None
+    return updated, any(d.disposition == "applied" for d in updated), None
+
+
+def isolate_partial_file_edits(
+    repo_dir: str,
+    pre_resolver_head: str | None,
+    dispositions: tuple[FindingDisposition, ...],
+    run_cmd: RunCmd,
+) -> tuple[tuple[FindingDisposition, ...], bool, str | None]:
+    has_applied = any(d.disposition == "applied" for d in dispositions)
+    has_open = any(d.disposition == "open" for d in dispositions)
+    if not (has_applied and has_open):
+        return dispositions, True, None
+    distinct_paths = tuple(sorted({normalise_touch_path(d.path) for d in dispositions if d.path}))
+    if len(distinct_paths) == 1:
+        return _isolate_single_file_mixed(repo_dir, pre_resolver_head, dispositions, distinct_paths[0], run_cmd)
+    return _isolate_multi_file_shared(repo_dir, pre_resolver_head, dispositions, run_cmd)

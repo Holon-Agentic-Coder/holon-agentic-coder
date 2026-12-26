@@ -22,7 +22,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     TEST_MODE_TARGETED,
     ReviewTestRun,
 )
-from sandbox_executor.entrypoint.test_failure_classify import FailureClass, RerunResult
+from sandbox_executor.entrypoint.test_failure_classify import FailureClass
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained

@@ -136,10 +136,18 @@ def test_review_local_test_path_blocks_on_strict_failure_comparison(tmp_path: Pa
     repo = _feature_repo(tmp_path)
     test_id = "tests/test_a.py::test_alpha"
     same_rec = RunRecords(
-        1, 1, 0, 0, (TestFailureRecord(*expected_record_key(test_id), "failed", "call", "expected 1, got 2", "", "", ""),)
+        1,
+        1,
+        0,
+        0,
+        (TestFailureRecord(*expected_record_key(test_id), "failed", "call", "expected 1, got 2", "", "", ""),),
     )
     base_rec = RunRecords(
-        1, 1, 0, 0, (TestFailureRecord(*expected_record_key(test_id), "failed", "call", "expected 1, got 3", "", "", ""),)
+        1,
+        1,
+        0,
+        0,
+        (TestFailureRecord(*expected_record_key(test_id), "failed", "call", "expected 1, got 3", "", "", ""),),
     )
     diagnosis = Diagnosis(
         FailureClass.PRE_EXISTING,

@@ -16,7 +16,8 @@ _SUMMARY_FOOTER = re.compile(r"^=*\s*(?P<body>[^=\n]+?\bin\s+\d+(?:\.\d+)?s(?:\s
 _FAILED_COUNT = re.compile(r"\b(\d+)\s+failed\b")
 _ERROR_COUNT = re.compile(r"\b(\d+)\s+errors?\b")
 _FATAL_MARKER = re.compile(
-    r"(?:^INTERNALERROR>|\bno tests ran\b|!+\s*(?:Interrupted|Exit)\b|_pytest\.outcomes\.Exit|^={3,}\s+ERRORS\s+={3,}$)",
+    r"(?:^INTERNALERROR>|\bno tests ran\b|!+\s*(?:Interrupted|Exit)\b"
+    r"|_pytest\.outcomes\.Exit|^={3,}\s+ERRORS\s+={3,}$)",
     re.MULTILINE,
 )
 _COLLECTION_ERROR = re.compile(r"^ERROR\s+collecting\b", re.MULTILINE)

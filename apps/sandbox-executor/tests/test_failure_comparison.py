@@ -35,18 +35,18 @@ class _FakeRerun:
     records: RunRecords | None = None
 
 
-def _record(
-    node_id: str,
-    *,
-    outcome: str = "failed",
-    phase: str = "call",
-    message: str = "AssertionError: boom",
-    text: str = "assert False",
-    system_out: str = "",
-    system_err: str = "",
-) -> TestFailureRecord:
+def _record(node_id: str, **overrides: str) -> TestFailureRecord:
     classname, name = expected_record_key(node_id)
-    return TestFailureRecord(classname, name, outcome, phase, message, text, system_out, system_err)
+    return TestFailureRecord(
+        classname,
+        name,
+        overrides.get("outcome", "failed"),
+        overrides.get("phase", "call"),
+        overrides.get("message", "AssertionError: boom"),
+        overrides.get("text", "assert False"),
+        overrides.get("system_out", ""),
+        overrides.get("system_err", ""),
+    )
 
 
 def _run_records(*records: TestFailureRecord, errors: int = 0, skipped: int = 0) -> RunRecords:
@@ -121,9 +121,7 @@ def test_expected_record_key_matches_real_pytest_junitxml(tmp_path: Path) -> Non
         "tests/sub/test_keys.py::TestGroup::test_param[with space]",
     )
 
-    def session(
-        argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]
-    ) -> subprocess.CompletedProcess[str]:
+    def session(argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
 
     env = {**frozen_env(cwd=str(tmp_path)), "UV_PROJECT_ENVIRONMENT": sys.prefix}
@@ -169,19 +167,22 @@ def test_extract_failing_ids_ignores_error_log_lines_and_keeps_over_fifty() -> N
     [
         (
             1,
-            "=== short test summary info ===\nFAILED tests/test_a.py::test_one - AssertionError\n=== 1 failed in 0.1s ===",
+            "=== short test summary info ===\nFAILED tests/test_a.py::test_one - AssertionError\n"
+            "=== 1 failed in 0.1s ===",
             ("tests/test_a.py::test_one",),
             True,
         ),
         (
             2,
-            "=== short test summary info ===\nFAILED tests/test_a.py::test_one - AssertionError\n=== 1 failed in 0.1s ===",
+            "=== short test summary info ===\nFAILED tests/test_a.py::test_one - AssertionError\n"
+            "=== 1 failed in 0.1s ===",
             ("tests/test_a.py::test_one",),
             False,
         ),
         (
             1,
-            "!!! Exit: stop !!!\n=== short test summary info ===\nFAILED tests/test_a.py::test_one\n=== 1 failed in 0.1s ===",
+            "!!! Exit: stop !!!\n=== short test summary info ===\nFAILED tests/test_a.py::test_one\n"
+            "=== 1 failed in 0.1s ===",
             ("tests/test_a.py::test_one",),
             False,
         ),
@@ -234,7 +235,9 @@ def test_records_match_base_replaces_only_checkout_root_and_blocks_all_other_dif
     base_rec = _record(
         node_id,
         message="AssertionError: missing /tmp/holon-test-base-123/docs/a.md",
-        text="File /tmp/holon-test-base-123/tests/test_a.py\nAssertionError: missing /tmp/holon-test-base-123/docs/a.md",
+        text=(
+            "File /tmp/holon-test-base-123/tests/test_a.py\nAssertionError: missing /tmp/holon-test-base-123/docs/a.md"
+        ),
         system_out="checked /tmp/holon-test-base-123/docs/a.md\n",
     )
     same = _FakeRerun(passed=False, root="/work/repo", records=_run_records(same_rec))
@@ -271,11 +274,15 @@ def test_records_match_base_blocks_errors_missing_records_non_one_exit_and_renam
     ok_run = _FakeRerun(passed=False, exit_code=1, root="/work/repo", records=_run_records(ok_rec))
 
     assert not records_match_base((node_id,), ok_run, _FakeRerun(passed=False, exit_code=1, records=None))
-    assert not records_match_base((node_id,), ok_run, _FakeRerun(passed=False, exit_code=2, records=_run_records(ok_rec)))
+    assert not records_match_base(
+        (node_id,), ok_run, _FakeRerun(passed=False, exit_code=2, records=_run_records(ok_rec))
+    )
     assert not records_match_base(
         (node_id,),
         ok_run,
-        _FakeRerun(passed=False, exit_code=1, records=_run_records(_record(node_id, outcome="error", phase="setup"), errors=1)),
+        _FakeRerun(
+            passed=False, exit_code=1, records=_run_records(_record(node_id, outcome="error", phase="setup"), errors=1)
+        ),
     )
     assert not records_match_base(
         (node_id,),

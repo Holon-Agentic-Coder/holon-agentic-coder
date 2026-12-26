@@ -126,14 +126,18 @@ def _case_records(case: ET.Element) -> list[TestFailureRecord]:
 def parse_junit_records(xml_path: str) -> RunRecords | None:
     try:
         root = ET.parse(xml_path).getroot()
-        suites = list(root.findall("testsuite")) if root.tag == "testsuites" else [root] if root.tag == "testsuite" else []
+        suites = (
+            list(root.findall("testsuite")) if root.tag == "testsuites" else [root] if root.tag == "testsuite" else []
+        )
         if not suites:
             return None
         tests = sum(int(suite.attrib.get("tests", "0")) for suite in suites)
         failures = sum(int(suite.attrib.get("failures", "0")) for suite in suites)
         errors = sum(int(suite.attrib.get("errors", "0")) for suite in suites)
         skipped = sum(int(suite.attrib.get("skipped", "0")) for suite in suites)
-        records = tuple(record for suite in suites for case in suite.findall("testcase") for record in _case_records(case))
+        records = tuple(
+            record for suite in suites for case in suite.findall("testcase") for record in _case_records(case)
+        )
         return RunRecords(tests=tests, failures=failures, errors=errors, skipped=skipped, records=records)
     except (OSError, ET.ParseError, ValueError):
         return None

@@ -122,7 +122,9 @@ def test_pre_existing_only_failure_clears_the_gate(tmp_path: Path, monkeypatch, 
     caplog.set_level(logging.INFO, logger=review_loop.logger.name)
     repo = _init_repo(tmp_path)
     same = _rerun([(PRE_EXISTING_ID, f"AssertionError: boom in {repo}/docs/a.md")], root=str(repo))
-    base = _rerun([(PRE_EXISTING_ID, "AssertionError: boom in /tmp/holon-test-base-1/docs/a.md")], root="/tmp/holon-test-base-1")
+    base = _rerun(
+        [(PRE_EXISTING_ID, "AssertionError: boom in /tmp/holon-test-base-1/docs/a.md")], root="/tmp/holon-test-base-1"
+    )
     recorded = _install_loop(monkeypatch, same_env=same, base=base)
     serial_calls = _install_serial_rerun_spy(monkeypatch)
     _install_test_output(monkeypatch, same.output)
@@ -258,7 +260,9 @@ def test_differing_relative_paths_and_digits_block(tmp_path: Path, monkeypatch) 
     _install_serial_rerun_spy(monkeypatch)
 
     same_path = _rerun([(PRE_EXISTING_ID, f"AssertionError: bad {repo}/docs/new.md")], root=str(repo))
-    base_path = _rerun([(PRE_EXISTING_ID, "AssertionError: bad /tmp/holon-test-base-1/docs/old.md")], root="/tmp/holon-test-base-1")
+    base_path = _rerun(
+        [(PRE_EXISTING_ID, "AssertionError: bad /tmp/holon-test-base-1/docs/old.md")], root="/tmp/holon-test-base-1"
+    )
     _install_loop(monkeypatch, same_env=same_path, base=base_path)
     assert not resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(same_path.output)).cleared
 

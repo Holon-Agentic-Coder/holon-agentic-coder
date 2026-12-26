@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _WORKER_CRASH = re.compile(r"worker '(gw\d+)' crashed while running '([^']+)'")
+_XDIST_PARALLEL = re.compile(r"(?:\[gw\d+\]|\b\d+\s+workers\s+\[)")
 
 
 @dataclass(frozen=True)
@@ -149,9 +150,21 @@ def _pre_existing_refusal(
         return None
     if not all_failed or not set(all_failed) <= set(outcome.failing_ids):
         return "not all failing tests were compared"
-    return pre_existing_refusal_reason(
-        repo_dir, target_ref, outcome.classification, all_failed, outcome.diagnosis
-    )
+    return pre_existing_refusal_reason(repo_dir, target_ref, outcome.classification, all_failed, outcome.diagnosis)
+
+
+def _flaky_serial_fallback(repo_dir: str, outcome: LoopOutcome, verdict: ResolverTestVerdict) -> ResolverTestVerdict:
+    rerun = _bounded_rerun(repo_dir, outcome.failing_ids)
+    runs = (*verdict.test_runs, *_serial_rerun_entries(rerun))
+    note = _classification_note(outcome)
+    if _rerun_cleared(rerun):
+        return ResolverTestVerdict(
+            True,
+            f"{note} Serial rerun passed: {_format_failure_names(outcome.failing_ids)}.",
+            with_failure_verdict(runs, cleared=outcome.failing_ids),
+        )
+    failed_note = " ".join(part for part in (verdict.note, _failed_again_note(rerun, outcome.failing_ids)) if part)
+    return ResolverTestVerdict(False, failed_note, with_failure_verdict(runs, refused=outcome.failing_ids))
 
 
 def _loop_verdict(
@@ -211,7 +224,16 @@ def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str], selection:
             test_runs=with_failure_verdict(_serial_rerun_entries(crash_rerun), refused=failed),
         )
     outcome, target_ref = diagnosed
-    return _loop_verdict(repo_dir, outcome, crash_rerun, failed, target_ref)
+    verdict = _loop_verdict(repo_dir, outcome, crash_rerun, failed, target_ref)
+    # why: parallel xdist failures must not be cleared by a serial rerun fallback, which hides parallel-only races.
+    if (
+        not verdict.cleared
+        and outcome.classification == FailureClass.FLAKY
+        and crash_rerun is None
+        and _XDIST_PARALLEL.search(_ANSI.sub("", output)) is None
+    ):
+        return _flaky_serial_fallback(repo_dir, outcome, verdict)
+    return verdict
 
 
 def resolver_test_verdict(

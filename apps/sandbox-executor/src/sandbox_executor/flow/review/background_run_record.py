@@ -97,7 +97,8 @@ class _RecordPlugin:
         if self._is_worker:
             return
         nodeid = report.nodeid
-        wasxfail = bool(getattr(report, "wasxfail", None))
+        # why: pytest sets wasxfail to the empty string for @pytest.mark.xfail without a reason.
+        wasxfail = getattr(report, "wasxfail", None) is not None
         updated = _outcome_for_report(report.when, report.outcome, wasxfail, self._outcomes.get(nodeid))
         if updated is not None:
             self._outcomes[nodeid] = updated

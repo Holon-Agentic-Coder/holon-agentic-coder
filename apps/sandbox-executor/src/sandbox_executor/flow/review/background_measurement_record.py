@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,16 +9,16 @@ from sandbox_executor.calibration_outcome import latest_summary_row
 from sandbox_executor.calibration_rows import is_execution_row
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.background_code_state import git_head, same_code_state
+from sandbox_executor.flow.review.background_run_state import (
+    _UNREADABLE_RECORD,
+    _read_run_state,
+    _worktree_background_events,
+)
 from sandbox_executor.flow.review.background_verdict import (
     _FAILED_RERUN,
     _FAILED_RERUN_IDS,
     _FAILED_RERUN_OF,
     _PASSED_WITH_FLAKY,
-    _RERUN_CATEGORY,
-    _RERUN_FAILED,
-    _RERUN_PASSED,
-    _RERUN_STARTED,
-    _ROW_FAILED,
     _ROW_PASSED,
     _commit_verdict,
     _completed_failure,
@@ -53,6 +52,7 @@ _LINK_KEYS = (
     "test_measurement_id",
     "test_failing_ids",
     "test_outcome",
+    "test_run_error",
     "flaky_test_ids",
     "flaky_of",
     _FAILED_RERUN_IDS,
@@ -145,24 +145,19 @@ class ReusableRow:
     rerun_failed_ids: tuple[str, ...] = ()
 
 
-def _worktree_rerun_events(context: FlowContext, commit: str) -> list[dict[str, Any]]:
-    execution_id = execution_id_of(context.execution_branch or "")
-    if not execution_id:
-        return []
-    ledger = os.path.join(context.target_worktree, *_EXECUTIONS_LEDGER_REL)
-    return [
-        row
-        for row in read_merged_rows(ledger)
-        if row.get("entry_type") == "action"
-        and row.get("category") == _RERUN_CATEGORY
-        and str(row.get("execution_id") or "") == execution_id
-        and row.get("head_sha") == commit
-    ]
+def _commit_run_state(context: FlowContext, commit: str) -> str | None:
+    state = _read_run_state(context.target_worktree)
+    if state is None or not commit:
+        return None
+    if state["commit"] == _UNREADABLE_RECORD or same_code_state(context.target_worktree, state["commit"], commit):
+        return state["state"]
+    return None
 
 
 def reusable_row(context: FlowContext, commit: str) -> ReusableRow | None:
     rows = recorded_background_rows(context, commit)
-    decision = _commit_verdict(rows, _worktree_rerun_events(context, commit))
+    events = _worktree_background_events(context, commit)
+    decision = _commit_verdict(rows, events, _commit_run_state(context, commit), commit)
     return ReusableRow(dict(decision.row), decision.flaky_ids, decision.rerun_failed_ids) if decision else None
 
 
@@ -174,7 +169,8 @@ def background_suite_deferred(context: FlowContext) -> bool:
         return marker == BACKGROUND_PENDING
     commit = str(latest_row.get("head_sha") or "")
     commit_rows = [row for row in rows if row.get("test_measurement") == BACKGROUND and row.get("head_sha") == commit]
-    decision = _commit_verdict(commit_rows, _worktree_rerun_events(context, commit))
+    events = _worktree_background_events(context, commit)
+    decision = _commit_verdict(commit_rows, events, _commit_run_state(context, commit), commit)
     return decision is None or not decision.passed
 
 
@@ -190,6 +186,8 @@ def _measured_test_fields(measurement: Any) -> dict[str, Any]:
     }
     if measurement.seconds is not None:
         fields["test_seconds"] = round(measurement.seconds, _SECONDS_DECIMALS)
+    if measurement.run_error:
+        fields["test_run_error"] = measurement.run_error
     return fields
 
 
@@ -201,9 +199,12 @@ def _ledger_revision(row: dict[str, Any]) -> int:
 
 
 def _failure_fields(result: BackgroundResult) -> dict[str, Any]:
-    if not result.complete_failure:
-        return {}
-    return {"test_measurement_id": uuid.uuid4().hex, "test_failing_ids": list(result.failing_ids)}
+    fields: dict[str, Any] = {}
+    if result.complete_failure:
+        fields["test_measurement_id"] = uuid.uuid4().hex
+    if result.complete_failure or result.failing_ids:
+        fields["test_failing_ids"] = list(result.failing_ids)
+    return fields
 
 
 def background_summary_row(prior_row: dict[str, Any], result: BackgroundResult, now: str) -> dict[str, Any]:
@@ -271,42 +272,6 @@ def _append_execution_row(context: FlowContext, row: dict[str, Any]) -> bool:
     )
 
 
-def _append_rerun_event(context: FlowContext, commit: str, action: str, payload: Mapping[str, Any]) -> bool:
-    rows = recorded_background_rows(context, commit)
-    failed_row = latest_summary_row([row for row in rows if _row_class(row) == _ROW_FAILED and _measurement_id(row)])
-    if failed_row is None:
-        return False
-    base = {
-        "entry_type": "action",
-        "action_id": f"ACT-BGRR-{uuid.uuid4().hex[:12]}",
-        "execution_id": execution_id_of(context.execution_branch or ""),
-        "category": _RERUN_CATEGORY,
-        "action": action,
-        "target": commit,
-        "head_sha": commit,
-        "rerun_of": failed_row["test_measurement_id"],
-        "created_at": utc_now_z(),
-    }
-    return _append_execution_row(context, {**base, **payload})
-
-
-def _record_rerun_started(context: FlowContext, commit: str, rerun_id: str, failing_ids: tuple[str, ...]) -> bool:
-    payload = {"outcome": "pending", "rerun_id": rerun_id, "rerun_test_ids": list(failing_ids)}
-    return _append_rerun_event(context, commit, _RERUN_STARTED, payload)
-
-
-def _record_rerun_finished(context: FlowContext, commit: str, rerun_id: str, detail: Mapping[str, Any]) -> bool:
-    not_passed = list(detail.get("not_passed") or ())
-    payload = {
-        "outcome": "failure" if not_passed else "success",
-        "rerun_id": rerun_id,
-        "rerun_test_ids": list(detail.get("failing_ids") or ()),
-        "rerun_not_passed_ids": not_passed,
-        "rerun_outcome": str(detail.get("outcome") or "unknown"),
-    }
-    return _append_rerun_event(context, commit, _RERUN_FAILED if not_passed else _RERUN_PASSED, payload)
-
-
 def _record_rerun_outcome(context: FlowContext, result: BackgroundResult) -> None:
     context.log(f"[Review Loop] Background test measurement of {result.commit[:7]}: {result.outcome()}.")
     rows = recorded_background_rows(context, result.commit)
@@ -319,7 +284,7 @@ def _record_rerun_outcome(context: FlowContext, result: BackgroundResult) -> Non
             return
         _append_execution_row(context, _failed_rerun_row(failed_row, result, utc_now_z()))
         return
-    events = _worktree_rerun_events(context, result.commit)
+    events = _worktree_background_events(context, result.commit)
     if _failed_rerun_ids(failed_row, rows, events) or _passed(_row_facts(failed_row, rows, events)):
         return
     _append_execution_row(context, flaky_summary_row(failed_row, result, utc_now_z()))
@@ -330,8 +295,7 @@ def record_background_result(context: FlowContext, result: BackgroundResult) -> 
         _record_rerun_outcome(context, result)
         return
     _report_timings(context, result)
-    # why: an unfinished run measured nothing, so the Stage 3 row stays the honest "not yet measured" record.
-    if result.blocks or _already_recorded(context, result):
+    if _already_recorded(context, result):
         return
     if _superseded(context, result):
         context.log(f"[Review Loop] No row for the superseded code state of {result.commit[:7]}.")

@@ -260,3 +260,117 @@ def test_engine_review_loop_forwards_run_acceptance_check_fn_to_run_review_loop(
     _run_engine_review_loop(context, github=_fake_github(repo, criteria), run_acceptance_check_fn=_fake_check)
 
     assert captured["run_acceptance_check_fn"] is _fake_check
+
+
+def test_drop_stale_unmet_resolves_head_from_resolved_target_when_reviewed_head_missing() -> None:
+    from sandbox_executor.acceptance_contract import UNMET
+    from sandbox_executor.flow.review.acceptance_check import drop_stale_unmet
+    from sandbox_executor.review_report import FindingRow
+
+    record = acceptance_record("old-head", ["Add feature"], [CriterionVerdict("Add feature", UNMET, "no")])
+    state = SimpleNamespace(
+        acceptance_record=record,
+        acceptance_unmet=(("Add feature", "no"),),
+        resolved_target=SimpleNamespace(head_sha="new-head"),
+        carried_rows=[
+            FindingRow("ACC-001-1", "important", "", None, (), "Acceptance criterion unmet: Add feature", "fix"),
+            FindingRow("R1-F1", "important", "feature.py", 1, (1,), "Other finding", "fix"),
+        ],
+    )
+
+    drop_stale_unmet(state)
+
+    assert state.acceptance_unmet == ()
+    assert [row.id for row in state.carried_rows] == ["R1-F1"]
+
+
+def test_resume_drops_stale_carried_acceptance_findings_before_pre_pass(tmp_path: Path) -> None:
+    from sandbox_executor.acceptance_contract import UNMET
+
+    from tests.flow.review.test_acceptance_check import AdvancingClock, _issue_cli
+    from tests.review_fakes import FakeEnsemble, with_clean_peers
+    from tests.review_loop_stubs import _LoopStubs
+
+    repo, old_head = _init_repo(tmp_path)
+    (repo / "feature.py").write_text("y = 3\n", encoding="utf-8")
+    _git(repo, "add", "feature.py")
+    _git(repo, "commit", "-q", "-m", "new head")
+
+    criteria = ["Add `feature.py`"]
+    prior_record = acceptance_record(old_head, criteria, [CriterionVerdict(criteria[0], UNMET, "missing value")])
+    context = _approved_context(repo, old_head, record=prior_record, iterations_done=1, max_iterations=2)
+    context.stage_results["review"].status = StageStatus.FAILED
+    context.stage_results["review"].payload["consensus"]["approved"] = False
+    context.carried_review_findings = [
+        {
+            "id": "ACC-001-1",
+            "severity": "important",
+            "path": "",
+            "line": None,
+            "reviewers": [],
+            "summary": f"Acceptance criterion unmet: {criteria[0]}",
+            "recommendation": "fix it",
+        },
+        {
+            "id": "R1-F1",
+            "severity": "important",
+            "path": "feature.py",
+            "line": 1,
+            "reviewers": [1],
+            "summary": "Check edge case",
+            "recommendation": "handle it",
+        },
+    ]
+    resolver_batches: list[list[str]] = []
+
+    def _resolver(*, findings: Any, **_kwargs: Any) -> dict[str, Any]:
+        resolver_batches.append([f.id for f in findings])
+        return {
+            "dispositions": [
+                {
+                    "id": f.id,
+                    "severity": f.severity,
+                    "path": f.path,
+                    "line": f.line,
+                    "summary": f.summary,
+                    "disposition": "rejected",
+                    "rejection_reason": "inaccurate",
+                    "evidence": "feature.py:1",
+                }
+                for f in findings
+            ],
+            "pushed": False,
+        }
+
+    timing = AdvancingClock()
+
+    def _check(_ctx: FlowContext, target: Any, asked: list[str], _base: str) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "head_sha": target.head_sha,
+            "verdicts": [
+                {"criterion": c, "verdict": MET, "reason": "present in diff", "evidence": ["feature.py"]} for c in asked
+            ],
+        }
+
+    stubs = _LoopStubs()
+    stubs.github.available = True
+    stubs.github.cli = _issue_cli(f"## Acceptance\n- [ ] {criteria[0]}\n")
+    with stubs:
+        result = run_review_loop(
+            context,
+            target="feature",
+            max_iterations=1,
+            auto_pr=False,
+            skip_post=True,
+            run_ensemble_fn=FakeEnsemble(lambda _size: with_clean_peers([])),
+            run_resolver_fn=_resolver,
+            run_acceptance_check_fn=_check,
+            clock=timing.clock,
+            sleep=timing.sleep,
+            ci_wait_budget=30.0,
+        )
+
+    assert resolver_batches == [["R1-F1"]]
+    assert result["approved"] is True
+    assert result["consensus"][ACCEPTANCE_RECORD_KEY]["head_sha"] != old_head

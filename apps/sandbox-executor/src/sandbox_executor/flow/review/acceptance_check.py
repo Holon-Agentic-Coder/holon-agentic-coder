@@ -232,7 +232,9 @@ def clear_unmet_on_new_head(state: loop_state._ReviewLoopState) -> None:
 
 
 def drop_stale_unmet(state: loop_state._ReviewLoopState) -> None:
-    record, head = state.acceptance_record, state.reviewed_head_sha
+    record = state.acceptance_record
+    target = getattr(state, "resolved_target", None)
+    head = getattr(state, "reviewed_head_sha", None) or (target.head_sha if target is not None else None)
     if record is None or not head or head in (record.get("head_sha"), record.get(COVERS_HEAD_KEY)):
         return
     clear_unmet_on_new_head(state)

@@ -257,6 +257,7 @@ def run_review_loop(  # noqa: PLR0913
         return stall_refusal
     if (standalone := acceptance_resume.resume_from_runtime(rt)) is not None:
         return standalone
+    acceptance_check.drop_stale_unmet(state)
     _run_carried_pre_pass(rt, state)
     if (merged_exit := _run_iteration_loop(rt, state)) is not None:
         iteration, passes, pr_number = merged_exit

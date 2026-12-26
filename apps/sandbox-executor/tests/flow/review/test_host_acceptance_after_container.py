@@ -47,8 +47,10 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
     (repo / "base.py").write_text("x = 1\n", encoding="utf-8")
-    _git(repo, "add", "base.py")
+    _git(repo, "add", "base.py", "src/app.py")
     _git(repo, "commit", "-q", "-m", "base")
     _git(repo, "checkout", "-q", "-b", BRANCH)
     (repo / "feature.py").write_text("y = 2\n", encoding="utf-8")
@@ -259,7 +261,9 @@ def test_host_resume_path_still_runs_standalone_acceptance_check_without_record(
         return {
             "status": "ok",
             "head_sha": target.head_sha,
-            "verdicts": [{"criterion": c, "verdict": MET, "reason": "present in diff"} for c in asked],
+            "verdicts": [
+                {"criterion": c, "verdict": MET, "reason": "present in diff", "evidence": ["src/app.py"]} for c in asked
+            ],
         }
 
     result = _run_engine_review_loop(context, github=_green_forge(repo, head_sha), run_acceptance_check_fn=_check)

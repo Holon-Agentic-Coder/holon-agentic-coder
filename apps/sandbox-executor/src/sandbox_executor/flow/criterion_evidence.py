@@ -49,14 +49,19 @@ def is_plain_repository_path(path: str) -> bool:
     return ".." not in PurePosixPath(path).parts
 
 
+def _git_output(repo_dir: str, args: list[str]) -> str | None:
+    try:
+        proc = GitRepository(repo_dir).run(args, check=False)
+    except (OSError, GitCommandError):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
 def _object_type_at_head(repo_dir: str, head_sha: str, path: str) -> str | None:
     if not head_sha or head_sha.startswith("-") or not is_plain_repository_path(path):
         return None
-    try:
-        typed = GitRepository(repo_dir).run(["cat-file", "-t", f"{head_sha}:{path}"], check=False)
-    except (OSError, GitCommandError):
-        return None
-    return typed.stdout.strip() if typed.returncode == 0 else None
+    typed = _git_output(repo_dir, ["cat-file", "-t", f"{head_sha}:{path}"])
+    return None if typed is None else typed.strip()
 
 
 def exists_at_head(repo_dir: str, head_sha: str, path: str) -> bool:
@@ -65,6 +70,13 @@ def exists_at_head(repo_dir: str, head_sha: str, path: str) -> bool:
 
 def file_exists_at_head(repo_dir: str, head_sha: str, path: str) -> bool:
     return _object_type_at_head(repo_dir, head_sha, path) == "blob"
+
+
+def tracked_paths_at_head(repo_dir: str, head_sha: str) -> tuple[str, ...]:
+    if not head_sha or head_sha.startswith("-"):
+        return ()
+    listed = _git_output(repo_dir, ["ls-tree", "-r", "-z", "--full-tree", "--name-only", head_sha])
+    return tuple(path for path in (listed or "").split("\0") if path)
 
 
 def _run_against_base(
@@ -127,14 +139,11 @@ def resolves_to_source_code_name(repo_dir: str, head_sha: str, token: str) -> bo
 def _parse_at_head(repo_dir: str, head_sha: str, path: str) -> ast.Module | None:
     if not is_plain_repository_path(path):
         return None
-    try:
-        proc = GitRepository(repo_dir).run(["show", f"{head_sha}:{path}"], check=False)
-    except (OSError, GitCommandError):
-        return None
-    if proc.returncode != 0:
+    source = _git_output(repo_dir, ["show", f"{head_sha}:{path}"])
+    if source is None:
         return None
     try:
-        return ast.parse(proc.stdout)
+        return ast.parse(source)
     except SyntaxError:
         return None
 
@@ -174,17 +183,9 @@ def _bare_test_defined_in_file(repo_dir: str, head_sha: str, path: str, symbols:
 
 def _bare_test_exists_at_head(repo_dir: str, head_sha: str, symbols: Sequence[str]) -> bool:
     fn_name = symbols[-1]
-    try:
-        proc = GitRepository(repo_dir).run(
-            ["grep", "-l", "-F", f"def {fn_name}(", head_sha, "--", "*.py"],
-            check=False,
-        )
-    except (OSError, GitCommandError):
-        return False
-    if proc.returncode != 0:
-        return False
+    listed = _git_output(repo_dir, ["grep", "-l", "-F", f"def {fn_name}(", head_sha, "--", "*.py"])
     prefix = f"{head_sha}:"
-    for line in proc.stdout.splitlines():
+    for line in (listed or "").splitlines():
         rel_path = line.removeprefix(prefix).strip()
         if rel_path and _bare_test_defined_in_file(repo_dir, head_sha, rel_path, symbols):
             return True

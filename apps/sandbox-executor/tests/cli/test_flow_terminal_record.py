@@ -36,9 +36,14 @@ from sandbox_executor.cli.commands._flow_terminal_record import (
     slice_card_delivers,
 )
 from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.criterion_evidence import UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
+from sandbox_executor.flow.criterion_evidence import (
+    UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
+    AskedIssueState,
+    HeadEvalContext,
+)
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY
+from sandbox_executor.flow.review.acceptance_check import evaluate_record_at_head
 from sandbox_executor.flow.review.acceptance_verdict import EMPTY_EVIDENCE_REASON, MISSING_EVIDENCE_REASON
 
 from tests.cli.acceptance_record_support import JudgedCriteria, judged, with_review_record
@@ -473,39 +478,34 @@ def test_slice_parser_and_delivery_cover_all_five_forms_and_require_completed(
 def test_loop_and_terminal_gate_produce_identical_verdicts_at_same_head(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sandbox_executor.flow.criterion_evidence import AskedIssueState, HeadEvalContext
-    from sandbox_executor.flow.review.acceptance_check import evaluate_record_at_head
-
     repo = tmp_path / "parity-repo"
-    repo.mkdir()
-    _git(repo, "init", "-q", "-b", "main")
-    _commit(repo, {"README.md": "base\n"}, "base")
+    _git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    _commit(repo, {"README.md": "base\n", "app/tests/test_kept.py": "def test_kept():\n    assert True\n"}, "base")
     _git(repo, "checkout", "-q", "-b", "feature")
     head = _commit(
         repo,
-        {
-            "src/feature.py": "x = 1\n",
-            "tests/test_feature.py": "def test_handler():\n    assert True\n",
-        },
+        {"src/feature.py": "x = 1\n", "tests/test_feature.py": "def test_handler():\n    assert True\n"},
         "feature",
     )
     criteria = [
         "Update `src/feature.py`",
+        "`uv run pytest tests/test_kept.py` passes",
         "Add `src/missing.py` with the parser",
         "An interrupted re-run is never recorded as passed by CI",
         "The card is marked Done only after its tests pass",
         "On macOS a two hour sleep is recorded with its true length and the tests pass",
         "Criterion with empty evidence",
         "Criterion with missing test",
+        "All tests pass via 'uv run pytest test_absent.py'.",
     ]
     verdicts = [
         CriterionVerdict(criteria[0], MET, "done", evidence=("src/feature.py", "tests/test_feature.py::test_handler")),
-        CriterionVerdict(criteria[1], MET, "done", evidence=("src/feature.py",)),
-        CriterionVerdict(criteria[2], NOT_SHOWN_BY_DIFF, "runtime"),
-        CriterionVerdict(criteria[3], NOT_SHOWN_BY_DIFF, "runtime"),
-        CriterionVerdict(criteria[4], NOT_SHOWN_BY_DIFF, "runtime"),
-        CriterionVerdict(criteria[5], MET, "done", evidence=()),
-        CriterionVerdict(criteria[6], MET, "done", evidence=("tests/test_nothing.py::test_nothing",)),
+        CriterionVerdict(criteria[1], NOT_SHOWN_BY_DIFF, "runtime"),
+        CriterionVerdict(criteria[2], MET, "done", evidence=("src/feature.py",)),
+        *(CriterionVerdict(text, NOT_SHOWN_BY_DIFF, "runtime") for text in criteria[3:6]),
+        CriterionVerdict(criteria[6], MET, "done", evidence=()),
+        CriterionVerdict(criteria[7], MET, "done", evidence=("tests/test_nothing.py::test_nothing",)),
+        CriterionVerdict(criteria[8], NOT_SHOWN_BY_DIFF, "runtime"),
     ]
     record = acceptance_record(head, criteria, verdicts)
     issue_body = "\n".join(f"- [ ] {c}" for c in criteria) + "\n"
@@ -533,7 +533,7 @@ def test_loop_and_terminal_gate_produce_identical_verdicts_at_same_head(
     )
 
     assert list(loop_outcome.unmet) == gate_unmet
-    assert [text for text, _reason in gate_unmet] == criteria[1:]
+    assert [text for text, _reason in gate_unmet] == criteria[2:]
 
 
 def _ticked_by_engine_at_base(

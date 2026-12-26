@@ -230,7 +230,8 @@
     "resolution_marker",
     "resolves_to_source_code_name",
     "structured_evidence_rows",
-    "test_exists_at_head"
+    "test_exists_at_head",
+    "tracked_paths_at_head"
   ],
   "sandbox_executor.flow.dispatch": [
     "_dispatch_role",

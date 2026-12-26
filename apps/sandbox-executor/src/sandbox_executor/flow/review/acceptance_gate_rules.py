@@ -92,6 +92,7 @@ class PullRequestEvidence:
     recorded: Mapping[str, CriterionVerdict] = field(default_factory=dict)
     path_exists_at_head: Callable[[str], bool] = lambda _path: False
     file_exists_at_head: Callable[[str], bool] = lambda _path: False
+    tracked_paths_at_head: Callable[[], Iterable[str]] = tuple
     test_exists_at_head: Callable[[str], bool] = lambda _item: False
     slice_card_delivers: Callable[[str, str], bool] = lambda _card, _criterion: False
     deleted_or_renamed_paths: tuple[str, ...] = ()
@@ -235,11 +236,9 @@ def _check_named_paths(text: str, verdict: CriterionVerdict | None, evidence: Pu
         ),
         None,
     ) or next((g for g in named.globs if not _glob_matches_changed(g, all_pr_paths)), None)
-    return (
-        _PathCheck(unmet=unproven)
-        if unproven
-        else _check_dotted_names(named.dotted_names, all_pr_paths, verdict, evidence)
-    )
+    if unproven:
+        return _PathCheck(unmet=unproven)
+    return _check_dotted_names(named.dotted_names, all_pr_paths, verdict, evidence)
 
 
 def _verdict_without_diff(text: str, ticked: bool, evidence: PullRequestEvidence) -> tuple[bool, str] | None:
@@ -285,7 +284,7 @@ def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, s
             text,
             changed_paths=[*evidence.changed_paths, *evidence.deleted_or_renamed_paths],
             evidence_exists_at_head=_evidence_lookup(evidence),
-            path_exists_at_head=evidence.path_exists_at_head,
+            tracked_paths_at_head=evidence.tracked_paths_at_head,
         )
         return missing_test is None, f"{MISSING_TEST_REASON}: {missing_test}" if missing_test else RECORDED_MET_REASON
     if verdict is not None and verdict.verdict != MET:

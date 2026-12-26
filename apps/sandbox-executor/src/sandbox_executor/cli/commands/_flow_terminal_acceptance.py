@@ -55,6 +55,7 @@ from sandbox_executor.cli.commands._flow_terminal_untick import (
     sync_checkbox_lines,
 )
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.criterion_evidence import tracked_paths_at_head
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.issue_criteria import (
@@ -285,6 +286,7 @@ def _evaluate_issue(
         recorded=recorded.by_criterion,
         path_exists_at_head=partial(exists_at_head, adapter.repo_dir, verdict.head_sha),
         file_exists_at_head=partial(file_exists_at_head, adapter.repo_dir, verdict.head_sha),
+        tracked_paths_at_head=partial(tracked_paths_at_head, adapter.repo_dir, verdict.head_sha),
         test_exists_at_head=partial(cited_test_exists, adapter.repo_dir, context.target_branch, verdict.head_sha),
         slice_card_delivers=partial(slice_card_delivers, adapter),
         deleted_or_renamed_paths=deleted_or_renamed,

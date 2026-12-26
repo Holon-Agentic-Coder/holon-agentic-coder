@@ -30,6 +30,7 @@ from sandbox_executor.flow.criterion_evidence import (
     file_exists_at_head,
     read_asked_issue_state,
     resolves_to_source_code_name,
+    tracked_paths_at_head,
 )
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.github.forge import GitForge
@@ -166,8 +167,7 @@ def judged_result(
 ) -> tuple[CriterionVerdict, ...] | AcceptanceReplyFailure:
     if not isinstance(result, dict):
         return AcceptanceReplyFailure("the acceptance check returned no result")
-    if result.get("status") != "ok":
-        status = result.get("status")
+    if (status := result.get("status")) != "ok":
         cause = str(result.get("cause") or f"the acceptance check reported status {status!r}")
         if result.get("quota_stop") and read_quota_stop(cause) is None:
             cause = f"exited with code 1 (quota): {cause}"
@@ -208,6 +208,7 @@ def evaluate_record_at_head(
         recorded={normalised_criterion(v.criterion): v for v in verdicts},
         path_exists_at_head=functools.partial(exists_at_head, head_eval.repo_dir, head_eval.head_sha),
         file_exists_at_head=functools.partial(file_exists_at_head, head_eval.repo_dir, head_eval.head_sha),
+        tracked_paths_at_head=functools.partial(tracked_paths_at_head, head_eval.repo_dir, head_eval.head_sha),
         test_exists_at_head=functools.partial(cited_test_exists, *diff_range),
         deleted_or_renamed_paths=deleted_or_renamed,
         is_code_name=functools.partial(resolves_to_source_code_name, head_eval.repo_dir, head_eval.head_sha),

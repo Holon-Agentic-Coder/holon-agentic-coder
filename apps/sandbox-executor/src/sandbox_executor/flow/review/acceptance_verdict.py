@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from pathlib import PurePosixPath
 
 from sandbox_executor.acceptance_contract import (
     MET,
@@ -48,14 +49,21 @@ _PYTEST_ARGUMENTS_RE = re.compile(rf"\bpytest(?P<arguments>(?:\s+{_PYTEST_ARGUME
 _PYTEST_ARGUMENT_RE = re.compile(
     rf"\s+(?:{_PYTEST_OPTION_WITH_VALUE}|{_PYTEST_FLAG}|tests?(?=\s|$)|(?P<path>{_PYTEST_FILE_PATH}))", re.IGNORECASE
 )
+# why: a path may hold a slash itself, so only a slash after white space ends the arguments of a joined command
+_CI_PYTEST_BEFORE_SLASH = rf"{_CI_PYTEST}(?:(?:\s+{_PYTEST_ARGUMENT})+(?=\s))?"
 _CI_UNIT_RE = re.compile(
-    rf"(?:(?:{_CI_FIXED_UNIT}|{_CI_PYTEST})\s*/\s*)*"
+    rf"(?:(?:{_CI_FIXED_UNIT}|{_CI_PYTEST_BEFORE_SLASH})\s*/\s*)*"
     rf"(?:{_CI_FIXED_UNIT}|{_CI_PYTEST}(?:\s+{_PYTEST_ARGUMENT})*)"
 )
-_CI_TOOL = rf"(?:{_CI_COMMAND}|{_CI_PYTEST}(?:\s+{_PYTEST_ARGUMENT})*)"
+_CI_TOOL = (
+    rf"(?:(?:{_CI_COMMAND}|{_CI_PYTEST_BEFORE_SLASH})\s*/\s*)*"
+    rf"(?:{_CI_COMMAND}|{_CI_PYTEST}(?:\s+{_PYTEST_ARGUMENT})*)"
+)
 _CI_TOOL_RE = re.compile(_CI_TOOL)
-_QUOTED_TOOL_RE = re.compile(r"(?P<quote>['\"])(?P<tool>(?:uv run|npx|pytest|ruff|prettier|mypy)\b.*?)(?P=quote)")
-_CI_CLAUSE_SEPARATOR_RE = re.compile(r"\s*(?:[,;]|\.(?=\s))\s*(?:and\s+)?|\s+and\s+")
+_QUOTED_TOOL_RE = re.compile(
+    r"(?P<quote>['\"])(?P<tool>(?:uv run|npx|pytest|ruff|prettier|mypy)\b.*?)(?P=quote)", re.IGNORECASE
+)
+_CI_CLAUSE_SEPARATOR_RE = re.compile(r"\s*(?:[,;]|\.(?=\s))\s*(?:and\s+)?|\s+and\s+", re.IGNORECASE)
 _BY_TOOL = rf"(?:via|with|under|using)\s+{_CI_TOOL}"
 _CI_PASS_RE = re.compile(
     r"(?:^|\s+)(?:(?:must|should|shall|will)\s+)?(?:still\s+)?(?:"
@@ -68,12 +76,19 @@ _CI_PASS_RE = re.compile(
 _CI_RUN_RE = re.compile(rf"\s+(?:(?:are\s+)?run\s+)?{_BY_TOOL}$")
 
 
+def _criterion_clauses(text: str) -> list[str]:
+    single_spaced = " ".join(text.replace("`", " ").strip().rstrip(".").split())
+    # why: a removed quote leaves a space, so a path never joins the slash or the full stop that follows it
+    unquoted = _QUOTED_TOOL_RE.sub(r" \g<tool> ", single_spaced)
+    return _CI_CLAUSE_SEPARATOR_RE.split(" ".join(unquoted.split()))
+
+
 def is_ci_passing_criterion(text: str) -> bool:
-    plain = " ".join(text.replace("`", "").strip().rstrip(".").lower().split())
-    if _NON_CI_QUALIFIER_RE.search(plain) is not None:
+    lowered = text.lower()
+    if _NON_CI_QUALIFIER_RE.search(lowered) is not None:
         return False
     asks_to_pass = awaits_predicate = lists_tools = False
-    for clause in _CI_CLAUSE_SEPARATOR_RE.split(_QUOTED_TOOL_RE.sub(r"\g<tool>", plain)):
+    for clause in _criterion_clauses(lowered):
         passes = _CI_PASS_RE.search(clause)
         predicate = passes or _CI_RUN_RE.search(clause)
         subject = _CI_QUALIFIER_RE.sub("", clause if predicate is None else clause[: predicate.start()])
@@ -117,7 +132,8 @@ def path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
 def _named_pytest_paths(criterion: str) -> list[str]:
     return [
         path
-        for command in _PYTEST_ARGUMENTS_RE.finditer(criterion.replace("`", ""))
+        for clause in _criterion_clauses(criterion)
+        for command in _PYTEST_ARGUMENTS_RE.finditer(clause)
         for argument in _PYTEST_ARGUMENT_RE.finditer(command["arguments"])
         if (path := (argument["path"] or "").rstrip(".")).strip("./")
     ]
@@ -128,15 +144,20 @@ def missing_named_test(
     *,
     changed_paths: list[str],
     evidence_exists_at_head: Callable[[str], bool],
-    path_exists_at_head: Callable[[str], bool],
+    tracked_paths_at_head: Callable[[], Iterable[str]],
 ) -> str | None:
+    def known_paths() -> Iterator[str]:
+        yield from changed_paths
+        yield from tracked_paths_at_head()
+
     def exists(named: str) -> bool:
         path, separator, node = named.partition("::")
+        # why: a command may run in a package directory, so a named path is matched below any parent directory
+        below_any_parent = "/".join(("", *(part for part in PurePosixPath(path).parts if part != "..")))
         if not separator:
-            in_change = path_matches_changed(path, changed_paths) or path_matches_changed(f"{path}/", changed_paths)
-            return in_change or path_exists_at_head(normalised_evidence_item(path))
-        spelled_out = (f"{changed}::{node}" for changed in changed_paths if path_matches_changed(path, [changed]))
-        return any(evidence_exists_at_head(item) for item in (named, *spelled_out))
+            return any(f"{below_any_parent}/" in f"/{known}/" for known in known_paths())
+        files = (known for known in known_paths() if f"/{known}".endswith(below_any_parent))
+        return evidence_exists_at_head(named) or any(evidence_exists_at_head(f"{file}::{node}") for file in files)
 
     return next((named for named in _named_pytest_paths(criterion) if not exists(named)), None)
 

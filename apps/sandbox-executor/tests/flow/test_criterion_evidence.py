@@ -26,6 +26,7 @@ from sandbox_executor.flow.criterion_evidence import (
     file_exists_at_head,
     repeats_earlier_met_report,
     resolution_marker,
+    tracked_paths_at_head,
 )
 from sandbox_executor.flow.review.acceptance_gate_rules import (
     NAMED_FILE_NOT_IN_DIFF_REASON,
@@ -69,6 +70,10 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     )
     (repo / "tests" / "test_untouched.py").write_text("def test_untouched():\n    assert True\n", encoding="utf-8")
     (repo / "app" / "tests" / "flow").mkdir(parents=True)
+    (repo / "app" / "tests" / "unit").mkdir()
+    (repo / "app" / "tests" / "unit" / "test_Stable.py").write_text(
+        "def test_stable():\n    assert True\n", encoding="utf-8"
+    )
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "base")
 
@@ -253,6 +258,18 @@ def test_a_respelled_earlier_item_is_not_new_evidence(tmp_path: Path, earlier_it
     )
 
 
+def test_tracked_paths_are_those_of_the_head_and_none_for_an_unreadable_head(tmp_path: Path) -> None:
+    repo, head = _init_repo(tmp_path)
+
+    tracked = tracked_paths_at_head(str(repo), head)
+
+    assert "app/tests/unit/test_Stable.py" in tracked
+    assert "src/old.py" not in tracked
+    assert tracked_paths_at_head(str(repo / "app"), head) == tracked
+    assert tracked_paths_at_head(str(repo), "0" * 40) == ()
+    assert tracked_paths_at_head(str(repo), f"-{head}") == ()
+
+
 def test_an_unreadable_diff_is_not_reported_as_an_empty_one(tmp_path: Path) -> None:
     repo, head = _init_repo(tmp_path)
 
@@ -319,6 +336,9 @@ def test_acceptance_record_reusable_rejects_legacy_met_without_evidence_key() ->
         ("All tests pass with 'uv run pytest' and linting passes with zero errors.", True),
         ("Tests run with `uv run pytest`; CI green.", True),
         ("All tests pass. CI is green.", True),
+        ("`uv run pytest tests/test_app.py`/`ruff` pass", True),
+        ("All tests pass via 'uv run pytest tests/test_app.py'/'ruff'.", True),
+        ("All tests pass via 'uv run pytest tests/test_app.py'/'the parked card'.", False),
         ("Tests run with uv run pytest", False),
         ("Tests and lint", False),
         ("All tests pass via the parked card", False),
@@ -366,6 +386,8 @@ def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool)
         "pytest" + " and pytest" * 2000 + " ? passes",
         "all " * 2000 + "? passes",
         "pytest / " * 2000 + "? passes",
+        "pytest tests/a.py / " * 2000 + "? passes",
+        "tests pass via pytest" + " / pytest a/pytest" * 2000 + " ?",
         "pytest a" + " a" * 2000 + " ? passes",
         "pytest" + " tests/test_a.py::test_b[c]" * 2000 + " ? passes",
         "pytest" + " -k a -q --b=c tests/tests/tests" * 1000 + " ? passes",
@@ -381,6 +403,8 @@ def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool)
         "long_and",
         "long_qualifiers",
         "long_slashes",
+        "long_slashes_after_paths",
+        "long_slash_joined_tools",
         "long_words",
         "long_node_ids",
         "long_mixed_arguments",
@@ -467,7 +491,19 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_pa
 
 
 @pytest.mark.parametrize("judged", [MET, UNMET, NOT_SHOWN_BY_DIFF])
-@pytest.mark.parametrize("quoting", ["{}", "`{}`", "'{}'"], ids=["unquoted", "backticks", "quotes"])
+@pytest.mark.parametrize(
+    "wording",
+    [
+        "{} passes.",
+        "`{}` passes.",
+        "All tests pass via '{}'.",
+        'All tests pass via "{}", and CI is green.',
+        "All tests pass via `{}`; CI is green.",
+        "All tests pass via {}. CI is green.",
+        "`{}`/`ruff` pass.",
+        "All tests pass via '{}'/'ruff'.",
+    ],
+)
 @pytest.mark.parametrize(
     ("arguments", "missing"),
     [
@@ -483,6 +519,14 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_pa
         ("tests/flow/test_Nested.py", None),
         ("tests/flow/test_Nested.py::test_nested", None),
         ("tests/flow/test_Nested.py::test_absent", "tests/flow/test_Nested.py::test_absent"),
+        ("tests/unit", None),
+        ("tests/unit/test_Stable.py", None),
+        ("../tests/unit/test_Stable.py", None),
+        ("test_Stable.py", None),
+        ("tests/unit/test_Stable.py::test_stable", None),
+        ("tests/unit/test_Stable.py::test_absent", "tests/unit/test_Stable.py::test_absent"),
+        ("ests/unit/test_Stable.py", "ests/unit/test_Stable.py"),
+        ("test_absent.py", "test_absent.py"),
         ("tests/test_absent.py", "tests/test_absent.py"),
         ("tests/test_untouched.py tests/test_absent.py", "tests/test_absent.py"),
         ("tests/test_untouched.py::test_absent", "tests/test_untouched.py::test_absent"),
@@ -490,18 +534,17 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_pa
     ],
 )
 def test_ci_only_criterion_is_met_by_green_ci_only_when_each_test_it_names_exists(
-    tmp_path: Path, judged: str, quoting: str, arguments: str, missing: str | None
+    tmp_path: Path, judged: str, wording: str, arguments: str, missing: str | None
 ) -> None:
     repo, head = _init_repo(tmp_path)
-    criterion = f"{quoting.format(f'uv run pytest {arguments}')} passes."
-    if quoting == "'{}'":
-        criterion = f"All tests pass via {quoting.format(f'uv run pytest {arguments}')}."
+    criterion = wording.format(f"uv run pytest {arguments}")
     evidence = PullRequestEvidence(
         changed_paths=changed_paths_at_head(str(repo), "main", head) or (),
         ci_green=True,
         recorded={normalised_criterion(criterion): CriterionVerdict(criterion, judged, "not in the diff")},
         path_exists_at_head=partial(exists_at_head, str(repo), head),
         file_exists_at_head=partial(file_exists_at_head, str(repo), head),
+        tracked_paths_at_head=partial(tracked_paths_at_head, str(repo), head),
         test_exists_at_head=partial(cited_test_exists, str(repo), "main", head),
         deleted_or_renamed_paths=deleted_or_renamed_at_head(str(repo), "main", head) or (),
     )

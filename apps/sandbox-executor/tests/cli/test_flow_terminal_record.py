@@ -405,6 +405,34 @@ def test_a_flow_without_a_linked_issue_and_a_dry_run_are_not_checked(tmp_path: P
     assert gh.calls == []
 
 
+def _draft_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdicts: list[Any]) -> tuple[int, dict[str, Any]]:
+    body = "".join(f"- [ ] {verdict.criterion}\n" for verdict in verdicts)
+    gh = HeadFakeGh("abc1234", issue_body=body)
+    gh.is_draft = True
+    return _gate(monkeypatch, tmp_path, gh, _recorded_context(tmp_path, "abc1234", verdicts))
+
+
+@pytest.mark.parametrize(
+    ("further_verdicts", "expected"),
+    [
+        ([], (4, "awaiting_independent_check")),
+        ([CriterionVerdict("The retry count is logged", UNMET, "no log line")], (1, "not_ready")),
+    ],
+    ids=["only-open-for-a-person", "one-unmet-and-one-open-for-a-person"],
+)
+def test_a_draft_fails_on_an_unmet_criterion_and_waits_on_one_that_is_open_for_a_person(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    further_verdicts: list[CriterionVerdict],
+    expected: tuple[int, str],
+) -> None:
+    live = CriterionVerdict("Verify the live staging deployment responds 200", NOT_SHOWN_BY_DIFF, "needs a live run")
+
+    exit_code, state = _draft_gate(tmp_path, monkeypatch, [live, *further_verdicts])
+
+    assert (exit_code, state["status"]) == expected
+
+
 def test_third_verdict_decides_test_criterion_by_ci_and_marks_live_run_open_for_person(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
 ) -> None:

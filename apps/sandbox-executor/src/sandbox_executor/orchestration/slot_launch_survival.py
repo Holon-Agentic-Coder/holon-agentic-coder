@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sandbox_executor.flow_limits import FINISHED_FLOW_EXIT_CODES
+from sandbox_executor.exit_codes import FINISHED_FLOW_EXIT_CODES
 from sandbox_executor.orchestration.flow_exit import FINISHED_FLOW_CLASSES, classify_flow_exit
 
 

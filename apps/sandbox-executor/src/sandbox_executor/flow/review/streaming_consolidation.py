@@ -42,6 +42,9 @@ class _VerdictRecorder:
         self.verdict = self._verify(worktree)
         return self.verdict
 
+    def record(self, verdict: _ConsolidatedTreeVerdict) -> None:
+        self.verdict = verdict
+
 
 def _consolidated_tree_verifier(context: FlowContext, findings: Sequence[Any]) -> _TreeVerifier:
     if not context.targeted_review_tests:
@@ -202,7 +205,9 @@ def _commit_and_verify(
         return new_sha, applied_keys, [], None
     if len(applied) >= 2 and request.single_verify is not None:
         ctx = _SingleTryContext(worktree, expected, request.finding_ids_by_key, request.single_verify, msg_for)
-        s_sha, s_keys, s_drops, s_err = _try_patches_singly(ctx, applied)
+        s_sha, s_keys, s_drops, s_err, s_verdict = _try_patches_singly(ctx, applied)
+        if s_verdict is not None and isinstance(verify, _VerdictRecorder):
+            verify.record(s_verdict)
         return s_sha, s_keys, list(s_drops), s_err
     v_drops = [
         _DroppedPatch(

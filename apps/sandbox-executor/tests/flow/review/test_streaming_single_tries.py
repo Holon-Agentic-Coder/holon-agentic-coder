@@ -8,18 +8,23 @@ from typing import Any
 import pytest
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext
-from sandbox_executor.flow.review import consolidated_verification, local_tests
+from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
+from sandbox_executor.flow.review import consolidated_verification, local_tests, targeted_local_tests
+from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
 from sandbox_executor.flow.review.git_identity import _review_git_env
+from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.flow.review.streaming_consolidation import (
     _consolidate_with_verification,
     _ConsolidationRequest,
     _Issue,
 )
+from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch
 from sandbox_executor.flow.review.streaming_singles import _single_patch_verifier
 from sandbox_executor.git import run_git
-from sandbox_executor.review_report import FindingRow
+from sandbox_executor.review_report import FindingDisposition, FindingRow
+from sandbox_executor.review_target import ReviewTarget
 
 LINT_CMD = ("uv", "run", "task", "lint")
 FULL_SUITE_CMD = ("uv", "run", "task", "test")
@@ -106,9 +111,10 @@ def test_single_patch_verifier_runs_only_lint_and_targeted_tests_never_full_suit
 
     monkeypatch.setattr(consolidated_verification, "_runner", fake_runner)
     monkeypatch.setattr(local_tests, "run_measurement", fake_measure)
-    monkeypatch.setattr(local_tests, "_targeted_request", lambda _ctx, _tree, named: {"targeted": (named, named)})
+    monkeypatch.setattr(local_tests, "changed_paths_since_merge_base", lambda _tree, _ref: frozenset(["changed.py"]))
+    monkeypatch.setattr(targeted_local_tests, "background_suite_deferred", lambda _ctx: True)
 
-    ctx = FlowContext(repo_dir=str(repo), execution_branch="feature/singles", targeted_review_tests=True)
+    ctx = FlowContext(repo_dir=str(repo), execution_branch="feature/singles", targeted_review_tests=False)
     issues = [
         _Issue("issue-a", (FindingRow("FIND-A", "important", "a.py", 1, (), "fix a", "update a"),)),
         _Issue("issue-b", (FindingRow("FIND-B", "important", "b.py", 1, (), "fix b", "update b"),)),
@@ -132,5 +138,87 @@ def test_single_patch_verifier_runs_only_lint_and_targeted_tests_never_full_suit
     assert error is None and sha != base_sha and applied == ("issue-a",)
     assert runner_cmds == [LINT_CMD, LINT_CMD]
     assert FULL_SUITE_CMD not in runner_cmds
-    assert [req[1]["targeted"][0] for req in measured_requests] == [["a.py"], ["b.py"]]
+    assert [req[1]["targeted"] for req in measured_requests] == [
+        (["changed.py"], ["a.py"]),
+        (["changed.py"], ["b.py"]),
+    ]
     assert len(drops) == 1 and drops[0].issue_key == "issue-b" and drops[0].check == "targeted tests"
+
+
+def test_coordinator_single_patch_recovery_reports_verified_outcome_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"a.py": "A = 1\n", "b.py": "B = 1\n"})
+    env = _review_git_env(os.environ)
+    measured_requests: list[dict[str, Any]] = []
+
+    def fake_runner(args: Any, cwd: str, env: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(list(args), 0, stdout="", stderr="")
+
+    def fake_measure(tree: str, **kwargs: Any) -> TestMeasurement:
+        measured_requests.append(dict(kwargs))
+        if (Path(tree) / "b.py").read_text(encoding="utf-8") == "B = BROKEN\n":
+            return TestMeasurement(0.0, 0, 1, 0, 1, None, "test_b failed", mode="targeted", seconds=0.2)
+        return TestMeasurement(1.0, 1, 0, 0, 0, None, "", mode="targeted", seconds=0.1)
+
+    monkeypatch.setattr(consolidated_verification, "_runner", fake_runner)
+    monkeypatch.setattr(local_tests, "run_measurement", fake_measure)
+    monkeypatch.setattr(local_tests, "changed_paths_since_merge_base", lambda _tree, _ref: frozenset(["a.py"]))
+
+    f_a = FindingRow("FIND-A", "important", "a.py", 1, (), "fix a", "update a")
+    f_b = FindingRow("FIND-B", "important", "b.py", 1, (), "fix b", "update b")
+
+    def resolver_fn(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        row = findings[0]
+        content = "A = 2\n" if row.id == "FIND-A" else "B = BROKEN\n"
+        (Path(worktree) / row.path).write_text(content, encoding="utf-8")
+        run_git(["add", row.path], cwd=worktree)
+        run_git(["commit", "-m", f"fix {row.id}"], cwd=worktree, env=env)
+        sha = run_git(["rev-parse", "HEAD"], cwd=worktree).stdout.strip()
+        disp = FindingDisposition(
+            id=row.id,
+            severity=row.severity,
+            path=row.path,
+            line=row.line,
+            summary=row.summary,
+            disposition="applied",
+            commit_sha=sha,
+        )
+        return ResolverOutcome(dispositions=(disp,), head_sha=sha)
+
+    ci_inputs = CiInspectionInputs(
+        repo_dir=str(repo),
+        review_target="feature/singles",
+        proxy_env={},
+        github=None,
+        test_gate=None,
+        ci_policy=CiWaitPolicy(60.0, 1.0, clock=lambda: 0.0, sleep=lambda _s: None),
+        probe_ci=lambda: {"source": "github_cli", "total": 0, "passed": 0, "failed": 0, "pending": 0, "checks": []},
+        wait_registration=lambda *_a, **_k: None,
+        pr_allowed=True,
+        ci_registration_timeout=None,
+        ci_poll_interval=1.0,
+        clock=lambda: 0.0,
+        sleep=lambda _s: None,
+    )
+    ctx = FlowContext(repo_dir=str(repo), execution_branch="feature/singles", targeted_review_tests=True)
+    target = ReviewTarget(raw="feature/singles", head_branch="feature/singles", head_sha=base_sha, base_branch="main")
+    cfg = _StreamingConfig(
+        context=ctx,
+        target=target,
+        iteration=1,
+        ci_inputs=ci_inputs,
+        run_resolver_fn=resolver_fn,
+        push_fn=lambda *_a: (True, None),
+        verify_fn=lambda _tree: _ConsolidatedTreeVerdict(False, False, "uv run task test", "combined fail"),
+    )
+    coord = _StreamingCoordinator(cfg)
+    outcome, *_rest = coord.run({"source": "github_cli", "checks": []}, [f_a, f_b])
+
+    assert outcome.pushed is True and outcome.error is None
+    assert outcome.lint_passed is True and outcome.tests_passed is True
+    assert coord._recorder is not None and coord._recorder.verdict is not None
+    assert coord._recorder.verdict.lint_passed is True and coord._recorder.verdict.tests_passed is True
+    assert (repo / "a.py").read_text(encoding="utf-8") == "A = 2\n"
+    assert (repo / "b.py").read_text(encoding="utf-8") == "B = 1\n"
+    assert all("targeted" in req for req in measured_requests) and len(measured_requests) == 2

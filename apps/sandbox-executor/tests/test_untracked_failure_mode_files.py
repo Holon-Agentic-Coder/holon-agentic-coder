@@ -397,6 +397,8 @@ def test_mixed_uncommitted_applied_and_open_on_one_file_commits_nothing_and_repo
     assert err is None
     assert head == base_head
     assert checked_git(repo, "rev-parse", "HEAD") == base_head
+    assert checked_git(repo, "status", "--porcelain") == ""
+    assert (repo / "src/app.py").read_text(encoding="utf-8") == "seed\n"
     assert all(item.disposition == "open" and item.commit_sha is None for item in updated)
     applied_downgraded = next(item for item in updated if item.id == "FIND-APPLIED")
     assert "src/app.py" in (applied_downgraded.evidence or "")

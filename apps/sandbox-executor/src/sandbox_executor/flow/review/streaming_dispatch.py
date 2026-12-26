@@ -229,11 +229,10 @@ class _StreamingCoordinator:
             return heads[-1] if heads else base, tuple(i.issue_key for i in ok if not i.empty_reason), None
         self._recorder = _VerdictRecorder(self._cfg.verify_fn) if self._cfg.verify_fn is not None else None
         collected_drops: list[streaming_drops._DroppedPatch] = []
-        single_verify = self._cfg.single_verify_fn or (
-            streaming_singles._single_patch_verifier(self._cfg.context, ok)
-            if self._cfg.context.targeted_review_tests
-            else None
-        )
+        single_verify = self._cfg.single_verify_fn
+        # why: legacy full-suite verification tests require no single-patch retry when targeted_review_tests is off.
+        if single_verify is None and self._cfg.context.targeted_review_tests:
+            single_verify = streaming_singles._single_patch_verifier(self._cfg.context, ok)
         request = _build_consolidation_request(self._cfg, ok, collected_drops, single_verify)
         result = _consolidate_with_verification(request, self._recorder)
         self.dropped_patches = (*empty_drops, *collected_drops)
@@ -274,6 +273,23 @@ class _StreamingCoordinator:
             test_summary="; ".join(s for s in (i.outcome.test_summary for i in ok) if s) or None,
         )
 
+    def _record_finalize_drops(
+        self, issues: list[_Issue], ok: list[_Issue], applied: tuple[str, ...], push_result: tuple[bool, str | None]
+    ) -> tuple[tuple[str, ...], dict[str, str]]:
+        cfg = self._cfg
+        pushed, push_error = push_result
+        in_git = _is_commit(cfg.context.target_worktree, cfg.target.head_sha)
+        push_failed = bool(applied) and not pushed and (in_git or bool(push_error))
+        push_drops = streaming_drops._push_refused_drops_for(ok, applied, push_error) if push_failed else ()
+        self.dropped_patches = (*self.dropped_patches, *streaming_drops._error_drops_for(issues), *push_drops)
+        target_name = cfg.review_target or cfg.target.raw
+        streaming_drops._log_dropped_patches(cfg.context, cfg.iteration, self.dropped_patches)
+        streaming_drops._record_dropped_patches(
+            cfg.context, cfg.exec_file, target_name, cfg.iteration, self.dropped_patches
+        )
+        landed = applied if (pushed or (not in_git and not push_error)) else ()
+        return landed, {drop.issue_key: streaming_drops._format_drop_reason(drop) for drop in self.dropped_patches}
+
     def _finalize(self, settled: dict[str, Any], issues: list[_Issue]) -> tuple[Any, ...]:
         self._issues = tuple(issues)
         ok = [issue for issue in issues if issue.outcome.error is None]
@@ -281,18 +297,7 @@ class _StreamingCoordinator:
         first_err = next((i.outcome.error for i in issues if i.outcome.error), None) if not applied else None
         error = err or first_err
         pushed, push_error = self._push(head, error)
-        in_git = _is_commit(self._cfg.context.target_worktree, self._cfg.target.head_sha)
-        push_failed = bool(applied) and not pushed and (in_git or bool(push_error))
-        push_drops = streaming_drops._push_refused_drops_for(ok, applied, push_error) if push_failed else ()
-        error_drops = streaming_drops._error_drops_for(issues)
-        self.dropped_patches = (*self.dropped_patches, *error_drops, *push_drops)
-        target_name = self._cfg.review_target or self._cfg.target.raw
-        streaming_drops._log_dropped_patches(self._cfg.context, self._cfg.iteration, self.dropped_patches)
-        streaming_drops._record_dropped_patches(
-            self._cfg.context, self._cfg.exec_file, target_name, self._cfg.iteration, self.dropped_patches
-        )
-        landed = applied if (pushed or (not in_git and not push_error)) else ()
-        drop_by_key = {drop.issue_key: streaming_drops._format_drop_reason(drop) for drop in self.dropped_patches}
+        landed, drop_by_key = self._record_finalize_drops(issues, ok, applied, (pushed, push_error))
         self.dropped_findings = streaming_patches._dropped_findings_for(issues, drop_by_key)
         dispositions = streaming_patches._outcome_dispositions(issues, landed, drop_by_key)
         resolved = streaming_patches._resolved_check_names(ok, landed)

@@ -70,10 +70,10 @@ def isolate_partial_file_edits(
         return dispositions, True, None
     reason = f"mixed applied and open edits on shared file(s): {', '.join(inseparable)}"
     updated = _downgrade_paths(dispositions, set(inseparable), reason)
-    if not any(d.disposition == "applied" for d in updated):
-        return updated, False, None
     restore = run_cmd(["git", "checkout", "HEAD", "--", *inseparable], cwd=repo_dir, check=False)
     if restore.returncode != 0:
         detail = status_failure_detail(restore, "git checkout failed")
         return updated, False, f"Resolver partial-edit isolation failed: {detail}"
+    if not any(d.disposition == "applied" for d in updated):
+        return updated, False, None
     return updated, True, None

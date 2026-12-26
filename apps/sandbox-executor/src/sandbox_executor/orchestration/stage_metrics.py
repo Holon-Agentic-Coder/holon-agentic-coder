@@ -18,7 +18,10 @@ ORCHESTRATOR_GAP_ROW = "orchestrator_gap"
 TOKEN_DELTA_FIELD = "token_delta"
 # why: a wall-clock step row marks its step explicitly so summary projection never mistakes a corrupt row for a step
 CLOCK_STEP_FIELD = "clock_step_seconds"
-_CLOCK_STEP_TOLERANCE = 1e-6
+# why: 0.5s sits far above clock read skew and NTP slew while staying far below one poll interval
+CLOCK_NOISE_TOLERANCE_SECONDS = 0.5
+ALLOWED_GAP_FIELD = "allowed_gap_seconds"
+DEFAULT_ALLOWED_SILENCE_SECONDS = 180.0
 # why: the attempt exit-class vocabulary spans the runner's 'ok' and the flow exit classifier's 'ready', both clean
 CLEAN_EXIT_CLASSES = frozenset({"ok", "ready"})
 
@@ -138,12 +141,14 @@ class StageAttempt:
         return row
 
 
-def _with_clock_step(
-    row: dict[str, object], started_at: float, ended_at: float, explicit: float | None
+def _finalize_slot_row(
+    row: dict[str, object], bounds: tuple[float, float], explicit: float | None, allowed_gap_seconds: float | None
 ) -> dict[str, object]:
-    wall_diff = ended_at - started_at
-    if explicit is not None and abs(wall_diff - explicit) > _CLOCK_STEP_TOLERANCE:
+    wall_diff = bounds[1] - bounds[0]
+    if explicit is not None and abs(wall_diff - explicit) > CLOCK_NOISE_TOLERANCE_SECONDS:
         row[CLOCK_STEP_FIELD] = wall_diff - explicit
+    if allowed_gap_seconds is not None:
+        row[ALLOWED_GAP_FIELD] = allowed_gap_seconds
     return row
 
 
@@ -154,6 +159,7 @@ class SlotIdleInterval:
     ended_at: float
     idle_cause: str
     idle_seconds: float | None = None
+    allowed_gap_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
         row: dict[str, object] = {
@@ -164,7 +170,7 @@ class SlotIdleInterval:
             "idle_seconds": self.ended_at - self.started_at if self.idle_seconds is None else self.idle_seconds,
             "idle_cause": self.idle_cause,
         }
-        return _with_clock_step(row, self.started_at, self.ended_at, self.idle_seconds)
+        return _finalize_slot_row(row, (self.started_at, self.ended_at), self.idle_seconds, self.allowed_gap_seconds)
 
 
 @dataclass(frozen=True)
@@ -174,6 +180,7 @@ class SlotRunningInterval:
     ended_at: float
     entry_id: str
     running_seconds: float | None = None
+    allowed_gap_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
         row: dict[str, object] = {
@@ -186,7 +193,7 @@ class SlotRunningInterval:
             ),
             "entry_id": self.entry_id,
         }
-        return _with_clock_step(row, self.started_at, self.ended_at, self.running_seconds)
+        return _finalize_slot_row(row, (self.started_at, self.ended_at), self.running_seconds, self.allowed_gap_seconds)
 
 
 @dataclass(frozen=True)
@@ -196,6 +203,7 @@ class SlotMissingInterval:
     ended_at: float
     reason: str
     missing_seconds: float | None = None
+    allowed_gap_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
         row: dict[str, object] = {
@@ -208,7 +216,7 @@ class SlotMissingInterval:
             ),
             "reason": self.reason,
         }
-        return _with_clock_step(row, self.started_at, self.ended_at, self.missing_seconds)
+        return _finalize_slot_row(row, (self.started_at, self.ended_at), self.missing_seconds, self.allowed_gap_seconds)
 
 
 @dataclass(frozen=True)
@@ -217,6 +225,7 @@ class SlotDisabledInterval:
     started_at: float
     ended_at: float
     disabled_seconds: float | None = None
+    allowed_gap_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
         row: dict[str, object] = {
@@ -228,7 +237,9 @@ class SlotDisabledInterval:
                 self.ended_at - self.started_at if self.disabled_seconds is None else self.disabled_seconds
             ),
         }
-        return _with_clock_step(row, self.started_at, self.ended_at, self.disabled_seconds)
+        return _finalize_slot_row(
+            row, (self.started_at, self.ended_at), self.disabled_seconds, self.allowed_gap_seconds
+        )
 
 
 @dataclass(frozen=True)
@@ -236,6 +247,7 @@ class OrchestratorGap:
     started_at: float
     ended_at: float
     gap_seconds: float | None = None
+    allowed_gap_seconds: float | None = None
 
     def to_row(self) -> dict[str, object]:
         row: dict[str, object] = {
@@ -244,7 +256,7 @@ class OrchestratorGap:
             "ended_at": self.ended_at,
             "gap_seconds": self.ended_at - self.started_at if self.gap_seconds is None else self.gap_seconds,
         }
-        return _with_clock_step(row, self.started_at, self.ended_at, self.gap_seconds)
+        return _finalize_slot_row(row, (self.started_at, self.ended_at), self.gap_seconds, self.allowed_gap_seconds)
 
 
 @dataclass(frozen=True)

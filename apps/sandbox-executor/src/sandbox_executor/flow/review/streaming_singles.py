@@ -6,18 +6,21 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from sandbox_executor.flow.review import local_tests
-from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict, _verify_targeted_tree
+from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_drop_reason
 from sandbox_executor.flow.review.streaming_landing import (
     _build_subset_snapshot,
     _CombinedVerifier,
+    _existing_test_ids,
     _failed_test_ids,
     _has_unreadable_test_failure,
     _is_lint_verdict,
     _isolate_combined_culprits,
     _IsolationContext,
+    _measure_lint_and_targeted,
     _restore_clean_snapshot,
+    _verdict_lint_failed,
     _verify_subset_tree,
 )
 from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
@@ -40,6 +43,12 @@ class _SingleTryContext:
     initial_verdict: _ConsolidatedTreeVerdict | None = None
 
 
+@dataclass(frozen=True)
+class _BaseBaseline:
+    failed_ids: frozenset[str] = frozenset()
+    lint_failed: bool = False
+
+
 def _single_patch_verifier(context: FlowContext, issues: Sequence[Any]) -> _SingleVerifier:
     by_key = {issue.issue_key: issue for issue in issues}
     target_branch = str(context.intent_data.get("target_branch") or "main")
@@ -49,7 +58,7 @@ def _single_patch_verifier(context: FlowContext, issues: Sequence[Any]) -> _Sing
         named = sorted({row.path for row in (issue.findings if issue else ()) if row.path})
         changed = sorted(local_tests.changed_paths_since_merge_base(worktree, target_branch) or ())
         # why: single-patch fallback always runs lint and targeted affected tests, never the complete suite.
-        return _verify_targeted_tree(
+        return _measure_lint_and_targeted(
             lambda tree: local_tests.run_measurement(tree, targeted=(changed, named)),
             worktree,
         )
@@ -73,29 +82,35 @@ def _first_failure_message(ctx: _SingleTryContext, fallback: str | None) -> str:
     return fallback or "all single-patch tries failed verification"
 
 
-def _base_tree_baseline(ctx: _SingleTryContext, base_snapshot: str, round_failed_ids: set[str]) -> frozenset[str]:
+def _base_tree_baseline(ctx: _SingleTryContext, base_snapshot: str, round_failed_ids: set[str]) -> _BaseBaseline:
     if ctx.combined_verify is None:
-        return frozenset()
+        return _BaseBaseline()
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
-    verdict = ctx.combined_verify(ctx.worktree, tuple(sorted(round_failed_ids)))
+    verdict = ctx.combined_verify(ctx.worktree, _existing_test_ids(ctx.worktree, round_failed_ids))
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
     base_ids = frozenset(_failed_test_ids(verdict))
     round_failed_ids.update(base_ids)
-    return base_ids
+    return _BaseBaseline(failed_ids=base_ids, lint_failed=_verdict_lint_failed(verdict))
 
 
 def _single_try_passes(
     verdict: _ConsolidatedTreeVerdict,
-    base_failed_ids: frozenset[str],
+    baseline: _BaseBaseline,
     has_combined: bool,
     round_failed_ids: set[str],
 ) -> bool:
     if verdict.lint_passed and verdict.tests_passed:
         return True
-    if not has_combined or _is_lint_verdict(verdict):
+    if not has_combined:
         return False
+    if _verdict_lint_failed(verdict) and not baseline.lint_failed:
+        return False
+    if verdict.tests_passed:
+        return True
     ids = set(_failed_test_ids(verdict))
-    if ids and ids <= base_failed_ids:
+    if ids and ids <= baseline.failed_ids:
+        return True
+    if _is_lint_verdict(verdict) and baseline.lint_failed:
         return True
     round_failed_ids.update(ids)
     return False
@@ -105,7 +120,7 @@ def _run_single_tries_loop(
     ctx: _SingleTryContext,
     applied_patches: Sequence[tuple[str, str]],
     base_snapshot: str,
-    base_failed_ids: frozenset[str],
+    baseline: _BaseBaseline,
     round_failed_ids: set[str],
 ) -> tuple[list[tuple[str, str]], list[_ConsolidatedTreeVerdict], list[_DroppedPatch], str | None]:
     has_combined = ctx.combined_verify is not None
@@ -127,7 +142,7 @@ def _run_single_tries_loop(
         msg_keys = (key,) if has_combined else (*[k for k, _ in accepted], key)
         run_git(["commit", "-m", ctx.message_for(msg_keys)], cwd=ctx.worktree, env=_review_git_env(os.environ))
         verdict = ctx.single_verify(key, ctx.worktree)
-        if _single_try_passes(verdict, base_failed_ids, has_combined, round_failed_ids):
+        if _single_try_passes(verdict, baseline, has_combined, round_failed_ids):
             accepted.append((key, text))
             accepted_verdicts.append(verdict)
             if not has_combined:
@@ -157,12 +172,18 @@ def _verify_and_isolate_combined(
     ctx: _SingleTryContext,
     accepted: Sequence[tuple[str, str]],
     drops: list[_DroppedPatch],
-    base_failed_ids: frozenset[str],
+    baseline: _BaseBaseline,
     round_failed_ids: set[str],
 ) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
     assert ctx.combined_verify is not None
     iso = _IsolationContext(
-        ctx.worktree, ctx.expected, ctx.finding_ids_by_key, ctx.combined_verify, ctx.message_for, base_failed_ids
+        ctx.worktree,
+        ctx.expected,
+        ctx.finding_ids_by_key,
+        ctx.combined_verify,
+        ctx.message_for,
+        baseline.failed_ids,
+        base_lint_failed=baseline.lint_failed,
     )
     final_verdict, final_snap, kept, conflict_drops = _verify_subset_tree(iso, accepted, round_failed_ids)
     drops.extend(conflict_drops)
@@ -204,9 +225,9 @@ def _try_patches_singly(
         )
         return ctx.expected, (), unreadable_drops, _first_failure_message(ctx, None), None
     round_failed_ids = set(_failed_test_ids(ctx.initial_verdict)) if ctx.initial_verdict is not None else set()
-    base_failed_ids = _base_tree_baseline(ctx, base_snapshot, round_failed_ids)
+    baseline = _base_tree_baseline(ctx, base_snapshot, round_failed_ids)
     accepted, accepted_verdicts, drops, last_failure = _run_single_tries_loop(
-        ctx, applied_patches, base_snapshot, base_failed_ids, round_failed_ids
+        ctx, applied_patches, base_snapshot, baseline, round_failed_ids
     )
     if not accepted:
         return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
@@ -218,4 +239,4 @@ def _try_patches_singly(
         if not kept:
             return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
         return _finalize_accepted_commit(ctx, kept, snapshot, drops, _merged_single_verdict(accepted_verdicts))
-    return _verify_and_isolate_combined(ctx, accepted, drops, base_failed_ids, round_failed_ids)
+    return _verify_and_isolate_combined(ctx, accepted, drops, baseline, round_failed_ids)

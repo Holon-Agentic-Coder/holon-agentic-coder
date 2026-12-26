@@ -214,7 +214,10 @@ def test_r1_case_b_patch_two_edits_other_file_rejected_tree_never_pushed(
 def test_r1_case_c_initial_full_run_fails_unselected_test_nothing_failing_lands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo, base_sha = _init_repo(tmp_path, {"a.py": "A = 1\n", "b.py": "B = 1\n"})
+    repo, base_sha = _init_repo(
+        tmp_path,
+        {"a.py": "A = 1\n", "b.py": "B = 1\n", "tests/test_hidden.py": "def test_hidden():\n    pass\n"},
+    )
     monkeypatch.setattr(
         consolidated_verification,
         "_runner",
@@ -547,3 +550,172 @@ def test_guard_conflict_inside_single_tries_is_recorded_in_drops(tmp_path: Path)
     assert applied == ("issue-a1", "issue-b")
     assert len(drops) == 1
     assert drops[0].issue_key == "issue-a2" and drops[0].reason == "conflict" and drops[0].finding_ids == ("F2",)
+
+
+def test_m1_dropped_patch_adding_new_failing_test_file_omits_absent_id_and_lands_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"a.py": "A = 1\n", "b.py": "B = 1\n", "c.py": "C = 1\n"})
+    monkeypatch.setattr(
+        consolidated_verification,
+        "_runner",
+        lambda args, **_kw: subprocess.CompletedProcess(list(args), 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(local_tests, "changed_paths_since_merge_base", lambda _t, _r: frozenset())
+
+    def fake_measure(tree: str, **_kwargs: Any) -> TestMeasurement:
+        if (Path(tree) / "tests/test_new.py").exists():
+            return TestMeasurement(
+                0.0, 0, 1, 0, 1, None, "FAILED tests/test_new.py::test_new_fail", mode="targeted", seconds=0.1
+            )
+        return TestMeasurement(1.0, 1, 0, 0, 0, None, "", mode="targeted", seconds=0.1)
+
+    def fake_rerun(ids: tuple[str, ...], _env: Any, cwd: str) -> RerunResult:
+        for tid in ids:
+            rel = tid.split("::", 1)[0]
+            if not (Path(cwd) / rel).exists():
+                return RerunResult(False, (), True, f"ERROR: file not found: {rel}", 4, 0.1)
+        return RerunResult(True, (), True, "", 0, 0.05)
+
+    monkeypatch.setattr(local_tests, "run_measurement", fake_measure)
+    monkeypatch.setattr(local_tests, "run_failing_ids", fake_rerun)
+
+    findings = _findings_for([("F1", "a.py"), ("F2", "b.py"), ("F3", "c.py")])
+    resolver = _commit_resolver(
+        {
+            "F1": ("tests/test_new.py", "def test_new_fail():\n    assert False\n"),
+            "F2": ("b.py", "B = 2\n"),
+            "F3": ("c.py", "C = 2\n"),
+        }
+    )
+    coord, _ctx = _make_coordinator(
+        repo,
+        base_sha,
+        resolver,
+        verify_fn=lambda _t: _ConsolidatedTreeVerdict(
+            False, False, "targeted tests", "FAILED tests/test_new.py::test_new_fail"
+        ),
+    )
+    outcome, *_rest = coord.run({"source": "github_cli", "checks": []}, findings)
+
+    assert outcome.pushed is True and outcome.error is None
+    assert not (repo / "tests/test_new.py").exists()
+    assert (repo / "b.py").read_text(encoding="utf-8") == "B = 2\n"
+    assert (repo / "c.py").read_text(encoding="utf-8") == "C = 2\n"
+    assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)
+
+
+def test_m1_dropped_patch_adding_failing_test_function_omits_absent_id_and_lands_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_repo(
+        tmp_path,
+        {
+            "a.py": "A = 1\n",
+            "b.py": "B = 1\n",
+            "c.py": "C = 1\n",
+            "tests/test_existing.py": "def test_ok():\n    assert True\n",
+        },
+    )
+    monkeypatch.setattr(
+        consolidated_verification,
+        "_runner",
+        lambda args, **_kw: subprocess.CompletedProcess(list(args), 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(local_tests, "changed_paths_since_merge_base", lambda _t, _r: frozenset())
+
+    def fake_measure(tree: str, **_kwargs: Any) -> TestMeasurement:
+        text = (Path(tree) / "tests/test_existing.py").read_text(encoding="utf-8")
+        if "def test_added_fail" in text:
+            return TestMeasurement(
+                0.0, 0, 1, 0, 1, None, "FAILED tests/test_existing.py::test_added_fail", mode="targeted", seconds=0.1
+            )
+        return TestMeasurement(1.0, 1, 0, 0, 0, None, "", mode="targeted", seconds=0.1)
+
+    def fake_rerun(ids: tuple[str, ...], _env: Any, cwd: str) -> RerunResult:
+        text = (Path(cwd) / "tests/test_existing.py").read_text(encoding="utf-8")
+        if "tests/test_existing.py::test_added_fail" in ids and "def test_added_fail" not in text:
+            return RerunResult(False, (), True, "ERROR: not found: test_added_fail", 4, 0.1)
+        return RerunResult(True, (), True, "", 0, 0.05)
+
+    monkeypatch.setattr(local_tests, "run_measurement", fake_measure)
+    monkeypatch.setattr(local_tests, "run_failing_ids", fake_rerun)
+
+    findings = _findings_for([("F1", "a.py"), ("F2", "b.py"), ("F3", "c.py")])
+    resolver = _commit_resolver(
+        {
+            "F1": (
+                "tests/test_existing.py",
+                "def test_ok():\n    assert True\n\ndef test_added_fail():\n    assert False\n",
+            ),
+            "F2": ("b.py", "B = 2\n"),
+            "F3": ("c.py", "C = 2\n"),
+        }
+    )
+    coord, _ctx = _make_coordinator(
+        repo,
+        base_sha,
+        resolver,
+        verify_fn=lambda _t: _ConsolidatedTreeVerdict(
+            False, False, "targeted tests", "FAILED tests/test_existing.py::test_added_fail"
+        ),
+    )
+    outcome, *_rest = coord.run({"source": "github_cli", "checks": []}, findings)
+
+    assert outcome.pushed is True and outcome.error is None
+    assert "test_added_fail" not in (repo / "tests/test_existing.py").read_text(encoding="utf-8")
+    assert (repo / "b.py").read_text(encoding="utf-8") == "B = 2\n"
+    assert (repo / "c.py").read_text(encoding="utf-8") == "C = 2\n"
+    assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)
+
+
+def test_m2_base_lint_red_allows_good_and_fix_patches_and_drops_test_breaker_with_test_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_repo(
+        tmp_path,
+        {"a.py": "A = 1\n", "b.py": "B = BAD_LINT\n", "c.py": "C = 1\n", "tests/test_c.py": "def test_c():\n    pass\n"},
+    )
+
+    def fake_runner(args: Any, cwd: str, **_kw: Any) -> subprocess.CompletedProcess[str]:
+        if "BAD_LINT" in (Path(cwd) / "b.py").read_text(encoding="utf-8"):
+            return subprocess.CompletedProcess(list(args), 1, stdout="", stderr="E999 lint red in b.py")
+        return subprocess.CompletedProcess(list(args), 0, stdout="", stderr="")
+
+    def fake_measure(tree: str, **_kwargs: Any) -> TestMeasurement:
+        if "BREAK_TEST" in (Path(tree) / "c.py").read_text(encoding="utf-8"):
+            return TestMeasurement(
+                0.0, 0, 1, 0, 1, None, "FAILED tests/test_c.py::test_c", mode="targeted", seconds=0.1
+            )
+        return TestMeasurement(1.0, 1, 0, 0, 0, None, "", mode="targeted", seconds=0.1)
+
+    def fake_rerun(ids: tuple[str, ...], _env: Any, cwd: str) -> RerunResult:
+        if "tests/test_c.py::test_c" in ids and "BREAK_TEST" in (Path(cwd) / "c.py").read_text(encoding="utf-8"):
+            return RerunResult(False, ("tests/test_c.py::test_c",), True, "FAILED tests/test_c.py::test_c", 1, 0.1)
+        return RerunResult(True, (), True, "", 0, 0.05)
+
+    monkeypatch.setattr(consolidated_verification, "_runner", fake_runner)
+    monkeypatch.setattr(local_tests, "changed_paths_since_merge_base", lambda _t, _r: frozenset())
+    monkeypatch.setattr(local_tests, "run_measurement", fake_measure)
+    monkeypatch.setattr(local_tests, "run_failing_ids", fake_rerun)
+
+    findings = _findings_for([("F1", "a.py"), ("F2", "b.py"), ("F3", "c.py")])
+    resolver = _commit_resolver(
+        {"F1": ("a.py", "A = 2\n"), "F2": ("b.py", "B = 2\n"), "F3": ("c.py", "C = BREAK_TEST\n")}
+    )
+    coord, _ctx = _make_coordinator(
+        repo,
+        base_sha,
+        resolver,
+        verify_fn=lambda _t: _ConsolidatedTreeVerdict(False, False, "targeted tests", "FAILED tests/test_c.py::test_c"),
+    )
+    outcome, *_rest = coord.run({"source": "github_cli", "checks": []}, findings)
+
+    assert outcome.pushed is True and outcome.error is None
+    assert (repo / "a.py").read_text(encoding="utf-8") == "A = 2\n"
+    assert (repo / "b.py").read_text(encoding="utf-8") == "B = 2\n"
+    assert (repo / "c.py").read_text(encoding="utf-8") == "C = 1\n"
+    assert len(coord.dropped_patches) == 1
+    assert coord.dropped_patches[0].finding_ids == ("F3",)
+    assert coord.dropped_patches[0].check == "targeted tests"
+    assert "tests/test_c.py::test_c" in coord.dropped_patches[0].detail

@@ -15,6 +15,7 @@ from sandbox_executor.review_ensemble_serialization import deserialize_reviewer_
 from sandbox_executor.review_ensemble_types import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
 from sandbox_executor.review_failure import log_failed_turn, missing_report_reason
 from sandbox_executor.review_intent_section import intent_section_of, place_intent_section
+from sandbox_executor.review_isolation_failure import EARLIER_RUN_ISOLATION_PREFIX, isolation_failure_reason
 from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, format_scoped_body
 from sandbox_executor.review_scoped_guard import (
     fresh_guard_record,
@@ -192,7 +193,7 @@ def _clear_iteration(repo_dir: str, iteration_rel: str, remove: Callable[[str, s
             iteration_rel,
             type(error).__name__,
         )
-        return f"isolation from an earlier run could not be guaranteed: {error}"
+        return isolation_failure_reason(EARLIER_RUN_ISOLATION_PREFIX, error)
     return None
 
 

@@ -462,9 +462,9 @@ FIRST_RUNS = {
         )
         for code in INCOMPLETE_EXIT_CODES
     },
-    "suite-hangs": Start(Suite(fate="hangs"), PASSING, BLOCKED(suites=1)),
-    "suite-is-killed": Start(Suite(fate="is killed"), PASSING, BLOCKED(suites=1)),
-    "suite-cannot-start": Start(Suite(fate="cannot start"), PASSING, BLOCKED()),
+    "suite-hangs": Start(Suite(fate="hangs"), PASSING, BLOCKED(suites=1, rows=(FAILED_ROW,))),
+    "suite-is-killed": Start(Suite(fate="is killed"), PASSING, BLOCKED(suites=1, rows=("exit code -9",))),
+    "suite-cannot-start": Start(Suite(fate="cannot start"), PASSING, BLOCKED(rows=(FAILED_ROW,))),
 }
 
 
@@ -533,17 +533,20 @@ RESUMES = {
     ),
     "exit-code-2-then-a-passing-suite": (
         "exit-code-2-with-a-partial-summary",
-        Start(PASSES, PASSING, GRANTED(suites=1, rows=("exit code 2", PASSED_ROW))),
+        Start(PASSES, PASSING, BLOCKED(rows=("exit code 2",))),
     ),
     "exit-code-2-then-a-failed-re-run": (
         "exit-code-2-with-a-partial-summary",
-        Start(FAILS_ONE, FAILING, BLOCKED_BY_IDS(suites=1, reruns=2, rows=("exit code 2", *FAILED_RERUN.rows))),
+        Start(FAILS_ONE, FAILING, BLOCKED(rows=("exit code 2",))),
     ),
-    "hung-then-a-passing-suite": ("suite-hangs", FIRST_RUNS["suite-passes"]),
-    "hung-then-a-failed-re-run": ("suite-hangs", FIRST_RUNS["one-failure-fails-the-re-run"]),
-    "killed-then-a-passing-suite": ("suite-is-killed", FIRST_RUNS["suite-passes"]),
-    "not-started-then-a-passing-suite": ("suite-cannot-start", FIRST_RUNS["suite-passes"]),
-    "not-started-then-not-started": ("suite-cannot-start", FIRST_RUNS["suite-cannot-start"]),
+    "hung-then-a-passing-suite": ("suite-hangs", Start(PASSES, PASSING, BLOCKED(rows=(FAILED_ROW,)))),
+    "hung-then-a-failed-re-run": ("suite-hangs", Start(FAILS_ONE, FAILING, BLOCKED(rows=(FAILED_ROW,)))),
+    "killed-then-a-passing-suite": ("suite-is-killed", Start(PASSES, PASSING, BLOCKED(rows=("exit code -9",)))),
+    "not-started-then-a-passing-suite": ("suite-cannot-start", Start(PASSES, PASSING, BLOCKED(rows=(FAILED_ROW,)))),
+    "not-started-then-not-started": (
+        "suite-cannot-start",
+        Start(Suite(fate="cannot start"), PASSING, BLOCKED(rows=(FAILED_ROW,))),
+    ),
 }
 
 
@@ -575,14 +578,11 @@ def test_the_names_of_a_blocked_failed_run_reach_the_resolver_on_the_first_run_a
     assert flow.session.calls == []
 
 
-RESUMES_WITHOUT_A_LINKED_ROW = [
-    (PASSING, GRANTED(reruns=3, rows=FLAKY_PASS.rows)),
-    (FAILING, BLOCKED_BY_IDS(reruns=2, rows=FAILED_RERUN.rows)),
-]
+RESUMES_AFTER_KILLED_RERUN = [PASSING, FAILING]
 
 
-@pytest.mark.parametrize(("rerun", "expected"), RESUMES_WITHOUT_A_LINKED_ROW, ids=["passing", "failing"])
-def test_a_flow_killed_at_an_id_rerun_is_cleaned_up_and_judged_by_the_reruns_of_the_resume(flow, rerun, expected):
+@pytest.mark.parametrize("rerun", RESUMES_AFTER_KILLED_RERUN, ids=["passing", "failing"])
+def test_a_flow_killed_at_an_id_rerun_is_cleaned_up_and_stays_blocked_on_resume(flow, rerun):
     flow.arrange(FAILS_ONE)
     flow.session.killed_at_the_rerun = True
     flow.start()
@@ -593,8 +593,9 @@ def test_a_flow_killed_at_an_id_rerun_is_cleaned_up_and_judged_by_the_reruns_of_
     flow.session.killed_at_the_rerun = False
     flow.arrange(PASSES, rerun)
 
-    assert flow.run() == expected
-    assert [left.parent.name in call.temp_names for call in flow.session.calls] == [True, *[False] * expected.reruns]
+    assert flow.run() == BLOCKED(rows=(FAILED_ROW,))
+    assert not left.exists()
+    assert len(flow.session.calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -602,9 +603,9 @@ def test_a_flow_killed_at_an_id_rerun_is_cleaned_up_and_judged_by_the_reruns_of_
     [("slot wait", []), ("spawn", [f"kill {FIRST_SUITE_PID}"])],
     ids=["at-the-slot-wait", "at-the-spawn"],
 )
-def test_a_start_removes_the_suite_run_a_killed_flow_left_behind_before_its_own_run(flow, captured_at, stopped):
+def test_a_start_removes_the_suite_run_a_killed_flow_left_behind_and_stays_blocked(flow, captured_at, stopped):
     flow.arrange(Suite(fate="is killed"))
-    assert flow.run() == BLOCKED(suites=1)
+    assert flow.run() == BLOCKED(suites=1, rows=("exit code -9",))
     at_the_slot_wait, at_the_spawn = json.loads(flow.slot_waits[0].record), json.loads(flow.spawn_records[0])
     checkout = Path(at_the_slot_wait["checkout"])
     assert at_the_slot_wait == {"commit": flow.repo.measured, "checkout": str(checkout)}
@@ -619,11 +620,9 @@ def test_a_start_removes_the_suite_run_a_killed_flow_left_behind_before_its_own_
     events_before = len(flow.spawns.events)
     flow.arrange(PASSES)
 
-    assert flow.run() == GRANTED(suites=1, rows=(PASSED_ROW,))
-    own_slot_wait = flow.slot_waits[1]
-    assert left.parent.name not in own_slot_wait.temp_names
-    assert json.loads(own_slot_wait.record)["checkout"] != str(left)
-    assert flow.spawns.events[events_before:] == ["suite", *stopped, f"spawn {FIRST_SUITE_PID + 1}"]
+    assert flow.run() == BLOCKED(rows=("exit code -9",))
+    assert not left.exists()
+    assert flow.spawns.events[events_before:] == ["suite", *stopped]
 
 
 @pytest.mark.parametrize(

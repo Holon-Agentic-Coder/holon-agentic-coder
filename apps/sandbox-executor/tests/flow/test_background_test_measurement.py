@@ -327,7 +327,9 @@ def test_a_timed_out_run_withholds_approval_over_green_ci_and_leaves_nothing_beh
     assert (rate, failed, probe["all_passed"]) == (None, True, False)
     assert "did not finish within 0 seconds" in probe["test_run_error"]
     assert kills == [(4242, 9)]
-    assert _background_rows(repo) == [] and _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    rows = _background_rows(repo)
+    assert len(rows) == 1 and "did not finish within 0 seconds" in rows[0]["test_run_error"]
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
 
 
 def test_a_run_that_cannot_start_withholds_approval(repo):
@@ -394,7 +396,8 @@ def test_a_run_without_a_pass_rate_withholds_approval_over_green_ci(repo):
     close_stage_measurement(context)
 
     assert (rate, failed, probe["all_passed"]) == (None, True, False)
-    assert _background_rows(repo) == []
+    rows = _background_rows(repo)
+    assert len(rows) == 1 and rows[0]["test_pass_rate"] is None
 
 
 def test_a_ledger_only_commit_keeps_the_result(repo):

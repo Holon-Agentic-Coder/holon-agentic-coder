@@ -10,6 +10,8 @@ from typing import Any
 
 from sandbox_executor.flow.github.ci_final_head import BOOKKEEPING_PATH_PREFIXES
 from sandbox_executor.git import run_git
+from sandbox_executor.git_object_retry import run_completed_with_object_retry
+from sandbox_executor.git_retry_state import subprocess_probe
 from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
 from sandbox_executor.ref_names import from_branch_ref
 
@@ -45,13 +47,23 @@ def is_bookkeeping_path(path: str) -> bool:
 
 
 def _git_bytes(repo_dir: str, args: list[str], stdin: bytes | None = None) -> bytes | None:
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=repo_dir,
-        input=stdin,
-        capture_output=True,
-        check=False,
-        timeout=_GIT_TIMEOUT_SECONDS,
+    command = ["git", *args]
+
+    def attempt(data: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            command,
+            cwd=repo_dir,
+            input=data,
+            capture_output=True,
+            check=False,
+            timeout=_GIT_TIMEOUT_SECONDS,
+        )
+
+    proc = run_completed_with_object_retry(
+        command,
+        attempt,
+        subprocess_probe(repo_dir, None, _GIT_TIMEOUT_SECONDS),
+        stdin_text=stdin,
     )
     return proc.stdout if proc.returncode == 0 else None
 

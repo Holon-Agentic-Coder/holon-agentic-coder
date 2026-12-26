@@ -281,27 +281,27 @@ def test_a_targeted_review_after_a_measured_stage_3_stays_targeted(repo, backgro
 
 
 @pytest.mark.parametrize(
-    ("fields", "spawns"),
+    ("fields", "approved"),
     [
-        ({"test_exit_code": 2}, 1),
-        ({"test_exit_code": 124}, 1),
-        ({"tests_failed": 1}, 1),
-        ({"tests_errored": 1}, 1),
-        ({"tests_failed": False}, 1),
-        ({}, 0),
+        ({"test_exit_code": 2}, False),
+        ({"test_exit_code": 124}, False),
+        ({"tests_failed": 1}, False),
+        ({"tests_errored": 1}, False),
+        ({"tests_failed": False}, False),
+        ({}, True),
     ],
     ids=["usage-exit-code", "timeout-exit-code", "failed", "errored", "boolean-count", "coherent"],
 )
-def test_a_recorded_row_whose_fields_disagree_is_measured_again(
-    repo, background_suite_spawns, foreground, fields, spawns
+def test_a_recorded_row_whose_fields_disagree_blocks_without_measuring_again(
+    repo, background_suite_spawns, foreground, fields, approved
 ):
     context = _context_with_recorded_row(repo, **fields)
 
-    _run_stage(context, [_real_pass])
+    result = _run_stage(context, [_real_pass])
 
-    assert len(background_suite_spawns.spawned()) == spawns
-    assert sum(map(is_passing_row, _background_rows(context))) == 1
-    assert is_passing_row(latest_summary_row(worktree_execution_rows(context)))
+    assert (result.status == StageStatus.APPROVED) is approved
+    assert background_suite_spawns.spawned() == [] and foreground == []
+    assert is_passing_row(latest_summary_row(worktree_execution_rows(context))) is approved
     _assert_nothing_left(repo, context, background_suite_spawns)
 
 

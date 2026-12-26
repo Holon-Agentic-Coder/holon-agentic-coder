@@ -6,7 +6,7 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -62,7 +62,7 @@ class BackgroundSuite:
             row.get("tests_failed"),
             row.get("tests_errored"),
             row.get("test_exit_code", 0),
-            None,
+            row.get("test_run_error"),
             "\n".join(f"FAILED {test_id}" for test_id in row.get("test_failing_ids") or ()),
             seconds=row.get("test_seconds"),
         )
@@ -74,7 +74,7 @@ class BackgroundTestMeasurement:
         commit: str,
         suite: BackgroundSuite,
         repo_dir: str,
-        on_result: Callable[[BackgroundResult], None] | None = None,
+        on_result: Callable[[BackgroundResult], bool | None] | None = None,
     ) -> None:
         self.commit = commit
         self._suite = suite
@@ -89,6 +89,8 @@ class BackgroundTestMeasurement:
         self._measurement: Any = None
         self._result: BackgroundResult | None = None
         self.flaky_selection: Any = None
+        self.on_rerun_start: Callable[[str, tuple[str, ...]], bool] | None = None
+        self.on_rerun_end: Callable[[str, Mapping[str, Any]], bool] | None = None
 
     def start(self, temp_root: str | None = None) -> None:
         try:
@@ -133,10 +135,18 @@ class BackgroundTestMeasurement:
         if self._result is not None:
             self._rejudged(dataclasses.replace(self._result, rerun_failed_ids=not_passed_ids))
 
+    def _unsaved_result(self, result: BackgroundResult) -> BackgroundResult:
+        sha = self.commit[:7] if self.commit else "this commit"
+        reason = (
+            f"the background test result of {sha} could not be saved; "
+            "commit a new code state to run a fresh measurement"
+        )
+        return dataclasses.replace(result, measurement=self._suite.unmeasured(reason), failing_ids=(), flaky_ids=())
+
     def _rejudged(self, result: BackgroundResult) -> None:
         self._result = result
-        if self._on_result is not None:
-            self._on_result(result)
+        if self._on_result is not None and self._on_result(result) is False:
+            self._result = self._unsaved_result(result)
 
     def flaky_ids_for(self, head: str) -> tuple[str, ...]:
         return self._result.flaky_ids if self._result is not None and self.measures(head) else ()
@@ -152,7 +162,7 @@ class BackgroundTestMeasurement:
 
     def result_for(self, head: str) -> BackgroundResult | None:
         if not self.measures(head):
-            self.stop()
+            self.close()
             return None
         self._consulted = True
         if self._result is not None:
@@ -180,8 +190,8 @@ class BackgroundTestMeasurement:
         suite_seconds = float(seconds) if seconds is not None else self._suite.clock() - self._started_at
         waited = max(0.0, waited_seconds)
         self._result = self._result_of(measured, suite_seconds, waited)
-        if self._on_result is not None:
-            self._on_result(self._result)
+        if self._on_result is not None and self._on_result(self._result) is False:
+            self._result = self._unsaved_result(self._result)
         return self._result
 
     def stop(self) -> None:

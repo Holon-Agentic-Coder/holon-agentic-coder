@@ -2,6 +2,7 @@ import io
 import json
 import os
 import subprocess
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -163,6 +164,37 @@ def test_wait_deadline_runs_without_a_slot(tmp_path: Path) -> None:
     assert sorted(os.listdir(_slot_root(workspace))) == ["slot-0", "slot-1"]
 
 
+def test_a_cancelled_wait_returns_no_slot_and_leaves_no_lease(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    clock = FakeClock()
+    for index in (0, 1):
+        _plant_slot(_slot_root(workspace), index, _owner(clock))
+    cancelled = threading.Event()
+    polls: list[float] = []
+
+    def cancel_on_second_poll(seconds: float) -> None:
+        polls.append(seconds)
+        if len(polls) == 2:
+            cancelled.set()
+
+    settings = _settings(clock, wait_seconds=3600.0, sleep=cancel_on_second_poll)
+    with full_suite_slot(str(workspace), 900, settings, cancelled=cancelled) as slot:
+        assert slot is None
+    assert len(polls) == 2
+    assert _stderr_of(settings).splitlines()[-1] == "step end: tests:slot-wait (cancelled, 0 s)"
+    assert sorted(os.listdir(_slot_root(workspace))) == ["slot-0", "slot-1"]
+
+
+def test_an_already_cancelled_request_never_takes_a_free_slot(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    cancelled = threading.Event()
+    cancelled.set()
+
+    with full_suite_slot(str(workspace), 900, _settings(FakeClock()), cancelled=cancelled) as slot:
+        assert slot is None
+    assert os.listdir(_slot_root(workspace)) == []
+
+
 def test_disabled_limit_takes_no_slot_and_logs_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -297,10 +329,11 @@ def test_consolidated_verification_releases_slot_on_error_and_skips_on_lint_fail
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
 
-    def failing_lint(args: tuple[str, ...], cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(list(args), 1, stdout="", stderr="lint error")
-
-    monkeypatch.setattr(consolidated_verification, "_runner", failing_lint)
+    monkeypatch.setattr(
+        consolidated_verification,
+        "_runner",
+        lambda args, cwd, env: subprocess.CompletedProcess(list(args), 1, stdout="", stderr="lint error"),
+    )
     verdict = consolidated_verification._verify_consolidated_tree(str(tmp_path))
     assert not verdict.lint_passed
     assert not _slot_root(tmp_path).exists()

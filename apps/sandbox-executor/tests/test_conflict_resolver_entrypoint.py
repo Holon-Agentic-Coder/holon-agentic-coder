@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,51 +14,46 @@ from sandbox_executor.entrypoint import conflict_resolver, conflict_resolver_ver
 from sandbox_executor.entrypoint.conflict_resolver import DECISION_PATH, TEMPLATE_PATH, ResolverInput
 from sandbox_executor.test_slots import SLOT_DIR_NAME
 
+from tests.process_helpers import checked_git
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DISPATCHER = Path(__file__).resolve().parent.parent / "entrypoint" / "role_dispatcher.sh"
 GIT_WRITES = {"add", "commit", "merge", "checkout", "reset", "stash", "rebase", "push", "rm", "restore", "switch"}
 MARKED = "<<<<<<< HEAD\nours = 1\n=======\ntheirs = 2\n>>>>>>> target\n"
-
-
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
+RESOLVED_SOURCE = "ours = 1\ntheirs = 2\n"
 
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    _git(root, "init", "-q", "-b", "main")
-    _git(root, "config", "user.email", "t@example.com")
-    _git(root, "config", "user.name", "T")
+    checked_git(root, "init", "-q", "-b", "main")
+    checked_git(root, "config", "user.email", "t@example.com")
+    checked_git(root, "config", "user.name", "T")
     (root / TEMPLATE_PATH).parent.mkdir(parents=True)
     shutil.copy(REPO_ROOT / TEMPLATE_PATH, root / TEMPLATE_PATH)
     (root / "a.py").write_text("base = 0\n", encoding="utf-8")
     (root / "other.py").write_text("other = 0\n", encoding="utf-8")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-qm", "base")
+    checked_git(root, "add", "-A")
+    checked_git(root, "commit", "-qm", "base")
     (root / "a.py").write_text(MARKED, encoding="utf-8")
     return root
 
 
 @pytest.fixture
 def request_input(repo: Path) -> ResolverInput:
-    base = _git(repo, "rev-parse", "HEAD").strip()
+    base = checked_git(repo, "rev-parse", "HEAD")
     return ResolverInput(("a.py",), base, "HEAD", "HEAD", "origin/main", {"intent_id": "I-1"}, "", "claude-haiku-4-5")
 
 
 class Harness:
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
+    def __init__(self, repo: Path) -> None:
         self.repo = repo
         self.calls: list[list[str]] = []
         self.uv: dict[str, subprocess.CompletedProcess[str]] = {}
         self.turn_code = 0
         self.turn_edit = None
         self.prompts: list[str] = []
-        monkeypatch.setattr(conflict_resolver_verify, "run_cmd", self.run_cmd)
-        monkeypatch.setattr(conflict_resolver, "run_cmd", self.run_cmd)
-        monkeypatch.setattr(conflict_resolver, "get_runner", lambda name: self)
-        monkeypatch.setattr(conflict_resolver, "run_turn", self.run_turn)
 
     def run_cmd(self, args, cwd, env=None):
         self.calls.append(list(args))
@@ -80,11 +76,12 @@ class Harness:
 
 @pytest.fixture
 def harness(monkeypatch: pytest.MonkeyPatch, repo: Path) -> Harness:
-    return Harness(monkeypatch, repo)
-
-
-def _resolve_markers(repo: Path) -> None:
-    (repo / "a.py").write_text("ours = 1\ntheirs = 2\n", encoding="utf-8")
+    fake = Harness(repo)
+    monkeypatch.setattr(conflict_resolver_verify, "run_cmd", fake.run_cmd)
+    monkeypatch.setattr(conflict_resolver, "run_cmd", fake.run_cmd)
+    monkeypatch.setattr(conflict_resolver, "get_runner", lambda name: fake)
+    monkeypatch.setattr(conflict_resolver, "run_turn", fake.run_turn)
+    return fake
 
 
 def test_prompt_lists_only_the_conflict_paths_and_renders_every_placeholder(harness, repo, request_input):
@@ -104,7 +101,7 @@ def test_cannot_decide_skips_lint_and_tests(harness, repo, request_input):
 
 
 def test_lint_failure_stops_before_tests(harness, repo, request_input):
-    harness.turn_edit = _resolve_markers
+    harness.turn_edit = lambda root: (root / "a.py").write_text(RESOLVED_SOURCE, "utf-8")
     harness.uv["lint"] = subprocess.CompletedProcess(["uv"], 1, "E501 line too long", "")
     verdict = conflict_resolver.resolve(str(repo), request_input, "claude-agent", "claude-haiku-4-5")
     assert verdict.verdict == "lint_failed" and verdict.lint_exit == 1
@@ -112,7 +109,7 @@ def test_lint_failure_stops_before_tests(harness, repo, request_input):
 
 
 def test_test_failure_records_the_failing_test_ids(harness, repo, request_input):
-    harness.turn_edit = _resolve_markers
+    harness.turn_edit = lambda root: (root / "a.py").write_text(RESOLVED_SOURCE, "utf-8")
     output = "FAILED tests/test_a.py::test_one - assert 1 == 2\n1 failed, 3 passed in 0.5s"
     harness.uv["test"] = subprocess.CompletedProcess(["uv"], 1, output, "")
     verdict = conflict_resolver.resolve(str(repo), request_input, "claude-agent", "claude-haiku-4-5")
@@ -122,7 +119,7 @@ def test_test_failure_records_the_failing_test_ids(harness, repo, request_input)
 
 
 def test_success_writes_a_resolved_result_and_issues_no_git_write(harness, repo, request_input, tmp_path):
-    harness.turn_edit = _resolve_markers
+    harness.turn_edit = lambda root: (root / "a.py").write_text(RESOLVED_SOURCE, "utf-8")
     result_file = tmp_path / "result.json"
     payload = {"paths": ["a.py"], "merge_base": request_input.merge_base, "tier": "claude-haiku-4-5"}
     result_file.write_text(json.dumps(payload), encoding="utf-8")
@@ -132,7 +129,7 @@ def test_success_writes_a_resolved_result_and_issues_no_git_write(harness, repo,
     assert result["verdict"] == "resolved" and result["lint_exit"] == 0 and result["test_exit"] == 0
     git_subcommands = {call[3] for call in harness.calls if call[0] == "git"}
     assert git_subcommands and not git_subcommands & GIT_WRITES
-    assert _git(repo, "status", "--porcelain", "--untracked-files=no").strip() == "M a.py"
+    assert checked_git(repo, "status", "--porcelain", "--untracked-files=no") == "M a.py"
 
 
 def test_agent_failure_gives_agent_failed_without_verification(harness, repo, request_input):
@@ -185,10 +182,11 @@ def test_verify_resolution_releases_slot_on_error_and_skips_on_lint_failure(
 ) -> None:
     monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
 
-    def failing_lint(args: list[str], cwd: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(args, 1, "lint error", "")
-
-    monkeypatch.setattr(conflict_resolver_verify, "run_cmd", failing_lint)
+    monkeypatch.setattr(
+        conflict_resolver_verify,
+        "run_cmd",
+        lambda args, cwd, env=None: subprocess.CompletedProcess(args, 1, "lint error", ""),
+    )
     verdict = conflict_resolver_verify.verify_resolution(str(repo), str(repo / DECISION_PATH))
     assert verdict.verdict == "lint_failed"
     assert not (repo / ".git" / SLOT_DIR_NAME).exists()
@@ -208,3 +206,64 @@ def test_verify_resolution_releases_slot_on_error_and_skips_on_lint_failure(
         conflict_resolver_verify.verify_resolution(str(repo), str(repo / DECISION_PATH))
     assert slots_during_test == [["slot-0"]]
     assert _slots_in(repo) == []
+
+
+def _scripted_clock(monkeypatch: pytest.MonkeyPatch, *readings: float) -> list[float]:
+    unread = list(readings)
+    monkeypatch.setattr(conflict_resolver_verify, "time", SimpleNamespace(monotonic=lambda: unread.pop(0)))
+    return unread
+
+
+@pytest.mark.parametrize(
+    ("targeted_paths", "test_exit", "expected"),
+    [
+        (None, 0, ("resolved", "full")),
+        (None, 1, ("tests_failed", "full")),
+        (("a.py",), 0, ("resolved", "targeted")),
+        (("a.py",), 1, ("tests_failed", "targeted")),
+        (("a.py",), 5, ("resolved", "targeted")),
+    ],
+)
+def test_verification_times_the_test_command_alone_and_names_its_mode(
+    harness, monkeypatch, targeted_paths, test_exit, expected
+):
+    monkeypatch.setattr(conflict_resolver_verify, "select_targeted_tests", lambda *_paths: ["tests/test_a.py"])
+    exited = subprocess.CompletedProcess(["uv"], test_exit, "", "")
+    harness.uv["test"] = harness.uv["tests/test_a.py"] = exited
+    unread = _scripted_clock(monkeypatch, 50.0, 53.4567, 99.0)
+    decision_file = str(harness.repo / DECISION_PATH)
+
+    verdict = conflict_resolver_verify.verify_resolution(str(harness.repo), decision_file, targeted_paths)
+
+    assert (verdict.verdict, verdict.test_mode, verdict.test_seconds) == (*expected, 3.457)
+    assert unread == [99.0]
+    assert harness.uv_calls()[0] == "lint" and len(harness.uv_calls()) == 2
+
+
+@pytest.mark.parametrize("targeted_paths", [None, ("a.py",)])
+def test_a_lint_failure_names_no_mode_and_no_seconds_and_never_reads_the_clock(
+    harness, repo, monkeypatch, targeted_paths
+):
+    harness.uv["lint"] = subprocess.CompletedProcess(["uv"], 1, "E501 line too long", "")
+    unread = _scripted_clock(monkeypatch, 50.0)
+
+    verdict = conflict_resolver_verify.verify_resolution(str(repo), str(repo / DECISION_PATH), targeted_paths)
+
+    assert verdict.verdict == "lint_failed" and unread == [50.0]
+    assert (asdict(verdict)["test_mode"], asdict(verdict)["test_seconds"]) == ("", None)
+
+
+def test_the_result_file_holds_the_mode_and_the_seconds_of_the_verification_run(
+    harness, repo, request_input, tmp_path, monkeypatch
+):
+    harness.turn_edit = lambda root: (root / "a.py").write_text(RESOLVED_SOURCE, "utf-8")
+    _scripted_clock(monkeypatch, 10.0, 12.5)
+    result_file = tmp_path / "result.json"
+    payload = {"paths": ["a.py"], "merge_base": request_input.merge_base, "tier": "claude-haiku-4-5"}
+    result_file.write_text(json.dumps(payload), encoding="utf-8")
+    argv = [str(result_file), "claude-agent", "claude-haiku-4-5", "--result-file", str(result_file)]
+
+    assert conflict_resolver.main([*argv, "--workspace", str(repo)]) == 0
+
+    result = json.loads(result_file.read_text(encoding="utf-8"))
+    assert (result["verdict"], result["test_mode"], result["test_seconds"]) == ("resolved", "full", 2.5)

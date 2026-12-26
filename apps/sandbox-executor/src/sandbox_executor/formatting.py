@@ -7,6 +7,7 @@ from pathlib import Path
 
 from sandbox_executor import calibration_format
 from sandbox_executor.plan_artifact_format import format_plan_artifact
+from sandbox_executor.prettier_config_guard import group_files_by_isolation_flags
 from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
@@ -122,7 +123,11 @@ def converge_prettier(
                 "Markdown formatting skipped; proceeding without formatting."
             )
             return False
-        return _converge_files(existing_files, resolved_repo_dir, prettier_cmd, max_passes, timeout_seconds)
+        converged_groups = [
+            _converge_files(group_files, resolved_repo_dir, [*prettier_cmd, *flags], max_passes, timeout_seconds)
+            for flags, group_files in group_files_by_isolation_flags(resolved_repo_dir, existing_files).items()
+        ]
+        return all(converged_groups)
     except Exception as exc:
         _warn_and_print(_format_exception_message(exc, timeout_seconds))
         return False

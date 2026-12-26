@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
@@ -13,10 +12,25 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_STAGE_3, TestMeasurement
 from sandbox_executor.flow.stages import codemod_ops_ast
+from sandbox_executor.flow.stages.codemod_continuation import (
+    _CODEMOD_IDENTITY,
+    _check_out_execution_branch,
+    _continued_execution_target,
+    _continued_notes_section,
+    _ExecutionTarget,
+    _restore_execution_tree,
+)
 from sandbox_executor.flow.stages.codemod_ops_ast import (
     _Codemod,
     _touched_paths,
     _validated_codemods,
+)
+from sandbox_executor.flow.stages.codemod_test_log import _log_codemod_test_run, _record_failed_codemod_test_run
+from sandbox_executor.flow.stages.targeted_codemod import (
+    _codemod_measurement_args,
+    _codemod_test_fields,
+    _codemod_test_note,
+    _TargetedRequest,
 )
 from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
 from sandbox_executor.git import GitCommandError, run_git
@@ -24,7 +38,7 @@ from sandbox_executor.ledger import atomic_ledger_append, build_execution_id
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_ev_calibration import EXECUTIONS_LEDGER_REL
-from sandbox_executor.plan_ev_sync import restore_files, snapshot_files
+from sandbox_executor.plan_ev_sync import snapshot_files
 from sandbox_executor.ref_names import INTENT_SUFFIX
 from sandbox_executor.touch_set import TouchSet, entry_matches
 
@@ -35,13 +49,8 @@ VERIFICATION_GATES: tuple[tuple[str, ...], ...] = (
     ("uv", "run", "task", "test"),
 )
 RUFF_FORMAT_COMMAND: tuple[str, ...] = ("uv", "run", "ruff", "format")
+UV_LOCK_COMMAND: tuple[str, ...] = ("uv", "lock")
 _EXISTENCE_EXEMPT_OPS = ("delete_file", "uv_lock")
-_CODEMOD_IDENTITY = {
-    "GIT_AUTHOR_NAME": "Holon Flow Codemod Path",
-    "GIT_AUTHOR_EMAIL": "flow-codemod-path@holon-agentic-coder.com",
-    "GIT_COMMITTER_NAME": "Holon Flow Codemod Path",
-    "GIT_COMMITTER_EMAIL": "flow-codemod-path@holon-agentic-coder.com",
-}
 
 
 def run_command(repo_dir: str, argv: tuple[str, ...]) -> int:
@@ -140,17 +149,16 @@ def _apply_ruff_format(repo_dir: str, codemod: _Codemod) -> str | None:
     return None
 
 
-def _apply_move_symbol(repo_dir: str, codemod: _Codemod) -> str | None:
-    return codemod_ops_ast._apply_move_symbol(repo_dir, codemod.path, codemod.target, codemod.symbol, codemod.reexport)
-
-
 def _apply_uv_lock(repo_dir: str, codemod: _Codemod) -> str | None:
-    return codemod_ops_ast._apply_uv_lock(repo_dir, runner=run_command)
+    exit_code = run_command(repo_dir, UV_LOCK_COMMAND)
+    if exit_code != 0:
+        return f"uv lock failed with exit code {exit_code}"
+    return None
 
 
 _APPLIERS: dict[str, Callable[[str, _Codemod], str | None]] = {
     "delete_file": _apply_delete_file,
-    "move_symbol": _apply_move_symbol,
+    "move_symbol": codemod_ops_ast._apply_move_symbol,
     "replace_import": _apply_replace_import,
     "replace_text": _apply_replace_text,
     "ruff_format": _apply_ruff_format,
@@ -165,11 +173,13 @@ def _apply_codemods(repo_dir: str, ops: list[_Codemod]) -> str | None:
     return None
 
 
-def _verification_measurement(repo_dir: str, gate_runner: GateRunner) -> tuple[str | None, TestMeasurement | None]:
+def _verification_measurement(
+    repo_dir: str, gate_runner: GateRunner, targeted: _TargetedRequest | None = None
+) -> tuple[str | None, TestMeasurement | None]:
     if gate_runner(repo_dir, VERIFICATION_GATES[0]) != 0:
         return f"verification gate '{' '.join(VERIFICATION_GATES[0])}' failed", None
     # why: the local_tests seam runs the test gate once so the ledger row carries a real pass rate downstream
-    measurement = local_tests.run_measurement(repo_dir)
+    measurement = local_tests.run_measurement(repo_dir, **(targeted or {}))
     if measurement.exit_code != 0:
         return f"verification gate '{' '.join(VERIFICATION_GATES[1])}' failed", measurement
     return None, measurement
@@ -179,12 +189,6 @@ def _execution_notes_markdown(
     context: FlowContext, exec_id: str, exec_branch: str, ops: list[_Codemod], measurement: TestMeasurement
 ) -> str:
     steps = "\n".join(f"- `{op.op}` on `{op.path}`" for op in ops)
-    detail = (
-        "not measured"
-        if measurement.rate is None
-        else f"test_pass_rate {measurement.rate:.3f} "
-        f"({measurement.passed} passed, {measurement.failed} failed, {measurement.errored} errored)"
-    )
     return f"""# Execution Record: {exec_id}
 
 ## Summary
@@ -199,7 +203,7 @@ execution branch `{exec_branch}` for plan `{context.plan_branch}`; the verificat
 ## Tests Run
 
 - `uv run task lint`: passed (verification gate run by the codemod fast path)
-- `uv run task test`: passed, {detail} (verification gate run by the codemod fast path)
+{_codemod_test_note(measurement)}
 
 ## Actual Metrics
 
@@ -234,17 +238,30 @@ def _summary_row(
         "tests_errored": measurement.errored,
         "test_exit_code": measurement.exit_code,
         "test_source": TEST_SOURCE_STAGE_3,
+        **_codemod_test_fields(measurement),
     }
 
 
+def _write_execution_notes(
+    context: FlowContext, target: _ExecutionTarget, ops: list[_Codemod], measurement: TestMeasurement
+) -> None:
+    path = os.path.join(context.target_worktree, target.notes_path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # why: a continued branch keeps the notes of the earlier run, so this run is added to them instead of replacing them
+    if target.continued and os.path.isfile(path):
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(_continued_notes_section(context, target.exec_branch, ops, measurement))
+        return
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(_execution_notes_markdown(context, target.exec_id, target.exec_branch, ops, measurement))
+
+
 def _commit_execution(
-    context: FlowContext, exec_id: str, exec_branch: str, ops: list[_Codemod], measurement: TestMeasurement
+    context: FlowContext, target: _ExecutionTarget, ops: list[_Codemod], measurement: TestMeasurement
 ) -> None:
     repo_dir = context.target_worktree
-    notes_rel = f"executions/{exec_id}.md"
-    os.makedirs(os.path.join(repo_dir, "executions"), exist_ok=True)
-    with open(os.path.join(repo_dir, notes_rel), "w", encoding="utf-8") as handle:
-        handle.write(_execution_notes_markdown(context, exec_id, exec_branch, ops, measurement))
+    exec_id, notes_rel = target.exec_id, target.notes_path
+    _write_execution_notes(context, target, ops, measurement)
     ledger_path = os.path.join(repo_dir, EXECUTIONS_LEDGER_REL)
     os.makedirs(os.path.dirname(ledger_path), exist_ok=True)
     with atomic_ledger_append(ledger_path) as handle:
@@ -266,58 +283,46 @@ def _is_present_or_tracked(repo_dir: str, rel: str) -> bool:
     return probe.returncode == 0
 
 
-def _restore_execution_tree(
-    repo_dir: str, exec_id: str, exec_branch: str, original_branch: str, before: dict[str, bytes | None]
-) -> None:
-    # why: mirror the plan fast path rollback so a failed run never strands the shared worktree on an E-* branch
-    restore_files(before, list(before))
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(os.path.join(repo_dir, f"executions/{exec_id}.md"))
-    for args in (["checkout", "-q", original_branch], ["branch", "-D", exec_branch]):
-        with contextlib.suppress(GitCommandError):
-            run_git(args, cwd=repo_dir)
-
-
-def _run_codemods(context: FlowContext, ops: list[_Codemod], gate_runner: GateRunner) -> tuple[int, str | None]:
+def _run_codemods(
+    context: FlowContext, ops: list[_Codemod], gate_runner: GateRunner, touch_set: TouchSet | None = None
+) -> tuple[int, str | None]:
     repo_dir = context.target_worktree
-    exec_id, exec_branch = _execution_branch_names(context)
+    changed = [path for op in ops for path in _touched_paths(op)]
+    named = [entry.path for entry in (touch_set.entries if touch_set else ())]
+    target = _continued_execution_target(context) or _ExecutionTarget(*_execution_branch_names(context))
     original_branch = run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir).stdout.strip()
-    before = snapshot_files(
-        [
-            *ledger_commit_paths(repo_dir, "executions.jsonl"),
-            *(os.path.join(repo_dir, path) for op in ops for path in _touched_paths(op)),
-        ]
-    )
-    run_git(["checkout", "-q", "-B", exec_branch], cwd=repo_dir)
+    ledgers = ledger_commit_paths(repo_dir, "executions.jsonl")
+    before = snapshot_files([os.path.join(repo_dir, path) for path in [*ledgers, *changed]])
+    tip = _check_out_execution_branch(repo_dir, target, original_branch)
     failure: str | None = None
     measurement: TestMeasurement | None = None
     try:
         failure = _apply_codemods(repo_dir, ops)
         if failure is None:
-            failure, measurement = _verification_measurement(repo_dir, gate_runner)
+            targeted = _codemod_measurement_args(context, changed, named)
+            failure, measurement = _verification_measurement(repo_dir, gate_runner, targeted)
+            _log_codemod_test_run(context, measurement)
         if failure is None and measurement is not None:
-            _commit_execution(context, exec_id, exec_branch, ops, measurement)
+            _commit_execution(context, target, ops, measurement)
     # why: a non-UTF-8 target raises UnicodeDecodeError (a ValueError), which must still reach the rollback branch
     except (GitCommandError, OSError, ValueError, subprocess.SubprocessError) as exc:
         failure = f"the codemod fast path could not finish: {exc}"
     if failure is not None:
-        _restore_execution_tree(repo_dir, exec_id, exec_branch, original_branch, before)
+        _restore_execution_tree(repo_dir, target, original_branch, tip, before)
+        _record_failed_codemod_test_run(context, measurement, failure)
     return (0, None) if failure is None else (1, failure)
 
 
 def run_codemod_execution(context: FlowContext, codemods: list[Any], gate_runner: GateRunner = run_command) -> int:
     ops, refusal = _validated_codemods(codemods)
-    refusal = (
-        refusal
-        or _touch_set_refusal(_resolve_effective_touch_set(context), ops)
-        or _missing_target_refusal(context.target_worktree, ops)
-    )
+    touch_set = None if refusal else _resolve_effective_touch_set(context)
+    refusal = refusal or _touch_set_refusal(touch_set, ops) or _missing_target_refusal(context.target_worktree, ops)
     if refusal is not None:
         context.log(f"Stage 3: codemod fast path refused; no file changed: {refusal}")
         return 1
     context.log(f"Stage 3: codemod fast path executing {len(ops)} operation(s) with 0 LLM calls.")
     try:
-        exit_code, failure = _run_codemods(context, ops, gate_runner)
+        exit_code, failure = _run_codemods(context, ops, gate_runner, touch_set)
     # why: RefTooLongError from _execution_branch_names is a ValueError; it must be reported as a refusal, not raised
     except (GitCommandError, OSError, ValueError, subprocess.SubprocessError) as exc:
         context.log(f"Stage 3: codemod fast path refused; no file changed: {exc}")

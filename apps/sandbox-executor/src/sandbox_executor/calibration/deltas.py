@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -20,9 +19,6 @@ class CalibrationDeltas:
     delta_ev_clean: float = 0.0
     delta_ev_with_bugs: float = 0.0
     bug_ev_drag: float = 0.0
-
-    def to_dict(self) -> dict[str, float]:
-        return dataclasses.asdict(self)
 
 
 class _RatingThreshold(NamedTuple):

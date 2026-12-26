@@ -21,7 +21,7 @@ from sandbox_executor.flow.github.ci import _wait_for_ci_registration
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.ledger import read_merged_rows
 
-from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view, spawn_failure
+from tests.flow.github.fake_github import SPAWN_TIMED_OUT, FakeGitHub, checks_for, merge_view
 from tests.flow.helpers import _verified_diff
 from tests.flow.sleep_patch import scoped_sleep_patch
 
@@ -62,10 +62,6 @@ class TestUnmeasuredTestsStopEarly:
             )
         return ctx
 
-    @staticmethod
-    def _ledger_rows(tmp_path: Path) -> list[dict[str, Any]]:
-        return read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
-
     def _loop(
         self,
         ctx: FlowContext,
@@ -105,7 +101,7 @@ class TestUnmeasuredTestsStopEarly:
         assert res["ci_checks"]["source"] == "github_cli"
         assert github.methods().count("ci_checks") == 4
         assert sleeps == [5.0, 5.0]
-        rows = self._ledger_rows(tmp_path)
+        rows = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
         assert not [r for r in rows if str(r.get("action_id", "")).startswith("ACT-RES")]
         rev_rows = [r for r in rows if str(r.get("action_id", "")).startswith("ACT-REV")]
         assert len([r for r in rev_rows if "evaluation for" in r["action"]]) == 1
@@ -124,7 +120,7 @@ class TestUnmeasuredTestsStopEarly:
         assert res["ci_checks"]["measured"] is False
         assert res["findings"] == ["FIND-CI-001"]
         assert 1 <= len(sleeps) <= 4
-        rows = self._ledger_rows(tmp_path)
+        rows = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
         assert not [r for r in rows if str(r.get("action_id", "")).startswith("ACT-RES")]
         rev_rows = [r for r in rows if str(r.get("action_id", "")).startswith("ACT-REV")]
         assert len([r for r in rev_rows if "evaluation for" in r["action"]]) == 1
@@ -159,7 +155,7 @@ class TestUnmeasuredTestsStopEarly:
         assert res["consensus"]["status"] == "not_measured"
         assert res["ci_checks"]["measured"] is False
         assert sleeps == []
-        assert self._ledger_rows(tmp_path) == []
+        assert read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl")) == []
 
     def test_reviewer_findings_bypass_ci_registration_wait_even_when_tests_unmeasured(self, tmp_path):
         from tests.review_fakes import FakeEnsemble, objecting_reviewer
@@ -261,7 +257,9 @@ class TestUnmeasuredTestsStopEarly:
                 lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=""),
             )
             mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
-            mp.setattr("sandbox_executor.flow.git_refs._execution_effective_diff", lambda *_a, **_k: (has_diff, detail))
+            mp.setattr(
+                "sandbox_executor.git_ref_helpers._execution_effective_diff", lambda *_a, **_k: (has_diff, detail)
+            )
             mp.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_k: github)
             mp.setattr(
                 "sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_k: {"is_dirty": False}
@@ -279,7 +277,11 @@ class TestUnmeasuredTestsStopEarly:
         assert "reported failures" not in res.error
         assert res.error != TESTS_NOT_MEASURED_ERROR
         assert res.payload["pr"]["reason"] == reason
-        summaries = [r for r in self._ledger_rows(tmp_path) if r.get("entry_type") == "summary"]
+        summaries = [
+            r
+            for r in read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
+            if r.get("entry_type") == "summary"
+        ]
         if reason == "empty_diff":
             assert "ci_checks" not in github.methods()
             assert summaries == []
@@ -311,7 +313,7 @@ class TestUnmeasuredTestsStopEarly:
             )
             mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
             mp.setattr(
-                "sandbox_executor.flow.git_refs._execution_effective_diff", lambda *_a, **_k: (None, "fetch failed")
+                "sandbox_executor.git_ref_helpers._execution_effective_diff", lambda *_a, **_k: (None, "fetch failed")
             )
             mp.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_k: github)
             mp.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_k: github)
@@ -323,7 +325,7 @@ class TestUnmeasuredTestsStopEarly:
             res = call(ctx)
         assert "open_or_update" not in github.methods()
         assert "post_review" not in github.methods()
-        rows = self._ledger_rows(tmp_path)
+        rows = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
         assert not [r for r in rows if str(r.get("action_id", "")).startswith(("ACT-REV", "ACT-POST"))]
         summaries = [r for r in rows if r.get("entry_type") == "summary"]
         assert len(summaries) == 1
@@ -376,7 +378,7 @@ class TestProbeCiChecks:
 
     @pytest.mark.parametrize(
         "checks",
-        [None, (0, "", ""), (0, "not json", ""), (0, json.dumps({"not": "a list"}), ""), spawn_failure()],
+        [None, (0, "", ""), (0, "not json", ""), (0, json.dumps({"not": "a list"}), ""), SPAWN_TIMED_OUT],
         ids=["no-checks", "empty", "invalid-json", "not-a-list", "could-not-run"],
     )
     def test_unusable_github_answers_fall_back_to_local_tests(self, checks):
@@ -404,9 +406,7 @@ class RegistrationClock:
         self.probes = list(probes)
         self.probe_count = 0
         self.lines: list[str] = []
-
-    def log(self, message: str) -> None:
-        self.lines.append(message)
+        self.log = self.lines.append
 
     def sleep(self, seconds: float) -> None:
         self.now += seconds

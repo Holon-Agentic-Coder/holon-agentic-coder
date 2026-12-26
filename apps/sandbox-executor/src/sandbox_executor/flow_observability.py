@@ -7,18 +7,22 @@ import os
 import re
 import statistics
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from sandbox_executor import agy_tool_arguments as _agy_args
+from sandbox_executor.agy_event_shapes import collect_agy_event_shapes
+from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
+from sandbox_executor.turn_streams import TOOL_CALL_ROW, tool_call_fields, tool_fields
 
 NOT_MEASURED, DEFAULT_LOG_RELPATH = "not_measured", Path(".holon") / "observability" / "turns.jsonl"
 TOOL_KINDS, TEST_SCOPES = ("read", "search", "edit", "shell", "test_run"), ("targeted", "full_suite")
 _BUCKETS = ("model_wait", "read", "search", "edit", "shell", "test_run", "idle")
-_RUNNERS = frozenset({"claude", "codex", "agy", "gemini", "opencode", "aider", "cursor", "antigravity"})
 _READ_TOOLS = frozenset({"read", "read_file", "view_file", "cat", "head", "tail", "open_file"})
 _SEARCH_TOOLS = frozenset({"grep", "glob", "find", "search", "ripgrep", "rg", "list_dir", "grep_search"})
 _EDIT_TOOLS = frozenset({"edit", "write", "edit_file", "write_file", "apply_patch", "patch", "file_change"})
-_EDIT_EXTRA = frozenset({"str_replace_editor", "replace_file_content", "multi_replace_file_content"})
+_EDIT_EXTRA = frozenset({"str_replace_editor", "replace_file_content", "multi_replace_file_content", "write_to_file"})
 _CLAUDE_RES = {"tool_result", "mcp_tool_result"}
 _CODEX_TOOLS = frozenset({"command_execution", "mcp_tool_call", "function_call", "tool_call", "file_change"})
 _AGY_TOOLS = frozenset({"tool", "tool_call", "tool_use", "function_call", "mcp_tool_use", "command_execution"})
@@ -29,7 +33,7 @@ _TEST_CMD_RE = re.compile(
 )
 _TARGETED_RE = re.compile(r"(?:\btest_[\w./-]+\.py\b|::|\btests/[\w./-]+\.py\b|\s-k\s|\s--filter(?:=|\s)|\s-m\s)")
 _WAIT_KEYS = ("model_wait_seconds", "model_duration_seconds", "duration_api_ms", "api_duration_ms", "model_wait_ms")
-_TOOL_ROW = {"kind": list(TOOL_KINDS), "duration_seconds": "float|not_measured", "command": "str", "files": ["str"]}
+_TOOL_ROW = {"kind": list(TOOL_KINDS), **TOOL_CALL_ROW}
 _TEST_ROW = {"command": "str", "duration_seconds": "float|not_measured", "passed": "bool|not_measured"}
 TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
     "version": 1,
@@ -49,10 +53,6 @@ TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
         "wall_seconds": "Engine wall-clock seconds",
     },
 }
-
-
-def utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def default_observability_log_path(cwd: str | Path | None) -> Path:
@@ -101,14 +101,6 @@ def _seq(val: Any) -> Sequence[Any]:
     return val if isinstance(val, Sequence) and not isinstance(val, (str, bytes, bytearray)) else ()
 
 
-def _extract_files(m: Mapping[str, Any]) -> list[str]:
-    items = [m.get(k) for k in ("path", "file_path", "target_file", "filename")]
-    raw = m.get("files") or m.get("paths") or m.get("changes")
-    seq = (raw,) if isinstance(raw, (str, Mapping)) else _seq(raw)
-    items.extend(x.get("path") if isinstance(x, Mapping) else x for x in seq)
-    return list(dict.fromkeys(c for c in items if isinstance(c, str) and c.strip()))
-
-
 def _lines_changed(m: Mapping[str, Any]) -> int | str:
     if (explicit := _as_int(m.get("lines_changed"))) is not None:
         return explicit
@@ -143,7 +135,7 @@ def _parse_jsonl(lines: Iterable[str]) -> list[dict[str, Any]]:
 
 def _infer_from_cmd(cmd: Sequence[str] | None, runner: str, model: str) -> tuple[str, str]:
     for idx, tok in enumerate(tokens := list(cmd or ())):
-        if runner == NOT_MEASURED and (base := os.path.basename(tok).lower()) in _RUNNERS:
+        if runner == NOT_MEASURED and (base := os.path.basename(tok).lower()) in RECOGNISED_RUNNER_COMMANDS:
             runner = base
         if model == NOT_MEASURED and tok in {"--model", "-m"} and idx + 1 < len(tokens):
             model = tokens[idx + 1]
@@ -178,14 +170,15 @@ def _model_wait(events: Sequence[Mapping[str, Any]]) -> float | str:
 
 
 def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    comb = {**_map(raw.get("input")), **_map(raw.get("tool_info")), **raw, **(extra or {})}
+    comb = tool_fields(raw, extra)
     name = str(comb.get("tool_name") or comb.get("name") or comb.get("type") or "shell")
-    cmd, dur = str(comb.get("command") or comb.get("cmd") or ""), _duration(comb)
+    cmd, dur = _agy_args.extract_tool_command(raw, extra), _duration(comb)
     return {
         "kind": classify_tool_kind(name, cmd),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
-        "command": cmd,
-        "files": _extract_files(comb),
+        **tool_call_fields(raw, cmd),
+        "files": _agy_args.extract_tool_files(raw, extra),
+        "argument_keys": _agy_args.extract_argument_keys(raw),
         "_lines": _lines_changed(comb),
         "_passed": _passed(comb),
     }
@@ -198,19 +191,14 @@ def _collect_claude(ev: Mapping[str, Any], calls: dict[str, dict[str, Any]], out
         blk, btype = _map(raw_blk), _map(raw_blk).get("type")
         if etype == "assistant" and btype in {"tool_use", "mcp_tool_use", "server_tool_use"}:
             if (cid := str(blk.get("id") or f"anon-{len(out)}")) not in calls:
-                calls[cid] = _normalize_tool(blk, {"started_at": ev.get("timestamp")})
+                calls[cid] = _normalize_tool(blk, start := {"started_at": ev.get("timestamp")}) | {"_start": start}
                 out.append(calls[cid])
         elif etype == "user" and btype in _CLAUDE_RES and (e := calls.get(str(blk.get("tool_use_id") or ""))):
-            if (d := b_dur if (b_dur := _duration(blk)) is not None else _duration(ev)) is not None:
-                e["duration_seconds"] = d
+            span = {**e["_start"], "ended_at": ev.get("timestamp")}
+            if durations := [d for timed in (blk, ev, span) if (d := _duration(timed)) is not None]:
+                e["duration_seconds"] = durations[0]
             if (p := _passed(blk)) != NOT_MEASURED:
                 e["_passed"] = p
-
-
-def _agy_key(step: Mapping[str, Any], fallback: int) -> str:
-    if not isinstance(idx := step.get("step_index"), bool) and isinstance(idx, int):
-        return str(idx)
-    return str(next((v for k in ("step_id", "call_id") if (v := step.get(k)) is not None and v != ""), fallback))
 
 
 def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -225,7 +213,10 @@ def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str,
         if ev.get("event") == "step_update":
             step = _map(ev.get("step_update"))
             if step.get("step_type") in _AGY_TOOLS or step.get("tool_name") or step.get("tool_info"):
-                agy_calls[_agy_key(step, len(agy_calls))] = _normalize_tool(step)
+                key = _agy_args.agy_step_key(step, len(agy_calls))
+                agy_calls[key] = _agy_args.merge_step_tool_call(
+                    agy_calls.get(key), _normalize_tool(step), classify_tool_kind
+                )
             continue
         _collect_claude(ev, claude_calls, ordered)
     return [*ordered, *agy_calls.values()]
@@ -234,7 +225,7 @@ def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str,
 def _split_tool_items(items: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], ...]:
     tool_calls, edits, test_runs = [], [], []
     for it in items:
-        tool_calls.append({k: it[k] for k in ("kind", "duration_seconds", "command", "files")})
+        tool_calls.append({k: it[k] for k in _TOOL_ROW})
         if it["kind"] == "edit":
             edits.extend({"path": p, "lines_changed": it["_lines"]} for p in (it["files"] or [NOT_MEASURED]))
         elif it["kind"] == "test_run":
@@ -246,7 +237,7 @@ def _split_tool_items(items: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str
 def build_turn_record(
     cfg: Any, result: Any, raw_stdout: str, started_utc: str, *, cmd: Sequence[str] | None = None
 ) -> dict[str, Any]:
-    events = _parse_jsonl((raw_stdout or "").splitlines())
+    events = _parse_jsonl((raw_stdout or "").split("\n"))
     (runner, model), model_wait = _infer_runner_and_model(cmd, events), _model_wait(events)
     tool_calls, edits, test_runs = _split_tool_items(_collect_stream_tools(events))
     wall, u = round(max(0.0, float(getattr(result, "elapsed_seconds", 0.0))), 6), getattr(result, "token_usage", None)
@@ -266,6 +257,7 @@ def build_turn_record(
         "test_runs": test_runs,
         "idle_seconds": round(max(0.0, wall - float(model_wait) - tool_sum), 6) if ok else NOT_MEASURED,
         "wall_seconds": wall,
+        **({"event_shapes": shapes} if (shapes := collect_agy_event_shapes(events)) else {}),
     }
 
 
@@ -320,16 +312,17 @@ def _summarise_stage(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _row_has_edit(row: Mapping[str, Any]) -> bool:
-    return bool(row.get("edits")) or any(_map(tc).get("kind") == "edit" for tc in (row.get("tool_calls") or ()))
+def _cycle_signals(row: Mapping[str, Any]) -> tuple[float, bool, list[Mapping[str, Any]]]:
+    tool_kinds = [_map(tc).get("kind") for tc in (row.get("tool_calls") or ())]
+    test_runs = [tr for tr in (row.get("test_runs") or ()) if isinstance(tr, Mapping)]
+    return _as_float(row.get("wall_seconds")) or 0.0, bool(row.get("edits")) or "edit" in tool_kinds, test_runs
 
 
 def _summarise_cycles(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     durations, first_green, elapsed, c_wall, active, saw_edit = [], None, 0.0, 0.0, False, False
     for row in rows:
-        wall, has_edit = _as_float(row.get("wall_seconds")) or 0.0, _row_has_edit(row)
+        wall, has_edit, trs = _cycle_signals(row)
         elapsed += wall
-        trs = [tr for tr in (row.get("test_runs") or ()) if isinstance(tr, Mapping)]
         active, c_wall, saw_edit = (True, wall, has_edit) if not active else (True, c_wall + wall, saw_edit or has_edit)
         if saw_edit and trs:
             durations.append(round(c_wall, 6))

@@ -39,6 +39,13 @@ You are the **Holon Conflict Resolver** working in `{repo_dir}`, on model tier `
    `CANNOT_DECIDE: <reason>` to `{decision_file}` and stop. The harness runs lint and the tests itself after your turn,
    so the verdict never rests on what you report.
 
+## Event Hub (read-only)
+
+Cached GitHub state is available read-only inside this container through `holon events pr <N> --json`,
+`holon events wait <N> --until ci-settled`, `holon events stream <N>`, `holon events open-prs` and
+`holon events health`. These commands cannot open or close subscriptions. When no hub runs they report a connection
+error; carry on without them.
+
 ## Conflicted files
 
 {conflict_files}

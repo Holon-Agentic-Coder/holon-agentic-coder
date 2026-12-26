@@ -12,11 +12,15 @@ from sandbox_executor.calibration_format import CI_MATCHING_PRETTIER, prettier_n
 from sandbox_executor.entrypoint import resolver_doc_only, review_loop, review_markdown_gate
 from sandbox_executor.entrypoint.review_markdown_gate import (
     MISSING_FORMATTER_HINT,
+    MarkdownGateOutcome,
     changed_markdown_files,
     run_markdown_gate,
 )
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_MARKER
 from sandbox_executor.plan_paths import HISTORICAL_PLANS_VIOLATION
+from sandbox_executor.prettier_config_guard import NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG
+
+from tests.process_helpers import checked_git
 
 PATHSPEC = review_loop._RESOLVER_PATHSPEC
 
@@ -43,24 +47,20 @@ sys.exit(1 if bad else 0)
 """
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
-
-
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    _git(root, "init", "-q", "-b", "feature-x")
-    _git(root, "config", "user.email", "t@example.com")
-    _git(root, "config", "user.name", "T")
+    checked_git(root, "init", "-q", "-b", "feature-x")
+    checked_git(root, "config", "user.email", "t@example.com")
+    checked_git(root, "config", "user.name", "T")
     (root / "unrelated.md").write_text("dirty   \n")
     (root / "notes.md").write_text("clean\n")
     (root / "code.py").write_text("x = 1\n")
     with (root / ".git" / "info" / "exclude").open("a") as exclude:
         exclude.write("node_modules/\n")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-qm", "base")
+    checked_git(root, "add", "-A")
+    checked_git(root, "commit", "-qm", "base")
     _install_fake(tmp_path / "bin" / "npx")
     _install_fake(root / "node_modules" / ".bin" / "prettier")
     log = tmp_path / "prettier.log"
@@ -77,46 +77,40 @@ def _install_fake(executable: Path) -> Path:
     return executable
 
 
-def _prettier_calls(repo: Path) -> list[str]:
-    return Path(os.environ["FAKE_PRETTIER_LOG"]).read_text().splitlines()
-
-
 def _empty_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     monkeypatch.setenv("HOME", str(fake_home))
 
 
-def _uninstall_prettier(repo: Path) -> None:
-    shutil.rmtree(repo / "node_modules")
-
-
-def _run(repo: Path):
-    return run_markdown_gate(str(repo), lambda a: review_loop.run_cmd(a, cwd=str(repo), check=False), PATHSPEC)
+def _run(repo: Path) -> tuple[MarkdownGateOutcome, list[str]]:
+    outcome = run_markdown_gate(str(repo), lambda a: review_loop.run_cmd(a, cwd=str(repo), check=False), PATHSPEC)
+    return outcome, (repo.parent / "prettier.log").read_text().splitlines()
 
 
 def test_unformatted_changed_markdown_is_formatted_and_committed(repo: Path) -> None:
     (repo / "notes.md").write_text("changed   \n")
-    outcome = _run(repo)
+    outcome, _ = _run(repo)
     assert outcome.error is None and outcome.formatted == ("notes.md",)
     assert (repo / "notes.md").read_text() == "changed\n"
-    _git(repo, "add", "-A", *PATHSPEC)
-    _git(repo, "commit", "-qm", "fix")
-    assert _git(repo, "show", "HEAD:notes.md") == "changed\n"
+    checked_git(repo, "add", "-A", *PATHSPEC)
+    checked_git(repo, "commit", "-qm", "fix")
+    assert checked_git(repo, "show", "HEAD:notes.md", strip=False) == "changed\n"
 
 
 def test_change_without_markdown_starts_no_prettier(repo: Path) -> None:
     (repo / "code.py").write_text("x = 2\n")
-    assert _run(repo).skipped
-    assert _prettier_calls(repo) == []
+    outcome, prettier_calls = _run(repo)
+    assert outcome.skipped
+    assert prettier_calls == []
 
 
 def test_unrelated_unformatted_markdown_is_untouched(repo: Path) -> None:
     (repo / "notes.md").write_text("changed   \n")
-    _run(repo)
+    _, prettier_calls = _run(repo)
     assert (repo / "unrelated.md").read_text() == "dirty   \n"
-    assert _prettier_calls(repo) and all(call.startswith("prettier ") for call in _prettier_calls(repo))
-    assert all("unrelated.md" not in call for call in _prettier_calls(repo))
+    assert prettier_calls and all(call.startswith("prettier ") for call in prettier_calls)
+    assert all("unrelated.md" not in call for call in prettier_calls)
 
 
 def test_path_with_a_space_and_a_deleted_file(repo: Path) -> None:
@@ -125,20 +119,21 @@ def test_path_with_a_space_and_a_deleted_file(repo: Path) -> None:
     assert changed_markdown_files(
         str(repo), lambda a: review_loop.run_cmd(a, cwd=str(repo), check=False), PATHSPEC
     ) == ["my notes.md"]
-    assert _run(repo).formatted == ("my notes.md",)
-    assert all(call.startswith("prettier ") for call in _prettier_calls(repo))
+    outcome, prettier_calls = _run(repo)
+    assert outcome.formatted == ("my notes.md",)
+    assert all(call.startswith("prettier ") for call in prettier_calls)
 
 
 def test_missing_prettier_names_the_tool(repo: Path, monkeypatch, tmp_path: Path) -> None:
     _empty_home(monkeypatch, tmp_path)
-    _uninstall_prettier(repo)
+    shutil.rmtree(repo / "node_modules")
     (repo / "notes.md").write_text("changed   \n")
     git = Path(subprocess.run(["which", "git"], capture_output=True, text=True, check=True).stdout.strip())
     only_git = tmp_path / "only-git"
     only_git.mkdir()
     (only_git / "git").symlink_to(git)
     monkeypatch.setenv("PATH", str(only_git))
-    outcome = _run(repo)
+    outcome, _ = _run(repo)
     assert outcome.error is not None and "'prettier'" in outcome.error and MISSING_FORMATTER_HINT in outcome.error
     assert "npx" not in outcome.error and "network" not in outcome.error
 
@@ -146,9 +141,9 @@ def test_missing_prettier_names_the_tool(repo: Path, monkeypatch, tmp_path: Path
 def test_format_that_cannot_converge_names_the_file(repo: Path, monkeypatch) -> None:
     monkeypatch.setenv("FAKE_PRETTIER_STUCK", "1")
     (repo / "notes.md").write_text("changed   \n")
-    outcome = _run(repo)
+    outcome, prettier_calls = _run(repo)
     assert outcome.error is not None and "notes.md" in outcome.error
-    assert all(call.startswith("prettier ") for call in _prettier_calls(repo))
+    assert all(call.startswith("prettier ") for call in prettier_calls)
 
 
 def _verify(repo: Path, monkeypatch, lint_code: int, test_code: int):
@@ -170,7 +165,7 @@ def test_lint_failure_never_reaches_the_gate(repo: Path, monkeypatch) -> None:
     (repo / "notes.md").write_text("changed   \n")
     (lint_ok, _, error), _ = _verify(repo, monkeypatch, 1, 0)
     assert not lint_ok and error == "Resolver pre-push lint failed (exit code 1): boom"
-    assert _prettier_calls(repo) == []
+    assert (repo.parent / "prettier.log").read_text() == ""
 
 
 def test_test_failure_after_clean_markdown_keeps_its_message(repo: Path, monkeypatch) -> None:
@@ -180,13 +175,15 @@ def test_test_failure_after_clean_markdown_keeps_its_message(repo: Path, monkeyp
     assert lint_ok and not tests_ok and error is not None
     assert error.startswith("Resolver pre-push test failed (exit code 1)")
     assert (repo / "notes.md").read_text() == "changed\n"
-    assert all(call.startswith("prettier ") for call in _prettier_calls(repo))
+    prettier_calls = (repo.parent / "prettier.log").read_text().splitlines()
+    assert all(call.startswith("prettier ") for call in prettier_calls)
 
 
 def test_verification_passes_after_formatting(repo: Path, monkeypatch) -> None:
     (repo / "notes.md").write_text("changed   \n")
     assert _verify(repo, monkeypatch, 0, 0)[0] == (True, True, None)
-    assert _prettier_calls(repo) and all(call.startswith("prettier ") for call in _prettier_calls(repo))
+    prettier_calls = (repo.parent / "prettier.log").read_text().splitlines()
+    assert prettier_calls and all(call.startswith("prettier ") for call in prettier_calls)
 
 
 def _suite_ran(calls: list[list[str]]) -> bool:
@@ -207,15 +204,15 @@ def test_documentation_only_change_skips_the_suite_and_logs(repo: Path, monkeypa
     result, calls = _verify(repo, monkeypatch, 0, 1)
     assert result == (True, True, None)
     assert calls == [["uv", "run", "task", "lint"]]
-    assert _prettier_calls(repo)
+    assert (repo.parent / "prettier.log").read_text()
     assert "Resolver pre-push: only documentation changed (2); the full test suite is left to CI." in caplog.text
 
 
 def test_documentation_only_change_still_runs_the_repo_wide_scans(repo: Path, monkeypatch) -> None:
     for scan in resolver_doc_only._REPO_WIDE_SCAN_TESTS:
         _write(repo, scan, "def test_scan():\n    pass\n")
-    _git(repo, "add", "--", *resolver_doc_only._REPO_WIDE_SCAN_TESTS)
-    _git(repo, "commit", "-qm", "scans")
+    checked_git(repo, "add", "--", *resolver_doc_only._REPO_WIDE_SCAN_TESTS)
+    checked_git(repo, "commit", "-qm", "scans")
     _write(repo, "notes.md", "changed\n")
     (_, tests_ok, error), calls = _verify(repo, monkeypatch, 0, 1)
     assert not tests_ok and error is not None and error.startswith("Resolver pre-push test failed (exit code 1)")
@@ -226,15 +223,15 @@ def test_documentation_only_change_still_runs_the_repo_wide_scans(repo: Path, mo
 def test_new_untracked_markdown_is_visible_to_the_repo_wide_scans(repo: Path, monkeypatch) -> None:
     for scan in resolver_doc_only._REPO_WIDE_SCAN_TESTS:
         _write(repo, scan, "def test_scan():\n    pass\n")
-    _git(repo, "add", "--", *resolver_doc_only._REPO_WIDE_SCAN_TESTS)
-    _git(repo, "commit", "-qm", "scans")
+    checked_git(repo, "add", "--", *resolver_doc_only._REPO_WIDE_SCAN_TESTS)
+    checked_git(repo, "commit", "-qm", "scans")
     _write(repo, "guides/new.md", "FORBIDDEN\n")
     real = review_loop.run_cmd
 
     # why: mirrors the hygiene scan, which reads only the files git ls-files lists
     def fake(args, cwd=None, env=None, check=True):
         if args[:2] == ["uv", "run"]:
-            tracked = _git(repo, "ls-files").split()
+            tracked = checked_git(repo, "ls-files", strip=False).split()
             bad = any("FORBIDDEN" in (repo / name).read_text() for name in tracked if name.endswith(".md"))
             return subprocess.CompletedProcess(args, 1 if bad and args[-1] != "lint" else 0, stdout="", stderr="")
         return real(args, cwd=cwd, env=env, check=check)
@@ -242,7 +239,7 @@ def test_new_untracked_markdown_is_visible_to_the_repo_wide_scans(repo: Path, mo
     monkeypatch.setattr(review_loop, "run_cmd", fake)
     _, tests_ok, error = review_loop._verify_before_push(str(repo))
     assert not tests_ok and error is not None and error.startswith("Resolver pre-push test failed (exit code 1)")
-    assert "guides/new.md" in _git(repo, "ls-files")
+    assert "guides/new.md" in checked_git(repo, "ls-files", strip=False)
 
 
 def test_repo_wide_scans_include_the_hygiene_test() -> None:
@@ -307,28 +304,26 @@ def test_lint_failure_blocks_a_documentation_only_change(repo: Path, monkeypatch
     (lint_ok, _, error), calls = _verify(repo, monkeypatch, 1, 0)
     assert not lint_ok and error == "Resolver pre-push lint failed (exit code 1): boom"
     assert not _suite_ran(calls)
-    assert _prettier_calls(repo) == []
+    assert (repo.parent / "prettier.log").read_text() == ""
 
 
 def test_git_status_failure_means_no_documentation_only_change() -> None:
-    def run(args: list[str], cwd=None, check=True) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(args, 128, "?? notes.md\0", "fatal: not a git repository")
+    refused = subprocess.CompletedProcess(["git", "status"], 128, "?? notes.md\0", "fatal: not a git repository")
 
-    assert resolver_doc_only._documentation_only_change("/tmp", run, []) == []
+    assert resolver_doc_only._documentation_only_change("/tmp", lambda args, cwd=None, check=True: refused, []) == []
 
 
 def test_git_status_failure_is_an_error_not_a_skip() -> None:
-    def run(args: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(args, 128, "", "fatal: not a git repository")
+    refused = subprocess.CompletedProcess(["git", "status"], 128, "", "fatal: not a git repository")
 
-    outcome = run_markdown_gate("/tmp", run, [])
+    outcome = run_markdown_gate("/tmp", lambda args: refused, [])
     assert outcome.error and "git status failed" in outcome.error
 
 
 def test_pinned_workflow_invokes_pinned_prettier_for_flow_markdown(
     repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
+    checked_git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
     _empty_home(monkeypatch, tmp_path)
     workflow = repo / ".github" / "workflows" / "ci.yml"
     workflow.parent.mkdir(parents=True, exist_ok=True)
@@ -340,15 +335,14 @@ def test_pinned_workflow_invokes_pinned_prettier_for_flow_markdown(
     exec_file.parent.mkdir(parents=True, exist_ok=True)
     exec_file.write_text("# Exec   \n", encoding="utf-8")
 
-    outcome = _run(repo)
+    outcome, prettier_calls = _run(repo)
 
     assert outcome.error is None
     assert set(outcome.formatted) == {"plans/I-1-demo/P-1.md", "executions/E-1.md"}
     assert plan_file.read_text(encoding="utf-8") == "# Plan\n"
     assert exec_file.read_text(encoding="utf-8") == "# Exec\n"
-    calls = _prettier_calls(repo)
-    assert len(calls) == 3
-    assert all(call.startswith("npx --yes prettier@3.8.4 ") for call in calls)
+    assert len(prettier_calls) == 3
+    assert all(call.startswith("npx --yes prettier@3.8.4 ") for call in prettier_calls)
 
 
 def test_unpinned_repo_runs_the_installed_prettier_and_never_npx(
@@ -357,29 +351,28 @@ def test_unpinned_repo_runs_the_installed_prettier_and_never_npx(
     _empty_home(monkeypatch, tmp_path)
     (repo / "notes.md").write_text("changed   \n", encoding="utf-8")
 
-    outcome = _run(repo)
+    outcome, prettier_calls = _run(repo)
 
     assert outcome.error is None
-    calls = _prettier_calls(repo)
-    assert len(calls) == 3
-    assert all(call.startswith("prettier ") for call in calls)
-    assert not any(call.startswith("npx") for call in calls)
+    assert len(prettier_calls) == 3
+    assert all(call.startswith("prettier ") for call in prettier_calls)
+    assert not any(call.startswith("npx") for call in prettier_calls)
 
 
 def test_unpinned_repo_without_installed_prettier_fails_closed(
     repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _empty_home(monkeypatch, tmp_path)
-    _uninstall_prettier(repo)
+    shutil.rmtree(repo / "node_modules")
     (repo / "notes.md").write_text("changed   \n", encoding="utf-8")
 
-    outcome = _run(repo)
+    outcome, prettier_calls = _run(repo)
 
     assert outcome.checked == ("notes.md",)
     assert outcome.error is not None
     assert outcome.error.startswith(f"required tool 'prettier' {MISSING_TOOL_MARKER}; ")
     assert outcome.error.endswith(f"; {MISSING_FORMATTER_HINT}")
-    assert _prettier_calls(repo) == []
+    assert prettier_calls == []
     assert (repo / "notes.md").read_text(encoding="utf-8") == "changed   \n"
 
 
@@ -401,24 +394,24 @@ def test_gate_never_builds_a_bare_npx_prettier_command(
     assert pinned == list(resolve_prettier_command(str(repo)) or prettier_npx_command("3.8.4"))
 
     workflow.unlink()
-    _uninstall_prettier(repo)
+    shutil.rmtree(repo / "node_modules")
     assert review_markdown_gate._prettier_command(str(repo)) is None
     assert installed not in floating and pinned not in floating
 
 
 @pytest.mark.parametrize("historical_rel", ["plans/I-other/P-old.md", "plans/legacy/P-old.md"])
 def test_historical_plan_edit_refuses_fail_closed_without_running_prettier(repo: Path, historical_rel: str) -> None:
-    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
+    checked_git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
     historical = repo / historical_rel
     historical.parent.mkdir(parents=True, exist_ok=True)
     historical.write_text("# Old Plan   \n", encoding="utf-8")
 
-    outcome = _run(repo)
+    outcome, prettier_calls = _run(repo)
 
     assert outcome.error is not None
     assert outcome.error.startswith(f"{HISTORICAL_PLANS_VIOLATION}: ")
     assert historical_rel in outcome.error
-    assert _prettier_calls(repo) == []
+    assert prettier_calls == []
     assert historical.read_text(encoding="utf-8") == "# Old Plan   \n"
 
 
@@ -427,29 +420,138 @@ def test_plan_edit_on_non_intent_branch_or_detached_head_fails_closed(repo: Path
     plan_file.parent.mkdir(parents=True, exist_ok=True)
     plan_file.write_text("# Plan   \n", encoding="utf-8")
 
-    non_intent = _run(repo)
+    non_intent, prettier_calls = _run(repo)
     assert non_intent.error is not None and HISTORICAL_PLANS_VIOLATION in non_intent.error
-    assert _prettier_calls(repo) == []
+    assert prettier_calls == []
 
-    _git(repo, "checkout", "--detach", "-q", "HEAD")
-    detached = _run(repo)
+    checked_git(repo, "checkout", "--detach", "-q", "HEAD")
+    detached, prettier_calls = _run(repo)
     assert detached.error is not None and HISTORICAL_PLANS_VIOLATION in detached.error
-    assert _prettier_calls(repo) == []
+    assert prettier_calls == []
     assert plan_file.read_text(encoding="utf-8") == "# Plan   \n"
 
 
 def test_untouched_historical_plans_are_never_passed_to_prettier(repo: Path) -> None:
-    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
+    checked_git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
     historical = repo / "plans" / "I-other" / "P-old.md"
     historical.parent.mkdir(parents=True, exist_ok=True)
     historical.write_text("# Historical   \n", encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "add historical plan")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-qm", "add historical plan")
 
     (repo / "notes.md").write_text("changed   \n", encoding="utf-8")
-    outcome = _run(repo)
+    outcome, prettier_calls = _run(repo)
 
     assert outcome.error is None
     assert outcome.formatted == ("notes.md",)
     assert historical.read_text(encoding="utf-8") == "# Historical   \n"
-    assert all("plans/I-other/P-old.md" not in call for call in _prettier_calls(repo))
+    assert all("plans/I-other/P-old.md" not in call for call in prettier_calls)
+
+
+ISOLATED_PRETTIER = ["prettier-stub", NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG]
+DOCS_PRETTIER = ["prettier-stub", NO_EDITORCONFIG_FLAG]
+INSTALLED_PRETTIER = shutil.which("prettier")
+
+
+class GroupedGateRun:
+    def __init__(self, changed: list[str], failing: set[str], failing_writes: set[str] = frozenset()) -> None:
+        self.changed = changed
+        self.failing = set(failing)
+        self.failing_writes = failing_writes
+        self.prettier_calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if argv[0] == "git":
+            status = "".join(f"?? {path}\0" for path in self.changed)
+            return subprocess.CompletedProcess(argv, 0, stdout=status, stderr="")
+        self.prettier_calls.append(argv)
+        files = argv[argv.index("--") + 1 :]
+        if "--write" in argv:
+            refused = sorted(self.failing_writes.intersection(files))
+            self.failing.difference_update(files)
+            return subprocess.CompletedProcess(argv, 2 if refused else 0, stdout="", stderr="")
+        warnings = "".join(f"[warn] {path}\n" for path in files if path in self.failing)
+        return subprocess.CompletedProcess(argv, 1 if warnings else 0, stdout="", stderr=warnings)
+
+
+@pytest.fixture
+def mixed_config_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    parent = tmp_path / "parent"
+    root = parent / "target"
+    (root / "docs").mkdir(parents=True)
+    (parent / ".prettierrc.json").write_text('{"proseWrap": "always", "printWidth": 20}\n', encoding="utf-8")
+    (root / "docs" / ".prettierrc").write_text("proseWrap: preserve\n", encoding="utf-8")
+    for relative in ("README.md", "docs/a.md", "CHANGES.md"):
+        (root / relative).write_text("# Title\n", encoding="utf-8")
+    monkeypatch.setattr(review_markdown_gate, "_prettier_command", lambda _repo_dir: ["prettier-stub"])
+    return root
+
+
+def test_gate_checks_each_config_group_with_its_own_isolation_flags(mixed_config_repo: Path) -> None:
+    run = GroupedGateRun(["README.md", "docs/a.md", "CHANGES.md"], failing=set())
+
+    outcome = run_markdown_gate(str(mixed_config_repo), run, PATHSPEC, branch="feature-x")
+
+    assert outcome == MarkdownGateOutcome(checked=("README.md", "docs/a.md", "CHANGES.md"))
+    assert run.prettier_calls == [
+        [*ISOLATED_PRETTIER, "--check", "--", "README.md", "CHANGES.md"],
+        [*DOCS_PRETTIER, "--check", "--", "docs/a.md"],
+    ]
+
+
+def test_gate_writes_only_the_failing_group(mixed_config_repo: Path) -> None:
+    run = GroupedGateRun(["README.md", "docs/a.md", "CHANGES.md"], failing={"docs/a.md"})
+
+    outcome = run_markdown_gate(str(mixed_config_repo), run, PATHSPEC, branch="feature-x")
+
+    assert outcome == MarkdownGateOutcome(checked=("README.md", "docs/a.md", "CHANGES.md"), formatted=("docs/a.md",))
+    assert run.prettier_calls == [
+        [*ISOLATED_PRETTIER, "--check", "--", "README.md", "CHANGES.md"],
+        [*DOCS_PRETTIER, "--check", "--", "docs/a.md"],
+        [*DOCS_PRETTIER, "--write", "--", "docs/a.md"],
+        [*DOCS_PRETTIER, "--check", "--", "docs/a.md"],
+    ]
+
+
+def test_gate_surfaces_a_write_failure_in_the_second_group(mixed_config_repo: Path) -> None:
+    run = GroupedGateRun(
+        ["README.md", "docs/a.md"], failing={"README.md", "docs/a.md"}, failing_writes=frozenset({"docs/a.md"})
+    )
+
+    outcome = run_markdown_gate(str(mixed_config_repo), run, PATHSPEC, branch="feature-x")
+
+    assert outcome.checked == ("README.md", "docs/a.md")
+    assert outcome.formatted == ("README.md",)
+    assert outcome.error == "Prettier write failed (exit code 2) for: docs/a.md"
+
+
+def test_gate_with_the_fake_prettier_passes_the_isolation_flags(repo: Path) -> None:
+    (repo / "notes.md").write_text("changed   \n", encoding="utf-8")
+
+    outcome, prettier_calls = _run(repo)
+
+    assert outcome.formatted == ("notes.md",)
+    assert prettier_calls == [
+        "prettier --no-config --no-editorconfig --check -- notes.md",
+        "prettier --no-config --no-editorconfig --write -- notes.md",
+        "prettier --no-config --no-editorconfig --check -- notes.md",
+    ]
+
+
+@pytest.mark.skipif(INSTALLED_PRETTIER is None, reason="no prettier binary is installed")
+def test_gate_with_real_prettier_repairs_an_unformatted_file_below_a_strict_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / "parent"
+    root = parent / "target"
+    root.mkdir(parents=True)
+    (parent / ".prettierrc.json").write_text('{"proseWrap": "always", "printWidth": 20}\n', encoding="utf-8")
+    checked_git(root, "init", "-q", "-b", "feature-x")
+    long_line = "This line is far longer than the twenty columns of the strict parent configuration.\n"
+    (root / "notes.md").write_text(f"*   item\n\n{long_line}", encoding="utf-8")
+    monkeypatch.setattr(review_markdown_gate, "resolve_installed_prettier", lambda _repo_dir: Path(INSTALLED_PRETTIER))
+
+    outcome = run_markdown_gate(str(root), lambda a: review_loop.run_cmd(a, cwd=str(root), check=False), PATHSPEC)
+
+    assert outcome == MarkdownGateOutcome(checked=("notes.md",), formatted=("notes.md",))
+    assert (root / "notes.md").read_text(encoding="utf-8") == f"- item\n\n{long_line}"

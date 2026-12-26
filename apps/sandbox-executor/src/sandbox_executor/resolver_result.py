@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sandbox_executor.redaction import redact_agent_secrets
@@ -10,6 +10,24 @@ from sandbox_executor.redaction import redact_agent_secrets
 RESOLVER_RESULT_MARKER = "resolver"
 # why: half the 2,000-character error context bound, so a short error plus its tail survives the halt reason intact.
 OUTPUT_TAIL_MAX_CHARS = 1000
+# why: only these keys of the resolver's test record cross to the host, which validates each value before use.
+TEST_RUNS_KEY = "test_runs"
+RESOLVER_TEST_RUN_KEYS = ("test_mode", "test_seconds", "test_run_error", TEST_RUNS_KEY)
+# why: a test run entry crosses from the container to the host, so its source is checked against this closed list.
+TEST_RUN_ENTRY_SOURCES = frozenset(
+    {
+        "impacted_precheck",
+        "selection_rerun",
+        "rerun_same_env",
+        "rerun_scrubbed_env",
+        "rerun_base_snapshot",
+        "flaky_rerun",
+        "serial_rerun",
+        "parent_sync_targeted",
+        "parent_sync_full",
+        "self_check_base_test",
+    }
+)
 
 
 def bounded_output_tail(text: str | None, limit: int = OUTPUT_TAIL_MAX_CHARS) -> str:
@@ -49,6 +67,7 @@ class ContainerResolverResult:
     rejected_patch_text: str = ""
     failed_tests: tuple[str, ...] = ()
     test_summary: str | None = None
+    test_run: Mapping[str, Any] = field(default_factory=dict)
 
 
 def rejected_attempt_fields(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -73,13 +92,18 @@ def read_container_resolver_result(
     fallback_head_sha: str,
 ) -> ContainerResolverResult:
     if not has_resolver_result(data) and (exit_code != 0 or "dispositions" not in data):
-        how = "exited cleanly" if exit_code == 0 else f"exited with code {exit_code}"
+        recorded_error = data.get("error")
+        if isinstance(recorded_error, str) and recorded_error.strip():
+            error = resolver_error_text(recorded_error, exit_code, data.get("output_tail"))
+        else:
+            how = "exited cleanly" if exit_code == 0 else f"exited with code {exit_code}"
+            error = f"Resolver container {how} and produced no resolver result"
         return ContainerResolverResult(
             raw_dispositions=[],
             head_sha=fallback_head_sha,
             lint_passed=False,
             tests_passed=False,
-            error=f"Resolver container {how} and produced no resolver result",
+            error=error,
         )
     return ContainerResolverResult(
         raw_dispositions=data.get("dispositions"),
@@ -88,4 +112,5 @@ def read_container_resolver_result(
         tests_passed=bool(data.get("tests_passed", True)),
         error=resolver_error_text(data.get("error"), exit_code, data.get("output_tail")),
         **rejected_attempt_fields(data),
+        test_run={key: data[key] for key in RESOLVER_TEST_RUN_KEYS if key in data},
     )

@@ -6,10 +6,12 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 
 from sandbox_executor.flow.review import adjudication as review_adjudication
 from sandbox_executor.flow.review import delta_review, records
-from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, fingerprints_match
+from sandbox_executor.flow.review.approval_fingerprint import _INTENT_REVISION_KEY, approval_fingerprint_of
 from sandbox_executor.flow.review.approval_gates import _is_clean_approved_reviewer
+from sandbox_executor.flow.review.approval_revision import _approval_counts, _seen_intent_revision
 from sandbox_executor.flow.review.carried_findings import FindingDisposition, FindingRow, finding_signature
 from sandbox_executor.flow.review.verdict import ConsensusVerdict, ReviewerResult, role_objections
+from sandbox_executor.review_intent_section import place_intent_section, render_intent_section
 
 if TYPE_CHECKING:
     from sandbox_executor.flow.context import FlowContext
@@ -34,26 +36,18 @@ def _signatures_of(reviewer: ReviewerResult) -> list[_Signature]:
     return [finding_signature(f.severity, f.path, f.line, f.summary) for f in reviewer.findings]
 
 
-def _row_signature(row: FindingRow) -> _Signature:
-    return finding_signature(row.severity, row.path, row.line, row.summary)
-
-
-def _disposition_signature(item: FindingDisposition) -> _Signature:
-    return finding_signature(item.severity, item.path, item.line, item.summary)
-
-
 def _context_dispositions(
     dispositions: Sequence[FindingDisposition],
     rejected_nits: Sequence[FindingDisposition],
 ) -> list[FindingDisposition]:
     rejected_nit_sigs = {
-        _disposition_signature(item)
+        finding_signature(item.severity, item.path, item.line, item.summary)
         for item in rejected_nits
         if item.severity == review_adjudication.SUPPRESSIBLE_SEVERITY
     }
     latest: dict[_Signature, FindingDisposition] = {}
     for item in dispositions:
-        latest[_disposition_signature(item)] = item
+        latest[finding_signature(item.severity, item.path, item.line, item.summary)] = item
     return [
         item
         for sig, item in latest.items()
@@ -87,7 +81,7 @@ def _augment_with_prior_dispositions(
 def _challenged_indices(
     reviewers: Sequence[ReviewerResult], adjudication: review_adjudication.Adjudication
 ) -> list[int]:
-    suppressed = {_row_signature(row) for row in adjudication.suppressed}
+    suppressed = {finding_signature(row.severity, row.path, row.line, row.summary) for row in adjudication.suppressed}
     return sorted(r.index for r in reviewers if r.findings and all(sig in suppressed for sig in _signatures_of(r)))
 
 
@@ -139,14 +133,10 @@ def _reviewers_allow_turn(rt: _LoopRuntime, state: _ReviewLoopState, challenged:
 
 
 def _challenged_row(row: FindingRow, state: _ReviewLoopState) -> FindingRow:
-    earlier = state.rejected_history.get(_row_signature(row))
+    earlier = state.rejected_history.get(finding_signature(row.severity, row.path, row.line, row.summary))
     reason = (earlier.rejection_reason if earlier is not None else "") or ""
     summary = f"rejected by the resolver ({reason[:_REASON_CHARS]}); uphold only if the code still shows it: "
     return dataclasses.replace(row, summary=summary + row.summary)
-
-
-def _joined(indices: Sequence[int]) -> str:
-    return ", ".join(str(index) for index in indices)
 
 
 def _record_turn(rt: _LoopRuntime, state: _ReviewLoopState, challenged: list[int], kept: list[ReviewerResult]) -> None:
@@ -161,6 +151,7 @@ def _record_turn(rt: _LoopRuntime, state: _ReviewLoopState, challenged: list[int
         "head": head,
         "fingerprint": approval_fingerprint_of(rt.repo_dir, head, state.effective_base_branch),
         "dispatched": False,
+        **_seen_intent_revision(rt.context, rt.repo_dir, head),
     }
 
 
@@ -179,10 +170,11 @@ def _begin_turn(
     rows = [row for row in adjudication.suppressed if set(row.reviewers) & set(challenged)]
     _record_turn(rt, state, challenged, kept)
     delta_review.record_addressed_findings(rt.context, [_challenged_row(row, state) for row in rows])
+    challenged_line, kept_line = ", ".join(map(str, challenged)), ", ".join(str(r.index) for r in kept)
     rt.context.log(
-        f"[Review Loop] Adjudication turn after iteration {state.iteration}: reviewer(s) {_joined(challenged)} "
+        f"[Review Loop] Adjudication turn after iteration {state.iteration}: reviewer(s) {challenged_line} "
         f"raised only finding(s) the resolver already rejected ({', '.join(sorted({row.id for row in rows}))}); "
-        f"re-running only them, keeping the approvals of reviewer(s) {_joined([r.index for r in kept])}."
+        f"re-running only them, keeping the approvals of reviewer(s) {kept_line}."
     )
     return True
 
@@ -202,10 +194,13 @@ def _pending_turn(context: FlowContext) -> dict[str, Any] | None:
 
 
 def _reviewed_diff_unchanged(rt: _LoopRuntime, state: _ReviewLoopState, turn: Mapping[str, Any], head: str) -> bool:
-    if turn.get("head") == head:
-        return True
-    current = approval_fingerprint_of(rt.repo_dir, head, state.effective_base_branch)
-    return fingerprints_match(turn.get("fingerprint"), current)
+    reviewed = {
+        "reviewed_head": turn.get("head"),
+        "fingerprint": turn.get("fingerprint"),
+        "base_branch": state.effective_base_branch,
+        _INTENT_REVISION_KEY: turn.get(_INTENT_REVISION_KEY),
+    }
+    return _approval_counts(rt.context, rt.repo_dir, head, reviewed, approval_fingerprint_of).counts
 
 
 def _dispatch_turn(rt: _LoopRuntime, turn: dict[str, Any], head: str) -> int:
@@ -220,6 +215,8 @@ def _begin_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> tuple[int, tuple[s
     rejected_nits = tuple(state.rejected_history.values())
     pr_text = review_adjudication._augment_pr_text_with_rejected(rt.pr_text, rejected_nits)
     pr_text = _augment_with_prior_dispositions(pr_text, state.all_dispositions, rejected_nits)
+    # why: the frozen loop hands this text to every reviewer of the pass, so the effective intent rides in its body
+    pr_text = (pr_text[0], place_intent_section(pr_text[1], render_intent_section(rt.context.intent_data)))
     head = state.reviewed_head_sha or ""
     size = rt.ensemble_size
     turn = _pending_turn(rt.context)
@@ -250,7 +247,7 @@ def _merge_turn_pass(context: FlowContext, state: _ReviewLoopState, turn: Mappin
     upheld = {sig for r in rerun for sig in _signatures_of(r) if sig in turn_signatures}
     for sig in upheld:
         state.rejected_history.pop(sig, None)
-    kept_line = _joined([r.index for r in kept])
+    kept_line = ", ".join(str(r.index) for r in kept)
     outcome = (
         f"upheld {len(upheld)} finding(s), sent to the resolver; the approvals of reviewer(s) {kept_line} are kept."
         if upheld

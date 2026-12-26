@@ -5,12 +5,12 @@ import functools
 import json
 import logging
 import os
-import subprocess
 import sys
 from collections.abc import Callable
 from typing import Any
 
 from sandbox_executor.agent_runner import get_workspace_dir
+from sandbox_executor.entrypoint import acceptance_check
 from sandbox_executor.entrypoint import review_loop_commit as _commit
 from sandbox_executor.entrypoint import review_loop_prepare as _prepare
 from sandbox_executor.entrypoint import review_loop_prompt as _prompt
@@ -38,6 +38,7 @@ from sandbox_executor.entrypoint.review_loop_resolver import (
     _run_resolver_with_step_down,
 )
 from sandbox_executor.entrypoint.review_markdown_gate import run_markdown_gate
+from sandbox_executor.entrypoint.targeted_test_mode import ReviewTestRun
 from sandbox_executor.entrypoint.uv_lock import check_lockfile
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.delta_review_forwarding import load_forwarded_decision
@@ -70,12 +71,8 @@ run_cmd = _prepare.run_cmd
 _checked = _prepare._checked
 _write_json_result_file = _prepare._write_json_result_file
 _run_resolver_agent = _resolver._run_resolver_agent
-
-
-def _run_git_cmd(
-    args: list[str], cwd: str | None = None, check: bool = False, **_: Any
-) -> subprocess.CompletedProcess[str]:
-    return run_cmd(["git", *args], cwd=cwd, check=check)
+# why: the commit step calls the verification with two fixed arguments, so one resolver run's test record lives here.
+_RESOLVER_TESTS = ReviewTestRun()
 
 
 def _load_delta_request(context: FlowContext, repo_dir: str, rel_path: str | None) -> None:
@@ -90,7 +87,7 @@ def _verify_before_push(repo_dir: str, iteration: int | None = None) -> tuple[bo
         check_lockfile=check_lockfile,
         run_markdown_gate=run_markdown_gate,
     )
-    return _verify._verify_before_push(repo_dir, iteration, callbacks=callbacks)
+    return _verify._verify_before_push(repo_dir, iteration, callbacks=callbacks, test_run=_RESOLVER_TESTS)
 
 
 def _with_commit_callbacks[T](fn: Callable[..., T]) -> Callable[..., T]:
@@ -141,7 +138,7 @@ def _execute_resolver_turn(
             head_branch,
             label,
             lambda message: print(message, file=sys.stderr),
-            run=_run_git_cmd,
+            run=lambda args, cwd=None, check=False, **_: run_cmd(["git", *args], cwd=cwd, check=check),
         ) as guard:
             raw_dispositions = _run_resolver_agent(repo_dir, agent_name, model_name, prompt, dispositions_path)
     except Exception as exc:
@@ -173,18 +170,30 @@ def _run_resolver_mode(
     findings, action_ids = _load_resolver_findings(findings_source)
     touch_set = _load_resolver_touch_set(findings_source)
     dispositions_path = os.path.join(repo_dir, ".holon", "review", f"iter-{args.iteration}", "dispositions.json")
-    pre_resolver_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
+    pre_resolver_head = ""
+    error: str | None = None
+    try:
+        pre_resolver_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
+    except _prepare.ReviewPreparationError as exc:
+        error = f"Resolver HEAD read failed: {_bounded_error_context(str(exc))}"
     intent_data = _intent_row(repo_dir, head_branch)
     with_module_budget_flag(os.environ, intent_data)
 
     raw_dispositions: list[dict[str, Any]] = []
-    error: str | None = None
     output_tail = ""
     quota_park: dict[str, Any] | None = None
     step_downs: list[dict[str, Any]] = []
-    if findings and not args.dry_run:
+    # why: a namespace built without the review flag stays in full mode; only an exact True turns the targeted mode on.
+    targeted = getattr(args, "targeted_review_tests", False) is True
+    if error is None and findings and not args.dry_run:
         prompt = _build_resolver_prompt(
-            repo_dir, head_branch, args.iteration, findings, dispositions_path, touch_set=touch_set
+            repo_dir,
+            head_branch,
+            args.iteration,
+            findings,
+            dispositions_path,
+            touch_set=touch_set,
+            **({"targeted_tests": True} if targeted else {}),
         ) + previous_failure_section(repo_dir, pre_resolver_head)
         target = _ResolverStepDownTarget(
             agent=agent_name,
@@ -200,16 +209,17 @@ def _run_resolver_mode(
     dispositions = deserialize_finding_dispositions(raw_dispositions, findings, action_ids)
     head_sha, lint_ok, tests_ok = pre_resolver_head, False, False
     try:
-        if error is None and findings:
-            options = CommitOptions(
-                dry_run=args.dry_run,
-                pre_resolver_head=pre_resolver_head,
-                intent_data=intent_data,
-                touch_set=touch_set,
-            )
-            dispositions, head_sha, lint_ok, tests_ok, error = _commit_resolution(
-                repo_dir, head_branch, args.iteration, dispositions, options, pre_resolver_head=pre_resolver_head
-            )
+        with _RESOLVER_TESTS.scoped(targeted, (row.path for row in findings)):
+            if error is None and findings:
+                options = CommitOptions(
+                    dry_run=args.dry_run,
+                    pre_resolver_head=pre_resolver_head,
+                    intent_data=intent_data,
+                    touch_set=touch_set,
+                )
+                dispositions, head_sha, lint_ok, tests_ok, error = _commit_resolution(
+                    repo_dir, head_branch, args.iteration, dispositions, options, pre_resolver_head=pre_resolver_head
+                )
     except Exception as exc:
         # why: whatever escapes verification or commit, the host still gets a result with the error preserved
         error = f"Resolver verification or commit failed: {_bounded_error_context(str(exc))}"
@@ -223,6 +233,7 @@ def _run_resolver_mode(
         output_tail,
         quota_park=quota_park,
         model_step_downs=tuple(step_downs),
+        test_fields=_RESOLVER_TESTS.outcome_fields(),
     )
     outcome = _build_resolver_outcome(args, head_branch, repo_dir, findings, result)
     _write_json_result_file(args.result_file, outcome)
@@ -260,6 +271,7 @@ def _build_review_context(
         token_reduce=args.token_reduce or args.mitm_web,
         mitm_web=args.mitm_web,
         review_scope_paths=review_scope_paths,
+        targeted_review_tests=args.targeted_review_tests,
     )
     _load_delta_request(context, repo_dir, args.delta_request)
     return context
@@ -292,6 +304,8 @@ def main() -> None:
     if args.resolve:
         _run_resolver_mode(args, repo_dir, head_branch, agent_name, model_name)
         return
+    if args.acceptance_check:
+        sys.exit(acceptance_check.run(args, repo_dir, agent_name, model_name, head_branch))
 
     context = _build_review_context(args, repo_dir, head_branch, agent_name, model_name)
     # why: a reviewer turn runs in the mounted worktree and may leave HEAD off the branch
@@ -300,7 +314,7 @@ def main() -> None:
         head_branch,
         f"reviewer ensemble (iteration {args.iteration})",
         lambda message: print(message, file=sys.stderr),
-        _run_git_cmd,
+        lambda args, cwd=None, check=False, **_: run_cmd(["git", *args], cwd=cwd, check=check),
     ):
         loop_res = run_review_loop(
             context=context,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -105,7 +106,7 @@ class TestKillWindowResume:
 
         with (
             stage4_halts_at_consensus(),
-            _kill_stage2_at("_fetch_branch_prefix_error", monkeypatch),
+            _kill_stage2_at("_fetch_refspecs_error", monkeypatch),
             pytest.raises(KeyboardInterrupt),
         ):
             PipelineEngine(first_ctx, checkpoint_path=str(cp_path)).run()
@@ -511,3 +512,40 @@ class TestStage2ClearsStaleDownstreamResults:
         reloaded_cp = load_checkpoint(str(cp_path))
         assert "execute" not in reloaded_cp.context.stage_results
         assert reloaded_cp.context.stage_results["plan"].status == StageStatus.FAILED
+
+
+def _record_amendment_row(host: Path, ctx: FlowContext, **changes: Any) -> None:
+    _git(host, "checkout", "-q", "-B", str(ctx.intent_branch), f"refs/remotes/origin/{ctx.intent_branch}")
+    ledger = host / "holon-knowledge/ledger/intents.jsonl"
+    earlier = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
+    _append_jsonl(ledger, {**earlier, **changes, "status": "amended", "amended_at": "2100-01-01T00:00:00Z"})
+    _git(host, "add", "-A")
+    _git(host, "commit", "-q", "-m", "intent: amended")
+    _git(host, "push", "-q", "origin", str(ctx.intent_branch))
+
+
+class TestAdoptionAfterAmendment:
+    @staticmethod
+    def _published_plan(host: Path, ctx: FlowContext) -> str:
+        ctx.dispatcher(
+            "planner", ctx.agent, ctx.model, [ctx.intent_branch, ctx.agent, ctx.model], target_worktree=str(host)
+        )
+        (plan_branch,) = _plan_branches(host)
+        _git(host, "push", "-q", "origin", plan_branch)
+        return plan_branch
+
+    def test_stage2_skips_plan_branch_predating_goal_amendment(self, stage_start):
+        host, _origin, ctx = _after_stage_1(stage_start)
+        plan_branch = self._published_plan(host, ctx)
+        _record_amendment_row(host, ctx, goal="Change the application and greet by name")
+
+        assert adopt_existing_plan(ctx, ctx.intent_branch.removesuffix("/_")) == ("", None)
+        assert any(f"'{plan_branch}' predates the amendment of goal and is not adopted" in line for line in ctx.logs)
+
+    def test_stage2_adopts_when_only_scope_was_amended(self, stage_start):
+        host, _origin, ctx = _after_stage_1(stage_start)
+        plan_branch = self._published_plan(host, ctx)
+        _record_amendment_row(host, ctx, scope=["src/app.py", "src/extra.py"])
+
+        assert adopt_existing_plan(ctx, ctx.intent_branch.removesuffix("/_")) == (plan_branch, None)
+        assert not any("predates the amendment" in line for line in ctx.logs)

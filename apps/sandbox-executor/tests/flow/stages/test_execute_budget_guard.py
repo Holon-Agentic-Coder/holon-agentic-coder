@@ -8,22 +8,16 @@ import pytest
 from sandbox_executor.flow import FlowContext, PipelineEngine, StageStatus, admission
 from sandbox_executor.flow.admission import check_admission as REAL_CHECK
 from sandbox_executor.flow.stages import touch_set_guard
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CHANGE_REFUSED, MODULE_BUDGET_CONFIG
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry
 
-from tests.flow.helpers import FakeGh, _dispatch_context, _ledger_rows, no_worktrees
+from tests.flow.helpers import FakeGh, _dispatch_context, no_worktrees
 from tests.flow.stages.test_execute_touch_set import TouchSetRoleAgents
 
 AUTHORISED = {"module_budget_change": "Maintainer, 2026-11-20: raise pipeline.py to 440 lines."}
 SUMMARY_ROW = {"entry_type": "summary", "execution_id": "E-1-x", "status": "success"}
 BASE_PAYLOAD = {"execution_branch": "I-100-own/P-101-x/E-102-y/_", "status": "success"}
-
-
-@pytest.fixture
-def no_other_flows(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        admission, "check_admission", functools.partial(REAL_CHECK, run_gh=FakeGh([], {}), run_git=no_worktrees)
-    )
 
 
 @pytest.fixture
@@ -34,7 +28,7 @@ def written_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 def _guard(monkeypatch: pytest.MonkeyPatch, declared: TouchSet | None, intent_data: dict, changed: list[str]):
-    monkeypatch.setattr(touch_set_guard, "read_plan_touch_set", lambda worktree, plan_branch: declared)
+    monkeypatch.setattr(touch_set_guard, "_resolve_effective_touch_set", lambda ctx, head_ref=None: declared)
     context = FlowContext(target_worktree=".", plan_branch="I-100-own/P-101-x/_", intent_data=intent_data)
     return touch_set_guard.touch_set_violation_result(
         context, "2026-11-20T00:00:00Z", SUMMARY_ROW, changed, BASE_PAYLOAD
@@ -69,8 +63,10 @@ def test_a_diff_that_leaves_the_config_alone_is_unchanged(monkeypatch, written_r
 
 
 def test_the_pipeline_refuses_an_execution_that_edits_the_budget_configuration(
-    flow_repos, tmp_path: Path, no_other_flows
+    flow_repos, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    no_other_flows = functools.partial(REAL_CHECK, run_gh=FakeGh([], {}), run_git=no_worktrees)
+    monkeypatch.setattr(admission, "check_admission", no_other_flows)
     host, origin = flow_repos
     agents = TouchSetRoleAgents(tmp_path, origin, [["src/app.py", MODULE_BUDGET_CONFIG]], (MODULE_BUDGET_CONFIG,))
     ctx = _dispatch_context(host, agents)
@@ -81,5 +77,5 @@ def test_the_pipeline_refuses_an_execution_that_edits_the_budget_configuration(
     assert execute.payload["failure_reason"] == MODULE_BUDGET_CHANGE_REFUSED
     assert agents.roles().count("executor") == 1
     assert ctx.replan_attempts == 0
-    rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+    rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
     assert rows[-1]["failure_reason"] == MODULE_BUDGET_CHANGE_REFUSED

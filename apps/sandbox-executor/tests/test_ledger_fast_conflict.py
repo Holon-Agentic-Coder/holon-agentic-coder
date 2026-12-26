@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 from sandbox_executor.flow import reconcile_jsonl_ledger_conflict
@@ -10,15 +9,8 @@ from sandbox_executor.flow.review import conflict_gate, conflict_merge
 from tests.flow.helpers import _git
 from tests.ledger_conflict_repos import BRANCH, LEDGER, _commit, _row, build_conflicting_repos, refuse_test_runs
 
-
-@pytest.fixture
-def repos(tmp_path: Path) -> tuple[Path, Path]:
-    return build_conflicting_repos(tmp_path)
-
-
-@pytest.fixture
-def no_test_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    refuse_test_runs(monkeypatch)
+repos = pytest.fixture(build_conflicting_repos)
+no_test_run = pytest.fixture(refuse_test_runs)
 
 
 def _is_ordered_subsequence(kept: list[str], merged: list[str]) -> bool:
@@ -48,7 +40,7 @@ def test_conflict_resolution_keeps_the_prefix_rows_in_place_and_only_inserts():
     ]
 
 
-def test_ledger_only_conflict_keeps_the_target_rows_and_inserts_head_rows_by_created_at(repos, no_test_run):
+def test_ledger_only_conflict_keeps_the_head_rows_in_place_and_inserts_target_rows_by_created_at(repos, no_test_run):
     origin, work = repos
     target_bytes = _git(work, "show", f"refs/remotes/origin/main:{LEDGER}") + "\n"
 
@@ -59,7 +51,7 @@ def test_ledger_only_conflict_keeps_the_target_rows_and_inserts_head_rows_by_cre
     assert _is_ordered_subsequence(target_bytes.splitlines(), merged.splitlines())
     assert len(merged.splitlines()) == len(target_bytes.splitlines()) + 2
     ids = [json.loads(line)["execution_id"] for line in merged.splitlines()]
-    assert ids == ["E-base", "E-early", "E-main", "E-late"]
+    assert ids == ["E-base", "E-main", "E-late", "E-early"]
     assert _git(origin, "show", f"refs/heads/{BRANCH}:src/feature.py") == "x = 1"
     assert len(_git(origin, "rev-list", "--parents", "-n", "1", f"refs/heads/{BRANCH}").split()) == 3
     assert _git(work, "worktree", "list").count("\n") == 0

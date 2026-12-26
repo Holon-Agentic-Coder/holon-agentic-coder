@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,6 +24,7 @@ from sandbox_executor.calibration_format import CI_MATCHING_PRETTIER, PRETTIER_P
 from sandbox_executor.cli import main as cli_main
 from sandbox_executor.ledger import read_merged_rows_at_ref, read_merged_text
 from sandbox_executor.plan_artifact_format import FenceFormatOutcome, FenceFormatStatus
+from sandbox_executor.prettier_config_guard import NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG
 
 from tests.calibrate_scenarios import (
     approved_at_execution_head,
@@ -29,6 +32,7 @@ from tests.calibrate_scenarios import (
     own_path_copy,
     run_guarded_template,
 )
+from tests.process_helpers import checked_git
 from tests.repo_templates import shared_template
 from tests.test_plan_artifact_format import (
     OVERLONG_STATEMENT,
@@ -38,6 +42,7 @@ from tests.test_plan_artifact_format import (
 )
 
 _REAL_EXECUTIONS_LEDGER = Path(__file__).resolve().parents[3] / "holon-knowledge" / "ledger" / "executions.jsonl"
+_REPORT_FORMATTER = "sandbox_executor.calibration.run.format_calibration_report"
 _EXEC_BRANCH = "I-1-cal/P-2/E-3/_"
 _GIT_IDENTITY = {
     "GIT_AUTHOR_NAME": "Calibration Test",
@@ -49,10 +54,6 @@ _GIT_IDENTITY = {
 
 def _noop(*_args: object, **_kwargs: object) -> None:
     return None
-
-
-def _noop_report_format(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", _noop)
 
 
 def _raise_ledger_denied(*_args: object, **_kwargs: object) -> None:
@@ -86,11 +87,7 @@ def calibration_repo(calibration_commit_repo_template: Path, tmp_path, monkeypat
     for key, value in _GIT_IDENTITY.items():
         monkeypatch.setenv(key, value)
     repo = own_path_copy(calibration_commit_repo_template, tmp_path)
-
-    def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
-
-    return repo, git
+    return repo, functools.partial(checked_git, repo, strip=False)
 
 
 @pytest.fixture
@@ -114,7 +111,7 @@ def calibrated_committed_template(
     def build(root: Path) -> SimpleNamespace:
         repo = own_path_copy(calibration_commit_repo_template, root)
         with pytest.MonkeyPatch.context() as mp:
-            _noop_report_format(mp)
+            mp.setattr(_REPORT_FORMATTER, _noop)
             report = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
         return SimpleNamespace(report=report)
 
@@ -127,11 +124,7 @@ def calibrated_committed(calibrated_committed_template: SimpleNamespace, tmp_pat
     for key, value in _GIT_IDENTITY.items():
         monkeypatch.setenv(key, value)
     repo = own_path_copy(calibrated_committed_template.root, tmp_path / "committed")
-
-    def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
-
-    return repo, git, copy.deepcopy(calibrated_committed_template.report)
+    return repo, functools.partial(checked_git, repo, strip=False), copy.deepcopy(calibrated_committed_template.report)
 
 
 @pytest.fixture
@@ -144,9 +137,9 @@ def calibrated_skip_commit_template(
     def build(root: Path) -> SimpleNamespace:
         repo = own_path_copy(calibration_commit_repo_template, root)
         ledger = repo / "holon-knowledge" / "ledger" / "executions.jsonl"
-        before, merged_before = ledger.read_bytes(), _merged_ledger_text(repo)
+        before, merged_before = ledger.read_bytes(), read_merged_text(str(repo / _LEDGER_REL))
         with pytest.MonkeyPatch.context() as mp:
-            _noop_report_format(mp)
+            mp.setattr(_REPORT_FORMATTER, _noop)
             report = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=True)
         return SimpleNamespace(report=report, before=before, merged_before=merged_before)
 
@@ -167,19 +160,16 @@ def calibrated_skip_commit(calibrated_skip_commit_template: SimpleNamespace, tmp
     )
 
 
+_LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
 _FRAGMENT_REL = "holon-knowledge/ledger/pending/executions/I-1-cal.jsonl"
 
 
-def _merged_ledger_text(repo: Path) -> str:
-    return read_merged_text(str(repo / "holon-knowledge" / "ledger" / "executions.jsonl")) or ""
-
-
-def _ref_ledger_text(repo: Path, ref: str) -> str:
-    return "".join(json.dumps(row) + "\n" for row in read_merged_rows_at_ref(str(repo), ref, "executions.jsonl"))
-
-
-def _cal_rows(ledger_text: str) -> list[dict]:
-    rows = [json.loads(line) for line in ledger_text.splitlines() if line.strip()]
+def _cal_rows(repo: Path, ref: str | None = None) -> list[dict]:
+    if ref is None:
+        merged = read_merged_text(str(repo / _LEDGER_REL))
+        rows = [json.loads(line) for line in merged.splitlines() if line.strip()]
+    else:
+        rows = read_merged_rows_at_ref(str(repo), ref, "executions.jsonl")
     return [r for r in rows if str(r.get("action_id", "")).startswith("ACT-CAL-")]
 
 
@@ -191,7 +181,7 @@ def test_run_calibrate_commit_failure_warning_redacts_credentials(calibration_re
     def raise_cred_error(*_args, **_kwargs):
         raise RuntimeError(f"credential helper {sample_value}")
 
-    _noop_report_format(monkeypatch)
+    monkeypatch.setattr(_REPORT_FORMATTER, _noop)
     monkeypatch.setattr("sandbox_executor.calibration.run.calibration_commit_env", raise_cred_error)
     with pytest.raises(CalibrationCommitError) as excinfo:
         run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
@@ -218,7 +208,7 @@ def _install_rejecting_pre_commit_hook(repo: Path, git) -> None:
 def test_run_calibrate_rejected_report_commit_raises_redacted_error(calibration_repo, capsys, monkeypatch):
     repo, git = calibration_repo
     _install_rejecting_pre_commit_hook(repo, git)
-    _noop_report_format(monkeypatch)
+    monkeypatch.setattr(_REPORT_FORMATTER, _noop)
     with pytest.raises(CalibrationCommitError) as excinfo:
         run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
 
@@ -231,7 +221,7 @@ def test_run_calibrate_rejected_report_commit_raises_redacted_error(calibration_
         ["git", "-C", str(repo), "cat-file", "-e", f"HEAD:{_REPORT_REL}"], capture_output=True
     )
     assert head_has_report.returncode != 0
-    assert _cal_rows(_ref_ledger_text(repo, "HEAD")) == []
+    assert _cal_rows(repo, "HEAD") == []
     assert git("log", "--format=%s", "-1").strip() == "feature"
 
 
@@ -239,7 +229,7 @@ def test_cli_calibrate_rejected_report_commit_exits_one_with_redacted_error(cali
     repo, git = calibration_repo
     _install_rejecting_pre_commit_hook(repo, git)
     test_args = ["holon", "calibrate", _EXEC_BRANCH, "--target-worktree", str(repo)]
-    _noop_report_format(monkeypatch)
+    monkeypatch.setattr(_REPORT_FORMATTER, _noop)
     monkeypatch.setattr(sys, "argv", test_args)
     with pytest.raises(SystemExit) as excinfo:
         cli_main()
@@ -255,7 +245,7 @@ def test_run_calibrate_appends_and_commits_act_cal(calibrated_committed):
     repo, git, report = calibrated_committed
 
     ledger_rel = "holon-knowledge/ledger/executions.jsonl"
-    rows = _cal_rows(_merged_ledger_text(repo))
+    rows = _cal_rows(repo)
     assert len(rows) == 1
     row = rows[0]
     assert list(row.keys()) == [
@@ -290,12 +280,12 @@ def test_run_calibrate_appends_and_commits_act_cal(calibrated_committed):
     assert row["plan_branch"] == "I-1-cal/P-2/_"
     assert row["execution_branch"] == _EXEC_BRANCH
     assert row["target"] == report.calibrated_branch
-    assert row["predicted_metrics"] == report.predicted.to_dict()
-    assert row["actual_metrics"] == report.actual.to_dict()
-    assert row["calibration_deltas"] == report.deltas.to_dict()
+    assert row["predicted_metrics"] == asdict(report.predicted)
+    assert row["actual_metrics"] == asdict(report.actual)
+    assert row["calibration_deltas"] == asdict(report.deltas)
     assert row["calibration_report_path"] == "plans/I-1-cal/P-2_calibration.md"
 
-    assert _cal_rows(_ref_ledger_text(repo, "HEAD")) == rows
+    assert _cal_rows(repo, "HEAD") == rows
     committed = sorted(git("show", "--name-only", "--pretty=format:", "HEAD").split())
     assert committed == [_FRAGMENT_REL, "plans/I-1-cal/P-2_calibration.md"]
     assert "untracked_scratch.txt" in git("status", "--porcelain")
@@ -319,36 +309,36 @@ def test_run_calibrate_persists_measured_telemetry_in_act_cal_row(calibration_re
     ledger.write_text(json.dumps(summary) + "\n", encoding="utf-8")
     git("commit", "-qam", "record stage 3 telemetry")
 
-    _noop_report_format(monkeypatch)
+    monkeypatch.setattr(_REPORT_FORMATTER, _noop)
     report = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
 
-    (row,) = _cal_rows(_merged_ledger_text(repo))
+    (row,) = _cal_rows(repo)
     keys = ("duration_seconds", "tokens", "tool_call_count", "tool_call_failures")
     telemetry = {key: row["actual_metrics"][key] for key in keys}
     assert telemetry == {"duration_seconds": 314.2, "tokens": 1000, "tool_call_count": 12, "tool_call_failures": 2}
-    assert row["actual_metrics"] == report.actual.to_dict()
+    assert row["actual_metrics"] == asdict(report.actual)
 
 
 def test_run_calibrate_metrics_unaffected_by_act_cal_rows(calibrated_skip_commit, calibrated_committed, monkeypatch):
     first = calibrated_skip_commit.report
     repo, _, second = calibrated_committed
-    _noop_report_format(monkeypatch)
+    monkeypatch.setattr(_REPORT_FORMATTER, _noop)
     third = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=True)
-    assert first.actual.to_dict() == second.actual.to_dict() == third.actual.to_dict()
-    assert first.predicted.to_dict() == third.predicted.to_dict()
+    assert asdict(first.actual) == asdict(second.actual) == asdict(third.actual)
+    assert asdict(first.predicted) == asdict(third.predicted)
 
 
 def test_run_calibrate_skip_commit_appends_nothing(calibrated_skip_commit):
     repo = calibrated_skip_commit.repo
     ledger = repo / "holon-knowledge" / "ledger" / "executions.jsonl"
     assert ledger.read_bytes() == calibrated_skip_commit.before
-    assert _merged_ledger_text(repo) == calibrated_skip_commit.merged_before
+    assert read_merged_text(str(repo / _LEDGER_REL)) == calibrated_skip_commit.merged_before
 
 
 def test_run_calibrate_ledger_failure_warns_and_still_commits_report(calibration_repo, caplog, monkeypatch):
     repo, git = calibration_repo
     caplog.set_level("WARNING")
-    _noop_report_format(monkeypatch)
+    monkeypatch.setattr(_REPORT_FORMATTER, _noop)
     monkeypatch.setattr("sandbox_executor.ledger.LedgerLock.__enter__", _raise_ledger_denied)
     run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
 
@@ -362,7 +352,7 @@ def test_run_calibrate_ledger_failure_warns_and_still_commits_report(calibration
 def test_run_calibrate_ledger_failure_reaches_operator_log_fn(calibration_repo, monkeypatch):
     repo, git = calibration_repo
     logs: list[str] = []
-    _noop_report_format(monkeypatch)
+    monkeypatch.setattr(_REPORT_FORMATTER, _noop)
     monkeypatch.setattr("sandbox_executor.ledger.LedgerLock.__enter__", _raise_ledger_denied)
     run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False, log_fn=logs.append)
 
@@ -387,7 +377,7 @@ def test_record_calibration_action_accepts_failure_dict(tmp_path, guard_real_led
     assert row["outcome"] == "failure"
     assert row["action"] == "Calibration failed for plan P-9; nothing committed, row left uncommitted"
     assert row["predicted_metrics"] is None
-    written = _merged_ledger_text(tmp_path)
+    written = read_merged_text(str(tmp_path / _LEDGER_REL))
     assert json.loads(written) == row
     assert logs == []
 
@@ -403,7 +393,7 @@ def test_record_calibration_action_redacts_error_context(tmp_path, guard_real_le
     )
     assert row is not None
     assert row["error_context"] == "Calibration run failed: remote rejected [REDACTED_SECRET]"
-    written = _merged_ledger_text(tmp_path)
+    written = read_merged_text(str(tmp_path / _LEDGER_REL))
     assert sample_value not in written
     assert json.loads(written) == row
 
@@ -427,12 +417,12 @@ def test_stage5_dry_run_appends_no_ledger_row_or_reconciliation_event(calibratio
 
     repo, _ = calibration_repo
     ledger = repo / "holon-knowledge" / "ledger" / "executions.jsonl"
-    before, merged_before = ledger.read_bytes(), _merged_ledger_text(repo)
-    _noop_report_format(monkeypatch)
+    before, merged_before = ledger.read_bytes(), read_merged_text(str(repo / _LEDGER_REL))
+    monkeypatch.setattr(_REPORT_FORMATTER, _noop)
     res = run_calibrate_stage(_stage5_context(repo, dry_run=True))
     assert res.status == StageStatus.SUCCESS
     assert ledger.read_bytes() == before
-    assert _merged_ledger_text(repo) == merged_before
+    assert read_merged_text(str(repo / _LEDGER_REL)) == merged_before
 
 
 def test_stage5_rejected_report_commit_fails_closed_without_push_or_reconciliation(calibration_repo, monkeypatch):
@@ -451,7 +441,7 @@ def test_stage5_rejected_report_commit_fails_closed_without_push_or_reconciliati
         git_calls.append(list(args))
         return real_run_git(args, *a, **kw)
 
-    _noop_report_format(monkeypatch)
+    monkeypatch.setattr(_REPORT_FORMATTER, _noop)
     monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", _noop)
     monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", recording_run_git)
     with approved_at_execution_head(ctx, exec_head_before):
@@ -463,10 +453,10 @@ def test_stage5_rejected_report_commit_fails_closed_without_push_or_reconciliati
     assert git("rev-parse", _EXEC_BRANCH).strip() == exec_head_before
     assert git("branch", "--list", calibrated).strip() == ""
     assert git("rev-parse", "--abbrev-ref", "HEAD").strip() == _EXEC_BRANCH
-    assert _cal_rows(_ref_ledger_text(repo, _EXEC_BRANCH)) == []
-    working = _merged_ledger_text(repo)
-    assert [r["outcome"] for r in _cal_rows(working)] == ["success", "failure"]
-    failure = _cal_rows(working)[-1]
+    assert _cal_rows(repo, _EXEC_BRANCH) == []
+    working = read_merged_text(str(repo / _LEDGER_REL))
+    assert [r["outcome"] for r in _cal_rows(repo)] == ["success", "failure"]
+    failure = _cal_rows(repo)[-1]
     assert "Git commit of calibration report plans/I-1-cal/P-2_calibration.md failed" in failure["error_context"]
     assert failure["action"] == "Calibration failed for plan P-2; nothing committed, row left uncommitted"
     assert _HOOK_SECRET not in working
@@ -487,7 +477,7 @@ def test_stage5_commits_reconciliation_row_on_calibrated_branch_and_reaches_exec
     repo, git = calibration_repo
     ledger_rel = "holon-knowledge/ledger/executions.jsonl"
     ctx = _stage5_context(repo, dry_run=False)
-    _noop_report_format(monkeypatch)
+    monkeypatch.setattr(_REPORT_FORMATTER, _noop)
     monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", _noop)
     res = run_calibrate_stage(ctx)
     assert res.status == StageStatus.SUCCESS
@@ -502,7 +492,7 @@ def test_stage5_commits_reconciliation_row_on_calibrated_branch_and_reaches_exec
         assert len(recon) == 1
         assert recon[0]["parent_action_id"] == _EXEC_BRANCH
         assert recon[0]["verdict"] == "success"
-        assert len(_cal_rows(_ref_ledger_text(repo, ref))) == 1
+        assert len(_cal_rows(repo, ref)) == 1
     subjects = git("log", "--format=%s", "-2", calibrated).splitlines()
     assert subjects == [
         "chore(calibration): record stage 5 reconciliation",
@@ -572,10 +562,6 @@ class _FakePrettier:
         return subprocess.CompletedProcess(argv, 0, stdout=f"{report.name} 5ms\n", stderr="")
 
 
-def _fence_format_without_a_process(report_rel: str, _repo_dir: str) -> FenceFormatOutcome:
-    return FenceFormatOutcome(report_rel, FenceFormatStatus.UNCHANGED)
-
-
 @pytest.fixture
 def no_real_npx(monkeypatch):
     real_run = subprocess.run
@@ -588,7 +574,10 @@ def no_real_npx(monkeypatch):
     monkeypatch.setattr(subprocess, "run", guarded_run)
     monkeypatch.setattr("sandbox_executor.calibration_format.shutil.which", lambda name: f"/usr/bin/{name}")
     # why: shutil.which is stubbed process-wide here, so the real fence formatter would spawn the stubbed path
-    monkeypatch.setattr("sandbox_executor.calibration_format.format_plan_artifact", _fence_format_without_a_process)
+    monkeypatch.setattr(
+        "sandbox_executor.calibration_format.format_plan_artifact",
+        lambda report_rel, _repo_dir: FenceFormatOutcome(report_rel, FenceFormatStatus.UNCHANGED),
+    )
 
 
 @pytest.mark.usefixtures("no_real_npx")
@@ -623,7 +612,7 @@ class TestFormatCalibrationReport:
         monkeypatch.setattr("sandbox_executor.calibration_format.subprocess.run", lambda *a, **k: calls.append((a, k)))
         _run_prettier("--check", _REPORT_REL, str(tmp_path))
 
-        assert calls[0][0][0] == [*CI_MATCHING_PRETTIER, "--check", _REPORT_REL]
+        assert calls[0][0][0] == [*CI_MATCHING_PRETTIER, NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--check", _REPORT_REL]
         assert calls[0][1]["cwd"] == str(tmp_path)
         assert calls[0][1]["timeout"] > 0
 
@@ -652,7 +641,9 @@ class TestFormatCalibrationReport:
         message = str(excinfo.value)
         assert reason in message
         assert f"Calibration report {_REPORT_REL} failed the repository Prettier check" in message
-        assert f"reproduce with: npx --yes prettier@latest --check {_REPORT_REL}" in message
+        assert (
+            f"reproduce with: npx --yes prettier@latest --no-config --no-editorconfig --check {_REPORT_REL}" in message
+        )
         assert isinstance(excinfo.value, CalibrationCommitError)
 
     def test_failed_write_skips_the_check(self, tmp_path, monkeypatch):

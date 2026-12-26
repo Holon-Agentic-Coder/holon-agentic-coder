@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import subprocess
 from collections.abc import Sequence
@@ -10,7 +11,7 @@ from sandbox_executor.cli import build_parser
 from sandbox_executor.cli.commands import watch_slots
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.orchestration.card_moves import CardMoveError
-from tests.orchestration.test_watch_slots_table_mode import _run_cli, _write_table
+from tests.orchestration.test_watch_slots_table_mode import HubAbsentListener, _run_cli, _write_table
 
 
 class StopWatching(Exception):
@@ -54,9 +55,12 @@ class Recorder:
 
 def install(monkeypatch: pytest.MonkeyPatch, recorder: Recorder) -> None:
     monkeypatch.setattr(watch_slots, "SlotOrchestrator", recorder.build_orchestrator)
-    monkeypatch.setattr(watch_slots, "run_gh", recorder.gh)
-    monkeypatch.setattr(watch_slots, "run_git", recorder.git)
+    runners = {"gh": recorder.gh, "git": recorder.git}
+    monkeypatch.setattr(
+        watch_slots, "worktree_runner", lambda tool, worktree: functools.partial(runners[tool], worktree=worktree)
+    )
     monkeypatch.setattr(watch_slots, "time", recorder)
+    monkeypatch.setattr(watch_slots, "PushWakeListener", HubAbsentListener)
 
 
 def test_the_parser_accepts_the_settlement_options() -> None:
@@ -77,14 +81,13 @@ def test_without_the_flag_the_orchestrator_is_built_as_before_and_gh_never_runs(
     install(monkeypatch, recorder)
     table = _write_table(tmp_path)
     assert _run_cli(["watch-slots", "--slot-table", str(table), "--once"]) == 0
-    assert recorder.orchestrator_kwargs == [
-        {
-            "slot_table_path": table,
-            "state_dir": tmp_path / "slot-state",
-            "lease_dir": tmp_path / "slot-leases",
-            "grace_seconds": 30.0,
-        }
-    ]
+    (kwargs,) = recorder.orchestrator_kwargs
+    assert {key: value for key, value in kwargs.items() if key != "seams"} == {
+        "slot_table_path": table,
+        "state_dir": tmp_path / "slot-state",
+        "lease_dir": tmp_path / "slot-leases",
+        "grace_seconds": 30.0,
+    }
     assert recorder.events == ["pass"]
     assert recorder.worktrees == []
 
@@ -108,7 +111,13 @@ def test_once_with_the_flag_settles_once_before_the_single_pass(
     assert _run_cli(argv) == 0
     assert recorder.events == ["settle", "pass"]
     assert recorder.worktrees == [worktree]
-    assert recorder.orchestrator_kwargs[0].keys() == {"slot_table_path", "state_dir", "lease_dir", "grace_seconds"}
+    assert recorder.orchestrator_kwargs[0].keys() == {
+        "slot_table_path",
+        "state_dir",
+        "lease_dir",
+        "grace_seconds",
+        "seams",
+    }
 
 
 def test_watching_with_the_flag_settles_before_every_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -131,7 +140,8 @@ def test_the_settlement_built_for_the_flag_moves_cards_through_the_worktree_gh(
     )
     settlement = watch_slots._superseded_settlement(args, tmp_path)
     assert settlement is not None
-    mover = settlement.card_moves.mover
+    _sources, _ledger, card_moves = settlement.args
+    mover = card_moves.mover
     assert isinstance(mover, GhProjectCardMover)
     with pytest.raises(CardMoveError):
         mover.move("17", "Ready")

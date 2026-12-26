@@ -27,8 +27,8 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.admission_lock": "AdmissionLockError admission_lock_path",
     "sandbox_executor.flow.admission_order": "blocker_is_clear older_ready_waiter older_waiter_flows waiter_key",
     "sandbox_executor.flow.admission_record": "override_already_recorded",
-    "sandbox_executor.flow.admission_state": "AdmissionRecord BlockedBy admitted_record blocked_record utc_now",
-    "sandbox_executor.flow.base_files": "base_branch_name list_base_files",
+    "sandbox_executor.flow.admission_state": "AdmissionRecord BlockedBy admitted_record blocked_record",
+    "sandbox_executor.flow.base_files": "list_base_files",
     "sandbox_executor.flow.calibrate_rebuild": (
         "holds_only_calibration_commits is_ancestor is_calibration_commit is_calibration_path "
         "rebuild_calibrated_branch stale_calibrated_refs"
@@ -83,9 +83,9 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     ),
     "sandbox_executor.flow.git_refs": (
         "EXECUTOR_GIT_ENV _append_ledger_row _append_superseding_execution_row _discover_child_branch "
-        "_execution_effective_diff _execution_parent_plan_branch _fetch_branch_prefix _fetch_branch_prefix_error "
+        "_execution_effective_diff _execution_parent_plan_branch _fetch_branch_prefix "
         "_fetch_refspecs_error _git_show_text _has_origin_remote _latest_execution_summary _list_child_branches "
-        "_origin_has_branch _read_ledger_rows _resolve_branch_ref _resolve_review_commit _snapshot_child_branches "
+        "_origin_has_branch _resolve_branch_ref _resolve_review_commit _snapshot_child_branches "
         "_sync_local_execution_refs _track_local_branch fast_forward_local_branch"
     ),
     "sandbox_executor.flow.github.adapter": "GitHubAdapter merge_argv parse_gh_json",
@@ -107,8 +107,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     ),
     "sandbox_executor.flow.github.ci_reverify": "rerun_note",
     "sandbox_executor.flow.github.ci_wait": (
-        "CiWaitPolicy CiWaitResult is_pending_only next_poll_interval pending_check_names settle_pending_ci "
-        "wait_for_pending_ci"
+        "CiWaitPolicy CiWaitResult is_pending_only pending_checks_by_name settle_pending_ci wait_for_pending_ci"
     ),
     "sandbox_executor.flow.github.forge": "GitForge",
     "sandbox_executor.flow.github.merge": "BranchMerge merge_branch_detailed",
@@ -119,26 +118,24 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.github.pr": (
         "_resolve_commit_ref check_pr_mergeability create_or_update_pr format_review_git_trailers"
     ),
-    "sandbox_executor.flow.github.pr_head": "pr_head_sha",
     "sandbox_executor.flow.github.pr_metadata": "generate_semantic_pr_metadata",
     "sandbox_executor.flow.github.review_policy": (
         "CommentAttempt ReviewAttempt comment_not_attempted_output gh_unavailable_outcome posting_outcome "
         "review_failed_output review_flag review_submitted_output"
     ),
     "sandbox_executor.flow.github.review_post": "post_pr_review_consensus",
-    "sandbox_executor.flow.github.stage5_test_failure": "check_log_text record_stage5_test_failure",
+    "sandbox_executor.flow.github.stage5_test_failure": "check_log_failures record_stage5_test_failure",
     "sandbox_executor.flow.github.token_scopes": (
         "TokenScopeReport doctor_lines fetch_scopes resolve_github_token scope_report touches_workflows "
         "workflow_scope_error"
     ),
     "sandbox_executor.flow.host_remote": (
-        "HostRemoteError fetch_base new_local_child_branches publish_new_child_branches push_branch push_commit "
-        "remote_error"
+        "HostRemoteError fetch_base new_local_child_branches publish_new_child_branches push_commit remote_error"
     ),
     "sandbox_executor.flow.in_flight": (
         "AdmissionUnavailable BlockedWaiter InFlightFlow PullRequestRef command_failure discover_in_flight_flows "
-        "host_git local_blocked_waiters local_in_flight_flows open_flow_pull_requests other_checkpoints "
-        "pull_request_of_branch read_plan_touch_set root_intent"
+        "local_blocked_waiters local_in_flight_flows open_flow_pull_requests other_checkpoints "
+        "pull_request_of_branch read_plan_touch_set"
     ),
     "sandbox_executor.flow.in_flight_liveness": (
         "BlockerProvenance RunnerEvidence fetch_origin flows_in_flight host_process_commands names_worktree "
@@ -149,7 +146,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     ),
     "sandbox_executor.flow.ledger_reconcile": (
         "ConflictResolutionError LEDGER_REL_PATHS PrefixSide _CONFLICT_MARKERS _SECTION_AFTER_MARKER "
-        "_has_conflict_marker_lines _ledgers_with_conflict_markers _resolve_conflicting_ledger "
+        "_ledgers_with_conflict_markers _resolve_conflicting_ledger "
         "_resolve_ledger_under_lock _split_conflict_sides _write_resolved_ledger extract_valid_ledger_rows "
         "reconcile_jsonl_ledger_conflict reconcile_ledger_file resolve_append_only_conflict"
     ),
@@ -175,7 +172,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "pr_change_fingerprint reviewable_pathspecs"
     ),
     "sandbox_executor.flow.review.approval_gates": (
-        "DiffGate IterationGates PipelineGate approved diff_gate_holds diff_gate_of gates_summary mark_pipeline_red "
+        "DiffGate IterationGates PipelineGate diff_gate_holds diff_gate_of gates_summary mark_pipeline_red "
         "pipeline_gate_holds pipeline_gate_of pipeline_state_of record_diff_gate record_iteration_gates "
         "record_pipeline_gate"
     ),
@@ -223,7 +220,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "inspect_main_baseline is_guarded_check parse_failing_paths record_baseline_block"
     ),
     "sandbox_executor.flow.review.merged_head_gate": (
-        "MergedHeadSeams format_merged_head_ci gate_merged_head_ci gate_record skipped_record stage4_ci_record"
+        "MergedHeadSeams format_merged_head_ci gate_merged_head_ci gate_record stage4_ci_record"
     ),
     "sandbox_executor.flow.review.merged_head_resume": (
         "pending_scoped_restart resumed_restart withdraw_after_rejected_restart"
@@ -266,15 +263,16 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "_commit_stage5_promoted_artifacts _commit_stage5_reconciliation run_calibrate_stage stage5_steps"
     ),
     "sandbox_executor.flow.stages.children": "_PR_URL_RE _child_context _child_review_pr",
-    "sandbox_executor.flow.stages.decomposition": "PlanDecomposition _run_decomposed_plan _sub_intent_depth_error",
+    "sandbox_executor.flow.stages.decomposition": "PlanDecomposition _run_decomposed_plan",
     "sandbox_executor.flow.stages.decomposition_summary": "_decomposition_child_lines format_decomposition_summary",
     "sandbox_executor.flow.stages.empty_diff_outcome": "empty_diff_failure",
-    "sandbox_executor.flow.stages.execute": "ExecuteStage ExecuteState _resumable_partial_branch run_execute_stage",
+    "sandbox_executor.flow.stages.execute": "ExecuteStage _resumable_partial_branch run_execute_stage",
+    "sandbox_executor.flow.stages.execute_outcome": "ExecuteState",
     "sandbox_executor.flow.stages.execute_veto": "execution_veto_error",
     "sandbox_executor.flow.stages.intent": "IntentStage _reused_intent_conflict run_intent_stage",
-    "sandbox_executor.flow.stages.plan": "PlanStage _format_entropy run_plan_stage",
+    "sandbox_executor.flow.stages.plan": "PlanStage run_plan_stage",
     "sandbox_executor.flow.stages.plan_decision": (
-        "PlanBudget _backfill_plan_row _over_budget_failure _plan_budget_decision"
+        "PlanBudget _backfill_plan_row _format_entropy _over_budget_failure _plan_budget_decision"
     ),
     "sandbox_executor.flow.stages.plan_resume": (
         "AMBIGUOUS_PLAN_BRANCHES_HINT PlanCandidate adopt_existing_plan plan_candidates publish_planned_branches "
@@ -299,7 +297,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     ),
     "sandbox_executor.flow.target_sync": "sync_with_target",
     "sandbox_executor.flow.target_sync_hooks": (
-        "TurnBoundarySyncError at_flow_start at_stage_boundary at_turn_boundary "
+        "TurnBoundarySyncError at_stage_boundary at_turn_boundary "
         "consume_target_merge_notice format_target_merge_notice make_turn_boundary_hook"
     ),
     "sandbox_executor.flow.target_sync_merge": (

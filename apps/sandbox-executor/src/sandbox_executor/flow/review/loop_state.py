@@ -8,9 +8,9 @@ from typing import Any, NamedTuple
 from sandbox_executor.flow.github.ci_wait import CiWaitResult
 from sandbox_executor.flow.review import carried_findings, posting, records, verdict
 from sandbox_executor.resolver_evidence import OPEN
-from sandbox_executor.review_finding_outcomes import rejected_as, undisposed_findings, with_commit
+from sandbox_executor.review_finding_outcomes import rejected_as, undisposed_findings
 
-__all__ = ["rejected_as", "undisposed_findings", "with_commit"]
+__all__ = ["rejected_as", "undisposed_findings"]
 
 _FindingSig = tuple[str, str, int | None, str]
 
@@ -65,6 +65,9 @@ class _ReviewLoopState:
     unchanged_streak: int = 0
     suppressed_ledger_records: int = 0
     iteration_summaries: list[str] = field(default_factory=list)
+    acceptance_record: dict[str, Any] | None = None
+    acceptance_unmet: tuple[tuple[str, str], ...] = ()
+    acceptance_failure: str | None = None
 
     @classmethod
     def create(
@@ -129,10 +132,7 @@ class _ResolverTransition(NamedTuple):
 
 
 def _apply_diff_verdict(
-    state: _ReviewLoopState,
-    diff_verdict: str,
-    diff_detail: str,
-    review_target: str,
+    state: _ReviewLoopState, diff_verdict: str, diff_detail: str, review_target: str
 ) -> _DiffVerdictOutcome:
     if str(diff_verdict) == "empty":
         err = f"Refusing to create or update a PR for '{review_target}': {diff_detail}."
@@ -212,10 +212,7 @@ def _budget_breach_exit(state: _ReviewLoopState, iteration_timer: Any) -> _Itera
 
 
 def _evaluate_iteration_exit(
-    state: _ReviewLoopState,
-    iteration_breached: bool,
-    iteration_timer: Any,
-    effective_dry_run: bool,
+    state: _ReviewLoopState, iteration_breached: bool, iteration_timer: Any, effective_dry_run: bool
 ) -> _IterationExit:
     pre_exit = _pre_verdict_exit(state)
     if pre_exit is not None:
@@ -282,8 +279,11 @@ def _apply_resolver_outcome(
     head_changed, to_record = bool(resolver_outcome.pushed), tuple[carried_findings.FindingDisposition, ...]()
     if applied_now or (head_changed and state.pending_dispositions):
         if head_changed or state.iteration >= state.last_label:
-            commit_sha = resolver_outcome.head_sha if head_changed else None
-            to_record = with_commit((*state.pending_dispositions, *applied_now), commit_sha)
+            sha = resolver_outcome.head_sha if head_changed else None
+            to_record = tuple(
+                dataclasses.replace(d, commit_sha=d.commit_sha or sha or None) if d.disposition == "applied" else d
+                for d in (*state.pending_dispositions, *applied_now)
+            )
             state.pending_dispositions = ()
         else:
             state.pending_dispositions = (*state.pending_dispositions, *applied_now)

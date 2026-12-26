@@ -17,14 +17,9 @@ from sandbox_executor.calibration import CalibrationFormatError, CalibrationSelf
 from sandbox_executor.ledger import LedgerRewriteError
 from sandbox_executor.preflight import PreflightStatus
 from sandbox_executor.preflight_output import matching_statuses
+from sandbox_executor.provider_limits import limit_stop_in_error_text
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.review_failure import (
-    FailureCause,
-    ReviewerFailure,
-    parse_reset_time,
-    quota_wait_seconds,
-    wait_ceiling,
-)
+from sandbox_executor.review_failure import FailureCause, ReviewerFailure, quota_wait_seconds, wait_ceiling
 
 logger = logging.getLogger(__name__)
 
@@ -84,11 +79,11 @@ def classify_calibrate_error(exc: Exception, now: datetime, ceiling: float) -> C
     if kind is not None:
         return CalibrateFailure(kind, cause)
     text = str(exc)
-    statuses = matching_statuses(text)
-    if statuses & _AUTH_STATUSES:
+    if matching_statuses(text) & _AUTH_STATUSES:
         return CalibrateFailure(RetryKind.PERMANENT, cause)
-    if PreflightStatus.QUOTA_EXHAUSTED in statuses:
-        reset_at = parse_reset_time(text, now)
+    limit_stop = limit_stop_in_error_text(text, now)
+    if limit_stop is not None:
+        reset_at = limit_stop.reset_at
         wait = (reset_at - now).total_seconds() if reset_at else None
         seconds = quota_wait_seconds(ReviewerFailure(FailureCause.QUOTA, cause, reset_at, wait), ceiling)
         if seconds is None:

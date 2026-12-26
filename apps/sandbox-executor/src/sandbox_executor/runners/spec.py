@@ -42,6 +42,16 @@ def build_declarative_session_mounts(home: str, specs: Iterable[SessionMountSpec
 
 
 @dataclass(frozen=True)
+class ReviewerPrivateState:
+    variable: str
+    default_dir: str
+    linked: tuple[str, ...] = ()
+    unlinked: frozenset[str] = frozenset()
+    temp_variable: str | None = None
+    login_variable: str | None = None
+
+
+@dataclass(frozen=True)
 class RunnerSpec:
     agent_id: str
     image: str
@@ -73,6 +83,10 @@ class RunnerSpec:
     supports_oss_mode: bool = False
     legacy_token_migrator: Callable[[], object] | None = field(default=None, repr=False, compare=False)
     not_logged_in_hint_provider: Callable[[], str] | None = field(default=None, repr=False, compare=False)
+    long_thinking: bool = False
+    turn_command_names: tuple[str, ...] = ()
+    wrapped_process_names: tuple[str, ...] = ()
+    reviewer_private_state: ReviewerPrivateState | None = None
 
     def check_credentials(self) -> str | None:
         if any(os.getenv(name) for name in self.api_key_env_vars):

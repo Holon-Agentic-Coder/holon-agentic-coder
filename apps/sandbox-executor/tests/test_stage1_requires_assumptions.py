@@ -4,8 +4,10 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow.intent_questions import validate_intent_questions
-from sandbox_executor.harness_reference_patterns import sample_reference
+from sandbox_executor.harness_reference_patterns import SAMPLE_REFERENCES
 from sandbox_executor.intent_payload_rules import check_intent_payload
+
+ACCEPTED = (False, [], (True, []))
 
 
 def _real_intent(**overrides: Any) -> dict[str, Any]:
@@ -61,15 +63,13 @@ def _assert_refused(payload: dict[str, Any], expected_fragment: str) -> None:
     assert any(expected_fragment in item and item.endswith(" (unresolved intent rule)") for item in items), items
 
 
-def _assert_accepted(payload: dict[str, Any]) -> None:
+def _verdict(payload: dict[str, Any]) -> tuple[bool, list[str], tuple[bool, list[str]]]:
     findings = check_intent_payload(payload)
-    assert not findings.refused, findings.violations
-    assert findings.violations == []
-    assert validate_intent_questions(payload) == (True, [])
+    return findings.refused, findings.violations, validate_intent_questions(payload)
 
 
 def test_valid_real_intent_with_assumptions_is_accepted() -> None:
-    _assert_accepted(_real_intent())
+    assert _verdict(_real_intent()) == ACCEPTED
 
 
 @pytest.mark.parametrize("missing_value", [None, [], "not-a-list"])
@@ -196,7 +196,7 @@ def test_high_score_untestable_assumption_with_mitigation_and_pr_question_is_acc
             }
         ],
     )
-    _assert_accepted(payload)
+    assert _verdict(payload) == ACCEPTED
 
 
 @pytest.mark.parametrize("impact", ["low", "medium"])
@@ -237,14 +237,14 @@ def test_dict_keyed_validation_and_risk_maps_are_accepted() -> None:
             }
         },
     )
-    _assert_accepted(payload)
+    assert _verdict(payload) == ACCEPTED
 
 
 def test_existing_rules_remain_unchanged_alongside_valid_assumptions() -> None:
     glob_payload = _real_intent(scope=["apps/sandbox-executor/src/*.py"])
     _assert_refused(glob_payload, "contains a glob character")
 
-    harness_payload = _real_intent(rationale=f"See {sample_reference('scratch directory')}")
+    harness_payload = _real_intent(rationale=f"See {SAMPLE_REFERENCES['scratch directory']}")
     _assert_refused(harness_payload, "names a control-plane scratch directory")
 
     question_payload = _real_intent(open_questions=["Which serializer should we use?"])

@@ -2,26 +2,41 @@ from __future__ import annotations
 
 import os
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, wait_for_pending_ci
+from sandbox_executor.flow.review import streaming_dispatch
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverOutcome
+from sandbox_executor.flow.review.streaming_consolidation import (
+    _consolidate_with_verification,
+    _ConsolidationRequest,
+    _Issue,
+)
 from sandbox_executor.flow.review.streaming_dispatch import (
-    _consolidate,
     _run_streaming_pass,
     _StreamingConfig,
     _StreamingCoordinator,
 )
+from sandbox_executor.flow.review.test_run_record import (
+    _SOURCE_RESOLVER_PRE_PUSH,
+    _note_test_run,
+    _recording_test_runs,
+    _started_test_run,
+)
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger.merged import read_merged_rows
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
+
+from tests.flow.helpers import unreduced_agent_context
 
 HYGIENE, UNIT, LINT = "Test - Hygiene", "Test - Unit", "Lint"
 UNIT_TEST_ID = "tests/test_sample.py::test_unit_case"
@@ -46,10 +61,6 @@ def _status(*checks: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _context() -> FlowContext:
-    return FlowContext(repo_dir="/nonexistent", agent="a", model="m", token_reduce=False)
-
-
 class _FakeClock:
     def __init__(self) -> None:
         self.now = 0.0
@@ -63,8 +74,16 @@ class _FakeClock:
         self.sleeps.append(seconds)
 
 
-def _policy(clock: _FakeClock, budget: float = 300.0, on_transition: Any = None) -> CiWaitPolicy:
-    return CiWaitPolicy(budget, 5.0, clock=clock.clock, sleep=clock.sleep, on_transition=on_transition)
+def _recording_policy(clock: _FakeClock) -> tuple[CiWaitPolicy, list[list[str]]]:
+    transitions: list[list[str]] = []
+    policy = CiWaitPolicy(
+        300.0,
+        5.0,
+        clock=clock.clock,
+        sleep=clock.sleep,
+        on_transition=lambda finished: transitions.append([str(check.get("name")) for check in finished]),
+    )
+    return policy, transitions
 
 
 def test_transition_callback_fires_once_per_finished_check_at_the_right_poll() -> None:
@@ -74,18 +93,15 @@ def test_transition_callback_fires_once_per_finished_check_at_the_right_poll() -
         _status(_check(HYGIENE, "fail", "101"), _check(LINT, "pass"), _check(UNIT, "pending")),
         _status(_check(HYGIENE, "fail", "101"), _check(LINT, "pass"), _check(UNIT, "fail", "102")),
     ]
-    seen: list[list[str]] = []
+    policy, seen = _recording_policy(clock)
     calls = [0]
 
     def probe() -> dict[str, Any]:
         calls[0] += 1
         return polls[min(calls[0], len(polls) - 1)]
 
-    def on_transition(finished: list[dict[str, Any]]) -> None:
-        seen.append([str(check.get("name")) for check in finished])
-
     _, result = wait_for_pending_ci(
-        _context(), probe, dict(polls[0]), _policy(clock, on_transition=on_transition), stop_on_failure=False
+        unreduced_agent_context(repo_dir="/nonexistent"), probe, dict(polls[0]), policy, stop_on_failure=False
     )
 
     assert seen == [[LINT], [UNIT]]
@@ -100,18 +116,15 @@ def test_pending_polling_continues_after_a_failure_so_fail_fast_stays_off() -> N
         _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending")),
         _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pass")),
     ]
-    transitions: list[list[str]] = []
+    policy, transitions = _recording_policy(clock)
     calls = [0]
 
     def probe() -> dict[str, Any]:
         calls[0] += 1
         return polls[min(calls[0], len(polls) - 1)]
 
-    def on_transition(finished: list[dict[str, Any]]) -> None:
-        transitions.append([str(check.get("name")) for check in finished])
-
     status, _result = wait_for_pending_ci(
-        _context(), probe, dict(polls[0]), _policy(clock, on_transition=on_transition), stop_on_failure=False
+        unreduced_agent_context(repo_dir="/nonexistent"), probe, dict(polls[0]), policy, stop_on_failure=False
     )
 
     assert status["failed"] == 1
@@ -133,16 +146,22 @@ def test_callback_exceptions_never_break_the_wait_and_default_behaviour_is_uncha
     def broken(_finished: list[dict[str, Any]]) -> None:
         raise RuntimeError("listener exploded")
 
+    broken_policy = CiWaitPolicy(300.0, 5.0, clock=clock.clock, sleep=clock.sleep, on_transition=broken)
     with_callback, with_result = wait_for_pending_ci(
-        _context(), probe, dict(polls[0]), _policy(clock, on_transition=broken), stop_on_failure=False
+        unreduced_agent_context(repo_dir="/nonexistent"), probe, dict(polls[0]), broken_policy, stop_on_failure=False
     )
     plain_clock = _FakeClock()
 
     def plain_probe() -> dict[str, Any]:
         return polls[min(len(plain_clock.sleeps), len(polls) - 1)]
 
+    plain_policy = CiWaitPolicy(300.0, 5.0, clock=plain_clock.clock, sleep=plain_clock.sleep)
     without_callback, without_result = wait_for_pending_ci(
-        _context(), plain_probe, dict(polls[0]), _policy(plain_clock), stop_on_failure=False
+        unreduced_agent_context(repo_dir="/nonexistent"),
+        plain_probe,
+        dict(polls[0]),
+        plain_policy,
+        stop_on_failure=False,
     )
 
     assert with_result.exhausted == without_result.exhausted is False
@@ -205,12 +224,14 @@ def _ci_inputs(
     )
 
 
-def _target(head_sha: str) -> ReviewTarget:
-    return ReviewTarget(raw="feature/streaming", head_branch="feature/streaming", head_sha=head_sha, base_branch="main")
+STREAMING_TARGET = ReviewTarget(
+    raw="feature/streaming", head_branch="feature/streaming", head_sha="a" * 40, base_branch="main"
+)
 
 
-def _config(context: FlowContext, inputs: CiInspectionInputs, **kwargs: Any) -> _StreamingConfig:
-    return _StreamingConfig(context=context, target=_target("a" * 40), iteration=1, ci_inputs=inputs, **kwargs)
+def _coordinator(context: FlowContext, inputs: CiInspectionInputs, **kwargs: Any) -> _StreamingCoordinator:
+    config = _StreamingConfig(context=context, target=STREAMING_TARGET, iteration=1, ci_inputs=inputs, **kwargs)
+    return _StreamingCoordinator(config)
 
 
 def test_poll1_hygiene_starts_at_once_and_the_push_waits_for_poll3_unit(tmp_path: Path) -> None:
@@ -244,7 +265,7 @@ def test_poll1_hygiene_starts_at_once_and_the_push_waits_for_poll3_unit(tmp_path
 
     ctx = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
     inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"], UNIT: ["Run unit tests"]}, logs={UNIT: UNIT_LOG})
-    coord = _StreamingCoordinator(_config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=push_fn))
+    coord = _coordinator(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=push_fn)
     outcome, settled, rerun_ids, resolved, unseen = coord.run(poll1)
 
     assert resolver_order == [HYGIENE, UNIT]
@@ -271,8 +292,8 @@ def test_checkpointed_failure_list_carries_evidence_and_resumes_through_handover
 
     ctx = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
     inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"], UNIT: ["Run unit tests"]}, logs={UNIT: UNIT_LOG})
-    outcome, settled, _rerun, resolved, unseen = _StreamingCoordinator(
-        _config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (True, None))
+    outcome, settled, _rerun, resolved, unseen = _coordinator(
+        ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (True, None)
     ).run(poll1)
 
     assert outcome.error is None
@@ -308,8 +329,8 @@ def test_timing_and_cancelled_failures_rerun_instead_of_reaching_the_resolver(tm
         steps={TIMING: TIMING_STEPS, UNIT: ["Run unit tests"]},
         rerun_fn=lambda run_id: reran.append(run_id) or True,
     )
-    outcome, _settled, rerun_ids, _resolved, _unseen = _StreamingCoordinator(
-        _config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (True, None))
+    outcome, _settled, rerun_ids, _resolved, _unseen = _coordinator(
+        ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (True, None)
     ).run(settled_status)
 
     assert reran == ["301", "302"] and rerun_ids == ("301", "302")
@@ -340,7 +361,7 @@ def test_late_reviewer_finding_joins_the_same_consolidated_push(tmp_path: Path) 
 
     ctx = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
     inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"]})
-    coord = _StreamingCoordinator(_config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (True, None)))
+    coord = _coordinator(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (True, None))
     holder["coord"] = coord
     outcome, _settled, _rerun, _resolved, _unseen = coord.run(poll1)
 
@@ -358,12 +379,10 @@ def test_a_broken_initial_transition_listener_never_aborts_the_streaming_run(tmp
         polls_seen[0] += 1
         return poll3 if polls_seen[0] >= 2 else poll1
 
-    def resolver_fn(*, findings: list[FindingRow], **_kwargs: Any) -> ResolverOutcome:
-        return ResolverOutcome(head_sha="b" * 40, pushed=False, tests_passed=True, test_summary="ok")
-
+    resolved = ResolverOutcome(head_sha="b" * 40, pushed=False, tests_passed=True, test_summary="ok")
     ctx = FlowContext(repo_dir="/nonexistent", agent="a", model="m", token_reduce=False)
     inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"]})
-    coord = _StreamingCoordinator(_config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (False, None)))
+    coord = _coordinator(ctx, inputs, run_resolver_fn=lambda **_kwargs: resolved, push_fn=lambda *_a: (False, None))
 
     def broken(_finished: list[dict[str, Any]]) -> None:
         raise RuntimeError("listener exploded")
@@ -379,9 +398,7 @@ def test_push_is_released_when_the_ci_wait_budget_is_spent(tmp_path: Path) -> No
     pending_forever = _status(_check(HYGIENE, "fail", "101"), _check(LINT, "pending"))
     pushes: list[str] = []
 
-    def resolver_fn(*, findings: list[FindingRow], **_kwargs: Any) -> ResolverOutcome:
-        return ResolverOutcome(head_sha="b" * 40, pushed=False, tests_passed=True, test_summary="hygiene ok")
-
+    resolved = ResolverOutcome(head_sha="b" * 40, pushed=False, tests_passed=True, test_summary="hygiene ok")
     ctx = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
     inputs = _ci_inputs(lambda: pending_forever, steps={HYGIENE: ["Run hygiene"]}, budget=15.0)
 
@@ -389,8 +406,8 @@ def test_push_is_released_when_the_ci_wait_budget_is_spent(tmp_path: Path) -> No
         pushes.append(sha)
         return True, None
 
-    outcome, settled, _rerun, _resolved, _unseen = _StreamingCoordinator(
-        _config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=push_fn)
+    outcome, settled, _rerun, _resolved, _unseen = _coordinator(
+        ctx, inputs, run_resolver_fn=lambda **_kwargs: resolved, push_fn=push_fn
     ).run(pending_forever)
 
     assert settled["pending"] == 1
@@ -435,7 +452,11 @@ def test_parallel_worktree_resolvers_land_in_one_verified_atomic_commit(tmp_path
     )
     inputs = _ci_inputs(lambda: failing, steps={HYGIENE: ["Hygiene"], UNIT: ["Unit"]})
     cfg = _StreamingConfig(
-        context=ctx, target=_target(base_sha), iteration=1, ci_inputs=inputs, run_resolver_fn=resolver_fn
+        context=ctx,
+        target=replace(STREAMING_TARGET, head_sha=base_sha),
+        iteration=1,
+        ci_inputs=inputs,
+        run_resolver_fn=resolver_fn,
     )
     outcome, settled, _rerun, resolved, unseen = _StreamingCoordinator(cfg).run(failing)
 
@@ -482,7 +503,7 @@ def test_carried_findings_join_the_streaming_input_and_survive_undisposed(tmp_pa
     inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"]})
     state = _ReviewLoopState.create(2, 5, False, review_target="feature/streaming")
     state.iteration = 2
-    state.resolved_target = _target(base_sha)
+    state.resolved_target = replace(STREAMING_TARGET, head_sha=base_sha)
     state.last_ci_status = poll1
     state.carried_rows = [CARRIED_ROW]
 
@@ -514,8 +535,31 @@ def test_a_patch_that_does_not_apply_is_refused_instead_of_committed(tmp_path: P
     repo, _remote, base_sha = _init_git_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
     patches = [("a", _one_line_patch("VAL = 2")), ("b", _one_line_patch("VAL = 9"))]
 
-    sha, applied, error = _consolidate(str(repo), "feature/streaming", base_sha, patches, "consolidate")
+    request = _ConsolidationRequest(str(repo), "feature/streaming", base_sha, patches, "consolidate")
+    sha, applied, error = _consolidate_with_verification(request, None)
 
     assert sha == base_sha and applied == () and error
     assert (repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 1\n"
     assert run_git(["rev-list", "--count", f"{base_sha}..HEAD"], cwd=str(repo)).stdout.strip() == "0"
+
+
+def test_test_run_of_a_worker_resolver_lands_in_the_ledger_of_the_loop(tmp_path: Path, monkeypatch) -> None:
+    ctx = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
+    ledger = str(tmp_path / "executions.jsonl")
+    rt = SimpleNamespace(context=ctx, exec_file=ledger, review_target="feature/streaming", effective_dry_run=False)
+
+    def noting_pass(worker_ctx: FlowContext, _target: ReviewTarget, iteration: int, *_rest: Any) -> ResolverOutcome:
+        reported = {"test_mode": "targeted", "test_seconds": 1.5}
+        _note_test_run(worker_ctx, _started_test_run(_SOURCE_RESOLVER_PRE_PUSH, reported, iteration))
+        return ResolverOutcome(head_sha="b" * 40, pushed=worker_ctx is ctx)
+
+    monkeypatch.setattr(streaming_dispatch, "_run_resolver_pass", noting_pass)
+    coord = _coordinator(ctx, _ci_inputs(_status))
+    with _recording_test_runs(rt, 1):
+        issue = coord._resolve_issue(_Issue("issue-1", (LATE_ROW,)))
+        assert not [line for line in ctx.logs if "Test run" in line]
+
+    assert issue.outcome.pushed is False
+    rows = [row for row in read_merged_rows(ledger) if row.get("test_run_source") == "resolver_pre_push"]
+    assert [(row["test_mode"], row["test_seconds"], row["review_iteration"]) for row in rows] == [("targeted", 1.5, 1)]
+    assert len([line for line in ctx.logs if "source resolver_pre_push, test_mode=targeted" in line]) == 1

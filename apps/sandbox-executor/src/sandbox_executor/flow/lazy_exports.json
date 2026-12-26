@@ -41,11 +41,9 @@
     "BLOCKED_BY_PULL_REQUEST",
     "BlockedBy",
     "admitted_record",
-    "blocked_record",
-    "utc_now"
+    "blocked_record"
   ],
   "sandbox_executor.flow.base_files": [
-    "base_branch_name",
     "list_base_files"
   ],
   "sandbox_executor.flow.calibrate_fetch_retry": [
@@ -131,8 +129,7 @@
     "get_default_checkpoint_path"
   ],
   "sandbox_executor.flow.checkpoint_guard": [
-    "kept_dry_run_checkpoint",
-    "skipped_by_flag"
+    "kept_dry_run_checkpoint"
   ],
   "sandbox_executor.flow.checkpoint_store": [
     "CheckpointStore",
@@ -252,14 +249,12 @@
     "_execution_effective_diff",
     "_execution_parent_plan_branch",
     "_fetch_branch_prefix",
-    "_fetch_branch_prefix_error",
     "_fetch_refspecs_error",
     "_git_show_text",
     "_has_origin_remote",
     "_latest_execution_summary",
     "_list_child_branches",
     "_origin_has_branch",
-    "_read_ledger_rows",
     "_resolve_branch_ref",
     "_resolve_review_commit",
     "_snapshot_child_branches",
@@ -280,11 +275,11 @@
     "GitHubAdapter",
     "MERGEABILITY_FIELDS",
     "MERGE_TIMEOUT_SECONDS",
+    "PR_HEAD_TIMEOUT_SECONDS",
     "PR_TIMEOUT_SECONDS",
     "RERUN_RUN_TIMEOUT_SECONDS",
     "merge_argv",
     "parse_gh_json",
-    "pr_lifecycle_view",
     "pr_set_draft_state"
   ],
   "sandbox_executor.flow.github.adapter_runner": [
@@ -333,8 +328,8 @@
     "PR_HEAD_LAGGED_REASON",
     "check_final_head_ci",
     "classify_final_head",
-    "format_final_head_ci",
-    "not_pushed_record"
+    "final_head_record",
+    "format_final_head_ci"
   ],
   "sandbox_executor.flow.github.ci_final_head_rerun": [
     "BOOKKEEPING_PATH_PREFIXES"
@@ -412,8 +407,7 @@
     "CiWaitPolicy",
     "CiWaitResult",
     "is_pending_only",
-    "next_poll_interval",
-    "pending_check_names",
+    "pending_checks_by_name",
     "settle_pending_ci",
     "wait_for_pending_ci"
   ],
@@ -438,8 +432,13 @@
     "merge_branch_detailed",
     "merge_child_pr",
     "merge_into_branch",
-    "run_gh",
     "view_pr"
+  ],
+  "sandbox_executor.flow.github.merge_message": [
+    "MergeMessage",
+    "compose_merge_message",
+    "merge_message_refusal",
+    "merged_message_error"
   ],
   "sandbox_executor.flow.github.merge_method": [
     "MERGE_FLAG",
@@ -462,6 +461,11 @@
     "create_or_update_pr",
     "format_review_git_trailers"
   ],
+  "sandbox_executor.flow.github.pr_body_limit": [
+    "FILES_IN_SCOPE_HEADING",
+    "GITHUB_PR_BODY_LIMIT",
+    "file_list_within_body_limit"
+  ],
   "sandbox_executor.flow.github.pr_events": [
     "EventStreamConfig",
     "PR_EVENT_TYPES",
@@ -483,15 +487,18 @@
   "sandbox_executor.flow.github.pr_halt_classify": [
     "HaltClassification",
     "HaltRootCause",
-    "classify_halt_cause"
-  ],
-  "sandbox_executor.flow.github.pr_head": [
-    "PR_HEAD_TIMEOUT_SECONDS",
-    "pr_head_sha"
+    "HoldCause",
+    "classify_halt_cause",
+    "format_on_hold_body",
+    "last_record_unmet_criteria"
   ],
   "sandbox_executor.flow.github.pr_hold_clear": [
     "clear_held_pr",
     "hold_cleared_marker"
+  ],
+  "sandbox_executor.flow.github.pr_lifecycle": [
+    "PR_LIFECYCLE_FIELDS",
+    "open_pr_lifecycle"
   ],
   "sandbox_executor.flow.github.pr_links": [
     "ACCEPTED_ISSUE_FORMS",
@@ -502,7 +509,6 @@
     "pull_request_links",
     "qualify_issue_reference",
     "repo_name_from_pull_request_url",
-    "short_repo_name",
     "superseded_by_sentence"
   ],
   "sandbox_executor.flow.github.pr_metadata": [
@@ -531,7 +537,7 @@
   ],
   "sandbox_executor.flow.github.stage5_test_failure": [
     "UNKNOWN_EXECUTION_ID",
-    "check_log_text",
+    "check_log_failures",
     "record_stage5_test_failure"
   ],
   "sandbox_executor.flow.github.token_scopes": [
@@ -571,10 +577,7 @@
     "fetch_merge_queue_length",
     "fetch_merged_pull_request_nodes",
     "guard_read_only_gh_args",
-    "high_water_mark",
     "load_watch_state",
-    "merged_pull_request_from_node",
-    "parse_timestamp",
     "repo_from_remote",
     "save_watch_state",
     "select_new_merged_pull_requests",
@@ -588,7 +591,6 @@
     "fetch_base",
     "new_local_child_branches",
     "publish_new_child_branches",
-    "push_branch",
     "push_commit",
     "remote_error"
   ],
@@ -603,14 +605,12 @@
     "PullRequestRef",
     "command_failure",
     "discover_in_flight_flows",
-    "host_git",
     "local_blocked_waiters",
     "local_in_flight_flows",
     "open_flow_pull_requests",
     "other_checkpoints",
     "pull_request_of_branch",
-    "read_plan_touch_set",
-    "root_intent"
+    "read_plan_touch_set"
   ],
   "sandbox_executor.flow.in_flight_liveness": [
     "BlockerProvenance",
@@ -633,14 +633,31 @@
     "is_marked_open",
     "validate_intent_questions"
   ],
+  "sandbox_executor.flow.issue_criteria": [
+    "CHECKBOX_RE",
+    "FENCE_RE",
+    "MET_ROW_RE",
+    "RESOLUTION_MARKER_PREFIX",
+    "asked_criteria",
+    "attestations",
+    "collect_issue_boxes",
+    "comment_numeric_id",
+    "intent_criteria",
+    "is_among_intent_criteria",
+    "is_engine_comment",
+    "is_superseded",
+    "issue_attestations",
+    "parse_checkboxes",
+    "pull_request_is_merged",
+    "resolve_issue_number",
+    "without_paired_markup"
+  ],
   "sandbox_executor.flow.ledger_in_flight_rows": [
     "InFlightLedgerRows",
     "read_in_flight_ledger_rows"
   ],
   "sandbox_executor.flow.ledger_interleave": [
-    "LEDGER_DIR_PREFIX",
-    "interleave_ledger_rows",
-    "resolve_ledger_only_conflicts"
+    "LEDGER_DIR_PREFIX"
   ],
   "sandbox_executor.flow.ledger_reconcile": [
     "ConflictResolutionError",
@@ -648,7 +665,6 @@
     "PrefixSide",
     "_CONFLICT_MARKERS",
     "_SECTION_AFTER_MARKER",
-    "_has_conflict_marker_lines",
     "_ledgers_with_conflict_markers",
     "_resolve_conflicting_ledger",
     "_resolve_ledger_under_lock",
@@ -687,6 +703,9 @@
     "git_out",
     "has_conflict_markers"
   ],
+  "sandbox_executor.flow.parent_branch_refresh": [
+    "take_in_remote_plan_branch"
+  ],
   "sandbox_executor.flow.partial_head": [
     "FAILED_EXECUTION_STATUSES",
     "failed_partial_head"
@@ -712,6 +731,11 @@
     "refresh_payload",
     "refresh_plan_branch"
   ],
+  "sandbox_executor.flow.pr_changed_files": [
+    "PullRequestPatch",
+    "read_head_changed_paths",
+    "read_pull_request_patch"
+  ],
   "sandbox_executor.flow.process_reaper": [
     "CONTAINER_STOP_SECONDS",
     "DOCKER_TIMEOUT_SECONDS",
@@ -734,11 +758,47 @@
     "REQUIRED_BRANCH",
     "resume_merge_error"
   ],
+  "sandbox_executor.flow.review.acceptance_check": [
+    "ACCEPTANCE_FAILURE_KEY",
+    "ACCEPTANCE_FINDING_PREFIX",
+    "ACCEPTANCE_STATUSES",
+    "AcceptanceOutcome",
+    "COVERS_HEAD_KEY",
+    "MET",
+    "NOT_APPLICABLE",
+    "UNMET",
+    "acceptance_consensus_fields",
+    "acceptance_halt_reasons",
+    "asked_criteria_for",
+    "check_approved_head",
+    "clear_unmet_on_new_head",
+    "covering_record",
+    "dispatch_acceptance_check",
+    "drop_stale_unmet",
+    "evaluate_exit_with_acceptance",
+    "judged_result",
+    "record_head_covers",
+    "review_consensus",
+    "unmet_findings"
+  ],
   "sandbox_executor.flow.review.acceptance_gate": [
     "AcceptanceGateResult",
     "acceptance_gate_blockers",
     "evaluate_acceptance_notes",
     "resolve_execution_notes_path"
+  ],
+  "sandbox_executor.flow.review.acceptance_resume": [
+    "acceptance_record_covers_head",
+    "resume_engine_loop",
+    "resume_from_runtime"
+  ],
+  "sandbox_executor.flow.review.acceptance_verdict": [
+    "CI_DECIDED_NOT_GREEN_REASON",
+    "OPEN_FOR_PERSON_REASON",
+    "decide_not_shown_verdict",
+    "is_ci_passing_criterion",
+    "open_for_person_criteria",
+    "summarise_verdict_counts"
   ],
   "sandbox_executor.flow.review.adjudication": [
     "Adjudication",
@@ -790,7 +850,6 @@
     "IterationGates",
     "PIPELINE_STATES",
     "PipelineGate",
-    "approved",
     "diff_gate_holds",
     "diff_gate_of",
     "gates_summary",
@@ -802,6 +861,64 @@
     "record_iteration_gates",
     "record_pipeline_gate",
     "reusable_approved_reviewers"
+  ],
+  "sandbox_executor.flow.review.background_code_state": [
+    "LEDGER_PLAN_EXECUTION_PREFIXES",
+    "git_head",
+    "same_code_state"
+  ],
+  "sandbox_executor.flow.review.background_flaky_rerun": [
+    "BackgroundSelection",
+    "FLAKY_PASSED",
+    "background_failure_loop",
+    "judge_flaky",
+    "judged_flaky_ids",
+    "judged_flaky_pass"
+  ],
+  "sandbox_executor.flow.review.background_measurement_record": [
+    "BACKGROUND",
+    "BACKGROUND_PENDING",
+    "BackgroundResult",
+    "PASSED_WITH_FLAKY",
+    "ReusableRow",
+    "STEP_NAME",
+    "background_suite_deferred",
+    "background_summary_row",
+    "flaky_summary_row",
+    "is_complete_failed_row",
+    "is_linked_flaky_row",
+    "is_passing_row",
+    "measurement_output",
+    "record_background_result",
+    "recorded_background_rows",
+    "reusable_row",
+    "worktree_execution_rows"
+  ],
+  "sandbox_executor.flow.review.background_stage_lifetime": [
+    "FLAKY_TEST_IDS",
+    "STAGE_MEASUREMENT_ATTR",
+    "close_stage_measurement",
+    "deferred_commit",
+    "ensure_stage_measurement",
+    "flaky_record",
+    "flaky_test_ids",
+    "full_run_required",
+    "stage_measurement"
+  ],
+  "sandbox_executor.flow.review.background_suite_process": [
+    "CHECKOUT_DIR_PREFIX",
+    "CHECKOUT_NAME",
+    "SUITE_RECORD_FILE",
+    "SuiteProcess",
+    "process_start_time",
+    "remove_checkout",
+    "stop_left_behind",
+    "suite_record_path"
+  ],
+  "sandbox_executor.flow.review.background_test_measurement": [
+    "BackgroundSuite",
+    "BackgroundTestMeasurement",
+    "suite_wait_bound"
   ],
   "sandbox_executor.flow.review.carried_findings": [
     "CarriedPass",
@@ -966,13 +1083,18 @@
   ],
   "sandbox_executor.flow.review.head_test_evidence": [
     "HeadEvidenceDecisionInput",
+    "PrHeadLookup",
     "TEST_SOURCE_CI",
     "TEST_SOURCE_CI_HEAD",
     "TEST_SOURCE_RESOLVER_EVIDENCE",
     "TEST_SOURCE_REVIEW_LOCAL",
     "TEST_SOURCE_STAGE_3",
+    "attach_stage_3_evidence",
     "choose_evidence",
-    "has_pass_marker"
+    "has_pass_marker",
+    "head_pre_existing_ids",
+    "require_green_head_ci",
+    "stage_3_pre_existing_ids"
   ],
   "sandbox_executor.flow.review.ids": [
     "build_review_id"
@@ -999,6 +1121,9 @@
     "UNATTRIBUTED_BLOCKER",
     "local_test_failure_finding",
     "parked_record_from_ci_status"
+  ],
+  "sandbox_executor.flow.review.local_tests": [
+    "background_suite"
   ],
   "sandbox_executor.flow.review.loop": [
     "_loop_status",
@@ -1027,7 +1152,6 @@
     "format_merged_head_ci",
     "gate_merged_head_ci",
     "gate_record",
-    "skipped_record",
     "stage4_ci_record"
   ],
   "sandbox_executor.flow.review.merged_head_resume": [
@@ -1088,6 +1212,11 @@
     "_invoke_resolver_pass",
     "_lookup_introducing_action_id"
   ],
+  "sandbox_executor.flow.review.reviewer_concurrency": [
+    "INTENT_FIELD",
+    "resolve_reviewer_concurrency",
+    "runs_on_hosted_model"
+  ],
   "sandbox_executor.flow.review.scope_gate": [
     "scope_gate_blockers"
   ],
@@ -1127,6 +1256,9 @@
     "review_loop_approved",
     "review_summary_lines",
     "role_objections"
+  ],
+  "sandbox_executor.flow.review.widen_decision": [
+    "review_widen_decision"
   ],
   "sandbox_executor.flow.review.workspace": [
     "HOST_REVIEW_REFUSAL"
@@ -1197,18 +1329,15 @@
   ],
   "sandbox_executor.flow.stages.codemod_executor": [
     "RUFF_FORMAT_COMMAND",
+    "UV_LOCK_COMMAND",
     "VERIFICATION_GATES",
     "declared_codemods",
     "run_codemod_execution",
     "run_command"
   ],
-  "sandbox_executor.flow.stages.codemod_ops_ast": [
-    "UV_LOCK_COMMAND"
-  ],
   "sandbox_executor.flow.stages.decomposition": [
     "PlanDecomposition",
-    "_run_decomposed_plan",
-    "_sub_intent_depth_error"
+    "_run_decomposed_plan"
   ],
   "sandbox_executor.flow.stages.decomposition_summary": [
     "_decomposition_child_lines",
@@ -1219,9 +1348,20 @@
   ],
   "sandbox_executor.flow.stages.execute": [
     "ExecuteStage",
-    "ExecuteState",
     "_resumable_partial_branch",
     "run_execute_stage"
+  ],
+  "sandbox_executor.flow.stages.execute_amend": [
+    "CONTINUE_EXECUTION_TOKEN",
+    "InPlaceExecution",
+    "continued_push_recovery",
+    "dry_run_execution_payload",
+    "in_place_execution"
+  ],
+  "sandbox_executor.flow.stages.execute_outcome": [
+    "ExecuteState",
+    "amended_run_summary",
+    "unrecorded_amended_run_failure"
   ],
   "sandbox_executor.flow.stages.execute_veto": [
     "execution_veto_error"
@@ -1245,12 +1385,29 @@
   ],
   "sandbox_executor.flow.stages.plan": [
     "PlanStage",
-    "_format_entropy",
     "run_plan_stage"
+  ],
+  "sandbox_executor.flow.stages.plan_amend": [
+    "ADOPT_REVISION",
+    "AMENDMENT_IN_PLACE_KEY",
+    "InPlaceAmendment",
+    "InPlaceReplan",
+    "PUBLISH_REVISION",
+    "REVISE_IN_PLACE",
+    "REVISE_PLAN_TOKEN",
+    "dry_run_plan_stage",
+    "execution_summary_rows",
+    "in_place_replan",
+    "is_amendable_in_place",
+    "is_direct_stage_branch",
+    "recorded_in_place_amendment",
+    "revise_plan_args",
+    "snapshot_in_place_amendment"
   ],
   "sandbox_executor.flow.stages.plan_decision": [
     "PlanBudget",
     "_backfill_plan_row",
+    "_format_entropy",
     "_over_budget_failure",
     "_plan_budget_decision"
   ],
@@ -1285,6 +1442,16 @@
   "sandbox_executor.flow.stages.review_step_down": [
     "next_review_step_down"
   ],
+  "sandbox_executor.flow.stages.root_scope_widening": [
+    "BUDGET_CONFIG_CHANGE",
+    "EXECUTION_NOT_PASSING",
+    "FILES_OUTSIDE_ROOT_SCOPE",
+    "NO_ROOT_SCOPE",
+    "RootScopeAdmission",
+    "decide_root_scope_admission",
+    "outside_root_scope_files",
+    "root_scope_touch_set"
+  ],
   "sandbox_executor.flow.stages.stage_support": [
     "consult_knowledge",
     "intent_payload_file",
@@ -1308,6 +1475,15 @@
     "touch_set_violation",
     "touch_set_violation_result"
   ],
+  "sandbox_executor.flow.stages.touch_set_widening": [
+    "MAX_BOUNDED_COMPANION_FILES",
+    "are_bounded_companions",
+    "explicit_expansion_requested",
+    "is_passing_execution",
+    "readmit_widened_touch_set",
+    "try_preserve_passing_widening",
+    "widen_touch_set"
+  ],
   "sandbox_executor.flow.stages.work_item_children": [
     "WORK_ITEM_CLOSE_FIELD",
     "propagate_work_item"
@@ -1328,7 +1504,6 @@
   ],
   "sandbox_executor.flow.target_sync_hooks": [
     "TurnBoundarySyncError",
-    "at_flow_start",
     "at_stage_boundary",
     "at_turn_boundary",
     "consume_target_merge_notice",

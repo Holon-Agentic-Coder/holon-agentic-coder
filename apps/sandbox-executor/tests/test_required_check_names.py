@@ -100,12 +100,8 @@ def parse_matrix(lines: Sequence[str]) -> tuple[dict[str, list[Value]], list[Leg
     return axes, entry_list(blocks["include"]), entry_list(blocks["exclude"])
 
 
-def matches(leg: Mapping[str, Value], entry: Mapping[str, Value], keys: Iterable[str]) -> bool:
-    return all(leg.get(key) == entry[key] for key in keys if key in entry)
-
-
 def apply_include(legs: list[Leg], entry: Leg, axes: Mapping[str, list[Value]]) -> None:
-    targets = [leg for leg in legs if matches(leg, entry, axes)]
+    targets = [leg for leg in legs if all(leg.get(key) == entry[key] for key in axes if key in entry)]
     for leg in targets:
         leg.update({key: value for key, value in entry.items() if key not in axes})
     if not targets:
@@ -114,7 +110,7 @@ def apply_include(legs: list[Leg], entry: Leg, axes: Mapping[str, list[Value]]) 
 
 def expand_matrix(axes: Mapping[str, list[Value]], include: Sequence[Leg], exclude: Sequence[Leg]) -> list[Leg]:
     product = [dict(zip(axes, values, strict=True)) for values in itertools.product(*axes.values())] if axes else []
-    legs = [leg for leg in product if not any(matches(leg, entry, entry) for entry in exclude)]
+    legs = [leg for leg in product if not any(all(leg.get(key) == entry[key] for key in entry) for entry in exclude)]
     for entry in include:
         apply_include(legs, entry, axes)
     return legs
@@ -196,8 +192,10 @@ class Expression:
         return template.format(*arguments)
 
 
-def rendered(template: str, leg: Mapping[str, Value]) -> str:
-    return EXPRESSION.sub(lambda match: str(Expression(match.group(1), leg).evaluate()), template)
+def rendered_per_leg(template: str, legs: Iterable[Mapping[str, Value]]) -> list[str]:
+    return [
+        EXPRESSION.sub(lambda match, leg=leg: str(Expression(match.group(1), leg).evaluate()), template) for leg in legs
+    ]
 
 
 def check_names(job_key: str, job: Sequence[str]) -> list[str]:
@@ -208,7 +206,7 @@ def check_names(job_key: str, job: Sequence[str]) -> list[str]:
     if not legs:
         return [name]
     if "matrix." in name:
-        return [rendered(name, leg) for leg in legs]
+        return rendered_per_leg(name, legs)
     return [f"{name} ({', '.join(str(leg[key]) for key in axes)})" for leg in legs]
 
 
@@ -224,12 +222,11 @@ def gating_check_names() -> dict[str, set[str]]:
     }
 
 
-def producers(context: str, names_by_workflow: Mapping[str, set[str]]) -> list[str]:
-    return sorted(workflow for workflow, names in names_by_workflow.items() if context in names)
-
-
 def ambiguous_contexts(contexts: Iterable[str], names_by_workflow: Mapping[str, set[str]]) -> dict[str, list[str]]:
-    found = {context: producers(context, names_by_workflow) for context in contexts}
+    found = {
+        context: sorted(workflow for workflow, names in names_by_workflow.items() if context in names)
+        for context in contexts
+    }
     return {context: workflows for context, workflows in found.items() if len(workflows) != 1}
 
 
@@ -311,13 +308,13 @@ def test_matrix_blocks_are_read_with_comments_skipped() -> None:
     ],
 )
 def test_name_templates_render_like_github(template: str, expected: str) -> None:
-    assert rendered(template, {"os": "b", "n": 2}) == expected
+    assert rendered_per_leg(template, [{"os": "b", "n": 2}]) == [expected]
 
 
 @pytest.mark.parametrize("template", ["${{ matrix.os == 'b' }}", "${{ toJSON(matrix) }}", "${{ github.ref }}"])
 def test_an_unsupported_expression_fails_loudly(template: str) -> None:
     with pytest.raises(AssertionError, match="unsupported"):
-        rendered(template, {"os": "b"})
+        rendered_per_leg(template, [{"os": "b"}])
 
 
 def test_a_job_without_a_matrix_is_named_by_its_key_or_name() -> None:

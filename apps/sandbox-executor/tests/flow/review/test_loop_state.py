@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 from sandbox_executor.flow.github.ci_wait import CiWaitResult
@@ -46,13 +47,10 @@ class _FakeBreach:
         return f"budget ({self.budget_seconds}s)"
 
 
-@dataclass(frozen=True)
-class _FakeTimer:
-    budget_seconds: float = 60.0
-    elapsed_seconds: float = 75.1234
-
-    def breach(self) -> _FakeBreach:
-        return _FakeBreach(self.budget_seconds, self.elapsed_seconds)
+def _breached_timer() -> SimpleNamespace:
+    timer = SimpleNamespace(budget_seconds=60.0, elapsed_seconds=75.1234)
+    timer.breach = lambda: _FakeBreach(timer.budget_seconds, timer.elapsed_seconds)
+    return timer
 
 
 @dataclass(frozen=True)
@@ -234,7 +232,7 @@ def test_collect_iteration_findings_and_action_record():
 
 
 def test_evaluate_iteration_exit_fail_closed_and_approval():
-    timer = _FakeTimer()
+    timer = _breached_timer()
 
     s_ref = _ReviewLoopState.create(1, 3, False)
     s_ref.iteration = 1
@@ -273,7 +271,7 @@ def test_evaluate_iteration_exit_fail_closed_and_approval():
 
 
 def test_evaluate_iteration_exit_budget_dry_run_and_verdict():
-    timer = _FakeTimer()
+    timer = _breached_timer()
 
     s_breach = _ReviewLoopState.create(1, 3, False)
     s_breach.iteration = 2
@@ -483,7 +481,7 @@ def test_pending_ci_continues_loop_and_keeps_post_local() -> None:
     state.ensemble_verdict = ConsensusVerdict.PENDING_CI
     state.reviewers = [_reviewer_result(1), _reviewer_result(2), _reviewer_result(3)]
 
-    exit_decision = _evaluate_iteration_exit(state, False, _FakeTimer(), False)
+    exit_decision = _evaluate_iteration_exit(state, False, _breached_timer(), False)
     assert exit_decision.should_break is False
 
     facts = _build_post_facts(state, effective_dry_run=False, skip_post=False)

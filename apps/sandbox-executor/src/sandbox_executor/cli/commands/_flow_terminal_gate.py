@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -10,16 +10,19 @@ from sandbox_executor.cli.commands._flow_terminal_gate_calibration import (
     CarriedReportReader,
     GatedPullRequest,
     HeadMoveRule,
-    is_carried_report,
+    carried_reports_to_judge,
     stale_carried_report_cause,
 )
+from sandbox_executor.flow.calibrate_staleness import _AMENDED_AFTER_APPROVAL
 from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.ci_policy import _extract_failed_ci_check_names, summarise_ci_checks
+from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
 from sandbox_executor.plan_paths import CALIBRATION_REPORT_SUFFIX
 from sandbox_executor.redaction import redact_agent_secrets
 
 DEFAULT_PENDING_CHECK_WAIT_SECONDS = 2700.0
 PENDING_CHECK_POLL_SECONDS = 30.0
+CHANGED_PATHS_UNREADABLE = "changed_paths_unreadable"
 
 _GATE_PR_VIEW_FIELDS = "number,state,isDraft,headRefOid,baseRefName,mergeable,mergeStateStatus,comments"
 _INACTIVE_STATES = frozenset({"MERGED", "CLOSED"})
@@ -53,10 +56,6 @@ def _pr_target(execution_branch: str, review_pr_number: int | None) -> str:
     if isinstance(review_pr_number, int) and review_pr_number > 0:
         return str(review_pr_number)
     return execution_branch
-
-
-def _with_failure(verdict: TerminalVerdict, reason: str, cause: str) -> TerminalVerdict:
-    return replace(verdict, ready=False, reason=reason, cause=cause)
 
 
 def _view_pull_request(adapter: GitHubAdapter, target: str) -> dict[str, Any] | None:
@@ -94,22 +93,9 @@ def _view_failure(view: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
-def _diff_paths(adapter: GitHubAdapter, target: str) -> list[str] | None:
-    proc = adapter.gh(["pr", "diff", target, "--name-only"])
-    if proc.returncode != 0:
-        return None
-    return [line.strip() for line in str(proc.stdout or "").splitlines() if line.strip()]
-
-
-def _carries_calibration_report(paths: Sequence[str]) -> bool:
-    return any(is_carried_report(path) for path in paths)
-
-
-def _calibration_failure(observed: TerminalVerdict, paths: list[str] | None) -> TerminalVerdict:
-    if paths is None:
-        return _with_failure(observed, "calibration_report_missing", "the pull request diff could not be read")
-    cause = f"the pull request diff carries no plans/*{CALIBRATION_REPORT_SUFFIX} report"
-    return _with_failure(observed, "calibration_report_missing", cause)
+def changed_paths_unreadable_cause(failure: str) -> str:
+    single_line_failure = " ".join(failure.split())
+    return f"the changed paths of the pull request could not be read: {single_line_failure}"
 
 
 def _fetch_raw_checks(adapter: GitHubAdapter, target: str) -> list[dict[str, Any]] | None:
@@ -132,24 +118,24 @@ def _await_settled_checks(seams: GateSeams, target: str, rollup: dict[str, Any])
 def _verdict_after_settled_checks(seams: GateSeams, observed: TerminalVerdict) -> TerminalVerdict:
     rollup = observed.ci or {}
     if failed := _extract_failed_ci_check_names(rollup):
-        return _with_failure(observed, "checks_failed", f"CI check '{failed[0]}' failed")
+        return replace(observed, ready=False, reason="checks_failed", cause=f"CI check '{failed[0]}' failed")
     if rollup.get("pending", 0) > 0:
         waited = int(seams.pending_wait_seconds)
         cause = f"CI checks still pending after {waited} seconds (fail closed)"
-        return _with_failure(observed, "checks_still_pending", cause)
+        return replace(observed, ready=False, reason="checks_still_pending", cause=cause)
     return observed
 
 
 def _settle_ci(seams: GateSeams, target: str, observed: TerminalVerdict) -> TerminalVerdict:
     raw = _fetch_raw_checks(seams.adapter, target)
     if raw is None:
-        return _with_failure(observed, "checks_unreadable", _NO_CHECKS_CAUSE)
+        return replace(observed, ready=False, reason="checks_unreadable", cause=_NO_CHECKS_CAUSE)
     rollup = summarise_ci_checks(raw)
     observed = replace(observed, ci=rollup)
     if rollup["failed"] == 0 and rollup["pending"] > 0:
         settled = _await_settled_checks(seams, target, rollup)
         if settled is None:
-            return _with_failure(observed, "checks_unreadable", _NO_CHECKS_CAUSE)
+            return replace(observed, ready=False, reason="checks_unreadable", cause=_NO_CHECKS_CAUSE)
         observed = replace(observed, ci=settled)
     return _verdict_after_settled_checks(seams, observed)
 
@@ -158,27 +144,38 @@ def evaluate_terminal_gate(seams: GateSeams, execution_branch: str, review_pr_nu
     target = _pr_target(execution_branch, review_pr_number)
     view = _view_pull_request(seams.adapter, target)
     if view is None:
-        return _with_failure(TerminalVerdict(), "no_pull_request", f"no pull request found for {target}")
+        return TerminalVerdict(ready=False, reason="no_pull_request", cause=f"no pull request found for {target}")
     observed = _observed_from_view(view)
     if failure := _view_failure(view):
-        return _with_failure(observed, *failure)
-    paths = _diff_paths(seams.adapter, target)
-    observed = replace(observed, calibration=paths is not None and _carries_calibration_report(paths))
+        reason, cause = failure
+        return replace(observed, ready=False, reason=reason, cause=cause)
+    paths = read_head_changed_paths(seams.adapter.gh, observed.pr_number, seams.adapter.repo_dir, seams.sleep)
+    if isinstance(paths, str):
+        cause = changed_paths_unreadable_cause(paths)
+        return replace(observed, ready=False, reason=CHANGED_PATHS_UNREADABLE, cause=cause)
+    observed = replace(observed, calibration=bool(carried_reports_to_judge(paths, execution_branch)))
     if not observed.calibration:
-        return _calibration_failure(observed, paths)
+        cause = f"the pull request diff carries no plans/*{CALIBRATION_REPORT_SUFFIX} report"
+        return replace(observed, ready=False, reason="calibration_report_missing", cause=cause)
     base_branch = str(view.get("baseRefName") or "")
-    gated = GatedPullRequest(
-        seams.adapter.repo_dir, observed.head_sha, base_branch, execution_branch, tuple(paths or ())
-    )
+    gated = GatedPullRequest(seams.adapter.repo_dir, observed.head_sha, base_branch, execution_branch, paths)
     if stale_cause := stale_carried_report_cause(gated, seams.read_carried_report, seams.head_move_rule):
-        return _with_failure(observed, CALIBRATION_REPORT_STALE, stale_cause)
+        if _AMENDED_AFTER_APPROVAL in stale_cause:
+            stale_cause = f"the intent was amended after the approval, so the review must run again: {stale_cause}"
+        return replace(observed, ready=False, reason=CALIBRATION_REPORT_STALE, cause=stale_cause)
     return _settle_ci(seams, target, observed)
+
+
+def _calibration_phrase(verdict: TerminalVerdict) -> str:
+    if verdict.reason == CHANGED_PATHS_UNREADABLE:
+        return "calibration report not checked"
+    return "calibration report in head" if verdict.calibration else "calibration report missing from head"
 
 
 def terminal_gate_report_line(verdict: TerminalVerdict) -> str:
     pr = f"PR #{verdict.pr_number}" if verdict.pr_number else "no pull request"
     rollup = f"ci {verdict.ci['passed']}/{verdict.ci['total']} passed" if verdict.ci else "ci not measured"
     mergeability = f"mergeable {verdict.merge_state}" if verdict.merge_state else "mergeability unknown"
-    calibration = "calibration report in head" if verdict.calibration else "calibration report missing from head"
+    calibration = _calibration_phrase(verdict)
     outcome = "ready" if verdict.ready else f"not ready: {verdict.cause}"
     return redact_agent_secrets(f"holon flow terminal gate: {pr}, {rollup}, {mergeability}, {calibration} — {outcome}")

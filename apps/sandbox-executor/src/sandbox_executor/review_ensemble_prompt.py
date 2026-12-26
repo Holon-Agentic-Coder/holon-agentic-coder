@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 
 from sandbox_executor.artefacts import ArtefactSection, ArtefactSpec
 from sandbox_executor.review_ensemble_parallel import reviewer_prompt_suffix, shared_prompt_prefix
@@ -14,8 +15,27 @@ from sandbox_executor.review_ensemble_types import (
     ReviewerVerdict,
     ReviewFinding,
 )
+from sandbox_executor.review_full_suite_command import PYTEST_SPELLINGS, TEST_TASKS
 from sandbox_executor.review_request import ReviewRequest
+from sandbox_executor.review_scoped_guard import GUARD_PLUGIN, GUARDED_VARIABLES, SCOPED_TEST_FILE_LIMIT
 from sandbox_executor.scaffold import REVIEW_LOOP_TEMPLATE
+
+
+def _listed(items: Iterable[str]) -> str:
+    names = sorted(items)
+    return ", ".join(f"`{name}`" for name in names)
+
+
+FULL_SUITE_RULE = (
+    f"At most {SCOPED_TEST_FILE_LIMIT} distinct test files of this repository may run in one review turn, counted "
+    "over every pytest run of the turn. A pytest guard enforces this inside pytest: before any test runs, it refuses "
+    "a run that would take the turn over the limit, however pytest was started. To narrow a run, name the test files, "
+    "or select with `-k` or `-m`. A plain full-suite command is refused: a pytest spelling "
+    f"({_listed(PYTEST_SPELLINGS)}, `python -m pytest`, directly or through `uv run`) with no test file, node id or "
+    f"selection, or a test task ({_listed(TEST_TASKS)}). Leave {_listed(('PYTHONPATH', *GUARDED_VARIABLES))} alone "
+    f"and never pass `-p no:{GUARD_PLUGIN}`; a turn that removes the guard is refused. A refused turn is handed back "
+    "to you once with the reason and what to do about it; a second refusal rejects your turn."
+)
 
 TEMPLATE_REL = "holon-config/prompts/review_loop.template.md"
 
@@ -39,8 +59,21 @@ def load_review_template(repo_dir: str) -> str:
         return handle.read()
 
 
+_SCOPED_REVIEW_BOUNDS = (
+    "SCOPED REVIEW BOUNDS (mandatory): judge only the change diff above and whether each finding under "
+    '"Addressed findings" is resolved. Report every defect the diff introduces, at its real severity, also when no '
+    "addressed finding mentions it. Read code outside the diff only to confirm or rule out a suspected defect in the "
+    "diff. Never run the full test suite. "
+    f"{FULL_SUITE_RULE} A scoped review whose commands were not measured is refused too. Run a single named test "
+    "only to confirm a suspected defect."
+)
+
+
 def build_reviewer_prompt(template_text: str, request: ReviewRequest, report_rel: str) -> str:
-    prefix = shared_prompt_prefix(template_text, request, reviewer_contract())
+    contract = reviewer_contract()
+    if request.scoped_inputs is not None:
+        contract = f"{_SCOPED_REVIEW_BOUNDS}\n\n{contract}"
+    prefix = shared_prompt_prefix(template_text, request, contract)
     return f"{prefix}\n\n{reviewer_prompt_suffix(report_rel)}"
 
 

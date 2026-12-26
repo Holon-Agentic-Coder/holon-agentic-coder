@@ -63,6 +63,21 @@ RUNTIME_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         since=LOCAL_DOC,
     ),
     EnvironmentVariable(
+        name="HOLON_EVENT_HUB_SOCKET",
+        area=Area.RUNNER_AND_AGENT,
+        purpose=(
+            "Read-only Event Hub socket that `EventHubClient` and `holon events` use by default; the launcher sets "
+            "it to `/run/holon/event-hub.sock` in role containers that receive the hub and removes any host value "
+            "otherwise."
+        ),
+        value_type="absolute Unix socket path",
+        default="`~/.holon/event-hub.sock`",
+        when_unset="`~/.holon/event-hub.sock`",
+        when_invalid="the client reports a connection error",
+        read_side="both",
+        since="`orchestration/event_hub_sockets.py`",
+    ),
+    EnvironmentVariable(
         name="HOLON_HOSTED_FLOW_CAP",
         area=Area.RUNNER_AND_AGENT,
         purpose="Most hosted-model `holon flow` runs at once on this host; `--max-concurrent-flows` overrides it.",

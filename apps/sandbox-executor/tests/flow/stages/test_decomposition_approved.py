@@ -1,12 +1,12 @@
 from sandbox_executor.flow import PipelineEngine, StageStatus
 
-from tests.flow.decomposition_fakes import decomposed_flow
-from tests.flow.helpers import SUB_INTENT_LIST, BudgetRoleAgents, _budget_context
+from tests.flow.decomposition_fakes import NestedRoleAgents, decomposed_flow
+from tests.flow.helpers import SUB_INTENT_LIST, _budget_context
 
 
 def test_decomposed_flow_completes_when_stage_4_returns_approved(flow_repos, tmp_path):
     host, origin = flow_repos
-    agents = BudgetRoleAgents(tmp_path, origin, plans=[(9.0, SUB_INTENT_LIST), (2.0, "")])
+    agents = NestedRoleAgents(tmp_path, origin, plans=[(9.0, SUB_INTENT_LIST), (2.0, "")])
     ctx = _budget_context(host, agents, 5.0)
     ctx.skip_review = False
 

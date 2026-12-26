@@ -90,10 +90,6 @@ def stage(tmp_path, monkeypatch) -> PlanStage:
     return plan_stage
 
 
-def _failure(stage: PlanStage, error: str):
-    return _stage_failure(stage.context, FlowStage.PLAN, stage.start_time, error)
-
-
 def _dispatch_with(stage: PlanStage, outcomes: list[Any], monkeypatch: pytest.MonkeyPatch):
     models: list[str] = []
     snapshot_calls = 0
@@ -101,7 +97,9 @@ def _dispatch_with(stage: PlanStage, outcomes: list[Any], monkeypatch: pytest.Mo
     def dispatch() -> Any:
         models.append(stage.context.model)
         outcome = outcomes.pop(0)
-        return _failure(stage, outcome) if isinstance(outcome, str) else outcome
+        if isinstance(outcome, str):
+            return _stage_failure(stage.context, FlowStage.PLAN, stage.start_time, outcome)
+        return outcome
 
     def record_snapshot() -> None:
         nonlocal snapshot_calls

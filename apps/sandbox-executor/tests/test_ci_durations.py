@@ -5,6 +5,7 @@ import re
 import urllib.error
 import urllib.request
 from datetime import UTC, date, datetime
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -15,11 +16,10 @@ from scripts.ci_durations_collect import (
     JobDuration,
     classify_ref,
     collect,
-    job_key,
     normalise_job,
     pr_number,
     runner_os,
-    seconds_between,
+    seconds_between_stamps,
 )
 from scripts.ci_durations_stats import (
     annotate,
@@ -117,8 +117,7 @@ JOBS = {
 }
 
 
-def client(opener: FakeOpener) -> ApiClient:
-    return ApiClient(repo=REPO, token="tok-secret-123", opener=opener)
+api_client = partial(ApiClient, REPO, "tok-secret-123")
 
 
 def recorded_api(runs: list[dict[str, object]] | None = None) -> FakeOpener:
@@ -133,7 +132,7 @@ def recorded_api(runs: list[dict[str, object]] | None = None) -> FakeOpener:
 
 
 def collected() -> dict[int, JobDuration]:
-    rows = collect(client(recorded_api()), SINCE, 500).rows
+    rows = collect(api_client(recorded_api()), SINCE, 500).rows
     return {int(row.run_url.rsplit("/", 1)[1]): row for row in rows}
 
 
@@ -143,7 +142,7 @@ def test_durations_and_queue_times_are_computed_from_the_job_stamps() -> None:
     assert rows[11].queue_seconds == 30.0
     assert rows[22].duration_seconds == 180.0
     assert rows[22].queue_seconds == 600.0
-    assert seconds_between("2026-11-01T10:00:30Z", "2026-11-01T10:00:00Z") == 0.0
+    assert seconds_between_stamps("2026-11-01T10:00:30Z", "2026-11-01T10:00:00Z") == [0.0]
 
 
 def test_reruns_are_marked_only_from_attempt_two() -> None:
@@ -202,12 +201,17 @@ def test_runner_os_falls_back_from_labels_to_the_matrix_suffix_then_the_runner_n
     assert runner_os({"labels": [], "name": "unit (ubuntu-latest, 120)"}) == "ubuntu-latest"
     assert runner_os({"labels": [], "name": "build", "runner_name": "self-1"}) == "self-1"
     assert runner_os({"name": "build"}) == "unknown"
-    assert job_key("Workspace survival (ubuntu-latest)") == "Workspace survival"
+
+
+def test_the_job_key_drops_the_matrix_suffix() -> None:
+    row = normalise_job(api_client(recorded_api()), run(1), job(1, name="Workspace survival (ubuntu-latest)"))
+    assert row is not None
+    assert row.job_key == "Workspace survival"
 
 
 def test_normalise_job_drops_a_job_that_is_still_running() -> None:
     running = job(1, status="in_progress", conclusion=None, completed_at=None)
-    assert normalise_job(client(recorded_api()), run(1), running) is None
+    assert normalise_job(api_client(recorded_api()), run(1), running) is None
 
 
 def test_pagination_reads_every_page_and_excludes_the_report_and_unfinished_runs() -> None:
@@ -224,7 +228,7 @@ def test_pagination_reads_every_page_and_excludes_the_report_and_unfinished_runs
             f"{RUNS_QUERY}&page=3": {"total_count": 103, "workflow_runs": []},
         }
     )
-    runs, truncated = list_runs(client(opener), SINCE, 500)
+    runs, truncated = list_runs(api_client(opener), SINCE, 500)
     assert [r["id"] for r in runs] == list(range(1, 102))
     assert not truncated
     assert len(opener.urls) == 3
@@ -238,14 +242,14 @@ def test_a_run_served_on_two_pages_is_listed_once() -> None:
             f"{RUNS_QUERY}&page=3": {"total_count": 3, "workflow_runs": []},
         }
     )
-    runs, _ = list_runs(client(opener), SINCE, 500)
+    runs, _ = list_runs(api_client(opener), SINCE, 500)
     assert [r["id"] for r in runs] == [3, 2, 1]
 
 
 def test_max_runs_truncates_the_listing_and_collect_warns() -> None:
     opener = recorded_api([run(1), PR_RUN, FORK_RUN])
     opener.responses[f"{RUNS_QUERY}&page=1"] = {"total_count": 3, "workflow_runs": [run(1), PR_RUN, FORK_RUN]}
-    result = collect(client(opener), SINCE, 2)
+    result = collect(api_client(opener), SINCE, 2)
     assert result.run_count == 2
     assert any("truncated" in warning for warning in result.warnings)
 
@@ -255,7 +259,7 @@ def test_a_failed_job_listing_becomes_a_warning_naming_the_run() -> None:
     opener.responses["runs/2/jobs?filter=all&per_page=100&page=1"] = urllib.error.HTTPError(
         "u", 502, "Bad Gateway", None, None
     )
-    result = collect(client(opener), SINCE, 500)
+    result = collect(api_client(opener), SINCE, 500)
     assert {row.run_id for row in result.rows} == {1, 3}
     assert result.warnings == ["::warning::Could not read the jobs of run 2 (HTTPError)."]
 
@@ -264,7 +268,7 @@ def test_a_run_whose_job_fails_to_normalise_contributes_no_rows() -> None:
     opener = recorded_api()
     jobs = [job(21), job(22, started_at="not a time")]
     opener.responses["runs/2/jobs?filter=all&per_page=100&page=1"] = {"total_count": 2, "jobs": jobs}
-    result = collect(client(opener), SINCE, 500)
+    result = collect(api_client(opener), SINCE, 500)
     assert {row.run_id for row in result.rows} == {1, 3}
     assert result.warnings == ["::warning::Could not read the jobs of run 2 (ValueError)."]
 
@@ -275,7 +279,7 @@ def test_many_failed_job_listings_become_one_warning_with_a_count() -> None:
         opener.responses[f"runs/{i}/jobs?filter=all&per_page=100&page=1"] = urllib.error.HTTPError(
             "u", 403, "rate limit exceeded", None, None
         )
-    result = collect(client(opener), SINCE, 500)
+    result = collect(api_client(opener), SINCE, 500)
     assert result.rows == []
     assert result.warnings == [
         "::warning::Could not read the jobs of 8 runs: 1 (HTTPError), 2 (HTTPError), 3 (HTTPError), "
@@ -292,7 +296,7 @@ def test_the_run_listing_stops_at_the_api_result_cap() -> None:
         for page in range(1, 12)
     }
     opener = FakeOpener(pages)
-    runs, truncated = list_runs(client(opener), SINCE, 5000)
+    runs, truncated = list_runs(api_client(opener), SINCE, 5000)
     assert len(runs) == 1000
     assert truncated
     assert not any(url.endswith("&page=11") for url in opener.urls)
@@ -300,19 +304,18 @@ def test_the_run_listing_stops_at_the_api_result_cap() -> None:
 
 def test_a_failed_run_listing_is_not_hidden() -> None:
     with pytest.raises(urllib.error.URLError):
-        collect(client(FakeOpener({})), SINCE, 500)
+        collect(api_client(FakeOpener({})), SINCE, 500)
 
 
 def test_every_request_stays_on_the_actions_api_with_the_token_unredirected() -> None:
     opener = recorded_api()
-    collect(client(opener), SINCE, 500)
+    collect(api_client(opener), SINCE, 500)
     assert all(url.startswith(API) for url in opener.urls)
     assert set(opener.auth) == {"Bearer tok-secret-123"}
-    assert "tok-secret-123" not in repr(client(opener))
+    assert "tok-secret-123" not in repr(api_client(opener))
 
 
-def started(day: int) -> str:
-    return datetime(2026, 11, day, 10, tzinfo=UTC).isoformat().replace("+00:00", "Z")
+STARTED_AT = {day: datetime(2026, 11, day, 10, tzinfo=UTC).isoformat().replace("+00:00", "Z") for day in range(1, 31)}
 
 
 def test_job_records_round_trip_through_json() -> None:
@@ -322,7 +325,7 @@ def test_job_records_round_trip_through_json() -> None:
     assert JobDuration(**fields) == row
     assert data["job_key"] == "unit"
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT[\d:]+Z", data["started_at"])
-    assert started(2) == "2026-11-02T10:00:00Z"
+    assert STARTED_AT[2] == "2026-11-02T10:00:00Z"
 
 
 def workflows_dir() -> Path:
@@ -345,9 +348,9 @@ def point(day: int, duration: float, **overrides: object) -> JobDuration:
         "ref_class": "main",
         "head_sha": SHA_MAIN,
         "pr_number": None,
-        "created_at": started(day),
-        "started_at": started(day),
-        "completed_at": started(day),
+        "created_at": STARTED_AT[day],
+        "started_at": STARTED_AT[day],
+        "completed_at": STARTED_AT[day],
         "duration_seconds": duration,
         "queue_seconds": 5.0,
         "conclusion": "success",
@@ -477,13 +480,13 @@ SECRET = "tok-secret-123"
 
 def main_history_api() -> FakeOpener:
     opener = recorded_api()
-    history = [run(100 + day, created_at=started(day)) for day in range(1, 7)]
+    history = [run(100 + day, created_at=STARTED_AT[day]) for day in range(1, 7)]
     runs = [*history, PR_RUN, FORK_RUN]
     opener.responses[f"{RUNS_QUERY}&page=1"] = {"total_count": len(runs), "workflow_runs": runs}
     for day in range(1, 7):
         stop = datetime(2026, 11, day, 10, tzinfo=UTC).timestamp() + (300 if day == 6 else 100)
         completed = datetime.fromtimestamp(stop, UTC).isoformat().replace("+00:00", "Z")
-        jobs = [job(1000 + day, created_at=started(day), started_at=started(day), completed_at=completed)]
+        jobs = [job(1000 + day, created_at=STARTED_AT[day], started_at=STARTED_AT[day], completed_at=completed)]
         opener.responses[f"runs/{100 + day}/jobs?filter=all&per_page=100&page=1"] = {"jobs": jobs}
     return opener
 

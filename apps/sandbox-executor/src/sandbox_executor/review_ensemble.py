@@ -11,9 +11,11 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from sandbox_executor import review_isolation_failure as _iso
 from sandbox_executor.agent_runner import AgentRunner, StandardAgentRunner, get_runner
 from sandbox_executor.budgets import Budgets, StageTimer, load_budgets
 from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE as DEFAULT_ENSEMBLE_SIZE
+from sandbox_executor.review_ensemble_isolation import isolated_reviewer, shared_credentials, unlistable_reviewer_root
 from sandbox_executor.review_ensemble_parallel import (
     DEFAULT_REVIEWER_CONCURRENCY,
     dispatch_reviewers_concurrent,
@@ -33,7 +35,7 @@ from sandbox_executor.review_ensemble_support import (
     _contained_path,
     _iteration_dir_rel,
     _kept_from_partial_pass,
-    _log_turn_completion,
+    _logged_outcome,
     _read_report,
     _record,
     _shared_seams,
@@ -42,7 +44,6 @@ from sandbox_executor.review_ensemble_support import (
     build_review_request,
 )
 from sandbox_executor.review_ensemble_support import REVIEW_ROOT_REL as REVIEW_ROOT_REL
-from sandbox_executor.review_ensemble_support import _any_reviewer_objects as _any_reviewer_objects
 from sandbox_executor.review_ensemble_support import decide_consensus as decide_consensus
 from sandbox_executor.review_ensemble_support import format_agent_cmd_for_display as format_agent_cmd_for_display
 from sandbox_executor.review_ensemble_support import reviewer_report_rel as reviewer_report_rel
@@ -61,7 +62,7 @@ from sandbox_executor.review_ensemble_types import ReviewFinding as ReviewFindin
 from sandbox_executor.review_ensemble_types import TrailerError as TrailerError
 from sandbox_executor.review_failure import OnceSleeper, retry_wait
 from sandbox_executor.review_request import ReviewRequest
-from sandbox_executor.review_transient_retry import retry_transient_reviewer
+from sandbox_executor.review_scoped_hand_back import flag_result, retry_or_hand_back
 from sandbox_executor.turns import AuthoringOutcome, TurnRunner, run_turn, supervise_authoring_turn
 
 __all__ = [
@@ -135,7 +136,8 @@ def run_reviewer(  # noqa: PLR0913
             request, report_rel, agent, model, template, turn_runner, runner_factory, budgets, timer
         )
         # why: an unexpected error turning or judging one reviewer fails only that reviewer, never the ensemble.
-        result = _judged_report(outcome, request.repo_dir, report_rel, index, agent, model)
+        # why: judging errors are caught by run_reviewer's guard, so the failure records the turn's elapsed time.
+        result = flag_result(_result_from_outcome(outcome, request, report_rel, index, agent, model), outcome, request)
     except (Exception, SystemExit) as error:
         elapsed = round(time.monotonic() - started, 3)
         reason = f"reviewer turn or judging raised {type(error).__name__}: {error}"
@@ -157,7 +159,7 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
 ) -> AuthoringOutcome:
     scratch = _prepare_scratch(request.repo_dir, os.path.dirname(report_rel))
     prompt = build_reviewer_prompt(template, request, report_rel)
-    prompt_file, intent_file = _write_turn_inputs(scratch, prompt, request)
+    prompt_file, intent_file, turn_env = _write_turn_inputs(scratch, prompt, request)
     runner: AgentRunner | None = None
     try:
         runner = runner_factory(agent)
@@ -175,32 +177,25 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
             modify_code=False,
             context=prompt,
             cwd=request.repo_dir,
+            env=turn_env(runner),
             stdin_file=prompt_file if getattr(runner, "uses_stdin", False) else None,
             prompt_file=prompt_file,
         )
-        _log_turn_completion(outcome)
-        return outcome
+        return _logged_outcome(outcome, request, report_rel)
     finally:
         if runner is not None and hasattr(runner, "cleanup_ephemeral_credentials"):
             runner.cleanup_ephemeral_credentials()
 
 
-def _judged_report(  # noqa: PLR0913
-    outcome: AuthoringOutcome, repo_dir: str, report_rel: str, index: int, agent: str, model: str
-) -> ReviewerResult:
-    # why: judging errors are caught by run_reviewer's guard, so the failure is recorded with the turn's elapsed time.
-    return _result_from_outcome(outcome, repo_dir, report_rel, index, agent, model)
-
-
 def _result_from_outcome(  # noqa: PLR0913
-    outcome: AuthoringOutcome, repo_dir: str, report_rel: str, index: int, agent: str, model: str
+    outcome: AuthoringOutcome, request: ReviewRequest, report_rel: str, index: int, agent: str, model: str
 ) -> ReviewerResult:
-    failure = _turn_failure(outcome)
+    failure = _turn_failure(outcome, request, report_rel)
     if failure is not None:
         return ReviewerResult.failed(index, agent, model, report_rel, failure)
-    text = _read_report(os.path.join(repo_dir, report_rel))
+    text = _read_report(os.path.join(request.repo_dir, report_rel))
     if text is None:
-        reason = _turn_failure(outcome, report_missing=True) or "the reviewer wrote no report"
+        reason = _turn_failure(outcome, request, report_rel, report_missing=True) or "the reviewer wrote no report"
         wait = retry_wait(outcome.last, os.environ) if outcome.breach is None and outcome.turns else None
         return replace(ReviewerResult.failed(index, agent, model, report_rel, reason), retry_after_seconds=wait)
     try:
@@ -240,9 +235,6 @@ class _ReviewerSlots:
     # why: concurrent reviewers share the single quota wait, so its once-gate check must be atomic across threads.
     retry_lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def dispatch(self, index: int) -> ReviewerResult:
-        return _dispatch_reviewer(self, index)
-
 
 def _dispatch_reviewer(slots: _ReviewerSlots, index: int) -> ReviewerResult:
     # why: a reviewer that raises fails only itself, so one crashing reviewer never discards the other results.
@@ -268,7 +260,18 @@ def _dispatch_with_retry(slots: _ReviewerSlots, index: int) -> ReviewerResult:
             _remove_scratch(slots.request.repo_dir, os.path.dirname(result.report_path))
             result = run()
     discard_scratch = functools.partial(_remove_scratch, slots.request.repo_dir, os.path.dirname(result.report_path))
-    return retry_transient_reviewer(run, result, discard_scratch)
+    return retry_or_hand_back(run, result, discard_scratch, slots.seams["template_text"])
+
+
+# why: each result is saved as its reviewer finishes, so a container that dies mid-pass keeps the finished reviews.
+def _record_isolated_reviewer(slots: _ReviewerSlots, root: str, results: list[ReviewerResult], index: int) -> None:
+    try:
+        with isolated_reviewer(slots.request, slots.seams, root, slots.agent) as (request, seams):
+            result = _dispatch_reviewer(replace(slots, request=request, seams=seams), index)
+    except (OSError, RuntimeError, ValueError) as error:
+        reason = _iso.isolation_failure_reason(_iso.CONCURRENT_ISOLATION_PREFIX, error)
+        result = _undispatched(slots.request, index, slots.agent, slots.model, reason)
+    _record(slots.request, results, result)
 
 
 def run_ensemble(
@@ -287,22 +290,19 @@ def run_ensemble(
     sleep = seams.pop("sleep", time.sleep)
     seams = _shared_seams(seams, functools.partial(load_review_template, request.repo_dir))
     iteration_rel = _iteration_dir_rel(request.iteration)
-    clear_error = _clear_iteration(request.repo_dir, iteration_rel, _remove_scratch)
-    if clear_error is not None:
+    if (clear_error := _clear_iteration(request.repo_dir, iteration_rel, _remove_scratch)) is not None:
         return [_undispatched(request, index, agent, model, clear_error) for index in range(1, size + 1)]
     kept = _kept_from_partial_pass(request, size, _announce)
     results: list[ReviewerResult] = []
     slots = _ReviewerSlots(request, agent, model, seams, OnceSleeper(sleep))
     if concurrency > 1:
-        # why: concurrent reviewers keep each other's in-flight scratch on disk, so a reviewer may read another's
-        # why: in-flight work; each owns its own reviewer-<n> scratch and the trade-off buys the wall-clock overlap.
-        dispatched = iter(
-            dispatch_reviewers_concurrent(
-                [index for index in range(1, size + 1) if index not in kept], slots.dispatch, concurrency=concurrency
-            )
-        )
-        for index in range(1, size + 1):
-            _record(request, results, kept[index] if index in kept else next(dispatched))
+        # why: a resume reads only the latest pass, so the kept results are saved before any new one joins them.
+        for index in kept:
+            _record(request, results, kept[index])
+        waiting = [index for index in range(1, size + 1) if index not in kept]
+        with unlistable_reviewer_root(request.repo_dir) as root, shared_credentials(seams) as shared:
+            dispatch = functools.partial(_record_isolated_reviewer, replace(slots, seams=shared), root, results)
+            dispatch_reviewers_concurrent(waiting, dispatch, concurrency=concurrency)
     else:
         for index in range(1, size + 1):
             if index in kept:
@@ -314,9 +314,9 @@ def run_ensemble(
             if isolation_error is not None:
                 results.append(_undispatched(request, index, agent, model, isolation_error))
                 continue
-            _record(request, results, slots.dispatch(index))
+            _record(request, results, _dispatch_reviewer(slots, index))
     _remove_leftovers(request.repo_dir, results, iteration_rel)
-    return results
+    return sorted(results, key=lambda result: result.index)
 
 
 def _undispatched(request: ReviewRequest, index: int, agent: str, model: str, reason: str) -> ReviewerResult:
@@ -338,13 +338,13 @@ def _remove_leftovers(repo_dir: str, results: Sequence[ReviewerResult], iteratio
 
 
 def _isolate(repo_dir: str, earlier: Sequence[ReviewerResult], *, consequence: str, level: int) -> str | None:
+    prefix = _iso.EARLIER_REVIEWERS_ISOLATION_PREFIX
     for result in earlier:
-        scratch_rel = os.path.dirname(result.report_path)
         try:
-            _remove_scratch(repo_dir, scratch_rel)
+            _remove_scratch(repo_dir, os.path.dirname(result.report_path))
         except (OSError, ValueError) as error:
             logger.log(level, "Could not remove reviewer %d's scratch directory; %s.", result.index, consequence)
-            return f"isolation from earlier reviewers could not be guaranteed: {error}"
+            return _iso.isolation_failure_reason(prefix, error)
         if os.path.lexists(os.path.join(repo_dir, result.report_path)):
-            return "isolation from earlier reviewers could not be guaranteed: an earlier report is still present"
+            return _iso.isolation_failure_reason(prefix, "an earlier report is still present")
     return None

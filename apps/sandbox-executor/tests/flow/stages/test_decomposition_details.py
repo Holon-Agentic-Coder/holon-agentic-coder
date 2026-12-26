@@ -1,3 +1,4 @@
+import subprocess
 from collections.abc import Callable
 from types import ModuleType
 from typing import Any
@@ -18,6 +19,7 @@ from sandbox_executor.flow.stages import execute_outcome, plan_decision
 from sandbox_executor.flow.stages import intent as intent_stage
 from sandbox_executor.flow.stages import plan as plan_stage
 
+from tests.flow.decomposition_fakes import AGENT, MODEL, name_children_without_origin
 from tests.flow.helpers import SUB_INTENT_LIST
 
 
@@ -38,7 +40,7 @@ class TestDecompositionDetails:
             mp.setattr(plan_decision, "_resolve_branch_ref", lambda *args, **kwargs: "refs/remotes/origin/plan")
             mp.setattr(
                 plan_decision,
-                "_read_ledger_rows",
+                "read_merged_rows_at_ref",
                 lambda *args, **kwargs: [{"intent_branch": "I-1-parent/_", **row} for row in rows],
             )
             mp.setattr(plan_decision, "_git_show_text", lambda _repo, _ref, path: files.get(path))
@@ -75,8 +77,8 @@ class TestDecompositionDetails:
         at_cap = FlowContext(token_reduce=False, intent_data={"sub_intent_depth": MAX_SUB_INTENT_DEPTH - 1})
         past_cap = FlowContext(token_reduce=False, intent_data={"sub_intent_depth": MAX_SUB_INTENT_DEPTH})
 
-        assert flow_module._sub_intent_depth_error(at_cap) is None
-        assert flow_module._sub_intent_depth_error(past_cap) == (
+        assert flow_module.PlanDecomposition(at_cap, [], "").depth_error() is None
+        assert flow_module.PlanDecomposition(past_cap, [], "").depth_error() == (
             f"Execute stage failed: the plan lists a sub-intent list at depth {MAX_SUB_INTENT_DEPTH + 1}, deeper than "
             f"the limit of {MAX_SUB_INTENT_DEPTH}; refusing to recurse further."
         )
@@ -279,7 +281,7 @@ class TestDecompositionDetails:
         _patch_sites(
             monkeypatch,
             (execute_outcome, intent_stage, plan_stage, plan_decision),
-            "_read_ledger_rows",
+            "read_merged_rows_at_ref",
             lambda *args, **kwargs: read_calls.append((args, kwargs)),
         )
         assert flow_module._plan_budget_decision(ctx) is None
@@ -341,8 +343,12 @@ class TestPlanDecomposition:
         assert set(res.payload) == self.BASE_KEYS | {"plan_branch"}
         assert res.payload["plan_branch"] is None
 
-    def test_a_child_branch_too_long_fails_after_the_target_and_budget_are_recorded(self):
-        ctx = FlowContext(token_reduce=False, intent_data={"target_branch": "develop"})
+    def test_a_child_branch_too_long_fails_after_the_target_and_budget_are_recorded(self, monkeypatch, tmp_path):
+        name_children_without_origin(monkeypatch)
+        # why: the stage lists the child branches of the cwd repository, so an empty one stands in for the checkout
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        monkeypatch.chdir(tmp_path)
+        ctx = FlowContext(token_reduce=False, intent_data={"target_branch": "develop"}, agent=AGENT, model=MODEL)
         row = {
             "sub_intents": [{"slug": "child"}],
             "plan_branch": f"I-1-{'a' * 300}/P-2-agent-model/_",

@@ -4,7 +4,6 @@ import contextlib
 import dataclasses
 import json
 import os
-import re
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -13,7 +12,7 @@ from typing import Any
 
 from sandbox_executor.flow import host_remote
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.dispatch import _dispatch_role
+from sandbox_executor.flow.dispatch import _dispatch_role, _RolePlanLedgerEditError
 from sandbox_executor.flow.host_remote import push_commit, remote_error
 from sandbox_executor.flow.review import ledger_commit
 from sandbox_executor.flow.review.adjudication import (
@@ -22,10 +21,7 @@ from sandbox_executor.flow.review.adjudication import (
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _ENGINE_PASSES_PER_DISPATCH
 from sandbox_executor.flow.review.records import _bounded_error_context, record_review_action
-from sandbox_executor.flow.review.resolver_failure import (
-    _container_dispatch_failure_outcome,
-    _resolver_run_failure_outcome,
-)
+from sandbox_executor.flow.review.resolver_ledger_refusal import _resolver_commit_refusal
 from sandbox_executor.flow.review.resolver_normalize import PushHook as PushHook
 from sandbox_executor.flow.review.resolver_normalize import (
     ResolverInput as ResolverInput,
@@ -39,14 +35,17 @@ from sandbox_executor.flow.review.resolver_normalize import (
 )
 from sandbox_executor.flow.review.resolver_step_down import _adopt_container_step_downs
 from sandbox_executor.flow.review.resolver_timing import _log_resolver_pass_timing
-from sandbox_executor.flow.review.swallowed_review_failure import _log_swallowed_review_failure
+from sandbox_executor.flow.review.swallowed_review_failure import (
+    _logged_resolver_dispatch_failure,
+    _logged_resolver_run_failure,
+)
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
+from sandbox_executor.flow.review.targeted_local_tests import _resolver_test_summary
+from sandbox_executor.flow.review.test_run_record import _SOURCE_RESOLVER_PRE_PUSH, _note_reported_test_runs
 from sandbox_executor.flow_limits import no_fallback_payload_entry
-from sandbox_executor.git import run_git
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import budget_push_refusal
-from sandbox_executor.plan_paths import HISTORICAL_PLANS_VIOLATION, historical_plan_refusal
 from sandbox_executor.resolver_evidence import OPEN, REJECTED, require_rejection_reason
 from sandbox_executor.resolver_result import read_container_resolver_result
 from sandbox_executor.review_report import (
@@ -58,7 +57,8 @@ from sandbox_executor.review_report import (
 )
 from sandbox_executor.review_target import ReviewTarget
 
-_OBJECT_ID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+# why: refused_head_rollback reads this name, so a plans ledger edit is rolled back like a historical plans edit
+_resolver_historical_plan_refusal = _resolver_commit_refusal
 
 
 def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: str) -> str | None:
@@ -66,26 +66,6 @@ def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: s
     from sandbox_executor.flow.stages.touch_set_guard import _resolver_commit_touch_set_refusal
 
     return _resolver_commit_touch_set_refusal(context, base_sha, head_sha)
-
-
-def _resolver_historical_plan_refusal(
-    context: FlowContext, target: ReviewTarget, base_sha: str, head_sha: str
-) -> str | None:
-    if not (_OBJECT_ID.match(base_sha) and _OBJECT_ID.match(head_sha)):
-        return None
-    repo_dir = context.target_worktree
-    if not repo_dir or not os.path.exists(os.path.join(repo_dir, ".git")):
-        return None
-    res = run_git(["diff", "--name-only", base_sha, head_sha, "--"], cwd=repo_dir, check=False)
-    if res.returncode != 0 or not isinstance(res.stdout, str):
-        return f"{HISTORICAL_PLANS_VIOLATION}: could not list files changed since {base_sha[:12]}"
-    branch = (
-        target.head_branch
-        or context.execution_branch
-        or context.plan_branch
-        or str((context.intent_data or {}).get("branch") or "")
-    )
-    return historical_plan_refusal(res.stdout.splitlines(), branch)
 
 
 def _deferrable_resolver_commits(context: FlowContext, target: ReviewTarget, head_sha: str) -> tuple[str, ...]:
@@ -106,9 +86,9 @@ def _push_resolver_head(
 ) -> tuple[bool, str | None]:
     if container_error or not head_sha or head_sha == target.head_sha:
         return False, None
-    guard_refusal = _resolver_touch_set_refusal(
-        context, target.head_sha, head_sha
-    ) or _resolver_historical_plan_refusal(context, target, target.head_sha, head_sha)
+    guard_refusal = _resolver_touch_set_refusal(context, target.head_sha, head_sha) or _resolver_commit_refusal(
+        context, target, target.head_sha, head_sha
+    )
     if guard_refusal:
         return False, f"Resolver push failed: {guard_refusal}"
     if context.skip_push or not target.head_branch:
@@ -129,7 +109,7 @@ def _build_resolver_container_payload(
     context: FlowContext, target: ReviewTarget, iteration: int, resolver_input: ResolverInput
 ) -> dict[str, Any]:
     # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
-    from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
+    from sandbox_executor.flow.stages.touch_set_guard import _advisory_touch_set
 
     lookup = dict(resolver_input.action_ids or {})
     input_payload: dict[str, Any] = {
@@ -143,7 +123,7 @@ def _build_resolver_container_payload(
         ],
         "rejected_findings": [serialize_finding_disposition(item) for item in resolver_input.rejected_findings],
     }
-    touch_set = _resolve_effective_touch_set(context, head_ref=target.head_sha or None)
+    touch_set = _advisory_touch_set(context, head_ref=target.head_sha or None)
     if touch_set and touch_set.entries:
         input_payload["touch_set"] = [entry.path for entry in touch_set.entries]
     return {**input_payload, **no_fallback_payload_entry()}
@@ -157,6 +137,17 @@ def _read_json_result_file(result_file: str) -> dict[str, Any]:
         if isinstance(loaded, dict):
             return loaded
     return {}
+
+
+def _halt_on_plan_ledger_edit(
+    context: FlowContext, target: ReviewTarget, findings: Sequence[Any], exc: _RolePlanLedgerEditError
+) -> ResolverOutcome:
+    # why: a blocked_on record keeps a relaunch on this head from re-dispatching the resolver after the edit.
+    finding_ids = [row.id for row in findings]
+    context.review_state["blocked_on"] = {"head_sha": target.head_sha, "finding_ids": finding_ids, "reason": str(exc)}
+    return ResolverOutcome(
+        head_sha=target.head_sha, pushed=False, lint_passed=False, tests_passed=False, error=f"Halted: {exc}"
+    )
 
 
 def _dispatch_review_resolver(
@@ -203,6 +194,7 @@ def _dispatch_review_resolver(
 
         # why: fail closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
         parsed = read_container_resolver_result(data, exit_code, target.head_sha)
+        _note_reported_test_runs(context, _SOURCE_RESOLVER_PRE_PUSH, parsed.test_run, iteration)
         pushed, push_error = _push_resolver_head(context, target, parsed.head_sha, parsed.error, hook)
         _log_resolver_pass_timing(context, iteration, started, dispatched)
         err = parsed.error or push_error
@@ -218,11 +210,12 @@ def _dispatch_review_resolver(
             rejected_patch=parsed.rejected_patch,
             rejected_patch_text=parsed.rejected_patch_text,
             failed_tests=parsed.failed_tests,
-            test_summary=parsed.test_summary,
+            test_summary=_resolver_test_summary(context, iteration, parsed.test_run, parsed.test_summary),
         )
+    except _RolePlanLedgerEditError as exc:
+        return _halt_on_plan_ledger_edit(context, target, findings, exc)
     except Exception as exc:
-        _log_swallowed_review_failure("resolver container dispatch", exc)
-        return _container_dispatch_failure_outcome(target.head_sha, exc)
+        return _logged_resolver_dispatch_failure(target.head_sha, exc)
     finally:
         with contextlib.suppress(OSError):
             os.remove(result_file)
@@ -305,9 +298,9 @@ def _enforce_resolver_touch_set(
 ) -> ResolverOutcome:
     if outcome.error or not outcome.head_sha or outcome.head_sha == target.head_sha:
         return outcome
-    refusal = _resolver_touch_set_refusal(
-        context, target.head_sha, outcome.head_sha
-    ) or _resolver_historical_plan_refusal(context, target, target.head_sha, outcome.head_sha)
+    refusal = _resolver_touch_set_refusal(context, target.head_sha, outcome.head_sha) or _resolver_commit_refusal(
+        context, target, target.head_sha, outcome.head_sha
+    )
     if not refusal:
         return outcome
     return dataclasses.replace(outcome, pushed=False, dispositions=(), error=f"Resolver push failed: {refusal}")
@@ -335,8 +328,7 @@ def _run_resolver_pass(
     except TypeError:
         raw = run_resolver_fn(list(resolved_input.findings), iteration)
     except Exception as exc:
-        _log_swallowed_review_failure("resolver run", exc)
-        return _resolver_run_failure_outcome(target.head_sha, exc)
+        return _logged_resolver_run_failure(target.head_sha, exc)
     outcome = _normalize_resolver_result(raw, target.head_sha, iteration, resolved_input)
     return _enforce_resolver_touch_set(context, target, outcome)
 

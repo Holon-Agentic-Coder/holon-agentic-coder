@@ -8,11 +8,16 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import consolidated_verification
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
-from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict, _verify_consolidated_tree
+from sandbox_executor.flow.review.consolidated_verification import (
+    _ConsolidatedTreeVerdict,
+    _verify_consolidated_tree,
+    _verify_targeted_tree,
+)
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverOutcome
@@ -129,10 +134,6 @@ def recorded_calls(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, int]]
     return install
 
 
-def _verdict(lint_passed: bool, tests_passed: bool, step: str = "", tail: str = "") -> _ConsolidatedTreeVerdict:
-    return _ConsolidatedTreeVerdict(lint_passed, tests_passed, step, tail)
-
-
 @pytest.fixture(autouse=True)
 def no_ambient_pytest_addopts(monkeypatch: pytest.MonkeyPatch) -> None:
     # why: the Stage 3 test runner exports PYTEST_ADDOPTS=-rfE and the consolidated tree verifier copies the
@@ -229,7 +230,7 @@ def test_two_patches_that_each_pass_alone_are_not_pushed_when_the_combined_tree_
     repo, base_sha = _init_git_repo(tmp_path)
     pushes: list[str] = []
     coordinator = _streaming_coordinator(
-        tmp_path, base_sha, lambda _tree: _verdict(False, False, LINT_STEP, "boom"), pushes
+        tmp_path, base_sha, lambda _tree: _ConsolidatedTreeVerdict(False, False, LINT_STEP, "boom"), pushes
     )
 
     outcome, _settled, _rerun, _resolved, _unseen = coordinator.run(_failing_status())
@@ -244,7 +245,7 @@ def test_two_patches_that_each_pass_alone_are_not_pushed_when_the_combined_tree_
 def test_a_passing_combined_tree_is_pushed_once_as_a_single_commit(tmp_path: Path) -> None:
     repo, base_sha = _init_git_repo(tmp_path)
     pushes: list[str] = []
-    coordinator = _streaming_coordinator(tmp_path, base_sha, lambda _tree: _verdict(True, True), pushes)
+    coordinator = _streaming_coordinator(tmp_path, base_sha, lambda _tree: _ConsolidatedTreeVerdict(True, True), pushes)
 
     outcome, _settled, _rerun, _resolved, _unseen = coordinator.run(_failing_status())
 
@@ -259,7 +260,7 @@ def test_a_failing_verdict_overrides_the_resolvers_own_pass_flags(tmp_path: Path
     _repo, base_sha = _init_git_repo(tmp_path)
     pushes: list[str] = []
     coordinator = _streaming_coordinator(
-        tmp_path, base_sha, lambda _tree: _verdict(False, True, LINT_STEP, "lint"), pushes
+        tmp_path, base_sha, lambda _tree: _ConsolidatedTreeVerdict(False, True, LINT_STEP, "lint"), pushes
     )
 
     outcome, _settled, _rerun, _resolved, _unseen = coordinator.run(_failing_status())
@@ -333,7 +334,7 @@ def test_verification_runs_after_the_combined_commit_and_before_the_branch_advan
         head = run_git(["rev-parse", "HEAD"], cwd=worktree).stdout.strip()
         branch = run_git(["rev-parse", "refs/heads/feature/streaming"], cwd=worktree).stdout.strip()
         seen.append((contents, head, branch))
-        return _verdict(True, True)
+        return _ConsolidatedTreeVerdict(True, True)
 
     request = _ConsolidationRequest(str(repo), "feature/streaming", base_sha, [("alpha", patch)], "consolidate")
     head, applied, error = _consolidate_with_verification(request, verify)
@@ -343,3 +344,91 @@ def test_verification_runs_after_the_combined_commit_and_before_the_branch_advan
     assert seen[0][1] == head and head != base_sha
     assert seen[0][2] == base_sha
     assert run_git(["rev-parse", "refs/heads/feature/streaming"], cwd=str(repo)).stdout.strip() == head
+
+
+def _clock_recorded_in(calls: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch, *readings: float) -> None:
+    unread = iter(readings)
+
+    def monotonic() -> float:
+        calls.append((("clock",), "", {}))
+        return next(unread)
+
+    monkeypatch.setattr(consolidated_verification, "time", SimpleNamespace(monotonic=monotonic))
+
+
+@pytest.mark.parametrize(("test_exit", "tests_passed"), [(0, True), (1, False)])
+def test_a_full_run_carries_the_full_mode_and_the_seconds_of_the_test_command_alone(
+    tmp_path: Path,
+    recorded_calls: Callable[[dict[str, int]], list[tuple[Any, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+    test_exit: int,
+    tests_passed: bool,
+) -> None:
+    calls = recorded_calls({TEST_STEP: test_exit})
+    _clock_recorded_in(calls, monkeypatch, 100.0, 107.25)
+
+    verdict = _verify_consolidated_tree(str(tmp_path))
+
+    assert [" ".join(command) for command, _cwd, _env in calls] == [LINT_STEP, "clock", TEST_STEP, "clock"]
+    assert verdict.tests_passed is tests_passed
+    assert (verdict.test_mode, verdict.test_seconds) == ("full", 7.25)
+    assert verdict.reported_test_run() == {"test_mode": "full", "test_seconds": 7.25}
+
+
+def test_a_lint_failure_carries_no_mode_and_no_seconds_and_never_reads_the_clock(
+    tmp_path: Path,
+    recorded_calls: Callable[[dict[str, int]], list[tuple[Any, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = recorded_calls({LINT_STEP: 1})
+    _clock_recorded_in(calls, monkeypatch)
+
+    verdict = _verify_consolidated_tree(str(tmp_path))
+
+    assert [" ".join(command) for command, _cwd, _env in calls] == [LINT_STEP]
+    assert (verdict.test_mode, verdict.test_seconds) == ("", None)
+    assert verdict.reported_test_run() == {}
+
+
+@pytest.mark.parametrize(
+    ("measurement", "reported"),
+    [
+        (
+            TestMeasurement(1.0, 3, 0, 0, 0, None, "", mode="targeted", seconds=2.5),
+            {"test_mode": "targeted", "test_seconds": 2.5},
+        ),
+        (
+            TestMeasurement(0.5, 1, 1, 0, 1, None, "tail", mode="targeted", seconds=4.0),
+            {"test_mode": "targeted", "test_seconds": 4.0},
+        ),
+        (
+            TestMeasurement(None, None, None, None, 0, "no targeted tests", "", mode="targeted", seconds=0.0),
+            {"test_mode": "targeted", "test_seconds": 0.0, "test_run_error": "tests not measured"},
+        ),
+    ],
+)
+def test_a_targeted_verification_copies_the_mode_and_the_seconds_of_its_measurement(
+    tmp_path: Path,
+    recorded_calls: Callable[[dict[str, int]], list[tuple[Any, ...]]],
+    measurement: TestMeasurement,
+    reported: dict[str, Any],
+) -> None:
+    recorded_calls({})
+
+    verdict = _verify_targeted_tree(lambda _tree: measurement, str(tmp_path))
+
+    assert (verdict.test_mode, verdict.test_seconds) == (measurement.mode, measurement.seconds)
+    assert verdict.reported_test_run() == reported
+
+
+def test_the_consolidated_tree_run_is_logged_once_with_the_iteration_of_the_pass(tmp_path: Path) -> None:
+    _repo, base_sha = _init_git_repo(tmp_path)
+    measured = _ConsolidatedTreeVerdict(True, True, test_mode="full", test_seconds=7.25)
+    coordinator = _streaming_coordinator(tmp_path, base_sha, lambda _tree: measured, [])
+
+    coordinator.run(_failing_status())
+
+    test_run_lines = [line.split("] ", 1)[1] for line in coordinator._cfg.context.logs if "Test run:" in line]
+    assert test_run_lines == [
+        "[Review Loop] Test run: iteration 1, source consolidated_tree, test_mode=full, test_seconds=7.250."
+    ]

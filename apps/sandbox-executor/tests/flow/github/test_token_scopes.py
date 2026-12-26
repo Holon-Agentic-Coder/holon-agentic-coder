@@ -177,7 +177,7 @@ def test_resolve_github_token_survives_a_failing_gh():
 
 
 def test_the_scope_report_checks_the_token_the_sandbox_is_handed(monkeypatch):
-    from sandbox_executor.launcher import mounts
+    from sandbox_executor.launcher import container_env, mounts
 
     monkeypatch.undo()
     monkeypatch.setenv("GH_TOKEN", SENTINEL)
@@ -186,7 +186,8 @@ def test_the_scope_report_checks_the_token_the_sandbox_is_handed(monkeypatch):
     assert resolve_github_token is mounts.resolve_github_token
     assert resolve_github_token is github_token.resolve_github_token
     assert CommandRunner is mounts.CommandRunner
-    assert mounts.find_github_token() == resolve_github_token()[0] == SENTINEL
+    assert resolve_github_token() == (SENTINEL, "GH_TOKEN")
+    assert container_env.forwarded_env("planner", "antigravity", pin_workspace=False)["GITHUB_TOKEN"] == SENTINEL
 
 
 def test_report_format_line_names_type_source_and_scopes():
@@ -278,8 +279,29 @@ def test_flow_github_package_has_zero_launcher_imports():
     assert violations == []
 
 
-def test_github_token_is_acyclic_stdlib_leaf_module():
+_GITHUB_TOKEN_LEAF_IMPORTS = {
+    "sandbox_executor.github_rate_limit_wait": _GITHUB_TOKEN_FILE.with_name("github_rate_limit_wait.py"),
+    "sandbox_executor.github_rate_limit_scope": _GITHUB_TOKEN_FILE.with_name("github_rate_limit_scope.py"),
+}
+_GITHUB_TOKEN_LEAF_PREFIXES = tuple(f"{leaf}." for leaf in _GITHUB_TOKEN_LEAF_IMPORTS)
+
+
+def _non_stdlib_imports(source_file: Path) -> list[str]:
     allowed = sys.stdlib_module_names | {"__future__"}
-    targets = _imported_targets(_GITHUB_TOKEN_FILE.read_text(encoding="utf-8"), ("sandbox_executor",))
-    non_stdlib = sorted({target.split(".")[0] for target in targets if target.split(".")[0] not in allowed})
-    assert non_stdlib == []
+    targets = _imported_targets(source_file.read_text(encoding="utf-8"), ("sandbox_executor",))
+    return sorted({target for target in targets if target.split(".")[0] not in allowed})
+
+
+def _non_leaf_imports(source_file: Path) -> list[str]:
+    return [
+        target
+        for target in _non_stdlib_imports(source_file)
+        if target not in _GITHUB_TOKEN_LEAF_IMPORTS and not target.startswith(_GITHUB_TOKEN_LEAF_PREFIXES)
+    ]
+
+
+def test_github_token_is_acyclic_stdlib_leaf_module():
+    assert _non_leaf_imports(_GITHUB_TOKEN_FILE) == []
+    for leaf_file in _GITHUB_TOKEN_LEAF_IMPORTS.values():
+        assert _non_leaf_imports(leaf_file) == []
+    assert _non_stdlib_imports(_GITHUB_TOKEN_LEAF_IMPORTS["sandbox_executor.github_rate_limit_scope"]) == []

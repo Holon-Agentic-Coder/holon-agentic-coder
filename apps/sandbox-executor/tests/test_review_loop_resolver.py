@@ -1,6 +1,7 @@
 import argparse
 import json
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from sandbox_executor.entrypoint import review_loop as review_loop_ep
 from sandbox_executor.entrypoint import review_loop_resolver
 from sandbox_executor.entrypoint.review_loop import _run_resolver_mode
 from sandbox_executor.entrypoint.review_loop_resolver import _run_resolver_agent
+from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.turns import TurnResult
 
 from tests.flow.github.fake_github import checks_for
@@ -19,12 +21,20 @@ from tests.review_loop_stubs import (
     _LoopStubs,
     _rows,
 )
-from tests.test_review_loop import (  # noqa: F401 - _sandboxed_clean_reviewers is an autouse fixture
-    _isolate_git_global_config,
+from tests.test_review_loop import (
     _real_git,
-    _sandboxed_clean_reviewers,
     _seed_local_remote,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_leaked_pre_push_runs() -> Iterator[None]:
+    RESOLVER_PRE_PUSH_RUNS.clear()
+    yield
+    RESOLVER_PRE_PUSH_RUNS.clear()
+
+
+pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
 
 
 def test_review_with_findings_dispatches_injected_resolver(tmp_path):
@@ -579,7 +589,7 @@ def test_resolver_mode_soft_resets_local_commit_and_commits_with_trailers(tmp_pa
     from sandbox_executor.entrypoint.review_loop import CommitOptions, _commit_resolution
     from sandbox_executor.review_report import FindingDisposition
 
-    _isolate_git_global_config(monkeypatch, tmp_path)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     remote, seed = _seed_local_remote(tmp_path)
     pre_resolver_head = _real_git(seed, "rev-parse", "HEAD")
 

@@ -7,38 +7,28 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from sandbox_executor.knowledge import consult, ledger_sync
 from sandbox_executor.knowledge import index as knowledge_index
-from sandbox_executor.knowledge.consult import DEFAULT_LEDGERS
+from sandbox_executor.knowledge import ledger_sync
 
-from tests.flow.helpers import _git
-from tests.flow.stage_templates import DEFAULT_SPEC, AgentsSpec, StageStart, StageTemplates
-from tests.gh_probe_stub import stubbed_mergeability_read
+from tests.flow.helpers import (
+    StubIdReruns,
+    StubSuiteSpawns,
+    bind_id_reruns,
+    bind_suite_stub,
+    build_flow_repos,
+    guarded_flow_run,
+)
+from tests.flow.stage_templates import DEFAULT_SPEC, AgentsSpec, StageStart, StageTemplates, _point_consult_at
+from tests.process_helpers import checked_git
 from tests.repo_templates import copy_template, shared_template
-from tests.review_fakes import install_fake_reviewers
 
 
 @pytest.fixture(autouse=True)
-def _sandboxed_clean_reviewers(monkeypatch):
-    install_fake_reviewers(monkeypatch)
-
-
-@pytest.fixture(autouse=True)
-def _no_real_prettier(monkeypatch):
+def _isolated_flow_reviews(sandboxed_clean_reviewers, monkeypatch):
     monkeypatch.setattr(
         "sandbox_executor.calibration_format.repository_prettier_failure", lambda report_rel, repo_dir: None
     )
-    real_run = subprocess.run
-
-    def guarded_run(cmd, *args, **kwargs):
-        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "npx":
-            raise AssertionError(f"real npx invoked: {cmd}")
-        stubbed = stubbed_mergeability_read(cmd)
-        if stubbed is not None:
-            return stubbed
-        return real_run(cmd, *args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", guarded_run)
+    monkeypatch.setattr(subprocess, "run", guarded_flow_run())
 
 
 @pytest.fixture(autouse=True)
@@ -55,27 +45,9 @@ def _knowledge_index_without_disk_wait(monkeypatch) -> Callable[[str], sqlite3.C
     return production_connect
 
 
-def _build_flow_repos(root: Path) -> None:
-    origin = root / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
-    seed = root / "seed"
-    subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True, capture_output=True)
-    for name in ("intents.jsonl", "plans.jsonl", "executions.jsonl"):
-        (seed / "holon-knowledge" / "ledger").mkdir(parents=True, exist_ok=True)
-        (seed / "holon-knowledge" / "ledger" / name).write_text("", encoding="utf-8")
-    (seed / ".gitignore").write_text(".holon/\nholon-knowledge/.index/\n", encoding="utf-8")
-    (seed / "src").mkdir()
-    (seed / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
-    _git(seed, "add", "-A")
-    _git(seed, "commit", "-q", "-m", "seed")
-    _git(seed, "remote", "add", "origin", str(origin))
-    _git(seed, "push", "-q", "origin", "main")
-    subprocess.run(["git", "clone", "-q", str(origin), str(root / "host")], check=True, capture_output=True)
-
-
 @pytest.fixture(scope="session")
 def _flow_repos_template(tmp_path_factory, hermetic_git_config) -> Path:
-    return shared_template(tmp_path_factory, "flow-template", _build_flow_repos)[0]
+    return shared_template(tmp_path_factory, "flow-template", build_flow_repos)[0]
 
 
 @pytest.fixture
@@ -84,8 +56,7 @@ def flow_repos(tmp_path, monkeypatch, _flow_repos_template):
     origin = tmp_path / "origin.git"
     host = tmp_path / "host"
     copy_template(_flow_repos_template, tmp_path, names=("origin.git", "host"))
-    ledger_dir = host / "holon-knowledge" / "ledger"
-    monkeypatch.setattr(consult, "DEFAULT_LEDGERS", [str(ledger_dir / Path(path).name) for path in DEFAULT_LEDGERS])
+    _point_consult_at(monkeypatch, host)
     return host, origin
 
 
@@ -94,7 +65,11 @@ def stage_start(tmp_path_factory, tmp_path, monkeypatch, _flow_repos_template) -
     templates = StageTemplates(tmp_path_factory, _flow_repos_template)
 
     def start(through: str, spec: AgentsSpec = DEFAULT_SPEC, target: Path | None = None) -> StageStart:
-        return templates.start(target or tmp_path, monkeypatch, through, spec)
+        root = target or tmp_path
+        monkeypatch.setenv("HOME", str(root / "home"))
+        started = templates.start(root, through, spec)
+        _point_consult_at(monkeypatch, started.host)
+        return started
 
     return start
 
@@ -123,6 +98,22 @@ def wait_for_line(proc: subprocess.Popen[str], timeout: float = 10.0) -> str:
 
 
 @pytest.fixture
+def past_repo(tmp_path: Path) -> Path:
+    # why: a commit dated long ago is older than any try's start, so only work done during a try looks new.
+    past_date = "2020-01-01T00:00:00Z"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    checked_git(repo, "init", "-q")
+    checked_git(repo, "config", "user.name", "Retry Test")
+    checked_git(repo, "config", "user.email", "retry@test.local")
+    (repo / "tracked.txt").write_text("original\n", encoding="utf-8")
+    checked_git(repo, "add", "tracked.txt")
+    past_env = {**os.environ, "GIT_AUTHOR_DATE": past_date, "GIT_COMMITTER_DATE": past_date}
+    checked_git(repo, "commit", "-q", "-m", "Initial commit", env=past_env)
+    return repo
+
+
+@pytest.fixture
 def lock_holder() -> Iterator[Callable[..., subprocess.Popen[str]]]:
     spawned: list[subprocess.Popen[str]] = []
 
@@ -143,3 +134,17 @@ def lock_holder() -> Iterator[Callable[..., subprocess.Popen[str]]]:
         if proc.poll() is None:
             proc.kill()
         proc.wait(timeout=10)
+
+
+@pytest.fixture
+def background_suite_spawns(monkeypatch: pytest.MonkeyPatch) -> Iterator[StubSuiteSpawns]:
+    spawns = bind_suite_stub(monkeypatch, StubSuiteSpawns())
+    yield spawns
+    spawns.finish()
+
+
+@pytest.fixture
+def failing_id_reruns(monkeypatch: pytest.MonkeyPatch) -> StubIdReruns:
+    reruns = StubIdReruns()
+    bind_id_reruns(monkeypatch, reruns.rerun, reruns.base_snapshot)
+    return reruns

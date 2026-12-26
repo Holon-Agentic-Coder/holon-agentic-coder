@@ -11,7 +11,6 @@ from sandbox_executor.flow import (
     FlowContext,
     FlowStage,
     StageStatus,
-    at_flow_start,
     at_stage_boundary,
     at_turn_boundary,
     consume_target_merge_notice,
@@ -24,6 +23,7 @@ from sandbox_executor.ledger import read_merged_rows_at_ref
 from tests.flow.helpers import _git
 from tests.flow.sync_boundary_repos import (
     APP,
+    APP_RESOLVED,
     CLEAN_TARGET_MOVE,
     CODE_BASE,
     FLOW_CODE,
@@ -36,11 +36,7 @@ from tests.flow.sync_boundary_repos import (
 from tests.flow.sync_boundary_repos import BASE_ROW as BASE_ROW
 from tests.ledger_conflict_repos import FLOW_BRANCH, commit_on
 
-Edit = Callable[[Path], None]
-
-
-def _resolve_app(work: Path) -> None:
-    (work / APP).write_text("x = 1\ny = 2\n", encoding="utf-8")
+Edit = Callable[[Path], object]
 
 
 class FakeResolverDispatcher:
@@ -114,7 +110,7 @@ def test_stage_and_flow_start_boundaries_resolve_injected_conflicts(
     ctx = _context_for(work, stage)
 
     if boundary is SyncBoundary.FLOW_START:
-        failure = at_flow_start(ctx, stage)
+        failure = at_stage_boundary(ctx, stage, SyncBoundary.FLOW_START)
     else:
         failure = at_stage_boundary(ctx, stage, boundary)
 
@@ -180,7 +176,7 @@ def test_code_conflict_at_stage_boundary_resolves_through_conflict_resolver_role
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, stage: FlowStage
 ) -> None:
     work = sync_work(tmp_path_factory, tmp_path, (TARGET_CODE, FLOW_CODE), CODE_BASE)
-    dispatcher = FakeResolverDispatcher([(_resolve_app, "resolved")])
+    dispatcher = FakeResolverDispatcher([APP_RESOLVED])
     ctx = _context_for(work, stage, dispatcher=dispatcher)
 
     failure = at_stage_boundary(ctx, stage, SyncBoundary.STAGE_START)
@@ -222,7 +218,7 @@ def test_stage3_sync_conflict_row_triggers_host_sync_and_records_supersedes(
         "ledger_revision": 2,
     }
     work = sync_work(tmp_path_factory, tmp_path, (TARGET_CODE, sync_conflict_commit(conflict_row)), CODE_BASE)
-    dispatcher = FakeResolverDispatcher([(_resolve_app, "resolved")])
+    dispatcher = FakeResolverDispatcher([APP_RESOLVED])
     ctx = _context_for(work, FlowStage.EXECUTE, dispatcher=dispatcher)
     base_payload = {"execution_id": "E-3-z", "execution_branch": FLOW_BRANCH, "status": SYNC_CONFLICT_STATUS}
 
@@ -415,7 +411,7 @@ def test_stage5_resume_flow_start_syncs_execution_branch_not_calibrated(
     ctx.calibrated_branch = calibrated
 
     assert _branch_candidates(ctx, FlowStage.CALIBRATE) == (FLOW_BRANCH,)
-    assert at_flow_start(ctx, FlowStage.CALIBRATE) is None
+    assert at_stage_boundary(ctx, FlowStage.CALIBRATE, SyncBoundary.FLOW_START) is None
     assert _git(work, "rev-parse", f"refs/heads/{calibrated}") == exec_before
     exec_after = _git(work, "rev-parse", f"origin/{FLOW_BRANCH}")
     assert exec_after != exec_before

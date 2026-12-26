@@ -4,20 +4,11 @@ import shutil
 from pathlib import Path
 
 import pytest
-from sandbox_executor.ledger import read_merged_rows
 
 from tests.flow.github.fake_github import FakeGitHub, merge_view
-from tests.review_fakes import install_fake_reviewers
-from tests.review_loop_stubs import _green_loop_patches, _loop_ctx
+from tests.review_loop_stubs import _green_loop_patches, _loop_ctx, ledger_rows
 
-
-@pytest.fixture(autouse=True)
-def _sandboxed_clean_reviewers(monkeypatch):
-    install_fake_reviewers(monkeypatch)
-
-
-def _ledger_rows(repo_dir: Path) -> list[dict]:
-    return read_merged_rows(str(repo_dir / "holon-knowledge" / "ledger" / "executions.jsonl"))
+pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
 
 
 def test_approved_loop_records_summary_row_status_approved(tmp_path):
@@ -31,8 +22,7 @@ def test_approved_loop_records_summary_row_status_approved(tmp_path):
     assert res["consensus"]["approved"] is True
     assert res["halted_for_human"] is False
     assert res["ready_for_maintainer_merge"] is True
-    rows = _ledger_rows(tmp_path)
-    summary = next(r for r in rows if r.get("entry_type") == "summary")
+    summary = ledger_rows(tmp_path, entry_type="summary")[0]
     assert summary["status"] == "approved"
     expected_msg = "Review Loop reached consensus approval after 1 iteration(s); PR ready for maintainer merge"
     assert expected_msg in summary["summary"]

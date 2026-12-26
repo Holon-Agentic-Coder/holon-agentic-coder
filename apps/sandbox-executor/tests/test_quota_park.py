@@ -2,6 +2,7 @@ import ast
 import json
 import re
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,8 @@ from sandbox_executor.quota_park import (
 )
 from sandbox_executor.turns import TurnResult
 
+from tests.test_provider_limits import SESSION_LIMIT
+
 NOW = datetime(2026, 11, 27, 8, 44, 37, tzinfo=UTC)
 NAMED_QUOTA = "error: 429 rate limit reached, try again in 1h45m23s."
 ACCOUNT_WIDE_QUOTA = "error: Individual quota reached\nAGY_ERROR: RESOURCE_EXHAUSTED (code 429)\nResets in 1h45m23s."
@@ -36,28 +39,28 @@ RECORDED_AT = "2026-11-27T08:45:00Z"
 RUNNER = ExhaustedRunner("claude-agent", "claude-fable-5-2")
 
 
-def _turn(stderr: str = "", stdout: str = "", breach: BudgetBreach | None = None) -> TurnResult:
-    return TurnResult(returncode=3, stdout=stdout, stderr=stderr, breach=breach)
+_turn = partial(TurnResult, 3)
 
 
 def test_quota_turn_with_named_reset_renders_the_reset() -> None:
-    assert rendered_quota_cause(_turn(NAMED_QUOTA), NOW) == "quota (resets 2026-11-27T10:30Z)"
+    assert rendered_quota_cause(_turn(stderr=NAMED_QUOTA), NOW) == "quota (resets 2026-11-27T10:30Z)"
 
 
 def test_individual_quota_renders_the_account_wide_marker_after_the_reset() -> None:
-    assert rendered_quota_cause(_turn(ACCOUNT_WIDE_QUOTA), NOW) == "quota (resets 2026-11-27T10:30Z): account-wide"
+    cause = rendered_quota_cause(_turn(stderr=ACCOUNT_WIDE_QUOTA), NOW)
+    assert cause == "quota (resets 2026-11-27T10:30Z): account-wide"
 
 
 def test_quota_turn_without_reset_renders_bare_quota() -> None:
-    assert rendered_quota_cause(_turn(BARE_QUOTA), NOW) == "quota"
+    assert rendered_quota_cause(_turn(stderr=BARE_QUOTA), NOW) == "quota"
 
 
 @pytest.mark.parametrize(
     "turn",
     [
-        _turn("Invalid API key · Please run /login"),
-        _turn("Traceback: something broke"),
-        _turn(NAMED_QUOTA, breach=BudgetBreach("execute", "turn", 60.0, 61.0)),
+        _turn(stderr="Invalid API key · Please run /login"),
+        _turn(stderr="Traceback: something broke"),
+        _turn(stderr=NAMED_QUOTA, breach=BudgetBreach("execute", "turn", 60.0, 61.0)),
         _turn(),
     ],
 )
@@ -71,7 +74,7 @@ def test_non_quota_turns_render_nothing(turn: TurnResult) -> None:
 )
 @pytest.mark.parametrize("message", [NAMED_QUOTA, BARE_QUOTA])
 def test_rendered_cause_reads_back_to_the_classified_reset(template: str, message: str) -> None:
-    cause = rendered_quota_cause(_turn(message), NOW)
+    cause = rendered_quota_cause(_turn(stderr=message), NOW)
     stop = read_quota_stop(template.format(cause=cause))
     expected = datetime(2026, 11, 27, 10, 30, tzinfo=UTC) if message == NAMED_QUOTA else None
     assert stop == QuotaStop(expected)
@@ -109,7 +112,7 @@ def test_account_wide_forms_are_read_with_their_reset(text: str, reset_at: datet
     ["Plan execution failed with exit code 3 ({cause})", "the reviewer exited with code 3 ({cause}: error: quota"],
 )
 def test_account_wide_cause_reads_back_as_account_wide(template: str) -> None:
-    cause = rendered_quota_cause(_turn(ACCOUNT_WIDE_QUOTA), NOW)
+    cause = rendered_quota_cause(_turn(stderr=ACCOUNT_WIDE_QUOTA), NOW)
     assert read_quota_stop(template.format(cause=cause)) == QuotaStop(RESET, account_wide=True)
 
 
@@ -233,6 +236,28 @@ def test_park_execution_on_an_account_wide_summary_records_the_reset() -> None:
         "2026-11-27T10:30:00Z",
         "2026-11-27T10:31:00Z",
     )
+
+
+def test_a_session_limit_with_a_zoned_reset_renders_reads_back_and_parks_account_wide() -> None:
+    # why: at NOW it is 7:44pm in Melbourne, so the next 5:40pm there is on the following day, 06:40 UTC.
+    cause = rendered_quota_cause(_turn(stderr=SESSION_LIMIT), NOW)
+    assert cause == "quota (resets 2026-11-28T06:40Z): account-wide"
+
+    stop = read_quota_stop(f"Plan execution failed with exit code 3 ({cause})")
+    assert stop == QuotaStop(datetime(2026, 11, 28, 6, 40, tzinfo=UTC), account_wide=True)
+
+    payload: dict[str, Any] = {}
+    logs: list[str] = []
+    park_plan(payload, RUNNER, stop, RECORDED_AT, logs.append)
+    record = payload[PAYLOAD_KEY]
+    assert (record["status"], record["reset_at"], record["resume_after"]) == (
+        PARKED_QUOTA,
+        "2026-11-28T06:40:00Z",
+        "2026-11-28T06:41:00Z",
+    )
+    assert logs == [
+        "Stage plan parked_quota: claude-agent / claude-fable-5-2 is out of quota; resume after 2026-11-28T06:41:00Z."
+    ]
 
 
 def _reviewer(agent: str, reason: str) -> dict[str, Any]:

@@ -5,7 +5,15 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from sandbox_executor.excluded_paths import (
+    ExcludedEntry,
+    excluded_cover_refusal,
+    excluded_entries,
+    unnamed_excluded_refusals,
+)
 from sandbox_executor.intent_payload_rules import scope_path
+from sandbox_executor.ledger.merged import plan_row_rank, plans_row_revision
+from sandbox_executor.plan_metric_fields import with_plan_metrics
 from sandbox_executor.resolver_evidence import OPEN
 from sandbox_executor.review_report_dispositions import (
     OUT_OF_TOUCH_SET_MARKER,
@@ -15,7 +23,6 @@ from sandbox_executor.review_report_dispositions import (
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, normalise_touch_path
 
 CORRECTION_RECORDED_BY = "stage4-review-loop"
-EXCLUDED_LIST_NAMES = ("out_of_scope", "reserved")
 REVIEW_WIDENING_STAGE = "review"
 _MARKER_LINE_RE = OUT_OF_TOUCH_SET_MARKER_RE
 _TOKEN_SEPARATOR_RE = re.compile(r"[,;\s]+")
@@ -40,12 +47,6 @@ class WidenDecision:
     action: Literal["widen", "halt"]
     paths_to_add: tuple[str, ...]
     reason: str
-
-
-@dataclass(frozen=True)
-class ExcludedEntry:
-    path: str
-    listed_in: str
 
 
 def _bare_token(token: str) -> str:
@@ -120,21 +121,8 @@ def intent_scope_entries(intent_scope: Any) -> tuple[TouchSetEntry, ...]:
     return tuple(TouchSetEntry(path) for path in scoped if path)
 
 
-def excluded_intent_entries(intent_data: Mapping[str, Any] | None) -> tuple[ExcludedEntry, ...]:
-    entries: list[ExcludedEntry] = []
-    for list_name in EXCLUDED_LIST_NAMES:
-        raw_list = (intent_data or {}).get(list_name)
-        for raw in raw_list if isinstance(raw_list, list) else ():
-            if isinstance(raw, str) and (clean := normalise_touch_path(scope_path(raw))):
-                entries.append(ExcludedEntry(clean, list_name))
-    return tuple(entries)
-
-
-def exclusion_refusal(path: str, excluded: Sequence[ExcludedEntry]) -> str | None:
-    for entry in excluded:
-        if entry_matches(TouchSetEntry(entry.path), path):
-            return f"{path} matched the intent's {entry.listed_in} list; excluded by the intent"
-    return None
+excluded_intent_entries = excluded_entries
+exclusion_refusal = excluded_cover_refusal
 
 
 def _refusal(
@@ -146,11 +134,10 @@ def _refusal(
 ) -> str | None:
     if request.rejected_tokens:
         return f"unsafe path(s) {', '.join(request.rejected_tokens)} are not repository-relative files"
-    # why: a path the intent scope names is no widening, so it is not checked for exclusion (as Stage 2 does).
-    outside_scope = (path for path in request.paths if not any(entry_matches(entry, path) for entry in scope))
-    exclusions = (exclusion_refusal(path, excluded) for path in outside_scope)
-    if (exclusion := next(filter(None, exclusions), None)) is not None:
-        return exclusion
+    # why: only naming the exact file in the intent scope allows an excluded file (as Stage 2 and Stage 3 do).
+    exclusions = unnamed_excluded_refusals(request.paths, (entry.path for entry in scope), excluded)
+    if exclusions:
+        return next(iter(exclusions.values()))
     if not scope:
         return "the intent declares no scope to widen the touch set from"
     if not uncovered:
@@ -179,16 +166,15 @@ def decide(
     return WidenDecision("widen", uncovered, "the named paths are proven needed by the change evidence")
 
 
-def _ledger_revision(row: Mapping[str, Any]) -> int:
-    try:
-        return int(row.get("ledger_revision") or 1)
-    except (TypeError, ValueError):
-        return 1
-
-
-def _latest_plan_row(plan_rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
-    ranked = sorted(enumerate(plan_rows), key=lambda indexed: (_ledger_revision(indexed[1]), indexed[0]))
-    return ranked[-1][1] if ranked else None
+def _latest_plan_row(
+    plan_rows: Sequence[Mapping[str, Any]], *, skip_review_widening: bool = False
+) -> Mapping[str, Any] | None:
+    candidates = [
+        (index, row)
+        for index, row in enumerate(plan_rows)
+        if not (skip_review_widening and row.get("correction_recorded_by") == CORRECTION_RECORDED_BY)
+    ]
+    return max(candidates, key=plan_row_rank)[1] if candidates else None
 
 
 def widened_plan_row(
@@ -198,9 +184,10 @@ def widened_plan_row(
     request: OutOfTouchSetRequest,
     created_at: str,
 ) -> dict[str, Any] | None:
-    latest = _latest_plan_row(plan_rows)
-    if latest is None:
+    current = _latest_plan_row(plan_rows)
+    if current is None:
         return None
+    latest = with_plan_metrics(dict(current), _latest_plan_row(plan_rows, skip_review_widening=True))
     base = effective or TouchSet.from_row(latest.get("touch_set")) or TouchSet()
     reasons = dict(request.reasons)
     prior_expansions = latest.get("scope_expansion")
@@ -211,7 +198,7 @@ def widened_plan_row(
     ]
     return {
         **latest,
-        "ledger_revision": max(_ledger_revision(row) for row in plan_rows) + 1,
+        "ledger_revision": max(plans_row_revision(row) for row in plan_rows) + 1,
         "replan_for": latest.get("replan_for") or latest.get("plan_id"),
         "touch_set": [*base.to_row(), *({"path": path} for path in decision.paths_to_add)],
         "scope_expansion": [*(prior_expansions if isinstance(prior_expansions, list) else ()), *widened],

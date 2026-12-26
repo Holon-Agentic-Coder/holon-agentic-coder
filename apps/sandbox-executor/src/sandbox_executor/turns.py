@@ -6,13 +6,15 @@ import subprocess
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor import turn_process_table, turn_streams, turn_supervision
 from sandbox_executor.artefacts import ArtefactReport, ArtefactSpec, build_reprompt, validate_artefact
 from sandbox_executor.budgets import BudgetBreach, Clock, Sleeper, StageTimer, TurnBudgets
-from sandbox_executor.flow_observability import record_turn_observability, utc_now_iso
+from sandbox_executor.flow_observability import record_turn_observability
 from sandbox_executor.ledger import ActionRecord, append_action_record, generate_action_id
+from sandbox_executor.runner_dispatch_tables import WRAPPED_AGENT_PROCESS_NAMES
 from sandbox_executor.turn_telemetry import (
     TokenUsage,
     ToolCallStats,
@@ -41,15 +43,12 @@ class TurnResult:
     background_commands: tuple[str, ...] = ()
     token_usage: TokenUsage | None = None
     tool_call_stats: ToolCallStats | None = None
+    start_error: str | None = None
+    tool_calls: tuple[dict[str, Any], ...] = ()
 
     @property
     def truncated(self) -> bool:
         return (self.stop_reason or "").lower() in _TRUNCATION_REASONS
-
-
-# why: verified in the holon/agent-codex image: the codex Node wrapper spawns the native codex binary running the model
-# why: loop, so that direct child is the agent and only the CPU of tools it reaped counts as tool progress.
-WRAPPED_AGENT_PROCESS_NAMES = frozenset({"codex"})
 
 
 def process_name(pid: int, proc_root: str = "/proc") -> str | None:
@@ -162,7 +161,7 @@ def run_turn(
     request = _resolve_turn_request(cmd, config, kwargs)
     cfg = request.config
     start = cfg.clock()
-    started_utc = utc_now_iso()
+    started_utc = datetime.now(UTC).isoformat()
     try:
         proc = turn_supervision._spawn_turn_process(request)
     except OSError as exc:
@@ -170,6 +169,7 @@ def run_turn(
             returncode=127,
             stderr=f"Failed to start agent: {exc}",
             elapsed_seconds=max(0.0, cfg.clock() - start),
+            start_error=exc.strerror or str(exc),
         )
 
     readers = turn_streams._start_stream_readers(proc)
@@ -192,7 +192,8 @@ def run_turn(
         token_usage=token_usage,
         tool_call_stats=stats,
     )
-    record_turn_observability(cfg, result, raw_stdout, started_utc, cmd=request.cmd)
+    record = record_turn_observability(cfg, result, raw_stdout, started_utc, cmd=request.cmd)
+    result.tool_calls = tuple(record["tool_calls"])
     return result
 
 

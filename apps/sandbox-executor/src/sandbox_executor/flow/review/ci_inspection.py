@@ -13,6 +13,8 @@ from sandbox_executor.flow.review.ci_evidence import _apply_guarded_test_evidenc
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
 from sandbox_executor.flow.review.delta_review import current_decision
 from sandbox_executor.flow.telemetry import record_step_timing
+from sandbox_executor.flow.test_evidence import _recorded_test_mode
+from sandbox_executor.flow.test_evidence import recorded_test_pass_rate as _recorded_test_pass_rate
 from sandbox_executor.review_accounting import count_accounting
 
 
@@ -205,8 +207,23 @@ def _record_ci_wait_timing(context: FlowContext, waited: CiWaitResult) -> None:
     )
 
 
+def _stage_3_ran_full_suite(context: FlowContext) -> bool:
+    exec_result = context.stage_results.get("execute")
+    payload = (exec_result.payload if exec_result else None) or {}
+    if not isinstance(payload, dict):
+        return False
+    return (
+        _recorded_test_pass_rate(payload.get("test_pass_rate")) is not None
+        and _recorded_test_mode(payload.get("test_mode")) != "targeted"
+    )
+
+
 def _await_ci_registration(inputs: CiInspectionInputs, context: FlowContext) -> None:
-    if not (inputs.pr_allowed and inputs.test_gate.needs_ci_registration() and inputs.github.available):
+    # why: in targeted review, a targeted Stage 3 pass does not substitute for PR CI, so wait for checks to register.
+    needs_registration = inputs.test_gate.needs_ci_registration() or (
+        context.targeted_review_tests and not _stage_3_ran_full_suite(context)
+    )
+    if not (inputs.pr_allowed and needs_registration and inputs.github.available):
         return
     timer = inputs.iteration_timer
     timeout = resolve_ci_registration_timeout(inputs.ci_registration_timeout)

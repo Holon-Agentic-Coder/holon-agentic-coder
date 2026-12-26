@@ -239,16 +239,12 @@ def _log_test_modes(context: Any, modes: dict[str, tuple[bool, str]]) -> None:
     for stage in ("execute", "review"):
         is_targeted, source = modes[stage]
         mode_label = "targeted" if is_targeted else "full"
-        message = f"Test mode ({stage}): {mode_label} (source: {source})."
-        logger.info("%s", message)
-        context.log(message)
+        context.log(f"Test mode ({stage}): {mode_label} (source: {source}).")
     if context.background_test_measurement and (context.targeted_execute_tests or context.targeted_review_tests):
-        bg_message = (
+        context.log(
             "Background test measurement stays inactive in targeted mode; pass both "
             "--full-execute-tests and --full-review-tests to enable it."
         )
-        logger.info("%s", bg_message)
-        context.log(bg_message)
 
 
 def _build_flow_context(

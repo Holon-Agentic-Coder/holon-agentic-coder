@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import local_tests, targeted_local_tests
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
@@ -72,7 +72,7 @@ def _bind_review_seams(
     "probe",
     [
         {"source": "local_tests", "total": 1, "passed": 1, "failed": 0, "pending": 0, "all_passed": True},
-        {"source": "github_cli", "total": 0, "passed": 0, "failed": 0, "pending": 0, "all_passed": True},
+        {"source": "github_cli", "total": 0, "passed": 0, "failed": 0, "pending": 0, "all_passed": False},
     ],
     ids=["local-tests-without-ci", "github-cli-zero-checks"],
 )
@@ -89,9 +89,55 @@ def test_passing_targeted_run_without_pr_ci_halts_as_not_measured(
 
     assert result.tests_failed is False
     assert result.tests_not_measured is True
+    assert result.ci_status["source"] == probe["source"]
     assert result.ci_status["measured"] is False
     assert result.ci_status["all_passed"] is False
     assert measure.calls == [((str(tmp_path),), {"targeted": (["src/pkg/app.py"], [])})]
+
+
+@pytest.mark.parametrize(
+    ("stage_3_mode", "expect_wait"),
+    [("targeted", True), ("full", False)],
+    ids=["targeted-stage-3-waits", "full-stage-3-skips-wait"],
+)
+def test_targeted_review_waits_for_ci_registration_after_targeted_stage_3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage_3_mode: str, expect_wait: bool
+) -> None:
+    measure = _Recorder(_measured(1.0, mode="targeted"))
+    reader = _Recorder(CHANGED)
+    _bind_review_seams(monkeypatch, measure=measure, reader=reader)
+    context = FlowContext(repo_dir=str(tmp_path), targeted_execute_tests=True, targeted_review_tests=True)
+    context.stage_results["execute"] = StageResult(
+        stage=FlowStage.EXECUTE,
+        status=StageStatus.SUCCESS,
+        payload={"head_sha": HEAD, "test_pass_rate": 1.0, "test_exit_code": 0, "test_mode": stage_3_mode},
+    )
+    gate = local_tests._ReviewTestGate(context, str(tmp_path), pr_head=lambda _t: HEAD)
+    assert gate.needs_ci_registration() is False
+    wait_registration = _Recorder()
+    green_ci = {"source": "github_cli", "total": 1, "passed": 1, "failed": 0, "pending": 0, "all_passed": True}
+    inputs = CiInspectionInputs(
+        repo_dir=str(tmp_path),
+        review_target="feature",
+        proxy_env={},
+        github=SimpleNamespace(available=True),
+        test_gate=gate,
+        ci_policy=CiWaitPolicy(budget_seconds=0.0, poll_interval=0.0),
+        probe_ci=lambda: dict(green_ci),
+        wait_registration=wait_registration,
+        pr_allowed=True,
+        ci_registration_timeout=30.0,
+        ci_poll_interval=1.0,
+        clock=lambda: 0.0,
+        sleep=lambda _s: None,
+    )
+
+    result = inspect_ci(inputs, context)
+
+    assert bool(wait_registration.calls) is expect_wait
+    assert result.ci_green is True
+    assert result.tests_not_measured is False
+    assert measure.calls == []
 
 
 def test_empty_selection_halts_as_not_measured_and_never_runs_full_suite(

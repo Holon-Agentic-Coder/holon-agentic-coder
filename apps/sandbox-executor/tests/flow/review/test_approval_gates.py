@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.review import approval_gates, records
 from sandbox_executor.flow.review.approval_coverage import CHANGED, SAME_FINGERPRINT, ApprovalCoverage
 from sandbox_executor.flow.review.approval_gates import (
@@ -312,3 +314,81 @@ def test_reusable_approved_reviewers_fails_closed_on_invalid_stored_state(tmp_pa
     _record_gates(ctx, _three_clean(), ci_green=False)
     mutator(ctx.review_state)
     assert reusable_approved_reviewers(ctx, REPO, HEAD, 3) is None
+
+
+NOTE_COUNT = "reported test failures: 11 failed"
+UNIT_CHECK = "unit (ubuntu-latest)"
+
+
+def _check_run(name, *, head=HEAD, status="completed", conclusion="success", number=1):
+    url = f"https://github.com/o/r/actions/runs/{number}/job/{number}"
+    return {
+        "id": number,
+        "name": name,
+        "status": status,
+        "conclusion": conclusion,
+        "head_sha": head,
+        "details_url": url,
+    }
+
+
+def _fake_github(monkeypatch, check_runs, step_conclusion="success"):
+    def stdout(argv, _repo_dir, _proxy_env):
+        if any(argument.endswith("/check-runs") for argument in argv):
+            rows = [{**run, "check_suite_id": 1} for run in check_runs]
+            return "\n".join(json.dumps(row) for row in rows)
+        if any(argument.endswith("/check-suites") for argument in argv):
+            return json.dumps({"id": 1, "status": "completed"})
+        if argv[1:3] == ["run", "view"]:
+            step = {"name": "Run unit tests", "conclusion": step_conclusion}
+            return json.dumps({"jobs": [{"name": UNIT_CHECK, "steps": [step]}]})
+        return ""
+
+    monkeypatch.setattr(ci_head_checks, "_run_gh", SimpleNamespace(stdout=stdout))
+
+
+def _approved_with_notes(tmp_path, monkeypatch, blockers):
+    monkeypatch.setattr(approval_gates, "acceptance_gate_blockers", lambda *_a: tuple(blockers))
+    ctx = unreduced_agent_context(repo_dir=str(tmp_path))
+    _record_gates(ctx, _three_clean(), ConsensusVerdict.APPROVED)
+    return diff_gate_of(ctx).approved, ctx
+
+
+def test_counts_in_the_notes_do_not_block_a_head_whose_green_ci_ran_the_unit_tests(tmp_path, monkeypatch):
+    _fake_github(monkeypatch, [_check_run(UNIT_CHECK), _check_run("build", number=2)])
+
+    approved, ctx = _approved_with_notes(tmp_path, monkeypatch, [NOTE_COUNT, "reported test failures: 2 failed"])
+
+    assert approved is True
+    assert any("2 test failure count(s)" in line for line in ctx.logs)
+
+
+@pytest.mark.parametrize(
+    ("check_runs", "step_conclusion"),
+    [
+        ([], "success"),
+        ([_check_run("build")], "success"),
+        ([_check_run(UNIT_CHECK, head=OTHER)], "success"),
+        ([_check_run(UNIT_CHECK, status="in_progress", conclusion="")], "success"),
+        ([_check_run(UNIT_CHECK, conclusion="skipped")], "success"),
+        ([_check_run(UNIT_CHECK), _check_run("build", conclusion="failure", number=2)], "success"),
+        ([_check_run(UNIT_CHECK), _check_run("build", status="queued", conclusion="", number=2)], "success"),
+        ([_check_run(UNIT_CHECK)], "skipped"),
+        ([_check_run(UNIT_CHECK)], "failure"),
+    ],
+)
+def test_counts_in_the_notes_block_without_that_proof(tmp_path, monkeypatch, check_runs, step_conclusion):
+    _fake_github(monkeypatch, check_runs, step_conclusion)
+
+    approved, _ctx = _approved_with_notes(tmp_path, monkeypatch, [NOTE_COUNT])
+
+    assert approved is False
+
+
+def test_an_unmet_criterion_still_blocks_a_green_head(tmp_path, monkeypatch):
+    _fake_github(monkeypatch, [_check_run(UNIT_CHECK)])
+    unmet = "unchecked acceptance checklist item: the halt is logged"
+
+    approved, _ctx = _approved_with_notes(tmp_path, monkeypatch, [NOTE_COUNT, unmet])
+
+    assert approved is False

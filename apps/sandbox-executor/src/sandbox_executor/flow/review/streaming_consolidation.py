@@ -22,7 +22,11 @@ from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.records import _SEVERITY_RANK
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_drop_reason
-from sandbox_executor.flow.review.streaming_landing import reconcile_unlanded_patches
+from sandbox_executor.flow.review.streaming_landing import (
+    _CombinedVerifier,
+    _combined_tree_verifier,
+    reconcile_unlanded_patches,
+)
 from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
 from sandbox_executor.flow.review.streaming_singles import _SingleTryContext, _SingleVerifier, _try_patches_singly
 from sandbox_executor.git import run_git
@@ -95,6 +99,7 @@ class _ConsolidationRequest:
     finding_ids_by_key: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     single_verify: _SingleVerifier | None = None
     message_for: Callable[[tuple[str, ...]], str] | None = None
+    combined_verify: _CombinedVerifier | None = None
 
 
 def _is_commit(repo_dir: str, sha: str) -> bool:
@@ -223,7 +228,15 @@ def _commit_and_verify(
     if verdict.lint_passed and verdict.tests_passed:
         return new_sha, applied_keys, [], None
     if len(applied) >= 2 and request.single_verify is not None:
-        ctx = _SingleTryContext(worktree, expected, request.finding_ids_by_key, request.single_verify, msg_for)
+        ctx = _SingleTryContext(
+            worktree,
+            expected,
+            request.finding_ids_by_key,
+            request.single_verify,
+            msg_for,
+            combined_verify=request.combined_verify,
+            initial_verdict=verdict,
+        )
         s_sha, s_keys, s_drops, s_err, s_verdict = _try_patches_singly(ctx, applied)
         if s_verdict is not None and isinstance(verify, _VerdictRecorder):
             verify.record(s_verdict)
@@ -259,6 +272,9 @@ def _build_consolidation_request(
     by_key = {issue.issue_key: issue for issue in ok}
     fids_by_key = {issue.issue_key: tuple(dict.fromkeys(str(f.id) for f in issue.findings if f.id)) for issue in ok}
     patches = [(i.issue_key, i.patch) for i in ok if i.patch.strip()]
+    combined_verify = getattr(cfg, "combined_verify_fn", None)
+    if combined_verify is None and cfg.context.targeted_review_tests:
+        combined_verify = _combined_tree_verifier(cfg.context, ok)
     return _ConsolidationRequest(
         cfg.context.target_worktree,
         branch,
@@ -269,6 +285,7 @@ def _build_consolidation_request(
         finding_ids_by_key=fids_by_key,
         single_verify=single_verify,
         message_for=lambda keys: _consolidated_message(cfg.iteration, [by_key[k] for k in keys]),
+        combined_verify=combined_verify,
     )
 
 

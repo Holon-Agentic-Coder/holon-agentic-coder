@@ -70,6 +70,7 @@ class _StreamingConfig:
     push_fn: Callable[[FlowContext, ReviewTarget, str, str | None], tuple[bool, str | None]] | None = None
     verify_fn: _TreeVerifier | None = None
     single_verify_fn: streaming_singles._SingleVerifier | None = None
+    combined_verify_fn: Callable[[str, tuple[str, ...]], Any] | None = None
     exec_file: str = ""
     review_target: str = ""
 

@@ -9,6 +9,17 @@ from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict, _verify_targeted_tree
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_drop_reason
+from sandbox_executor.flow.review.streaming_landing import (
+    _CombinedVerifier,
+    _IsolationContext,
+    build_subset_snapshot,
+    failed_test_ids,
+    has_unreadable_test_failure,
+    is_lint_verdict,
+    isolate_combined_culprits,
+    restore_clean_snapshot,
+    verify_subset_tree,
+)
 from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
 from sandbox_executor.git import run_git
 
@@ -25,6 +36,8 @@ class _SingleTryContext:
     finding_ids_by_key: Mapping[str, tuple[str, ...]]
     single_verify: _SingleVerifier
     message_for: Callable[[tuple[str, ...]], str]
+    combined_verify: _CombinedVerifier | None = None
+    initial_verdict: _ConsolidatedTreeVerdict | None = None
 
 
 def _single_patch_verifier(context: FlowContext, issues: Sequence[Any]) -> _SingleVerifier:
@@ -54,10 +67,92 @@ def _merged_single_verdict(verdicts: Sequence[_ConsolidatedTreeVerdict]) -> _Con
     )
 
 
-def _restore_snapshot(worktree: str, expected: str, snapshot: str) -> None:
-    run_git(["reset", "--hard", expected], cwd=worktree)
-    run_git(["read-tree", "--reset", "-u", snapshot], cwd=worktree)
-    run_git(["clean", "-fd"], cwd=worktree, check=False)
+def _first_failure_message(ctx: _SingleTryContext, fallback: str | None) -> str:
+    if ctx.initial_verdict is not None:
+        return f"{ctx.initial_verdict.step} failed on the consolidated tree: {ctx.initial_verdict.output_tail}"
+    return fallback or "all single-patch tries failed verification"
+
+
+def _base_tree_baseline(
+    ctx: _SingleTryContext, base_snapshot: str, round_failed_ids: set[str]
+) -> frozenset[str]:
+    if ctx.combined_verify is None:
+        return frozenset()
+    restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
+    verdict = ctx.combined_verify(ctx.worktree, tuple(sorted(round_failed_ids)))
+    restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
+    base_ids = frozenset(failed_test_ids(verdict))
+    round_failed_ids.update(base_ids)
+    return base_ids
+
+
+def _single_try_passes(
+    verdict: _ConsolidatedTreeVerdict,
+    base_failed_ids: frozenset[str],
+    has_combined: bool,
+    round_failed_ids: set[str],
+) -> bool:
+    if verdict.lint_passed and verdict.tests_passed:
+        return True
+    if not has_combined or is_lint_verdict(verdict):
+        return False
+    ids = set(failed_test_ids(verdict))
+    if ids and ids <= base_failed_ids:
+        return True
+    round_failed_ids.update(ids)
+    return False
+
+
+def _run_single_tries_loop(
+    ctx: _SingleTryContext,
+    applied_patches: Sequence[tuple[str, str]],
+    base_snapshot: str,
+    base_failed_ids: frozenset[str],
+    round_failed_ids: set[str],
+) -> tuple[list[tuple[str, str]], list[_ConsolidatedTreeVerdict], list[_DroppedPatch], str | None]:
+    has_combined = ctx.combined_verify is not None
+    accepted: list[tuple[str, str]] = []
+    accepted_verdicts: list[_ConsolidatedTreeVerdict] = []
+    drops: list[_DroppedPatch] = []
+    snapshot = base_snapshot
+    last_failure: str | None = None
+    for key, text in applied_patches:
+        fids = ctx.finding_ids_by_key.get(key, ())
+        try_base = base_snapshot if has_combined else snapshot
+        restore_clean_snapshot(ctx.worktree, ctx.expected, try_base)
+        new_snapshot, paths = _try_apply_patch(ctx.worktree, text, try_base)
+        if new_snapshot is None:
+            drop = _DroppedPatch(key, fids, "conflict", ", ".join(paths), paths=paths)
+            drops.append(drop)
+            last_failure = _format_drop_reason(drop)
+            continue
+        msg_keys = (key,) if has_combined else (*[k for k, _ in accepted], key)
+        run_git(["commit", "-m", ctx.message_for(msg_keys)], cwd=ctx.worktree, env=_review_git_env(os.environ))
+        verdict = ctx.single_verify(key, ctx.worktree)
+        if _single_try_passes(verdict, base_failed_ids, has_combined, round_failed_ids):
+            accepted.append((key, text))
+            accepted_verdicts.append(verdict)
+            if not has_combined:
+                snapshot = new_snapshot
+        else:
+            drops.append(_DroppedPatch(key, fids, "failed_verification", verdict.output_tail, check=verdict.step))
+            last_failure = f"{verdict.step} failed on single patch {key}: {verdict.output_tail}"
+        restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot if has_combined else snapshot)
+    return accepted, accepted_verdicts, drops, last_failure
+
+
+def _finalize_accepted_commit(
+    ctx: _SingleTryContext,
+    accepted: Sequence[tuple[str, str]],
+    snapshot: str,
+    drops: Sequence[_DroppedPatch],
+    verdict: _ConsolidatedTreeVerdict,
+) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict]:
+    keys = tuple(key for key, _ in accepted)
+    restore_clean_snapshot(ctx.worktree, ctx.expected, snapshot)
+    run_git(["commit", "-m", ctx.message_for(keys)], cwd=ctx.worktree, env=_review_git_env(os.environ))
+    new_sha = run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=ctx.worktree).stdout.strip()
+    return new_sha, keys, tuple(drops), None, verdict
 
 
 def _try_patches_singly(
@@ -66,34 +161,45 @@ def _try_patches_singly(
 ) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
     run_git(["reset", "--hard", ctx.expected], cwd=ctx.worktree)
     run_git(["clean", "-fd"], cwd=ctx.worktree, check=False)
-    accepted_keys: list[str] = []
-    accepted_verdicts: list[_ConsolidatedTreeVerdict] = []
-    accepted_snapshot = run_git(["rev-parse", "HEAD^{tree}"], cwd=ctx.worktree).stdout.strip()
-    drops: list[_DroppedPatch] = []
-    last_failure: str | None = None
-    for key, text in applied_patches:
-        fids = ctx.finding_ids_by_key.get(key, ())
-        _restore_snapshot(ctx.worktree, ctx.expected, accepted_snapshot)
-        new_snapshot, paths = _try_apply_patch(ctx.worktree, text, accepted_snapshot)
-        if new_snapshot is None:
-            drop = _DroppedPatch(key, fids, "conflict", ", ".join(paths), paths=paths)
-            drops.append(drop)
-            last_failure = _format_drop_reason(drop)
-            continue
-        msg = ctx.message_for((*accepted_keys, key))
-        run_git(["commit", "-m", msg], cwd=ctx.worktree, env=_review_git_env(os.environ))
-        verdict = ctx.single_verify(key, ctx.worktree)
-        if verdict.lint_passed and verdict.tests_passed:
-            accepted_keys.append(key)
-            accepted_verdicts.append(verdict)
-            accepted_snapshot = new_snapshot
-        else:
-            drops.append(_DroppedPatch(key, fids, "failed_verification", verdict.output_tail, check=verdict.step))
-            last_failure = f"{verdict.step} failed on single patch {key}: {verdict.output_tail}"
-        _restore_snapshot(ctx.worktree, ctx.expected, accepted_snapshot)
-    if not accepted_keys:
-        return ctx.expected, (), tuple(drops), last_failure or "all single-patch tries failed verification", None
-    _restore_snapshot(ctx.worktree, ctx.expected, accepted_snapshot)
-    run_git(["commit", "-m", ctx.message_for(tuple(accepted_keys))], cwd=ctx.worktree, env=_review_git_env(os.environ))
-    new_sha = run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=ctx.worktree).stdout.strip()
-    return new_sha, tuple(accepted_keys), tuple(drops), None, _merged_single_verdict(accepted_verdicts)
+    base_snapshot = run_git(["rev-parse", "HEAD^{tree}"], cwd=ctx.worktree).stdout.strip()
+    if ctx.combined_verify is not None and ctx.initial_verdict is not None and has_unreadable_test_failure(ctx.initial_verdict):
+        unreadable_drops = tuple(
+            _DroppedPatch(
+                key,
+                ctx.finding_ids_by_key.get(key, ()),
+                "failed_verification",
+                ctx.initial_verdict.output_tail,
+                check=ctx.initial_verdict.step,
+            )
+            for key, _ in applied_patches
+        )
+        return ctx.expected, (), unreadable_drops, _first_failure_message(ctx, None), None
+    round_failed_ids = set(failed_test_ids(ctx.initial_verdict)) if ctx.initial_verdict is not None else set()
+    base_failed_ids = _base_tree_baseline(ctx, base_snapshot, round_failed_ids)
+    accepted, accepted_verdicts, drops, last_failure = _run_single_tries_loop(
+        ctx, applied_patches, base_snapshot, base_failed_ids, round_failed_ids
+    )
+    if not accepted:
+        return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
+    if ctx.combined_verify is None:
+        snapshot, kept, conflict_drops = build_subset_snapshot(
+            ctx.worktree, ctx.expected, accepted, ctx.finding_ids_by_key
+        )
+        drops.extend(conflict_drops)
+        if not kept:
+            return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
+        return _finalize_accepted_commit(ctx, kept, snapshot, drops, _merged_single_verdict(accepted_verdicts))
+    iso = _IsolationContext(
+        ctx.worktree, ctx.expected, ctx.finding_ids_by_key, ctx.combined_verify, ctx.message_for, base_failed_ids
+    )
+    final_verdict, final_snap, kept, conflict_drops = verify_subset_tree(iso, accepted, round_failed_ids)
+    drops.extend(conflict_drops)
+    if final_verdict is None:
+        return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
+    if final_verdict.lint_passed and final_verdict.tests_passed:
+        return _finalize_accepted_commit(ctx, kept, final_snap, drops, final_verdict)
+    surviving, surv_snap, iso_drops, surv_verdict = isolate_combined_culprits(iso, kept, final_verdict, round_failed_ids)
+    drops.extend(iso_drops)
+    if not surviving or surv_verdict is None:
+        return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
+    return _finalize_accepted_commit(ctx, surviving, surv_snap, drops, surv_verdict)

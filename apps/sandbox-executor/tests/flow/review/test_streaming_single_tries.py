@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.entrypoint.test_failure_classify import RerunResult
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
@@ -155,8 +156,15 @@ def test_coordinator_single_patch_recovery_reports_verified_outcome_flags(
     def fake_measure(tree: str, **kwargs: Any) -> TestMeasurement:
         measured_requests.append(dict(kwargs))
         if (Path(tree) / "b.py").read_text(encoding="utf-8") == "B = BROKEN\n":
-            return TestMeasurement(0.0, 0, 1, 0, 1, None, "test_b failed", mode="targeted", seconds=0.2)
+            return TestMeasurement(
+                0.0, 0, 1, 0, 1, None, "FAILED tests/test_b.py::test_b", mode="targeted", seconds=0.2
+            )
         return TestMeasurement(1.0, 1, 0, 0, 0, None, "", mode="targeted", seconds=0.1)
+
+    def fake_rerun_ids(ids: tuple[str, ...], _env: Any, cwd: str) -> RerunResult:
+        if (Path(cwd) / "b.py").read_text(encoding="utf-8") == "B = BROKEN\n":
+            return RerunResult(False, ids, True, "FAILED tests/test_b.py::test_b", 1, 0.1)
+        return RerunResult(True, (), True, "", 0, 0.05)
 
     monkeypatch.setattr(
         consolidated_verification,
@@ -164,6 +172,7 @@ def test_coordinator_single_patch_recovery_reports_verified_outcome_flags(
         lambda args, **_kwargs: subprocess.CompletedProcess(list(args), 0, stdout="", stderr=""),
     )
     monkeypatch.setattr(local_tests, "run_measurement", fake_measure)
+    monkeypatch.setattr(local_tests, "run_failing_ids", fake_rerun_ids)
     monkeypatch.setattr(local_tests, "changed_paths_since_merge_base", lambda _tree, _ref: frozenset(["a.py"]))
 
     f_a = FindingRow("FIND-A", "important", "a.py", 1, (), "fix a", "update a")
@@ -211,7 +220,9 @@ def test_coordinator_single_patch_recovery_reports_verified_outcome_flags(
         ci_inputs=ci_inputs,
         run_resolver_fn=resolver_fn,
         push_fn=lambda *_a: (True, None),
-        verify_fn=lambda _tree: _ConsolidatedTreeVerdict(False, False, "uv run task test", "combined fail"),
+        verify_fn=lambda _tree: _ConsolidatedTreeVerdict(
+            False, False, "uv run task test", "FAILED tests/test_b.py::test_b"
+        ),
     )
     coord = _StreamingCoordinator(cfg)
     outcome, *_rest = coord.run({"source": "github_cli", "checks": []}, [f_a, f_b])
@@ -222,4 +233,4 @@ def test_coordinator_single_patch_recovery_reports_verified_outcome_flags(
     assert coord._recorder.verdict.lint_passed is True and coord._recorder.verdict.tests_passed is True
     assert (repo / "a.py").read_text(encoding="utf-8") == "A = 2\n"
     assert (repo / "b.py").read_text(encoding="utf-8") == "B = 1\n"
-    assert all("targeted" in req for req in measured_requests) and len(measured_requests) == 2
+    assert all("targeted" in req for req in measured_requests) and len(measured_requests) == 4

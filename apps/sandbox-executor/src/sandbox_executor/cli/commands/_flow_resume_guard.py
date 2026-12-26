@@ -14,6 +14,7 @@ from sandbox_executor.cli.commands._flow_pr_state import pr_merge_or_queued_stat
 from sandbox_executor.flow import FlowStage
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.process_reaper import reap_flow_run
+from sandbox_executor.flow.review.acceptance_resume import acceptance_record_covers_head
 from sandbox_executor.flow.review.approval_coverage import BOOKKEEPING, SAME_FINGERPRINT, SAME_HEAD, approval_covers
 from sandbox_executor.flow.review.approval_revision import _AMENDED
 from sandbox_executor.flow.review_restart import _AMENDED_AFTER_APPROVAL, _withdraw_uncounted_approval
@@ -54,11 +55,7 @@ class PrWatchHooks:
 
 
 def _non_empty_str(value: Any) -> str | None:
-    if isinstance(value, str):
-        stripped = value.strip()
-        if stripped:
-            return stripped
-    return None
+    return value.strip() or None if isinstance(value, str) else None
 
 
 def _candidate_reviewed_head(
@@ -154,45 +151,72 @@ def _emit_guard_notice(context: Any, message: str) -> None:
     print(message, file=sys.stderr)
 
 
+def _switch_resume_stage(args: Any, context: Any, new_stage: str, reason: str) -> tuple[str, str]:
+    args.from_stage = new_stage
+    _emit_guard_notice(context, reason)
+    return new_stage, reason
+
+
+def _decide_covered_review_stage(
+    args: Any, context: Any, head: str, coverage: Any, acceptance_covered: bool
+) -> tuple[str | None, str | None]:
+    how = getattr(coverage, "how", None)
+    if not acceptance_covered:
+        reason = f"Resume stage kept at review: head {head[:12]} ({how}) has no covering acceptance record."
+        _emit_guard_notice(context, reason)
+        return FlowStage.REVIEW.value, reason
+    recorded = _non_empty_str(getattr(coverage, "recorded", None))
+    fp_clause = f", fingerprint={recorded}" if recorded else ""
+    reason = f"Resume stage switched from review to calibrate: head {head[:12]} is covered ({how}{fp_clause})."
+    return _switch_resume_stage(args, context, FlowStage.CALIBRATE.value, reason)
+
+
+def _calibrate_resume_stage(args: Any, context: Any, head: str, is_covered: bool) -> tuple[str | None, str | None]:
+    if is_covered:
+        return FlowStage.CALIBRATE.value, None
+    reason = f"Resume stage switched from calibrate to review: head {head[:12]} has no covering acceptance record."
+    return _switch_resume_stage(args, context, FlowStage.REVIEW.value, reason)
+
+
+def _read_approval_coverage(
+    context: Any, repo_dir: str, head: str, coverage_fn: Callable[[Any, str, str], Any] | None
+) -> Any | None:
+    try:
+        coverage = (coverage_fn or approval_covers)(context, repo_dir, head)
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        logger.debug("Resume approval coverage check failed for %s (%s): %s", head[:12], type(exc).__name__, exc)
+        return None
+    how = getattr(coverage, "how", None)
+    if how == _AMENDED:
+        _withdraw_uncounted_approval(context, _AMENDED_AFTER_APPROVAL)
+    return coverage if getattr(coverage, "covers", False) is True and how in _COVERED_METHODS else None
+
+
 def choose_resume_stage(
     args: Any,
     context: Any,
     *,
     head_reader: Callable[[str, str], str | None] | None = None,
     coverage_fn: Callable[[Any, str, str], Any] | None = None,
+    acceptance_covered_fn: Callable[[Any, str, str], bool] | None = None,
 ) -> tuple[str | None, str | None]:
-    current_stage = getattr(args, "from_stage", None)
-    checkpoint = getattr(args, "checkpoint", None)
+    current_stage, checkpoint = getattr(args, "from_stage", None), getattr(args, "checkpoint", None)
     exec_branch = _non_empty_str(getattr(context, "execution_branch", None))
     dry_run = bool(getattr(args, "dry_run", False) or getattr(context, "dry_run", False))
-    if not checkpoint or dry_run or current_stage != FlowStage.REVIEW.value or not exec_branch:
-        return current_stage, None
-    # why: the stage of an amended split parent is decided once, by _amended_split_resume_stage
-    if _is_amended_split_parent(context):
+    eligible = current_stage in (FlowStage.REVIEW.value, FlowStage.CALIBRATE.value)
+    if not checkpoint or dry_run or not exec_branch or not eligible or _is_amended_split_parent(context):
         return current_stage, None
     repo_dir = str(getattr(context, "target_worktree", None) or ".")
     head = _resolve_execution_head(repo_dir, exec_branch, head_reader)
     if not head:
         return current_stage, None
-    try:
-        coverage = (coverage_fn or approval_covers)(context, repo_dir, head)
-    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError, TypeError) as exc:
-        logger.debug("Resume approval coverage check failed for %s (%s): %s", head[:12], type(exc).__name__, exc)
+    check_acceptance = acceptance_covered_fn or acceptance_record_covers_head
+    if current_stage == FlowStage.CALIBRATE.value:
+        return _calibrate_resume_stage(args, context, head, check_acceptance(context, repo_dir, head))
+    coverage = _read_approval_coverage(context, repo_dir, head, coverage_fn)
+    if coverage is None:
         return current_stage, None
-    how = getattr(coverage, "how", None)
-    if how == _AMENDED:
-        _withdraw_uncounted_approval(context, _AMENDED_AFTER_APPROVAL)
-    if getattr(coverage, "covers", False) is not True or how not in _COVERED_METHODS:
-        return current_stage, None
-    args.from_stage = FlowStage.CALIBRATE.value
-    recorded = _non_empty_str(getattr(coverage, "recorded", None))
-    fp_clause = f", fingerprint={recorded}" if recorded else ""
-    reason = (
-        f"Resume stage switched from {FlowStage.REVIEW.value} to {FlowStage.CALIBRATE.value}: "
-        f"head {head[:12]} is covered by existing approval ({how}{fp_clause})."
-    )
-    _emit_guard_notice(context, reason)
-    return FlowStage.CALIBRATE.value, reason
+    return _decide_covered_review_stage(args, context, head, coverage, check_acceptance(context, repo_dir, head))
 
 
 def _safe_pr_state(state_reader: Callable[[str, str], str | None], repo_dir: str, branch: str) -> str | None:

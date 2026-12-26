@@ -628,3 +628,246 @@ def test_dropped_multi_finding_file_issue_does_not_resurrect_rejected_sibling(tm
     assert [row.id for row in state.carried_rows] == ["FIND-1"]
     assert "uv run task lint" in state.carried_rows[0].recommendation
     assert any(d.id == "FIND-2" and d.disposition == "rejected" for d in state.all_dispositions)
+
+
+def test_branch_ahead_push_refused_and_resolver_error_are_logged_ledgered_and_kept_open(tmp_path: Path) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n", "beta.py": "VAL = 1\n"})
+    ledger = tmp_path / "executions.jsonl"
+    ctx = FlowContext(repo_dir=str(repo), execution_branch="feature/drop")
+
+    def resolve_alpha(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        sha = _commit_file(worktree, "alpha.py", "VAL = 2\n")
+        return ResolverOutcome(dispositions=(_disp(findings[0], "applied", sha),), head_sha=sha)
+
+    def advance_branch_during_verify(_tree: str) -> _ConsolidatedTreeVerdict:
+        _commit_file(str(repo), "beta.py", "VAL = 9\n", "concurrent move")
+        return _ConsolidatedTreeVerdict(True, True)
+
+    cfg_ahead = _StreamingConfig(
+        context=ctx,
+        target=_target(head_sha=base_sha),
+        iteration=1,
+        ci_inputs=_ci_inputs(_status),
+        run_resolver_fn=resolve_alpha,
+        verify_fn=advance_branch_during_verify,
+        exec_file=str(ledger),
+        review_target="feature/drop",
+    )
+    coord_ahead = _StreamingCoordinator(cfg_ahead)
+    out_ahead, *_ = coord_ahead.run(_status(), [_finding(id="FIND-AHEAD", path="alpha.py")])
+    assert out_ahead.pushed is False
+    assert [(d.finding_ids, d.reason) for d in coord_ahead.dropped_patches] == [(("FIND-AHEAD",), "branch_ahead")]
+    assert out_ahead.dispositions[0].disposition == "open"
+    assert "branch ahead" in coord_ahead.dropped_findings[0].recommendation
+
+    head_now = run_git(["rev-parse", "HEAD"], cwd=str(repo)).stdout.strip()
+    cfg_refused = _StreamingConfig(
+        context=ctx,
+        target=_target(head_sha=head_now),
+        iteration=2,
+        ci_inputs=_ci_inputs(_status),
+        run_resolver_fn=resolve_alpha,
+        push_fn=lambda *_a: (False, "non-fast-forward"),
+        verify_fn=lambda _tree: _ConsolidatedTreeVerdict(True, True),
+        exec_file=str(ledger),
+        review_target="feature/drop",
+    )
+    coord_refused = _StreamingCoordinator(cfg_refused)
+    out_refused, *_ = coord_refused.run(_status(), [_finding(id="FIND-PUSH", path="alpha.py")])
+    assert out_refused.pushed is False
+    assert [(d.finding_ids, d.reason) for d in coord_refused.dropped_patches] == [(("FIND-PUSH",), "push_refused")]
+    assert out_refused.dispositions[0].disposition == "open"
+    assert "push refused" in coord_refused.dropped_findings[0].recommendation
+
+    run_git(["reset", "--hard", head_now], cwd=str(repo))
+
+    def one_lands_one_errors(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        row = findings[0]
+        if row.id == "FIND-OK":
+            sha = _commit_file(worktree, "alpha.py", "VAL = 3\n")
+            return ResolverOutcome(dispositions=(_disp(row, "applied", sha),), head_sha=sha)
+        return ResolverOutcome(head_sha=head_now, pushed=False, error="worker crashed")
+
+    cfg_err = _StreamingConfig(
+        context=ctx,
+        target=_target(head_sha=head_now),
+        iteration=3,
+        ci_inputs=_ci_inputs(_status),
+        run_resolver_fn=one_lands_one_errors,
+        push_fn=lambda *_a: (True, None),
+        verify_fn=lambda _tree: _ConsolidatedTreeVerdict(True, True),
+        exec_file=str(ledger),
+        review_target="feature/drop",
+    )
+    coord_err = _StreamingCoordinator(cfg_err)
+    out_err, *_ = coord_err.run(
+        _status(), [_finding(id="FIND-OK", path="alpha.py"), _finding(id="FIND-ERR", path="beta.py")]
+    )
+    assert out_err.pushed is True and out_err.error is None
+    assert [(d.finding_ids, d.reason) for d in coord_err.dropped_patches] == [(("FIND-ERR",), "resolver_error")]
+    assert any(f.id == "FIND-ERR" and "worker crashed" in f.recommendation for f in coord_err.dropped_findings)
+
+    logs = "\n".join(ctx.logs)
+    assert "FIND-AHEAD" in logs and "branch ahead" in logs
+    assert "FIND-PUSH" in logs and "push refused" in logs
+    assert "FIND-ERR" in logs and "worker crashed" in logs
+    reasons = {
+        row["dropped_patch_reason"]: row for row in read_merged_rows(str(ledger)) if row.get("dropped_patch_reason")
+    }
+    assert {"branch_ahead", "push_refused", "resolver_error"} <= set(reasons)
+
+
+def test_flat_and_nested_real_shape_ci_logs_group_to_one_resolver(tmp_path: Path) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    node_id = "apps/sandbox-executor/tests/test_complexity_gate.py::test_function_complexity_and_nesting_ratchet"
+    flat = f"unit\tRun unit\t2026-12-26T12:00:00Z FAILED {node_id} - AssertionError: limits\n"
+    nested = (
+        f"Workspace survival\tRun\t2026-12-26T12:00:01Z E     FAILED {node_id} - AssertionError: limits\n"
+        "Workspace survival\tRun\t2026-12-26T12:00:01Z E    +  where 1 = CompletedProcess(returncode=1)\n"
+    )
+    status = _status(_check("unit", "fail", "201"), _check("Workspace survival", "fail", "202"))
+    dispatched: list[str] = []
+
+    def resolver_fn(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        dispatched.append(findings[0].summary)
+        sha = _commit_file(worktree, "alpha.py", "VAL = 2\n")
+        return ResolverOutcome(dispositions=(_disp(findings[0], "applied", sha),), head_sha=sha)
+
+    ctx = FlowContext(repo_dir=str(repo), execution_branch="feature/drop")
+    cfg = _StreamingConfig(
+        context=ctx,
+        target=_target(head_sha=base_sha),
+        iteration=1,
+        ci_inputs=_ci_inputs(lambda: status, logs={"unit": flat, "Workspace survival": nested}),
+        run_resolver_fn=resolver_fn,
+        verify_fn=lambda _tree: _ConsolidatedTreeVerdict(True, True),
+    )
+    outcome, _settled, _rerun, resolved, _unseen = _StreamingCoordinator(cfg).run(status)
+
+    assert outcome.pushed is True and len(dispatched) == 1
+    assert set(resolved) == {"unit", "Workspace survival"}
+
+
+def test_no_code_count_cleared_after_single_resolver_push(tmp_path: Path) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    ledger = tmp_path / "executions.jsonl"
+    f1 = _finding(id="FIND-1", path="alpha.py")
+    state = _ReviewLoopState.create(1, 5, False, review_target="feature/drop")
+    state.iteration = 1
+    state.resolved_target = _target(head_sha=base_sha)
+
+    def single_push(*, findings: list[FindingRow], **_kwargs: Any) -> ResolverOutcome:
+        new_sha = _commit_file(str(repo), "alpha.py", "VAL = 2\n")
+        return ResolverOutcome(dispositions=(_disp(findings[0], "applied", new_sha),), head_sha=new_sha, pushed=True)
+
+    rt = _make_runtime(repo, ledger, _ci_inputs(_status), single_push, state)
+    from sandbox_executor.flow.review import streaming_drops
+
+    streaming_drops._record_no_code_round(rt.context, base_sha, 1, ("prior no-code",))
+    assert streaming_drops._NO_CODE_KEY in rt.context.review_state
+
+    state.iteration = 2
+    assert _run_resolver_step(rt, state, review_adjudication.Adjudication(actionable=(f1,)), False, lambda *_a: "fp")
+    assert streaming_drops._NO_CODE_KEY not in rt.context.review_state
+
+
+def test_no_code_count_cleared_after_streamed_push(tmp_path: Path) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    ledger = tmp_path / "executions.jsonl"
+    f1 = _finding(id="FIND-1", path="alpha.py")
+    state = _ReviewLoopState.create(1, 5, False, review_target="feature/drop")
+    state.iteration = 2
+    state.resolved_target = _target(head_sha=base_sha)
+    rt = _make_runtime(repo, ledger, _ci_inputs(_status), lambda **_k: ResolverOutcome(), state)
+    from sandbox_executor.flow.review import streaming_drops
+
+    streaming_drops._record_no_code_round(rt.context, base_sha, 1, ("prior no-code",))
+    new_sha = _commit_file(str(repo), "alpha.py", "VAL = 2\n")
+    outcome = ResolverOutcome(dispositions=(_disp(f1, "applied", new_sha),), head_sha=new_sha, pushed=True)
+    coord = SimpleNamespace(_issues=(), dropped_patches=(), dropped_findings=())
+
+    assert streaming_drops._apply_streaming_pass_outcome(rt, state, [f1], coord, outcome) is True
+    assert streaming_drops._NO_CODE_KEY not in rt.context.review_state
+
+
+def test_run_resolver_step_returns_early_after_halt(tmp_path: Path) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    ledger = tmp_path / "executions.jsonl"
+    f1 = _finding(id="FIND-1", path="alpha.py")
+    state = _ReviewLoopState.create(1, 5, False, review_target="feature/drop")
+    state.iteration = 2
+    state.resolved_target = _target(head_sha=base_sha)
+    state.resolver_error = "halted after 2 consecutive rounds with no code committed"
+    called: list[int] = []
+
+    def should_not_run(**_kwargs: Any) -> ResolverOutcome:
+        called.append(1)
+        return ResolverOutcome(head_sha=base_sha)
+
+    rt = _make_runtime(repo, ledger, _ci_inputs(_status), should_not_run, state)
+    continued = _run_resolver_step(
+        rt, state, review_adjudication.Adjudication(actionable=(f1,)), False, lambda *_a: "fp"
+    )
+
+    assert continued is False and called == []
+
+
+def test_production_path_keeps_uncommitted_edits_out_of_patch(tmp_path: Path, monkeypatch: Any) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    f1 = _finding(id="FIND-PROD", path="alpha.py")
+
+    def fake_resolver_pass(
+        worker_ctx: FlowContext, _target: ReviewTarget, _it: int, inp: Any, _fn: Any
+    ) -> ResolverOutcome:
+        sha = _commit_file(worker_ctx.target_worktree, "alpha.py", "VAL = 2\n")
+        (Path(worker_ctx.target_worktree) / "leaked.py").write_text("UNCOMMITTED = True\n", encoding="utf-8")
+        return ResolverOutcome(dispositions=(_disp(inp.findings[0], "applied", sha),), head_sha=sha)
+
+    from sandbox_executor.flow.review import streaming_dispatch
+
+    monkeypatch.setattr(streaming_dispatch, "_run_resolver_pass", fake_resolver_pass)
+    ctx = FlowContext(repo_dir=str(repo), execution_branch="feature/drop")
+    cfg = _StreamingConfig(
+        context=ctx,
+        target=_target(head_sha=base_sha),
+        iteration=1,
+        ci_inputs=_ci_inputs(_status),
+        run_resolver_fn=None,
+        verify_fn=lambda _tree: _ConsolidatedTreeVerdict(True, True),
+    )
+    outcome, *_ = _StreamingCoordinator(cfg).run(_status(), [f1])
+
+    assert outcome.pushed is True
+    assert (repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 2\n"
+    assert not (repo / "leaked.py").exists()
+
+
+def test_refused_push_does_not_count_as_landed_and_increments_no_code_count(tmp_path: Path, monkeypatch: Any) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    ledger = tmp_path / "executions.jsonl"
+    mixed = _status(_check("Unit", "fail", "101"), _check("Lint", "pending", "102"))
+    settled = _status(_check("Unit", "fail", "101"), _check("Lint", "pass", "102"))
+    f1 = _finding(id="FIND-REFUSED", path="alpha.py")
+
+    def resolver_fn(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        sha = _commit_file(worktree, "alpha.py", "VAL = 2\n")
+        return ResolverOutcome(dispositions=(_disp(findings[0], "applied", sha),), head_sha=sha)
+
+    from sandbox_executor.flow.review import streaming_dispatch, streaming_drops
+
+    monkeypatch.setattr(
+        streaming_dispatch,
+        "_consolidated_tree_verifier",
+        lambda _ctx, _rows: lambda _tree: _ConsolidatedTreeVerdict(True, True),
+    )
+    monkeypatch.setattr(streaming_dispatch, "_push_resolver_head", lambda *_a: (False, "remote rejected"))
+    state = _ReviewLoopState.create(1, 5, False, review_target="feature/drop")
+    state.iteration = 1
+    state.resolved_target = _target(head_sha=base_sha)
+    state.last_ci_status = mixed
+    rt = _make_runtime(repo, ledger, _ci_inputs(lambda: settled), resolver_fn, state)
+
+    assert _run_streaming_pass(rt, state, [f1]) is True
+    assert any(row.id == "FIND-REFUSED" and "push refused" in row.recommendation for row in state.carried_rows)
+    assert not any(d.id == "FIND-REFUSED" and d.disposition == "applied" for d in state.all_dispositions)
+    assert rt.context.review_state[streaming_drops._NO_CODE_KEY]["count"] == 1

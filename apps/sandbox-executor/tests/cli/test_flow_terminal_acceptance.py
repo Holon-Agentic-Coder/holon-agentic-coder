@@ -814,3 +814,38 @@ def test_legacy_resolution_comment_without_structured_marker_still_holds_unticke
     assert "- unmet: Update `src/feature.py` (unticked after an earlier met report" in gh.issue_comments[0]["body"]
     assert apply_terminal_gate(ctx, 0, {}) == 0
     assert f"- [ ] {criterion}" in gh.issue_body
+
+
+def test_unticked_criterion_with_empty_earlier_evidence_stays_held_beside_another_met_criterion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sandbox_executor.acceptance_contract import MET, CriterionVerdict
+    from sandbox_executor.cli.commands._flow_terminal_record import RecordedVerdicts
+    from sandbox_executor.flow.issue_criteria import normalised_criterion
+
+    held_criterion = "General readiness verified"
+    met_criterion = "Update `src/feature.py`"
+    recorded = RecordedVerdicts(
+        by_criterion={
+            normalised_criterion(held_criterion): CriterionVerdict(held_criterion, MET, "verified", evidence=()),
+            normalised_criterion(met_criterion): CriterionVerdict(
+                met_criterion, MET, "verified", evidence=("src/feature.py",)
+            ),
+        }
+    )
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", lambda *_a, **_k: recorded)
+    gh = RecordingGh(
+        diff_paths=[CALIBRATION_PATH, "src/feature.py"],
+        issue_body=f"- [ ] {held_criterion}\n- [ ] {met_criterion}\n",
+    )
+    _wire_gate(monkeypatch, gh)
+    ctx = _make_context(tmp_path)
+
+    assert apply_terminal_gate(ctx, 0, {}) == 0
+    assert f"- [x] {held_criterion}" in gh.issue_body
+    gh.issue_body = gh.issue_body.replace(f"- [x] {held_criterion}", f"- [ ] {held_criterion}")
+
+    for _rerun in range(2):
+        assert apply_terminal_gate(ctx, 0, {}) == 0
+        assert f"- [ ] {held_criterion}" in gh.issue_body
+        assert f"- [x] {met_criterion}" in gh.issue_body

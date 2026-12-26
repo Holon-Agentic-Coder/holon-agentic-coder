@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 # why: only explicit sandbox signals (agent_defaults.SANDBOX_GUARD_VARS) count; the USER=holon heuristic is not trusted.
+from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY
 from sandbox_executor.agent_defaults import harness_detection_disabled
 from sandbox_executor.budgets import load_budgets
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
@@ -20,7 +21,13 @@ from sandbox_executor.flow.github.adapter import (
 )
 from sandbox_executor.flow.github.ci_wait import CiWaitResult, is_pending_only, settle_pending_ci
 from sandbox_executor.flow.github.forge import GitForge
-from sandbox_executor.flow.review import acceptance_resume, budget_window, carried_findings, ledger_commit
+from sandbox_executor.flow.review import (
+    acceptance_check,
+    acceptance_resume,
+    budget_window,
+    carried_findings,
+    ledger_commit,
+)
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.head_test_evidence import _CI_WAIT_EXHAUSTED_KEY
 from sandbox_executor.flow.review.local_tests import _ReviewTestGate
@@ -193,6 +200,9 @@ def run_review_loop(  # noqa: PLR0913
     state = _ReviewLoopState.create(
         first_iteration, budget, tests_failed, review_target=review_target, target_branch=target_branch
     )
+    prior_record = acceptance_check.review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
+    if isinstance(prior_record, dict):
+        state.acceptance_record = dict(prior_record)
     exec_file = ledger_file or os.path.join(repo_dir, "holon-knowledge", "ledger", "executions.jsonl")
     ci_seams = _pending_ci_settling_seams(
         _build_ci_seams(
@@ -292,7 +302,16 @@ def _run_engine_review_loop(
         done = first_label - 1
         err = f"the review iteration budget ({context.max_review_iterations}) is exhausted after {done} iteration(s)."
         context.log(f"[Review Loop] Not dispatching: {err}")
-        consensus = {"approved": False, "score": 0.0, "iterations": done, "passes": 0, "status": "failed"}
+        consensus: dict[str, Any] = {
+            "approved": False,
+            "score": 0.0,
+            "iterations": done,
+            "passes": 0,
+            "status": "failed",
+        }
+        prior_record = acceptance_check.review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
+        if isinstance(prior_record, dict):
+            consensus[ACCEPTANCE_RECORD_KEY] = dict(prior_record)
         return {"consensus": consensus, "total_iterations": done, "error": err, "accounting": accounting_of(context)}
     loop_res = run_review_loop(
         context=context,
@@ -303,6 +322,7 @@ def _run_engine_review_loop(
         first_iteration=first_label,
         github=github,
         reviewer_concurrency=resolve_reviewer_concurrency(context),
+        run_acceptance_check_fn=run_acceptance_check_fn,
     )
     budget_window._record_engine_loop_iterations(context, loop_res)
     if "open_findings" in loop_res:

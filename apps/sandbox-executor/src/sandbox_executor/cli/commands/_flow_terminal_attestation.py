@@ -19,8 +19,8 @@ _HELD_ROW_RE = re.compile(
 )
 _EVIDENCE_MARKER_PREFIX = "<!-- holon-acceptance-evidence:"
 _EVIDENCE_MARKER_RE = re.compile(rf"{re.escape(_EVIDENCE_MARKER_PREFIX)}(?P<payload>.+?) -->")
-_PYTEST_NODE_RE = re.compile(r"^[A-Za-z0-9_./-]+\.py(?:::[A-Za-z_][A-Za-z0-9_]*(?:\[[^\n]*\])?)+$")
-_BARE_TEST_NAME_RE = re.compile(r"^(?:Test[A-Za-z0-9_]*::)?test_[A-Za-z0-9_]+(?:\[[^\n]*\])?$")
+_PYTEST_NODE_RE = re.compile(r"^[A-Za-z0-9_./-]+\.py(?:::[A-Za-z_][A-Za-z0-9_]*)+(?:\[[^\n\]]*\])?$")
+_BARE_TEST_NAME_RE = re.compile(r"^(?:Test[A-Za-z0-9_]*::)?test_[A-Za-z0-9_]+(?:\[[^\n\]]*\])?$")
 
 
 def resolution_marker(pr_number: str) -> str:
@@ -51,8 +51,8 @@ def resolution_evidence_marker(evaluated: Iterable[Mapping[str, Any]]) -> str | 
         key = normalised_criterion(str(box["text"]))
         if box["met"]:
             met_map[key] = list(box.get("evidence") or ())
-        elif box["reason"] == UNTICKED_WITHOUT_NEW_EVIDENCE_REASON and box.get("held_evidence"):
-            held_map[key] = list(box["held_evidence"])
+        elif box["reason"] == UNTICKED_WITHOUT_NEW_EVIDENCE_REASON:
+            held_map[key] = list(box.get("held_evidence") or ())
     if not met_map and not held_map:
         return None
     encoded = json.dumps({"met": met_map, "held": held_map}, sort_keys=True).replace("-->", "--\\u003e")

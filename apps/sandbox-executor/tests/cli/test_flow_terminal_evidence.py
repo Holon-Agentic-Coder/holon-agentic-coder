@@ -843,3 +843,57 @@ def test_undecided_bare_name_gets_open_for_a_person_and_deleted_file_is_not_miss
     assert criterion_verdict("Check notes.xyz", False, EVIDENCE) == (False, "open for a person: notes.xyz")
     deleted = replace(EVIDENCE, deleted_or_renamed_paths=("src/legacy.rs",))
     assert criterion_verdict("Delete legacy.rs", False, deleted) == (True, RECORDED_MET_REASON)
+
+
+@pytest.mark.parametrize(
+    ("criterion", "expected_met"),
+    [
+        ("`uv run pytest` passes", True),
+        ("The lint task passes", True),
+        ("CI checks pass", True),
+        ("Run a live smoke test against staging", False),
+        ("Live smoke test passes", False),
+        ("A parked card is never launched fresh; a test proves it", False),
+        ("Live health check returns 200", False),
+        ("Check that the rollout completes cleanly", False),
+    ],
+)
+def test_not_shown_by_diff_only_promotes_ci_passing_criteria_on_green_ci(criterion: str, expected_met: bool) -> None:
+    from sandbox_executor.acceptance_contract import NOT_SHOWN_BY_DIFF, CriterionVerdict
+    from sandbox_executor.flow.issue_criteria import normalised_criterion
+    from sandbox_executor.flow.review.acceptance_verdict import open_for_person_criteria
+
+    verdict = CriterionVerdict(criterion, NOT_SHOWN_BY_DIFF, "requires execution")
+    evidence = replace(EVIDENCE, ci_green=True, recorded={normalised_criterion(criterion): verdict})
+
+    met, reason = criterion_verdict(criterion, False, evidence)
+
+    assert met is expected_met
+    if expected_met:
+        assert reason == RECORDED_MET_REASON
+        assert open_for_person_criteria([verdict]) == ()
+    else:
+        assert reason == "open for a person: requires execution"
+        assert open_for_person_criteria([verdict]) == ((criterion, "requires execution"),)
+
+
+@pytest.mark.parametrize("slice_delivered", [True, False], ids=["completed_slice_card", "open_slice_card"])
+def test_sliced_criterion_omitted_from_intent_criteria_is_judged_against_its_slice_card(
+    slice_delivered: bool,
+) -> None:
+    queried: list[tuple[str, str]] = []
+
+    def _delivers(target: str, criterion: str) -> bool:
+        queried.append((target, criterion))
+        return slice_delivered
+
+    evidence = replace(
+        EVIDENCE,
+        intent_criteria=("Update src/feature.py",),
+        slice_card_delivers=_delivers,
+    )
+
+    met, reason = criterion_verdict("Deliver billing (slice: #11)", False, evidence)
+
+    assert queried == [("#11", "Deliver billing")]
+    assert (met, reason) == (slice_delivered, "delivered by its slice card: #11")

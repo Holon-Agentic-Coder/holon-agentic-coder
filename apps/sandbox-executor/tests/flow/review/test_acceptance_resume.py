@@ -186,3 +186,77 @@ def test_not_shown_by_diff_judge_never_calls_resolver_or_burns_cap(tmp_path: Pat
     assert resolver_calls == []
     verdicts = result["consensus"][ACCEPTANCE_RECORD_KEY]["verdicts"]
     assert [v["verdict"] for v in verdicts] == [NOT_SHOWN_BY_DIFF, NOT_SHOWN_BY_DIFF]
+
+
+def test_run_review_loop_preserves_prior_acceptance_record_when_halting_before_check(tmp_path: Path) -> None:
+    from sandbox_executor.acceptance_contract import UNMET
+
+    from tests.review_fakes import FakeEnsemble, objecting_reviewer, with_clean_peers
+    from tests.review_loop_stubs import _LoopStubs
+
+    repo, head = _init_repo(tmp_path)
+    criteria = ["Add `feature.py`"]
+    prior_record = acceptance_record(head, criteria, [CriterionVerdict(criteria[0], UNMET, "missing branch")])
+    context = _approved_context(repo, head, record=prior_record, iterations_done=1, max_iterations=2)
+    context.stage_results["review"].status = StageStatus.FAILED
+    context.stage_results["review"].payload["consensus"]["approved"] = False
+    stubs = _LoopStubs()
+    stubs.github.available = True
+
+    with stubs:
+        result = run_review_loop(
+            context,
+            target="feature",
+            max_iterations=1,
+            auto_pr=False,
+            skip_post=True,
+            github=_fake_github(repo, criteria),
+            run_ensemble_fn=FakeEnsemble(lambda _size: with_clean_peers([objecting_reviewer(1)])),
+        )
+
+    assert result["approved"] is False
+    assert result["consensus"][ACCEPTANCE_RECORD_KEY] == prior_record
+
+
+def test_engine_review_loop_preserves_acceptance_record_on_budget_exhaustion(tmp_path: Path) -> None:
+    from sandbox_executor.acceptance_contract import UNMET
+
+    repo, head = _init_repo(tmp_path)
+    criteria = ["Add `feature.py`"]
+    prior_record = acceptance_record(head, criteria, [CriterionVerdict(criteria[0], UNMET, "still unmet")])
+    context = _approved_context(repo, head, record=prior_record, iterations_done=3, max_iterations=3)
+    context.stage_results["review"].status = StageStatus.FAILED
+    context.stage_results["review"].payload["consensus"]["approved"] = False
+    context.stage_results["review"].payload["consensus"].pop("approval_fingerprint", None)
+
+    result = _run_engine_review_loop(context, github=_fake_github(repo, criteria))
+
+    assert result["consensus"]["approved"] is False
+    assert result["consensus"][ACCEPTANCE_RECORD_KEY] == prior_record
+
+
+def test_engine_review_loop_forwards_run_acceptance_check_fn_to_run_review_loop(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from sandbox_executor.flow.review import loop as loop_mod
+
+    repo, head = _init_repo(tmp_path)
+    criteria = ["Add `feature.py`"]
+    context = _approved_context(repo, head, record=None, iterations_done=0, max_iterations=2)
+    context.stage_results["review"].status = StageStatus.FAILED
+    context.stage_results["review"].payload["consensus"]["approved"] = False
+    context.stage_results["review"].payload["consensus"].pop("approval_fingerprint", None)
+    captured: dict[str, Any] = {}
+
+    def _fake_check(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"status": "ok", "head_sha": head, "verdicts": []}
+
+    def _fake_run_review_loop(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        captured["run_acceptance_check_fn"] = kwargs.get("run_acceptance_check_fn")
+        return {"consensus": {"approved": True, "iterations": 1, "passes": 1}, "total_iterations": 1}
+
+    monkeypatch.setattr(loop_mod, "run_review_loop", _fake_run_review_loop)
+
+    _run_engine_review_loop(context, github=_fake_github(repo, criteria), run_acceptance_check_fn=_fake_check)
+
+    assert captured["run_acceptance_check_fn"] is _fake_check

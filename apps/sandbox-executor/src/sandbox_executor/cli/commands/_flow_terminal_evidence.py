@@ -262,6 +262,9 @@ def _check_named_paths(text: str, verdict: CriterionVerdict | None, evidence: Pu
 def _verdict_without_diff(text: str, ticked: bool, evidence: PullRequestEvidence) -> tuple[bool, str] | None:
     if ticked and normalised_criterion(text) in evidence.attested_criteria:
         return True, ATTESTED_REASON
+    criterion, slice_target = split_slice_annotation(text)
+    if slice_target is not None:
+        return evidence.slice_card_delivers(slice_target, criterion), f"{SLICED_REASON}: {slice_target}"
     if not is_among_intent_criteria(text, evidence.intent_criteria):
         if ticked and normalised_criterion(text) in evidence.unconfirmed_attestations:
             return False, ATTESTATION_UNREAD_REASON
@@ -287,9 +290,6 @@ def _not_shown_verdict(text: str, verdict: CriterionVerdict, evidence: PullReque
 
 
 def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:
-    criterion, slice_target = split_slice_annotation(text)
-    if slice_target is not None:
-        return evidence.slice_card_delivers(slice_target, criterion), f"{SLICED_REASON}: {slice_target}"
     verdict = evidence.recorded.get(normalised_criterion(text))
     if verdict is not None and verdict.verdict == NOT_SHOWN_BY_DIFF:
         return _not_shown_verdict(text, verdict, evidence)

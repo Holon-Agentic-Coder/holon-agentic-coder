@@ -54,10 +54,6 @@ def _denied_process(command: list[str], *, as_bytes: bool = False) -> subprocess
     return subprocess.CompletedProcess(command, 128, "", UNREADABLE_STDERR)
 
 
-def _ok_process(command: list[str], stdout: str = "ok\n") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(command, 0, stdout, "")
-
-
 def _fail_then_succeed(monkeypatch: pytest.MonkeyPatch, failures: int, stdout: str = "ok\n") -> list[list[str]]:
     calls: list[list[str]] = []
 
@@ -65,7 +61,7 @@ def _fail_then_succeed(monkeypatch: pytest.MonkeyPatch, failures: int, stdout: s
         calls.append(list(command))
         if len(calls) <= failures:
             return _denied_process(command)
-        return _ok_process(command, stdout)
+        return subprocess.CompletedProcess(command, 0, stdout, "")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     return calls
@@ -147,7 +143,7 @@ def test_resolver_repository_read_recovers_after_more_than_3_5_seconds(tmp_path:
         calls.append(list(cmd))
         if len(calls) <= LATE_RECOVERY_FAILURES:
             return _denied_process(cmd)
-        return _ok_process(cmd, "diff output\n")
+        return subprocess.CompletedProcess(cmd, 0, "diff output\n", "")
 
     res = GitRepository(str(tmp_path), runner=runner).run(["diff", "HEAD"])
     assert res.returncode == 0

@@ -33,8 +33,7 @@ from sandbox_executor.flow.review.resolver_normalize import ResolverInput, Resol
 # why: import from here; the redundant aliases keep the re-exported ones importable instead of unused.
 from sandbox_executor.flow.review.streaming_consolidation import (
     _WORKTREE_FAILURES,
-    _consolidate_selectively,
-    _consolidated_message,
+    _consolidate_passing_patches,
     _consolidated_tree_verifier,
     _ConsolidationRequest,
     _create_worktree,
@@ -237,14 +236,7 @@ class _StreamingCoordinator:
         elif not patches:
             return base, (), None
         else:
-            by_key = {i.issue_key: i for i in ok}
-            fids = {i.issue_key: tuple(dict.fromkeys(str(f.id) for f in i.findings if f.id)) for i in ok}
-            res = _consolidate_selectively(
-                request,
-                fids,
-                self._recorder,
-                lambda keys: _consolidated_message(self._cfg.iteration, [by_key[k] for k in keys]),
-            )
+            res = _consolidate_passing_patches(request, ok, self._recorder, self._cfg.iteration)
             self.dropped_patches, result = (*empty_drops, *res.drops), (res.head_sha, res.applied, res.error)
         verdict = self._recorder.verdict if self._recorder is not None else None
         _note_consolidated_verdict(self._cfg.context, self._cfg.iteration, verdict)

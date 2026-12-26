@@ -293,3 +293,19 @@ def _consolidate_selectively(
         if worktree:
             _remove_worktree(repo_dir, worktree)
         shutil.rmtree(root, ignore_errors=True)
+
+
+def _consolidate_passing_patches(
+    request: _ConsolidationRequest, ok: list[_Issue], verify: _TreeVerifier | None, iteration: int
+) -> _SelectiveResult:
+    by_key = {issue.issue_key: issue for issue in ok}
+    finding_ids_by_key = {
+        issue.issue_key: tuple(dict.fromkeys(str(finding.id) for finding in issue.findings if finding.id))
+        for issue in ok
+    }
+    return _consolidate_selectively(
+        request,
+        finding_ids_by_key,
+        verify,
+        lambda keys: _consolidated_message(iteration, [by_key[key] for key in keys]),
+    )

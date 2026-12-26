@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -56,10 +57,7 @@ def _commit_file(worktree: str, rel: str, content: str, message: str = "fix") ->
     return run_git(["rev-parse", "HEAD"], cwd=worktree).stdout.strip()
 
 
-def _finding(fid: str, path: str, summary: str = "issue") -> FindingRow:
-    return FindingRow(
-        id=fid, severity="important", path=path, line=1, reviewers=(), summary=summary, recommendation="fix"
-    )
+_finding = partial(FindingRow, severity="important", line=1, reviewers=(), summary="issue", recommendation="fix")
 
 
 def _disp(row: FindingRow, disposition: str, sha: str | None = None, evidence: str | None = None) -> FindingDisposition:
@@ -117,8 +115,7 @@ def _ci_inputs(probe: Any, logs: dict[str, str] | None = None) -> CiInspectionIn
     )
 
 
-def _target(base_sha: str) -> ReviewTarget:
-    return ReviewTarget(raw="feature/drop", head_branch="feature/drop", head_sha=base_sha, base_branch="main")
+_target = partial(ReviewTarget, raw="feature/drop", head_branch="feature/drop", base_branch="main")
 
 
 def _make_runtime(
@@ -157,7 +154,11 @@ def _make_runtime(
 def test_three_patches_with_second_conflicting_commits_first_and_third(tmp_path: Path) -> None:
     repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n", "beta.py": "VAL = 1\n"})
     ledger = tmp_path / "executions.jsonl"
-    findings = [_finding("FIND-1", "alpha.py"), _finding("FIND-2", "alpha_conflict.py"), _finding("FIND-3", "beta.py")]
+    findings = [
+        _finding(id="FIND-1", path="alpha.py"),
+        _finding(id="FIND-2", path="alpha_conflict.py"),
+        _finding(id="FIND-3", path="beta.py"),
+    ]
 
     def resolver_fn(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
         row = findings[0]
@@ -173,7 +174,7 @@ def test_three_patches_with_second_conflicting_commits_first_and_third(tmp_path:
     ctx = FlowContext(repo_dir=str(repo), execution_branch="feature/drop")
     cfg = _StreamingConfig(
         context=ctx,
-        target=_target(base_sha),
+        target=_target(head_sha=base_sha),
         iteration=1,
         ci_inputs=_ci_inputs(_status),
         run_resolver_fn=resolver_fn,
@@ -204,7 +205,7 @@ def test_dropped_finding_stays_open_with_reason_and_reaches_round_two(tmp_path: 
     ledger = tmp_path / "executions.jsonl"
     mixed = _status(_check("Unit", "fail", "101"), _check("Lint", "pending", "102"))
     settled = _status(_check("Unit", "fail", "101"), _check("Lint", "pass", "102"))
-    f1, f2 = _finding("FIND-1", "alpha.py"), _finding("FIND-2", "alpha_two.py")
+    f1, f2 = _finding(id="FIND-1", path="alpha.py"), _finding(id="FIND-2", path="alpha_two.py")
     round2_seen: list[FindingRow] = []
 
     def r1_resolver(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
@@ -226,7 +227,7 @@ def test_dropped_finding_stays_open_with_reason_and_reaches_round_two(tmp_path: 
     )
     state = _ReviewLoopState.create(1, 5, False, review_target="feature/drop")
     state.iteration = 1
-    state.resolved_target = _target(base_sha)
+    state.resolved_target = _target(head_sha=base_sha)
     state.last_ci_status = mixed
     rt = _make_runtime(repo, ledger, _ci_inputs(lambda: settled), r1_resolver, state)
 
@@ -266,7 +267,7 @@ def test_every_drop_reason_is_logged_and_recorded_in_executions_ledger(tmp_path:
 
     cfg1 = _StreamingConfig(
         context=ctx,
-        target=_target(base_sha),
+        target=_target(head_sha=base_sha),
         iteration=1,
         ci_inputs=_ci_inputs(_status),
         run_resolver_fn=resolver_conflict_and_empty,
@@ -275,7 +276,12 @@ def test_every_drop_reason_is_logged_and_recorded_in_executions_ledger(tmp_path:
         review_target="feature/drop",
     )
     _StreamingCoordinator(cfg1).run(
-        _status(), [_finding("FIND-OK", "alpha.py"), _finding("FIND-CONFLICT", "c.py"), _finding("FIND-EMPTY", "e.py")]
+        _status(),
+        [
+            _finding(id="FIND-OK", path="alpha.py"),
+            _finding(id="FIND-CONFLICT", path="c.py"),
+            _finding(id="FIND-EMPTY", path="e.py"),
+        ],
     )
     head_after_1 = run_git(["rev-parse", "HEAD"], cwd=str(repo)).stdout.strip()
 
@@ -286,7 +292,7 @@ def test_every_drop_reason_is_logged_and_recorded_in_executions_ledger(tmp_path:
 
     cfg2 = _StreamingConfig(
         context=ctx,
-        target=_target(head_after_1),
+        target=_target(head_sha=head_after_1),
         iteration=2,
         ci_inputs=_ci_inputs(_status),
         run_resolver_fn=resolver_verify_fail,
@@ -294,7 +300,7 @@ def test_every_drop_reason_is_logged_and_recorded_in_executions_ledger(tmp_path:
         exec_file=str(ledger),
         review_target="feature/drop",
     )
-    _StreamingCoordinator(cfg2).run(_status(), [_finding("FIND-VERIFY", "beta.py")])
+    _StreamingCoordinator(cfg2).run(_status(), [_finding(id="FIND-VERIFY", path="beta.py")])
 
     logs = "\n".join(ctx.logs)
     assert "FIND-CONFLICT" in logs and "conflict on alpha.py" in logs
@@ -318,7 +324,7 @@ def test_no_code_streaming_round_falls_back_to_single_resolver_and_halts_on_seco
     ledger = tmp_path / "executions.jsonl"
     mixed = _status(_check("Unit", "fail", "101"), _check("Lint", "pending", "102"))
     settled = _status(_check("Unit", "fail", "101"), _check("Lint", "pass", "102"))
-    f1 = _finding("FIND-1", "alpha.py")
+    f1 = _finding(id="FIND-1", path="alpha.py")
 
     def r1_resolver(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
         sha = _commit_file(worktree, "alpha.py", "VAL = 2\n")
@@ -333,7 +339,7 @@ def test_no_code_streaming_round_falls_back_to_single_resolver_and_halts_on_seco
     )
     state = _ReviewLoopState.create(1, 5, False, review_target="feature/drop")
     state.iteration = 1
-    state.resolved_target = _target(base_sha)
+    state.resolved_target = _target(head_sha=base_sha)
     state.last_ci_status = mixed
     rt = _make_runtime(repo, ledger, _ci_inputs(lambda: settled), r1_resolver, state)
 
@@ -365,10 +371,10 @@ def test_only_committed_applied_edits_reach_the_branch(tmp_path: Path) -> None:
     repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n", "gamma.py": "VAL = 1\n"})
     ledger = tmp_path / "executions.jsonl"
     findings = [
-        _finding("FIND-APPLIED", "alpha.py"),
-        _finding("FIND-UNCOMMITTED", "gamma.py"),
-        _finding("FIND-OPEN", "open.py"),
-        _finding("FIND-REJECTED", "rejected.py"),
+        _finding(id="FIND-APPLIED", path="alpha.py"),
+        _finding(id="FIND-UNCOMMITTED", path="gamma.py"),
+        _finding(id="FIND-OPEN", path="open.py"),
+        _finding(id="FIND-REJECTED", path="rejected.py"),
     ]
 
     def resolver_fn(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
@@ -388,7 +394,7 @@ def test_only_committed_applied_edits_reach_the_branch(tmp_path: Path) -> None:
     ctx = FlowContext(repo_dir=str(repo), execution_branch="feature/drop")
     cfg = _StreamingConfig(
         context=ctx,
-        target=_target(base_sha),
+        target=_target(head_sha=base_sha),
         iteration=1,
         ci_inputs=_ci_inputs(_status),
         run_resolver_fn=resolver_fn,
@@ -434,7 +440,7 @@ def test_ci_checks_group_by_failing_tests_within_batch_and_across_polls(tmp_path
     ctx = FlowContext(repo_dir=str(repo), execution_branch="feature/drop")
     cfg = _StreamingConfig(
         context=ctx,
-        target=_target(base_sha),
+        target=_target(head_sha=base_sha),
         iteration=1,
         ci_inputs=_ci_inputs(lambda: next(polls, poll2), logs=logs),
         run_resolver_fn=resolver_fn,
@@ -458,7 +464,7 @@ def test_ledger_only_commit_preserves_no_code_streak_and_halts_on_second_round(
     ledger = tmp_path / "executions.jsonl"
     mixed = _status(_check("Unit", "fail", "101"), _check("Lint", "pending", "102"))
     settled = _status(_check("Unit", "fail", "101"), _check("Lint", "pass", "102"))
-    f1 = _finding("FIND-1", "alpha.py")
+    f1 = _finding(id="FIND-1", path="alpha.py")
 
     def r1_resolver(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
         sha = _commit_file(worktree, "alpha.py", "VAL = 2\n")
@@ -473,7 +479,7 @@ def test_ledger_only_commit_preserves_no_code_streak_and_halts_on_second_round(
     )
     state = _ReviewLoopState.create(1, 5, False, review_target="feature/drop")
     state.iteration = 1
-    state.resolved_target = _target(base_sha)
+    state.resolved_target = _target(head_sha=base_sha)
     state.last_ci_status = mixed
     rt = _make_runtime(repo, ledger, _ci_inputs(lambda: settled), r1_resolver, state)
 
@@ -482,17 +488,21 @@ def test_ledger_only_commit_preserves_no_code_streak_and_halts_on_second_round(
     ledger_sha = _commit_file(str(repo), "holon-knowledge/ledger/executions.jsonl", '{"action_id":"ACT-1"}\n', "ledger")
     assert ledger_sha != base_sha
     state.iteration = 2
-    state.resolved_target = _target(ledger_sha)
+    state.resolved_target = _target(head_sha=ledger_sha)
     state.last_ci_status = mixed
     assert _run_streaming_pass(rt, state, [f1]) is False
 
+    single_calls: list[list[str]] = []
+
     def single_no_code(*, findings: list[FindingRow], **_kwargs: Any) -> ResolverOutcome:
+        single_calls.append([f.id for f in findings])
         return ResolverOutcome(dispositions=tuple(_disp(f, "open") for f in findings), head_sha=ledger_sha)
 
     rt.run_resolver_fn = single_no_code
     continued = _run_resolver_step(
         rt, state, review_adjudication.Adjudication(actionable=(f1,)), False, lambda *_a: "fp"
     )
+    assert single_calls and "FIND-1" in single_calls[0]
     assert continued is False
     assert state.resolver_error is not None
     assert "uv run task lint" in state.resolver_error
@@ -524,7 +534,7 @@ def test_multiple_dropped_ci_groups_all_stay_in_carried_rows(tmp_path: Path, mon
     )
     state = _ReviewLoopState.create(1, 5, False, review_target="feature/drop")
     state.iteration = 1
-    state.resolved_target = _target(base_sha)
+    state.resolved_target = _target(head_sha=base_sha)
     state.last_ci_status = mixed
     logs = {"unit": LOG_A, "other-suite": LOG_B}
     rt = _make_runtime(repo, ledger, _ci_inputs(lambda: settled, logs=logs), resolver_fn, state)
@@ -555,7 +565,7 @@ def test_late_ci_check_with_additional_failing_test_dispatches_uncovered_test(tm
     ctx = FlowContext(repo_dir=str(repo), execution_branch="feature/drop")
     cfg = _StreamingConfig(
         context=ctx,
-        target=_target(base_sha),
+        target=_target(head_sha=base_sha),
         iteration=1,
         ci_inputs=_ci_inputs(lambda: next(polls, poll2), logs=logs),
         run_resolver_fn=resolver_fn,

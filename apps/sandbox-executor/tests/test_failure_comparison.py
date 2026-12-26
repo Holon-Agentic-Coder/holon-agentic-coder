@@ -259,3 +259,89 @@ def test_normalise_and_parse_helpers_handle_xdist_and_ansi() -> None:
     raw = "\x1b[31m[gw0] FAILED tests/test_a.py::test_one - AssertionError: boom\x1b[0m\n"
     assert parsed_failure_entries(raw) == [("FAILED", "tests/test_a.py::test_one")]
     assert "0x" in normalise_failure_text("obj at 0xdeadbeef in /work/a.py", roots=("/work",))
+
+
+def test_dual_shortened_and_middle_shortened_paths_match() -> None:
+    node_id = "tests/test_a.py::test_short"
+    dual_same = _pytest_output(
+        [
+            (
+                node_id,
+                "AssertionError: missing .../src/mod.py",
+                ["tests/test_a.py:10: in test_short", "E   AssertionError: missing .../src/mod.py"],
+            )
+        ]
+    )
+    dual_base = _pytest_output(
+        [
+            (
+                node_id,
+                "AssertionError: missing .../sandbox-executor/src/mod.py",
+                ["tests/test_a.py:10: in test_short", "E   AssertionError: missing .../sandbox-executor/src/mod.py"],
+            )
+        ]
+    )
+    mid_same = _pytest_output(
+        [
+            (
+                node_id,
+                "AssertionError: missing /work/repo/apps/.../src/mod.py",
+                ["tests/test_a.py:10: in test_short", "E   AssertionError: missing /work/repo/apps/.../src/mod.py"],
+            )
+        ]
+    )
+    mid_base = _pytest_output(
+        [
+            (
+                node_id,
+                "AssertionError: missing /tmp/holon-test-base-xyz/apps/sandbox-executor/src/mod.py",
+                [
+                    "tests/test_a.py:10: in test_short",
+                    "E   AssertionError: missing /tmp/holon-test-base-xyz/apps/sandbox-executor/src/mod.py",
+                ],
+            )
+        ]
+    )
+
+    assert failures_match_base((node_id,), _diagnosis(dual_same, dual_base, (node_id,)))
+    assert failures_match_base(
+        (node_id,),
+        _diagnosis(mid_same, mid_base, (node_id,), same_cwd="/work/repo", base_root="/tmp/holon-test-base-xyz"),
+    )
+
+
+def test_duplicate_test_function_names_across_modules_disambiguate_sections() -> None:
+    first_id = "tests/test_a.py::test_shared"
+    second_id = "tests/test_b.py::test_shared"
+    ids = (first_id, second_id)
+    base = _pytest_output(
+        [
+            (
+                first_id,
+                "AssertionError: same",
+                ["tests/test_a.py:10: in test_shared", "E   AssertionError: same"],
+            ),
+            (
+                second_id,
+                "AssertionError: same",
+                ["tests/test_b.py:20: in test_shared", "E   AssertionError: same", "E   detail: old"],
+            ),
+        ]
+    )
+    same_changed = _pytest_output(
+        [
+            (
+                first_id,
+                "AssertionError: same",
+                ["tests/test_a.py:10: in test_shared", "E   AssertionError: same"],
+            ),
+            (
+                second_id,
+                "AssertionError: same",
+                ["tests/test_b.py:20: in test_shared", "E   AssertionError: same", "E   detail: new"],
+            ),
+        ]
+    )
+
+    assert failures_match_base(ids, _diagnosis(base, base, ids))
+    assert not failures_match_base(ids, _diagnosis(same_changed, base, ids))

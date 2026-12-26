@@ -196,7 +196,8 @@ def _dispatch_review_resolver(
         # why: fail closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
         parsed = read_container_resolver_result(data, exit_code, target.head_sha)
         _note_reported_test_runs(context, _SOURCE_RESOLVER_PRE_PUSH, parsed.test_run, iteration)
-        _report_resolver_test_failures(context, target, iteration, parsed.test_run)
+        tested_target = dataclasses.replace(target, head_sha=parsed.head_sha or target.head_sha)
+        _report_resolver_test_failures(context, tested_target, iteration, parsed.test_run)
         pushed, push_error = _push_resolver_head(context, target, parsed.head_sha, parsed.error, hook)
         _log_resolver_pass_timing(context, iteration, started, dispatched)
         err = parsed.error or push_error

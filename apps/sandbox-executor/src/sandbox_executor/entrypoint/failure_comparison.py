@@ -23,6 +23,7 @@ _ADDRESS = re.compile(r"0x[0-9a-fA-F]+")
 _PY_LOCATION_LINE = re.compile(r"(?P<path>[^\s:]+\.py):(?P<line>\d+):")
 _STD_TRACEBACK_LINE = re.compile(r'(File\s+"[^"]+"),\s+line\s+\d+')
 _SHORTENED_TOKEN = re.compile(r"\.\.\.[^\s'\"`,;)\]}]+")
+_IN_PATH_PREFIX = re.compile(r"(?:<root>|<tmp>|/)[^\s'\"`,;(\[{]*$")
 _XDIST_PREFIX = re.compile(r"^\[gw\d+\]\s*")
 
 
@@ -113,23 +114,34 @@ def _section_matches(header_name: str, kind: str, node_id: str) -> bool:
     return header_name in (qualname, leaf) or header_name.endswith(f".{leaf}")
 
 
+def _matching_sections(lines: list[str], kind: str, node_id: str) -> list[list[str]]:
+    sections: list[list[str]] = []
+    for index, line in enumerate(lines):
+        match = _SECTION_HEADER.match(line.strip())
+        if not match or not _section_matches(match.group("name").strip(), kind, node_id):
+            continue
+        end = next(
+            (pos for pos in range(index + 1, len(lines)) if _SECTION_END.match(lines[pos].strip())),
+            len(lines),
+        )
+        sections.append(lines[index:end])
+    return sections
+
+
 def _extract_section(lines: list[str], kind: str, node_id: str) -> list[str]:
-    start = next(
-        (
-            index
-            for index, line in enumerate(lines)
-            if (match := _SECTION_HEADER.match(line.strip()))
-            and _section_matches(match.group("name").strip(), kind, node_id)
-        ),
-        None,
-    )
-    if start is None:
-        return []
-    end = next(
-        (index for index in range(start + 1, len(lines)) if _SECTION_END.match(lines[index].strip())),
-        len(lines),
-    )
-    return lines[start:end]
+    sections = _matching_sections(lines, kind, node_id)
+    if len(sections) <= 1:
+        return sections[0] if sections else []
+    test_file = node_id.split("::", 1)[0].strip().replace("\\", "/")
+    if test_file:
+        for section in sections:
+            body = "\n".join(section[1:]).replace("\\", "/")
+            if f"{test_file}:" in body or f'/{test_file}"' in body or f'"{test_file}"' in body:
+                return section
+        for section in sections:
+            if test_file in "\n".join(section[1:]).replace("\\", "/"):
+                return section
+    return sections[0]
 
 
 def _summary_line_for(lines: list[str], kind: str, node_id: str) -> str:
@@ -188,8 +200,12 @@ def _matches_shortened_template(short_line: str, full_line: str) -> bool:
         tail = match.group(0)[3:]
         if len(tail) < 4 or ("/" not in tail and ".py" not in tail):
             return False
-        parts.append(re.escape(short_line[cursor : match.start()]))
-        parts.append(r"(?:<root>|<tmp>|/)[^\s'\"`,;)\]}]*?" + re.escape(tail))
+        prefix_chunk = short_line[cursor : match.start()]
+        parts.append(re.escape(prefix_chunk))
+        if _IN_PATH_PREFIX.search(prefix_chunk):
+            parts.append(r"[^\s'\"`,;)\]}]*?" + re.escape(tail))
+        else:
+            parts.append(r"(?:<root>|<tmp>|\.\.\.|/)[^\s'\"`,;)\]}]*?" + re.escape(tail))
         cursor = match.end()
     parts.append(re.escape(short_line[cursor:]))
     return re.fullmatch("".join(parts), full_line) is not None

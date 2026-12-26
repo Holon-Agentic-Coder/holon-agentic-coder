@@ -173,5 +173,7 @@ def test_dispatch_resolver_records_failure_names_in_ledger_and_posts_to_pr(
     assert rows[0]["cleared_failures"] == ["tests/test_pre.py::test_known"]
     assert rows[0]["refused_failures"] == ["tests/test_new.py::test_blocked"]
     assert len(adapter.calls) == 1
+    assert "`new-head`" in adapter.calls[0][4]
+    assert "`old-head`" not in adapter.calls[0][4]
     assert "tests/test_pre.py::test_known" in adapter.calls[0][4]
     assert "tests/test_new.py::test_blocked" in adapter.calls[0][4]

@@ -90,6 +90,7 @@ def _strip_git_repo_env(env: Mapping[str, str]) -> dict[str, str]:
 
 
 def _init_snapshot_git_repo(root: str, env: Mapping[str, str]) -> bool:
+    # why: isolate git init/add/commit via stripped GIT_*, cwd, and -c config so snapshot setup never touches host git.
     commands = (
         ["git", "init", "-q", "-b", "main"],
         ["git", "add", "-A"],
@@ -145,6 +146,7 @@ class BaseSnapshot:
         self._session = session
 
     def environment(self, root: str) -> dict[str, str]:
+        # why: isolate git init/add/commit, uv, python -m pytest, and test/fixture git/uv subprocesses in snapshot cwd.
         env = _strip_git_repo_env(frozen_env(cwd=self.workspace))
         env.setdefault("UV_PROJECT_ENVIRONMENT", os.path.join(self.workspace, ".venv"))
         env["PYTHONPATH"] = os.pathsep.join(sorted(glob.glob(os.path.join(root, "apps", "*", "src"))))

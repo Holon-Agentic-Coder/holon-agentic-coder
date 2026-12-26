@@ -121,3 +121,131 @@ def test_local_references_cannot_hide_a_change(repo: Path) -> None:
     _git(repo, "branch", "-f", "main", "HEAD")
 
     assert _changed(repo) == [OWN, TAKEN]
+
+
+def _merge_target(repo: Path) -> None:
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main again", "main")
+
+
+@pytest.mark.parametrize("recreated", [False, True], ids=["renamed", "renamed and created anew"])
+def test_an_edit_the_target_branch_moves_to_another_path_stays_a_change(repo: Path, recreated: bool) -> None:
+    _commit(repo, "src/big.py", "".join(f"line {number}\n" for number in range(20)))
+    _git(repo, "push", "-q", "origin", "HEAD:main")
+    _git(repo, "branch", "-f", "main", "HEAD")
+    _git(repo, "branch", "-f", PLAN_BRANCH, "HEAD")
+    _commit(repo, "src/big.py", "".join(f"line {number}\n" for number in range(20)) + "added by the flow\n")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "mv", "src/big.py", "src/moved.py")
+    _git(repo, "commit", "-q", "-m", "rename on main")
+    _git(repo, "push", "-q", "origin", "main")
+    _merge_target(repo)
+    if recreated:
+        _git(repo, "checkout", "-q", "main")
+        _commit(repo, "src/big.py", "another file\n")
+        _git(repo, "push", "-q", "origin", "main")
+        _merge_target(repo)
+
+    changed = _changed(repo)
+
+    assert "src/moved.py" in changed
+
+
+def test_a_target_tip_missing_in_the_worktree_is_fetched(repo: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(repo.parent / "origin.git"), str(other)], check=True)
+    _commit(other, "src/later.py", "later\n")
+    _git(other, "push", "-q", "origin", "main")
+
+    assert _changed(repo) == [OWN]
+
+
+def test_a_skipped_comparison_is_logged(repo: Path) -> None:
+    _git(repo.parent / "origin.git", "update-ref", "-d", "refs/heads/main")
+    context = _context(repo)
+    lines: list[str] = []
+    context.log = lines.append
+
+    stage5._stage5_diff_files(context)
+
+    assert any("not compared with the target branch" in line for line in lines)
+
+
+def test_a_replace_reference_cannot_hide_a_change(repo: Path) -> None:
+    _commit(repo, TAKEN, "other\n")
+    target_tip = _git(repo, "rev-parse", "main")
+    _git(repo, "replace", target_tip, _git(repo, "rev-parse", "HEAD"))
+
+    assert _changed(repo) == [OWN, TAKEN]
+
+
+def test_a_target_without_a_common_commit_changes_nothing(repo: Path) -> None:
+    empty_tree = _git(repo, "hash-object", "-t", "tree", "-w", "/dev/null")
+    unrelated = _git(repo, "commit-tree", empty_tree, "-m", "unrelated history")
+    _git(repo, "push", "-q", "origin", f"{unrelated}:refs/heads/unrelated")
+    _git(repo.parent / "origin.git", "update-ref", "refs/heads/main", unrelated)
+
+    assert _changed(repo) == [OWN, TAKEN]
+
+
+def test_a_file_only_the_plan_branch_added_is_no_change(repo: Path) -> None:
+    _git(repo, "checkout", "-q", PLAN_BRANCH)
+    _commit(repo, "src/planned.py", "planned\n")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge the plan", PLAN_BRANCH)
+
+    assert _changed(repo) == [OWN]
+
+
+def test_the_comparison_uses_the_merge_base_and_not_a_later_target_tip(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, TAKEN, "later\n")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+
+    assert _changed(repo) == [OWN]
+
+
+def test_every_merge_base_must_hold_the_file(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2040-01-01T00:00:00Z")
+    _commit(repo, "src/cross.py", "cross\n")
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+    flow_tip = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "src/side.py", "side\n")
+    target_tip = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "main takes the flow", flow_tip)
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "the flow takes main", target_tip)
+
+    assert "src/cross.py" in _changed(repo)
+
+
+def test_the_target_branch_of_the_intent_is_the_one_compared(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "release", "main")
+    _commit(repo, TAKEN, "released\n")
+    _git(repo, "push", "-q", "origin", "release")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge release", "release")
+
+    released, _head, _error = stage5._stage5_diff_files(_context(repo, target_branch="release"))
+
+    assert released == [OWN]
+    assert _changed(repo) == [OWN, TAKEN]
+
+
+def test_a_target_commit_that_cannot_be_fetched_stops_with_the_reason(repo: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(repo.parent / "origin.git"), str(other)], check=True)
+    _commit(other, "src/later.py", "later\n")
+    _git(other, "push", "-q", "origin", "main")
+    tip = _git(other, "rev-parse", "HEAD")
+    (repo.parent / "origin.git" / "objects" / tip[:2] / tip[2:]).unlink()
+
+    files, _head, error = stage5._stage5_diff_files(_context(repo))
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert files == []
+    assert error is not None and "cannot be fetched" in error and tip in error
+    assert not readiness.ready and "resume from calibrate" in str(readiness.detail)

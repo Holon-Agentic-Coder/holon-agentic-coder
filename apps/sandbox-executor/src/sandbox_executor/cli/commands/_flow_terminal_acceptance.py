@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -44,8 +43,8 @@ from sandbox_executor.cli.commands._flow_terminal_record import (
 )
 from sandbox_executor.cli.commands._flow_terminal_untick import (
     CheckboxEditLog,
-    rollback_new_ticks,
-    should_untick_box,
+    is_stale_engine_tick,
+    rollback_checkbox_edits,
     sync_checkbox_lines,
 )
 from sandbox_executor.flow.context import FlowContext
@@ -73,7 +72,7 @@ class _SyncTarget:
     issue_number: int
     issue_data: dict[str, Any]
     verdict: TerminalVerdict
-    earlier_met: Mapping[str, Iterable[str]]
+    ticked_by_engine: frozenset[str]
 
 
 def _is_ci_green(verdict: TerminalVerdict) -> bool:
@@ -91,7 +90,7 @@ def _write_engine_changes(
     if not isinstance(data, dict):
         return "the issue body re-read failed"
     fresh_body = str(data.get("body") or "")
-    synced_body = sync_checkbox_lines(fresh_body, evaluated, target.earlier_met)
+    synced_body = sync_checkbox_lines(fresh_body, evaluated, target.ticked_by_engine)
     if synced_body is None:
         return "the issue body changed during the gate"
     written_body = synced_body if section is None else place_pull_request_section(synced_body, section)
@@ -100,9 +99,8 @@ def _write_engine_changes(
     edited = target.adapter.gh(["issue", "edit", str(target.issue_number), "--body", written_body])
     if edited.returncode != 0:
         return "the issue body edit failed"
-    edit_log.original_issue_body = fresh_body
-    if any(b["source"] == "body" and not b["was_checked"] and b["met"] for b in evaluated):
-        edit_log.has_new_ticks = True
+    if synced_body != fresh_body:
+        edit_log.issue_body_before_edit = fresh_body
     return None
 
 
@@ -117,7 +115,7 @@ def _sync_comment_boxes(target: _SyncTarget, evaluated: list[dict[str, Any]], ed
         b
         for b in evaluated
         if b["source"] == "comment"
-        and ((not b["was_checked"] and b["met"]) or should_untick_box(b, target.earlier_met))
+        and ((b["met"] and not b["was_checked"]) or is_stale_engine_tick(b, target.ticked_by_engine))
     ]
     all_recorded = all(box["comment_id"] for box in changed)
     for cid in dict.fromkeys(str(box["comment_id"]) for box in changed if box["comment_id"]):
@@ -126,15 +124,13 @@ def _sync_comment_boxes(target: _SyncTarget, evaluated: list[dict[str, Any]], ed
         if fresh_body is None:
             all_recorded = False
             continue
-        synced = sync_checkbox_lines(fresh_body, evaluated, target.earlier_met, cid)
+        synced = sync_checkbox_lines(fresh_body, evaluated, target.ticked_by_engine, cid)
         if synced is None:
             all_recorded = False
         elif synced != fresh_body:
             patched = target.adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={synced}"])
             if patched.returncode == 0:
-                edit_log.original_comment_bodies[cid] = fresh_body
-                if any(b["comment_id"] == cid and not b["was_checked"] and b["met"] for b in evaluated):
-                    edit_log.has_new_ticks = True
+                edit_log.comment_bodies_before_edit[cid] = fresh_body
             else:
                 all_recorded = False
     return all_recorded
@@ -199,10 +195,10 @@ def _record_unverified(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> 
     if _write_engine_changes(target, evaluated, section, edit_log) is not None:
         return
     if not _sync_comment_boxes(target, evaluated, edit_log):
-        rollback_new_ticks(target.adapter, target.issue_number, edit_log)
+        rollback_checkbox_edits(target.adapter, target.issue_number, edit_log)
         return
     if not _sync_resolution_comment(target, evaluated):
-        rollback_new_ticks(target.adapter, target.issue_number, edit_log)
+        rollback_checkbox_edits(target.adapter, target.issue_number, edit_log)
 
 
 def _record_until_first_failure(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> str | None:
@@ -214,10 +210,10 @@ def _record_until_first_failure(target: _SyncTarget, evaluated: list[dict[str, A
     if engine_write_failure := _write_engine_changes(target, evaluated, section, edit_log):
         return engine_write_failure
     if not _sync_comment_boxes(target, evaluated, edit_log):
-        rollback_new_ticks(target.adapter, target.issue_number, edit_log)
+        rollback_checkbox_edits(target.adapter, target.issue_number, edit_log)
         return "a comment tick failed"
     if not _sync_resolution_comment(target, evaluated):
-        rollback_new_ticks(target.adapter, target.issue_number, edit_log)
+        rollback_checkbox_edits(target.adapter, target.issue_number, edit_log)
         return "the resolution comment failed"
     return None
 
@@ -231,8 +227,8 @@ def _record_verified(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> di
 
 
 def _clear_earlier_section(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> None:
-    has_stale = any(should_untick_box(box, target.earlier_met) for box in evaluated)
-    if holds_pull_request_section(str(target.issue_data.get("body") or "")) or has_stale:
+    has_stale_tick = any(is_stale_engine_tick(box, target.ticked_by_engine) for box in evaluated)
+    if holds_pull_request_section(str(target.issue_data.get("body") or "")) or has_stale_tick:
         # why: a section or tick left by an earlier run would keep naming criteria as met that this head does not prove
         _record_unverified(target, evaluated)
 
@@ -253,8 +249,11 @@ def verify_and_sync_acceptance(
     issue_data = _fetch_issue_data(adapter, issue_number)
     if issue_data is None:
         return issue_not_fetched_result(issue_number, verdict.head_sha)
-    earlier_met = earlier_met_rows(earlier_resolution_body(issue_data, verdict.pr_number), with_held=True)
-    target = _SyncTarget(adapter, issue_number, issue_data, verdict, earlier_met)
+    earlier_resolution = earlier_resolution_body(issue_data, verdict.pr_number)
+    earlier_met = earlier_met_rows(earlier_resolution, with_held=True)
+    # why: a ticked box the earlier resolution comment never reported met was ticked by a person and keeps its tick
+    ticked_by_engine = frozenset(earlier_met_rows(earlier_resolution))
+    target = _SyncTarget(adapter, issue_number, issue_data, verdict, ticked_by_engine)
     raw_boxes = [box for box in collect_issue_boxes(issue_data) if not is_superseded(str(box["text"]))]
     if not raw_boxes:
         _clear_earlier_section(target, [])

@@ -486,22 +486,66 @@ def test_loop_and_terminal_gate_produce_identical_verdicts_at_same_head(
     assert [text for text, _reason in gate_unmet] == criteria[1:]
 
 
-def test_box_ticked_at_earlier_head_and_judged_unmet_at_new_head_is_unticked(
+def _ticked_by_engine_at_base(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
-) -> None:
-    from sandbox_executor.acceptance_contract import UNMET
-
+) -> tuple[HeadFakeGh, Any]:
     repo, commits = repository
     gh = HeadFakeGh(commits["base"], issue_body=f"- [ ] {FEATURE}\n")
-    ctx_met = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, MET, "ok", ("src/feature.py",))])
-    assert _gate(monkeypatch, repo, gh, ctx_met)[0] == 0
+    met_at_base = _recorded_context(
+        tmp_path, commits["base"], [CriterionVerdict(FEATURE, MET, "ok", ("src/feature.py",))]
+    )
+    assert _gate(monkeypatch, repo, gh, met_at_base)[0] == 0
     assert f"- [x] {FEATURE}" in gh.issue_body
+    return gh, met_at_base
+
+
+@pytest.mark.parametrize("judged_at_new_head", ["unmet", "not_checked"])
+def test_box_ticked_at_earlier_head_and_judged_unmet_at_new_head_is_unticked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]], judged_at_new_head: str
+) -> None:
+    repo, commits = repository
+    gh, met_at_base = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
 
     gh.head_sha = commits["code"]
-    ctx_unmet = _recorded_context(tmp_path, commits["code"], [CriterionVerdict(FEATURE, UNMET, "regressed", ())])
-    assert _gate(monkeypatch, repo, gh, ctx_unmet)[0] == 0
+    unmet_at_code = _recorded_context(tmp_path, commits["code"], [CriterionVerdict(FEATURE, UNMET, "regressed", ())])
+    context = unmet_at_code if judged_at_new_head == "unmet" else met_at_base
+    exit_code, _state = _gate(monkeypatch, repo, gh, context)
+
+    assert exit_code == (0 if judged_at_new_head == "unmet" else 1)
     assert f"- [ ] {FEATURE}" in gh.issue_body
     assert f"- [x] {FEATURE}" not in gh.issue_body
+    assert f"- met: {FEATURE}" not in gh.issue_comments[0]["body"]
+
+
+def test_box_ticked_by_a_person_and_judged_unmet_keeps_its_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh = HeadFakeGh(commits["base"], issue_body=f"- [x] {FEATURE}\n")
+    context = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, UNMET, "missing case", ())])
+
+    _exit_code, state = _gate(monkeypatch, repo, gh, context)
+
+    assert f"- [x] {FEATURE}" in gh.issue_body
+    assert state["acceptance_verification"]["unmet_boxes"] == [FEATURE]
+    assert f"- unmet: {FEATURE} (missing case)" in gh.issue_comments[0]["body"]
+
+
+def test_engine_untick_is_rolled_back_when_resolution_comment_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh, _met_at_base = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
+    resolution_comment_id = gh.issue_comments[0]["id"]
+    gh.failing_commands = (("api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/issues/comments/{resolution_comment_id}"),)
+
+    gh.head_sha = commits["code"]
+    unmet_at_code = _recorded_context(tmp_path, commits["code"], [CriterionVerdict(FEATURE, UNMET, "regressed", ())])
+    exit_code, _state = _gate(monkeypatch, repo, gh, unmet_at_code)
+
+    assert exit_code == 1
+    assert f"- [x] {FEATURE}" in gh.issue_body
+    assert f"- met: {FEATURE}" in gh.issue_comments[0]["body"]
 
 
 def test_engine_tick_is_rolled_back_when_resolution_comment_fails(
@@ -522,13 +566,8 @@ def test_engine_tick_is_rolled_back_when_resolution_comment_fails(
 def test_earlier_met_then_unticked_then_unmet_then_met_with_same_evidence_stays_unticked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
 ) -> None:
-    from sandbox_executor.acceptance_contract import UNMET
-
     repo, commits = repository
-    gh = HeadFakeGh(commits["base"], issue_body=f"- [ ] {FEATURE}\n")
-    ctx_met = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, MET, "ok", ("src/feature.py",))])
-    assert _gate(monkeypatch, repo, gh, ctx_met)[0] == 0
-    assert f"- [x] {FEATURE}" in gh.issue_body
+    gh, ctx_met = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
     gh.issue_body = gh.issue_body.replace(f"- [x] {FEATURE}", f"- [ ] {FEATURE}")
 
     ctx_unmet = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, UNMET, "missing case", ())])

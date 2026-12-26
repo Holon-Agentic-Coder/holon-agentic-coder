@@ -247,6 +247,19 @@ def test_prompt_fences_diff_pr_and_issue_text_as_unclosable_untrusted_data(tmp_p
     assert f"````diff\n{malicious_diff}\n````" in prompt
 
 
+def test_prompt_states_that_a_met_verdict_counts_only_with_evidence_existing_at_the_head(tmp_path: Path) -> None:
+    request = acceptance_check.AcceptanceRequest(criteria=["Add the parser"], diff="+x = 1\n", head_sha=HEAD)
+
+    prompt = acceptance_check.acceptance_prompt(request, tmp_path / "reply.json")
+
+    assert (
+        "A 'met' verdict counts only when its evidence lists at least one file or test that exists at the head"
+        in prompt
+    )
+    assert "A 'met' verdict with empty evidence" in prompt
+    assert "is counted as unmet" in prompt
+
+
 def test_quota_stop_turn_error_records_quota_stop_flag_and_parseable_cause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

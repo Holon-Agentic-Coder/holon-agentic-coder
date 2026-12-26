@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from sandbox_executor.acceptance_contract import MET, NOT_SHOWN_BY_DIFF, CriterionVerdict, is_test_or_ci_criterion
+from sandbox_executor.acceptance_contract import MET, CriterionVerdict, is_test_or_ci_criterion
 from sandbox_executor.flow.criterion_evidence import (
     UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
     evidence_item_exists_at_head,
@@ -23,7 +23,7 @@ from sandbox_executor.flow.issue_criteria import (
     split_slice_annotation,
     without_paired_markup,
 )
-from sandbox_executor.flow.review.acceptance_verdict import OPEN_FOR_PERSON_REASON, decide_not_shown_verdict
+from sandbox_executor.flow.review.acceptance_verdict import OPEN_FOR_PERSON_REASON, decide_without_cited_evidence
 
 NO_RECORD_REASON = "no acceptance check verdict covers this head"
 ATTESTED_REASON = "attested_by_comment"
@@ -272,17 +272,13 @@ def _apply_path_check(path_check: _PathCheck, verdict: CriterionVerdict | None) 
     return True, RECORDED_MET_REASON
 
 
-def _not_shown_verdict(text: str, verdict: CriterionVerdict, evidence: PullRequestEvidence) -> tuple[bool, str]:
-    decided_met, decided_reason = decide_not_shown_verdict(text, verdict.reason, evidence.ci_green)
-    if not decided_met:
-        return False, decided_reason
-    return _apply_path_check(_check_named_paths(text, verdict, evidence), verdict)
-
-
 def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:
     verdict = evidence.recorded.get(normalised_criterion(text))
-    if verdict is not None and verdict.verdict == NOT_SHOWN_BY_DIFF:
-        return _not_shown_verdict(text, verdict, evidence)
+    decided = None if verdict is None else decide_without_cited_evidence(text, verdict, evidence.ci_green)
+    if decided is not None and not decided[0]:
+        return decided
+    if decided is not None:
+        return _apply_path_check(_check_named_paths(text, verdict, evidence), verdict)
     if verdict is not None and verdict.verdict != MET:
         return False, verdict.reason
     if is_test_or_ci_criterion(text) and not evidence.ci_green:

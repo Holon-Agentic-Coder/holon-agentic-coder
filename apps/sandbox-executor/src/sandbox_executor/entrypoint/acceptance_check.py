@@ -32,7 +32,7 @@ REPLY_SCHEMA = json.dumps(
                 "criterion": "<the criterion text exactly as listed>",
                 "verdict": " or ".join(ACCEPTANCE_VERDICTS),
                 "reason": "<a non-empty reason naming what in the diff decides the verdict>",
-                "evidence": ["<diff paths or lines that support the verdict>"],
+                "evidence": ["<a file path such as src/module.py or src/module.py:10-20, or a test such as test_name>"],
                 "run_only_paths": ["<paths whose behaviour can only be confirmed by running them>"],
             }
         ],
@@ -104,6 +104,12 @@ def acceptance_prompt(request: AcceptanceRequest, reply_path: Path) -> str:
                 "Answer 'met' when the diff shows the criterion is met, 'unmet' when the diff fails to meet it, "
                 "or 'not shown by a diff' when the criterion asks for something a diff alone cannot prove "
                 "(such as tests or CI passing, or a live run)."
+            ),
+            (
+                "A 'met' verdict counts only when its evidence lists at least one file or test that exists at the "
+                "head: a file path (optionally followed by a line range), a file the diff deletes or renames, or a "
+                "test given as its pytest node id or test function name. A 'met' verdict with empty evidence, with "
+                "prose as evidence, or with a file or test that does not exist is counted as unmet."
             ),
         ]
     )

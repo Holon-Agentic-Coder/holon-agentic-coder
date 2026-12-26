@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.acceptance_contract import (
     MET,
+    NOT_SHOWN_BY_DIFF,
     UNMET,
     CriterionVerdict,
     acceptance_record_reusable,
@@ -309,3 +310,39 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_pa
     assert held_after_intervening[0]["met"] is False
     assert held_after_intervening[0]["reason"] == UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
     assert held_after_intervening[0]["held_evidence"] == ("src/feature.py",)
+
+
+@pytest.mark.parametrize(
+    ("judged", "ci_green", "expected"),
+    [
+        (MET, True, (True, RECORDED_MET_REASON)),
+        (MET, False, (False, CI_DECIDED_NOT_GREEN_REASON)),
+        (NOT_SHOWN_BY_DIFF, True, (True, RECORDED_MET_REASON)),
+        (NOT_SHOWN_BY_DIFF, False, (False, CI_DECIDED_NOT_GREEN_REASON)),
+        (UNMET, True, (False, "the test files were deleted")),
+    ],
+)
+def test_criterion_asking_only_that_tests_pass_is_decided_by_ci_and_needs_no_cited_evidence(
+    judged: str, ci_green: bool, expected: tuple[bool, str]
+) -> None:
+    asks_only_for_passing_tests = "All tests pass"
+    asks_for_behaviour = "The card is marked Done only after its tests pass"
+    verdicts = [
+        CriterionVerdict(asks_only_for_passing_tests, judged, "the test files were deleted"),
+        CriterionVerdict(asks_for_behaviour, MET, "ok"),
+    ]
+    evidence = PullRequestEvidence(
+        changed_paths=("src/feature.py",),
+        ci_green=ci_green,
+        recorded={normalised_criterion(v.criterion): v for v in verdicts},
+    )
+    boxes = [
+        {"source": "body", "comment_id": None, "line_index": index, "checked": False, "text": verdict.criterion}
+        for index, verdict in enumerate(verdicts)
+    ]
+
+    only_tests, behaviour = evaluate_boxes(boxes, evidence, {})
+
+    assert (only_tests["met"], only_tests["reason"]) == expected
+    assert behaviour["met"] is False
+    assert behaviour["reason"] == (EMPTY_EVIDENCE_REASON if ci_green else CI_DECIDED_NOT_GREEN_REASON)

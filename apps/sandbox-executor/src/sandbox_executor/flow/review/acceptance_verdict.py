@@ -58,6 +58,13 @@ def decide_not_shown_verdict(criterion: str, reason: str, ci_green: bool) -> tup
     return False, detail
 
 
+def decide_without_cited_evidence(criterion: str, verdict: CriterionVerdict, ci_green: bool) -> tuple[bool, str] | None:
+    # why: a criterion asking only that tests or CI pass has no file to cite, so the CI result of the head decides it
+    if verdict.verdict == NOT_SHOWN_BY_DIFF or (verdict.verdict == MET and is_ci_passing_criterion(criterion)):
+        return decide_not_shown_verdict(criterion, verdict.reason, ci_green)
+    return None
+
+
 def summarise_verdict_counts(verdicts: Iterable[CriterionVerdict]) -> tuple[int, int, int]:
     met = unmet = not_shown = 0
     for verdict in verdicts:

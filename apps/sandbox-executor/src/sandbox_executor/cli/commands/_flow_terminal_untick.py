@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from sandbox_executor.acceptance_contract import normalised_criterion
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.issue_criteria import parse_checkboxes
-from sandbox_executor.flow.review.acceptance_gate_rules import NO_RECORD_REASON, UNVERIFIED_REASONS
+from sandbox_executor.flow.review.acceptance_gate_rules import ATTESTATION_UNREAD_REASON
 
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
 _CHECKED_BOX_RE = re.compile(r"\[[xX]\]")
@@ -16,18 +16,14 @@ _CHECKED_BOX_RE = re.compile(r"\[[xX]\]")
 
 @dataclass
 class CheckboxEditLog:
-    original_issue_body: str | None = None
-    original_comment_bodies: dict[str, str] = field(default_factory=dict)
-    has_new_ticks: bool = False
+    issue_body_before_edit: str | None = None
+    comment_bodies_before_edit: dict[str, str] = field(default_factory=dict)
 
 
-def should_untick_box(box: Mapping[str, Any], earlier_met: Mapping[str, Iterable[str]]) -> bool:
-    if not box["was_checked"] or box["met"]:
+def is_stale_engine_tick(box: Mapping[str, Any], ticked_by_engine: Collection[str]) -> bool:
+    if not box["was_checked"] or box["met"] or box["reason"] == ATTESTATION_UNREAD_REASON:
         return False
-    reason = box["reason"]
-    if reason not in UNVERIFIED_REASONS:
-        return True
-    return reason == NO_RECORD_REASON and normalised_criterion(str(box["text"])) in earlier_met
+    return normalised_criterion(str(box["text"])) in ticked_by_engine
 
 
 def _apply_line_edits(markdown: str, tick_indices: set[int], untick_indices: set[int]) -> str:
@@ -55,13 +51,13 @@ def _match_line_indices(texts: list[str], candidates: list[dict[str, Any]]) -> s
 def sync_checkbox_lines(
     fresh_body: str,
     evaluated: list[dict[str, Any]],
-    earlier_met: Mapping[str, Iterable[str]],
+    ticked_by_engine: Collection[str],
     comment_id: str | None = None,
 ) -> str | None:
     source = "body" if comment_id is None else "comment"
     scoped = [b for b in evaluated if b["source"] == source and b["comment_id"] == comment_id]
-    to_tick = [b["text"] for b in scoped if not b["was_checked"] and b["met"]]
-    to_untick = [b["text"] for b in scoped if should_untick_box(b, earlier_met)]
+    to_tick = [b["text"] for b in scoped if b["met"] and not b["was_checked"]]
+    to_untick = [b["text"] for b in scoped if is_stale_engine_tick(b, ticked_by_engine)]
     if not to_tick and not to_untick:
         return fresh_body
     fresh_boxes = parse_checkboxes(fresh_body, source, comment_id)
@@ -74,10 +70,9 @@ def sync_checkbox_lines(
     return _apply_line_edits(fresh_body, tick_indices, untick_indices)
 
 
-def rollback_new_ticks(adapter: GitHubAdapter, issue_number: int, edit_log: CheckboxEditLog) -> None:
-    if not edit_log.has_new_ticks:
-        return
-    if edit_log.original_issue_body is not None:
-        adapter.gh(["issue", "edit", str(issue_number), "--body", edit_log.original_issue_body])
-    for cid, original_body in edit_log.original_comment_bodies.items():
-        adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={original_body}"])
+def rollback_checkbox_edits(adapter: GitHubAdapter, issue_number: int, edit_log: CheckboxEditLog) -> None:
+    # why: a tick without its resolution comment has no proof, and an untick without it reads as a person's untick
+    if edit_log.issue_body_before_edit is not None:
+        adapter.gh(["issue", "edit", str(issue_number), "--body", edit_log.issue_body_before_edit])
+    for cid, body_before_edit in edit_log.comment_bodies_before_edit.items():
+        adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={body_before_edit}"])

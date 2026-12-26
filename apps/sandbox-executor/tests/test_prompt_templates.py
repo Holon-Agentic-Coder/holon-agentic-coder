@@ -584,7 +584,8 @@ def test_targeted_executor_prompt_replaces_a_paragraph_that_asks_for_the_full_su
 
     rewritten_plan = f"{TARGETED_PLAN}\n## Step 2\n\n1. {TARGETED_VERIFICATION_STEP}\n"
     assert prompt.startswith(
-        f"# Run the full suite for P-1-test\n\nImplement the plan in {repo_dir}.\n\n  {TARGETED_VERIFICATION_STEP}\n\n"
+        f"# Run the full suite for P-1-test\n\nImplement the plan in {repo_dir}.\n\n"
+        f"  {TARGETED_VERIFICATION_STEP} Never background it.\n\n"
         f"{rewritten_plan}\n\n\nTargeted tests for this plan"
     )
     assert prompt.count("uv run task test") == 0
@@ -731,12 +732,13 @@ Closing paragraph that mentions nothing.
 """
 
 
-def test_a_wrapped_numbered_step_and_a_bullet_are_replaced_as_whole_blocks() -> None:
+def test_a_wrapped_numbered_step_and_a_bullet_replace_only_full_suite_sentences() -> None:
     rewritten = replace_full_suite_steps(_WRAPPED_TEMPLATE, "Run only the targeted tests.")
 
     assert rewritten == (
-        "Directives:\n\n1. Implement the plan.\n2. Do not summarise.\n3. Run only the targeted tests.\n"
-        "4. Record every run.\n\n- Keep the lint clean.\n- Run only the targeted tests.\n\n"
+        "Directives:\n\n1. Implement the plan.\n2. Do not summarise.\n"
+        "3. Run only the targeted tests. Never background\n   a command.\n"
+        "4. Record every run.\n\n- Keep the lint clean.\n- Run only the targeted tests. It must pass.\n\n"
         "Closing paragraph that mentions nothing.\n"
     )
 
@@ -808,9 +810,9 @@ def test_a_placeholder_line_is_never_part_of_a_replaced_block(text: str, rewritt
         ),
         ("Verify:\n~~~bash\n# every test\n```\nuv run task test\n~~~\n# End\n", "targeted\n# End\n"),
         ("1. Verify:\n   # all of it\n   uv run task test\n2. Record.\n", "1. targeted\n2. Record.\n"),
-        ("- Close issue\n  #42 and run the full suite.\n- Last\n", "- targeted\n- Last\n"),
-        ("- Close issue\n#42 and run the full suite.\n- Last\n", "- targeted\n- Last\n"),
-        ("Close issue\n####### and run the full suite.\n", "targeted\n"),
+        ("- Close issue\n  #42 and run the full suite.\n- Last\n", "- Close issue\n  #42. targeted\n- Last\n"),
+        ("- Close issue\n#42 and run the full suite.\n- Last\n", "- Close issue\n#42. targeted\n- Last\n"),
+        ("Close issue\n####### and run the full suite.\n", "Close issue\n#######. targeted\n"),
     ],
 )
 def test_a_hash_line_that_is_no_heading_stays_in_its_block(text: str, rewritten: str) -> None:

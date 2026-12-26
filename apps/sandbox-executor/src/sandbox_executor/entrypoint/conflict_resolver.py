@@ -32,7 +32,6 @@ from sandbox_executor.turns import TurnResult, run_turn
 TEMPLATE_PATH = os.path.join("holon-config", "prompts", "conflict_resolver.template.md")
 DECISION_PATH = os.path.join(".holon", "conflict-resolver", "decision.txt")
 TEXT_MAX_CHARS = 20_000
-_VERIFICATION_STEP = "targeted_verification_step"
 _FALLBACK_TEMPLATE = (
     "Resolve every conflict marker in only these files, keeping both sides' behaviour, without any git write; "
     "run lint and tests in the foreground; write `CANNOT_DECIDE: <reason>` to `{decision_file}` if the sides are "
@@ -135,8 +134,7 @@ def build_prompt(repo_dir: str, request: ResolverInput, decision_file: str) -> s
     if request.targeted_tests:
         # why: the template file stays as it is; the full-suite step is replaced before any value is filled in.
         verification_step = targeted_verification_step(repo_dir, request.paths)
-        template = replace_full_suite_steps(template, "{" + _VERIFICATION_STEP + "}")
-        values[_VERIFICATION_STEP] = verification_step
+        template = replace_full_suite_steps(template, verification_step)
         values["plan_content"] = replace_full_suite_steps(values["plan_content"], verification_step)
     return render_placeholders(template, values)
 

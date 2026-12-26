@@ -84,3 +84,43 @@ def test_apply_planner_test_mode_removes_full_suite_instructions_in_targeted_mod
     assert "full suite" not in flat
     assert "merge-request ci runs every test" in flat
     assert "uv run pytest <paths>" in flat
+    assert "typical children are `git`, `uv run pytest`, `pytest` and the agent runners." in flat
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "1. Add the flag to src/a.py and then run uv run task test.\n",
+            "1. Add the flag to src/a.py. TARGETED\n",
+        ),
+        (
+            "1. Make the review stage never run the full suite when the selection is empty.\n",
+            "1. Make the review stage never run the full suite when the selection is empty.\n",
+        ),
+        ("1. Run `uv run pytest`.\n", "1. TARGETED\n"),
+        ("1. Run uv run pytest -q.\n", "1. TARGETED\n"),
+        ("1. Run `task test`.\n", "1. TARGETED\n"),
+        ("1. Run all tests.\n", "1. TARGETED\n"),
+        (
+            "1. Update `src/a.py`; then run `task test`.\n",
+            "1. Update `src/a.py`. TARGETED\n",
+        ),
+        (
+            "1. Run `uv run pytest apps/sandbox-executor/tests/test_a.py`.\n",
+            "1. Run `uv run pytest apps/sandbox-executor/tests/test_a.py`.\n",
+        ),
+        (
+            "1. Run `uv run pytest -m 'not integration_test' tests/test_a.py`.\n",
+            "1. Run `uv run pytest -m 'not integration_test' tests/test_a.py`.\n",
+        ),
+        (
+            "1. Edit `src/a.py`. Run all tests. Commit the result.\n",
+            "1. Edit `src/a.py`. TARGETED Commit the result.\n",
+        ),
+    ],
+)
+def test_surgical_full_suite_rewrite_handles_all_counterexamples(source: str, expected: str) -> None:
+    from sandbox_executor.entrypoint.targeted_test_mode import replace_full_suite_steps
+
+    assert replace_full_suite_steps(source, "TARGETED") == expected

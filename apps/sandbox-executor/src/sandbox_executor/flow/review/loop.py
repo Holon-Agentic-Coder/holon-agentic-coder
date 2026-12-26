@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 # why: only explicit sandbox signals (agent_defaults.SANDBOX_GUARD_VARS) count; the USER=holon heuristic is not trusted.
+from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY
 from sandbox_executor.agent_defaults import harness_detection_disabled
 from sandbox_executor.budgets import load_budgets
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
@@ -20,7 +21,13 @@ from sandbox_executor.flow.github.adapter import (
 )
 from sandbox_executor.flow.github.ci_wait import CiWaitResult, is_pending_only, settle_pending_ci
 from sandbox_executor.flow.github.forge import GitForge
-from sandbox_executor.flow.review import budget_window, carried_findings, ledger_commit
+from sandbox_executor.flow.review import (
+    acceptance_check,
+    acceptance_resume,
+    budget_window,
+    carried_findings,
+    ledger_commit,
+)
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.head_test_evidence import _CI_WAIT_EXHAUSTED_KEY
 from sandbox_executor.flow.review.local_tests import _ReviewTestGate
@@ -34,7 +41,7 @@ from sandbox_executor.flow.review.loop_iteration import (
     _run_carried_pre_pass,
     _run_iteration_loop,
 )
-from sandbox_executor.flow.review.loop_runtime import _build_ci_seams, _LoopRuntime
+from sandbox_executor.flow.review.loop_runtime import _build_ci_seams, _LoopRuntime, _merged_pr_result
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record as _build_iteration_action_record
 from sandbox_executor.flow.review.loop_runtime import _ConsensusMetadata as _ConsensusMetadata
 from sandbox_executor.flow.review.loop_runtime import _LoopResultInputs as _LoopResultInputs
@@ -142,51 +149,6 @@ def _probe_merged_pr(github: GitForge, branch: str) -> tuple[bool, int | None]:
     return False, None
 
 
-def _merged_pr_result(
-    review_target: str, iteration: int, last_label: int, pr_number: int | None, passes: int = 0
-) -> dict[str, Any]:
-    return {
-        "target": review_target,
-        "approved": True,
-        "merged": True,
-        "ready_for_maintainer_merge": False,
-        "consensus": {
-            "approved": True,
-            "score": 1.0,
-            "iterations": iteration,
-            "passes": passes,
-            "max_review_iterations": last_label,
-            "status": "merged",
-        },
-        "halted_for_human": False,
-        "human_merge_gate_enforced": False,
-        "mergeability": {
-            "mergeable": "UNKNOWN",
-            "merge_state_status": "UNKNOWN",
-            "is_dirty": False,
-            "source": "github_cli",
-            "pr_number": pr_number,
-            "pr_state": "MERGED",
-        },
-        "ci_checks": {},
-        "trailers": "",
-        "total_iterations": iteration,
-        "max_iterations": last_label,
-        "findings": [],
-        "severity": "clean",
-        "reviewers": [],
-        "posting": {"skipped": True, "reason": "pr_already_merged"},
-        "pr": {
-            "success": True,
-            "skipped": True,
-            "action": "merged",
-            "reason": "pr_already_merged",
-            "pr_number": pr_number,
-            "state": "MERGED",
-        },
-    }
-
-
 def _merged_pr_after_prepare(
     rt: _LoopRuntime, state: _ReviewLoopState, refused: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -217,6 +179,7 @@ def run_review_loop(  # noqa: PLR0913
     *,
     run_ensemble_fn: Callable[..., list[ReviewerResult]] | None = None,
     run_resolver_fn: Callable[..., Any] | None = None,
+    run_acceptance_check_fn: Callable[..., dict[str, Any]] | None = None,
     skip_post: bool = False,
     defer_ci_settle: bool = False,
     first_iteration: int = 1,
@@ -237,6 +200,9 @@ def run_review_loop(  # noqa: PLR0913
     state = _ReviewLoopState.create(
         first_iteration, budget, tests_failed, review_target=review_target, target_branch=target_branch
     )
+    prior_record = acceptance_check.review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
+    if isinstance(prior_record, dict):
+        state.acceptance_record = dict(prior_record)
     exec_file = ledger_file or os.path.join(repo_dir, "holon-knowledge", "ledger", "executions.jsonl")
     ci_seams = _pending_ci_settling_seams(
         _build_ci_seams(
@@ -280,6 +246,7 @@ def run_review_loop(  # noqa: PLR0913
         skip_post,
         auto_pr,
         reviewer_concurrency,
+        run_acceptance_check_fn=run_acceptance_check_fn,
     )
     refused = _prepare_target_and_pr(rt, state)
     if (merged_res := _merged_pr_after_prepare(rt, state, refused)) is not None:
@@ -288,6 +255,9 @@ def run_review_loop(  # noqa: PLR0913
         return refused
     if (stall_refusal := _stall_retry_refusal(context, rt.repo_dir, state)) is not None:
         return stall_refusal
+    if (standalone := acceptance_resume.resume_from_runtime(rt)) is not None:
+        return standalone
+    acceptance_check.drop_stale_unmet(state)
     _run_carried_pre_pass(rt, state)
     if (merged_exit := _run_iteration_loop(rt, state)) is not None:
         iteration, passes, pr_number = merged_exit
@@ -308,14 +278,20 @@ def _review_window(context: FlowContext) -> tuple[int, int]:
     return done + 1, context.max_review_iterations - done
 
 
-def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = None) -> dict[str, Any]:
+def _run_engine_review_loop(
+    context: FlowContext, *, github: GitForge | None = None, run_acceptance_check_fn: Callable[..., Any] | None = None
+) -> dict[str, Any]:
     budget_window._prepare_approved_resume_window(context)
     first_label, remaining = _review_window(context)
+    review_target, _, resolved_github = _resolve_loop_github_and_target(context, context.execution_branch, github)
+    if (
+        standalone := acceptance_resume.resume_engine_loop(
+            context, review_target, resolved_github, run_acceptance_check_fn, remaining <= 0
+        )
+    ) is not None:
+        return standalone
     if remaining <= 0:
         if not context.dry_run:
-            review_target, _, resolved_github = _resolve_loop_github_and_target(
-                context, context.execution_branch, github
-            )
             is_merged, pr_number = _probe_merged_pr(resolved_github, review_target)
             if is_merged:
                 context.log(f"[Review Loop] PR for '{review_target}' is already merged; finishing review loop cleanly.")
@@ -327,7 +303,16 @@ def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = N
         done = first_label - 1
         err = f"the review iteration budget ({context.max_review_iterations}) is exhausted after {done} iteration(s)."
         context.log(f"[Review Loop] Not dispatching: {err}")
-        consensus = {"approved": False, "score": 0.0, "iterations": done, "passes": 0, "status": "failed"}
+        consensus: dict[str, Any] = {
+            "approved": False,
+            "score": 0.0,
+            "iterations": done,
+            "passes": 0,
+            "status": "failed",
+        }
+        prior_record = acceptance_check.review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
+        if isinstance(prior_record, dict):
+            consensus[ACCEPTANCE_RECORD_KEY] = dict(prior_record)
         return {"consensus": consensus, "total_iterations": done, "error": err, "accounting": accounting_of(context)}
     loop_res = run_review_loop(
         context=context,
@@ -338,6 +323,7 @@ def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = N
         first_iteration=first_label,
         github=github,
         reviewer_concurrency=resolve_reviewer_concurrency(context),
+        run_acceptance_check_fn=run_acceptance_check_fn,
     )
     budget_window._record_engine_loop_iterations(context, loop_res)
     if "open_findings" in loop_res:

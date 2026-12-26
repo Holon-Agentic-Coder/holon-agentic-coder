@@ -65,6 +65,7 @@ class PlanContext:
     plan_md_rel: str
     plan_md_path: str
     ledger_revision: int = 1
+    targeted_tests: bool = False
 
 
 # why: one pass, so a value is never rescanned and braces inside it are never re-expanded

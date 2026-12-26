@@ -73,7 +73,7 @@ into their immediate parent. If the step is small, not risky you can propose an 
   list the child processes affected and carry a test that runs one of them under the new environment.
 - The plan lists those child processes and names that test in the step that makes the change; a plan step that changes
   such an environment without both is incomplete.
-- Typical children are `git`, `uv run task test`, `pytest` and the agent runners.
+- Typical children are `git`, `uv run pytest`, `pytest` and the agent runners.
 
 You will be eliminated from the selection process if you:
 

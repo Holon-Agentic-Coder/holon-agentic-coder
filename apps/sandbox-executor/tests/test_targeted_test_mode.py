@@ -98,7 +98,7 @@ def test_dispatch_with_both_switches_off_passes_the_given_arguments(role: str) -
         ("executor", ["--targeted-execute-tests"]),
         ("review-loop", ["--targeted-review-tests"]),
         ("intent-creator", []),
-        ("planner", []),
+        ("planner", ["--targeted-execute-tests"]),
         ("conflict-resolver", []),
     ],
 )
@@ -117,12 +117,21 @@ def test_executor_role_does_not_receive_the_review_switch_and_the_reverse() -> N
 
 
 def test_role_parsers_accept_exactly_the_flag_text_the_dispatcher_emits() -> None:
+    planner_flag, planner_switch = flow_dispatch._TARGETED_TEST_FLAGS["planner"]
     executor_flag, executor_switch = flow_dispatch._TARGETED_TEST_FLAGS["executor"]
     review_flag, review_switch = flow_dispatch._TARGETED_TEST_FLAGS["review-loop"]
 
-    assert set(flow_dispatch._TARGETED_TEST_FLAGS) == {"executor", "review-loop"}
-    assert (executor_flag, review_flag) == (TARGETED_EXECUTE_TESTS_FLAG, TARGETED_REVIEW_TESTS_FLAG)
-    assert (executor_switch, review_switch) == ("targeted_execute_tests", "targeted_review_tests")
+    assert set(flow_dispatch._TARGETED_TEST_FLAGS) == {"planner", "executor", "review-loop"}
+    assert (planner_flag, executor_flag, review_flag) == (
+        TARGETED_EXECUTE_TESTS_FLAG,
+        TARGETED_EXECUTE_TESTS_FLAG,
+        TARGETED_REVIEW_TESTS_FLAG,
+    )
+    assert (planner_switch, executor_switch, review_switch) == (
+        "targeted_execute_tests",
+        "targeted_execute_tests",
+        "targeted_review_tests",
+    )
     assert ExecutionArgs.from_argv(["executor", "plan/_", "codex", "m", executor_flag]).targeted_execute_tests is True
     assert build_parser().parse_args(["target", "codex", "m", review_flag]).targeted_review_tests is True
 

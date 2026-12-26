@@ -1,19 +1,25 @@
 from __future__ import annotations
 
-import glob
 import logging
 import os
 import posixpath
 import re
-import shutil
 import subprocess
-import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
+from sandbox_executor.entrypoint.base_snapshot import (
+    BaseSnapshot as BaseSnapshot,
+)
+from sandbox_executor.entrypoint.base_snapshot import (
+    _extract_snapshot as _extract_snapshot,
+)
+from sandbox_executor.entrypoint.base_snapshot import (
+    _merge_base as _merge_base,
+)
 from sandbox_executor.entrypoint.review_failure_detail import with_short_summary
 from sandbox_executor.entrypoint.test_failure_record import (
     IDENTITY_PREFIXES,
@@ -65,6 +71,7 @@ class RerunResult:
     exit_code: int = 0
     seconds: float | None = field(default=None, compare=False)
     cwd: str = field(default="", compare=False)
+    root: str = field(default="", compare=False)
 
 
 NOT_RUN = RerunResult(passed=False, ran=False)
@@ -174,14 +181,6 @@ def run_failing_ids(
     return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds, cwd)
 
 
-def _merge_base(workspace: str, target_ref: str) -> str | None:
-    for ref in (f"origin/{target_ref}", target_ref):
-        result = run_git(["merge-base", "HEAD", ref], cwd=workspace, check=False)
-        if result.returncode == 0 and result.stdout.strip():
-            return result.stdout.strip()
-    return None
-
-
 def file_of_test_node(node_id: str) -> str | None:
     if "::" not in node_id:
         return None
@@ -274,48 +273,3 @@ def pre_existing_untouched(
     diagnosis: Diagnosis | None,
 ) -> bool:
     return pre_existing_refusal_reason(workspace, target_ref, classification, failing_ids, diagnosis) is None
-
-
-def _extract_snapshot(workspace: str, commit: str, root: str) -> bool:
-    archive_dir = tempfile.mkdtemp(prefix="holon-test-base-archive-")
-    tar_path = os.path.join(archive_dir, "base.tar")
-    try:
-        # why: a streamed archive cannot be retried after a failed object read; a file archive is rewritten by a retry
-        archive_command = ["archive", "--format=tar", "-o", tar_path, commit]
-        archived = run_git(archive_command, cwd=workspace, check=False, timeout=None)
-        if archived.returncode != 0:
-            logger.warning("Baseline snapshot of %s could not be archived: %s", commit, archived.stderr.strip())
-            return False
-        with tarfile.open(tar_path) as archive:
-            archive.extractall(root, filter="data")
-        return True
-    finally:
-        shutil.rmtree(archive_dir, ignore_errors=True)
-
-
-class BaseSnapshot:
-    def __init__(self, workspace: str, target_ref: str, session: SessionRun = run_in_process_group) -> None:
-        self.workspace = workspace
-        self.target_ref = target_ref
-        self._session = session
-
-    def environment(self, root: str) -> dict[str, str]:
-        env = dict(os.environ)
-        env.setdefault("UV_PROJECT_ENVIRONMENT", os.path.join(self.workspace, ".venv"))
-        env["PYTHONPATH"] = os.pathsep.join(sorted(glob.glob(os.path.join(root, "apps", "*", "src"))))
-        return env
-
-    def __call__(self, failing_ids: tuple[str, ...]) -> RerunResult:
-        commit = _merge_base(self.workspace, self.target_ref)
-        if commit is None:
-            return NOT_RUN
-        root = tempfile.mkdtemp(prefix="holon-test-base-")
-        try:
-            if not _extract_snapshot(self.workspace, commit, root):
-                return NOT_RUN
-            return run_failing_ids(failing_ids, self.environment(root), root, self._session)
-        except Exception as exc:
-            logger.warning("Baseline failing-id rerun for %s failed (%s)", self.target_ref, type(exc).__name__)
-            return NOT_RUN
-        finally:
-            shutil.rmtree(root, ignore_errors=True)

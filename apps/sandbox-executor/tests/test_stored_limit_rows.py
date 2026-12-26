@@ -101,7 +101,4 @@ def test_stored_ledger_classification_diff_names_every_changed_row() -> None:
             f"unexpected row transitioned infra->delivery: {execution_id}: {excerpt}"
         )
 
-    for execution_id, _before, _after, excerpt in changed_to_infra:
-        assert execution_id in _REAL_STORED_LIMIT_ROWS or is_infrastructure_failure(
-            {"execution_id": execution_id, "summary": excerpt}
-        )
+    assert changed_to_infra == [], f"unexpected rows transitioned delivery->infra: {changed_to_infra}"

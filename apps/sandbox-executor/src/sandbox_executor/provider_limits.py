@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import enum
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -58,6 +59,7 @@ _ACCOUNT_WORDING = (
 _STANDALONE_RESET_LINE_RE = re.compile(r"^\s*(?:resets?|retry[-_\s]?after|try\s+again|available)\b", re.IGNORECASE)
 _AGY_ERROR_PREFIX = "AGY_ERROR:"
 _INDIVIDUAL_QUOTA_PREFIX = "error: individual quota reached"
+_JSON_ERROR_KEYS = ("short_error", "error", "message", "status", "detail", "reason", "type", "code", "error_code")
 # why: single-quote delimiters exclude apostrophes between word chars so contractions like You've or org's stay intact.
 _QUOTED_SPAN_RE = re.compile(
     r'"[^"\n]*"'
@@ -124,6 +126,52 @@ def strip_quoted_spans(text: str) -> str:
     return _QUOTED_SPAN_RE.sub("", text)
 
 
+def _extract_json_error_fields(payload: dict[str, object]) -> list[str]:
+    parts: list[str] = []
+    for key in _JSON_ERROR_KEYS:
+        value = payload.get(key)
+        if isinstance(value, dict):
+            parts.extend(_extract_json_error_fields(value))
+        elif isinstance(value, str) and value.strip():
+            stripped = value.strip()
+            if key in ("code", "error_code"):
+                parts.append(f"code {stripped}")
+            elif key == "status" and stripped.isdigit():
+                parts.append(f"status {stripped}")
+            else:
+                parts.append(strip_quoted_spans(value))
+        elif isinstance(value, int) and not isinstance(value, bool):
+            if key in ("code", "error_code"):
+                parts.append(f"code {value}")
+            elif key == "status":
+                parts.append(f"status {value}")
+    return parts
+
+
+def _prepare_error_line(line: str) -> str:
+    brace_idx = line.find("{")
+    if brace_idx != -1:
+        candidate = line[brace_idx:].strip()
+        if candidate.endswith("}"):
+            try:
+                payload = json.loads(candidate)
+            except json.JSONDecodeError:
+                payload = None
+            if isinstance(payload, dict):
+                prefix = strip_quoted_spans(line[:brace_idx]).strip()
+                fields = _extract_json_error_fields(payload)
+                return " ".join(part for part in (prefix, *fields) if part)
+        if line.lstrip().startswith(_AGY_ERROR_PREFIX):
+            return line
+    return strip_quoted_spans(line)
+
+
+def _prepare_error_text(text: str) -> str:
+    if not text:
+        return ""
+    return "\n".join(_prepare_error_line(line) for line in text.splitlines())
+
+
 def limit_stop_of_turn(
     exit_code: int | None,
     error_text: str,
@@ -135,12 +183,12 @@ def limit_stop_of_turn(
     if exit_code == 0:
         return None
     if runner_error and runner_error.strip():
-        return limit_stop_in_error_text(strip_quoted_spans(_final_error_block(runner_error)), now)
+        return limit_stop_in_error_text(_prepare_error_text(_final_error_block(runner_error)), now)
     final_error = _final_error_block(error_text)
     if final_error:
-        return limit_stop_in_error_text(strip_quoted_spans(final_error), now)
+        return limit_stop_in_error_text(_prepare_error_text(final_error), now)
     # why: when error_text is empty, only long-established wording on the final reply line counts as a limit stop.
-    return limit_stop_in_error_text(strip_quoted_spans(_last_non_empty_line(reply_text)), now, established_only=True)
+    return limit_stop_in_error_text(_prepare_error_text(_last_non_empty_line(reply_text)), now, established_only=True)
 
 
 def limit_scope_of_probe(
@@ -150,8 +198,8 @@ def limit_scope_of_probe(
     runner_error: str | None = None,
 ) -> LimitScope | None:
     if runner_error and runner_error.strip():
-        return limit_scope_in_text(strip_quoted_spans(_final_error_block(runner_error)))
-    judged = strip_quoted_spans(_final_error_block(output))
+        return limit_scope_in_text(_prepare_error_text(_final_error_block(runner_error)))
+    judged = _prepare_error_text(_final_error_block(output))
     if exit_code == 0:
         return limit_scope_in_text(judged, established_only=True)
     return limit_scope_in_text(judged)

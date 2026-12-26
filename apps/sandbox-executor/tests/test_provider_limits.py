@@ -305,7 +305,7 @@ def test_the_classifier_imports_only_the_standard_library():
     for module, allowed in (
         (
             provider_limits,
-            {"__future__", "enum", "re", "dataclasses", "datetime", "sandbox_executor.provider_reset_time"},
+            {"__future__", "enum", "json", "re", "dataclasses", "datetime", "sandbox_executor.provider_reset_time"},
         ),
         (provider_reset_time, {"__future__", "re", "dataclasses", "datetime", "zoneinfo"}),
     ):

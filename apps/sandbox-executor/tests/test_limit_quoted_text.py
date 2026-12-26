@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sandbox_executor.calibration_rows import is_infrastructure_failure
@@ -231,3 +231,30 @@ def test_launch_step_down_ignores_quoted_account_limit_in_output_excerpt() -> No
         named_reset=datetime(2026, 12, 1, 3, 5, tzinfo=UTC),
     )
     assert limit_scope_of_probe(result.exit_code, result.output_excerpt) is None
+
+
+def test_json_error_lines_and_agy_json_errors_remain_recognised() -> None:
+    agy_json = (
+        'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. '
+        'Resets in 28m42s.","status":"RESOURCE_EXHAUSTED","error_code":429}'
+    )
+    verdict = limit_stop_of_turn(1, agy_json, "", NOW)
+    assert verdict == LimitVerdict(LimitScope.ACCOUNT, NOW + timedelta(minutes=28, seconds=42))
+    assert limit_scope_of_probe(1, agy_json) is LimitScope.ACCOUNT
+
+    raw_json = '{"error":"RESOURCE_EXHAUSTED","error_code":429}'
+    assert limit_stop_of_turn(1, raw_json, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+    assert limit_scope_of_probe(1, raw_json) is LimitScope.UNNAMED
+
+    api_json = (
+        'API Error: 429 {"type":"error","error":{"type":"rate_limit_error",'
+        '"message":"Your credit balance is too low to access the Anthropic API"}}'
+    )
+    assert limit_stop_of_turn(1, api_json, "", NOW) == LimitVerdict(LimitScope.ACCOUNT)
+    assert limit_scope_of_probe(1, api_json) is LimitScope.ACCOUNT
+
+
+def test_quoted_json_error_in_assertion_output_is_not_a_limit() -> None:
+    quoted = 'AssertionError: expected \'{"error":"RESOURCE_EXHAUSTED","error_code":429}\' got None'
+    assert limit_stop_of_turn(1, quoted, "", NOW) is None
+    assert limit_scope_of_probe(1, quoted) is None

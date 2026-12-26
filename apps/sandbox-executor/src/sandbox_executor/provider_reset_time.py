@@ -109,16 +109,20 @@ _LOWERCASE_ZONE_ABBREVS = tuple(
     )
 )
 _LOWERCASE_ABBREV_PATTERN = "|".join(_LOWERCASE_ZONE_ABBREVS)
-_NUMERIC_OFFSET_PATTERN = r"[+-]\d{2}:?\d{2}(?!\d)"
-_NUMERIC_OFFSET_RE = re.compile(r"^(?:(?:UTC|GMT))?(?P<sign>[+-])(?P<hours>\d{2}):?(?P<minutes>\d{2})$", re.IGNORECASE)
+_LOG_LEVEL_TOKENS = frozenset({"DEBUG", "INFO", "WARN", "ERROR", "FATAL", "TRACE"})
+_NUMERIC_OFFSET_PATTERN = r"(?:(?i:UTC|GMT))?[+-]\d+(?::\d+)?(?![A-Za-z0-9_])"
+_NUMERIC_OFFSET_RE = re.compile(
+    r"^(?:UTC|GMT)?([+-])(?:(\d{2})(\d{2})|(\d{1,2})(?::(\d{2}))?)$",
+    re.IGNORECASE,
+)
 _PAREN_ZONE_PATTERN = r"[A-Za-z+-][A-Za-z0-9_/:+ -]*?"
 # why: inline (?-i:...) restricts bare zones to offsets, IANA names, Title-Case Time names, or allow-listed abbrevs.
 _BARE_ZONE_PATTERN = (
     rf"(?:{_NUMERIC_OFFSET_PATTERN}"
     r"|(?-i:[A-Z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+)"
     r"|(?-i:[A-Z][A-Za-z]+(?:[ \t]+[A-Z][A-Za-z]+){0,4}[ \t]+Time(?![A-Za-z0-9_]))"
-    r"|(?-i:[A-Z]{2,5}(?![A-Za-z0-9_]))"
-    rf"|(?-i:(?:{_LOWERCASE_ABBREV_PATTERN})(?![A-Za-z0-9_])))"
+    r"|(?-i:[A-Z]{2,5}(?![A-Za-z0-9_+-]))"
+    rf"|(?-i:(?:{_LOWERCASE_ABBREV_PATTERN})(?![A-Za-z0-9_+-])))"
 )
 _ZONE_SUFFIX_PATTERN = (
     rf"(?:[ \t]*\((?P<paren_zone>{_PAREN_ZONE_PATTERN})\)"
@@ -156,13 +160,13 @@ def parse_reset_time_detail(text: str, now: datetime) -> ResetTime:
     iso_reset = _iso_reset(text, now)
     if iso_reset.reset_at is not None and iso_reset.reset_at >= now:
         return iso_reset
-    if iso_reset.unknown_zone is not None:
-        return iso_reset
     clock_reset = _clock_reset(text, now)
     if clock_reset.reset_at is not None and clock_reset.reset_at >= now:
         return clock_reset
     if clock_reset.unknown_zone is not None:
         return clock_reset
+    if iso_reset.unknown_zone is not None:
+        return iso_reset
     return ResetTime()
 
 
@@ -186,18 +190,25 @@ def _relative_reset(text: str, now: datetime) -> datetime | None:
 
 
 def _iso_reset(text: str, now: datetime) -> ResetTime:
+    first_unknown: str | None = None
     for match in _ISO_RE.finditer(text):
         try:
             naive = datetime.fromisoformat(match.group("iso"))
         except ValueError:
             continue
-        zone_name = match.group("embedded_tz") or match.group("paren_zone") or match.group("bare_zone")
+        bare_zone = match.group("bare_zone")
+        if bare_zone in _LOG_LEVEL_TOKENS:
+            bare_zone = None
+        zone_name = match.group("embedded_tz") or match.group("paren_zone") or bare_zone
         resolved_zone, unknown_zone = _resolve_zone(zone_name)
         if resolved_zone is None:
-            return ResetTime(unknown_zone=unknown_zone)
+            first_unknown = first_unknown or unknown_zone
+            continue
         parsed = naive.replace(tzinfo=resolved_zone).astimezone(UTC)
         if parsed > now:
             return ResetTime(reset_at=parsed)
+    if first_unknown is not None:
+        return ResetTime(unknown_zone=first_unknown)
     return ResetTime()
 
 
@@ -205,12 +216,13 @@ def _parse_numeric_offset(zone: str) -> tzinfo | None:
     match = _NUMERIC_OFFSET_RE.match(zone)
     if not match:
         return None
-    hours = int(match.group("hours"))
-    minutes = int(match.group("minutes"))
+    sign = match.group(1)
+    hours = int(match.group(2) or match.group(4))
+    minutes = int(match.group(3) or match.group(5) or 0)
     if hours > 23 or minutes > 59:
         return None
     delta = timedelta(hours=hours, minutes=minutes)
-    return timezone(-delta if match.group("sign") == "-" else delta)
+    return timezone(-delta if sign == "-" else delta)
 
 
 def _resolve_zone(zone: str | None) -> tuple[tzinfo | None, str | None]:

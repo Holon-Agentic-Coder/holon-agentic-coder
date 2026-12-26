@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
 from typing import Any
 
 from sandbox_executor.acceptance_contract import (
@@ -16,18 +14,31 @@ from sandbox_executor.acceptance_contract import (
     parse_slice_reference,
 )
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.criterion_evidence import (
+    deleted_or_renamed_at_head as deleted_or_renamed_at_head,
+)
+from sandbox_executor.flow.criterion_evidence import (
+    exists_at_head as exists_at_head,
+)
+from sandbox_executor.flow.criterion_evidence import (
+    is_plain_repository_path as is_plain_repository_path,
+)
+from sandbox_executor.flow.criterion_evidence import (
+    resolves_to_source_code_name as resolves_to_source_code_name,
+)
+from sandbox_executor.flow.criterion_evidence import (
+    test_exists_at_head as test_exists_at_head,
+)
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
 from sandbox_executor.flow.issue_criteria import asked_criteria, collect_issue_boxes, intent_criteria
 from sandbox_executor.flow.review.acceptance_check import record_head_covers
-from sandbox_executor.git_repository import GitCommandError, GitRepository
+from sandbox_executor.flow.review.acceptance_gate_rules import NO_RECORD_REASON as NO_RECORD_REASON
 
-NO_RECORD_REASON = "no acceptance check verdict covers this head"
 ACCEPTANCE_CHECK_RECORD_MISSING = "acceptance_check_record_missing"
 ACCEPTANCE_CRITERIA_NOT_PARSED = "acceptance_criteria_not_parsed"
 _NO_RECORD_CAUSE = "the review loop recorded no acceptance check"
 _DEFAULT_SLICE_OWNER = "holon-agentic-coder"
-_SOURCE_GLOBS = ("*.py", "*.rs", "*.ts", "*.tsx", "*.js", "*.jsx", "*.go", "*.java", "*.kt", "*.c", "*.cpp", "*.h")
 
 
 @dataclass(frozen=True)
@@ -69,60 +80,6 @@ def recorded_verdicts(context: FlowContext, repo_dir: str, head_sha: str, asked:
     if isinstance(verdicts, AcceptanceReplyFailure):
         return RecordedVerdicts(missing_cause=verdicts.cause)
     return RecordedVerdicts(by_criterion={normalised_criterion(v.criterion): v for v in verdicts})
-
-
-def is_plain_repository_path(path: str) -> bool:
-    if not path or path.startswith(("-", "/")) or "\\" in path:
-        return False
-    return ".." not in PurePosixPath(path).parts
-
-
-def exists_at_head(repo_dir: str, head_sha: str, path: str) -> bool:
-    if not head_sha or head_sha.startswith("-") or not is_plain_repository_path(path):
-        return False
-    try:
-        listed = GitRepository(repo_dir).run(["cat-file", "-e", f"{head_sha}:{path}"], check=False)
-    except (OSError, GitCommandError):
-        return False
-    return listed.returncode == 0
-
-
-def deleted_or_renamed_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...]:
-    if not head_sha or head_sha.startswith("-") or not base_branch:
-        return ()
-    repo = GitRepository(repo_dir)
-    for base_ref in (f"origin/{base_branch}", base_branch):
-        try:
-            proc = repo.run(["diff", "--name-status", "--diff-filter=DR", f"{base_ref}...{head_sha}"], check=False)
-        except (OSError, GitCommandError):
-            return ()
-        if proc.returncode == 0:
-            paths: list[str] = []
-            for line in proc.stdout.splitlines():
-                parts = line.split("\t")
-                if len(parts) >= 2:
-                    paths.extend(p.strip() for p in parts[1:] if p.strip())
-            return tuple(dict.fromkeys(paths))
-    return ()
-
-
-def resolves_to_source_code_name(repo_dir: str, head_sha: str, token: str) -> bool:
-    if not head_sha or head_sha.startswith("-"):
-        return False
-    left, dot, right = token.partition(".")
-    if not dot or not left.isidentifier() or not right.isidentifier():
-        return False
-    try:
-        proc = GitRepository(repo_dir).run(
-            ["grep", "-F", "-h", token, head_sha, "--", *_SOURCE_GLOBS],
-            check=False,
-        )
-    except (OSError, GitCommandError):
-        return False
-    if proc.returncode != 0:
-        return False
-    unquoted = re.compile(rf"(?<![\w\"'/`]){re.escape(left)}\.{re.escape(right)}(?![\w\"'/])")
-    return any(unquoted.search(line) is not None for line in proc.stdout.splitlines())
 
 
 def _slice_repo_slug(repo_dir: str, owner: str | None, repo: str | None) -> str | None:

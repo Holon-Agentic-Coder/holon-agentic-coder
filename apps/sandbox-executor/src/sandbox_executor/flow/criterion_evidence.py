@@ -223,9 +223,10 @@ def validate_met_evidence(
     path_exists_at_head: Callable[[str], bool],
     test_exists_at_head: Callable[[str], bool],
 ) -> tuple[bool, str]:
-    if not verdict.evidence:
+    items = tuple(dict.fromkeys((*verdict.evidence, *verdict.run_only_paths)))
+    if not items:
         return False, EMPTY_EVIDENCE_REASON
-    for item in verdict.evidence:
+    for item in items:
         if not evidence_item_exists_at_head(
             item,
             changed_paths=changed_paths,

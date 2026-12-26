@@ -270,7 +270,16 @@ def replay_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replay: Replay,
     workspace.mkdir()
     check = RunnerBackedCheck(monkeypatch, tmp_path, replay.unmet, replay.changed_paths, turn)
     resolver = RecordingResolver()
-    result, _ctx = run_loop(workspace, check, LoopSetup(body=replay.issue_body(), resolver=resolver, max_iterations=2))
+    result, _ctx = run_loop(
+        workspace,
+        check,
+        LoopSetup(
+            body=replay.issue_body(),
+            resolver=resolver,
+            max_iterations=2,
+            synthetic_changed_paths=replay.changed_paths,
+        ),
+    )
     return LoopReplay(result["consensus"], resolver, check)
 
 

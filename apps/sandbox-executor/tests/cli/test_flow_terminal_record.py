@@ -64,7 +64,15 @@ def _commit(repo: Path, files: dict[str, str], message: str) -> str:
 
 def _build_repository(repo: Path) -> dict[str, str]:
     _git(repo, "init", "-q", "-b", "main")
-    base = _commit(repo, {"src/feature.py": "x = 1\n", CHECK_SCRIPT: "exit 0\n"}, "base")
+    base = _commit(
+        repo,
+        {
+            "src/feature.py": "x = 1\n",
+            "tests/test_feature.py": "def test_handler():\n    assert True\n",
+            CHECK_SCRIPT: "exit 0\n",
+        },
+        "base",
+    )
     ledger = _commit(repo, {"holon-knowledge/ledger/row.jsonl": "{}\n"}, "ledger")
     _git(repo, "checkout", "-q", base)
     code = _commit(repo, {"src/later.py": "y = 2\n"}, "code")
@@ -410,3 +418,123 @@ def test_slice_parser_and_delivery_cover_all_five_forms_and_require_completed(
 
     not_planned_adapter = GitHubAdapter("/no-repo", run=_run_not_planned, which=lambda _: "/usr/bin/gh")
     assert slice_card_delivers(not_planned_adapter, target, criterion) is False
+
+
+def test_loop_and_terminal_gate_produce_identical_verdicts_at_same_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sandbox_executor.flow.criterion_evidence import AskedIssueState, HeadEvalContext
+    from sandbox_executor.flow.review.acceptance_check import evaluate_record_at_head
+
+    repo = tmp_path / "parity-repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _commit(repo, {"README.md": "base\n"}, "base")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    head = _commit(
+        repo,
+        {
+            "src/feature.py": "x = 1\n",
+            "tests/test_feature.py": "def test_handler():\n    assert True\n",
+        },
+        "feature",
+    )
+    criteria = [
+        "Update `src/feature.py`",
+        "Add `src/missing.py` with the parser",
+        "An interrupted re-run is never recorded as passed by CI",
+        "The card is marked Done only after its tests pass",
+        "On macOS a two hour sleep is recorded with its true length and the tests pass",
+        "Criterion with empty evidence",
+        "Criterion with missing test",
+    ]
+    verdicts = [
+        CriterionVerdict(criteria[0], MET, "done", evidence=("src/feature.py", "tests/test_feature.py::test_handler")),
+        CriterionVerdict(criteria[1], MET, "done", evidence=("src/feature.py",)),
+        CriterionVerdict(criteria[2], NOT_SHOWN_BY_DIFF, "runtime"),
+        CriterionVerdict(criteria[3], NOT_SHOWN_BY_DIFF, "runtime"),
+        CriterionVerdict(criteria[4], NOT_SHOWN_BY_DIFF, "runtime"),
+        CriterionVerdict(criteria[5], MET, "done", evidence=()),
+        CriterionVerdict(criteria[6], MET, "done", evidence=("tests/test_nothing.py::test_nothing",)),
+    ]
+    record = acceptance_record(head, criteria, verdicts)
+    issue_body = "\n".join(f"- [ ] {c}" for c in criteria) + "\n"
+    gh = HeadFakeGh(head, issue_body=issue_body)
+    gh.changed_paths = [CALIBRATION_PATH, "src/feature.py", "tests/test_feature.py"]
+    context = _recorded_context(tmp_path, head, verdicts)
+
+    exit_code, state = _gate(monkeypatch, repo, gh, context)
+    assert exit_code == 0
+    gate_boxes = state["acceptance_verification"]["boxes"]
+    gate_unmet = [(b["text"], b["reason"]) for b in gate_boxes if not b["met"]]
+
+    issue_state = AskedIssueState(
+        boxes=tuple(
+            {"source": "body", "comment_id": None, "line_index": idx, "checked": False, "text": text}
+            for idx, text in enumerate(criteria)
+        ),
+        earlier_met={},
+        intent_criteria=(),
+    )
+    loop_outcome = evaluate_record_at_head(
+        record,
+        issue_state,
+        HeadEvalContext(repo_dir=str(repo), base_branch="main", head_sha=head, ci_green=True),
+    )
+
+    assert list(loop_outcome.unmet) == gate_unmet
+    assert [text for text, _reason in gate_unmet] == criteria[1:]
+
+
+def test_box_ticked_at_earlier_head_and_judged_unmet_at_new_head_is_unticked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    from sandbox_executor.acceptance_contract import UNMET
+
+    repo, commits = repository
+    gh = HeadFakeGh(commits["base"], issue_body=f"- [ ] {FEATURE}\n")
+    ctx_met = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, MET, "ok", ("src/feature.py",))])
+    assert _gate(monkeypatch, repo, gh, ctx_met)[0] == 0
+    assert f"- [x] {FEATURE}" in gh.issue_body
+
+    gh.head_sha = commits["code"]
+    ctx_unmet = _recorded_context(tmp_path, commits["code"], [CriterionVerdict(FEATURE, UNMET, "regressed", ())])
+    assert _gate(monkeypatch, repo, gh, ctx_unmet)[0] == 0
+    assert f"- [ ] {FEATURE}" in gh.issue_body
+    assert f"- [x] {FEATURE}" not in gh.issue_body
+
+
+def test_engine_tick_is_rolled_back_when_resolution_comment_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh = HeadFakeGh(commits["base"], issue_body=f"- [ ] {FEATURE}\n")
+    gh.failing_commands = (("issue", "comment", "1843"),)
+    ctx = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, MET, "ok", ("src/feature.py",))])
+
+    exit_code, _state = _gate(monkeypatch, repo, gh, ctx)
+
+    assert exit_code == 1
+    assert f"- [ ] {FEATURE}" in gh.issue_body
+    assert f"- [x] {FEATURE}" not in gh.issue_body
+
+
+def test_earlier_met_then_unticked_then_unmet_then_met_with_same_evidence_stays_unticked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    from sandbox_executor.acceptance_contract import UNMET
+
+    repo, commits = repository
+    gh = HeadFakeGh(commits["base"], issue_body=f"- [ ] {FEATURE}\n")
+    ctx_met = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, MET, "ok", ("src/feature.py",))])
+    assert _gate(monkeypatch, repo, gh, ctx_met)[0] == 0
+    assert f"- [x] {FEATURE}" in gh.issue_body
+    gh.issue_body = gh.issue_body.replace(f"- [x] {FEATURE}", f"- [ ] {FEATURE}")
+
+    ctx_unmet = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, UNMET, "missing case", ())])
+    assert _gate(monkeypatch, repo, gh, ctx_unmet)[0] == 0
+    assert f"- [ ] {FEATURE}" in gh.issue_body
+
+    assert _gate(monkeypatch, repo, gh, ctx_met)[0] == 0
+    assert f"- [ ] {FEATURE}" in gh.issue_body
+    assert f"- unmet: {FEATURE} (unticked after an earlier met report" in gh.issue_comments[0]["body"]

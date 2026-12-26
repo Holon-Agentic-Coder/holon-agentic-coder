@@ -703,7 +703,8 @@ def test_an_attested_item_is_reported_as_attested_and_not_as_verified_at_the_cur
         f"**All acceptance criteria met** — 1 verified against PR #42 at head `abc1234`; 1 {note}.\n"
     )
     assert f"\n- attested: {ROLLOUT} ({note})\n" in resolution
-    assert "\n- met: Update `src/feature.py`\n" in resolution and f"- met: {ROLLOUT}" not in resolution
+    expected_met = "\n- met: Update `src/feature.py` (evidence: src/feature.py)\n"
+    assert expected_met in resolution and f"- met: {ROLLOUT}" not in resolution
     assert f"All 2 acceptance criteria met\n\n- {ROLLOUT}: {note}\n" in gh.issue_body
     rerun_exit_code, _rerun_state = _gate_run(tmp_path, monkeypatch, gh)
     assert rerun_exit_code == 0 and gh.issue_body.count(f"- {ROLLOUT}: {note}") == 1

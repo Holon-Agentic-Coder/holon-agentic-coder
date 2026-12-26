@@ -3,8 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_terminal_evidence import ATTESTED_REASON, UNVERIFIED_REASONS
 from sandbox_executor.flow.issue_criteria import CHECKBOX_RE, FENCE_RE, split_slice_annotation
+from sandbox_executor.flow.review.acceptance_gate_rules import ATTESTED_REASON, UNVERIFIED_REASONS
 from sandbox_executor.flow.review.acceptance_verdict import OPEN_FOR_PERSON_REASON
 
 PULL_REQUEST_HEADING = "## Pull request"

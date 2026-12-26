@@ -31,7 +31,9 @@ TARGET_BRANCH_BACKTICK_PATH_RE = re.compile(
 )
 TARGET_BRANCH_FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
 CHANGED_PATHS = ("src/other.py", "tests/test_other.py")
-EVIDENCE = PullRequestEvidence(changed_paths=CHANGED_PATHS, ci_green=True, recorded=JudgedCriteria())
+EVIDENCE = PullRequestEvidence(
+    changed_paths=CHANGED_PATHS, ci_green=True, recorded=JudgedCriteria(evidence=CHANGED_PATHS)
+)
 LOWER_BOUND_CASES = [
     "src/missing.py:12",
     "src/missing.py-based",
@@ -97,7 +99,11 @@ def test_a_bracketed_segment_is_part_of_the_path_name() -> None:
     criterion = "Update src/[id]/page.py"
 
     assert "src/[id]/page.py" in _extract_path_tokens(criterion).paths
-    assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/[id]/page.py",))) == (
+    assert criterion_verdict(
+        criterion,
+        False,
+        replace(EVIDENCE, changed_paths=("src/[id]/page.py",), recorded=JudgedCriteria(evidence=("src/[id]/page.py",))),
+    ) == (
         True,
         RECORDED_MET_REASON,
     )
@@ -126,7 +132,11 @@ def test_brackets_inside_a_glob_match_only_a_literal_segment() -> None:
     criterion = "Files matching src/[ab]*.py stay sorted"
 
     assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/a.py",)))[0] is False
-    assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/[ab]x.py",))) == (
+    assert criterion_verdict(
+        criterion,
+        False,
+        replace(EVIDENCE, changed_paths=("src/[ab]x.py",), recorded=JudgedCriteria(evidence=("src/[ab]x.py",))),
+    ) == (
         True,
         RECORDED_MET_REASON,
     )

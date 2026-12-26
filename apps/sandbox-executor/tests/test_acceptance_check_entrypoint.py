@@ -203,9 +203,9 @@ class RunnerBackedCheck:
 
     def judge_reply(self, head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
         entries = [
-            {"criterion": text, "verdict": UNMET, "reason": self.unmet[number]}
+            {"criterion": text, "verdict": UNMET, "reason": self.unmet[number], "evidence": []}
             if number in self.unmet
-            else {"criterion": text, "verdict": MET, "reason": JUDGED_MET}
+            else {"criterion": text, "verdict": MET, "reason": JUDGED_MET, "evidence": list(self.changed_paths)}
             for number, text in enumerate(criteria, start=1)
         ]
         return {"head_sha": head_sha, "criteria": entries}

@@ -48,6 +48,15 @@ def _match_line_indices(texts: list[str], candidates: list[dict[str, Any]]) -> s
     return matched
 
 
+def _texts_to_edit(
+    evaluated: list[dict[str, Any]], ticked_by_engine: Collection[str], source: str, comment_id: str | None
+) -> tuple[list[str], list[str]]:
+    scoped = [b for b in evaluated if b["source"] == source and b["comment_id"] == comment_id]
+    to_tick = [b["text"] for b in scoped if b["met"] and not b["was_checked"]]
+    to_untick = [b["text"] for b in scoped if is_stale_engine_tick(b, ticked_by_engine)]
+    return to_tick, to_untick
+
+
 def sync_checkbox_lines(
     fresh_body: str,
     evaluated: list[dict[str, Any]],
@@ -55,9 +64,7 @@ def sync_checkbox_lines(
     comment_id: str | None = None,
 ) -> str | None:
     source = "body" if comment_id is None else "comment"
-    scoped = [b for b in evaluated if b["source"] == source and b["comment_id"] == comment_id]
-    to_tick = [b["text"] for b in scoped if b["met"] and not b["was_checked"]]
-    to_untick = [b["text"] for b in scoped if is_stale_engine_tick(b, ticked_by_engine)]
+    to_tick, to_untick = _texts_to_edit(evaluated, ticked_by_engine, source, comment_id)
     if not to_tick and not to_untick:
         return fresh_body
     fresh_boxes = parse_checkboxes(fresh_body, source, comment_id)

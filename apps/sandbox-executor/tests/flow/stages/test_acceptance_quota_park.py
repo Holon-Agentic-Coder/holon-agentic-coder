@@ -10,7 +10,6 @@ import pytest
 from sandbox_executor.acceptance_contract import acceptance_request
 from sandbox_executor.entrypoint import acceptance_check as entrypoint_check
 from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError
-from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.loop import _run_engine_review_loop
 from sandbox_executor.flow.stages import review as review_stage
 from sandbox_executor.flow.stages.review_step_down import next_review_step_down
@@ -93,12 +92,9 @@ def test_standalone_resume_quota_stop_marks_resourcing_and_attaches_failed_runne
     criteria = ["Add `feature.py`"]
     context = _approved_context(repo, head, record=None, iterations_done=3, max_iterations=3)
     reset_at = datetime(2026, 12, 26, 11, 0, tzinfo=UTC)
-    quota_reply = _entrypoint_quota_reply(tmp_path, monkeypatch, reset_at)
+    check = ScriptedCheck(_entrypoint_quota_reply(tmp_path, monkeypatch, reset_at))
 
-    def _check(_ctx: FlowContext, target: Any, asked: list[str], _base: str) -> dict[str, Any]:
-        return quota_reply(target.head_sha, asked)
-
-    result = _run_engine_review_loop(context, github=_fake_github(repo, criteria), run_acceptance_check_fn=_check)
+    result = _run_engine_review_loop(context, github=_fake_github(repo, criteria), run_acceptance_check_fn=check)
 
     assert result["approved"] is False
     assert result["consensus"]["halt_kind"] == "resourcing"

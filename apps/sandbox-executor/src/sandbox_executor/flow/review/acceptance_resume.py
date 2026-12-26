@@ -11,8 +11,9 @@ from sandbox_executor.acceptance_contract import (
     acceptance_record_reusable,
 )
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.criterion_evidence import AskedIssueState, HeadEvalContext, ci_status_green
+from sandbox_executor.flow.criterion_evidence import AskedIssueState, HeadEvalContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.ci import probe_ci_checks
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.issue_criteria import resolve_issue_number
 from sandbox_executor.flow.review.acceptance_check import (
@@ -53,12 +54,11 @@ class _StandaloneResumeTarget:
     budget_exhausted: bool = False
 
 
-def _recorded_ci_green(context: FlowContext) -> bool:
-    review = context.stage_results.get("review")
-    payload = review.payload if review is not None and isinstance(review.payload, dict) else {}
-    consensus = review_consensus(context)
-    ci_status = consensus.get("ci_checks") or payload.get("ci_checks_summary")
-    return ci_status_green(ci_status)
+def _no_ci_failure_at_head(repo_dir: str, github: GitForge, pr_ref: str, head_sha: str) -> bool:
+    # why: unmeasured or pending CI is no code defect, and the merged-head CI gate still decides it before the merge
+    if github.pr_head_sha(pr_ref) != head_sha:
+        return True
+    return not probe_ci_checks(repo_dir, pr_ref, github=github).get("failed")
 
 
 def acceptance_record_covers_head(
@@ -82,7 +82,9 @@ def acceptance_record_covers_head(
         or (recorded_head != head_sha and not covers(recorded_head, head_sha))
     ):
         return False
-    issue_state = asked_issue_state(context, github or GitHubAdapter(repo_dir, review_proxy_env(context)), pr_number)
+    github = github or GitHubAdapter(repo_dir, review_proxy_env(context))
+    pr_number = pr_number or _approved_pr_number(context, None)
+    issue_state = asked_issue_state(context, github, pr_number)
     if isinstance(issue_state, AcceptanceOutcome):
         return issue_state.status == NOT_APPLICABLE
     if not acceptance_record_reusable(record, issue_state.criteria, head_sha, covers):
@@ -92,7 +94,7 @@ def acceptance_record_covers_head(
         repo_dir=repo_dir,
         base_branch=base_branch,
         head_sha=head_sha,
-        ci_green=_recorded_ci_green(context),
+        ci_green=_no_ci_failure_at_head(repo_dir, github, pr_number or context.execution_branch or "", head_sha),
     )
     return evaluate_record_at_head(record, issue_state, head_eval).status == MET
 
@@ -219,11 +221,12 @@ def _evaluate_standalone_criteria(
 ) -> AcceptanceOutcome:
     head_sha = target.head_sha
     criteria = issue_state.criteria
+    pr_ref = _approved_pr_number(context, target.pr_number) or params.review_target
     head_eval = HeadEvalContext(
         repo_dir=params.repo_dir,
         base_branch=params.target_branch,
         head_sha=head_sha,
-        ci_green=_recorded_ci_green(context),
+        ci_green=_no_ci_failure_at_head(params.repo_dir, params.github, pr_ref, head_sha),
     )
     existing = review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
     covers = record_head_covers(context, params.repo_dir)

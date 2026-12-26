@@ -14,33 +14,42 @@ from sandbox_executor.acceptance_contract import (
 OPEN_FOR_PERSON_REASON = "open for a person"
 CI_DECIDED_NOT_GREEN_REASON = "ci_not_green"
 
-_CI_QUALIFIER = (
-    r"(?:(?:all|the|existing|affected|targeted|unit|automated|required|pr|pull request|project|repository|repo)\s+)*"
+_CI_QUALIFIER_RE = re.compile(
+    r"^(?:(?:all|the|existing|affected|targeted|unit|automated|required|pr|pull request|project|repository|repo)\s+)*"
 )
-_CI_SUBJECT_UNIT = (
+_CI_FIXED_UNIT = (
     r"(?:"
-    r"uv\s+run\s+(?:pytest(?:\s+[a-z0-9_./-]+)*|task\s+(?:test|lint|lint-docs|check))"
+    r"uv\s+run\s+task\s+(?:test|lint|lint-docs|check)"
     r"|ruff(?:\s+(?:check|format))?"
     r"|prettier(?:\s+check)?"
-    r"|pytest(?:\s+[a-z0-9_./-]+)*"
     r"|(?:test|ci|lint)\s+(?:suite|checks?|tasks?|pipeline|workflows?|runs?)"
     r"|test/ci(?:\s+checks?)?"
     r"|tests|ci|lint|linters|checks"
     r")"
 )
-_CI_SUBJECT = rf"{_CI_SUBJECT_UNIT}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*/\s*){_CI_SUBJECT_UNIT})*"
-_CI_PREDICATE = (
-    r"(?:"
+_CI_PYTEST = r"(?:uv\s+run\s+)?pytest"
+# why: pytest arguments end their unit, never start with '/' and never hold 'and', so a subject parses only one way
+_CI_UNIT_RE = re.compile(
+    rf"(?:(?:{_CI_FIXED_UNIT}|{_CI_PYTEST})\s*/\s*)*"
+    rf"(?:{_CI_FIXED_UNIT}|{_CI_PYTEST}(?:\s+[a-z0-9_.-][a-z0-9_./-]*)*)"
+)
+_CI_UNIT_SEPARATOR_RE = re.compile(r"\s*,\s*(?:and\s+)?|\s+and\s+")
+_CI_PREDICATE_TAIL_RE = re.compile(
+    r"\s+(?:"
     r"(?:pass|passes|passing|passed|succeed|succeeds|succeeding|succeeded)(?:\s+(?:cleanly|without errors?))?"
     r"|(?:is|are|stay|stays|remain|remains)\s+(?:green|passing|clean|passing and green)"
-    r")"
+    r")(?:\s+(?:in|on)\s+ci)?$"
 )
-_CI_PASSING_SENTENCE_RE = re.compile(rf"^{_CI_QUALIFIER}{_CI_SUBJECT}\s+{_CI_PREDICATE}(?:\s+(?:in|on)\s+ci)?$")
 
 
 def is_ci_passing_criterion(text: str) -> bool:
     plain = " ".join(text.replace("`", "").strip().rstrip(".").lower().split())
-    return _CI_PASSING_SENTENCE_RE.fullmatch(plain) is not None
+    tail = _CI_PREDICATE_TAIL_RE.search(plain)
+    if tail is None:
+        return False
+    subject = _CI_QUALIFIER_RE.sub("", plain[: tail.start()])
+    units = _CI_UNIT_SEPARATOR_RE.split(subject)
+    return all(_CI_UNIT_RE.fullmatch(unit) for unit in units)
 
 
 def open_for_person_criteria(verdicts: Iterable[CriterionVerdict]) -> tuple[tuple[str, str], ...]:

@@ -74,17 +74,17 @@ def _run_base_diff(repo_dir: str, base_branch: str, head_sha: str, diff_args: Se
     return None
 
 
-def changed_paths_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...]:
+def changed_paths_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...] | None:
     stdout = _run_base_diff(repo_dir, base_branch, head_sha, ("--name-only",))
     if stdout is None:
-        return ()
+        return None
     return tuple(dict.fromkeys(line.strip() for line in stdout.splitlines() if line.strip()))
 
 
-def deleted_or_renamed_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...]:
+def deleted_or_renamed_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...] | None:
     stdout = _run_base_diff(repo_dir, base_branch, head_sha, ("--name-status", "--diff-filter=DR"))
     if stdout is None:
-        return ()
+        return None
     paths = [p.strip() for line in stdout.splitlines() for p in line.split("\t")[1:] if p.strip()]
     return tuple(dict.fromkeys(paths))
 
@@ -194,6 +194,13 @@ def _is_test_identifier(plain: str) -> bool:
     return _PYTEST_NODE_RE.fullmatch(plain) is not None or _BARE_TEST_NAME_RE.fullmatch(plain) is not None
 
 
+def _normalised_evidence_item(item: str) -> str:
+    plain = item.strip().removeprefix("./")
+    suffix_re = _PARAM_SUFFIX_RE if _is_test_identifier(plain) else _LINE_SUFFIX_RE
+    unsuffixed = suffix_re.sub("", plain)
+    return str(PurePosixPath(unsuffixed)) if unsuffixed else ""
+
+
 def evidence_item_exists_at_head(
     item: str,
     *,
@@ -208,7 +215,7 @@ def evidence_item_exists_at_head(
     plain = raw.removeprefix("./")
     if _is_test_identifier(plain):
         return bool(test_exists_at_head(plain))
-    path = _LINE_SUFFIX_RE.sub("", plain)
+    path = _normalised_evidence_item(raw)
     if not is_plain_repository_path(path):
         return False
     known_paths = {p.removeprefix("./") for p in (*changed_paths, *deleted_or_renamed_paths)}
@@ -295,8 +302,8 @@ def repeats_earlier_met_report(
     earlier_items = earlier_met.get(normalised_criterion(text))
     if earlier_items is None:
         return False
-    earlier_set = {item.strip() for item in earlier_items}
-    new_items = [item for item in cited if item.strip() not in earlier_set]
+    earlier_set = {_normalised_evidence_item(item) for item in earlier_items}
+    new_items = [item for item in cited if _normalised_evidence_item(item) not in earlier_set]
     if evidence_exists_at_head is None:
         return True
     return not any(evidence_exists_at_head(item) for item in new_items)
@@ -319,14 +326,6 @@ class HeadEvalContext:
     base_branch: str
     head_sha: str
     ci_green: bool
-
-
-def ci_status_green(ci_status: Any, tests_failed: bool = False) -> bool:
-    if tests_failed or not isinstance(ci_status, dict) or ci_status.get("measured") is False:
-        return False
-    if ci_status.get("all_passed") is True:
-        return True
-    return ci_status.get("failed") == 0 and ci_status.get("pending") == 0 and int(ci_status.get("total") or 0) > 0
 
 
 def read_asked_issue_state(context: FlowContext, github: GitForge, pr_number: str = "") -> AskedIssueState | str | None:

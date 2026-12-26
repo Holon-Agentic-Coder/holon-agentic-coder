@@ -296,6 +296,7 @@ def run_loop(
     with stubs, pytest.MonkeyPatch.context() as mp:
         if not (tmp_path / ".git").exists():
             mp.setattr(acceptance_check, "changed_paths_at_head", lambda *_a, **_k: setup.synthetic_changed_paths)
+            mp.setattr(acceptance_check, "deleted_or_renamed_at_head", lambda *_a, **_k: ())
         res = run_review_loop(
             ctx,
             target=EXEC_TARGET,

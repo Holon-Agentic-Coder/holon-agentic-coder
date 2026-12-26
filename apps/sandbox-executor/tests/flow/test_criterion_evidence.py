@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from functools import partial
 from pathlib import Path
 
@@ -182,6 +183,44 @@ def test_repeats_earlier_met_report_rejects_invented_test_and_accepts_existing(t
     )
 
 
+@pytest.mark.parametrize(
+    ("earlier_item", "respelled"),
+    [
+        ("src/feature.py", "src/feature.py:1-2"),
+        ("src/feature.py", "./src/feature.py"),
+        ("src/feature.py", "src/./feature.py:2"),
+        ("./src/feature.py:1", "src/feature.py"),
+        ("tests/test_feature.py::test_feature_runs", "./tests/test_feature.py::test_feature_runs"),
+        ("test_feature_runs", "test_feature_runs[case]"),
+    ],
+)
+def test_a_respelled_earlier_item_is_not_new_evidence(tmp_path: Path, earlier_item: str, respelled: str) -> None:
+    repo, head = _init_repo(tmp_path)
+    exists = partial(
+        evidence_item_exists_at_head,
+        changed_paths=(),
+        deleted_or_renamed_paths=(),
+        path_exists_at_head=partial(exists_at_head, str(repo), head),
+        test_exists_at_head=partial(check_test_exists_at_head, str(repo), head),
+    )
+    earlier = {"Feature works": [earlier_item]}
+
+    assert exists(respelled)
+    assert repeats_earlier_met_report("Feature works", (respelled,), earlier, evidence_exists_at_head=exists)
+    assert not repeats_earlier_met_report(
+        "Feature works", (respelled, "src/keep.py:1"), earlier, evidence_exists_at_head=exists
+    )
+
+
+def test_an_unreadable_diff_is_not_reported_as_an_empty_one(tmp_path: Path) -> None:
+    repo, head = _init_repo(tmp_path)
+
+    assert changed_paths_at_head(str(repo), "no-such-branch", head) is None
+    assert deleted_or_renamed_at_head(str(repo), "no-such-branch", head) is None
+    assert changed_paths_at_head(str(repo), "feature", head) == ()
+    assert deleted_or_renamed_at_head(str(repo), "feature", head) == ()
+
+
 def test_earlier_met_rows_reads_legacy_comments() -> None:
     marker = resolution_marker("42")
     body = (
@@ -243,6 +282,25 @@ def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool)
         )
     else:
         assert "open for a person" in reason
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        " and ".join(["pytest"] * 40) + " maybe",
+        " and ".join(["pytest"] * 40) + " maybe passes!",
+        "pytest" + " and pytest" * 2000 + " ? passes",
+        "all " * 2000 + "? passes",
+        "pytest / " * 2000 + "? passes",
+        "pytest a" + " a" * 2000 + " ? passes",
+    ],
+    ids=["no_predicate", "broken_predicate", "long_and", "long_qualifiers", "long_slashes", "long_arguments"],
+)
+def test_a_long_near_miss_ci_criterion_is_rejected_promptly(criterion: str) -> None:
+    started = time.perf_counter()
+
+    assert is_ci_passing_criterion(criterion) is False
+    assert time.perf_counter() - started < 2.0
 
 
 def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_path: Path) -> None:

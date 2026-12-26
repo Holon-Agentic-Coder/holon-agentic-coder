@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from sandbox_executor.acceptance_contract import (
     ACCEPTANCE_RECORD_KEY,
     MET,
@@ -15,8 +16,15 @@ from sandbox_executor.acceptance_contract import (
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.review.acceptance_resume import acceptance_record_covers_head
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.loop import _run_engine_review_loop, run_review_loop
+
+PASSED_CHECK = {"name": "unit", "bucket": "pass", "state": "SUCCESS", "workflow": "CI"}
+FAILED_CHECK = {"name": "unit", "bucket": "fail", "state": "FAILURE", "workflow": "CI"}
+PENDING_CHECK = {"name": "unit", "bucket": "pending", "state": "IN_PROGRESS", "workflow": "CI"}
+GREEN_CI = {"all_passed": True, "passed": 1, "failed": 0, "pending": 0, "total": 1, "source": "github_cli"}
+CARRIED_OVER_CI = {"measured": False, "reason": "approval carried over to the merged head"}
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -44,12 +52,20 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     return repo, _git(repo, "rev-parse", "HEAD")
 
 
-def _fake_github(repo: Path, criteria: list[str]) -> GitHubAdapter:
+def _fake_github(
+    repo: Path, criteria: list[str], *, checks: list[dict[str, str]] | None = None, pr_head: str | None = None
+) -> GitHubAdapter:
+    head = pr_head or _git(repo, "rev-parse", "HEAD")
+    listed_checks = [PASSED_CHECK] if checks is None else checks
     body = "## Acceptance\n" + "\n".join(f"- [ ] {c}" for c in criteria) + "\n"
 
     def _run(cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
         if cmd[1:3] == ["issue", "view"]:
             return SimpleNamespace(returncode=0, stdout=json.dumps({"body": body, "comments": []}), stderr="")
+        if cmd[1:3] == ["pr", "view"] and cmd[-1] == "headRefOid":
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"headRefOid": head}), stderr="")
+        if cmd[1:3] == ["pr", "checks"]:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(listed_checks), stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     return GitHubAdapter(str(repo), run=_run, which=lambda _: "/usr/bin/gh")
@@ -72,7 +88,6 @@ def _approved_context(
         "base_branch": "main",
         "iterations": iterations_done,
         "max_review_iterations": max_iterations,
-        "ci_checks": {"all_passed": True, "passed": 1, "failed": 0, "pending": 0, "total": 1, "source": "github_cli"},
     }
     if record is not None:
         consensus[ACCEPTANCE_RECORD_KEY] = record
@@ -86,7 +101,11 @@ def _approved_context(
     context.stage_results["review"] = StageResult(
         stage=FlowStage.REVIEW,
         status=StageStatus.APPROVED,
-        payload={"consensus": consensus, "pr": {"pr_number": 99}},
+        payload={
+            "consensus": consensus,
+            "pr": {"pr_number": 99},
+            "review_package": {"ci_checks": GREEN_CI},
+        },
     )
     return context
 
@@ -176,6 +195,56 @@ def test_not_shown_by_diff_approves_pure_ci_criterion_on_green_ci_and_rejects_no
     halted = _run_engine_review_loop(non_ci_ctx, github=_fake_github(repo, non_ci), run_acceptance_check_fn=_check)
     assert halted["approved"] is False
     assert "An interrupted re-run is never recorded as passed by CI" in halted["error"]
+
+
+CI_ONLY_CRITERION = "`uv run pytest` passes"
+RESUMED_CI_CASES = {
+    "green": (GREEN_CI, [PASSED_CHECK], None, True),
+    "failed_after_a_stored_green": (GREEN_CI, [FAILED_CHECK], None, False),
+    "green_after_a_carry_over": (CARRIED_OVER_CI, [PASSED_CHECK], None, True),
+    "failed_after_a_carry_over": (CARRIED_OVER_CI, [FAILED_CHECK], None, False),
+    "pending_is_left_to_the_merge_gate": (CARRIED_OVER_CI, [PENDING_CHECK], None, True),
+    "unregistered_is_left_to_the_merge_gate": (CARRIED_OVER_CI, [], None, True),
+    "failure_of_another_head_does_not_count": (CARRIED_OVER_CI, [FAILED_CHECK], "b" * 40, True),
+}
+
+
+@pytest.mark.parametrize(
+    ("stored_ci", "checks", "pr_head", "approved"), RESUMED_CI_CASES.values(), ids=RESUMED_CI_CASES.keys()
+)
+def test_a_resume_decides_a_ci_only_criterion_from_the_ci_of_the_resumed_head(
+    tmp_path: Path, stored_ci: dict[str, Any], checks: list[dict[str, str]], pr_head: str | None, approved: bool
+) -> None:
+    repo, head = _init_repo(tmp_path)
+    judged = CriterionVerdict(CI_ONLY_CRITERION, NOT_SHOWN_BY_DIFF, "requires runtime execution")
+    record = acceptance_record(head, [CI_ONLY_CRITERION], [judged])
+    context = _approved_context(repo, head, record=record)
+    context.stage_results["review"].payload["review_package"]["ci_checks"] = stored_ci
+    github = _fake_github(repo, [CI_ONLY_CRITERION], checks=checks, pr_head=pr_head)
+
+    assert acceptance_record_covers_head(context, str(repo), head, github=github) is approved
+    result = _run_engine_review_loop(context, github=github)
+
+    assert result["approved"] is approved
+    assert ("ci_not_green" in result.get("error", "")) is not approved
+
+
+def test_a_resume_with_an_unreadable_diff_fails_the_check_instead_of_reporting_unmet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sandbox_executor.flow.review import acceptance_check
+
+    repo, head = _init_repo(tmp_path)
+    criteria = ["Add `feature.py`"]
+    record = acceptance_record(head, criteria, [CriterionVerdict(criteria[0], MET, "present", ("feature.py",))])
+    context = _approved_context(repo, head, record=record)
+    monkeypatch.setattr(acceptance_check, "changed_paths_at_head", lambda *_a, **_k: None)
+
+    result = _run_engine_review_loop(context, github=_fake_github(repo, criteria))
+
+    assert result["approved"] is False
+    assert f"the changed paths of {head} against main could not be read" in result["error"]
+    assert "unmet" not in result["error"]
 
 
 def test_standalone_resume_rejects_empty_evidence_and_rechecks_legacy_record(tmp_path: Path) -> None:

@@ -82,6 +82,24 @@ def test_unmet_at_the_iteration_cap_names_each_criterion_in_the_halt_reasons(tmp
 
 
 @pytest.mark.parametrize(
+    ("ci", "approved"),
+    [
+        ({"all_passed": True, "total": 1, "passed": 1, "source": "github_cli"}, True),
+        ({"all_passed": True, "source": "local_tests"}, False),
+    ],
+    ids=["green_ci_of_the_head", "no_ci_result_for_the_head"],
+)
+def test_the_loop_decides_a_ci_only_criterion_from_a_measured_ci_result(tmp_path, ci, approved):
+    check = ScriptedCheck(verdicts_reply())
+    setup = LoopSetup(body="## Acceptance\n- [ ] CI checks pass\n", max_iterations=1, stubs=_LoopStubs(ci=ci))
+
+    res, _ctx = run_loop(tmp_path, check, setup)
+
+    assert res["consensus"]["approved"] is approved
+    assert ("acceptance_failure" in res["consensus"]) is False
+
+
+@pytest.mark.parametrize(
     ("reply", "cause"),
     [(failed_reply, "the judge wrote no reply"), (raising_reply, "OSError: the transport file vanished")],
 )
@@ -238,7 +256,9 @@ def test_a_checkpoint_without_the_record_runs_the_check(tmp_path, monkeypatch):
 
 
 def test_a_ledger_only_commit_reuses_the_record_and_a_code_commit_checks_again(tmp_path, monkeypatch):
-    _real_git(tmp_path, "init", "-q", "-b", "feature-x")
+    _real_git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "README.md", "base\n")
+    _real_git(tmp_path, "checkout", "-q", "-b", "feature-x")
     checked = _commit(tmp_path, "src/app.py", "print('meets the criteria')\n")
     ledger_only = _commit(tmp_path, "executions/E-1.md", "# Execution\n")
     code_change = _commit(tmp_path, "src/app.py", "print('changed after the check')\n")

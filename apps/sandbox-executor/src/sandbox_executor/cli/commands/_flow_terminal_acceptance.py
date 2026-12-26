@@ -261,6 +261,8 @@ def verify_and_sync_acceptance(
     changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
     if isinstance(changed_paths, str):
         return changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths)
+    # why: GitHub's changed paths already name deleted files, so an unreadable git diff hides only rename sources
+    deleted_or_renamed = deleted_or_renamed_at_head(adapter.repo_dir, context.target_branch, verdict.head_sha) or ()
     is_merged = partial(pull_request_is_merged, adapter)
     attested, unconfirmed = issue_attestations(issue_data, verdict.pr_number, is_merged)
     asked = asked_texts(context, issue_data, attested)
@@ -275,7 +277,7 @@ def verify_and_sync_acceptance(
         path_exists_at_head=partial(exists_at_head, adapter.repo_dir, verdict.head_sha),
         test_exists_at_head=partial(test_exists_at_head, adapter.repo_dir, verdict.head_sha),
         slice_card_delivers=partial(slice_card_delivers, adapter),
-        deleted_or_renamed_paths=deleted_or_renamed_at_head(adapter.repo_dir, context.target_branch, verdict.head_sha),
+        deleted_or_renamed_paths=deleted_or_renamed,
         is_code_name=partial(resolves_to_source_code_name, adapter.repo_dir, verdict.head_sha),
     )
     evaluated = evaluate_boxes(raw_boxes, evidence, earlier_met)

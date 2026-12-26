@@ -24,7 +24,6 @@ from sandbox_executor.flow.criterion_evidence import (
     AskedIssueState,
     HeadEvalContext,
     changed_paths_at_head,
-    ci_status_green,
     deleted_or_renamed_at_head,
     exists_at_head,
     read_asked_issue_state,
@@ -40,6 +39,7 @@ from sandbox_executor.flow.review.approval_fingerprint import (
     fingerprints_match,
     is_bookkeeping_only_move,
 )
+from sandbox_executor.flow.review.carried_settlement import ci_status_is_green
 from sandbox_executor.flow.review.ci_unchanged_guard import _evaluate_iteration_exit
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _review_base_ref
@@ -85,11 +85,6 @@ def asked_issue_state(
     if isinstance(loaded, str):
         return AcceptanceOutcome(FAILED, failure=loaded)
     return loaded
-
-
-def asked_criteria_for(context: FlowContext, github: GitForge, pr_number: str = "") -> list[str] | AcceptanceOutcome:
-    state = asked_issue_state(context, github, pr_number)
-    return state if isinstance(state, AcceptanceOutcome) else state.criteria
 
 
 def _pr_number_of(state: loop_state._ReviewLoopState) -> str:
@@ -200,16 +195,19 @@ def evaluate_record_at_head(
     verdicts = criteria_verdicts(record.get("verdicts"), issue_state.criteria)
     if isinstance(verdicts, AcceptanceReplyFailure):
         return AcceptanceOutcome(FAILED, failure=verdicts.cause)
+    diff_range = (head_eval.repo_dir, head_eval.base_branch, head_eval.head_sha)
+    changed, deleted_or_renamed = changed_paths_at_head(*diff_range), deleted_or_renamed_at_head(*diff_range)
+    if changed is None or deleted_or_renamed is None:
+        unreadable = f"the changed paths of {head_eval.head_sha} against {head_eval.base_branch} could not be read"
+        return AcceptanceOutcome(FAILED, failure=unreadable)
     evidence = PullRequestEvidence(
-        changed_paths=changed_paths_at_head(head_eval.repo_dir, head_eval.base_branch, head_eval.head_sha),
+        changed_paths=changed,
         ci_green=head_eval.ci_green,
         intent_criteria=issue_state.intent_criteria,
         recorded={normalised_criterion(v.criterion): v for v in verdicts},
         path_exists_at_head=functools.partial(exists_at_head, head_eval.repo_dir, head_eval.head_sha),
         test_exists_at_head=functools.partial(test_exists_at_head, head_eval.repo_dir, head_eval.head_sha),
-        deleted_or_renamed_paths=deleted_or_renamed_at_head(
-            head_eval.repo_dir, head_eval.base_branch, head_eval.head_sha
-        ),
+        deleted_or_renamed_paths=deleted_or_renamed,
         is_code_name=functools.partial(resolves_to_source_code_name, head_eval.repo_dir, head_eval.head_sha),
     )
     evaluated = evaluate_boxes(issue_state.boxes, evidence, issue_state.earlier_met)
@@ -239,7 +237,7 @@ def check_approved_head(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
         repo_dir=rt.repo_dir,
         base_branch=rt.target_branch,
         head_sha=head_sha,
-        ci_green=ci_status_green(state.last_ci_status, state.tests_failed),
+        ci_green=ci_status_is_green(state.last_ci_status) and not state.tests_failed,
     )
     return evaluate_record_at_head(record, issue_state, head_eval)
 

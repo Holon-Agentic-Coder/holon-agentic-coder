@@ -152,16 +152,17 @@ def test_coordinator_single_patch_recovery_reports_verified_outcome_flags(
     env = _review_git_env(os.environ)
     measured_requests: list[dict[str, Any]] = []
 
-    def fake_runner(args: Any, cwd: str, env: Any) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(list(args), 0, stdout="", stderr="")
-
     def fake_measure(tree: str, **kwargs: Any) -> TestMeasurement:
         measured_requests.append(dict(kwargs))
         if (Path(tree) / "b.py").read_text(encoding="utf-8") == "B = BROKEN\n":
             return TestMeasurement(0.0, 0, 1, 0, 1, None, "test_b failed", mode="targeted", seconds=0.2)
         return TestMeasurement(1.0, 1, 0, 0, 0, None, "", mode="targeted", seconds=0.1)
 
-    monkeypatch.setattr(consolidated_verification, "_runner", fake_runner)
+    monkeypatch.setattr(
+        consolidated_verification,
+        "_runner",
+        lambda args, **_kwargs: subprocess.CompletedProcess(list(args), 0, stdout="", stderr=""),
+    )
     monkeypatch.setattr(local_tests, "run_measurement", fake_measure)
     monkeypatch.setattr(local_tests, "changed_paths_since_merge_base", lambda _tree, _ref: frozenset(["a.py"]))
 

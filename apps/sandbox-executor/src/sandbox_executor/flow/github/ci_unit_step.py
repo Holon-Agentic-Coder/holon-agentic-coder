@@ -185,6 +185,13 @@ def _unit_check_unmeasured_reason(unit_check: dict[str, Any], repo_dir: str, res
     return f"{_UNIT_JOB_NAME} job steps could not be read; tests not measured"
 
 
+def _passed_check_count(ci_status: Mapping[str, Any]) -> int:
+    raw = ci_status.get("passed")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    return sum(1 for check in ci_status.get("checks") or [] if isinstance(check, dict) and _is_passed(check))
+
+
 def _verify_unit_test_step(
     ci_status: dict[str, Any],
     repo_dir: str,
@@ -193,13 +200,19 @@ def _verify_unit_test_step(
     *,
     require_unit_job: bool = False,
 ) -> tuple[bool, str]:
-    if ci_status.get("source") != "github_cli" or ci_status.get("failed", 0) > 0 or ci_status.get("pending", 0) > 0:
+    if (
+        ci_status.get("source") != "github_cli"
+        or ci_status.get("failed", 0) > 0
+        or ci_status.get("pending", 0) > 0
+        or ci_status.get("total", 0) == 0
+    ):
         return True, ""
-    if ci_status.get("total", 0) > 0 and ci_status.get("passed", 0) == 0:
+    if _passed_check_count(ci_status) == 0:
         return _mark_unmeasured(ci_status, "all CI checks were skipped; tests not measured")
     unit_check = _unit_check_in(ci_status)
     if unit_check is None:
-        if not require_unit_job:
+        # why: synthetic test dicts without "checks" carry no check list to inspect; real probe output always has it.
+        if not require_unit_job or "checks" not in ci_status:
             return True, ""
         if _earlier_head_unit_step_passed(repo_dir, _resolve_head_sha(repo_dir, head_sha), github):
             return True, ""

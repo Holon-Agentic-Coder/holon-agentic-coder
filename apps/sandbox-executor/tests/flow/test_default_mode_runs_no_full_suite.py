@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -9,6 +10,7 @@ import pytest
 from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.github.ci_unit_step import _UNIT_JOB_NAME, _UNIT_STEP_NAME
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import local_tests, targeted_local_tests
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
@@ -115,12 +117,34 @@ def test_targeted_review_waits_for_ci_registration_after_targeted_stage_3(
     gate = local_tests._ReviewTestGate(context, str(tmp_path), pr_head=lambda _t: HEAD)
     assert gate.needs_ci_registration() is False
     wait_registration = _Recorder()
-    green_ci = {"source": "github_cli", "total": 1, "passed": 1, "failed": 0, "pending": 0, "all_passed": True}
+    unit_jobs_json = json.dumps(
+        {"jobs": [{"name": _UNIT_JOB_NAME, "steps": [{"name": _UNIT_STEP_NAME, "conclusion": "success"}]}]}
+    )
+    fake_github = SimpleNamespace(
+        available=True,
+        gh=lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=unit_jobs_json, stderr=""),
+    )
+    green_ci = {
+        "source": "github_cli",
+        "total": 1,
+        "passed": 1,
+        "failed": 0,
+        "pending": 0,
+        "all_passed": True,
+        "checks": [
+            {
+                "name": _UNIT_JOB_NAME,
+                "bucket": "pass",
+                "state": "SUCCESS",
+                "link": "https://github.com/org/repo/actions/runs/9001/job/1",
+            }
+        ],
+    }
     inputs = CiInspectionInputs(
         repo_dir=str(tmp_path),
         review_target="feature",
         proxy_env={},
-        github=SimpleNamespace(available=True),
+        github=fake_github,
         test_gate=gate,
         ci_policy=CiWaitPolicy(budget_seconds=0.0, poll_interval=0.0),
         probe_ci=lambda: dict(green_ci),

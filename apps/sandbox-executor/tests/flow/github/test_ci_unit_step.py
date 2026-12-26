@@ -4,6 +4,7 @@ import json
 import os
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,6 +16,7 @@ from sandbox_executor.flow.github.ci_final_head import FinalHeadSeams, check_fin
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.github.ci_unit_step import _UNIT_JOB_NAME, _UNIT_STEP_NAME, _verify_unit_test_step
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
+from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
 
 from tests.process_helpers import checked_git
@@ -394,3 +396,51 @@ def test_neutral_or_skipped_unit_conclusion_never_counts_as_passed(
     assert inspection.tests_not_measured is True
     assert inspection.ci_status["all_passed"] is False
     assert inspection.ci_green is None
+
+
+def test_head_without_unit_job_halts_review_through_real_review_test_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "docs/guide.md")
+    checks = [{"name": "lint", "bucket": "pass", "state": "SUCCESS", "link": RUN_URL_HEAD}]
+    _install_fake_gh(tmp_path, monkeypatch, {"pr_checks": {"code": 0, "out": json.dumps(checks)}})
+    adapter = GitHubAdapter(str(repo))
+    measure_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def fake_measure(*args: Any, **kwargs: Any) -> Any:
+        measure_calls.append((args, kwargs))
+        raise AssertionError("local measurement should not run when PR checks are taken")
+
+    monkeypatch.setattr(local_tests, "run_measurement", fake_measure)
+    monkeypatch.setattr(local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=f"{head}\n"))
+    context = FlowContext(
+        target_worktree=str(repo),
+        execution_branch="42",
+        token_reduce=False,
+        targeted_execute_tests=True,
+        targeted_review_tests=True,
+    )
+    context.review_state["decision"] = {"head": head}
+    gate = local_tests._ReviewTestGate(context, str(repo), pr_head=lambda _t: head)
+    inputs = CiInspectionInputs(
+        repo_dir=str(repo),
+        review_target="42",
+        proxy_env={},
+        github=adapter,
+        test_gate=gate,
+        ci_policy=CiWaitPolicy(0),
+        probe_ci=lambda: probe_ci_checks(str(repo), "42", github=adapter),
+        wait_registration=lambda *_a, **_k: None,
+        pr_allowed=True,
+        ci_registration_timeout=0,
+        ci_poll_interval=0,
+        clock=lambda: 0.0,
+        sleep=lambda _s: None,
+    )
+
+    inspection = inspect_ci(inputs, context)
+
+    assert inspection.tests_not_measured is True
+    assert inspection.ci_status["all_passed"] is False
+    assert inspection.ci_green is None
+    assert measure_calls == []

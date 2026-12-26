@@ -195,7 +195,11 @@ def resolve(repo_dir: str, request: ResolverInput, runner_name: str, model: str)
         files = select_targeted_tests(repo_dir, request.paths, request.paths)
         command = shlex.join(targeted_impacted_command(files)) if files else ""
         turn_env = targeted_turn_env(repo_dir, targeted_command=command)
-    failure = run_agent_turn(repo_dir, runner_name, model, build_prompt(repo_dir, request, decision_file), env=turn_env)
+    prompt = build_prompt(repo_dir, request, decision_file)
+    if turn_env is not None:
+        failure = run_agent_turn(repo_dir, runner_name, model, prompt, env=turn_env)
+    else:
+        failure = run_agent_turn(repo_dir, runner_name, model, prompt)
     return failure or verify_resolution(*verification)
 
 

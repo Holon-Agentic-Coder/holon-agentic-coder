@@ -13,6 +13,7 @@ from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, CiWaitResult, set
 from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
 from sandbox_executor.flow.review.delta_review import current_decision
+from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_CI_HEAD
 from sandbox_executor.flow.telemetry import record_step_timing
 from sandbox_executor.flow.test_evidence import _recorded_test_mode
 from sandbox_executor.flow.test_evidence import recorded_test_pass_rate as _recorded_test_pass_rate
@@ -70,7 +71,7 @@ def inspect_ci(
     elif not inputs.is_dirty and not inputs.missing_ref and not inputs.effective_dry_run and not inputs.infra_failed:
         ci = _post_review_gate(inputs, context, initial_status=initial_status, reset_ci_wait=reset_ci_wait)
     else:
-        ci = _fallback_probe(inputs)
+        ci = _fallback_probe(inputs, context)
     _count_settled_pipeline(context, inputs.review_target, ci.ci_status)
     return ci
 
@@ -157,6 +158,16 @@ def _fast_probe(inputs: CiInspectionInputs) -> CiInspection:
     )
 
 
+def _require_unit_job(ci_status: dict[str, Any], context: FlowContext, local_unmeasured: bool) -> bool:
+    if local_unmeasured:
+        return True
+    return (
+        context.targeted_execute_tests
+        and ci_status.get("test_source") == TEST_SOURCE_CI_HEAD
+        and not _stage_3_ran_full_suite(context)
+    )
+
+
 def _post_review_gate(
     inputs: CiInspectionInputs,
     context: FlowContext,
@@ -175,7 +186,7 @@ def _post_review_gate(
         ci_status,
         current_decision(context).head,
         unmeasured_blocks=True,
-        require_unit_job=local_unmeasured,
+        require_unit_job=_require_unit_job(ci_status, context, local_unmeasured),
     ):
         unmeasured = True
     ci_green, ci_finding = gate_ci_flags(ci_status, tests_failed)
@@ -264,7 +275,7 @@ def _await_ci_registration(inputs: CiInspectionInputs, context: FlowContext) -> 
     )
 
 
-def _fallback_probe(inputs: CiInspectionInputs) -> CiInspection:
+def _fallback_probe(inputs: CiInspectionInputs, context: FlowContext) -> CiInspection:
     ci_status = inputs.probe_ci()
     tests_failed, unmeasured, local_unmeasured = _probe_test_evidence(
         inputs,
@@ -274,7 +285,11 @@ def _fallback_probe(inputs: CiInspectionInputs) -> CiInspection:
         unmeasured_blocks=True,
     )
     if not (inputs.infra_failed or inputs.missing_ref) and _apply_unit_step_gate(
-        inputs, ci_status, None, unmeasured_blocks=True, require_unit_job=local_unmeasured
+        inputs,
+        ci_status,
+        None,
+        unmeasured_blocks=True,
+        require_unit_job=_require_unit_job(ci_status, context, local_unmeasured),
     ):
         unmeasured = True
     ci_finding = not ci_status.get("all_passed", False) or tests_failed

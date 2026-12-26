@@ -108,22 +108,22 @@ class BaseSnapshot:
 
     def __call__(self, failing_ids: tuple[str, ...]) -> RerunResult:
         # why: lazy import avoids circular dependency with test_failure_classify re-exporting BaseSnapshot.
-        from sandbox_executor.entrypoint.test_failure_classify import NOT_RUN, run_failing_ids
+        from sandbox_executor.entrypoint import test_failure_classify
 
         commit = _merge_base(self.workspace, self.target_ref)
         if commit is None:
-            return NOT_RUN
+            return test_failure_classify.NOT_RUN
         root = tempfile.mkdtemp(prefix="holon-test-base-")
         try:
-            if not _extract_snapshot(self.workspace, commit, root):
-                return NOT_RUN
+            if not test_failure_classify._extract_snapshot(self.workspace, commit, root):
+                return test_failure_classify.NOT_RUN
             env = self.environment(root)
             if not _init_snapshot_git_repo(root, env):
-                return NOT_RUN
-            result = run_failing_ids(failing_ids, env, root, self._session)
+                return test_failure_classify.NOT_RUN
+            result = test_failure_classify.run_failing_ids(failing_ids, env, root, self._session)
             return replace(result, root=root)
-        except (OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
+        except (OSError, subprocess.SubprocessError, tarfile.TarError, RuntimeError) as exc:
             logger.warning("Baseline failing-id rerun for %s failed (%s)", self.target_ref, type(exc).__name__)
-            return NOT_RUN
+            return test_failure_classify.NOT_RUN
         finally:
             shutil.rmtree(root, ignore_errors=True)

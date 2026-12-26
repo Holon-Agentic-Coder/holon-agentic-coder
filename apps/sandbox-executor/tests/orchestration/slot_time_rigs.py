@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor import cli
-from sandbox_executor.cli.commands import watch_slots_time
+from sandbox_executor.cli.commands import slot_metrics, watch_slots_time
 from sandbox_executor.orchestration import slot_running_time
 from sandbox_executor.orchestration.slot_launcher import FlowLauncher
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
@@ -79,10 +79,20 @@ class ThreeClockLoop(TableModeLoop):
         self.seams["now"] = wall_fn
         self.seams["monotonic"] = None
 
-    def slot_metrics_json(self, capsys: pytest.CaptureFixture[str], *extra: str) -> dict[str, Any]:
+    def slot_metrics_json(
+        self, capsys: pytest.CaptureFixture[str], *extra: str, now: float | None = None
+    ) -> dict[str, Any]:
         capsys.readouterr()
         args = cli.build_parser().parse_args(
             ["slot-metrics", "--log", str(self.state_dir / METRICS_FILE), "--json", *extra]
         )
-        assert args._run(args) == 0
+        present = self.now if now is None else now
+        assert slot_metrics.run(args, now=lambda: present) == 0
         return json.loads(capsys.readouterr().out)
+
+    def slot_metrics_text(self, capsys: pytest.CaptureFixture[str], *extra: str, now: float | None = None) -> str:
+        capsys.readouterr()
+        args = cli.build_parser().parse_args(["slot-metrics", "--log", str(self.state_dir / METRICS_FILE), *extra])
+        present = self.now if now is None else now
+        assert slot_metrics.run(args, now=lambda: present) == 0
+        return capsys.readouterr().out

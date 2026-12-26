@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -57,9 +58,7 @@ def _ok_process(command: list[str], stdout: str = "ok\n") -> subprocess.Complete
     return subprocess.CompletedProcess(command, 0, stdout, "")
 
 
-def _fail_then_succeed(
-    monkeypatch: pytest.MonkeyPatch, failures: int, stdout: str = "ok\n"
-) -> list[list[str]]:
+def _fail_then_succeed(monkeypatch: pytest.MonkeyPatch, failures: int, stdout: str = "ok\n") -> list[list[str]]:
     calls: list[list[str]] = []
 
     def fake_run(command: list[str], *_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -89,10 +88,10 @@ def _repo_with_feature_commit(tmp_path: Path) -> tuple[Path, str]:
 
 def test_retry_waits_grow_strictly_above_previous_limit_within_process_budget() -> None:
     assert len(RETRY_WAITS_SECONDS) >= 5
-    assert all(earlier < later for earlier, later in zip(RETRY_WAITS_SECONDS, RETRY_WAITS_SECONDS[1:], strict=False))
+    assert all(earlier < later for earlier, later in itertools.pairwise(RETRY_WAITS_SECONDS))
     assert sum(RETRY_WAITS_SECONDS) > 3.5
     assert sum(RETRY_WAITS_SECONDS) <= RETRY_WAIT_LIMIT_SECONDS
-    assert MAX_ATTEMPTS == len(RETRY_WAITS_SECONDS) + 1
+    assert len(RETRY_WAITS_SECONDS) + 1 == MAX_ATTEMPTS
     assert sum(LATE_RECOVERY_WAITS) > 3.5
 
 
@@ -141,9 +140,7 @@ def test_reviewer_fingerprint_recovers_after_more_than_3_5_seconds(
     assert sum(waits) > 3.5
 
 
-def test_resolver_repository_read_recovers_after_more_than_3_5_seconds(
-    tmp_path: Path, waits: list[float]
-) -> None:
+def test_resolver_repository_read_recovers_after_more_than_3_5_seconds(tmp_path: Path, waits: list[float]) -> None:
     calls: list[list[str]] = []
 
     def runner(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -189,8 +186,7 @@ def test_many_failing_reads_are_bounded_by_the_process_wait_limit(
     fresh_wait_budget: WaitBudget, waits: list[float]
 ) -> None:
     outcomes = [
-        run_with_object_retry(["git", "log", "-1"], lambda: _denied_process(["git", "log", "-1"]))
-        for _ in range(20)
+        run_with_object_retry(["git", "log", "-1"], lambda: _denied_process(["git", "log", "-1"])) for _ in range(20)
     ]
     assert sum(waits) <= RETRY_WAIT_LIMIT_SECONDS
     assert sum(waits) == fresh_wait_budget.spent_seconds

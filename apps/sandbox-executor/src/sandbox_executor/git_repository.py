@@ -17,6 +17,8 @@ from sandbox_executor.git_object_retry import (
 from sandbox_executor.git_retry_state import quiet_probe, subprocess_probe
 from sandbox_executor.git_unreadable_halt import (
     GitCommandError as GitCommandError,
+)
+from sandbox_executor.git_unreadable_halt import (
     UnreadableObjectGitError as UnreadableObjectGitError,
 )
 from sandbox_executor.redaction import redact_agent_secrets, redact_command

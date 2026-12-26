@@ -163,10 +163,31 @@ class SlotStageBudgets:
                     started_at = float(value)
         return started_at
 
+    def _persisted_card_id(self, slot_id: str) -> str | None:
+        card_id: str | None = None
+        for row in self._ledger.rows():
+            if row.get("entry_class") == DRAFTING_PICK_CLASS:
+                continue
+            if (
+                row.get("kind") == LAUNCH_ROW
+                and row.get("outcome") == LAUNCHED_OUTCOME
+                and row.get("slot_id") == slot_id
+            ):
+                candidate = card_id_for_entry(str(row.get("entry_id", "")))
+                if candidate is not None:
+                    card_id = candidate
+        return card_id
+
+    def _card_id_for_entry(self, entry_id: str) -> str | None:
+        card_id = card_id_for_entry(entry_id) or self._entry_cards.get(entry_id)
+        if card_id is not None or not entry_id.startswith(_SLOT_ENTRY_PREFIXES):
+            return card_id
+        return self._persisted_card_id(entry_id.partition(":")[2])
+
     def settle_exit(self, slot_id: str, entry: WorkEntry | None, flow_state: Mapping[str, Any], now: float) -> bool:
         if entry is None:
             return False
-        card_id = card_id_for_entry(entry.entry_id) or self._entry_cards.get(entry.entry_id)
+        card_id = self._card_id_for_entry(entry.entry_id)
         if card_id is None:
             return False
         # why: the orchestrator requeues a halted flow as resume:<slot> or acceptance:<slot>, which names no card
@@ -183,7 +204,7 @@ class SlotStageBudgets:
         kept: list[WorkEntry] = []
         budget_parked: list[WorkEntry] = []
         for entry in entries:
-            card_id = card_id_for_entry(entry.entry_id) or self._entry_cards.get(entry.entry_id)
+            card_id = self._card_id_for_entry(entry.entry_id)
             if card_id is not None and card_id not in parked:
                 parked[card_id] = self.park_log.is_parked(card_id)
             if card_id is not None and parked[card_id]:

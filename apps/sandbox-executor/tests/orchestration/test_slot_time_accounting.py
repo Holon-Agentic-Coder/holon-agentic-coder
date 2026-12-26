@@ -101,7 +101,7 @@ def test_a3_resumed_flow_after_halt_accounts_for_initial_and_resumed_running_tim
     slot_state_path(tmp_path / "state", "slot-1").unlink()
     loop.now += LOOP_POLL_SECONDS
     loop.run(3)
-    slot_state_path(tmp_path / "state", "slot-1").write_text(json.dumps({"status": "ready"}), encoding="utf-8")
+    slot_state_path(tmp_path / "state", "slot-1").write_text(json.dumps({"status": "parked"}), encoding="utf-8")
     loop.cards.clear()
     loop.now += LOOP_POLL_SECONDS
     loop.run(2)
@@ -112,8 +112,8 @@ def test_a3_resumed_flow_after_halt_accounts_for_initial_and_resumed_running_tim
     assert payload["slot_time"]["incomplete"] is False
     assert slot["missing_seconds"] == pytest.approx(0.0)
     assert slot["running_seconds"] + slot["idle_seconds"] == pytest.approx(loop.now - LOOP_START)
-    assert slot["running_seconds"] >= 300.0
-    assert slot["idle_seconds"] >= LOOP_POLL_SECONDS
+    assert slot["running_seconds"] == pytest.approx(420.0)
+    assert slot["idle_seconds"] == pytest.approx(60.0)
 
 
 def test_a4_flow_still_running_at_window_end_reports_full_running_seconds(

@@ -275,28 +275,36 @@ def _per_slot_time(
     return per_slot
 
 
+def _starts_after_since(ctx: _SlotTimeContext, earliest: float | None) -> bool:
+    if ctx.since is None:
+        return False
+    if earliest is None:
+        return ctx.until is None or ctx.until > ctx.since
+    return earliest > ctx.since + _EPSILON
+
+
+def _window_gap_spans(rows: list[dict[str, Any]], window_start: float, window_end: float) -> list[Span]:
+    raw_gaps = [span for row in _timed_rows(rows, ORCHESTRATOR_GAP_ROW) if (span := _row_span(row)) is not None]
+    return _clip_spans(raw_gaps, window_start, window_end)
+
+
 def _slot_time_summary(
     rows: list[dict[str, Any]], attempt_rows: list[dict[str, Any]], ctx: _SlotTimeContext
 ) -> dict[str, object]:
     window_start, window_end, earliest = _slot_time_bounds(rows, ctx.since, ctx.until)
-    has_window = window_start is not None and window_end is not None and window_end > window_start
-    if has_window and window_start is not None and window_end is not None:
-        raw_gaps = [span for row in _timed_rows(rows, ORCHESTRATOR_GAP_ROW) if (span := _row_span(row)) is not None]
-        gap_spans = _clip_spans(raw_gaps, window_start, window_end)
+    if window_start is not None and window_end is not None and window_end > window_start:
+        gap_spans = _window_gap_spans(rows, window_start, window_end)
         window_seconds = window_end - window_start
         per_slot = _per_slot_time(rows, attempt_rows, (window_start, window_end), gap_spans)
     else:
         gap_spans, window_seconds, per_slot = [], 0.0, {}
-    starts_after_since = ctx.since is not None and (
-        (earliest is None and (ctx.until is None or ctx.until > ctx.since))
-        or (earliest is not None and earliest > ctx.since + _EPSILON)
-    )
+    has_missing = any(totals["missing_seconds"] > 0.0 for totals in per_slot.values())
     incomplete = (
         ctx.unreadable
         or ctx.malformed_lines > 0
-        or starts_after_since
+        or _starts_after_since(ctx, earliest)
         or _has_missing_row_in_window(rows, window_start, window_end)
-        or any(totals["missing_seconds"] > 0.0 for totals in per_slot.values())
+        or has_missing
     )
     return {
         "incomplete": incomplete,

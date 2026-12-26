@@ -263,3 +263,33 @@ def test_settle_exit_recovers_launch_time_from_ledger_after_restart(tmp_path: Pa
     assert restarted.budgets.settle_exit("slot-1", card_entry, {"status": "halted"}, _NOW) is False
     row = restarted.metrics.rows()[0]
     assert row["ended_at"] - row["started_at"] == pytest.approx(75.0)
+
+
+def test_settle_exit_recovers_resumed_card_id_from_ledger_after_restart(tmp_path: Path) -> None:
+    rig = BudgetRig(tmp_path)
+    rig.ledger.append_row(
+        {
+            "kind": "launch",
+            "slot_id": "slot-1",
+            "entry_id": "card-1",
+            "entry_class": "ready",
+            "outcome": "launched",
+            "timestamp": _NOW - 120.0,
+        }
+    )
+    rig.ledger.append_row(
+        {
+            "kind": "launch",
+            "slot_id": "slot-1",
+            "entry_id": "resume:slot-1",
+            "entry_class": "resumable_halted",
+            "outcome": "launched",
+            "timestamp": _NOW - 50.0,
+        }
+    )
+    restarted = BudgetRig(tmp_path)
+    resume_entry = WorkEntry(entry_id="resume:slot-1", pick_class="resumable_halted")
+    assert restarted.budgets.settle_exit("slot-1", resume_entry, {"status": "ready"}, _NOW) is False
+    row = restarted.metrics.rows()[0]
+    assert row["card_id"] == "card-1"
+    assert row["ended_at"] - row["started_at"] == pytest.approx(50.0)

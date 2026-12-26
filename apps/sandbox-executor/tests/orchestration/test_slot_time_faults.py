@@ -48,7 +48,7 @@ def test_b1_enospc_on_metrics_row_append_logs_continues_and_reports_missing(
     loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
     with caplog.at_level(logging.WARNING):
         loop.run(4)
-    assert calls["count"] == 3
+    assert calls["count"] == 4
     assert any("No space left on device" in rec.message for rec in caplog.records)
     payload = _slot_metrics_json(
         capsys, loop.state_dir / METRICS_FILE, "--since", str(LOOP_START), "--until", str(loop.now)
@@ -56,6 +56,32 @@ def test_b1_enospc_on_metrics_row_append_logs_continues_and_reports_missing(
     slot = payload["slot_time"]["per_slot"]["slot-1"]
     assert payload["slot_time"]["incomplete"] is True
     assert slot["idle_seconds"] == pytest.approx(120.0)
+    assert slot["running_seconds"] == pytest.approx(0.0)
+    assert slot["missing_seconds"] == pytest.approx(60.0)
+
+
+def test_b1_failed_first_interval_write_reports_missing_without_since_or_until(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original_record = StageMetricsLog.record
+    calls = {"count": 0}
+
+    def flaky_record(self: StageMetricsLog, measurement: Any) -> None:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        original_record(self, measurement)
+
+    monkeypatch.setattr(StageMetricsLog, "record", flaky_record)
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.run(3)
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+    slot = payload["slot_time"]["per_slot"]["slot-1"]
+    assert payload["slot_time"]["incomplete"] is True
+    assert payload["slot_time"]["window_seconds"] == pytest.approx(120.0)
+    assert slot["idle_seconds"] == pytest.approx(60.0)
     assert slot["running_seconds"] == pytest.approx(0.0)
     assert slot["missing_seconds"] == pytest.approx(60.0)
 
@@ -86,6 +112,36 @@ def test_b2_enospc_on_observation_replace_logs_continues_and_reports_missing(
     )
     slot = payload["slot_time"]["per_slot"]["slot-1"]
     assert payload["slot_time"]["incomplete"] is True
+    assert slot["idle_seconds"] == pytest.approx(120.0)
+    assert slot["running_seconds"] == pytest.approx(0.0)
+    assert slot["missing_seconds"] == pytest.approx(60.0)
+
+
+def test_b2_enospc_on_observation_replace_across_restart_reports_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original_replace = slot_running_time.replace_state_file
+    calls = {"count": 0}
+
+    def flaky_replace(path: Path, text: str) -> None:
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        original_replace(path, text)
+
+    monkeypatch.setattr(slot_running_time, "replace_state_file", flaky_replace)
+    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop.run(2)
+    restarted = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    restarted.now = loop.now + LOOP_POLL_SECONDS
+    restarted.monotonic = loop.monotonic + LOOP_POLL_SECONDS
+    restarted.run(2)
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+    slot = payload["slot_time"]["per_slot"]["slot-1"]
+    assert payload["slot_time"]["incomplete"] is True
+    assert payload["slot_time"]["window_seconds"] == pytest.approx(180.0)
     assert slot["idle_seconds"] == pytest.approx(120.0)
     assert slot["running_seconds"] == pytest.approx(0.0)
     assert slot["missing_seconds"] == pytest.approx(60.0)

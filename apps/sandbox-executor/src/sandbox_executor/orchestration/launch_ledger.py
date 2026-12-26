@@ -104,9 +104,7 @@ def append_jsonl_row(path: Path, row: dict[str, Any]) -> None:
         if handle.tell() > 0:
             handle.seek(-1, os.SEEK_END)
             needs_newline = handle.read(1) != b"\n"
-        if needs_newline:
-            handle.write(b"\n")
-        handle.write(payload)
+        handle.write(b"\n" + payload if needs_newline else payload)
 
 
 class JsonlRowFile:

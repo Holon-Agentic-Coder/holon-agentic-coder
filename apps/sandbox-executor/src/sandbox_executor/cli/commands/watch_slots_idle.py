@@ -1,5 +1,0 @@
-from __future__ import annotations
-
-from sandbox_executor.cli.commands.watch_slots_time import seams_measuring_slot_time
-
-seams_measuring_idle_time = seams_measuring_slot_time

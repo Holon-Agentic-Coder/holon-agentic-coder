@@ -191,3 +191,34 @@ def test_stage5_row_is_committed_and_pushed_leaving_a_clean_tree(context: FlowCo
     assert reverified["test_failure_record"]["head_after_push"] == head_after_push
     assert f"ledger-only commit {short_sha(head_after_push)}" in reverified["report"]
     assert "test_failure" in checked_git(remote, "show", BRANCH, strip=False)
+
+
+def test_nested_check_log_failures_match_flat_unit_job_ids_and_ignore_completed_process() -> None:
+    node_id = "apps/sandbox-executor/tests/test_complexity_gate.py::test_function_complexity_and_nesting_ratchet"
+    flat_log = (
+        "unit\tRun unit tests\t2026-12-26T12:00:00.1234567Z "
+        f"FAILED {node_id} - AssertionError: Functions exceeding complexity/nesting limits:\n"
+    )
+    nested_log = "\n".join(
+        (
+            "Workspace survival\tRun survival\t2026-12-26T12:00:01.1234567Z >       assert result.returncode == 0",
+            "Workspace survival\tRun survival\t2026-12-26T12:00:01.1234567Z "
+            f"E     FAILED {node_id} - AssertionError: Functions exceeding complexity/nesting limits:",
+            "Workspace survival\tRun survival\t2026-12-26T12:00:01.1234567Z "
+            "E    +  where 1 = CompletedProcess(args=['uv', 'run', 'pytest'], returncode=1, "
+            "stdout='FAILED apps/sandbox-executor/tests/test_other.py::test_ignored\\n')",
+        )
+    )
+    completed_process_only = (
+        "Workspace survival\tRun survival\t2026-12-26T12:00:01.1234567Z "
+        "E    +  where 1 = CompletedProcess(args=['uv', 'run', 'pytest'], returncode=1, "
+        f"stdout='FAILED {node_id}\\n')\n"
+    )
+
+    flat_ids, _ = check_log_failures(flat_log)
+    nested_ids, _ = check_log_failures(nested_log)
+    ignored_ids, _ = check_log_failures(completed_process_only)
+
+    assert flat_ids == (node_id,)
+    assert nested_ids == flat_ids
+    assert ignored_ids == ()

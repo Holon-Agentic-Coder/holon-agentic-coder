@@ -7,6 +7,7 @@ from typing import Any
 from sandbox_executor.calibration.run import calibration_commit_env
 from sandbox_executor.entrypoint.test_failure_record import (
     LEDGER_RELPATH,
+    MAX_RECORDED_IDS,
     STAGE_5,
     TestFailureEvidence,
     excerpts_by_test,
@@ -23,6 +24,17 @@ from sandbox_executor.redaction import redact_agent_secrets
 UNKNOWN_EXECUTION_ID = "E-unknown"
 _LOG_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*Z ?")
 _GH_LOG_PREFIX_COLUMNS = 2
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_NESTED_PYTEST_PREFIX = re.compile(r"^E\s+(?=(?:\[gw\d+\]\s*)?(?:FAILED|ERROR)\s+\S)")
+
+
+def _nested_failure_lines(text: str) -> str:
+    unwrapped: list[str] = []
+    for raw_line in text.splitlines():
+        line = _ANSI.sub("", raw_line).strip()
+        if _NESTED_PYTEST_PREFIX.match(line):
+            unwrapped.append(_NESTED_PYTEST_PREFIX.sub("", line, count=1))
+    return "\n".join(unwrapped)
 
 
 def check_log_failures(output: str) -> tuple[tuple[str, ...], str]:
@@ -30,7 +42,12 @@ def check_log_failures(output: str) -> tuple[tuple[str, ...], str]:
         _LOG_TIMESTAMP.sub("", line.split("\t", _GH_LOG_PREFIX_COLUMNS)[-1]) for line in output.splitlines()
     )
     ids, _excerpts = recorded_failures(text)
-    return ids, text
+    nested = _nested_failure_lines(text)
+    if not nested:
+        return ids, text
+    nested_ids, _nested_excerpts = recorded_failures(nested)
+    combined = tuple(sorted({*ids, *nested_ids})[:MAX_RECORDED_IDS])
+    return combined, text
 
 
 def _commit_and_push_ledger(context: FlowContext, branch: str) -> str | None:

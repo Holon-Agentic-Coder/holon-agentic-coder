@@ -11,7 +11,6 @@ from pathlib import Path
 from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids, with_short_summary
 from sandbox_executor.entrypoint.review_verification import missing_tool_result
 from sandbox_executor.entrypoint.targeted_test_mode import (
-    FOREGROUND_VERIFICATION_RULE,
     NO_TARGETED_TESTS_REASON,
     PYTEST_NO_TESTS_COLLECTED_EXIT,
     TEST_MODE_FULL,
@@ -70,6 +69,12 @@ def read_decision(decision_file: str) -> str | None:
     return text.removeprefix(CANNOT_DECIDE_PREFIX).lstrip(": ").strip() or "the intents are incompatible"
 
 
+FULL_VERIFICATION_STEP = (
+    "Verify from the repository root: run `uv run task lint`, then the affected tests with `uv run pytest <paths>`, "
+    "then the full suite once with `uv run task test`."
+)
+
+
 def targeted_verification_step(repo_dir: str, conflict_paths: Sequence[str]) -> str:
     files = select_targeted_tests(repo_dir, conflict_paths, conflict_paths)
     command = (
@@ -79,9 +84,8 @@ def targeted_verification_step(repo_dir: str, conflict_paths: Sequence[str]) -> 
     )
     return (
         "Verify from the repository root: run `uv run task lint`, then only the targeted tests (the conflicted test "
-        f"files, any test file you edit and the tests that import the conflicted modules) with {command}. The "
-        "complete test run is skipped here: merge-request CI runs every test before the merge. "
-        f"{FOREGROUND_VERIFICATION_RULE}"
+        f"files, any test file you edit and the tests that import the conflicted modules) with {command}. The full "
+        "suite is not run here: merge-request CI runs every test before the merge."
     )
 
 

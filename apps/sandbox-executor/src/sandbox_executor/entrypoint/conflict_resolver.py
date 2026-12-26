@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +17,7 @@ from sandbox_executor.entrypoint.conflict_resolver_mechanical import resolve_mec
 from sandbox_executor.entrypoint.conflict_resolver_verify import (
     AGENT_FAILED,
     CANNOT_DECIDE,
+    FULL_VERIFICATION_STEP,
     Verdict,
     run_cmd,
     targeted_verification_step,
@@ -22,17 +25,17 @@ from sandbox_executor.entrypoint.conflict_resolver_verify import (
 )
 from sandbox_executor.entrypoint.planner import render_placeholders
 from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
-from sandbox_executor.entrypoint.targeted_test_mode import replace_full_suite_steps
+from sandbox_executor.entrypoint.targeted_test_mode import select_targeted_tests, targeted_impacted_command
 from sandbox_executor.ledger.reconcile import ConflictResolutionError
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.resolver_result import bounded_output_tail
+from sandbox_executor.review_scoped_guard import targeted_turn_env
 from sandbox_executor.turns import TurnResult, run_turn
 
 TEMPLATE_PATH = os.path.join("holon-config", "prompts", "conflict_resolver.template.md")
 DECISION_PATH = os.path.join(".holon", "conflict-resolver", "decision.txt")
 TEXT_MAX_CHARS = 20_000
-_VERIFICATION_STEP = "targeted_verification_step"
 _FALLBACK_TEMPLATE = (
     "Resolve every conflict marker in only these files, keeping both sides' behaviour, without any git write; "
     "run lint and tests in the foreground; write `CANNOT_DECIDE: <reason>` to `{decision_file}` if the sides are "
@@ -117,6 +120,9 @@ def build_prompt(repo_dir: str, request: ResolverInput, decision_file: str) -> s
         template = (Path(repo_dir) / TEMPLATE_PATH).read_text(encoding="utf-8")
     except OSError:
         template = _FALLBACK_TEMPLATE
+    verification_step = (
+        targeted_verification_step(repo_dir, request.paths) if request.targeted_tests else FULL_VERIFICATION_STEP
+    )
     values = {
         "repo_dir": repo_dir,
         "tier": request.tier,
@@ -131,21 +137,26 @@ def build_prompt(repo_dir: str, request: ResolverInput, decision_file: str) -> s
         "theirs_diff": _side_diff(repo_dir, request, request.theirs_sha),
         "intent_json": json.dumps(request.intent, indent=2),
         "plan_content": _plan_content(repo_dir, request),
+        "test_verification_step": verification_step,
     }
-    if request.targeted_tests:
-        # why: the template file stays as it is; the full-suite step is replaced before any value is filled in.
-        template = replace_full_suite_steps(template, "{" + _VERIFICATION_STEP + "}")
-        values[_VERIFICATION_STEP] = targeted_verification_step(repo_dir, request.paths)
     return render_placeholders(template, values)
 
 
-def run_agent_turn(repo_dir: str, runner_name: str, model: str, prompt: str) -> Verdict | None:
+def run_agent_turn(
+    repo_dir: str,
+    runner_name: str,
+    model: str,
+    prompt: str,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> Verdict | None:
     with delivered_prompt(get_runner(runner_name), model, prompt) as delivery:
         if delivery is None:
             return Verdict(AGENT_FAILED, reason=f"runner '{runner_name}' cannot build an agent command")
         outcome = run_turn(
             delivery.cmd,
             cwd=repo_dir,
+            env=env,
             turn_budgets=load_budgets(os.environ).turn,
             watch_tree=repo_dir,
             **delivery.run_turn_kwargs,
@@ -179,7 +190,16 @@ def resolve(repo_dir: str, request: ResolverInput, runner_name: str, model: str)
     if not remaining_paths:
         return verify_resolution(*verification)
     request = replace(request, paths=tuple(remaining_paths))
-    failure = run_agent_turn(repo_dir, runner_name, model, build_prompt(repo_dir, request, decision_file))
+    turn_env = None
+    if request.targeted_tests:
+        files = select_targeted_tests(repo_dir, request.paths, request.paths)
+        command = shlex.join(targeted_impacted_command(files)) if files else ""
+        turn_env = targeted_turn_env(repo_dir, targeted_command=command)
+    prompt = build_prompt(repo_dir, request, decision_file)
+    if turn_env is not None:
+        failure = run_agent_turn(repo_dir, runner_name, model, prompt, env=turn_env)
+    else:
+        failure = run_agent_turn(repo_dir, runner_name, model, prompt)
     return failure or verify_resolution(*verification)
 
 

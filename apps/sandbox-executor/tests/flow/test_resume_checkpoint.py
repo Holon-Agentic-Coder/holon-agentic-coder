@@ -287,8 +287,6 @@ def test_only_the_switches_passed_to_this_run_take_effect(worktree, intent_file)
         "skip_push": True,
         "skip_calibrate": True,
         "allow_overlap": False,
-        "targeted_execute_tests": False,
-        "targeted_review_tests": False,
     }
 
 

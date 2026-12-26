@@ -9,8 +9,11 @@ from sandbox_executor.entrypoint.executor.impacted_tests import (
     resolve_impacted_tests,
     touch_set_from_plan,
 )
-from sandbox_executor.entrypoint.executor.targeted import TARGETED_VERIFICATION_STEP, targeted_test_guidance
-from sandbox_executor.entrypoint.targeted_test_mode import replace_full_suite_steps
+from sandbox_executor.entrypoint.executor.targeted import (
+    FULL_VERIFICATION_STEP,
+    TARGETED_VERIFICATION_STEP,
+    targeted_test_guidance,
+)
 
 
 @dataclass(frozen=True)
@@ -48,9 +51,7 @@ def build_execution_prompt(repo_dir: str, plan_branch: str, inputs: ExecutionPro
             print(f"Warning: Failed to read {template_path}: {e}; using the built-in prompt.", file=sys.stderr)
     if not template:
         return f"Execute plan {plan_branch}.\n\nPlan content:\n{plan_content}\n\nIntent data:\n{intent_json}{guidance}"
-    if inputs.targeted_tests:
-        # why: rewritten before any substitution, so the plan and intent text are never rewritten.
-        template = replace_full_suite_steps(template, TARGETED_VERIFICATION_STEP)
+    verification_step = TARGETED_VERIFICATION_STEP if inputs.targeted_tests else FULL_VERIFICATION_STEP
     replacements = {
         "{repo_dir}": repo_dir,
         "{plan_id}": str(plan_data.get("plan_id", plan_branch)),
@@ -59,6 +60,7 @@ def build_execution_prompt(repo_dir: str, plan_branch: str, inputs: ExecutionPro
         "{exec_id}": exec_id,
         "{notes_path}": f"executions/{exec_id}.md",
         "{intent_json}": intent_json,
+        "{test_verification_step}": verification_step,
     }
     for key, value in replacements.items():
         template = template.replace(key, value)

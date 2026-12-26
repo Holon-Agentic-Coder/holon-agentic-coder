@@ -36,18 +36,8 @@ NOT_MEASURED = TestMeasurement(
 
 # why: `uv run task test` excludes these marks, so a targeted gate without the marker runs the slow suites too
 UNIT_TEST_MARKER_SELECTION = ("-m", "not integration_test and not stress")
-FOREGROUND_VERIFICATION_RULE = (
-    "Run tests and lint in the foreground and wait for the result in the same turn; never background a command "
-    "(`&`, `nohup` or a background tool option) and end the turn: a backgrounded command cannot report back in the "
-    "container, and the turn supervisor stops the agent as stalled."
-)
 
 _BACKTICKED_PYTHON_PATH_RE = re.compile(r"`([A-Za-z0-9_./-]+\.py)`")
-_LIST_ITEM_LEAD_RE = re.compile(r"[ \t]*(?:\d+\.|[-*])[ \t]+")
-_FULL_SUITE_REQUEST_RE = re.compile(r"uv run task test|full (?:test )?suite", re.IGNORECASE)
-_ATX_HEADING_RE = re.compile(r"( {0,3})#{1,6}(?:\s|$)")
-_CODE_FENCE_RE = re.compile(r"[ \t]*(`{3}|~{3})")
-_TEMPLATE_PLACEHOLDER_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 
 def targeted_impacted_command(files: Sequence[str]) -> tuple[str, ...]:
@@ -111,62 +101,6 @@ def run_targeted_selection(
     if ran_no_tests(measurement):
         return replace(NOT_MEASURED, seconds=measurement.seconds or 0.0)
     return replace(measurement, mode=TEST_MODE_TARGETED)
-
-
-def _line_ending(line: str) -> str:
-    return line[len(line.rstrip("\r\n")) :]
-
-
-def _indent(line: str) -> str:
-    return line[: len(line) - len(line.lstrip(" \t"))]
-
-
-def _targeted_block(block: list[str], instruction: str) -> str:
-    text = "".join(block)
-    if _FULL_SUITE_REQUEST_RE.search(" ".join(text.split())) is None:
-        return text
-    item = _LIST_ITEM_LEAD_RE.match(block[0])
-    return f"{item.group(0) if item else _indent(block[0])}{instruction}{_line_ending(block[-1])}"
-
-
-def _is_heading(line: str, block: list[str], open_fence: str) -> bool:
-    heading = _ATX_HEADING_RE.match(line)
-    if heading is None or open_fence:
-        return False
-    # why: a `#` line indented deeper than the marker of an open list item is text of that item, not a heading.
-    in_open_item = bool(block) and _LIST_ITEM_LEAD_RE.match(block[0]) is not None
-    return not in_open_item or len(heading.group(1)) <= len(_indent(block[0]))
-
-
-def _fence_after(line: str, open_fence: str) -> str:
-    fence = _CODE_FENCE_RE.match(line)
-    if fence is None or (open_fence and fence.group(1) != open_fence):
-        return open_fence
-    return "" if open_fence else fence.group(1)
-
-
-def replace_full_suite_steps(text: str, instruction: str) -> str:
-    rebuilt: list[str] = []
-    block: list[str] = []
-    open_fence = ""
-    for line in [*text.splitlines(keepends=True), ""]:
-        starts_item = _LIST_ITEM_LEAD_RE.match(line) is not None
-        # why: a paragraph can ask for the full suite as a list item does, so it is a block too; a heading is not.
-        # why: a placeholder line is never part of a block, because a replaced block would drop the plan it carries.
-        between_blocks = (
-            not line.strip()
-            or _is_heading(line, block, open_fence)
-            or _TEMPLATE_PLACEHOLDER_RE.search(line) is not None
-        )
-        open_fence = _fence_after(line, open_fence)
-        if block and (starts_item or between_blocks):
-            rebuilt.append(_targeted_block(block, instruction))
-            block = []
-        if between_blocks:
-            rebuilt.append(line)
-        else:
-            block.append(line)
-    return "".join(rebuilt)
 
 
 @dataclass

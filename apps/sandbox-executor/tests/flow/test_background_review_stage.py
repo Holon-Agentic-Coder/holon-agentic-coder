@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.calibration_outcome import latest_summary_row
+from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, StageResult, StageStatus, run_review_stage
 from sandbox_executor.flow.review import background_stage_lifetime, ledger_commit, local_tests
@@ -57,7 +58,7 @@ def foreground(monkeypatch: pytest.MonkeyPatch, background_suite_spawns: StubSui
     def measure(_repo_dir: str, **targeted: Any) -> TestMeasurement:
         background_suite_spawns.events.append("foreground")
         calls.append(targeted)
-        return SUITE_PASSED
+        return NOT_MEASURED if targeted.get("targeted") == ([], []) else SUITE_PASSED
 
     monkeypatch.setattr(local_tests, "run_measurement", measure)
     monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_: None)
@@ -244,19 +245,19 @@ def test_no_run_starts_before_the_head_is_compared_with_the_measured_commit(repo
     _assert_nothing_left(repo, context, background_suite_spawns)
 
 
-def test_a_targeted_review_resume_after_a_deferred_stage_3_runs_the_full_suite_once(
+def test_a_targeted_review_resume_after_a_deferred_stage_3_halts_unmeasured_without_ci(
     repo, background_suite_spawns, foreground
 ):
     context = deferred_review_context(repo, targeted_review_tests=True)
 
     result = _run_stage(context, [_real_pass])
 
-    assert result.status == StageStatus.APPROVED
-    assert foreground == [{}]
+    assert result.status != StageStatus.APPROVED
+    assert foreground == [{"targeted": ([], [])}]
     assert background_suite_spawns.events == ["foreground"]
 
 
-def test_a_targeted_review_resume_after_a_deferred_stage_3_runs_the_full_suite_over_green_ci(
+def test_a_targeted_review_resume_after_a_deferred_stage_3_accepts_green_ci_without_full_suite(
     repo, background_suite_spawns, foreground
 ):
     context = deferred_review_context(repo, targeted_review_tests=True)
@@ -267,8 +268,9 @@ def test_a_targeted_review_resume_after_a_deferred_stage_3_runs_the_full_suite_o
     result = _run_stage(context, [_green_ci_pass])
 
     assert result.status == StageStatus.APPROVED
-    assert foreground == [{}]
-    assert any("Test evidence for" in line and ": review_local (" in line for line in context.logs)
+    assert foreground == []
+    assert background_suite_spawns.events == []
+    assert any("Test evidence for" in line and ": ci_head (" in line for line in context.logs)
 
 
 def test_a_targeted_review_after_a_measured_stage_3_stays_targeted(repo, background_suite_spawns, foreground):

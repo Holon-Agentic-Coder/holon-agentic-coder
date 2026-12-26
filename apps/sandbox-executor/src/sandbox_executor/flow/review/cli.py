@@ -31,6 +31,8 @@ def run_review_loop_cli(args: Any, token_reduce: bool = False) -> int:
         dry_run=dry_run,
         max_review_iterations=max_iterations,
         token_reduce=token_reduce,
+        targeted_execute_tests=True,
+        targeted_review_tests=True,
         **context_kwargs,
     )
 

@@ -8,11 +8,15 @@ from sandbox_executor.budgets import StageTimer
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci import _ci_green, resolve_ci_registration_timeout
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, parse_run_id
+from sandbox_executor.flow.github.ci_unit_step import _verify_unit_test_step
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, CiWaitResult, settle_pending_ci
-from sandbox_executor.flow.review.ci_evidence import _apply_guarded_test_evidence
+from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
 from sandbox_executor.flow.review.delta_review import current_decision
+from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_CI_HEAD
 from sandbox_executor.flow.telemetry import record_step_timing
+from sandbox_executor.flow.test_evidence import _recorded_test_mode
+from sandbox_executor.flow.test_evidence import recorded_test_pass_rate as _recorded_test_pass_rate
 from sandbox_executor.review_accounting import count_accounting
 
 
@@ -67,7 +71,7 @@ def inspect_ci(
     elif not inputs.is_dirty and not inputs.missing_ref and not inputs.effective_dry_run and not inputs.infra_failed:
         ci = _post_review_gate(inputs, context, initial_status=initial_status, reset_ci_wait=reset_ci_wait)
     else:
-        ci = _fallback_probe(inputs)
+        ci = _fallback_probe(inputs, context)
     _count_settled_pipeline(context, inputs.review_target, ci.ci_status)
     return ci
 
@@ -85,18 +89,57 @@ def _kept_wait(ci_wait: CiWaitResult | None, ci_status: dict[str, Any]) -> CiWai
     return ci_wait if ci_status.get("pending", 0) else None
 
 
+def _unmeasured_targeted_without_ci(
+    ci_status: dict[str, Any], tests_failed: bool, *, dry_run: bool, unmeasured_blocks: bool
+) -> bool:
+    if tests_failed or ci_status.get("source") != "github_cli" or ci_status.get("total", 0) != 0:
+        return False
+    if ci_status.get("test_mode") != "targeted":
+        return False
+    if dry_run:
+        ci_status["measured"] = False
+        return False
+    if unmeasured_blocks:
+        ci_status["measured"] = False
+        ci_status["all_passed"] = False
+        return True
+    return False
+
+
 def _probe_test_evidence(
     inputs: CiInspectionInputs, ci_status: dict[str, Any], *, dry_run: bool, blocked: bool, unmeasured_blocks: bool
-) -> tuple[bool, bool]:
+) -> tuple[bool, bool, bool]:
     # why: the --skip-post container host owns test evidence and CI settlement after the container returns.
-    if inputs.defer_ci_settle:
-        return False, False
-    return _apply_guarded_test_evidence(inputs.test_gate, ci_status, dry_run, blocked, unmeasured_blocks)
+    if inputs.defer_ci_settle or (not dry_run and blocked):
+        return False, False, False
+    gate_rate, tests_failed = inputs.test_gate.evidence(ci_status, dry_run=dry_run)
+    not_measured = apply_local_test_evidence(ci_status, tests_failed, gate_rate, dry_run, unmeasured_blocks)
+    if not not_measured:
+        not_measured = _unmeasured_targeted_without_ci(
+            ci_status, tests_failed, dry_run=dry_run, unmeasured_blocks=unmeasured_blocks
+        )
+    return tests_failed, not_measured, gate_rate is None
+
+
+def _apply_unit_step_gate(
+    inputs: CiInspectionInputs,
+    ci_status: dict[str, Any],
+    head_sha: str | None,
+    *,
+    unmeasured_blocks: bool,
+    require_unit_job: bool = False,
+) -> bool:
+    if inputs.defer_ci_settle or inputs.effective_dry_run or ci_status.get("source") != "github_cli":
+        return False
+    step_ok, _reason = _verify_unit_test_step(
+        ci_status, inputs.repo_dir, head_sha, inputs.github, require_unit_job=require_unit_job
+    )
+    return (not step_ok) and unmeasured_blocks
 
 
 def _fast_probe(inputs: CiInspectionInputs) -> CiInspection:
     ci_status = inputs.probe_ci()
-    tests_failed, _ = _probe_test_evidence(
+    tests_failed, _, _ = _probe_test_evidence(
         inputs,
         ci_status,
         dry_run=inputs.effective_dry_run,
@@ -115,6 +158,18 @@ def _fast_probe(inputs: CiInspectionInputs) -> CiInspection:
     )
 
 
+def _require_unit_job(
+    ci_status: dict[str, Any], context: FlowContext, local_unmeasured: bool, head_sha: str | None = None
+) -> bool:
+    if local_unmeasured:
+        return True
+    return (
+        (context.targeted_execute_tests or context.targeted_review_tests)
+        and ci_status.get("test_source") == TEST_SOURCE_CI_HEAD
+        and not _stage_3_ran_full_suite(context, head_sha=head_sha)
+    )
+
+
 def _post_review_gate(
     inputs: CiInspectionInputs,
     context: FlowContext,
@@ -125,9 +180,18 @@ def _post_review_gate(
     ci_status, waited = _settled_ci_status(inputs, context, initial_status=initial_status, reset_ci_wait=reset_ci_wait)
     prior_wait = None if reset_ci_wait else inputs.ci_wait
     ci_wait = waited if waited and waited.exhausted else _kept_wait(prior_wait, ci_status)
-    tests_failed, unmeasured = _probe_test_evidence(
+    tests_failed, unmeasured, local_unmeasured = _probe_test_evidence(
         inputs, ci_status, dry_run=False, blocked=False, unmeasured_blocks=True
     )
+    head_sha = current_decision(context).head
+    if _apply_unit_step_gate(
+        inputs,
+        ci_status,
+        head_sha,
+        unmeasured_blocks=True,
+        require_unit_job=_require_unit_job(ci_status, context, local_unmeasured, head_sha=head_sha),
+    ):
+        unmeasured = True
     ci_green, ci_finding = gate_ci_flags(ci_status, tests_failed)
     return CiInspection(ci_status, ci_wait, tests_failed, unmeasured, ci_green, ci_finding, True)
 
@@ -181,8 +245,25 @@ def _record_ci_wait_timing(context: FlowContext, waited: CiWaitResult) -> None:
     )
 
 
+def _stage_3_ran_full_suite(context: FlowContext, *, head_sha: str | None = None) -> bool:
+    exec_result = context.stage_results.get("execute")
+    payload = (exec_result.payload if exec_result else None) or {}
+    if not isinstance(payload, dict):
+        return False
+    if head_sha and payload.get("head_sha") != head_sha:
+        return False
+    return (
+        _recorded_test_pass_rate(payload.get("test_pass_rate")) is not None
+        and _recorded_test_mode(payload.get("test_mode")) != "targeted"
+    )
+
+
 def _await_ci_registration(inputs: CiInspectionInputs, context: FlowContext) -> None:
-    if not (inputs.pr_allowed and inputs.test_gate.needs_ci_registration() and inputs.github.available):
+    # why: in targeted review, a targeted Stage 3 pass does not substitute for PR CI, so wait for checks to register.
+    needs_registration = inputs.test_gate.needs_ci_registration() or (
+        context.targeted_review_tests and not _stage_3_ran_full_suite(context)
+    )
+    if not (inputs.pr_allowed and needs_registration and inputs.github.available):
         return
     timer = inputs.iteration_timer
     timeout = resolve_ci_registration_timeout(inputs.ci_registration_timeout)
@@ -199,15 +280,23 @@ def _await_ci_registration(inputs: CiInspectionInputs, context: FlowContext) -> 
     )
 
 
-def _fallback_probe(inputs: CiInspectionInputs) -> CiInspection:
+def _fallback_probe(inputs: CiInspectionInputs, context: FlowContext) -> CiInspection:
     ci_status = inputs.probe_ci()
-    tests_failed, unmeasured = _probe_test_evidence(
+    tests_failed, unmeasured, local_unmeasured = _probe_test_evidence(
         inputs,
         ci_status,
         dry_run=inputs.effective_dry_run,
         blocked=inputs.infra_failed or inputs.missing_ref,
         unmeasured_blocks=True,
     )
+    if not (inputs.infra_failed or inputs.missing_ref) and _apply_unit_step_gate(
+        inputs,
+        ci_status,
+        None,
+        unmeasured_blocks=True,
+        require_unit_job=_require_unit_job(ci_status, context, local_unmeasured),
+    ):
+        unmeasured = True
     ci_finding = not ci_status.get("all_passed", False) or tests_failed
     return CiInspection(
         ci_status,

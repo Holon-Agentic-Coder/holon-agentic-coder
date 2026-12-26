@@ -260,25 +260,27 @@ PR) when the execution changes nothing outside `holon-knowledge/ledger/`, `plans
 only accepted with `--dry-run`, which validates without dispatching. See
 [the flow equivalence guarantee](../../docs/git_flow.md#flow-equivalence-guarantee).
 
-Two independent switches, both off by default, limit the tests the engine itself runs to a targeted selection: the tests
-the plan or the review findings name plus the tests that import the changed modules. Merge-request CI stays the
-full-suite gate in every case.
+Targeted tests are the default in both the execute and review stages: the engine runs only the tests the plan or review
+findings name plus the tests that import the changed modules, and no stage of a default flow runs the complete test
+suite on the host. Merge-request CI stays the full-suite gate in every case. Two per-stage switch pairs control each
+stage independently (passing both switches for one stage is refused):
 
-| Switch                     | Stage       | Engine runs limited to the targeted selection                                                       |
-| -------------------------- | ----------- | --------------------------------------------------------------------------------------------------- |
-| `--targeted-execute-tests` | 3 (execute) | Pre-check, measurement, failure loop, codemod fast path and merge-conflict verification.            |
-| `--targeted-review-tests`  | 4 (review)  | Resolver verification, review test gate, consolidated verification and merge-conflict verification. |
+| Targeted switch (default)  | Full-suite switch      | Stage       | Engine runs controlled by the switch pair                                                           |
+| -------------------------- | ---------------------- | ----------- | --------------------------------------------------------------------------------------------------- |
+| `--targeted-execute-tests` | `--full-execute-tests` | 3 (execute) | Pre-check, measurement, failure loop, codemod fast path and merge-conflict verification.            |
+| `--targeted-review-tests`  | `--full-review-tests`  | 4 (review)  | Resolver verification, review test gate, consolidated verification and merge-conflict verification. |
 
-With a switch on, the agent prompt of that stage asks for the same targeted tests only. The execute, review and resolver
-test results record `test_mode` (`targeted` or `full`) and `test_seconds` in both modes; a review iteration ledger row
+In targeted mode, the planner prompt omits full-suite steps, plan text reaches the executor and conflict-resolver agents
+unchanged, the agent prompt of each stage states that the full suite is not run, and the scoped pytest guard plugin
+refuses any full-suite test command with a message naming the targeted command. The flow log names each stage's mode
+(`targeted` or `full`) and its source (`default`, `switch` or `checkpoint`). The execute, review and resolver test
+results record `test_mode` (`targeted` or `full`) and `test_seconds` in both modes; a review iteration ledger row
 carries the two fields only for a targeted iteration, so a row without them is a full-suite iteration. An empty
-selection is recorded as "not measured": it is never a pass and never falls back to the full suite. Without
-merge-request CI, a review iteration whose targeted selection is empty, or is above the selection cap with no named
-test, therefore ends as `not_measured` and the review loop halts without consensus; re-run without
-`--targeted-review-tests` to measure such a change. A review without `--targeted-review-tests` never accepts a targeted
-Stage 3 result as its test evidence: it takes merge-request CI or runs the full suite itself. With both switches off,
-prompts, dispatched arguments and payloads are unchanged. A `--from-stage` resume applies the switches given on its own
-command line, not the ones stored in the checkpoint.
+selection or a passing targeted run without merge-request CI is recorded as "not measured": it is never a pass and never
+falls back to the full suite, and the review loop halts before approval; pass `--full-review-tests` when no pull request
+CI is available. A review with `--full-review-tests` never accepts a targeted Stage 3 result as its test evidence: it
+takes merge-request CI or runs the full suite itself. A resume keeps the mode recorded in the checkpoint (pre-change
+checkpoints without the fields stay in full mode) unless a switch overrides it.
 
 `--background-test-measurement` (off by default) moves the execute stage's full test suite off the critical path. Stage
 3 still runs its impacted-test pre-check, self-check and codemod path, but records its result as not yet measured
@@ -360,28 +362,29 @@ the checkout and before it waits for a full-suite slot; the record gains the pro
 the suite starts, and it is removed only after the checkout is removed. The next start removes a checkout left behind by
 a killed flow and stops a left-behind suite only when process id and start time both match exactly. When Stage 4
 returns, on any path, no suite process and no temporary checkout remain, and a waiting full-suite slot request is
-cancelled. The switch is ignored with a targeted test switch, in a dry run and in a decomposed child flow, except that a
-targeted review of a flow whose Stage 3 deferred its suite still runs the full suite once; with the switch off,
-dispatched arguments and ledger rows are unchanged.
+cancelled. The switch stays inactive in targeted mode (pass both `--full-execute-tests` and `--full-review-tests` to
+enable it), in a dry run and in a decomposed child flow; a targeted review of a flow whose Stage 3 deferred its suite
+never falls back to the full suite and ends as `not_measured`. With the switch off, dispatched arguments and ledger rows
+are unchanged.
 
 ```bash
-# Run complete lifecycle
+# Run complete lifecycle (targeted execute and review tests by default; merge-request CI runs the full suite)
 ./holon flow intents/my-task.json
 
 # Run with token reduction and dashboard
 ./holon flow intents/my-task.json --token-reduce --mitm-web
 
-# Resume pipeline from a specific stage
+# Resume pipeline from a specific stage (keeps checkpointed test modes unless overridden)
 ./holon flow --from-stage execute --checkpoint .holon/flow/checkpoint-my-task.json
 
 # Skip the calibration stage
 ./holon flow intents/quick-task.json --skip-calibrate
 
-# Run only the targeted tests in the execute and review stages
-./holon flow intents/my-task.json --targeted-execute-tests --targeted-review-tests
+# Explicitly request the full test suite on the host in execute and review stages
+./holon flow intents/my-task.json --full-execute-tests --full-review-tests
 
 # Run the execute stage's full suite in the background while the reviewers work
-./holon flow intents/my-task.json --background-test-measurement
+./holon flow intents/my-task.json --full-execute-tests --full-review-tests --background-test-measurement
 ```
 
 ### `holon flow-watchdog`

@@ -703,15 +703,13 @@ def test_a_recorded_result_decides_only_for_a_head_with_the_same_code_state(flow
     assert {(call.directory, call.record) for call in flow_worktree_reruns} <= {(str(flow.host), None)}
 
 
-TARGETED_RUNS = [(PASSES, GRANTED(foreground_suites=1)), (FAILS_ONE, BLOCKED_BY_IDS(foreground_suites=1, reruns=2))]
+def test_targeted_review_tests_after_a_deferred_stage_3_never_run_the_full_suite(flow):
+    flow.arrange(FAILS_ONE, FAILING)
 
+    seen = flow.run("--targeted-review-tests")
 
-@pytest.mark.parametrize(("suite", "expected"), TARGETED_RUNS, ids=["suite-passes", "suite-fails"])
-def test_targeted_review_tests_after_a_deferred_stage_3_still_need_the_full_suite(flow, suite, expected):
-    flow.arrange(suite, FAILING)
-
-    assert flow.run("--targeted-review-tests") == expected
-    assert flow.foreground_suites == [(str(flow.host), {})]
+    assert seen == GRANTED()
+    assert flow.foreground_suites == []
     assert flow.spawns.spawned() == []
 
 

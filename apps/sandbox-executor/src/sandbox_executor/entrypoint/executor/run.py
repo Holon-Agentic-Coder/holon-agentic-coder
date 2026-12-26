@@ -31,6 +31,7 @@ from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher, _rec
 from sandbox_executor.entrypoint.executor.prompt import ExecutionPromptInputs, build_execution_prompt
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity
 from sandbox_executor.entrypoint.executor.sub_intents import SubIntentRecorder
+from sandbox_executor.entrypoint.executor.targeted import executor_turn_env
 from sandbox_executor.entrypoint.executor_targeted_run import execute_tests_are_targeted
 from sandbox_executor.entrypoint.git_locks import clear_abandoned_locks
 from sandbox_executor.entrypoint.partial_resume import merge_plan_tip, start_execution_branch
@@ -210,14 +211,9 @@ class ExecutionRun:
         print(f"Executing plan {self.plan_branch} using agent {self.args.agent_name}...")
         self.notes_rel = f"executions/{self.exec_id}.md"
         self.notes_path = os.path.join(self.repo_dir, self.notes_rel)
-        base_prompt = build_execution_prompt(
-            self.repo_dir,
-            self.plan_branch,
-            ExecutionPromptInputs(
-                self.plan_data, self.plan_content, self.intent_data, execute_tests_are_targeted(self.args)
-            ),
-            str(self.exec_id),
-        )
+        targeted = execute_tests_are_targeted(self.args)
+        prompt_inputs = ExecutionPromptInputs(self.plan_data, self.plan_content, self.intent_data, targeted)
+        base_prompt = build_execution_prompt(self.repo_dir, self.plan_branch, prompt_inputs, str(self.exec_id))
         if self.args.partial_branch and self.partial_head:
             base_prompt = f"{base_prompt}\n\n{continuation_note(self.args.partial_branch, self.partial_head)}"
         base_prompt = with_amendment_note(base_prompt, self.args, self.intent_data, self.notes_rel)
@@ -259,6 +255,11 @@ class ExecutionRun:
                 context=base_prompt,
                 watch_tree=self.repo_dir,
                 cwd=self.repo_dir,
+                env=executor_turn_env(
+                    self.repo_dir,
+                    self.plan_content,
+                    targeted_tests=execute_tests_are_targeted(self.args),
+                ),
                 stdin_file=prompt_file if getattr(runner, "uses_stdin", False) else None,
                 prompt_file=prompt_file,
             )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -11,6 +12,75 @@ from sandbox_executor.flow.test_evidence import TEST_MEASUREMENT_KEYS as TEST_ME
 from sandbox_executor.flow.test_evidence import _effective_exit_code, recorded_test_pass_rate
 from sandbox_executor.flow.test_evidence import _recorded_test_fields as _recorded_test_fields
 from sandbox_executor.module_budget_guard import module_budget_flag
+from sandbox_executor.plan_ledger_agent_edit import (
+    _ledger_texts,
+    _plan_ledger_difference,
+    _PlanLedgerSnapshot,
+    _restore_plan_ledger,
+    plan_ledger_texts,
+)
+
+
+class _RolePlanLedgerEditError(RuntimeError):
+    pass
+
+
+def _git_dir(repo_dir: str) -> str | None:
+    dot_git = os.path.join(repo_dir, ".git")
+    if os.path.isdir(dot_git):
+        return dot_git
+    try:
+        with open(dot_git, encoding="utf-8") as handle:
+            target = handle.read().strip().removeprefix("gitdir:").strip()
+    except OSError:
+        return None
+    return target if os.path.isabs(target) else os.path.join(repo_dir, target)
+
+
+def _read_bytes(path: str) -> bytes:
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError:
+        return b""
+
+
+# why: the snapshot wraps every role dispatch, so it reads git metadata from files instead of spawning git.
+def _head_sha(git_dir: str) -> str:
+    head = _read_bytes(os.path.join(git_dir, "HEAD")).decode("utf-8", "replace").strip()
+    if not head.startswith("ref:"):
+        return head
+    ref = head.removeprefix("ref:").strip()
+    common = _read_bytes(os.path.join(git_dir, "commondir")).decode("utf-8", "replace").strip()
+    common_dir = os.path.normpath(os.path.join(git_dir, common)) if common else git_dir
+    loose = _read_bytes(os.path.join(common_dir, ref)).decode("utf-8", "replace").strip()
+    if loose:
+        return loose
+    packed = _read_bytes(os.path.join(common_dir, "packed-refs")).decode("utf-8", "replace").splitlines()
+    return next((line.split()[0] for line in packed if line.endswith(f" {ref}")), "")
+
+
+def _snapshot_plan_ledger(repo_dir: str) -> _PlanLedgerSnapshot | None:
+    git_dir = _git_dir(repo_dir) if repo_dir else None
+    if git_dir is None:
+        return None
+    return _PlanLedgerSnapshot(
+        _head_sha(git_dir), _read_bytes(os.path.join(git_dir, "index")), plan_ledger_texts(repo_dir)
+    )
+
+
+def _refuse_role_plan_ledger_edit(context: FlowContext, role: str, repo_dir: str, before: _PlanLedgerSnapshot) -> None:
+    after = _snapshot_plan_ledger(repo_dir)
+    if after is None or after == before:
+        return
+    before_texts, after_texts = _ledger_texts(repo_dir, before), _ledger_texts(repo_dir, after)
+    edit = _plan_ledger_difference(before_texts, after_texts)
+    if edit is None:
+        return
+    _restore_plan_ledger(repo_dir, before_texts.uncommitted(), after_texts)
+    message = f"role {role} changed the plans ledger: {edit}; restored"
+    context.log(f"Halting: {message}")
+    raise _RolePlanLedgerEditError(message)
 
 
 def _test_evidence(exec_result: StageResult | None) -> tuple[float | None, int]:
@@ -74,13 +144,18 @@ def _dispatch_role(
 
     role_args = _role_arguments(context, role, positional_args)
     dispatch = functools.partial(dispatcher, role, context.agent, context.model, role_args, **kwargs)
-    with module_budget_flag(context.intent_data):
-        if result_file is None:
-            return int(dispatch())
-        # why: an injected dispatcher starts no container, so there is no engine to wait for.
-        attempt = _after_engine_ready(dispatch, context.log) if context.dispatcher is None else dispatch
-        worktree = str(kwargs["target_worktree"])
-        return int(_dispatch_with_transient_retry(attempt, role, result_file, worktree, context.log))
+    worktree = str(kwargs["target_worktree"])
+    before = _snapshot_plan_ledger(worktree)
+    try:
+        with module_budget_flag(context.intent_data):
+            if result_file is None:
+                return int(dispatch())
+            # why: an injected dispatcher starts no container, so there is no engine to wait for.
+            attempt = _after_engine_ready(dispatch, context.log) if context.dispatcher is None else dispatch
+            return int(_dispatch_with_transient_retry(attempt, role, result_file, worktree, context.log))
+    finally:
+        if before is not None:
+            _refuse_role_plan_ledger_edit(context, role, worktree, before)
 
 
 def _stage_failure(context: FlowContext, stage: FlowStage, start_time: str, error: str, **payload: Any) -> StageResult:

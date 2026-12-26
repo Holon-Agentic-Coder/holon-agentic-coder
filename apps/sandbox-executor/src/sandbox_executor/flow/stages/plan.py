@@ -19,7 +19,7 @@ from sandbox_executor.flow.git_refs import (
 )
 from sandbox_executor.flow.host_remote import new_local_child_branches, remote_error
 from sandbox_executor.flow.in_flight import AdmissionUnavailable
-from sandbox_executor.flow.stages import plan_fast_path, plan_scope_guard
+from sandbox_executor.flow.stages import plan_decision, plan_fast_path, plan_scope_guard
 from sandbox_executor.flow.stages.excluded_retry_support import _context_excluded_refusals
 from sandbox_executor.flow.stages.plan_amend import (
     _AmendedPlanSteps,
@@ -335,6 +335,7 @@ def run_plan_stage(context: FlowContext) -> StageResult:
 
     metrics = plan_metrics(stage.repo_dir, stage.plan_content, stage.plan_row)
     context.plan_branch = stage.plan_branch
+    plan_decision._record_accepted_plan(context, stage.plan_branch, stage.plan_row)
     _track_local_branch(context, stage.plan_branch)
     if (end_failure := at_stage_boundary(context, FlowStage.PLAN, SyncBoundary.STAGE_END)) is not None:
         return end_failure

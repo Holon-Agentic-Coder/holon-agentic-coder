@@ -247,9 +247,11 @@ def test_consolidated_message_excludes_open_finding_ids() -> None:
     assert "Review-Severity: important" in msg
 
 
-def test_streaming_propagates_two_commit_mixed_reason_to_log_ledger_and_finding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _run_streaming_mixed_commit_case(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    commit_count: int,
+) -> tuple[ResolverOutcome, FlowContext, Path, _StreamingCoordinator]:
     repo, base = _init_repo(tmp_path, monkeypatch)
     exec_file = tmp_path / "executions.jsonl"
     ctx = FlowContext(repo_dir=str(repo), target_worktree=str(repo), execution_branch=_BRANCH)
@@ -277,12 +279,15 @@ def test_streaming_propagates_two_commit_mixed_reason_to_log_ledger_and_finding(
 
     def resolver_fn(**kwargs: Any) -> dict[str, Any]:
         wt = Path(kwargs["worktree"])
-        (wt / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
-        checked_git(wt, "add", "src/a.py")
-        checked_git(wt, "commit", "-q", "-m", "fix one")
-        (wt / "src" / "a.py").write_text("a = 2\nhalf = True\n", encoding="utf-8")
-        checked_git(wt, "add", "src/a.py")
-        checked_git(wt, "commit", "-q", "-m", "half two")
+        if commit_count == 2:
+            (wt / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+            checked_git(wt, "add", "src/a.py")
+            checked_git(wt, "commit", "-q", "-m", "fix one")
+            (wt / "src" / "a.py").write_text("a = 2\nhalf = True\n", encoding="utf-8")
+            checked_git(wt, "add", "src/a.py")
+            checked_git(wt, "commit", "-q", "-m", "half two")
+        else:
+            (wt / "src" / "a.py").write_text("a = 2\nhalf = True\n", encoding="utf-8")
         updated, head, lint_ok, tests_ok, err = _commit_resolution(
             str(wt), _BRANCH, 1, _pair(), CommitOptions(pre_resolver_head=base), callbacks=_callbacks()
         )
@@ -322,6 +327,13 @@ def test_streaming_propagates_two_commit_mixed_reason_to_log_ledger_and_finding(
     )
     coord = _StreamingCoordinator(cfg)
     outcome, *_rest = coord.run({"source": "none", "checks": []}, findings)
+    return outcome, ctx, exec_file, coord
+
+
+def test_streaming_propagates_two_commit_mixed_reason_to_log_ledger_and_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outcome, ctx, exec_file, coord = _run_streaming_mixed_commit_case(tmp_path, monkeypatch, 2)
 
     assert not outcome.pushed
     assert all(d.disposition == "open" for d in outcome.dispositions)
@@ -329,3 +341,16 @@ def test_streaming_propagates_two_commit_mixed_reason_to_log_ledger_and_finding(
     rows = [json.loads(line) for line in exec_file.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert any("2 commits" in row.get("error_context", "") for row in rows)
     assert any("2 commits" in row.recommendation for row in coord.dropped_findings)
+
+
+def test_streaming_propagates_zero_commit_mixed_reason_to_log_ledger_and_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outcome, ctx, exec_file, coord = _run_streaming_mixed_commit_case(tmp_path, monkeypatch, 0)
+
+    assert not outcome.pushed
+    assert all(d.disposition == "open" for d in outcome.dispositions)
+    assert any("0 commits" in line for line in ctx.logs)
+    rows = [json.loads(line) for line in exec_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any("0 commits" in row.get("error_context", "") for row in rows)
+    assert any("0 commits" in row.recommendation for row in coord.dropped_findings)

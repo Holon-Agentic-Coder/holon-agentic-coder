@@ -49,8 +49,7 @@ _MENTION_RE = re.compile(
     r"|\b(?:sentence|wording|phrase|string|literal|regex|pattern|quot(?:e[sd]?|ing)|noted|notes|says|said|examples?"
     r"|expect(?:s|ed|ing)?|diff|docs?|docstrings?|comments?|findings?|summary|fixtures?|mock(?:s|ed)?|stubs?|prints?"
     r"|handl(?:es?|ed|ing)|pars(?:es?|ed|er|ing)|covers|adds|added|removes|removed|why|whether|where)\b"
-    r"|\b(?:todo|fixme|nit|bug|(?:setting|function|option|variable|argument|parameter|attribute)s?)\b"
-    r"|\s#(?:\s(?!\s*\d)|$)|\btext\b(?!-)|\b(?:a|the|this|that)\s+messages?\b(?!\s*[:=])"
+    r"|\b(?:todo|fixme|nit|bug)\b|\s#(?:\s(?!\s*\d)|$)|\btext\b(?!-)|\b(?:a|the|this|that)\s+messages?\b(?!\s*[:=])"
     r"|\b(?:in|inside|within|find|match)\s+(?:(?:an?|the|this|that)\s+)?messages?\b"
     r"|\b(?:assertion|type|value|attribute|name|key|index|import|syntax)(?:error|exception)\b"
 )
@@ -70,6 +69,10 @@ _URL_RE = re.compile(r"\b[a-z]+://\S*[^\s:]", re.IGNORECASE)
 _CODE_BEFORE_PAYLOAD_RE = re.compile(
     r"(?:\b(?!\w*(?:error|err|exception|response|body|details?|cause)\s*[(=])\w+\s*[(=]|\breturn)\s*$", re.IGNORECASE
 )
+_MODEL_NAME_RE = re.compile(
+    rf"(?<![\w.-])(?i:{_FAMILIES_PATTERN}|claude|gemini|gemma|gpt|llama|qwen|deepseek|mistral|grok|kimi|glm)"
+    r"(?:(?=[\w.-]*\d)[\w.]*(?:-[\w.]+)+|\s+\d[\w.]*\s+[A-Z][a-z]+\b)"
+)
 # why: these words alone open a limit sentence; another word makes it prose unless a stop verb stands before the limit.
 _OPENING_WORD_RE = re.compile(
     rf"\d+[a-z]?\d*|{_FAMILIES_PATTERN}|an?|the|this|that|your|our|you|youve|youre|we|weve|have|has|had|are|is|been|was"
@@ -81,17 +84,16 @@ _OPENING_WORD_RE = re.compile(
     r"|to|from|provider|service|its?|rejected|disconnected|before|completion|attempts?|after|when|talking|insufficient"
     r"|core|warning|warn|info|critical|level|msg|up|all|x|temporarily|upstream|client|turn|pro|sending|[a-z]*exhausted"
     r"|sorry|please|selected|specified|rpc|desc|key|tokens?|input|output|of|per|minute|hour|day|used|free|tier|global"
-    r"|r[au]n|(?!(?:assertion|type|value|attribute|name|key|index|import|syntax|runtime)e)[a-z]*(?:error|exception)"
+    r"|r[au]n|aws|amazon|bedrock|azure|vertex|groq|xai|mistral|deepseek|openrouter|subscriptions?|prepaid|concurren(?:t|cy)"
+    r"|(?!(?:assertion|type|value|attribute|name|key|index|import|syntax|runtime)e)[a-z]*(?:error|exception)"
 )
 _STOP_PATTERN = r"hit|reached|exceed\w*|exhausted|over|used(?:\s+up)?|consumed|depleted|burned\s+through|insufficient"
-_COMPLETED_STOP_RE = re.compile(r"(?i)(?:(?<![a-z])(?:hit|reached|exceeded|exhausted)|low|credits|rate[\s-]limited)$")
-# why: a provider, model or plan name can be any words, so before a completed stop only the signs of prose are refused.
-_PROSE_LEAD_IN_RE = re.compile(
-    r"(?i)\S\s+(?:an?|the|this|that|to|of|in|on|by|as|for|with|before|after)\s|(?:\S+\s+){8}|^\W*return\b"
-    r"|\b(?:client|code|parser|loop|stage|script|handler|wrapper|class|patch|change|commit)\s+\w+s\s"
-)
 # why: these words before an attached limit, such as max_rate_limit, name a setting or a function in code.
 _IDENTIFIER_WORD_RE = re.compile(r"(?i)(?:^|[_-])(?:is|are|has|had|was|max|maximum|last|retry|to|with|at)[_-]")
+# why: a label such as "missing setting:" introduces the name of the thing in code, here one spelled like a limit.
+_IDENTIFIER_LABEL_RE = re.compile(
+    r"(?i)\b(?:setting|function|option|variable|argument|parameter|attribute)s?[\s:=-]+[a-z]+[_-]limit(?:ed)?$"
+)
 _STOP_RE = re.compile(rf"(?i)\b(?:{_STOP_PATTERN}|at|failed|rejected|stopped|blocked|due\s+to|ing\s+requests)\b")
 _STOP_VERB_RE = re.compile(rf"(?i).*\b(?:{_STOP_PATTERN})\b(?:\s+(?:your|its|their|our)(?:\s+[\w-]+){{0,3}}\s*$)?")
 _ANSWER_VERB_RE = re.compile(
@@ -100,7 +102,8 @@ _ANSWER_VERB_RE = re.compile(
 # why: a sentence with one of these tells what code does about a limit, even when a stop verb stands in it.
 _ORDINARY_CLAUSE_RE = re.compile(
     r"(?i)\b(?:not?|never|n?either|nor|cannot|without|(?:do|does|did|is|was|are|were|has|have|had|would|could|should"
-    r"|must|ca|wo)nt|when|if|once|unless|until|that|which|because|although|how|(?:helper|method|caller|module)s?)\b"
+    r"|must|ca|wo)nt|when|if|once|unless|until|that|which|because|although|how"
+    r"|(?:function|helper|method|caller|module)s?)\b"
 )
 _NEEDS_STOP_RE = re.compile(r"(?i)\b(?:an?|the|this|that|its?|is|are|was|were|has|have|had|will|would|to)\b")
 _CLAUSE_BREAK_RE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)[.;!?]\s+|\s[^\w\s#=<>+*&%]\s")
@@ -111,7 +114,9 @@ _BLOCKED_REQUEST_RE = re.compile(
     r"(?:because(?:\s+of)?|due\s+to|as|since)\b"
 )
 _LOG_SOURCE_RE = re.compile(r"\b(?:ERROR|WARN(?:ING)?|FATAL|CRITICAL|INFO)\s+(?=\S+[._]\S)[\w-]+(?:\.[\w-]+)*(?=\s)")
-_CODE_LINE_RE = re.compile(r"(?i)==|[!<>]=|(?:^\s*|[._])\w+\s+=\s|\w(?<!error)(?<!exception)\([^()]*$")
+_CODE_LINE_RE = re.compile(
+    r"(?i)==|[!<>]=|(?:^\s*|(?<!\w)(?=\w*_\w)|(?<=\.))\w++\s+=\s|\w(?<!error)(?<!exception)\([^()]*$"
+)
 _EXCEPTION_MODULE_RE = re.compile(r"(?<![\w/.\\-])(?:[A-Za-z_]\w*\.)+(?=[A-Z]\w*(?:Error|Exception|Exhausted)\b)")
 _BRACKETS_RE = re.compile(r"\([^()]*\)|\[[^][]*\]")
 # why: a diff, a quoted reply and a table print text that somebody else wrote.
@@ -127,11 +132,9 @@ _LIMIT_TAIL_RE = re.compile(
     r"|in|after|before|because|due|since)\b|(?:until|today|now|again|please|upgrade|contact|giving\s+up|slow\s+down"
     r"|this\s+\w+|switch\s+to|(?:(?:will\s+(?:be\s+)?)?resets?|(?:try|retry|wait)(?:ing)?)(?=\s*(?:$|[^\w\s]|\d"
     r"|(?:again|after|and|an?|at|by|for|in|later|on|soon|time|today|tomorrow|until|\w+day|\w+\s+\d+)\b)))\b)"
-    r"|(?<=429)\s+(?P<reason>[a-z]))"
-)
-# why: a status line gives its reason in free words; these words tell what code does with the status instead.
-_NO_REASON_RE = re.compile(
-    r"\b(?:an?|the|to|handlers?|headers?|retr(?:y|ies|ied)|unhandled|logic|branch|swallowed|mapped|falls|breaks|lost)\b"
+    r"|(?<=429)\s+(?:curl\s+\d|(?:status\s+code|client\s+error|overloaded|(?:insufficient|overloaded|billing|resource"
+    r"|usage|credits?|engine|server)_(?:[a-z]+_)*(?:error|quota|credits|exceeded|exhausted|reached|overloaded))"
+    r"\s*(?:$|[\]).:;]|\(no\s+body\))))"
 )
 _TAIL_CLAUSE_BREAK_RE = re.compile(r"(?i)[.;:,!?()|]|\s[^\w\s]\s|\b(?:and|as|because|before|since|until|when|while)\b")
 _TAIL_PREDICATE_RE = re.compile(
@@ -217,7 +220,7 @@ def _plain_words(lead_in: str) -> str:
 
 
 def _are_opening_words(text: str) -> bool:
-    words = re.findall(r"[a-z0-9]+", text.lower())
+    words = re.findall(r"[a-z0-9]+", _MODEL_NAME_RE.sub(" model ", text).lower())
     return all(_OPENING_WORD_RE.fullmatch(word) for word in words)
 
 
@@ -234,16 +237,13 @@ def _opens_limit_sentence(lead_in: str, limit: str, limit_tail: re.Match[str], t
     opening = _LOG_SOURCE_RE.sub(" ", _plain_words(lead_in)).rpartition(":")[2]
     clause = _BLOCKED_REQUEST_RE.sub(" hit ", _CLAUSE_BREAK_RE.split(opening)[-1])
     own_clause = clause.rpartition(",")[2]
-    is_completed = _COMPLETED_STOP_RE.search(limit + limit_tail.group()) and limit_tail["joined"] not in ("to", "as")
-    if is_completed and not (_PROSE_LEAD_IN_RE.search(own_clause) or _ORDINARY_CLAUSE_RE.search(own_clause)):
-        return True
     names_a_stop = re.search(r"(?i)429|(?<!limit)$|(?:hit|reached)\s", limit)
     if names_a_stop or _STOP_RE.search(own_clause + limit_tail.group() + tail_clause):
         clause = own_clause
     elif limit_tail["joined"] or _NEEDS_STOP_RE.search(clause):
         return False
     if _are_opening_words(clause):
-        return clause.split()[:1] != ["when"]
+        return clause.lower().split()[:1] != ["when"]
     verb = (_ANSWER_VERB_RE if names_a_stop else _STOP_VERB_RE).match(clause)
     return verb is not None and _are_opening_words(clause[verb.end() :]) and not _ORDINARY_CLAUSE_RE.search(clause)
 
@@ -272,8 +272,10 @@ def _leads_with_wording(stated: str, wording: re.Pattern[str]) -> bool:
     if first is None or _COPIED_LINE_RE.match(stated):
         return False
     lead_in = statement[: first.start()]
-    name = re.sub(r".*[^\w-]|[^\W_]+$", "", lead_in)
-    is_identifier = _IDENTIFIER_WORD_RE.search(name) or not _are_opening_words(name)
+    # why: matched on the reversed text, because a search for the end of a long unbroken word takes quadratic time.
+    name = re.sub(r"\A[^\W_]*([\w-]*).*", r"\1", lead_in[::-1])[::-1]
+    is_code_name = _IDENTIFIER_WORD_RE.search(name) or _IDENTIFIER_LABEL_RE.search(statement[: first.end()])
+    is_identifier = is_code_name or not _are_opening_words(name)
     # why: "separate limit" and "corporate limit" hold the letters of a rate limit without naming one.
     is_inside_a_word = first.group().startswith("rate") and re.search(r"[a-z]$", lead_in)
     if is_identifier or is_inside_a_word or lead_in.endswith(("/", "\\", ".")):
@@ -282,10 +284,8 @@ def _leads_with_wording(stated: str, wording: re.Pattern[str]) -> bool:
     if limit_tail is None or _CODE_LINE_RE.search(statement[: first.end()]) or _is_mention(lead_in):
         return False
     tail_clause = _TAIL_CLAUSE_BREAK_RE.split(statement[limit_tail.end() :])[0]
-    is_prose = limit_tail["reason"] and (_NO_REASON_RE.search(tail_clause) or _MENTION_RE.search(tail_clause))
-    if is_prose or _TAIL_PREDICATE_RE.search(tail_clause):
-        return False
-    return _opens_limit_sentence(lead_in, first.group(), limit_tail, tail_clause)
+    is_told_about = _TAIL_PREDICATE_RE.search(tail_clause) is not None
+    return not is_told_about and _opens_limit_sentence(lead_in, first.group(), limit_tail, tail_clause)
 
 
 def _stated_limit(text: str, wording: re.Pattern[str]) -> list[str]:

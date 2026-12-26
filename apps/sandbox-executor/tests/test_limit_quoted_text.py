@@ -484,6 +484,14 @@ def test_a_quoted_later_line_of_the_error_field_changes_neither_scope_nor_reset(
     assert limit_scope_of_probe(1, "", runner_error=runner_error) is expected.scope
 
 
+def test_a_payload_detail_about_plan_options_keeps_its_reset() -> None:
+    error = {"message": "usage limit reached", "detail": "See your plan options. Resets 9am UTC"}
+
+    assert limit_stop_of_turn(1, json.dumps({"error": error}), "", NOW) == LimitVerdict(
+        LimitScope.UNNAMED, datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    )
+
+
 def test_a_payload_field_that_mentions_another_limit_decides_neither_scope_nor_reset() -> None:
     error = {"message": "usage limit reached", "detail": f"the test asserts {ACCOUNT_LIMIT_MSG}"}
 
@@ -515,9 +523,17 @@ def test_a_log_source_in_front_of_a_limit_keeps_the_limit(log_source: str) -> No
     assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
 
 
-def test_a_long_run_of_separators_in_a_log_source_is_judged_in_linear_time() -> None:
-    line = f"ERROR {'-_' * 32}! usage limit reached"
-
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param(f"ERROR {'-_' * 32}! usage limit reached", id="log-source"),
+        pytest.param(f"{'a' * 40_000} usage limit reached", id="unbroken-word"),
+        pytest.param(f"{'a-' * 20_000} usage limit reached", id="hyphenated-run"),
+        pytest.param(f"{'a-' * 20_000}rate-limit reached", id="hyphenated-run-before-the-limit"),
+        pytest.param(f"{'_' * 40_000} usage limit reached", id="underscores"),
+    ],
+)
+def test_a_long_run_in_front_of_a_limit_is_judged_in_linear_time(line: str) -> None:
     started = time.perf_counter()
     limit_stop_of_turn(1, line, "", NOW)
 

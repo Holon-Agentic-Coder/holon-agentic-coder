@@ -31,6 +31,7 @@ COULD_NOT_READ = "error: Could not read {id}"
 INVALID_OBJECT = "error: invalid object 100644 {id} for 'a.txt'"
 NOT_A_TREE = "fatal: not a tree object: {id}"
 SHA1_FILE_OF = "error: unable to read sha1 file of {path} ({id})"
+SERVING_PROCESS_PREFIX = "fatal: git upload-pack: "
 RESUME_MARK = "resume the flow"
 ANY_OBJECT = "0123456789abcdef0123456789abcdef01234567"
 ABSENT_OBJECT = "12345678ab" * 4
@@ -235,6 +236,14 @@ def test_a_local_clone_of_a_repository_missing_its_tip_commit_names_the_commit_i
     assert result.stderr.count(RESUME_MARK) == 1
 
 
+def _lines_of_each_process(error_text: str) -> tuple[list[str], list[str]]:
+    # why: the serving and the asking git share one stderr, so only the order inside each process is fixed
+    lines = error_text.splitlines(keepends=True)
+    serving = [line for line in lines if line.startswith(SERVING_PROCESS_PREFIX)]
+    asking = [line for line in lines if not line.startswith(SERVING_PROCESS_PREFIX)]
+    return serving, asking
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
@@ -254,11 +263,8 @@ def test_an_expected_probe_for_an_object_that_does_not_exist_is_unchanged(tmp_pa
     told_by_git = subprocess.run(["git", *arguments], cwd=repo, capture_output=True, text=True, check=False)
     result = run_git(arguments, cwd=str(repo), check=False)
     assert told_by_git.returncode != 0
-    assert (result.returncode, result.stdout, result.stderr) == (
-        told_by_git.returncode,
-        told_by_git.stdout,
-        told_by_git.stderr,
-    )
+    assert (result.returncode, result.stdout) == (told_by_git.returncode, told_by_git.stdout)
+    assert _lines_of_each_process(result.stderr) == _lines_of_each_process(told_by_git.stderr)
 
 
 @pytest.mark.parametrize(

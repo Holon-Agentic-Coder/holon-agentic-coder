@@ -9,11 +9,11 @@ from sandbox_executor.acceptance_contract import (
     AcceptanceReplyFailure,
     acceptance_record,
     acceptance_record_reusable,
-    criteria_verdicts,
-    unmet_criteria,
 )
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.criterion_evidence import AskedIssueState, HeadEvalContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.ci import probe_ci_checks
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.issue_criteria import resolve_issue_number
 from sandbox_executor.flow.review.acceptance_check import (
@@ -23,18 +23,20 @@ from sandbox_executor.flow.review.acceptance_check import (
     NOT_APPLICABLE,
     UNMET,
     AcceptanceOutcome,
-    _outcome_of,
-    asked_criteria_for,
+    asked_issue_state,
     dispatch_acceptance_check,
+    evaluate_record_at_head,
     judged_result,
     record_head_covers,
     review_consensus,
 )
 from sandbox_executor.flow.review.approval_coverage import BOOKKEEPING, SAME_FINGERPRINT, SAME_HEAD, approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
+from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _resolve_reviewed_target
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.git_repository import GitCommandError
+from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_accounting import accounting_of
 
@@ -50,6 +52,13 @@ class _StandaloneResumeTarget:
     run_acceptance_check_fn: Callable[..., dict[str, Any]] | None = None
     dry_run: bool = False
     budget_exhausted: bool = False
+
+
+def _no_ci_failure_at_head(repo_dir: str, github: GitForge, pr_ref: str, head_sha: str) -> bool:
+    # why: unmeasured or pending CI is no code defect, and the merged-head CI gate still decides it before the merge
+    if github.pr_head_sha(pr_ref) != head_sha:
+        return True
+    return not probe_ci_checks(repo_dir, pr_ref, github=github).get("failed")
 
 
 def acceptance_record_covers_head(
@@ -73,13 +82,21 @@ def acceptance_record_covers_head(
         or (recorded_head != head_sha and not covers(recorded_head, head_sha))
     ):
         return False
-    criteria = asked_criteria_for(context, github or GitHubAdapter(repo_dir, review_proxy_env(context)), pr_number)
-    if isinstance(criteria, AcceptanceOutcome):
-        return criteria.status == NOT_APPLICABLE
-    if not acceptance_record_reusable(record, criteria, head_sha, covers):
+    github = github or GitHubAdapter(repo_dir, review_proxy_env(context))
+    pr_number = pr_number or _approved_pr_number(context, None)
+    issue_state = asked_issue_state(context, github, pr_number)
+    if isinstance(issue_state, AcceptanceOutcome):
+        return issue_state.status == NOT_APPLICABLE
+    if not acceptance_record_reusable(record, issue_state.criteria, head_sha, covers):
         return False
-    verdicts = criteria_verdicts(record.get("verdicts"), criteria)
-    return not isinstance(verdicts, AcceptanceReplyFailure) and not unmet_criteria(verdicts)
+    base_branch = str(review_consensus(context).get("base_branch") or context.target_branch)
+    head_eval = HeadEvalContext(
+        repo_dir=repo_dir,
+        base_branch=base_branch,
+        head_sha=head_sha,
+        ci_green=_no_ci_failure_at_head(repo_dir, github, pr_number or context.execution_branch or "", head_sha),
+    )
+    return evaluate_record_at_head(record, issue_state, head_eval).status == MET
 
 
 def _approved_pr_number(context: FlowContext, target_pr_number: int | None) -> str:
@@ -151,6 +168,7 @@ def _standalone_halted_result(
     existing = dict(review_consensus(context))
     iterations = int(existing.get("iterations") or context.review_iterations_done or 0)
     max_iterations = int(existing.get("max_review_iterations") or context.max_review_iterations or 25)
+    quota_halted = read_quota_stop(outcome.failure) is not None
     consensus: dict[str, Any] = {
         **existing,
         "approved": False,
@@ -161,12 +179,24 @@ def _standalone_halted_result(
         "status": "failed",
         "target_commit": head_sha,
         "base_branch": str(existing.get("base_branch") or params.target_branch),
-        "halt_kind": "code_defect",
+        "halt_kind": "resourcing" if quota_halted else "code_defect",
     }
     if outcome.record is not None:
         consensus[ACCEPTANCE_RECORD_KEY] = outcome.record
     if outcome.failure:
         consensus[ACCEPTANCE_FAILURE_KEY] = outcome.failure
+    reviewers = list(existing.get("reviewers") or [])
+    if quota_halted:
+        reviewers.append(
+            {
+                "index": len(reviewers) + 1,
+                "agent": container_agent(context),
+                "model": context.model,
+                "status": "FAILED",
+                "verdict": None,
+                "failure_reason": outcome.failure,
+            }
+        )
     return {
         "target": params.review_target,
         "approved": False,
@@ -180,26 +210,34 @@ def _standalone_halted_result(
         "error": error,
         "findings": [],
         "severity": "important",
-        "reviewers": list(existing.get("reviewers") or []),
+        "reviewers": reviewers,
         "pr": _existing_pr_payload(context),
         "accounting": accounting_of(context),
     }
 
 
 def _evaluate_standalone_criteria(
-    context: FlowContext, params: _StandaloneResumeTarget, target: Any, criteria: list[str]
+    context: FlowContext, params: _StandaloneResumeTarget, target: Any, issue_state: AskedIssueState
 ) -> AcceptanceOutcome:
     head_sha = target.head_sha
+    criteria = issue_state.criteria
+    pr_ref = _approved_pr_number(context, target.pr_number) or params.review_target
+    head_eval = HeadEvalContext(
+        repo_dir=params.repo_dir,
+        base_branch=params.target_branch,
+        head_sha=head_sha,
+        ci_green=_no_ci_failure_at_head(params.repo_dir, params.github, pr_ref, head_sha),
+    )
     existing = review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
     covers = record_head_covers(context, params.repo_dir)
     if isinstance(existing, dict) and acceptance_record_reusable(existing, criteria, head_sha, covers):
-        return _outcome_of(existing, criteria, head_sha)
+        return evaluate_record_at_head(existing, issue_state, head_eval)
     context.log(
         f"[Review Loop] Approved head {head_sha[:12]} has no covering acceptance record; "
         "running standalone acceptance check without dispatching reviewers."
     )
     if not criteria:
-        return _outcome_of(acceptance_record(head_sha, criteria, ()), criteria, head_sha)
+        return evaluate_record_at_head(acceptance_record(head_sha, criteria, ()), issue_state, head_eval)
     run_check = params.run_acceptance_check_fn or dispatch_acceptance_check
     try:
         raw = run_check(context, target, list(criteria), params.target_branch)
@@ -208,7 +246,7 @@ def _evaluate_standalone_criteria(
     judged = judged_result(raw, criteria, head_sha)
     if isinstance(judged, AcceptanceReplyFailure):
         return AcceptanceOutcome(FAILED, failure=judged.cause)
-    return _outcome_of(acceptance_record(head_sha, criteria, judged), criteria, head_sha)
+    return evaluate_record_at_head(acceptance_record(head_sha, criteria, judged), issue_state, head_eval)
 
 
 def _outcome_to_result(
@@ -239,15 +277,15 @@ def _run_standalone(context: FlowContext, params: _StandaloneResumeTarget) -> di
     coverage = approval_covers(context, params.repo_dir, target.head_sha)
     if coverage.covers is not True or coverage.how not in _COVERED_METHODS:
         return None
-    criteria = asked_criteria_for(context, params.github, _approved_pr_number(context, target.pr_number))
-    if isinstance(criteria, AcceptanceOutcome):
-        if criteria.status == NOT_APPLICABLE:
+    issue_state = asked_issue_state(context, params.github, _approved_pr_number(context, target.pr_number))
+    if isinstance(issue_state, AcceptanceOutcome):
+        if issue_state.status == NOT_APPLICABLE:
             return None
-        failure = criteria.failure or "the linked issue could not be read"
+        failure = issue_state.failure or "the linked issue could not be read"
         return _standalone_halted_result(
-            context, params, target.head_sha, f"acceptance check failed: {failure}", criteria
+            context, params, target.head_sha, f"acceptance check failed: {failure}", issue_state
         )
-    outcome = _evaluate_standalone_criteria(context, params, target, criteria)
+    outcome = _evaluate_standalone_criteria(context, params, target, issue_state)
     return _outcome_to_result(context, params, target.head_sha, outcome)
 
 

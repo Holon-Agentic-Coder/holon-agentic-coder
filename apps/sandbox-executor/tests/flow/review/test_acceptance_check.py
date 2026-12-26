@@ -192,10 +192,15 @@ def _issue_cli(body: str) -> Callable[[list[str], str], subprocess.CompletedProc
     return run
 
 
-def verdicts_reply(*unmet: str) -> Reply:
+def verdicts_reply(*unmet: str, evidence: Sequence[str] = ("src/app.py",)) -> Reply:
     def reply(head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
         verdicts = [
-            {"criterion": text, "verdict": "unmet" if text in unmet else "met", "reason": f"diff shows {text[:12]}"}
+            {
+                "criterion": text,
+                "verdict": "unmet" if text in unmet else "met",
+                "reason": f"diff shows {text[:12]}",
+                "evidence": [] if text in unmet else list(evidence),
+            }
             for text in criteria
         ]
         return {"status": "ok", "head_sha": head_sha, "verdicts": verdicts}
@@ -270,12 +275,14 @@ class LoopSetup:
     max_iterations: int = 3
     stubs: _LoopStubs | None = None
     checkpoint: dict[str, Any] | None = None
+    synthetic_changed_paths: tuple[str, ...] = ("src/app.py",)
 
 
 def run_loop(
     tmp_path, check: ScriptedCheck | None, setup: LoopSetup | None = None, **ctx_kwargs: Any
 ) -> tuple[dict[str, Any], Any]:
     from sandbox_executor.flow import run_review_loop
+    from sandbox_executor.flow.review import acceptance_check
 
     setup = setup or LoopSetup()
     ctx_kwargs.setdefault("closing_issue", ISSUE_NUMBER)
@@ -286,7 +293,10 @@ def run_loop(
     stubs.github.available = True
     stubs.github.cli = setup.cli or _issue_cli(_issue_body() if setup.body is None else setup.body)
     timing = AdvancingClock()
-    with stubs:
+    with stubs, pytest.MonkeyPatch.context() as mp:
+        if not (tmp_path / ".git").exists():
+            mp.setattr(acceptance_check, "changed_paths_at_head", lambda *_a, **_k: setup.synthetic_changed_paths)
+            mp.setattr(acceptance_check, "deleted_or_renamed_at_head", lambda *_a, **_k: ())
         res = run_review_loop(
             ctx,
             target=EXEC_TARGET,
@@ -309,3 +319,101 @@ def _checkpointed_review(ctx: Any, consensus: dict[str, Any]) -> None:
     ctx.stage_results["review"] = StageResult(
         stage=FlowStage.REVIEW, status=StageStatus.FAILED, payload={"consensus": consensus}
     )
+
+
+def _git_run(repo: Path, *args: str) -> str:
+    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+    return subprocess.run(
+        ["git", *identity, *args], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.mark.parametrize(
+    ("new_item", "reticks"),
+    [
+        ("src/rename_me.py", False),
+        ("src/old.py", False),
+        ("tests/test_deleted.py::test_deleted_file", False),
+        ("test_deleted_file", False),
+        ("tests/test_kept.py::test_dropped_case", False),
+        ("test_dropped_case", False),
+        ("src/renamed.py", True),
+        ("tests/test_feature.py::test_feature_runs", True),
+    ],
+    ids=[
+        "renamed_old_name",
+        "deleted_file",
+        "deleted_test_node",
+        "deleted_bare_test",
+        "dropped_test_node",
+        "dropped_bare_test",
+        "renamed_new_name",
+        "head_test",
+    ],
+)
+def test_unticked_box_hold_requires_new_evidence_present_at_head_while_fresh_box_accepts_deleted_or_renamed(
+    tmp_path: Path, new_item: str, reticks: bool
+) -> None:
+    from functools import partial
+
+    from sandbox_executor.acceptance_contract import MET, normalised_criterion
+    from sandbox_executor.flow.criterion_evidence import (
+        UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
+        bare_test_nodes,
+        changed_paths_at_head,
+        cited_test_exists,
+        deleted_or_renamed_at_head,
+        exists_at_head,
+        file_exists_at_head,
+    )
+    from sandbox_executor.flow.criterion_evidence import test_exists_at_head as head_test_exists
+    from sandbox_executor.flow.review.acceptance_gate_rules import (
+        RECORDED_MET_REASON,
+        PullRequestEvidence,
+        evaluate_boxes,
+    )
+
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    _git_run(repo, "init", "-q", "-b", "main")
+    (repo / "src" / "old.py").write_text("OLD = 1\n", encoding="utf-8")
+    (repo / "src" / "rename_me.py").write_text("R = 1\n", encoding="utf-8")
+    (repo / "tests" / "test_deleted.py").write_text("def test_deleted_file():\n    assert True\n", encoding="utf-8")
+    (repo / "tests" / "test_kept.py").write_text(
+        "def test_kept():\n    assert True\n\n\ndef test_dropped_case():\n    assert True\n", encoding="utf-8"
+    )
+    _git_run(repo, "add", ".")
+    _git_run(repo, "commit", "-q", "-m", "base")
+    _git_run(repo, "checkout", "-q", "-b", "feature")
+    (repo / "src" / "feature.py").write_text("X = 1\n", encoding="utf-8")
+    (repo / "src" / "old.py").unlink()
+    _git_run(repo, "mv", "src/rename_me.py", "src/renamed.py")
+    (repo / "tests" / "test_deleted.py").unlink()
+    (repo / "tests" / "test_kept.py").write_text("def test_kept():\n    assert True\n", encoding="utf-8")
+    (repo / "tests" / "test_feature.py").write_text("def test_feature_runs():\n    assert True\n", encoding="utf-8")
+    _git_run(repo, "add", "-A")
+    _git_run(repo, "commit", "-q", "-m", "feature")
+    head = _git_run(repo, "rev-parse", "HEAD")
+
+    criterion = "Feature works"
+    verdict = CriterionVerdict(criterion, MET, "ok", evidence=("src/feature.py", new_item))
+    evidence = PullRequestEvidence(
+        changed_paths=changed_paths_at_head(str(repo), "main", head) or (),
+        ci_green=True,
+        recorded={normalised_criterion(criterion): verdict},
+        path_exists_at_head=partial(exists_at_head, str(repo), head),
+        file_exists_at_head=partial(file_exists_at_head, str(repo), head),
+        cited_test_exists=partial(cited_test_exists, str(repo), "main", head),
+        test_exists_at_head=partial(head_test_exists, str(repo), head),
+        bare_test_nodes=partial(bare_test_nodes, str(repo), "main", head),
+        deleted_or_renamed_paths=deleted_or_renamed_at_head(str(repo), "main", head) or (),
+    )
+    box = {"source": "body", "comment_id": None, "line_index": 0, "checked": False, "text": criterion}
+
+    (fresh,) = evaluate_boxes([box], evidence, {})
+    assert fresh["met"] is True and fresh["reason"] == RECORDED_MET_REASON
+
+    (held_or_met,) = evaluate_boxes([box], evidence, {criterion: ["src/feature.py"]})
+    assert held_or_met["met"] is reticks
+    assert held_or_met["reason"] == (RECORDED_MET_REASON if reticks else UNTICKED_WITHOUT_NEW_EVIDENCE_REASON)

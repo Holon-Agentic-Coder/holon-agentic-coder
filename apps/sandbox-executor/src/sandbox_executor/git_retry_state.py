@@ -7,6 +7,8 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from sandbox_executor.git_retry_options import KNOWN_LONG_OPTIONS, VALUE_LONG_OPTIONS
+
 GitRead = Callable[[list[str]], "subprocess.CompletedProcess[str] | None"]
 
 _GLOBAL_OPTIONS_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree"})
@@ -94,16 +96,13 @@ _STANDARD_INPUT_AS_FILE = "-"
 _SHORT_OPTION_NAMING_A_FILE = re.compile(r"-[A-Za-z]*F(?P<attached_file>-?)")
 # why: the letters after a commit option that takes a value are that value; -u and -S take theirs only attached
 _COMMIT_FLAG_LETTERS = "[^-mFCctSu]*"
+_COMMIT_SHORT_OPTION_NAMING_A_FILE = re.compile(rf"-{_COMMIT_FLAG_LETTERS}F(?P<attached_file>-?)")
 # why: an interactive mode asks on standard input; add -i is --interactive while commit -i is --include
 _INTERACTIVE_OPTIONS = {
     "add": re.compile(r"--patch|--interactive|-[A-Za-z]*[pi][A-Za-z]*"),
     "commit": re.compile(rf"--patch|--interactive|-{_COMMIT_FLAG_LETTERS}p.*"),
 }
-# why: the argument after one of these is its value whatever it looks like, as in -m -p, -am -n or -m --
-_COMMIT_OPTION_TAKING_THE_NEXT_ARGUMENT = re.compile(
-    rf"-{_COMMIT_FLAG_LETTERS}[mFCct]|--(?:message|file|reuse-message|reedit-message|template|author|date|cleanup"
-    r"|fixup|squash|trailer|pathspec-from-file)"
-)
+_COMMIT_SHORT_OPTION_TAKING_NEXT = re.compile(rf"-{_COMMIT_FLAG_LETTERS}[mFCct]")
 _END_OF_OPTIONS = "--"
 
 _REWRITTEN_OUTPUT_OPTIONS = {
@@ -159,20 +158,36 @@ def _options_before_paths(arguments: Sequence[str]) -> list[str]:
     return options[: options.index(_END_OF_OPTIONS)] if _END_OF_OPTIONS in options else options
 
 
+def resolve_long_option(subcommand: str, option: str) -> str:
+    known = KNOWN_LONG_OPTIONS.get(subcommand)
+    if known is None or not option.startswith("--") or len(option) <= 2:
+        return option
+    if option in known:
+        return option
+    matches = [candidate for candidate in known if candidate.startswith(option)]
+    return matches[0] if len(matches) == 1 else option
+
+
+def _takes_next_argument(subcommand: str, token: str) -> bool:
+    if token.startswith("--"):
+        return "=" not in token and resolve_long_option(subcommand, token) in VALUE_LONG_OPTIONS.get(subcommand, ())
+    return subcommand == "commit" and _COMMIT_SHORT_OPTION_TAKING_NEXT.fullmatch(token) is not None
+
+
 def options_with_next_argument(subcommand: str, arguments: Sequence[str]) -> Iterator[tuple[str, str]]:
     position = 0
     while position < len(arguments) and arguments[position] != _END_OF_OPTIONS:
         option = arguments[position]
         yield option, "".join(arguments[position + 1 : position + 2])
-        takes_the_next = subcommand == "commit" and _COMMIT_OPTION_TAKING_THE_NEXT_ARGUMENT.fullmatch(option)
-        position += 2 if takes_the_next else 1
+        position += 2 if _takes_next_argument(subcommand, option) else 1
 
 
-def _names_standard_input_as_file(token: str, next_token: str) -> bool:
+def _names_standard_input_as_file(subcommand: str, token: str, next_token: str) -> bool:
     option, assigned, value = token.partition("=")
-    if option in _LONG_OPTIONS_NAMING_A_FILE:
+    if resolve_long_option(subcommand, option) in _LONG_OPTIONS_NAMING_A_FILE:
         return (value if assigned else next_token) == _STANDARD_INPUT_AS_FILE
-    short_option = _SHORT_OPTION_NAMING_A_FILE.fullmatch(token)
+    naming_a_file = _COMMIT_SHORT_OPTION_NAMING_A_FILE if subcommand == "commit" else _SHORT_OPTION_NAMING_A_FILE
+    short_option = naming_a_file.fullmatch(token)
     return short_option is not None and (short_option["attached_file"] or next_token) == _STANDARD_INPUT_AS_FILE
 
 
@@ -181,9 +196,10 @@ def reads_standard_input(subcommand: str, arguments: Sequence[str]) -> bool:
     for token, next_token in options_with_next_argument(subcommand, arguments):
         if token.partition("=")[0] in _STANDARD_INPUT_OPTIONS:
             return True
-        if interactive_option is not None and interactive_option.fullmatch(token):
+        # why: only a long option without a value resolves; a cluster of short options is matched whole, = included
+        if interactive_option is not None and interactive_option.fullmatch(resolve_long_option(subcommand, token)):
             return True
-        if _names_standard_input_as_file(token, next_token):
+        if _names_standard_input_as_file(subcommand, token, next_token):
             return True
     return False
 

@@ -76,19 +76,27 @@ def test_resolver_agent_classifies_model_scoped_rate_limit_with_reset(
     assert read_quota_stop(str(err)) == err.quota_stop
 
 
-def test_resolver_agent_classifies_session_limit_and_preserves_usage_limit_phrase(
+def test_resolver_agent_takes_a_session_limit_in_the_error_text_for_an_account_limit_and_not_one_in_the_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    turn = TurnResult(returncode=1, stdout=SESSION_LIMIT, stderr=SESSION_LIMIT)
+    stopped_turn = TurnResult(returncode=1, stderr=SESSION_LIMIT)
 
-    with pytest.raises(ResolverTurnError) as caught:
-        _run_agent_with_turn(tmp_path, monkeypatch, turn)
+    with pytest.raises(ResolverTurnError) as stopped:
+        _run_agent_with_turn(tmp_path, monkeypatch, stopped_turn)
 
-    err = caught.value
-    assert err.quota_stop == QuotaStop(account_wide=True)
-    assert err.quota_cause == "quota: account-wide"
-    assert "usage limit reached" in str(err)
-    assert read_quota_stop(str(err)) == err.quota_stop
+    assert stopped.value.quota_stop == QuotaStop(account_wide=True)
+    assert stopped.value.quota_cause == "quota: account-wide"
+    assert "usage limit reached" in str(stopped.value)
+    assert read_quota_stop(str(stopped.value)) == QuotaStop(account_wide=True)
+
+    mentioning_turn = TurnResult(returncode=1, stdout=SESSION_LIMIT)
+
+    with pytest.raises(ResolverTurnError) as mentioned:
+        _run_agent_with_turn(tmp_path, monkeypatch, mentioning_turn)
+
+    assert mentioned.value.quota_stop is None
+    assert mentioned.value.quota_cause is None
+    assert read_quota_stop(str(mentioned.value)) is None
 
 
 @pytest.mark.parametrize("quoted", [SESSION_LIMIT, MODEL_LIMIT, "Claude usage limit reached", "429 rate limit reached"])

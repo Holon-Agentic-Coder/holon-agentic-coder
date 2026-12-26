@@ -20,9 +20,11 @@ from sandbox_executor.flow.conflict_resolver_attempt import (
     snapshot_merge,
     stage_resolution,
 )
-from sandbox_executor.flow.conflict_resolver_tiers import next_tier, tier_ladder
+from sandbox_executor.flow.conflict_resolver_limit import _dispatch_after_failure, _SyncLimitState
+from sandbox_executor.flow.conflict_resolver_tiers import tier_ladder
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role, _RolePlanLedgerEditError
+from sandbox_executor.flow.limit_wait import LimitClock
 from sandbox_executor.flow.review.test_run_record import (
     _SOURCE_CONFLICT_VERIFICATION,
     _note_test_run,
@@ -101,6 +103,7 @@ class _Try:
 class _ConflictCodeResolver:
     context: FlowContext
     targeted_tests: bool = False
+    clock: LimitClock = field(default_factory=LimitClock)
 
     def __call__(self, worktree: str, code_paths: list[str], probe: TargetProbe) -> CodeResolution:
         if MODULE_BUDGET_CONFIG in code_paths and not module_budget_change_authorised(self.context.intent_data):
@@ -108,18 +111,18 @@ class _ConflictCodeResolver:
         ladder = tier_ladder(self.context.agent, self.context.model)
         before = snapshot_merge(worktree)
         plan_ledger_before = plan_ledger_texts(worktree)
+        limits = _SyncLimitState(self.context.agent, ladder, self.context.log, self.clock)
         tier: str | None = ladder[0]
         number = 0
         resolution = CodeResolution(resolved=False, tier=ladder[0])
         runs: list[_StartedTestRun] = []
         while tier is not None:
             number += 1
+            limits.tried_tiers.add(tier)
             resolution, escalate = self._attempt(
-                _Try(worktree, list(code_paths), probe, tier, number, before, runs, plan_ledger_before)
+                _Try(worktree, list(code_paths), probe, tier, number, before, runs, plan_ledger_before), limits
             )
-            if not escalate:
-                break
-            tier = next_tier(ladder, tier)
+            tier = limits.next_tier if escalate else None
         # why: the target_sync row is the only ledger row of a sync outside a review iteration, so it carries every
         # why: attempt that started a test run, resolved or not.
         return replace(resolution, **_row_fields_outside_a_window(self.context, runs))
@@ -160,7 +163,7 @@ class _ConflictCodeResolver:
             with contextlib.suppress(OSError):
                 os.remove(path)
 
-    def _attempt(self, attempt: _Try) -> tuple[CodeResolution, bool]:
+    def _attempt(self, attempt: _Try, limits: _SyncLimitState | None = None) -> tuple[CodeResolution, bool]:
         verdict = self._dispatch(attempt)
         run = _started_test_run(_SOURCE_CONFLICT_VERIFICATION, verdict)
         _note_test_run(self.context, run)
@@ -191,4 +194,14 @@ class _ConflictCodeResolver:
         self.context.log(f"Conflict resolver tier {attempt.tier} failed: {_bounded(detail)}")
         if reset_error:
             return CodeResolution(False, attempt.tier, attempt.number, _bounded(f"{detail}; {reset_error}")), False
-        return CodeResolution(False, attempt.tier, attempt.number, _bounded(detail)), True
+        return self._failed_attempt(attempt, verdict, detail, limits)
+
+    def _failed_attempt(
+        self, attempt: _Try, verdict: dict[str, Any], detail: str, limits: _SyncLimitState | None
+    ) -> tuple[CodeResolution, bool]:
+        if limits is None:
+            return CodeResolution(False, attempt.tier, attempt.number, _bounded(detail)), True
+        next_dispatch = _dispatch_after_failure(limits, attempt.tier, verdict)
+        limits.next_tier = next_dispatch.tier
+        failed = CodeResolution(False, attempt.tier, attempt.number, _bounded(next_dispatch.halt_detail or detail))
+        return failed, next_dispatch.tier is not None

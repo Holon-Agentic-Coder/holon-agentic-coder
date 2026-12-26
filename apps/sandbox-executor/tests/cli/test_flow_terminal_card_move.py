@@ -67,6 +67,7 @@ class CardMoveFakeGh:
         self.mutations: list[list[str]] = []
         self.issue_body = issue_body
         self.issue_comments: list[dict[str, Any]] = []
+        self.is_draft = False
         self.mergeable = mergeable
         self.merge_state = merge_state
         self.pr_comment_fail = pr_comment_fail
@@ -115,7 +116,7 @@ class CardMoveFakeGh:
         payload = {
             "number": 42,
             "state": "OPEN",
-            "isDraft": False,
+            "isDraft": self.is_draft,
             "headRefOid": "abc1234",
             "baseRefName": "main",
             "mergeable": self.mergeable,
@@ -422,6 +423,62 @@ def _gate_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gh: CardMoveFake
     result: dict[str, Any] = {}
     exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
     return exit_code, json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+
+
+def test_a_waiting_draft_withdraws_the_ready_comment_of_an_earlier_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh()
+    gh.is_draft = True
+    gh.pr_comments = [dict(EARLIER_READY_COMMENT)]
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert (exit_code, state["status"]) == (4, "awaiting_independent_check")
+    assert "<!-- holon-pr-ready-superseded:0ld0000 -->" in gh.pr_comments[0]["body"]
+    assert "ready_withdrawal_error" not in state
+
+
+def test_a_waiting_draft_records_a_ready_comment_it_could_not_withdraw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh()
+    gh.is_draft = True
+    gh.pr_comments = [dict(EARLIER_READY_COMMENT)]
+    gh.failing_commands = (("api", "-X", "PATCH"),)
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 4 and state["ready_withdrawal_error"]
+
+
+@pytest.mark.parametrize(
+    ("is_draft", "expected"), [(True, (1, "not_ready")), (False, (0, "ready"))], ids=["draft", "open"]
+)
+def test_a_definitely_unmet_criterion_fails_a_draft_and_keeps_the_partial_report_of_an_open_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_draft: bool, expected: tuple[int, str]
+) -> None:
+    gh = CardMoveFakeGh(issue_body=PARTLY_MET_ISSUE_BODY)
+    gh.is_draft = is_draft
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert (exit_code, state["status"]) == expected
+    assert state["acceptance_verification"]["unmet_boxes"] == ["Add `src/missing.py`"]
+
+
+@pytest.mark.parametrize("is_draft", [True, False], ids=["draft", "open"])
+def test_a_failed_clearing_of_an_earlier_section_fails_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_draft: bool
+) -> None:
+    gh = CardMoveFakeGh(issue_body=EARLIER_ALL_MET_ISSUE_BODY.split("- [x]")[0] + "Notes only\n")
+    gh.is_draft = is_draft
+    gh.failing_commands = (("issue", "edit"),)
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert (exit_code, state["status"]) == (1, "not_ready")
+    assert state["cause"] == "the acceptance verification could not be recorded: the issue body edit failed"
 
 
 def test_no_issue_and_dry_run_passthrough(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

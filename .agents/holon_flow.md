@@ -77,8 +77,8 @@ The Holon Flow pipeline executes sequentially through five distinct lifecycle st
 - **Human-Only PR Merging Invariant**:
   > **REVIEW APPROVED**: When the review loop achieves consensus approval (all reviewers approved with zero findings,
   > mergeable PR, and green head-verified CI or local tests), Stage 4 completes with `StageStatus.APPROVED`
-  > (`halted_for_human=False`, `[REVIEW APPROVED]`) and advances to Stage 5 calibration before leaving the PR ready for
-  > maintainer merge. Autonomous merging to `main` is strictly prohibited; `StageStatus.HALTED_FOR_HUMAN`
+  > (`halted_for_human=False`, `[REVIEW APPROVED]`) and advances to Stage 5 calibration before leaving the PR for the
+  > independent acceptance check. Autonomous merging to `main` is strictly prohibited; `StageStatus.HALTED_FOR_HUMAN`
   > (`[SAFETY HALT]`) is reserved for dry-run halts and manual-intervention boundaries.
 - **No Bypass**: Stage 4 cannot be skipped; every execution goes through the review loop.
 

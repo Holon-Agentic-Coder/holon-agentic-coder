@@ -227,16 +227,21 @@ def _record_unverified(
     issue_data: dict[str, Any],
     verdict: TerminalVerdict,
     evaluated: list[dict[str, Any]],
-) -> None:
+) -> str | None:
     section = None
     if holds_pull_request_section(str(issue_data.get("body") or "")):
         pr_url = _read_pull_request_url(adapter, verdict.pr_number)
-        section = None if pr_url is None else pull_request_section(pr_url, verdict.head_sha, issue_number, evaluated)
-    if _write_engine_changes(adapter, issue_number, evaluated, section) is not None:
-        return
+        if pr_url is None:
+            return "the pull request URL read failed"
+        section = pull_request_section(pr_url, verdict.head_sha, issue_number, evaluated)
+    if engine_write_failure := _write_engine_changes(adapter, issue_number, evaluated, section):
+        return engine_write_failure
     # why: a met row for a box whose tick failed would hold that box on the next run
-    if _tick_comment_boxes(adapter, evaluated):
-        _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)
+    if not _tick_comment_boxes(adapter, evaluated):
+        return "a comment tick failed"
+    if not _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated):
+        return "the resolution comment failed"
+    return None
 
 
 def _record_until_first_failure(
@@ -279,10 +284,15 @@ def _clear_earlier_section(
     issue_data: dict[str, Any],
     verdict: TerminalVerdict,
     evaluated: list[dict[str, Any]],
-) -> None:
+) -> str | None:
     if holds_pull_request_section(str(issue_data.get("body") or "")):
         # why: a section left by an earlier run would keep naming criteria as met that this head does not prove
-        _record_unverified(adapter, issue_number, issue_data, verdict, evaluated)
+        return _record_unverified(adapter, issue_number, issue_data, verdict, evaluated)
+    return None
+
+
+def _with_record_failure(result: dict[str, Any], failed_record: str | None) -> dict[str, Any]:
+    return result if failed_record is None else acceptance_record_failed_result(result, failed_record)
 
 
 def _record_evaluated(
@@ -293,8 +303,8 @@ def _record_evaluated(
     evaluated: list[dict[str, Any]],
 ) -> dict[str, Any]:
     if any(box["reason"] in UNVERIFIED_REASONS for box in evaluated):
-        _record_unverified(adapter, issue_number, issue_data, verdict, evaluated)
-        return _acceptance_result(issue_number, verdict.head_sha, evaluated)
+        failed_record = _record_unverified(adapter, issue_number, issue_data, verdict, evaluated)
+        return _with_record_failure(_acceptance_result(issue_number, verdict.head_sha, evaluated), failed_record)
     return _record_verified(adapter, issue_number, issue_data, verdict, evaluated)
 
 
@@ -309,8 +319,8 @@ def verify_and_sync_acceptance(
         return issue_not_fetched_result(issue_number, verdict.head_sha)
     raw_boxes = [box for box in collect_issue_boxes(issue_data) if not is_superseded(str(box["text"]))]
     if not raw_boxes:
-        _clear_earlier_section(adapter, issue_number, issue_data, verdict, [])
-        return criteria_not_parsed_result(issue_number, verdict.head_sha)
+        failed_record = _clear_earlier_section(adapter, issue_number, issue_data, verdict, [])
+        return _with_record_failure(criteria_not_parsed_result(issue_number, verdict.head_sha), failed_record)
     changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
     if isinstance(changed_paths, str):
         return changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths)
@@ -333,7 +343,8 @@ def verify_and_sync_acceptance(
     earlier_met = earlier_met_rows(_earlier_resolution_body(issue_data, verdict.pr_number), with_held=True)
     evaluated = _evaluate_all_boxes(raw_boxes, evidence, earlier_met)
     if recorded.missing_cause is not None:
-        _clear_earlier_section(adapter, issue_number, issue_data, verdict, evaluated)
+        failed_record = _clear_earlier_section(adapter, issue_number, issue_data, verdict, evaluated)
         unjudged = [box["text"] for box in evaluated if box["reason"] in UNVERIFIED_REASONS]
-        return record_missing_result(issue_number, verdict.head_sha, recorded.missing_cause, unjudged)
+        missing = record_missing_result(issue_number, verdict.head_sha, recorded.missing_cause, unjudged)
+        return _with_record_failure(missing, failed_record)
     return _record_evaluated(adapter, issue_number, issue_data, verdict, evaluated)

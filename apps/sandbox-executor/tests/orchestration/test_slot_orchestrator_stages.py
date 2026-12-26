@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import pytest
 from sandbox_executor.orchestration.card_moves import COLUMN_READY
 from sandbox_executor.orchestration.flow_exit import flow_state_path
 from sandbox_executor.orchestration.host_limits import HostReading
@@ -296,14 +297,15 @@ def test_a_card_launch_that_starts_nothing_is_a_failed_launch(tmp_path: Path) ->
     assert active_leases(harness.lease_dir, now=1_000.0) == []
 
 
-def test_the_flow_state_is_read_from_the_flow_state_dir(tmp_path: Path) -> None:
+@pytest.mark.parametrize("status", ["ready", "awaiting_independent_check"])
+def test_the_flow_state_is_read_from_the_flow_state_dir(tmp_path: Path, status: str) -> None:
     harness = _Harness(tmp_path, [_flow_card()])
     flow_dir = tmp_path / "worktree" / ".holon" / "flow"
     flow_dir.mkdir(parents=True)
     orchestrator = harness.orchestrator(launcher=_CardLauncher(flow_dir), flow_state_dir=flow_dir)
     orchestrator.run_pass()
     harness.cards.clear()
-    flow_state_path(flow_dir, _SLOT).write_text(json.dumps({"status": "ready"}), encoding="utf-8")
+    flow_state_path(flow_dir, _SLOT).write_text(json.dumps({"status": status}), encoding="utf-8")
     payload = orchestrator.run_pass()
     assert [(row["stage"], row["outcome"]) for row in harness.stage_rows()][-1] == ("verify", "advanced")
     assert payload["slots"][0]["state"] == "open"

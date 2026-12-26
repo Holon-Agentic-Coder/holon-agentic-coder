@@ -266,7 +266,11 @@ def _finish_ready_gate(
     adapter: GitHubAdapter, context: FlowContext, path: str, verdict: TerminalVerdict, state: dict[str, Any]
 ) -> int:
     if verdict.awaits_independent_check:
-        _withdraw_earlier_ready_comments(adapter, verdict, None, verdict.cause)
+        if withdrawal_error := _withdraw_earlier_ready_comments(adapter, verdict, None, verdict.cause):
+            state = {**state, "ready_withdrawal_error": withdrawal_error}
+            _write_state_file(path, state)
+        if (state.get("acceptance_verification") or {}).get("unmet_boxes"):
+            return _not_ready_after_ready_gate(path, state, "unmet acceptance criteria on linked issue")
         _notify_calibrated(context, verdict)
         return AWAITING_INDEPENDENT_CHECK_EXIT_CODE
     acceptance = state.get("acceptance_verification") or {}

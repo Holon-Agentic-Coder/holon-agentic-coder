@@ -13,6 +13,7 @@ except ImportError:
     fcntl = None  # type: ignore[assignment]
 
 from sandbox_executor.flow_limits import LIMIT_PARKED_EXIT_CODE
+from sandbox_executor.orchestration.flow_exit import FINISHED_FLOW_EXIT_CODES
 
 RUN_ROWS_FILENAME = "runs.jsonl"
 RUN_ROWS_LOCK_FILENAME = "runs.lock"
@@ -31,7 +32,7 @@ class RunAttempt:
 
 
 def halt_kind_for_exit_code(exit_code: int) -> str:
-    if exit_code == 0:
+    if exit_code in FINISHED_FLOW_EXIT_CODES:
         return "none"
     if exit_code == LIMIT_PARKED_EXIT_CODE:
         return "limit_parked"

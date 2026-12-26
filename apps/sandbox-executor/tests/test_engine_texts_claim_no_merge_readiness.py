@@ -28,3 +28,21 @@ def test_no_comment_or_log_text_of_the_engine_claims_a_pull_request_is_ready_to_
         if _CLAIM.search(text)
     ]
     assert claims == []
+
+
+def test_no_prompt_or_document_of_the_engine_claims_a_pull_request_is_ready_to_merge() -> None:
+    root = Path(__file__).parents[3]
+    documents = [
+        *sorted((root / "holon-config" / "prompts").glob("*.md")),
+        root / "README.md",
+        root / ".agents" / "holon_flow.md",
+    ]
+    claim = re.compile(r"ready\s+for\s+maintainer|(leave|leaving)\s+the\s+PR\s+ready", re.IGNORECASE)
+
+    claims = [
+        f"{path.relative_to(root)}: {found.group(0)}"
+        for path in documents
+        for found in claim.finditer(path.read_text(encoding="utf-8").replace("\n  > ", " "))
+    ]
+
+    assert claims == []

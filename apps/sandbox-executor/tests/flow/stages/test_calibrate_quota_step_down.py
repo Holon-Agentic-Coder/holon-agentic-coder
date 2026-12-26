@@ -14,6 +14,7 @@ from sandbox_executor.flow.calibrate_retry import (
     CalibrateFailure,
     CalibrationRetriesExhausted,
     RetryKind,
+    _CalibrateAccountLimitError,
     call_with_retries,
     classify_calibrate_error,
 )
@@ -91,7 +92,7 @@ def _step_down_after_quota(
     text: str = QUOTA_WITH_RESET, model: str = "claude-opus-5-5"
 ) -> tuple[FlowContext, str | None]:
     context = FlowContext(repo_dir=".", agent="claude-agent", model=model, execution_branch=EXECUTION_BRANCH)
-    failure = CalibrateFailure(RetryKind.PERMANENT, text, quota_exhausted=True)
+    failure = classify_calibrate_error(RuntimeError(text), datetime.now(UTC), CEILING)
     return context, _step_down_calibration_model(context, failure)
 
 
@@ -234,6 +235,13 @@ def test_the_adapter_does_not_step_down_an_account_wide_quota(home):
     assert context.model == "claude-opus-5-5"
 
 
+def test_an_account_limit_quoted_beside_a_model_limit_does_not_stop_the_step_down(home):
+    context, replacement = _step_down_after_quota(f"the test output quotes {SESSION_LIMIT}\n{FABLE_LIMIT}")
+
+    assert replacement == NEXT_RUNG
+    assert vars(context)[_STEP_DOWNS_KEY][0]["reset_at"] is None
+
+
 def test_a_quota_without_a_reset_still_steps_down(home):
     context, replacement = _step_down_after_quota(QUOTA_WITHOUT_RESET)
 
@@ -261,12 +269,13 @@ def test_each_real_limit_message_is_a_calibration_quota_exhaustion(message, _sco
     assert classify_calibrate_error(RuntimeError(message), NOW, CEILING).quota_exhausted is True
 
 
-def test_a_session_limit_whose_reset_is_inside_the_ceiling_is_waited_for():
+def test_a_session_limit_ignores_the_reviewer_ceiling_and_carries_its_reset():
     ten_minutes_before_the_reset = datetime(2026, 12, 1, 6, 30, tzinfo=UTC)
 
-    failure = classify_calibrate_error(RuntimeError(SESSION_LIMIT), ten_minutes_before_the_reset, CEILING)
+    failure = classify_calibrate_error(RuntimeError(SESSION_LIMIT), ten_minutes_before_the_reset, 60.0)
 
-    assert (failure.kind, failure.quota_exhausted, failure.wait_seconds) == (RetryKind.QUOTA, True, 605.0)
+    assert (failure.kind, failure.quota_exhausted, failure.account_wide) == (RetryKind.QUOTA, True, True)
+    assert failure.reset_at == datetime(2026, 12, 1, 6, 40, tzinfo=UTC)
 
 
 def test_a_fable_limit_steps_calibration_down_to_opus_5_6_without_waiting(sleeps, home):
@@ -286,24 +295,18 @@ def test_a_fable_limit_steps_calibration_down_to_opus_5_6_without_waiting(sleeps
     assert (record["exhausted_model"], record["replacement_model"]) == ("claude-fable-5-2", "claude-opus-5-6")
 
 
-def test_a_session_limit_keeps_the_calibration_model_and_the_wait(sleeps, home, monkeypatch):
-    a_day_and_a_bit = 25 * 3600
-    # why: the retry reads the real clock, and the next 5:40pm in Melbourne is at most a day away.
-    monkeypatch.setenv("HOLON_REVIEW_QUOTA_WAIT_SECONDS", str(a_day_and_a_bit))
+def test_a_session_limit_raises_account_limit_error_without_stepping_down(sleeps, home):
     context = FlowContext(
         repo_dir=".", agent="claude-agent", model="claude-fable-5-2", execution_branch=EXECUTION_BRANCH
     )
     calibrate = _QuotaThenSuccess(failures=1, text=SESSION_LIMIT)
 
-    result, _logs = _run_with_retries(calibrate, partial(_step_down_calibration_model, context))
+    with pytest.raises(_CalibrateAccountLimitError) as exc_info:
+        _run_with_retries(calibrate, partial(_step_down_calibration_model, context))
 
-    assert result is SENTINEL
-    assert [call["evaluating_model"] for call in calibrate.calls] == ["claude-opus-5-5", "claude-opus-5-5"]
+    assert exc_info.value.failure.account_wide is True
+    assert exc_info.value.failure.reset_at is not None
     assert context.model == "claude-fable-5-2"
     assert _STEP_DOWNS_KEY not in vars(context)
-    [waited] = sleeps
-    assert 0 < waited <= a_day_and_a_bit
-    [account_line] = [line for line in context.logs if "Account limit:" in line]
-    assert "covers the whole account" in account_line
-    assert "no other model is tried" in account_line
+    assert sleeps == []
     assert not Path(model_marker_path("claude-agent", "claude-fable-5-2")).exists()

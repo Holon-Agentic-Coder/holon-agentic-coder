@@ -9,7 +9,8 @@ from sandbox_executor.calibration import LEDGER_EXECUTIONS_REL
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _execution_parent_plan_branch, _resolve_branch_ref
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
-from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip
+from sandbox_executor.flow.host_remote import HostRemoteError
+from sandbox_executor.flow.stage5_base import _published_plan_base, _run_unforged_git, _target_merge_bases
 from sandbox_executor.flow.stage5_ledger import recorded_verdicts
 from sandbox_executor.flow.stages.calibrate_fastpath import _stage5_fastpath_eligibility
 from sandbox_executor.flow.stages.touch_set_guard import (
@@ -24,8 +25,6 @@ from sandbox_executor.ledger.fragments import iter_fragment_files
 from sandbox_executor.review_accounting import accounting_of
 
 ACTION_INDEX_REL = "holon-knowledge/.index/action_index.db"
-# why: a replace reference is agent-writable and could make a change look like content of the target branch
-_UNREPLACED = ("--no-replace-objects",)
 
 
 @dataclass(frozen=True)
@@ -103,47 +102,13 @@ def _resolve_head_ref(repo_dir: str, execution_branch: str | None) -> str | None
     return "HEAD" if head.returncode == 0 else None
 
 
-def _unreplaced_runner(repo_dir: str) -> GitRunner:
-    return lambda args: run_git([*_UNREPLACED, *args], cwd=repo_dir).stdout
-
-
-def _fetch_missing_commit(repo_dir: str, target_branch: str, commit: str) -> None:
-    present = ["cat-file", "-e", f"{commit}^{{commit}}"]
-    if run_git(present, cwd=repo_dir, check=False).returncode == 0:
-        return
-    fetched = run_git(["fetch", "--no-tags", "--", "origin", commit], cwd=repo_dir, check=False, timeout=300)
-    if fetched.returncode != 0 or run_git(present, cwd=repo_dir, check=False).returncode != 0:
-        detail = (
-            f"commit {commit} of the target branch cannot be fetched, so the changed files were not compared with it; "
-            f"resume from calibrate once origin serves it: {(fetched.stderr or '').strip()}"
-        )
-        raise HostRemoteError("fetch", target_branch, "origin", detail)
-
-
-def _target_merge_bases(context: FlowContext, head_ref: str) -> list[str]:
-    repo_dir = context.target_worktree
-    target_branch = str((context.intent_data or {}).get("target_branch") or "main")
-    try:
-        # why: local and remote-tracking refs are agent-writable, so the target is the tip origin itself reports
-        tip = _origin_branch_tip(repo_dir, target_branch, context.log)
-    except HostRemoteError as exc:
-        context.log(f"Stage 5: the target branch '{target_branch}' cannot be read on origin: {exc}")
-        return []
-    if not tip:
-        context.log(f"Stage 5: origin has no target branch '{target_branch}'")
-        return []
-    _fetch_missing_commit(repo_dir, target_branch, tip)
-    args = [*_UNREPLACED, "merge-base", "--all", head_ref, tip]
-    found = run_git(args, cwd=repo_dir, check=False)
-    bases = found.stdout.split() if found.returncode == 0 else []
-    if not bases:
-        context.log(f"Stage 5: no merge base of the head and the target branch '{target_branch}'")
-    return bases
+def _unforged_runner(repo_dir: str) -> GitRunner:
+    return lambda args: _run_unforged_git(repo_dir, args).stdout
 
 
 def _tree_entries(repo_dir: str, ref: str, paths: list[str]) -> dict[str, str]:
-    args = [*_UNREPLACED, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", ref, "--", *paths]
-    listed = run_git(args, cwd=repo_dir).stdout
+    args = ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", ref, "--", *paths]
+    listed = _run_unforged_git(repo_dir, args).stdout
     return {path: entry for entry, _tab, path in (line.partition("\t") for line in listed.split("\0") if line)}
 
 
@@ -156,12 +121,12 @@ def _held_by_target(repo_dir: str, bases: list[str], at_head: dict[str, str]) ->
 
 def _own_commit_paths(repo_dir: str, base_ref: str, head_ref: str) -> set[str]:
     own_log = ["log", "--first-parent", "--no-merges", "--name-only", "--no-renames", "-z", "--format="]
-    listed = run_git([*_UNREPLACED, *own_log, f"{base_ref}..{head_ref}", "--"], cwd=repo_dir).stdout.split("\0")
+    listed = _run_unforged_git(repo_dir, [*own_log, f"{base_ref}..{head_ref}", "--"]).stdout.split("\0")
     return {entry.strip("\n") for entry in listed}
 
 
 def _net_paths(repo_dir: str, bases: list[str], head_ref: str) -> set[str]:
-    runner = _unreplaced_runner(repo_dir)
+    runner = _unforged_runner(repo_dir)
     return {path for base in bases for path in net_changed_paths(repo_dir, base, head_ref, git_runner=runner)}
 
 
@@ -184,6 +149,12 @@ def _differing_from_target(context: FlowContext, paths: list[str], base_ref: str
     return sorted(kept - taken)
 
 
+def _local_base(context: FlowContext, plan_branch: str | None) -> str | None:
+    base_ref = _resolve_branch_ref(context.target_worktree, plan_branch, prefer_remote=False) if plan_branch else None
+    target_branch = str((context.intent_data or {}).get("target_branch") or "main")
+    return base_ref or _resolve_branch_ref(context.target_worktree, target_branch, prefer_remote=False)
+
+
 def _stage5_diff_files(context: FlowContext) -> tuple[list[str], str | None, str | None]:
     repo_dir = context.target_worktree
     if not repo_dir or not os.path.exists(os.path.join(repo_dir, ".git")):
@@ -194,15 +165,13 @@ def _stage5_diff_files(context: FlowContext) -> tuple[list[str], str | None, str
         if context.plan_branch
         else _execution_parent_plan_branch(str(context.execution_branch or ""))
     )
-    base_ref = _resolve_branch_ref(repo_dir, plan_branch, prefer_remote=False) if plan_branch else None
-    if not base_ref:
-        target_branch = str((context.intent_data or {}).get("target_branch") or "main")
-        base_ref = _resolve_branch_ref(repo_dir, target_branch, prefer_remote=False)
-    if not base_ref or not exec_ref:
-        missing = [name for name, ref in (("base_ref", base_ref), ("exec_ref", exec_ref)) if not ref]
-        return [], exec_ref, f"could not resolve {' and '.join(missing)} to inspect the PR diff"
-    changed = changed_paths(repo_dir, base_ref, exec_ref, git_runner=_unreplaced_runner(repo_dir))
     try:
+        published = _published_plan_base(context, plan_branch, exec_ref) if plan_branch and exec_ref else None
+        base_ref = published or _local_base(context, plan_branch)
+        if not base_ref or not exec_ref:
+            missing = [name for name, ref in (("base_ref", base_ref), ("exec_ref", exec_ref)) if not ref]
+            return [], exec_ref, f"could not resolve {' and '.join(missing)} to inspect the PR diff"
+        changed = changed_paths(repo_dir, base_ref, exec_ref, git_runner=_unforged_runner(repo_dir))
         return _differing_from_target(context, changed, base_ref, exec_ref), exec_ref, None
     except HostRemoteError as exc:
         return [], exec_ref, str(exc)

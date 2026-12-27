@@ -40,7 +40,7 @@ def repo(tmp_path: Path) -> Path:
     _git(work, "checkout", "-q", "main")
     _commit(work, TAKEN, "middle\n")
     _commit(work, TAKEN, "new\n")
-    _git(work, "push", "-q", "origin", "main")
+    _git(work, "push", "-q", "origin", "main", PLAN_BRANCH)
     _git(work, "checkout", "-q", EXECUTION_BRANCH)
     _git(work, "merge", "-q", "--no-ff", "-m", "merge main", "main")
     return work
@@ -191,6 +191,7 @@ def test_a_target_without_a_common_commit_changes_nothing(repo: Path) -> None:
 def test_a_file_only_the_plan_branch_added_is_no_change(repo: Path) -> None:
     _git(repo, "checkout", "-q", PLAN_BRANCH)
     _commit(repo, "src/planned.py", "planned\n")
+    _git(repo, "push", "-q", "origin", PLAN_BRANCH)
     _git(repo, "checkout", "-q", EXECUTION_BRANCH)
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge the plan", PLAN_BRANCH)
 
@@ -249,3 +250,101 @@ def test_a_target_commit_that_cannot_be_fetched_stops_with_the_reason(repo: Path
     assert files == []
     assert error is not None and "cannot be fetched" in error and tip in error
     assert not readiness.ready and "resume from calibrate" in str(readiness.detail)
+
+
+@pytest.mark.parametrize("later_commits", [0, 1], ids=["to the change", "past the change"])
+def test_a_local_plan_branch_moved_forward_cannot_hide_a_change(repo: Path, later_commits: int) -> None:
+    _commit(repo, TAKEN, "other\n")
+    head = _git(repo, "rev-parse", "HEAD")
+    for number in range(later_commits):
+        head = _git(repo, "commit-tree", f"{head}^{{tree}}", "-p", head, "-m", f"later {number}")
+    _git(repo, "branch", "-f", PLAN_BRANCH, head)
+    _git(repo, "update-ref", f"refs/remotes/origin/{PLAN_BRANCH}", head)
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert _changed(repo) == [OWN, TAKEN]
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (TAKEN,))
+
+
+def test_a_deleted_local_plan_branch_and_a_moved_main_cannot_hide_a_change(repo: Path) -> None:
+    _commit(repo, TAKEN, "other\n")
+    _git(repo, "branch", "-D", PLAN_BRANCH)
+    _git(repo, "update-ref", "-d", f"refs/remotes/origin/{PLAN_BRANCH}")
+    _git(repo, "branch", "-f", "main", "HEAD")
+
+    assert _changed(repo) == [OWN, TAKEN]
+
+
+def test_a_plan_branch_never_published_is_not_taken_as_the_base(repo: Path) -> None:
+    _commit(repo, TAKEN, "other\n")
+    _git(repo.parent / "origin.git", "update-ref", "-d", f"refs/heads/{PLAN_BRANCH}")
+    _git(repo, "branch", "-f", PLAN_BRANCH, "HEAD")
+
+    assert _changed(repo) == [OWN, TAKEN]
+
+
+def test_unpushed_commits_of_the_plan_do_not_stop_the_flow(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "src/of_main.py", "main\n")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", PLAN_BRANCH)
+    _commit(repo, "plans/I-1-demo/P-2-ANA-G4N.md", "plan\n")
+    _commit(repo, "holon-knowledge/ledger/pending/plans/I-1-demo.jsonl", "{}\n")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "refresh the plan", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge the plan", PLAN_BRANCH)
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert _git(repo, "log", "--oneline", f"origin/{PLAN_BRANCH}..{PLAN_BRANCH}")
+    assert (readiness.ready, readiness.out_of_scope_files) == (True, ())
+
+
+def test_an_execution_on_top_of_unpushed_plan_commits_is_not_stopped(repo: Path) -> None:
+    _git(repo, "checkout", "-q", PLAN_BRANCH)
+    _commit(repo, "plans/I-1-demo/P-2-ANA-G4N.md", "plan\n")
+    _git(repo, "checkout", "-q", "-B", EXECUTION_BRANCH, PLAN_BRANCH)
+    _commit(repo, OWN, "own\n")
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert (_changed(repo), readiness.ready) == ([OWN], True)
+
+
+def test_a_graft_cannot_hide_a_change(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "src/later.py", "later\n")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _commit(repo, TAKEN, "other\n")
+    target_tip, head = _git(repo, "rev-parse", "main"), _git(repo, "rev-parse", "HEAD")
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "grafts").write_text(f"{target_tip} {head}\n")
+
+    assert _changed(repo) == [OWN, TAKEN]
+
+
+def _publish_a_plan_commit_from_elsewhere(repo: Path, other: Path) -> str:
+    subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(repo.parent / "origin.git"), str(other)], check=True)
+    _git(other, "checkout", "-q", PLAN_BRANCH)
+    _commit(other, "plans/later.md", "later\n")
+    _git(other, "push", "-q", "origin", PLAN_BRANCH)
+    return _git(other, "rev-parse", "HEAD")
+
+
+def test_a_plan_tip_missing_in_the_worktree_is_fetched(repo: Path, tmp_path: Path) -> None:
+    tip = _publish_a_plan_commit_from_elsewhere(repo, tmp_path / "other")
+
+    assert _changed(repo) == [OWN]
+    assert _git(repo, "cat-file", "-t", tip) == "commit"
+
+
+def test_a_plan_commit_that_cannot_be_fetched_stops_with_the_reason(repo: Path, tmp_path: Path) -> None:
+    tip = _publish_a_plan_commit_from_elsewhere(repo, tmp_path / "other")
+    (repo.parent / "origin.git" / "objects" / tip[:2] / tip[2:]).unlink()
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert not readiness.ready
+    assert "cannot be fetched" in str(readiness.detail) and PLAN_BRANCH in str(readiness.detail)

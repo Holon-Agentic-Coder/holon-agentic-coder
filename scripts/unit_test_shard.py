@@ -58,13 +58,6 @@ def collected_test_files(lines: Iterable[str]) -> list[str]:
     return test_files
 
 
-def collected_test_count(lines: Iterable[str]) -> int:
-    _, item_count, collection_error = parse_collection(lines)
-    if collection_error:
-        raise ValueError("The pytest collection reported an error.")
-    return item_count
-
-
 def files_in_shard(files: Sequence[str], shard: int, shards: int) -> list[str]:
     if not 1 <= shard <= shards:
         raise ValueError(f"shard must be between 1 and {shards}, got {shard}")

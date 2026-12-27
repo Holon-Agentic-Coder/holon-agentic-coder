@@ -28,7 +28,7 @@ from tests.test_ci_bookkeeping_chain import SHA_A, SHA_B, query
 from tests.test_ci_bookkeeping_wiring import REPO_ROOT, SUMMARY_STEPS, steps_of
 
 
-def _write_junit(path: Path, passed: int = 0, failures: int = 0, errors: int = 0, skipped: int = 0) -> None:
+def write_junit(path: Path, passed: int = 0, failures: int = 0, errors: int = 0, skipped: int = 0) -> None:
     cases: list[str] = []
     for idx in range(passed):
         cases.append(f'<testcase classname="tests.m" name="test_pass_{idx}" time="0.1"/>')
@@ -41,7 +41,7 @@ def _write_junit(path: Path, passed: int = 0, failures: int = 0, errors: int = 0
     path.write_text(f'<testsuites><testsuite name="pytest">{"".join(cases)}</testsuite></testsuites>', encoding="utf-8")
 
 
-def _write_valid_three_shard_dir(root: Path, *, skipped: bool = False) -> None:
+def write_valid_three_shard_dir(root: Path, *, skipped: bool = False) -> None:
     for shard in (1, 2, 3):
         subdir = root / f"shard-summary-{shard}"
         if skipped:
@@ -84,7 +84,7 @@ def test_write_summary_normal_run(tmp_path: Path) -> None:
     files = tmp_path / "shard-files.txt"
     files.write_text("./apps/sandbox-executor/tests/test_a.py\n", encoding="utf-8")
     junit = tmp_path / "report.xml"
-    _write_junit(junit, passed=1, skipped=1)
+    write_junit(junit, passed=1, skipped=1)
     output = tmp_path / "out" / "summary.json"
 
     stdout = io.StringIO()
@@ -166,7 +166,7 @@ def test_write_summary_missing_junit_fails_closed(tmp_path: Path) -> None:
 
 
 def test_verify_passes_for_three_disjoint_complete_shards(tmp_path: Path) -> None:
-    _write_valid_three_shard_dir(tmp_path)
+    write_valid_three_shard_dir(tmp_path)
     stdout = io.StringIO()
     stderr = io.StringIO()
     code = main(
@@ -179,14 +179,14 @@ def test_verify_passes_for_three_disjoint_complete_shards(tmp_path: Path) -> Non
 
 
 def test_verify_passes_when_all_shards_bookkeeping_skipped(tmp_path: Path) -> None:
-    _write_valid_three_shard_dir(tmp_path, skipped=True)
+    write_valid_three_shard_dir(tmp_path, skipped=True)
     message = verify_rollup("success", 3, tmp_path)
     assert "bookkeeping-skipped" in message
 
 
 @pytest.mark.parametrize("shards_result", ["failure", "cancelled", "skipped", "timed_out", ""])
 def test_verify_fails_when_shards_result_is_not_success(tmp_path: Path, shards_result: str) -> None:
-    _write_valid_three_shard_dir(tmp_path)
+    write_valid_three_shard_dir(tmp_path)
     stderr = io.StringIO()
     code = main(
         ["verify", "--shards-result", shards_result, "--expected-shards", "3", "--summary-dir", str(tmp_path)],
@@ -198,14 +198,14 @@ def test_verify_fails_when_shards_result_is_not_success(tmp_path: Path, shards_r
 
 
 def test_verify_fails_on_missing_shard_summary(tmp_path: Path) -> None:
-    _write_valid_three_shard_dir(tmp_path)
+    write_valid_three_shard_dir(tmp_path)
     (tmp_path / "shard-summary-2" / "summary.json").unlink()
     with pytest.raises(ValueError, match="missing=\\[2\\]"):
         verify_rollup("success", 3, tmp_path)
 
 
 def test_verify_fails_on_duplicate_shard_index(tmp_path: Path) -> None:
-    _write_valid_three_shard_dir(tmp_path)
+    write_valid_three_shard_dir(tmp_path)
     duplicate = json.loads((tmp_path / "shard-summary-1" / "summary.json").read_text(encoding="utf-8"))
     (tmp_path / "shard-summary-extra").mkdir()
     (tmp_path / "shard-summary-extra" / "summary.json").write_text(json.dumps(duplicate), encoding="utf-8")
@@ -214,7 +214,7 @@ def test_verify_fails_on_duplicate_shard_index(tmp_path: Path) -> None:
 
 
 def test_verify_fails_on_mixed_skipped_and_executed_shards(tmp_path: Path) -> None:
-    _write_valid_three_shard_dir(tmp_path)
+    write_valid_three_shard_dir(tmp_path)
     write_summary(
         ShardSummary(2, 3, True, 0, (), 0, 0, 0, 0, False),
         tmp_path / "shard-summary-2" / "summary.json",
@@ -224,7 +224,7 @@ def test_verify_fails_on_mixed_skipped_and_executed_shards(tmp_path: Path) -> No
 
 
 def test_verify_fails_on_empty_shard_files(tmp_path: Path) -> None:
-    _write_valid_three_shard_dir(tmp_path)
+    write_valid_three_shard_dir(tmp_path)
     write_summary(
         ShardSummary(2, 3, False, 6, (), 2, 0, 0, 0, False),
         tmp_path / "shard-summary-2" / "summary.json",
@@ -234,7 +234,7 @@ def test_verify_fails_on_empty_shard_files(tmp_path: Path) -> None:
 
 
 def test_verify_fails_on_collection_error(tmp_path: Path) -> None:
-    _write_valid_three_shard_dir(tmp_path)
+    write_valid_three_shard_dir(tmp_path)
     write_summary(
         ShardSummary(3, 3, False, 6, ("apps/sandbox-executor/tests/test_s3.py",), 2, 0, 0, 0, True),
         tmp_path / "shard-summary-3" / "summary.json",
@@ -244,7 +244,7 @@ def test_verify_fails_on_collection_error(tmp_path: Path) -> None:
 
 
 def test_verify_fails_on_overlapping_files_between_shards(tmp_path: Path) -> None:
-    _write_valid_three_shard_dir(tmp_path)
+    write_valid_three_shard_dir(tmp_path)
     write_summary(
         ShardSummary(2, 3, False, 6, ("apps/sandbox-executor/tests/test_s1.py",), 2, 0, 0, 0, False),
         tmp_path / "shard-summary-2" / "summary.json",
@@ -254,7 +254,7 @@ def test_verify_fails_on_overlapping_files_between_shards(tmp_path: Path) -> Non
 
 
 def test_verify_fails_on_disagreeing_collected_total(tmp_path: Path) -> None:
-    _write_valid_three_shard_dir(tmp_path)
+    write_valid_three_shard_dir(tmp_path)
     write_summary(
         ShardSummary(2, 3, False, 7, ("apps/sandbox-executor/tests/test_s2.py",), 2, 0, 0, 0, False),
         tmp_path / "shard-summary-2" / "summary.json",
@@ -264,7 +264,7 @@ def test_verify_fails_on_disagreeing_collected_total(tmp_path: Path) -> None:
 
 
 def test_verify_fails_on_short_test_count(tmp_path: Path) -> None:
-    _write_valid_three_shard_dir(tmp_path)
+    write_valid_three_shard_dir(tmp_path)
     write_summary(
         ShardSummary(2, 3, False, 6, ("apps/sandbox-executor/tests/test_s2.py",), 1, 0, 0, 0, False),
         tmp_path / "shard-summary-2" / "summary.json",
@@ -275,7 +275,7 @@ def test_verify_fails_on_short_test_count(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(("failures", "errors"), [(1, 0), (0, 1)])
 def test_verify_fails_on_nonzero_failures_or_errors(tmp_path: Path, failures: int, errors: int) -> None:
-    _write_valid_three_shard_dir(tmp_path)
+    write_valid_three_shard_dir(tmp_path)
     write_summary(
         ShardSummary(1, 3, False, 6, ("apps/sandbox-executor/tests/test_s1.py",), 2, failures, errors, 0, False),
         tmp_path / "shard-summary-1" / "summary.json",
@@ -290,27 +290,27 @@ def _run_cli(*argv: str) -> tuple[int, str, str]:
 
 
 def _two_skipped(root: Path) -> None:
-    _write_valid_three_shard_dir(root, skipped=True)
+    write_valid_three_shard_dir(root, skipped=True)
     (root / "shard-summary-3" / "summary.json").unlink()
 
 
 def _duplicate_skipped(root: Path) -> None:
-    _write_valid_three_shard_dir(root, skipped=True)
+    write_valid_three_shard_dir(root, skipped=True)
     write_summary(ShardSummary(1, 3, True, 0, (), 0, 0, 0, 0, False), root / "again" / "summary.json")
 
 
 def _invalid_json(root: Path) -> None:
-    _write_valid_three_shard_dir(root, skipped=True)
+    write_valid_three_shard_dir(root, skipped=True)
     (root / "shard-summary-2" / "summary.json").write_text("{", encoding="utf-8")
 
 
 def _mixed(root: Path) -> None:
-    _write_valid_three_shard_dir(root)
+    write_valid_three_shard_dir(root)
     write_summary(ShardSummary(2, 3, True, 0, (), 0, 0, 0, 0, False), root / "shard-summary-2" / "summary.json")
 
 
 def _short_count(root: Path) -> None:
-    _write_valid_three_shard_dir(root)
+    write_valid_three_shard_dir(root)
     write_summary(
         ShardSummary(2, 3, False, 6, ("tests/test_s2.py",), 1, 0, 0, 0, False),
         root / "shard-summary-2" / "summary.json",
@@ -318,19 +318,19 @@ def _short_count(root: Path) -> None:
 
 
 def _empty_shard(root: Path) -> None:
-    _write_valid_three_shard_dir(root)
+    write_valid_three_shard_dir(root)
     write_summary(ShardSummary(2, 3, False, 6, (), 2, 0, 0, 0, False), root / "shard-summary-2" / "summary.json")
 
 
 def _collection_error(root: Path) -> None:
-    _write_valid_three_shard_dir(root)
+    write_valid_three_shard_dir(root)
     write_summary(
         ShardSummary(2, 3, False, 6, ("tests/test_s2.py",), 2, 0, 0, 0, True), root / "shard-summary-2" / "summary.json"
     )
 
 
 def _overlap(root: Path) -> None:
-    _write_valid_three_shard_dir(root)
+    write_valid_three_shard_dir(root)
     write_summary(
         ShardSummary(2, 3, False, 6, ("apps/sandbox-executor/tests/test_s1.py",), 2, 0, 0, 0, False),
         root / "shard-summary-2" / "summary.json",
@@ -338,7 +338,7 @@ def _overlap(root: Path) -> None:
 
 
 def test_skip_decision_is_true_for_a_green_matrix_of_skipped_shards(tmp_path: Path) -> None:
-    _write_valid_three_shard_dir(tmp_path, skipped=True)
+    write_valid_three_shard_dir(tmp_path, skipped=True)
 
     assert _run_cli("skip-decision", "--shards-result", "success", "--summary-dir", str(tmp_path)) == (
         0,
@@ -349,7 +349,7 @@ def test_skip_decision_is_true_for_a_green_matrix_of_skipped_shards(tmp_path: Pa
 
 @pytest.mark.parametrize("shards_result", ["failure", "cancelled", "skipped", "timed_out", "", "Success"])
 def test_skip_decision_is_false_for_every_other_matrix_result(tmp_path: Path, shards_result: str) -> None:
-    _write_valid_three_shard_dir(tmp_path, skipped=True)
+    write_valid_three_shard_dir(tmp_path, skipped=True)
 
     code, stdout, stderr = _run_cli("skip-decision", "--shards-result", shards_result, "--summary-dir", str(tmp_path))
 
@@ -365,7 +365,7 @@ def test_skip_decision_is_false_for_every_other_matrix_result(tmp_path: Path, sh
         pytest.param(_duplicate_skipped, "Duplicate summary", id="duplicate"),
         pytest.param(_invalid_json, "Invalid shard summary", id="invalid JSON"),
         pytest.param(_mixed, "shards [1, 3] executed", id="mixed"),
-        pytest.param(_write_valid_three_shard_dir, "shards [1, 2, 3] executed", id="executed"),
+        pytest.param(write_valid_three_shard_dir, "shards [1, 2, 3] executed", id="executed"),
     ],
 )
 def test_skip_decision_is_false_without_three_skipped_summaries(
@@ -389,7 +389,7 @@ def test_skip_decision_is_false_without_a_summary_directory(tmp_path: Path) -> N
 
 
 def test_verify_require_executed_passes_for_three_complete_shards(tmp_path: Path) -> None:
-    _write_valid_three_shard_dir(tmp_path)
+    write_valid_three_shard_dir(tmp_path)
 
     code, stdout, stderr = _run_cli(
         "verify", "--require-executed", "--shards-result", "success", "--summary-dir", str(tmp_path)
@@ -403,7 +403,7 @@ def test_verify_require_executed_passes_for_three_complete_shards(tmp_path: Path
     ("build", "reason"),
     [
         pytest.param(
-            partial(_write_valid_three_shard_dir, skipped=True), "executed shards are required", id="all skipped"
+            partial(write_valid_three_shard_dir, skipped=True), "executed shards are required", id="all skipped"
         ),
         pytest.param(_mixed, "Re-run all jobs", id="mixed"),
         pytest.param(_short_count, "does not match collected_total", id="short count"),
@@ -445,8 +445,25 @@ exit "$FAKE_GH_EXIT"
 RUN_CONDITION = "${{ always() && steps.rollup.outputs.skip != 'true' }}"
 
 
-def _committed_script(job_key: str, step_name: str) -> str:
-    step = {step.name: step for step in steps_of("test-unit.yml", job_key)}[step_name]
+@dataclass(frozen=True)
+class ShardedSuite:
+    workflow: str
+    shard_job: str
+    roll_up_job: str
+    artefact_prefix: str
+    report: str
+    executed_step: str = ""
+
+
+UNIT_SUITE = ShardedSuite("test-unit.yml", "unit-shard", "unit-ubuntu", "unit", "unit-report.xml", "Run unit tests")
+SURVIVAL_SUITE = ShardedSuite(
+    "test-stress.yml", "workspace-survival-shard", "workspace-survival", "survival", "survival-child-report.xml"
+)
+EACH_SUITE = pytest.mark.parametrize("suite", [UNIT_SUITE, SURVIVAL_SUITE], ids=["unit", "survival"])
+
+
+def committed_script(workflow: str, job_key: str, step_name: str) -> str:
+    step = {step.name: step for step in steps_of(workflow, job_key)}[step_name]
     script = textwrap.dedent(step.text.partition("        run: |\n")[2])
     assert script.strip()
     assert "${{" not in script, "workflow values reach the script through env"
@@ -472,7 +489,9 @@ class RollUpJob:
     log: str
 
 
-def _run_roll_up_job(tmp_path: Path, summaries: Path, shards_result: str, gh_exit: int = 0) -> RollUpJob:
+def run_roll_up_job(
+    tmp_path: Path, suite: ShardedSuite, summaries: Path, shards_result: str, gh_exit: int = 0
+) -> RollUpJob:
     runner_temp, tools = tmp_path / "runner-temp", tmp_path / "tools"
     runner_temp.mkdir()
     tools.mkdir()
@@ -492,14 +511,16 @@ def _run_roll_up_job(tmp_path: Path, summaries: Path, shards_result: str, gh_exi
         "FAKE_GH_SUMMARIES": str(summaries),
         "FAKE_GH_EXIT": str(gh_exit),
     }
-    first = _run_script(_committed_script("unit-ubuntu", "Verify shard roll-up"), REPO_ROOT, env)
+    first = _run_script(committed_script(suite.workflow, suite.roll_up_job, "Verify shard roll-up"), REPO_ROOT, env)
+    downloads = calls.read_text(encoding="utf-8").splitlines()
+    if not suite.executed_step:
+        return RollUpJob(False, first.returncode, downloads, first.stdout + first.stderr)
     assert first.returncode == 0, first.stderr
     assert output.read_text(encoding="utf-8") in ("skip=true\n", "skip=false\n")
     skipped = output.read_text(encoding="utf-8") == "skip=true\n"
-    downloads = calls.read_text(encoding="utf-8").splitlines()
     if skipped:
         return RollUpJob(True, 0, downloads, first.stdout)
-    second = _run_script(_committed_script("unit-ubuntu", "Run unit tests"), REPO_ROOT, env)
+    second = _run_script(committed_script(suite.workflow, suite.roll_up_job, suite.executed_step), REPO_ROOT, env)
     return RollUpJob(False, second.returncode, downloads, first.stdout + second.stdout + second.stderr)
 
 
@@ -518,9 +539,9 @@ def test_the_roll_up_job_fails_for_every_matrix_result_but_success(
     tmp_path: Path, shards_result: str, skipped: bool
 ) -> None:
     summaries = tmp_path / "summaries"
-    _write_valid_three_shard_dir(summaries, skipped=skipped)
+    write_valid_three_shard_dir(summaries, skipped=skipped)
 
-    job = _run_roll_up_job(tmp_path, summaries, shards_result)
+    job = run_roll_up_job(tmp_path, UNIT_SUITE, summaries, shards_result)
 
     assert (job.skipped_unit_tests, job.exit_code, job.downloads) == (False, 1, [])
     assert "did not succeed" in job.log
@@ -528,9 +549,9 @@ def test_the_roll_up_job_fails_for_every_matrix_result_but_success(
 
 def test_the_roll_up_job_skips_its_unit_test_step_when_every_shard_was_skipped(tmp_path: Path) -> None:
     summaries = tmp_path / "summaries"
-    _write_valid_three_shard_dir(summaries, skipped=True)
+    write_valid_three_shard_dir(summaries, skipped=True)
 
-    job = _run_roll_up_job(tmp_path, summaries, "success")
+    job = run_roll_up_job(tmp_path, UNIT_SUITE, summaries, "success")
 
     assert (job.skipped_unit_tests, job.exit_code) == (True, 0)
     assert len(job.downloads) == 1
@@ -539,15 +560,15 @@ def test_the_roll_up_job_skips_its_unit_test_step_when_every_shard_was_skipped(t
 
 def test_the_roll_up_job_passes_for_three_complete_shards(tmp_path: Path) -> None:
     summaries = tmp_path / "summaries"
-    _write_valid_three_shard_dir(summaries)
+    write_valid_three_shard_dir(summaries)
 
-    job = _run_roll_up_job(tmp_path, summaries, "success")
+    job = run_roll_up_job(tmp_path, UNIT_SUITE, summaries, "success")
 
     assert (job.skipped_unit_tests, job.exit_code) == (False, 0)
     assert "6 tests run (collected 6)" in job.log
 
 
-@pytest.mark.parametrize(
+INCOMPLETE_EVIDENCE = pytest.mark.parametrize(
     ("build", "gh_exit", "reason"),
     [
         pytest.param(_mixed, 0, "Mixed skipped", id="mixed"),
@@ -558,38 +579,51 @@ def test_the_roll_up_job_passes_for_three_complete_shards(tmp_path: Path) -> Non
         pytest.param(lambda root: root.mkdir(), 1, "could not be downloaded", id="failed download"),
     ],
 )
+
+
+@INCOMPLETE_EVIDENCE
 def test_the_roll_up_job_fails_without_complete_evidence(
     tmp_path: Path, build: Callable[[Path], None], gh_exit: int, reason: str
 ) -> None:
     summaries = tmp_path / "summaries"
     build(summaries)
 
-    job = _run_roll_up_job(tmp_path, summaries, "success", gh_exit)
+    job = run_roll_up_job(tmp_path, UNIT_SUITE, summaries, "success", gh_exit)
 
     assert (job.skipped_unit_tests, job.exit_code) == (False, 1)
     assert reason in job.log
 
 
-def _run_summary_step(shard_root: Path, bookkeeping_skip: str) -> ShardSummary:
+def _run_summary_step(shard_root: Path, suite: ShardedSuite, bookkeeping_skip: str) -> ShardSummary:
     shutil.copytree(REPO_ROOT / "scripts", shard_root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
     env = {"BOOKKEEPING_SKIP": bookkeeping_skip, "SHARD": "2", "SHARDS": "3"}
-    result = _run_script(_committed_script("unit-shard", SUMMARY_STEPS[0]), shard_root, env)
+    result = _run_script(committed_script(suite.workflow, suite.shard_job, SUMMARY_STEPS[0]), shard_root, env)
     assert result.returncode == 0, result.stderr
-    upload = {step.name: step for step in steps_of("test-unit.yml", "unit-shard")}[SUMMARY_STEPS[1]]
-    assert "          path: unit-shard-summary/summary.json\n" in upload.text
-    return ShardSummary.from_json(json.loads((shard_root / "unit-shard-summary" / "summary.json").read_text("utf-8")))
+    upload = {step.name: step for step in steps_of(suite.workflow, suite.shard_job)}[SUMMARY_STEPS[1]]
+    summary_path = f"{suite.artefact_prefix}-shard-summary/summary.json"
+    assert f"          path: {summary_path}\n" in upload.text
+    return ShardSummary.from_json(json.loads((shard_root / summary_path).read_text("utf-8")))
 
 
-def test_the_summary_step_of_a_skipped_shard_writes_a_skipped_summary(tmp_path: Path) -> None:
-    assert _run_summary_step(tmp_path, "true") == ShardSummary(2, 3, True, 0, (), 0, 0, 0, 0, False)
+@EACH_SUITE
+def test_the_summary_step_of_a_skipped_shard_writes_a_skipped_summary(tmp_path: Path, suite: ShardedSuite) -> None:
+    assert _run_summary_step(tmp_path, suite, "true") == ShardSummary(2, 3, True, 0, (), 0, 0, 0, 0, False)
 
 
-def test_the_summary_step_of_an_executed_shard_reads_the_files_of_the_unit_test_step(tmp_path: Path) -> None:
-    (tmp_path / "unit-collection.txt").write_text("a/test_a.py::test_1\nb/test_b.py::test_2\n", encoding="utf-8")
-    (tmp_path / "unit-shard-files.txt").write_text("b/test_b.py\n", encoding="utf-8")
-    _write_junit(tmp_path / "unit-report.xml", passed=1)
+@EACH_SUITE
+def test_the_summary_step_of_an_executed_shard_reads_the_files_of_the_test_step(
+    tmp_path: Path, suite: ShardedSuite
+) -> None:
+    collection, shard_files = (
+        tmp_path / f"{suite.artefact_prefix}-{name}.txt" for name in ("collection", "shard-files")
+    )
+    collection.write_text("a/test_a.py::test_1\nb/test_b.py::test_2\n", encoding="utf-8")
+    shard_files.write_text("b/test_b.py\n", encoding="utf-8")
+    write_junit(tmp_path / suite.report, passed=1)
 
-    assert _run_summary_step(tmp_path, "false") == ShardSummary(2, 3, False, 2, ("b/test_b.py",), 1, 0, 0, 0, False)
+    summary = _run_summary_step(tmp_path, suite, "false")
+
+    assert summary == ShardSummary(2, 3, False, 2, ("b/test_b.py",), 1, 0, 0, 0, False)
 
 
 @pytest.mark.parametrize(("answer", "skipped"), [("true", True), ("false", False)])
@@ -604,14 +638,15 @@ def test_the_decision_step_hands_the_answer_of_the_gate_job_to_the_summary_step(
 
     assert result.returncode == 0, result.stderr
     assert output.read_text(encoding="utf-8") == f"skip={answer}\n"
-    assert _run_summary_step(tmp_path, answer).skipped is skipped
+    assert _run_summary_step(tmp_path, UNIT_SUITE, answer).skipped is skipped
 
 
+@EACH_SUITE
 @pytest.mark.parametrize("bookkeeping_skip", ["false", ""])
-def test_the_summary_step_reports_an_error_when_the_unit_test_step_left_no_files(
-    tmp_path: Path, bookkeeping_skip: str
+def test_the_summary_step_reports_an_error_when_the_test_step_left_no_files(
+    tmp_path: Path, suite: ShardedSuite, bookkeeping_skip: str
 ) -> None:
-    summary = _run_summary_step(tmp_path, bookkeeping_skip)
+    summary = _run_summary_step(tmp_path, suite, bookkeeping_skip)
 
     assert (summary.skipped, summary.collection_error) == (False, True)
 

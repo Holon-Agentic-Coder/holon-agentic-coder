@@ -473,16 +473,24 @@ def test_a_reader_that_asks_for_no_link_sees_one_check_too() -> None:
 @pytest.mark.parametrize(
     ("siblings", "steps", "timing_gate"),
     [
-        ([_job(SHARDS[0], "")], [GATE], True),
+        ([_job(SHARDS[0], "success")], [GATE], True),
+        ([_job(SHARDS[0], "")], [GATE], False),
+        ([], [GATE], False),
         ([_job(SHARDS[0], "failure", "Checkout repository", *SUMMARY_STEPS)], ["Checkout repository", GATE], False),
         ([_job(SHARDS[0], "cancelled", *SUMMARY_STEPS)], [GATE], False),
     ],
-    ids=["sibling-still-runs", "sibling-failed-in-checkout", "sibling-cancelled"],
+    ids=[
+        "sibling-passed",
+        "sibling-still-runs",
+        "sibling-not-reported",
+        "sibling-failed-in-checkout",
+        "sibling-cancelled",
+    ],
 )
 def test_the_failure_detail_lists_the_steps_of_every_failed_shard(
     siblings: list[Row], steps: list[str], timing_gate: bool
 ) -> None:
-    jobs = [*siblings, _job(SHARDS[1], "failure", *SUMMARY_STEPS, GATE)]
+    jobs = [*siblings, _job(SHARDS[1], "failure", *SUMMARY_STEPS, GATE), _job(SHARDS[2], "success")]
     detail = gh_detail_lookup("/repo", {}, run=_GitHubCli([], jobs))({"name": ROLLUP, "link": _link(SHARDS[1])})
     assert detail is not None
     assert (detail["name"], detail["failed_steps"], detail["timing_gate"]) == (ROLLUP, steps, timing_gate)

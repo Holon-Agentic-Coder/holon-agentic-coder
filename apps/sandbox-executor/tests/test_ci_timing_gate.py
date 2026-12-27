@@ -27,7 +27,7 @@ from scripts.ci_timing_gate import (
     safe_fetch,
 )
 from scripts.ci_timing_record import Thresholds, TimingRecord
-from scripts.ci_timing_shards import UBUNTU_SHARDS, shard_artefact_name, unit_ubuntu_shard_job
+from scripts.ci_timing_shards import UBUNTU_SHARDS
 from tests.ci_timing_fixtures import (
     GITHUB_RUN_VARIABLES,
     UNIT_ARTEFACT_NAME,
@@ -584,14 +584,32 @@ def test_every_ubuntu_unit_shard_has_a_hard_ceiling_and_a_baseline_of_its_own(sh
     gate = steps["CI Timing Gate (compare with main)"]
 
     assert re.search(r"- os: ubuntu-latest\n\s+timing-min-delta: 120\b", job)
-    assert f'--workflow test-unit --job "{unit_ubuntu_shard_job(shard)}" --os "ubuntu-latest" ' in gate
+    assert f'--workflow test-unit --job "unit-ubuntu-shard-{shard}" --os "ubuntu-latest" ' in gate
     assert '--min-delta "${{ matrix.timing-min-delta }}" --ceiling 900 ' in gate
     assert "--ceiling-advisory false " in gate
     assert "github.event_name == 'pull_request' && 'compare' || 'record'" in gate
     assert (
-        f"          name: {shard_artefact_name('test-unit', unit_ubuntu_shard_job(shard), 'ubuntu-latest')}\n"
+        f"          name: {artefact_name('test-unit', f'unit-ubuntu-shard-{shard}', 'ubuntu-latest')}\n"
         in steps["Upload timing record"]
     )
+
+
+@pytest.mark.parametrize("shard", range(1, UBUNTU_SHARDS + 1))
+def test_every_survival_shard_has_a_baseline_of_its_own(shard: int) -> None:
+    text = (Path(__file__).resolve().parents[3] / ".github" / "workflows" / "test-stress.yml").read_text("utf-8")
+    job = "\n".join(job_lines(text, "workspace-survival-shard"))
+    job = job.replace("${{ matrix.shard }}", str(shard)).replace("${{ matrix.os }}", "ubuntu-latest")
+    steps = {step.name: step.text for step in split_steps(job)}
+
+    assert (
+        f'--workflow test-stress --job "workspace-survival-shard-{shard}" --os "ubuntu-latest" '
+        in (steps["Timing gate"])
+    )
+    assert (
+        f"          name: {artefact_name('test-stress', f'workspace-survival-shard-{shard}', 'ubuntu-latest')}\n"
+        in steps["Upload timing record"]
+    )
+    assert re.findall(r"--job (\S+)", text) == ['"workspace-survival-shard-${{', "hermetic-canary-guard"]
 
 
 @pytest.mark.parametrize(
@@ -705,7 +723,7 @@ def _shard_timing_record(
     job: str | None = None,
 ) -> TimingRecord:
     return TimingRecord(
-        job=job or unit_ubuntu_shard_job(shard),
+        job=job or f"unit-ubuntu-shard-{shard}",
         os=os_name,
         workflow=workflow,
         duration=duration,
@@ -713,8 +731,8 @@ def _shard_timing_record(
 
 
 def test_fetch_baseline_filters_by_exact_shard_artefact_name() -> None:
-    shard_1_name = shard_artefact_name("test-unit", unit_ubuntu_shard_job(1), "ubuntu-latest")
-    shard_2_name = shard_artefact_name("test-unit", unit_ubuntu_shard_job(2), "ubuntu-latest")
+    shard_1_name = artefact_name("test-unit", "unit-ubuntu-shard-1", "ubuntu-latest")
+    shard_2_name = artefact_name("test-unit", "unit-ubuntu-shard-2", "ubuntu-latest")
     unsharded_name = artefact_name("test-unit", "unit", "ubuntu-latest")
     entries = [
         artefact(1, name=unsharded_name),
@@ -745,8 +763,8 @@ def test_fetch_baseline_filters_by_exact_shard_artefact_name() -> None:
 def test_shard_compares_against_own_baseline_and_cold_starts_without_unsharded_leak(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    shard_1_job = unit_ubuntu_shard_job(1)
-    shard_1_name = shard_artefact_name("test-unit", shard_1_job, "ubuntu-latest")
+    shard_1_job = "unit-ubuntu-shard-1"
+    shard_1_name = artefact_name("test-unit", shard_1_job, "ubuntu-latest")
     unsharded_name = artefact_name("test-unit", "unit", "ubuntu-latest")
     unsharded_entries = [artefact(i, name=unsharded_name) for i in range(1, 6)]
 

@@ -13,8 +13,8 @@ from tests.hermetic_fixtures import (
 from tests.stress_support import (
     child_context,
     child_env,
-    child_suite_command,
     run_child,
+    survival_suite_command,
     survival_violations,
 )
 
@@ -66,7 +66,7 @@ def test_suite_run_from_live_executor_workspace_preserves_workspace_and_history(
         with open(canary, "w") as f:
             f.write(canary_content)
 
-        cmd = child_suite_command(context)
+        cmd = survival_suite_command(context, os.environ)
         res = run_child(
             cmd,
             label=context.label,

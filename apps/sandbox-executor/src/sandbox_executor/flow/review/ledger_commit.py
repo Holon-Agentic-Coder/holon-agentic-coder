@@ -27,7 +27,6 @@ LEDGER_RELS: tuple[str, ...] = ENGINE_OWNED_LEDGER_PATHS
 _SUPPRESS_COMMIT_ATTR = "_suppress_ledger_commit"
 _BATCH_PUSH_ATTR = "_review_push_batching"
 _APPROVED_HEAD_ATTR = "_approved_unpushed_heads"
-_ANSWERS_ATTR = "_review_answers"
 
 
 def _set_review_push_batching(context: FlowContext, enabled: bool) -> None:
@@ -313,14 +312,6 @@ def _ledger_stay_local_reason(review_result: StageResult | None) -> str | None:
     return None
 
 
-def _reopen_answers_of_unpushed_commits(context: FlowContext) -> None:
-    unpushed = _approved_unpushed_heads(context)
-    reopened = [item for item in getattr(context, _ANSWERS_ATTR, ()) if item.get("commit_sha") in unpushed]
-    if reopened:
-        context.carried_review_findings = [*context.carried_review_findings, *reopened]
-        context.log(f"[Review Loop] {len(reopened)} finding(s) stay open: the commit of the fix is not on origin.")
-
-
 def _close_review_stage(
     context: FlowContext,
     on_branch: list[str],
@@ -346,5 +337,4 @@ def _close_review_stage(
             context.log(f"[Review Loop] Ledger rows stay local {stay_local_reason}.")
         elif has_approved or not (closed and _stage5_follows(context, review_result)):
             _push_deferred_ledger_commits(context)
-            _reopen_answers_of_unpushed_commits(context)
         _set_review_push_batching(context, False)

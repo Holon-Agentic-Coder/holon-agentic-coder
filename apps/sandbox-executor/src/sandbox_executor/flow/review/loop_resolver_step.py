@@ -63,7 +63,6 @@ from sandbox_executor.out_of_touch_set_evidence import (
     prior_expansion_paths,
     widened_plan_row,
 )
-from sandbox_executor.resolver_evidence import OPEN
 from sandbox_executor.review_report import FindingRow, ci_failure_finding, finding_signature
 from sandbox_executor.touch_set import entry_matches
 
@@ -179,8 +178,7 @@ def _rerun_held_back(
     state.carried_rows = streaming_patches._merge_dropped_carried(still_open, state.carried_rows)
     if second is None:
         return None
-    others = tuple(d for d in first.dispositions if d.disposition == OPEN and d.id not in held_ids)
-    return dataclasses.replace(second, dispositions=(*others, *second.dispositions))
+    return streaming_patches._with_first_open_answers(second, first.dispositions, held_ids)
 
 
 def _dispatch_and_apply(

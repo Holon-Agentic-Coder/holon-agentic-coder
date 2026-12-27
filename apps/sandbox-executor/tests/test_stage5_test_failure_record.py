@@ -453,8 +453,9 @@ def test_deliberately_skipped_push_is_not_reported_as_refused(tmp_path: Path, mo
     assert streaming_dispatch._run_streaming_pass(rt, state, [finding]) is True
     assert (repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 2\n"
     assert checked_git(repo, "rev-parse", "origin/feature/drop") == base_sha
-    assert [d.disposition for d in state.all_dispositions if d.id == finding.id] == ["applied"]
-    assert finding.id not in {row.id for row in state.carried_rows}
+    answers = [(d.disposition, d.commit_sha) for d in state.all_dispositions if d.id == finding.id]
+    assert answers == [("applied", None)]
+    assert finding.id in {row.id for row in state.carried_rows}
     assert "push refused" not in "\n".join(rt.context.logs)
     assert streaming_drops._NO_CODE_KEY not in rt.context.review_state
 

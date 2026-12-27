@@ -60,6 +60,11 @@ def _held_back_rows(rows: Sequence[Any], dispositions: Sequence[Any]) -> list[An
     return [row for row in rows if row.id in held_ids]
 
 
+def _with_first_open_answers(second: Any, first_dispositions: Sequence[Any], held_ids: Sequence[str]) -> Any:
+    others = tuple(item for item in first_dispositions if item.disposition == "open" and item.id not in held_ids)
+    return dataclasses.replace(second, dispositions=(*others, *second.dispositions))
+
+
 def _extract_issue_patch(
     worktree: str,
     base_sha: str,

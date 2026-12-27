@@ -30,6 +30,7 @@ from scripts.ci_timing_record import Thresholds, TimingRecord
 from scripts.ci_timing_shards import shard_artefact_name, unit_ubuntu_shard_job
 from tests.ci_timing_fixtures import (
     GITHUB_RUN_VARIABLES,
+    UNIT_ARTEFACT_NAME,
     artefact,
     failing_fetcher,
     fake_fetcher,
@@ -325,7 +326,7 @@ def test_bad_archive_degrades_to_cold_start() -> None:
             return json.dumps({"artifacts": [artefact(1)]}).encode()
         return b"not a zip"
 
-    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", "n", 5, "", opener))
+    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", UNIT_ARTEFACT_NAME, 5, "", opener))
     assert records == []
     assert "BadZipFile" in warnings[0]
 
@@ -353,7 +354,7 @@ def test_download_error_degrades_to_cold_start(error: BaseException) -> None:
             return json.dumps({"artifacts": [artefact(1)]}).encode()
         raise error
 
-    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", "n", 5, "", opener))
+    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", UNIT_ARTEFACT_NAME, 5, "", opener))
     assert records == []
     assert type(error).__name__ in warnings[0]
     assert "treating as cold start" in warnings[0]
@@ -689,25 +690,23 @@ def _shard_timing_record(
     )
 
 
-def _named_artefact(index: int, name: str) -> dict[str, object]:
-    return {**artefact(index), "name": name}
-
-
 def test_fetch_baseline_filters_by_exact_shard_artefact_name() -> None:
     shard_1_name = shard_artefact_name("test-unit", unit_ubuntu_shard_job(1), "ubuntu-latest")
     shard_2_name = shard_artefact_name("test-unit", unit_ubuntu_shard_job(2), "ubuntu-latest")
     unsharded_name = artefact_name("test-unit", "unit", "ubuntu-latest")
     entries = [
-        _named_artefact(1, unsharded_name),
-        _named_artefact(2, shard_2_name),
-        _named_artefact(3, shard_1_name),
-        _named_artefact(4, shard_1_name),
+        artefact(1, name=unsharded_name),
+        artefact(2, name=shard_2_name),
+        artefact(3, name=shard_1_name),
+        artefact(4, name=shard_1_name),
+        {key: value for key, value in artefact(5).items() if key != "name"},
     ]
     records_by_id = {
         1: unit_timing_record(duration=900.0),
         2: _shard_timing_record(2, duration=500.0),
         3: _shard_timing_record(1, duration=110.0),
         4: _shard_timing_record(1, duration=120.0),
+        5: _shard_timing_record(1, duration=130.0),
     }
 
     def opener(request: urllib.request.Request) -> bytes:
@@ -727,7 +726,7 @@ def test_shard_compares_against_own_baseline_and_cold_starts_without_unsharded_l
     shard_1_job = unit_ubuntu_shard_job(1)
     shard_1_name = shard_artefact_name("test-unit", shard_1_job, "ubuntu-latest")
     unsharded_name = artefact_name("test-unit", "unit", "ubuntu-latest")
-    unsharded_entries = [_named_artefact(i, unsharded_name) for i in range(1, 6)]
+    unsharded_entries = [artefact(i, name=unsharded_name) for i in range(1, 6)]
 
     def unsharded_only_opener(request: urllib.request.Request) -> bytes:
         if "artifacts?name=" in request.full_url:
@@ -758,7 +757,7 @@ def test_shard_compares_against_own_baseline_and_cold_starts_without_unsharded_l
     )
     assert "::notice::Cold start" in capsys.readouterr().out
 
-    mixed_entries = [*unsharded_entries, *(_named_artefact(10 + i, shard_1_name) for i in range(1, 6))]
+    mixed_entries = [*unsharded_entries, *(artefact(10 + i, name=shard_1_name) for i in range(1, 6))]
 
     def mixed_opener(request: urllib.request.Request) -> bytes:
         if "artifacts?name=" in request.full_url:

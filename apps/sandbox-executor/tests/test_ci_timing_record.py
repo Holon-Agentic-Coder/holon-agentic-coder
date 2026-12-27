@@ -21,6 +21,7 @@ from scripts.ci_timing_shards import (
 )
 from tests.ci_timing_fixtures import (
     GITHUB_RUN_VARIABLES,
+    UNIT_ARTEFACT_NAME,
     artefact,
     failing_fetcher,
     fixed_clock,
@@ -145,13 +146,14 @@ def test_record_with_test_time_round_trips_and_fetches() -> None:
         test_seconds_source="suite",
     )
     assert TimingRecord.from_json(json.loads(json.dumps(new.to_json()))) == new
+    name = "ci-timing-test-unit-unit-macos-latest"
 
     def opener(request: urllib.request.Request) -> bytes:
         if "artifacts?name=" in request.full_url:
-            return json.dumps({"artifacts": [artefact(1)]}).encode()
+            return json.dumps({"artifacts": [artefact(1, name=name)]}).encode()
         return zipped(new)
 
-    assert fetch_baseline("owner/repo", "ci-timing-test-unit-unit-macos-latest", 5, "", opener) == [new]
+    assert fetch_baseline("owner/repo", name, 5, "", opener) == [new]
 
 
 def test_malformed_test_time_degrades_to_cold_start() -> None:
@@ -167,7 +169,7 @@ def test_malformed_test_time_degrades_to_cold_start() -> None:
             archive.writestr("record.json", json.dumps(data))
         return buffer.getvalue()
 
-    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", "n", 5, "", opener))
+    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", UNIT_ARTEFACT_NAME, 5, "", opener))
     assert records == []
     assert "ValueError" in warnings[0]
     assert "treating as cold start" in warnings[0]

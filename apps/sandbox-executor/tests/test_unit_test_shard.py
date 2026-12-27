@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import subprocess
 import sys
@@ -27,6 +28,13 @@ SKIPPED_DIRECTORIES = {"e2e", "__pycache__"}
 SHARDS = 2
 EXISTING_TEST_FILE = "apps/sandbox-executor/tests/test_unit_test_shard.py"
 APP_PREFIX = "apps/sandbox-executor/"
+PINNED_MACOS_SHARDS = {
+    "apps/sandbox-executor/tests/test_unit_test_shard.py": 1,
+    "apps/sandbox-executor/tests/test_ledger_lock.py": 1,
+    "apps/sandbox-executor/tests/cli/test_doctor.py": 1,
+    "apps/sandbox-executor/tests/test_git.py": 2,
+    "apps/sandbox-executor/tests/test_naming.py": 2,
+}
 
 
 def real_unit_test_files() -> list[str]:
@@ -156,13 +164,22 @@ def test_workflow_keeps_timing_records_and_baselines_per_shard() -> None:
     assert "            timing-job: unit\n" in text
 
 
+def independent_macos_shard(path: str) -> int:
+    return int(hashlib.sha256(path.encode()).hexdigest()[:16], 16) % 2 + 1
+
+
+@pytest.mark.parametrize(("path", "shard"), PINNED_MACOS_SHARDS.items())
+def test_macos_shard_number_of_a_known_file_is_pinned(path: str, shard: int) -> None:
+    assert shard_of(path, 2) == shard
+
+
 def test_macos_two_shard_hash_split_is_unchanged_without_timings() -> None:
     files = real_unit_test_files()
     collection = collection_output(files)
     for shard in (1, 2):
         stdout = io.StringIO()
         assert main(["--shard", str(shard), "--shards", "2"], io.StringIO(collection), stdout) == 0
-        expected = [path for path in files if shard_of(path, 2) == shard]
+        expected = [path for path in files if independent_macos_shard(path) == shard]
         assert stdout.getvalue().splitlines() == expected
         assert files_in_shard(files, shard, 2) == expected
 

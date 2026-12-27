@@ -27,8 +27,10 @@ from scripts.ci_timing_gate import (
     safe_fetch,
 )
 from scripts.ci_timing_record import Thresholds, TimingRecord
+from scripts.ci_timing_shards import shard_artefact_name, unit_ubuntu_shard_job
 from tests.ci_timing_fixtures import (
     GITHUB_RUN_VARIABLES,
+    UNIT_ARTEFACT_NAME,
     artefact,
     failing_fetcher,
     fake_fetcher,
@@ -324,7 +326,7 @@ def test_bad_archive_degrades_to_cold_start() -> None:
             return json.dumps({"artifacts": [artefact(1)]}).encode()
         return b"not a zip"
 
-    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", "n", 5, "", opener))
+    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", UNIT_ARTEFACT_NAME, 5, "", opener))
     assert records == []
     assert "BadZipFile" in warnings[0]
 
@@ -352,7 +354,7 @@ def test_download_error_degrades_to_cold_start(error: BaseException) -> None:
             return json.dumps({"artifacts": [artefact(1)]}).encode()
         raise error
 
-    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", "n", 5, "", opener))
+    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", UNIT_ARTEFACT_NAME, 5, "", opener))
     assert records == []
     assert type(error).__name__ in warnings[0]
     assert "treating as cold start" in warnings[0]
@@ -670,3 +672,107 @@ def test_check_ci_runtime_budget_exceeded(
     assert "### CI Runtime Budget Check: FAILED" in summary_text
     record_data = json.loads((tmp_path / "ci-timing" / "record.json").read_text(encoding="utf-8"))
     assert record_data["passed"] is False
+
+
+def _shard_timing_record(
+    shard: int,
+    *,
+    duration: float,
+    workflow: str = "test-unit",
+    os_name: str = "ubuntu-latest",
+    job: str | None = None,
+) -> TimingRecord:
+    return TimingRecord(
+        job=job or unit_ubuntu_shard_job(shard),
+        os=os_name,
+        workflow=workflow,
+        duration=duration,
+    )
+
+
+def test_fetch_baseline_filters_by_exact_shard_artefact_name() -> None:
+    shard_1_name = shard_artefact_name("test-unit", unit_ubuntu_shard_job(1), "ubuntu-latest")
+    shard_2_name = shard_artefact_name("test-unit", unit_ubuntu_shard_job(2), "ubuntu-latest")
+    unsharded_name = artefact_name("test-unit", "unit", "ubuntu-latest")
+    entries = [
+        artefact(1, name=unsharded_name),
+        artefact(2, name=shard_2_name),
+        artefact(3, name=shard_1_name),
+        artefact(4, name=shard_1_name),
+        {key: value for key, value in artefact(5).items() if key != "name"},
+    ]
+    records_by_id = {
+        1: unit_timing_record(duration=900.0),
+        2: _shard_timing_record(2, duration=500.0),
+        3: _shard_timing_record(1, duration=110.0),
+        4: _shard_timing_record(1, duration=120.0),
+        5: _shard_timing_record(1, duration=130.0),
+    }
+
+    def opener(request: urllib.request.Request) -> bytes:
+        if "artifacts?name=" in request.full_url:
+            return json.dumps({"artifacts": entries}).encode()
+        index = int(request.full_url.rsplit("/", 1)[1])
+        return zipped(records_by_id[index])
+
+    records = fetch_baseline("owner/repo", shard_1_name, 5, "tok", opener)
+    assert [r.job for r in records] == ["unit-ubuntu-shard-1", "unit-ubuntu-shard-1"]
+    assert [r.duration for r in records] == [120.0, 110.0]
+
+
+def test_shard_compares_against_own_baseline_and_cold_starts_without_unsharded_leak(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    shard_1_job = unit_ubuntu_shard_job(1)
+    shard_1_name = shard_artefact_name("test-unit", shard_1_job, "ubuntu-latest")
+    unsharded_name = artefact_name("test-unit", "unit", "ubuntu-latest")
+    unsharded_entries = [artefact(i, name=unsharded_name) for i in range(1, 6)]
+
+    def unsharded_only_opener(request: urllib.request.Request) -> bytes:
+        if "artifacts?name=" in request.full_url:
+            return json.dumps({"artifacts": unsharded_entries}).encode()
+        return zipped(unit_timing_record(duration=400.0))
+
+    shard_args = [
+        "compare",
+        "--workflow",
+        "test-unit",
+        "--job",
+        shard_1_job,
+        "--os",
+        "ubuntu-latest",
+        "--start",
+        "1000000.0",
+        "--repo",
+        "owner/repo",
+    ]
+
+    assert (
+        main(
+            shard_args,
+            clock=fixed_clock(280.0),
+            fetcher=lambda repo, name, runs: fetch_baseline(repo, name, runs, "", unsharded_only_opener),
+        )
+        == 0
+    )
+    assert "::notice::Cold start" in capsys.readouterr().out
+
+    mixed_entries = [*unsharded_entries, *(artefact(10 + i, name=shard_1_name) for i in range(1, 6))]
+
+    def mixed_opener(request: urllib.request.Request) -> bytes:
+        if "artifacts?name=" in request.full_url:
+            return json.dumps({"artifacts": mixed_entries}).encode()
+        index = int(request.full_url.rsplit("/", 1)[1])
+        if index < 10:
+            return zipped(unit_timing_record(duration=500.0))
+        return zipped(_shard_timing_record(1, duration=140.0))
+
+    assert (
+        main(
+            shard_args,
+            clock=fixed_clock(280.0),
+            fetcher=lambda repo, name, runs: fetch_baseline(repo, name, runs, "", mixed_opener),
+        )
+        == 1
+    )
+    assert "::error::Timing regression" in capsys.readouterr().out

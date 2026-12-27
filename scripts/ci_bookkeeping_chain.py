@@ -4,7 +4,7 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
 from scripts.ci_bookkeeping_api import CommitRef, GateClient, RunRef, commit_ref, list_earlier_runs, list_jobs
-from scripts.ci_bookkeeping_gate_job import SKIPPED_BY_GATE_JOB
+from scripts.ci_bookkeeping_gate_job import SKIPPED_BY_GATE_JOB, required_shard_labels
 
 # why: a gate-skipped job also concludes success, so only this last step, run after every earlier one passed, proves it.
 # why: a job without this step ran before the gate existed.
@@ -217,13 +217,45 @@ def _missing_job_result(jobs: Sequence[dict[str, object]], job_name: str, where:
     return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"no single matching job in {where}"), False
 
 
-def _visit_or_cancelled(client: GateClient, run: RunRef, query: JobQuery) -> tuple[ChainResult | None, bool]:
-    untrusted = _untrusted(run)
-    if untrusted is not None:
-        walkable = untrusted.rule == RULE_PREVIOUS_RUN_NOT_FINISHED and run.status in ACTIVE_RUN_STATUSES
-        return untrusted, walkable
+def _failed_shards_result(
+    resolved: Sequence[dict[str, object]], kinds: Sequence[str], where: str
+) -> tuple[ChainResult, bool] | None:
+    failed = [entry for entry, kind in zip(resolved, kinds, strict=True) if kind == NOT_SUCCESSFUL]
+    if not failed:
+        return None
+    outcome = failed[0].get("conclusion") or failed[0].get("status") or "unknown"
+    return (
+        ChainResult(None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, f"{outcome} in {where}"),
+        all(_is_cancelled_job(entry) for entry in failed),
+    )
+
+
+def _visit_sharded(
+    jobs: Sequence[dict[str, object]],
+    run: RunRef,
+    query: JobQuery,
+    labels: tuple[str, ...],
+) -> tuple[ChainResult | None, bool]:
     where = f"run {run.run_number}"
-    jobs = list_jobs(client, run.run_id)
+    if not labels:
+        return _missing_job_result(jobs, query.job_name, where)
+    matched = [match_job(jobs, query.job_name, label) for label in labels]
+    if any(entry is None for entry in matched):
+        return _missing_job_result(jobs, query.job_name, where)
+    resolved = [entry for entry in matched if entry is not None]
+    kinds = [classify_job(entry) for entry in resolved]
+    if all(kind == REAL_SUCCESS for kind in kinds):
+        return ChainResult(run.head_sha, RULE_PREVIOUS_RUN_SUCCEEDED, where), False
+    if all(kind == GATE_SKIPPED for kind in kinds):
+        return None, False
+    failed_result = _failed_shards_result(resolved, kinds, where)
+    if failed_result is not None:
+        return failed_result
+    return ChainResult(None, RULE_PREVIOUS_RUN_UNVERIFIED, f"incomplete shard evidence in {where}"), False
+
+
+def _visit_single(jobs: Sequence[dict[str, object]], run: RunRef, query: JobQuery) -> tuple[ChainResult | None, bool]:
+    where = f"run {run.run_number}"
     job = match_job(jobs, query.job_name, query.os_name)
     if job is None:
         return _missing_job_result(jobs, query.job_name, where)
@@ -236,6 +268,18 @@ def _visit_or_cancelled(client: GateClient, run: RunRef, query: JobQuery) -> tup
         return ChainResult(None, RULE_PREVIOUS_RUN_UNVERIFIED, f"no '{FULL_RUN_STEP}' step in {where}"), False
     outcome = job.get("conclusion") or job.get("status") or "unknown"
     return ChainResult(None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, f"{outcome} in {where}"), _is_cancelled_job(job)
+
+
+def _visit_or_cancelled(client: GateClient, run: RunRef, query: JobQuery) -> tuple[ChainResult | None, bool]:
+    untrusted = _untrusted(run)
+    if untrusted is not None:
+        walkable = untrusted.rule == RULE_PREVIOUS_RUN_NOT_FINISHED and run.status in ACTIVE_RUN_STATUSES
+        return untrusted, walkable
+    jobs = list_jobs(client, run.run_id)
+    labels = required_shard_labels(query.job_name, query.os_name)
+    if labels is not None:
+        return _visit_sharded(jobs, run, query, labels)
+    return _visit_single(jobs, run, query)
 
 
 def _walk_runs(

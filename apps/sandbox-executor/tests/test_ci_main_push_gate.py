@@ -631,28 +631,17 @@ def test_a_shard_runs_on_main_when_the_roll_up_never_finishes() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("head_shards", "skip", "rule"),
-    [
-        pytest.param([{}, {}, {}], True, "main-push-tested-tree", id="tested head"),
-        pytest.param([{}, {}, {"conclusion": "failure"}], False, "main-push-head-job-not-successful", id="failed head"),
-    ],
-)
-def test_the_shards_of_one_push_agree_when_the_tip_of_main_moves_between_them(
-    head_shards: list[dict[str, object]], skip: bool, rule: str
+@pytest.mark.parametrize("queried", [SHARD_QUERY, {}], ids=["shard", "roll-up"])
+@pytest.mark.parametrize("last_shard", [{}, {"conclusion": "failure"}], ids=["tested head", "failed head"])
+def test_a_superseded_push_skips_for_a_shard_as_for_the_unsplit_job(
+    last_shard: dict[str, object], queried: dict[str, object]
 ) -> None:
-    fake = merged_scene(job(), *unit_shards(*head_shards))
+    fake = merged_scene(job(), *unit_shards({}, {}, last_shard)).set_tip(MAIN_TIP)
     fake.add_comparison(MERGE, MAIN_TIP, "scripts/next_merge.py")
 
-    before = safe_decide(push_context(**SHARD_QUERY), fake.client)
-    fake.set_tip(MAIN_TIP)
-    after = [
-        safe_decide(push_context(job_name="unit-shard", os_name=f"shard {index} of 3"), fake.client) for index in (2, 3)
-    ]
+    decision = safe_decide(push_context(**queried), fake.client)
 
-    assert (before.skip, before.rule) == (skip, rule)
-    assert after == [before, before]
-    assert safe_decide(push_context(), fake.client).rule == "main-push-superseded"
+    assert (decision.skip, decision.rule) == (True, "main-push-superseded")
 
 
 def strict_zip_lines(source: str) -> list[int]:

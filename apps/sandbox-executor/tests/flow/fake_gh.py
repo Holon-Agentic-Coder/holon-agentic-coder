@@ -30,7 +30,7 @@ class FakeGitHub:
         self.commit_messages: dict[str, str] = {}
         self.commit_message_reads_fail = False
 
-    def open_pr(self, head: str, base: str, title: str = "feat: change the application") -> int:
+    def open_pr(self, head: str, base: str, title: str = "feat: change the application", draft: bool = True) -> int:
         number = 101 + len(self.prs)
         url = f"https://github.com/example/app/pull/{number}"
         self.prs[number] = {
@@ -41,6 +41,7 @@ class FakeGitHub:
             "state": "OPEN",
             "oid": None,
             "url": url,
+            "draft": draft,
         }
         return number
 
@@ -70,6 +71,7 @@ class FakeGitHub:
             "mergeable": self.mergeable,
             "mergeCommit": {"oid": pr["oid"]} if pr["oid"] else None,
             "url": pr["url"],
+            "isDraft": pr["draft"],
         }
 
     def __call__(self, args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
@@ -81,6 +83,7 @@ class FakeGitHub:
             ("pr", "list"): self._pr_list,
             ("pr", "checks"): self._pr_checks,
             ("pr", "merge"): self._pr_merge,
+            ("pr", "ready"): self._pr_ready,
             ("repo", "view"): self._repo_view,
             ("api", "repos/{owner}/{repo}"): self._repo_settings,
         }
@@ -149,6 +152,13 @@ class FakeGitHub:
             return self._done(args, 1, err="HTTP 422: No commit found")
         return self._done(args, 0, {"sha": sha, "commit": {"message": message}})
 
+    def _pr_ready(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        pr = self._find(args[2])
+        if pr is None:
+            return self._done(args, 1, err="no pull requests found")
+        pr["draft"] = False
+        return self._done(args, 0)
+
     def _merge_method_rejection(self, args: list[str]) -> str | None:
         methods = [flag for flag in ("--merge", "--squash", "--rebase") if flag in args]
         allowed = {"--merge": self.allow_merge_commit is True, "--squash": self.allow_squash_merge is True}
@@ -165,6 +175,8 @@ class FakeGitHub:
         expected = args[args.index("--match-head-commit") + 1] if "--match-head-commit" in args else None
         if pr is None or pr["state"] != "OPEN" or expected != self.tips()[pr["head"]]:
             return self._done(args, 1, err="merge refused by the fake")
+        if pr["draft"]:
+            return self._done(args, 1, err="Pull Request is still a draft")
         merge_method_rejection = self._merge_method_rejection(args)
         if merge_method_rejection:
             return self._done(args, 1, err=merge_method_rejection)

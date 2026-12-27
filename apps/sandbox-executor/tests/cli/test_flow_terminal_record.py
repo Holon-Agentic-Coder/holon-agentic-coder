@@ -314,8 +314,8 @@ def test_a_card_without_parsed_criteria_is_not_moved(
 
     exit_code, state = _gate(monkeypatch, repo, gh, _make_context(tmp_path))
 
-    assert exit_code == 1
-    assert state["status"] == "not_ready" and "card_move" not in state
+    assert exit_code == 4
+    assert state["status"] == "awaiting_independent_check" and "card_move" not in state
     assert "acceptance_criteria_not_parsed" in state["cause"]
     assert gh.mutations == [] and "api graphql" not in gh.subcommands()
     assert "All 1 acceptance criteria met" not in gh.issue_body
@@ -352,7 +352,7 @@ def test_a_record_of_an_older_head_covers_only_a_bookkeeping_only_move(
     exit_code, state = _gate(monkeypatch, repo, gh, context)
 
     assert exit_code == (0 if moved else 1)
-    assert ("card_move" in state) is moved
+    assert "card_move" not in state
     assert (f"- [x] {FEATURE}" in gh.issue_body) is moved
     if not moved:
         assert f"does not cover head `{commits['code']}`" in state["cause"]
@@ -381,7 +381,7 @@ def test_a_sliced_criterion_is_unmet_with_its_slice_card_named_and_does_not_bloc
 
     exit_code, state = _gate(monkeypatch, repo, gh, context)
 
-    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert exit_code == 0 and "card_move" not in state
     assert [box["reason"] for box in state["acceptance_verification"]["boxes"]] == [
         RECORDED_MET_REASON,
         "delivered by its slice card: #11",
@@ -420,7 +420,7 @@ def test_third_verdict_decides_test_criterion_by_ci_and_marks_live_run_open_for_
 
     exit_code, state = _gate(monkeypatch, repo, gh, context)
 
-    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert exit_code == 0 and "card_move" not in state
     assert state["acceptance_verification"]["all_met"] is False
     assert f"- [x] {pytest_criterion}" in gh.issue_body
     assert f"- [ ] {live_criterion}" in gh.issue_body

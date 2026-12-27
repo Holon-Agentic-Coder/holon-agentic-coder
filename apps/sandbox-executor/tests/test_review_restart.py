@@ -206,7 +206,7 @@ def test_pipeline_restarts_stage4_on_a_red_merged_head_and_calibrates_the_green_
     rows = ledger_rows(tmp_path, label="consensus-withdrawn")
     assert [(row["approved_head"], row["merged_head"]) for row in rows] == [(APPROVED, MERGED_RED)]
     assert ctx.stage_results["calibrate"].status == StageStatus.SUCCESS
-    assert any("review approved, PR ready for maintainer merge" in line for line in ctx.logs)
+    assert any("review approved, waits for the independent check" in line for line in ctx.logs)
 
 
 def test_pipeline_stops_after_the_cap_and_never_reports_the_withdrawn_approval_ready(tmp_path: Path) -> None:

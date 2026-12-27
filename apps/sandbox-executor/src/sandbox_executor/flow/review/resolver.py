@@ -33,6 +33,7 @@ from sandbox_executor.flow.review.resolver_normalize import (
 from sandbox_executor.flow.review.resolver_normalize import (
     _build_action_id_lookup,
     _normalize_resolver_result,
+    landed_dispositions,
 )
 from sandbox_executor.flow.review.resolver_step_down import _adopt_container_step_downs
 from sandbox_executor.flow.review.resolver_timing import _log_resolver_pass_timing
@@ -340,4 +341,5 @@ def _invoke_resolver_pass(
     context: FlowContext, target: ReviewTarget, iteration: int, resolver_input: ResolverInput, run_resolver_fn: Any
 ) -> ResolverOutcome:
     outcome = _run_resolver_pass(context, target, iteration, resolver_input, run_resolver_fn)
+    outcome = dataclasses.replace(outcome, dispositions=landed_dispositions(outcome))
     return finalize_resolver_turn(context, target, iteration, outcome)

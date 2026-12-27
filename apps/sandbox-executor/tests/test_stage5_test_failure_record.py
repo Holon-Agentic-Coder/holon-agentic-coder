@@ -264,10 +264,28 @@ def _fail_lint_with(monkeypatch: pytest.MonkeyPatch, lint_errors: Callable[[Path
     monkeypatch.setattr(streaming_landing, "_failed_lint", lint_check)
 
 
+@pytest.mark.parametrize(
+    ("named_paths", "importers_by_hub"),
+    [
+        (("notes/F1.md", "notes/F2.md", "notes/F3.md"), {}),
+        (("good.py", "hub1.py", "lint_only.py"), {"hub1": 101}),
+        (("hub1.py", "hub2.py", "lint_only.py"), {"hub1": 60, "hub2": 60}),
+    ],
+    ids=["no_finding_path_selects_a_test", "one_finding_path_over_the_cap", "only_joint_finding_paths_over_the_cap"],
+)
 def test_base_run_covers_the_tests_that_only_a_changed_path_of_a_patch_selects(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    named_paths: tuple[str, ...],
+    importers_by_hub: dict[str, int],
 ) -> None:
     files = {
+        **{f"{hub}.py": "H = 1\n" for hub in importers_by_hub},
+        **{
+            f"tests/test_{hub}_{n}.py": f"import {hub}\n\ndef test_hub():\n    assert {hub}.H\n"
+            for hub, count in importers_by_hub.items()
+            for n in range(count)
+        },
         "good.py": "G = 1\n",
         "state.txt": "bad\n",
         "tests/test_state.py": (
@@ -279,7 +297,7 @@ def test_base_run_covers_the_tests_that_only_a_changed_path_of_a_patch_selects(
     _fail_lint_with(monkeypatch, lambda tree: ["lint error"] if (tree / "lint_only.py").exists() else [])
     edits = {"F1": ("good.py", "G = 2\n"), "F2": ("state.txt", "ok\n"), "F3": ("lint_only.py", "import os\n")}
 
-    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [(fid, f"notes/{fid}.md") for fid in edits])
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, list(zip(edits, named_paths, strict=True)))
 
     assert outcome.pushed is True and outcome.error is None
     _assert_only_edits_landed(repo, edits, {"F1", "F2"})

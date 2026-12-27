@@ -878,7 +878,7 @@ def test_known_complete_first_run_with_failures_outside_the_selection_still_land
     initial = _ConsolidatedTreeVerdict(
         True, False, "uv run task test", "FAILED tests/test_bulk.py::test_pair\n1 failed, 1 passed", test_mode="full"
     )
-    verifier = _CombinedTreeVerifier("main", [rel for rel, _content in _BULK_EDITS.values()])
+    verifier = _CombinedTreeVerifier("main", {f"k{fid[1:]}": [rel] for fid, (rel, _content) in _BULK_EDITS.items()})
 
     _sha, keys, drops, err, verdict = _try_patches_singly(_try_context(repo, base_sha, verifier, initial), patches)
 

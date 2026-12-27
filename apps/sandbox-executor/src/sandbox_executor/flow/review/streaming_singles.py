@@ -14,6 +14,7 @@ from sandbox_executor.flow.review.streaming_buildup import (
     _fixed_round_selection,
     _isolate_combined_culprits,
     _IsolationContext,
+    _single_try_files,
     _verify_fixed_selection,
     _verify_subset_tree,
 )
@@ -104,7 +105,7 @@ def _base_tree_baseline(
         return _BaseBaseline(snapshot=base_snapshot, fixed_files=fixed_files), None
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
     # why: a round over the test file cap keeps only its named tests, while each single try selects its own again.
-    files = {*fixed_files, *(path for patch in applied_patches for path in _round_fixed_files(ctx, (patch,)))}
+    files = {*fixed_files, *_single_try_files(ctx.worktree, applied_patches, ctx.combined_verify)}
     if files:
         outside = sorted(tid for tid in round_failed_ids if tid.split("::", 1)[0] not in files)
         verdict = _verify_fixed_selection(ctx.worktree, sorted(files), outside)

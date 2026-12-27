@@ -19,6 +19,7 @@ from sandbox_executor.flow.review.streaming_landing import (
     _ALREADY_FAILING_REASON,
     _build_subset_snapshot,
     _collect_unit_test_ids,
+    _CombinedTreeVerifier,
     _CombinedVerifier,
     _failed_test_ids,
     _failing_ids_incomplete,
@@ -72,6 +73,18 @@ def _fixed_round_selection(
     for _key, patch_text in applied_patches:
         changed.update(_patch_diff_paths(patch_text))
     return tuple(sorted(_select_targeted_tests(worktree, sorted(changed), named)))
+
+
+def _single_try_files(
+    worktree: str, applied_patches: Sequence[tuple[str, str]], verifier: _CombinedVerifier
+) -> set[str]:
+    if not isinstance(verifier, _CombinedTreeVerifier):
+        return set()
+    selections = (
+        _fixed_round_selection(worktree, (patch,), verifier.named_by_key.get(patch[0], ()), verifier.target_branch)
+        for patch in applied_patches
+    )
+    return {path for selection in selections for path in selection}
 
 
 def _existing_selection(worktree: str, fixed_files: Sequence[str]) -> tuple[str, ...]:

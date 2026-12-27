@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor.orchestration.flow_exit import FINISHED_FLOW_CLASSES
 from sandbox_executor.orchestration.launch_ledger import append_jsonl_row
 
 NOT_MEASURED = "not_measured"
@@ -22,8 +23,8 @@ CLOCK_STEP_FIELD = "clock_step_seconds"
 CLOCK_NOISE_TOLERANCE_SECONDS = 0.5
 ALLOWED_GAP_FIELD = "allowed_gap_seconds"
 DEFAULT_ALLOWED_SILENCE_SECONDS = 180.0
-# why: the attempt exit-class vocabulary spans the runner's 'ok' and the flow exit classifier's 'ready', both clean
-CLEAN_EXIT_CLASSES = frozenset({"ok", "ready"})
+# why: the attempt exit-class vocabulary spans the runner's 'ok' and the flow exit classifier's finished classes
+CLEAN_EXIT_CLASSES = frozenset({"ok"}) | FINISHED_FLOW_CLASSES
 
 
 def _unreported_or_value(value: int | float | str | None) -> int | float | str:

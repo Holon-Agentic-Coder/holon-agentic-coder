@@ -293,7 +293,7 @@ class Start(NamedTuple):
     expected: Seen
 
 
-GRANTED = partial(Seen, 0, 1, "approved")
+GRANTED = partial(Seen, 0, 0, "approved")
 BLOCKED = partial(Seen, 1, 0, "failed", findings=(SUITE_FINDING,))
 BLOCKED_BY_IDS = partial(Seen, 1, 0, "failed", findings=(IDS_FINDING,))
 
@@ -363,8 +363,6 @@ class ReviewResumeRun:
         return [len(calls) for calls in counted]
 
     def start(self, *options: str, switch: bool = True) -> None:
-        # why: an approved run leaves the pull request ready, so every run starts from a draft and needs its own call.
-        self.hosting.draft = True
         named = ["--background-test-measurement"] if switch else []
         resume = ["--checkpoint", str(self.repo.checkpoint), "--from-stage", "review", "--skip-calibrate"]
         self.monkeypatch.setattr(sys, "argv", ["holon", "flow", *resume, *named, *options])

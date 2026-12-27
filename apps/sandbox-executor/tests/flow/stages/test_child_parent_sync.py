@@ -57,7 +57,7 @@ def ready(flow_repos, tmp_path) -> Iterator[_ReadyChild]:
             "slug": "add-the-parser",
             "status": "review_done",
             "execution_branch": CHILD,
-            "pr_number": reviews.gh.open_pr(CHILD, PLAN),
+            "pr_number": reviews.gh.open_pr(CHILD, PLAN, draft=False),
         }
         context = FlowContext(target_worktree=str(host), token_reduce=False, intent_data={"slug": "parent"})
         yield _ReadyChild(host, origin, reviews, context, entry, child_tip, parent_tip)
@@ -500,6 +500,7 @@ def test_a_pull_request_that_is_already_merged_is_recorded_without_a_sync_or_a_t
 
     def merge_by_hand(child: FlowContext, number: int) -> None:
         merged_by_hand.append(reviews.gh.tips()[child.execution_branch])
+        assert reviews.gh(["pr", "ready", str(number)], str(host)).returncode == 0
         done = reviews.gh(_merge_command(merged_by_hand[0], number), str(host))
         assert done.returncode == 0, done.stderr
 

@@ -192,7 +192,7 @@ def _record_final_ledger_rows(
     review_exec_id = build_review_id(rt.context.agent)
     final_verdicts = f"final verdicts: {render_final_verdicts(state.reviewers)}"
     summary_text = (
-        f"Review Loop reached consensus approval after {state.iteration} iteration(s); PR ready for maintainer merge"
+        f"Review Loop reached consensus approval after {state.iteration} iteration(s); waits for the independent check"
         if state.consensus_reached
         else f"Review Loop halted without consensus after {state.iteration} iteration(s)"
         + (f": {'; '.join(halt_reasons)}" if halt_reasons else "")

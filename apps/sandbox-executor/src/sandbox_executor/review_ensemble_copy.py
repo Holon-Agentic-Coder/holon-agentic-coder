@@ -13,10 +13,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.git import GitCommandError, run_git
-from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.git_object_retry import is_unreadable_object_text
 from sandbox_executor.plan_paths import bare_branch, plan_branch_of, split_plan_branch
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import calibration_branch, to_branch_ref
+from sandbox_executor.review_ensemble_copy_ledger import read_ledger_rows
 from sandbox_executor.review_request import ReviewRequest
 
 __all__ = [
@@ -157,23 +158,17 @@ def _head_branches(source: str, head_sha: str, git: GitRunner) -> set[str]:
     head_rev = git(["rev-parse", "--verify", "-q", "HEAD"], cwd=source, check=False)
     if sym.returncode == 0 and sym.stdout.strip() and head_rev.stdout.strip() == head_sha:
         branches.add(sym.stdout.strip())
-    pointed = git(
-        ["for-each-ref", "--points-at", head_sha, "--format=%(refname)", "refs/heads", "refs/remotes/origin"],
+    # why: --points-at reads the object of every listed ref, so one unreadable commit of another branch fails it
+    listed = git(
+        ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes/origin"],
         cwd=source,
-        check=False,
+        check=True,
     )
-    if pointed.returncode == 0:
-        for ref in pointed.stdout.splitlines():
-            if ref.strip():
-                branches.add(ref.strip())
+    for line in listed.stdout.splitlines():
+        object_id, _, ref = line.strip().partition(" ")
+        if object_id == head_sha and ref:
+            branches.add(ref)
     return branches
-
-
-def _read_ledger_rows(source: str, head_sha: str, ledger_name: str, git: GitRunner) -> list[dict[str, Any]]:
-    try:
-        return read_merged_rows_at_ref(source, head_sha, ledger_name, git=git)
-    except (GitCommandError, RuntimeError, TimeoutError, OSError, ValueError):
-        return []
 
 
 def _row_matches(row: Mapping[str, Any], schema: _LedgerSchema, state: _LineageState) -> bool:
@@ -201,7 +196,7 @@ def _ledger_lineage_branches(
     source: str, head_sha: str, seed_branches: set[str], stop_bare: str, git: GitRunner
 ) -> set[str]:
     tagged_rows = [
-        (schema, row) for schema in _LEDGER_SCHEMAS for row in _read_ledger_rows(source, head_sha, schema.name, git)
+        (schema, row) for schema in _LEDGER_SCHEMAS for row in read_ledger_rows(source, head_sha, schema.name, git)
     ]
     if not tagged_rows:
         return set()
@@ -254,9 +249,7 @@ def needed_review_refs(source: str, request: ReviewRequest, *, git: GitRunner = 
     candidates = _candidate_full_refs(base_branches | head_seed | lineage, explicit_refs)
     if not candidates:
         return []
-    listed = git(["for-each-ref", "--format=%(refname)", *sorted(candidates)], cwd=source, check=False)
-    if listed.returncode != 0:
-        return []
+    listed = git(["for-each-ref", "--format=%(refname)", *sorted(candidates)], cwd=source, check=True)
     # why: for-each-ref treats positional arguments as prefixes, so exact membership filters out sibling branches.
     return sorted({ref.strip() for ref in listed.stdout.splitlines() if ref.strip() in candidates})
 
@@ -269,6 +262,8 @@ def _create_copy_once(source: str, request: ReviewRequest, tree: str, timeout: i
         timeout=timeout,
     ).stdout.strip()
     git(["init", "--quiet", tree], timeout=timeout)
+    # why: a fetch reads every ref of the alternate while negotiating, so one unreadable foreign commit stops it
+    git(["config", "core.alternateRefsCommand", "true"], cwd=tree, timeout=timeout)
     alternates = os.path.join(tree, ".git", "objects", "info", "alternates")
     os.makedirs(os.path.dirname(alternates), exist_ok=True)
     with open(alternates, "w", encoding="utf-8") as handle:
@@ -312,13 +307,18 @@ def prepare_reviewer_copy(
                 if started is None:
                     started = time.monotonic()
                 ref_count = _create_copy_once(source, request, tree, cfg.timeout_seconds, cfg.git)
-        except (TimeoutError, subprocess.TimeoutExpired) as error:
+        except (TimeoutError, subprocess.TimeoutExpired, GitCommandError, RuntimeError, OSError, ValueError) as error:
             shutil.rmtree(tree, ignore_errors=True)
             reason = redact_agent_secrets(str(error)) or type(error).__name__
+            timed_out = isinstance(error, TimeoutError | subprocess.TimeoutExpired)
+            if not timed_out and not is_unreadable_object_text(reason):
+                raise
+            problem = "timed out" if timed_out else "could not read an object"
             if attempt < max_attempts:
                 wait = _retry_wait(cfg.retry_waits, attempt)
                 logger.warning(
-                    "Reviewer copy timed out on attempt %d/%d (%s); waiting %.1fs before retry.",
+                    "Reviewer copy %s on attempt %d/%d (%s); waiting %.1fs before retry.",
+                    problem,
                     attempt,
                     max_attempts,
                     reason,
@@ -327,11 +327,12 @@ def prepare_reviewer_copy(
                 cfg.sleep(wait)
                 continue
             elapsed = round(time.monotonic() - (started if started is not None else time.monotonic()), 3)
-            logger.warning("Reviewer copy timed out after %d attempts in %.3fs (%s).", max_attempts, elapsed, reason)
-            raise TimeoutError(f"copy timed out after {max_attempts} attempts: {reason}") from error
-        except (GitCommandError, RuntimeError, OSError, ValueError):
-            shutil.rmtree(tree, ignore_errors=True)
-            raise
+            logger.warning("Reviewer copy %s after %d attempts in %.3fs (%s).", problem, max_attempts, elapsed, reason)
+            if timed_out:
+                raise TimeoutError(f"copy timed out after {max_attempts} attempts: {reason}") from error
+            waited = sum(_retry_wait(cfg.retry_waits, earlier) for earlier in range(1, max_attempts))
+            spent = f"waited {waited:g}s between them, {elapsed:.1f}s in all"
+            raise RuntimeError(f"copy failed after {max_attempts} attempts ({spent}): {reason}") from error
         elapsed = round(time.monotonic() - started, 3)
         logger.info(
             "Prepared reviewer copy in %.3fs (%d refs, attempt %d/%d).",

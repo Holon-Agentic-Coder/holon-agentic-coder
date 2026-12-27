@@ -29,6 +29,9 @@ _STARTUP_FAILURE = "startup_failure"
 _WORKFLOW_RUNS_JQ = ".workflow_runs[] | {id, name, event, status, conclusion, html_url}"
 _SCHEDULE_EVENT = "schedule"
 _STEP_RAN_CONCLUSIONS = frozenset({"success", "failure"})
+_SUCCESS_CONCLUSION = "success"
+_UNIT_JOB_PREFIX = "unit (ubuntu"
+_UNIT_TEST_STEP = "Run unit tests"
 
 HeadCheck = dict[str, Any]
 _WorkflowRun = dict[str, str]
@@ -224,6 +227,36 @@ def _no_step_ran_in_job(jobs: list[Any], job_name: str) -> bool:
     except (TypeError, AttributeError):
         return False
     return bool(named_jobs) and _STEP_RAN_CONCLUSIONS.isdisjoint(step_conclusions)
+
+
+def _step_succeeded(jobs: list[Any], job_name: str, step_name: str) -> bool:
+    try:
+        conclusions = [
+            str(step.get("conclusion") or "").lower()
+            for job in jobs
+            if job.get("name") == job_name
+            for step in job.get("steps") or []
+            if step.get("name") == step_name
+        ]
+    except (TypeError, AttributeError):
+        return False
+    return bool(conclusions) and all(conclusion == _SUCCESS_CONCLUSION for conclusion in conclusions)
+
+
+def _ran_unit_tests(repo_dir: str, check: Mapping[str, Any], proxy_env: Mapping[str, str] | None) -> bool:
+    run_id = str(check.get("run_id") or "")
+    if not run_id or check.get("conclusion") != _SUCCESS_CONCLUSION:
+        return False
+    jobs = _fetch_run_jobs(repo_dir, run_id, proxy_env)
+    return jobs is not None and _step_succeeded(jobs, str(check.get("name") or ""), _UNIT_TEST_STEP)
+
+
+def green_head_ran_unit_tests(repo_dir: str, sha: str, proxy_env: Mapping[str, str] | None = None) -> bool:
+    checks = probe_head_checks(repo_dir, sha, proxy_env)
+    if checks is None or classify_head_checks(checks) != PASSED:
+        return False
+    unit_checks = [check for check in checks if str(check.get("name") or "").startswith(_UNIT_JOB_PREFIX)]
+    return bool(unit_checks) and all(_ran_unit_tests(repo_dir, check, proxy_env) for check in unit_checks)
 
 
 def capacity_rerun(repo_dir: str, proxy_env: Mapping[str, str] | None = None) -> CapacityRerun:

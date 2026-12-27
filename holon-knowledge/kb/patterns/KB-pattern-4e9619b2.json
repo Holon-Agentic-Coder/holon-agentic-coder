@@ -1,0 +1,20 @@
+{
+  "kb_id": "KB-pattern-4e9619b2",
+  "kb_type": "pattern",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "code",
+    "proven"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Proven approach for HEAD",
+    "description": "Advisory: historical executions matching this context pattern succeeded consistently. Consider evaluating proven approach: 'Committed execution changes: execute: E-1798073243-CLA-CO5.5 completed for plan I-1798072340-live1763-c1951/P-1798073050-CLA-CO5.5/_'. Execution counts live in the action index and ledgers.",
+    "action": "Committed execution changes: execute: E-1798073243-CLA-CO5.5 completed for plan I-1798072340-live1763-c1951/P-1798073050-CLA-CO5.5/_"
+  }
+}

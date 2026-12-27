@@ -9,6 +9,7 @@ from sandbox_executor.calibration import LEDGER_EXECUTIONS_REL
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _execution_parent_plan_branch, _resolve_branch_ref
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
+from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip
 from sandbox_executor.flow.stage5_ledger import recorded_verdicts
 from sandbox_executor.flow.stages.calibrate_fastpath import _stage5_fastpath_eligibility
 from sandbox_executor.flow.stages.touch_set_guard import (
@@ -16,13 +17,15 @@ from sandbox_executor.flow.stages.touch_set_guard import (
     _resolve_effective_touch_set,
     touch_set_violation,
 )
-from sandbox_executor.git import changed_paths, run_git
+from sandbox_executor.git import GitRunner, changed_paths, net_changed_paths, run_git
 from sandbox_executor.knowledge import ActionIndexDatabase
 from sandbox_executor.ledger import LedgerRewriteError
 from sandbox_executor.ledger.fragments import iter_fragment_files
 from sandbox_executor.review_accounting import accounting_of
 
 ACTION_INDEX_REL = "holon-knowledge/.index/action_index.db"
+# why: a replace reference is agent-writable and could make a change look like content of the target branch
+_UNREPLACED = ("--no-replace-objects",)
 
 
 @dataclass(frozen=True)
@@ -100,6 +103,87 @@ def _resolve_head_ref(repo_dir: str, execution_branch: str | None) -> str | None
     return "HEAD" if head.returncode == 0 else None
 
 
+def _unreplaced_runner(repo_dir: str) -> GitRunner:
+    return lambda args: run_git([*_UNREPLACED, *args], cwd=repo_dir).stdout
+
+
+def _fetch_missing_commit(repo_dir: str, target_branch: str, commit: str) -> None:
+    present = ["cat-file", "-e", f"{commit}^{{commit}}"]
+    if run_git(present, cwd=repo_dir, check=False).returncode == 0:
+        return
+    fetched = run_git(["fetch", "--no-tags", "--", "origin", commit], cwd=repo_dir, check=False, timeout=300)
+    if fetched.returncode != 0 or run_git(present, cwd=repo_dir, check=False).returncode != 0:
+        detail = (
+            f"commit {commit} of the target branch cannot be fetched, so the changed files were not compared with it; "
+            f"resume from calibrate once origin serves it: {(fetched.stderr or '').strip()}"
+        )
+        raise HostRemoteError("fetch", target_branch, "origin", detail)
+
+
+def _target_merge_bases(context: FlowContext, head_ref: str) -> list[str]:
+    repo_dir = context.target_worktree
+    target_branch = str((context.intent_data or {}).get("target_branch") or "main")
+    try:
+        # why: local and remote-tracking refs are agent-writable, so the target is the tip origin itself reports
+        tip = _origin_branch_tip(repo_dir, target_branch, context.log)
+    except HostRemoteError as exc:
+        context.log(f"Stage 5: the target branch '{target_branch}' cannot be read on origin: {exc}")
+        return []
+    if not tip:
+        context.log(f"Stage 5: origin has no target branch '{target_branch}'")
+        return []
+    _fetch_missing_commit(repo_dir, target_branch, tip)
+    args = [*_UNREPLACED, "merge-base", "--all", head_ref, tip]
+    found = run_git(args, cwd=repo_dir, check=False)
+    bases = found.stdout.split() if found.returncode == 0 else []
+    if not bases:
+        context.log(f"Stage 5: no merge base of the head and the target branch '{target_branch}'")
+    return bases
+
+
+def _tree_entries(repo_dir: str, ref: str, paths: list[str]) -> dict[str, str]:
+    args = [*_UNREPLACED, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", ref, "--", *paths]
+    listed = run_git(args, cwd=repo_dir).stdout
+    return {path: entry for entry, _tab, path in (line.partition("\t") for line in listed.split("\0") if line)}
+
+
+def _held_by_target(repo_dir: str, bases: list[str], at_head: dict[str, str]) -> set[str]:
+    if not at_head:
+        return set()
+    at_bases = [_tree_entries(repo_dir, base, sorted(at_head)) for base in bases]
+    return {path for path, entry in at_head.items() if all(at_base.get(path) == entry for at_base in at_bases)}
+
+
+def _own_commit_paths(repo_dir: str, base_ref: str, head_ref: str) -> set[str]:
+    own_log = ["log", "--first-parent", "--no-merges", "--name-only", "--no-renames", "-z", "--format="]
+    listed = run_git([*_UNREPLACED, *own_log, f"{base_ref}..{head_ref}", "--"], cwd=repo_dir).stdout.split("\0")
+    return {entry.strip("\n") for entry in listed}
+
+
+def _net_paths(repo_dir: str, bases: list[str], head_ref: str) -> set[str]:
+    runner = _unreplaced_runner(repo_dir)
+    return {path for base in bases for path in net_changed_paths(repo_dir, base, head_ref, git_runner=runner)}
+
+
+def _differing_from_target(context: FlowContext, paths: list[str], base_ref: str, head_ref: str) -> list[str]:
+    repo_dir = context.target_worktree
+    bases = _target_merge_bases(context, head_ref)
+    if not bases:
+        context.log("Stage 5: the changed files are not compared with the target branch")
+        return paths
+    differing = _net_paths(repo_dir, bases, head_ref)
+    kept = set(paths) | (differing & _own_commit_paths(repo_dir, base_ref, head_ref))
+    at_head = _tree_entries(repo_dir, head_ref, sorted(kept)) if kept else {}
+    if taken := _held_by_target(repo_dir, bases, at_head):
+        context.log(
+            f"Stage 5: not a change of this pull request, the target branch holds the same: {', '.join(sorted(taken))}"
+        )
+    # why: a path left out or gone at the head may be where the target moved an edit that the merge carried along
+    if taken or len(at_head) < len(kept):
+        kept |= differing & _net_paths(repo_dir, [base_ref], head_ref)
+    return sorted(kept - taken)
+
+
 def _stage5_diff_files(context: FlowContext) -> tuple[list[str], str | None, str | None]:
     repo_dir = context.target_worktree
     if not repo_dir or not os.path.exists(os.path.join(repo_dir, ".git")):
@@ -117,7 +201,11 @@ def _stage5_diff_files(context: FlowContext) -> tuple[list[str], str | None, str
     if not base_ref or not exec_ref:
         missing = [name for name, ref in (("base_ref", base_ref), ("exec_ref", exec_ref)) if not ref]
         return [], exec_ref, f"could not resolve {' and '.join(missing)} to inspect the PR diff"
-    return changed_paths(repo_dir, base_ref, exec_ref), exec_ref, None
+    changed = changed_paths(repo_dir, base_ref, exec_ref, git_runner=_unreplaced_runner(repo_dir))
+    try:
+        return _differing_from_target(context, changed, base_ref, exec_ref), exec_ref, None
+    except HostRemoteError as exc:
+        return [], exec_ref, str(exc)
 
 
 def _check_stage5_readiness(

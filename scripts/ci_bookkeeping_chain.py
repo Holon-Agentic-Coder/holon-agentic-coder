@@ -217,6 +217,19 @@ def _missing_job_result(jobs: Sequence[dict[str, object]], job_name: str, where:
     return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"no single matching job in {where}"), False
 
 
+def _failed_shards_result(
+    resolved: Sequence[dict[str, object]], kinds: Sequence[str], where: str
+) -> tuple[ChainResult, bool] | None:
+    failed = [entry for entry, kind in zip(resolved, kinds, strict=True) if kind == NOT_SUCCESSFUL]
+    if not failed:
+        return None
+    outcome = failed[0].get("conclusion") or failed[0].get("status") or "unknown"
+    return (
+        ChainResult(None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, f"{outcome} in {where}"),
+        all(_is_cancelled_job(entry) for entry in failed),
+    )
+
+
 def _visit_sharded(
     jobs: Sequence[dict[str, object]],
     run: RunRef,
@@ -235,13 +248,9 @@ def _visit_sharded(
         return ChainResult(run.head_sha, RULE_PREVIOUS_RUN_SUCCEEDED, where), False
     if all(kind == GATE_SKIPPED for kind in kinds):
         return None, False
-    failed = [entry for entry, kind in zip(resolved, kinds, strict=True) if kind == NOT_SUCCESSFUL]
-    if failed:
-        outcome = failed[0].get("conclusion") or failed[0].get("status") or "unknown"
-        return (
-            ChainResult(None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, f"{outcome} in {where}"),
-            all(_is_cancelled_job(entry) for entry in failed),
-        )
+    failed_result = _failed_shards_result(resolved, kinds, where)
+    if failed_result is not None:
+        return failed_result
     return ChainResult(None, RULE_PREVIOUS_RUN_UNVERIFIED, f"incomplete shard evidence in {where}"), False
 
 

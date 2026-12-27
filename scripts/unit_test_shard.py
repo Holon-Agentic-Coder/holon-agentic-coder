@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePath
 from typing import TextIO
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 EMPTY_SHARD_EXIT_CODE = 2
 COLLECTION_ERROR_PREFIXES = ("ERROR collecting", "ERROR:", "Interrupted:")
 COLLECTION_ERROR_FRAGMENTS = ("error during collection", "errors during collection")
@@ -119,6 +120,24 @@ def weighted_files_in_shard(
     return sorted(buckets[shard - 1])
 
 
+def require_files_under_root(files: Sequence[str]) -> None:
+    missing = [path for path in files if not (REPO_ROOT / path).is_file()]
+    if missing:
+        raise ValueError(
+            f"{len(missing)} collected test files do not exist under the repository root, first: {missing[0]}"
+        )
+
+
+def selected_files(files: Sequence[str], shard: int, shards: int, timings_path: str | None) -> list[str]:
+    require_files_under_root(files)
+    if timings_path is None:
+        return files_in_shard(files, shard, shards)
+    timings = load_timings(timings_path)
+    if not any(path in timings for path in files):
+        raise ValueError(f"No collected test file has a recorded timing in {timings_path}.")
+    return weighted_files_in_shard(files, shard, shards, timings)
+
+
 def parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Print the test files of one unit-suite shard.")
     parser.add_argument("--shard", type=int, required=True)
@@ -137,11 +156,7 @@ def main(argv: Sequence[str] | None = None, stdin: TextIO = sys.stdin, stdout: T
         print("The pytest collection holds no test file.", file=sys.stderr)
         return EMPTY_SHARD_EXIT_CODE
     try:
-        if arguments.timings is not None:
-            timings = load_timings(arguments.timings)
-            shard_files = weighted_files_in_shard(test_files, arguments.shard, arguments.shards, timings)
-        else:
-            shard_files = files_in_shard(test_files, arguments.shard, arguments.shards)
+        shard_files = selected_files(test_files, arguments.shard, arguments.shards, arguments.timings)
     except ValueError as error:
         print(error, file=sys.stderr)
         return EMPTY_SHARD_EXIT_CODE

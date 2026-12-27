@@ -25,6 +25,8 @@ WORKFLOW = Path(REPO_ROOT) / ".github" / "workflows" / "test-unit.yml"
 TESTS_ROOT = Path(REPO_ROOT) / "apps" / "sandbox-executor" / "tests"
 SKIPPED_DIRECTORIES = {"e2e", "__pycache__"}
 SHARDS = 2
+EXISTING_TEST_FILE = "apps/sandbox-executor/tests/test_unit_test_shard.py"
+APP_PREFIX = "apps/sandbox-executor/"
 
 
 def real_unit_test_files() -> list[str]:
@@ -56,7 +58,7 @@ def shard_printed_by_the_script(collection: str, shard: int) -> list[str]:
 
 
 def test_real_file_list_holds_this_test_file() -> None:
-    assert "apps/sandbox-executor/tests/test_unit_test_shard.py" in real_unit_test_files()
+    assert EXISTING_TEST_FILE in real_unit_test_files()
 
 
 def test_script_splits_the_real_file_list_into_two_balanced_disjoint_shards() -> None:
@@ -219,7 +221,7 @@ def test_collection_error_exits_with_code_two(error_line: str) -> None:
 
 
 def test_parametrized_node_id_with_collection_error_text_is_not_an_error() -> None:
-    test_file = "apps/sandbox-executor/tests/test_unit_test_shard.py"
+    test_file = EXISTING_TEST_FILE
     lines = [
         f"{test_file}::test_collection_error_exits_with_code_two[Interrupted: 1 error during collection]\n",
         f"{test_file}::test_collection_error_exits_with_code_two[ERROR collecting test_broken.py]\n",
@@ -233,7 +235,7 @@ def test_parametrized_node_id_with_collection_error_text_is_not_an_error() -> No
 
 
 def test_empty_selected_shard_exits_with_code_two() -> None:
-    collection = "apps/sandbox-executor/tests/test_only.py::test_one\n"
+    collection = f"{EXISTING_TEST_FILE}::test_one\n"
     codes = [
         main(["--shard", str(shard), "--shards", "3"], io.StringIO(collection), io.StringIO()) for shard in (1, 2, 3)
     ]
@@ -256,7 +258,7 @@ def test_malformed_timings_and_negative_weights_exit_with_code_two(tmp_path: Pat
     timings_path.write_text(payload, encoding="utf-8")
     with pytest.raises(ValueError):
         load_timings(timings_path)
-    collection = "a/test_x.py::test_one\n"
+    collection = f"{EXISTING_TEST_FILE}::test_one\n"
     stdout = io.StringIO()
     argv = ["--shard", "1", "--shards", "2", "--timings", str(timings_path)]
     assert main(argv, io.StringIO(collection), stdout) == 2
@@ -269,5 +271,67 @@ def test_missing_timings_file_exits_with_code_two(tmp_path: Path) -> None:
         load_timings(missing)
     stdout = io.StringIO()
     argv = ["--shard", "1", "--shards", "2", "--timings", str(missing)]
-    assert main(argv, io.StringIO("a/test_x.py::test_one\n"), stdout) == 2
+    assert main(argv, io.StringIO(f"{EXISTING_TEST_FILE}::test_one\n"), stdout) == 2
     assert stdout.getvalue() == ""
+
+
+TIMINGS_ARGUMENTS = pytest.mark.parametrize("timings_arguments", [[], ["--timings", str(TIMINGS_FILE)]])
+
+
+@TIMINGS_ARGUMENTS
+def test_collection_paths_from_the_repository_root_are_all_listed(timings_arguments: list[str]) -> None:
+    files = real_unit_test_files()
+    listed: list[str] = []
+    for shard in range(1, UBUNTU_SHARDS + 1):
+        stdout = io.StringIO()
+        argv = ["--shard", str(shard), "--shards", str(UBUNTU_SHARDS), *timings_arguments]
+        assert main(argv, io.StringIO(collection_output(files)), stdout) == 0
+        listed.extend(stdout.getvalue().splitlines())
+    assert sorted(listed) == files
+
+
+@TIMINGS_ARGUMENTS
+def test_collection_paths_relative_to_the_app_exit_with_code_two(
+    capsys: pytest.CaptureFixture[str], timings_arguments: list[str]
+) -> None:
+    app_relative = [path.removeprefix(APP_PREFIX) for path in real_unit_test_files()]
+    assert all(path.startswith("tests/") for path in app_relative)
+    stdout = io.StringIO()
+    argv = ["--shard", "1", "--shards", str(UBUNTU_SHARDS), *timings_arguments]
+    assert main(argv, io.StringIO(collection_output(app_relative)), stdout) == 2
+    assert stdout.getvalue() == ""
+    assert "do not exist under the repository root" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("shard", range(1, UBUNTU_SHARDS + 1))
+def test_one_missing_file_in_the_collection_fails_every_shard(capsys: pytest.CaptureFixture[str], shard: int) -> None:
+    missing = "apps/sandbox-executor/tests/test_absent_from_the_repository.py"
+    stdout = io.StringIO()
+    argv = ["--shard", str(shard), "--shards", str(UBUNTU_SHARDS)]
+    assert main(argv, io.StringIO(collection_output([*real_unit_test_files(), missing])), stdout) == 2
+    assert stdout.getvalue() == ""
+    assert missing in capsys.readouterr().err
+
+
+def test_collection_without_any_recorded_timing_exits_with_code_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    timings_path = tmp_path / "timings.json"
+    timings_path.write_text('{"apps/sandbox-executor/tests/test_other.py": 1.0}', encoding="utf-8")
+    stdout = io.StringIO()
+    argv = ["--shard", "1", "--shards", "1", "--timings", str(timings_path)]
+    assert main(argv, io.StringIO(f"{EXISTING_TEST_FILE}::test_one\n"), stdout) == 2
+    assert stdout.getvalue() == ""
+    assert "No collected test file has a recorded timing" in capsys.readouterr().err
+
+
+def test_shard_holding_only_files_without_a_timing_still_lists_them(tmp_path: Path) -> None:
+    files = real_unit_test_files()
+    untimed = next(path for path in files if shard_of(path, 2) == 2)
+    timed = next(path for path in files if path != untimed)
+    timings_path = tmp_path / "timings.json"
+    timings_path.write_text(f'{{"{timed}": 1.0}}', encoding="utf-8")
+    stdout = io.StringIO()
+    argv = ["--shard", "2", "--shards", "2", "--timings", str(timings_path)]
+    assert main(argv, io.StringIO(collection_output(sorted([timed, untimed]))), stdout) == 0
+    assert stdout.getvalue().splitlines() == [untimed]

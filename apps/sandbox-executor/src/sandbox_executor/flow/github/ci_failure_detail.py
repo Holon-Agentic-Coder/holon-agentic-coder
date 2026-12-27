@@ -20,7 +20,7 @@ _ROLLUP_SHARD_PREFIXES: dict[str, str] = {
     "unit (ubuntu-latest)": "unit-shard (ubuntu-latest, ",
     "Workspace survival (ubuntu-latest)": "Workspace survival shard (ubuntu-latest, ",
 }
-_ROLLUP_VERIFICATION_STEP_NAMES = frozenset({"Verify shard roll-up"})
+_ROLLUP_VERIFICATION_STEP_NAMES = frozenset({"Verify shard roll-up", "Run unit tests"})
 STEP_LOOKUP_TIMEOUT_SECONDS = 30.0
 MAX_STEP_LOOKUPS = 5
 SHORT_SHA_CHARS = 7

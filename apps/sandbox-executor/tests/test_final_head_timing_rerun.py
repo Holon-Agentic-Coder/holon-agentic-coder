@@ -408,6 +408,10 @@ def _fake_gh_run(jobs: list[dict]):
     return lambda *_args, **_kwargs: subprocess.CompletedProcess(args=["gh"], returncode=0, stdout=payload, stderr="")
 
 
+ROLLUP_STEP_NAMES = pytest.mark.parametrize("rollup_step", ["Verify shard roll-up", "Run unit tests"])
+
+
+@ROLLUP_STEP_NAMES
 @pytest.mark.parametrize(
     ("rollup_name", "shard_prefix", "gate_step"),
     [
@@ -416,13 +420,13 @@ def _fake_gh_run(jobs: list[dict]):
     ],
 )
 def test_rollup_timing_only_shard_failure_is_classified_and_rerun(
-    tmp_path: Path, rollup_name: str, shard_prefix: str, gate_step: str
+    tmp_path: Path, rollup_name: str, shard_prefix: str, gate_step: str, rollup_step: str
 ) -> None:
     jobs = [
         {
             "name": rollup_name,
             "conclusion": "failure",
-            "steps": [{"name": "Verify shard roll-up", "conclusion": "failure"}],
+            "steps": [{"name": rollup_step, "conclusion": "failure"}],
         },
         {
             "name": f"{shard_prefix}shard 1 of 3)",
@@ -452,77 +456,9 @@ def test_rollup_timing_only_shard_failure_is_classified_and_rerun(
     assert fakes.dispatched == ["42"]
 
 
-@pytest.mark.parametrize(
-    ("rollup_steps", "shard_jobs"),
-    [
-        (
-            [{"name": "Verify shard roll-up", "conclusion": "failure"}],
-            [
-                {
-                    "name": "unit-shard (ubuntu-latest, shard 1 of 3)",
-                    "conclusion": "failure",
-                    "steps": [{"name": "Run unit tests", "conclusion": "failure"}],
-                },
-                {
-                    "name": "unit-shard (ubuntu-latest, shard 2 of 3)",
-                    "conclusion": "failure",
-                    "steps": [{"name": GATE, "conclusion": "failure"}],
-                },
-            ],
-        ),
-        (
-            [{"name": "Verify shard roll-up", "conclusion": "failure"}],
-            [
-                {"name": "unit-shard (ubuntu-latest, shard 1 of 3)", "conclusion": "cancelled", "steps": []},
-                {
-                    "name": "unit-shard (ubuntu-latest, shard 2 of 3)",
-                    "conclusion": "failure",
-                    "steps": [{"name": GATE, "conclusion": "failure"}],
-                },
-            ],
-        ),
-        (
-            [{"name": "Verify shard roll-up", "conclusion": "failure"}],
-            [
-                {"name": "unit-shard (ubuntu-latest, shard 1 of 3)", "conclusion": "timed_out", "steps": []},
-                {
-                    "name": "unit-shard (ubuntu-latest, shard 2 of 3)",
-                    "conclusion": "failure",
-                    "steps": [{"name": GATE, "conclusion": "failure"}],
-                },
-            ],
-        ),
-        (
-            [{"name": "Verify shard roll-up", "conclusion": "failure"}],
-            [
-                {"name": "unit-shard (ubuntu-latest, shard 1 of 3)", "conclusion": "skipped", "steps": []},
-                {
-                    "name": "unit-shard (ubuntu-latest, shard 2 of 3)",
-                    "conclusion": "failure",
-                    "steps": [{"name": GATE, "conclusion": "failure"}],
-                },
-            ],
-        ),
-        (
-            [{"name": "Checkout", "conclusion": "failure"}],
-            [
-                {
-                    "name": "unit-shard (ubuntu-latest, shard 1 of 3)",
-                    "conclusion": "failure",
-                    "steps": [{"name": GATE, "conclusion": "failure"}],
-                },
-            ],
-        ),
-        (
-            [{"name": "Verify shard roll-up", "conclusion": "failure"}],
-            [],
-        ),
-    ],
-)
-def test_rollup_non_timing_and_incomplete_shard_failures_fail_closed(
-    tmp_path: Path, rollup_steps: list[dict], shard_jobs: list[dict]
-) -> None:
+def _assert_rollup_gets_no_rerun(tmp_path: Path, failed_step: str, shard_jobs: list[dict]) -> None:
     rollup_name = "unit (ubuntu-latest)"
+    rollup_steps = [{"name": failed_step, "conclusion": "failure"}]
     jobs = [{"name": rollup_name, "conclusion": "failure", "steps": rollup_steps}, *shard_jobs]
     lookup = gh_detail_lookup(str(tmp_path), {}, run=_fake_gh_run(jobs))
     detail = lookup(_check(rollup_name, "fail"))
@@ -535,3 +471,61 @@ def test_rollup_non_timing_and_incomplete_shard_failures_fail_closed(
     assert record["state"] == "failed"
     assert fakes.dispatched == []
     assert "timing_rerun" not in record
+
+
+@ROLLUP_STEP_NAMES
+@pytest.mark.parametrize(
+    "shard_jobs",
+    [
+        [
+            {
+                "name": "unit-shard (ubuntu-latest, shard 1 of 3)",
+                "conclusion": "failure",
+                "steps": [{"name": "Run unit tests", "conclusion": "failure"}],
+            },
+            {
+                "name": "unit-shard (ubuntu-latest, shard 2 of 3)",
+                "conclusion": "failure",
+                "steps": [{"name": GATE, "conclusion": "failure"}],
+            },
+        ],
+        [
+            {"name": "unit-shard (ubuntu-latest, shard 1 of 3)", "conclusion": "cancelled", "steps": []},
+            {
+                "name": "unit-shard (ubuntu-latest, shard 2 of 3)",
+                "conclusion": "failure",
+                "steps": [{"name": GATE, "conclusion": "failure"}],
+            },
+        ],
+        [
+            {"name": "unit-shard (ubuntu-latest, shard 1 of 3)", "conclusion": "timed_out", "steps": []},
+            {
+                "name": "unit-shard (ubuntu-latest, shard 2 of 3)",
+                "conclusion": "failure",
+                "steps": [{"name": GATE, "conclusion": "failure"}],
+            },
+        ],
+        [
+            {"name": "unit-shard (ubuntu-latest, shard 1 of 3)", "conclusion": "skipped", "steps": []},
+            {
+                "name": "unit-shard (ubuntu-latest, shard 2 of 3)",
+                "conclusion": "failure",
+                "steps": [{"name": GATE, "conclusion": "failure"}],
+            },
+        ],
+        [],
+    ],
+)
+def test_rollup_non_timing_and_incomplete_shard_failures_fail_closed(
+    tmp_path: Path, shard_jobs: list[dict], rollup_step: str
+) -> None:
+    _assert_rollup_gets_no_rerun(tmp_path, rollup_step, shard_jobs)
+
+
+def test_rollup_failure_in_another_step_gets_no_rerun(tmp_path: Path) -> None:
+    timing_only_shard = {
+        "name": "unit-shard (ubuntu-latest, shard 1 of 3)",
+        "conclusion": "failure",
+        "steps": [{"name": GATE, "conclusion": "failure"}],
+    }
+    _assert_rollup_gets_no_rerun(tmp_path, "Checkout", [timing_only_shard])

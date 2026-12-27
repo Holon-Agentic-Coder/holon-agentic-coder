@@ -29,12 +29,7 @@ MARKDOWN_STEP = "Check markdown formatting (bookkeeping-only push)"
 NATIVE_JSON_RUN = "        run: python3 scripts/check_json_files.py"
 NATIVE_MARKDOWN_RUN = '        run: python3 scripts/pinned_prettier.py --check "**/*.md"'
 BEFORE_THE_GATE = ("Record job start time", "Checkout repository")
-UNGUARDED = {
-    "CI Timing Gate (Start)",
-    "Upload timing record",
-    "Write shard roll-up summary",
-    "Upload shard roll-up summary",
-}
+UNGUARDED = {"CI Timing Gate (Start)", "Upload timing record"}
 MACOS_GATED = ("make.yml", "test-unit.yml")
 GATE_JOB_KEY = "gate"
 GATE_JOB_NAME = "macOS gate"
@@ -76,13 +71,7 @@ WIRING: dict[str, tuple[Wiring, ...]] = {
         ),
     ),
     "test-stress.yml": (
-        Wiring(
-            "workspace-survival-shard",
-            "Workspace survival shard",
-            True,
-            shown_name="Workspace survival shard (${{ matrix.os }}, shard ${{ matrix.shard }} of 3)",
-            os_input="shard ${{ matrix.shard }} of 3",
-        ),
+        Wiring("workspace-survival", "Workspace survival", True),
         Wiring("hermetic-canary-guard", "Hermetic canary guard", True),
     ),
     "test-integration.yml": (Wiring("integration", "integration", True),),
@@ -250,11 +239,6 @@ def expected_shown_names(wiring: Wiring) -> list[str]:
     return [] if wiring.job_name == wiring.job_key else [wiring.job_name]
 
 
-ROLLUP_JOBS: dict[str, tuple[tuple[str, str], ...]] = {
-    "test-stress.yml": (("workspace-survival", "Workspace survival (ubuntu-latest)"),),
-}
-
-
 def gate_jobs_of(workflow: str) -> list[str]:
     return [GATE_JOB_KEY] if workflow in MACOS_GATED else []
 
@@ -265,18 +249,15 @@ def test_job_keeps_its_key_and_its_name(workflow: str) -> None:
     wirings = WIRING[workflow]
     jobs = text.partition("\njobs:\n")[2]
     gated = workflow in MACOS_GATED
-    rollups = ROLLUP_JOBS.get(workflow, ())
 
-    expected_keys = [*(w.job_key for w in wirings), *(key for key, _ in rollups), *gate_jobs_of(workflow)]
-    assert set(re.findall(r"^  ([\w-]+):$", jobs, flags=re.MULTILINE)) == set(expected_keys)
-    assert len(re.findall(r"^  ([\w-]+):$", jobs, flags=re.MULTILINE)) == len(expected_keys)
-    shown_names = re.findall(r"^    name: (.+)$", jobs, flags=re.MULTILINE)
-    expected_names = [name for w in wirings for name in expected_shown_names(w)] + [
-        *[display for _, display in rollups],
-        *([GATE_JOB_NAME] if gated else []),
+    assert re.findall(r"^  ([\w-]+):$", jobs, flags=re.MULTILINE) == [
+        *(w.job_key for w in wirings),
+        *gate_jobs_of(workflow),
     ]
-    assert set(shown_names) == set(expected_names)
-    assert len(shown_names) == len(expected_names)
+    shown_names = re.findall(r"^    name: (.+)$", jobs, flags=re.MULTILINE)
+    assert shown_names == [name for w in wirings for name in expected_shown_names(w)] + (
+        [GATE_JOB_NAME] if gated else []
+    )
     for wiring in wirings:
         lines = job_lines(text, wiring.job_key)
         assert ("    runs-on: ${{ matrix.os }}" in lines) is (wiring.matrix and not gated)

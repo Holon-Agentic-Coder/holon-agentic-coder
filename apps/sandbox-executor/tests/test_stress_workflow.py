@@ -2,12 +2,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import Path
 
 import pytest
 
-from scripts.ci_shard_rollup import ShardSummary, verify_rollup, write_summary
-from scripts.ci_timing_shards import UBUNTU_SHARDS
 from tests.test_ci_bookkeeping_wiring import WORKFLOWS, Step, job_lines, split_steps
 
 
@@ -16,65 +13,31 @@ class StressJobSpec:
     job_key: str
     display_name: str
     pytest_step: str
-    expected_tokens: tuple[str, ...]
-    forbidden_tokens: tuple[str, ...]
-    guard_tokens: tuple[str, ...]
-    timing_job: str
+    test_file: str
+    expected_test: str
     artifact_name: str
 
 
 STRESS_JOBS = (
     StressJobSpec(
-        job_key="workspace-survival-shard",
-        display_name=(
-            f"Workspace survival shard (${{{{ matrix.os }}}}, shard ${{{{ matrix.shard }}}} of {UBUNTU_SHARDS})"
-        ),
+        job_key="workspace-survival",
+        display_name="Workspace survival",
         pytest_step="Run workspace-survival stress suite",
-        expected_tokens=(
-            'uv run pytest --collect-only -q -m "not integration_test and not stress" apps/sandbox-executor/tests',
-            (
-                'scripts/unit_test_shard.py --shard "${{ matrix.shard }}" '
-                f"--shards {UBUNTU_SHARDS} --timings scripts/unit_test_timings.json"
-            ),
-            "apps/sandbox-executor/tests/test_stress_support.py",
-            "survival_violations",
-            "canary-executor-workspace.txt",
-            "rev-parse",
-            "HEAD",
-        ),
-        forbidden_tokens=("apps/sandbox-executor/tests/test_sandbox_hermetic_guard.py",),
-        guard_tokens=(
-            "test_survival_check_fails_when_the_workspace_or_its_head_is_removed[",
-            "test_survival_check_is_clean_for_a_hermetic_child",
-            "skipped",
-            "failures",
-            "errors",
-            "sys.exit",
-        ),
-        timing_job='"workspace-survival-shard-${{ matrix.shard }}"',
-        artifact_name="ci-timing-test-stress-workspace-survival-shard-${{ matrix.shard }}-${{ matrix.os }}",
+        test_file="apps/sandbox-executor/tests/test_workspace_survival_stress.py",
+        expected_test="test_suite_run_from_live_executor_workspace_preserves_workspace_and_history",
+        artifact_name="ci-timing-test-stress-workspace-survival-${{ matrix.os }}",
     ),
     StressJobSpec(
         job_key="hermetic-canary-guard",
         display_name="Hermetic canary guard",
         pytest_step="Run hermetic-canary-guard stress suite",
-        expected_tokens=(
-            "-m stress",
-            "apps/sandbox-executor/tests/test_sandbox_hermetic_guard.py",
-            "--junitxml=stress-report.xml",
-        ),
-        forbidden_tokens=("apps/sandbox-executor/tests/test_workspace_survival_stress.py",),
-        guard_tokens=(
-            "test_canary_workspace_survives_entrypoint_tests",
-            "skipped",
-            "failures",
-            "errors",
-            "sys.exit",
-        ),
-        timing_job="hermetic-canary-guard",
+        test_file="apps/sandbox-executor/tests/test_sandbox_hermetic_guard.py",
+        expected_test="test_canary_workspace_survives_entrypoint_tests",
         artifact_name="ci-timing-test-stress-hermetic-canary-guard-${{ matrix.os }}",
     ),
 )
+
+GUARD_TOKENS = ("skipped", "failures", "errors", "sys.exit")
 
 OLD_SINGLE_JOB_WORKFLOW = """\
 name: Test - Stress
@@ -122,26 +85,25 @@ def _validate_job_header(lines: list[str], spec: StressJobSpec) -> None:
     assert not any(line.startswith("    needs:") for line in lines), (
         f"{spec.job_key} must run in parallel without needs"
     )
-    if spec.job_key == "workspace-survival-shard":
-        shard_list = ", ".join(str(i) for i in range(1, UBUNTU_SHARDS + 1))
-        assert f"        shard: [{shard_list}]" in lines
 
 
-def _validate_pytest_and_guard(steps_by_name: dict[str, Step], spec: StressJobSpec) -> None:
+def _validate_pytest_and_guard(steps_by_name: dict[str, Step], spec: StressJobSpec, other: StressJobSpec) -> None:
     pytest_step = steps_by_name[spec.pytest_step]
-    for token in spec.expected_tokens:
-        assert token in pytest_step.text
-    for token in spec.forbidden_tokens:
-        assert token not in pytest_step.text
+    assert "-m stress" in pytest_step.text
+    assert "--junitxml=stress-report.xml" in pytest_step.text
+    assert spec.test_file in pytest_step.text
+    assert other.test_file not in pytest_step.text
 
     guard_step = steps_by_name["Assert the stress suite really ran"]
-    for token in spec.guard_tokens:
+    assert spec.expected_test in guard_step.text
+    assert other.expected_test not in guard_step.text
+    for token in GUARD_TOKENS:
         assert token in guard_step.text
 
 
 def _validate_timing_and_upload(steps_by_name: dict[str, Step], spec: StressJobSpec) -> None:
     timing_step = steps_by_name["Timing gate"]
-    assert f"--job {spec.timing_job}" in timing_step.text
+    assert f"--job {spec.job_key}" in timing_step.text
     assert "--ceiling 900" in timing_step.text
     assert "--ceiling-advisory true" in timing_step.text
 
@@ -149,38 +111,26 @@ def _validate_timing_and_upload(steps_by_name: dict[str, Step], spec: StressJobS
     assert f"name: {spec.artifact_name}" in upload_step.text
 
 
-def _validate_rollup_job(text: str) -> None:
-    lines = job_lines(text, "workspace-survival")
-    assert "    name: Workspace survival (ubuntu-latest)" in lines
-    assert "    needs: workspace-survival-shard" in lines
-    assert "    if: ${{ always() }}" in lines
-    steps = {step.name: step for step in split_steps(text, "workspace-survival")}
-    verify = steps["Verify shard roll-up"]
-    assert "SHARDS_RESULT: ${{ needs.workspace-survival-shard.result }}" in verify.text
-    assert "scripts/ci_shard_rollup.py verify" in verify.text
-    assert f"--expected-shards {UBUNTU_SHARDS}" in verify.text
-
-
 def validate_stress_workflow(text: str) -> None:
-    expected_keys = ["workspace-survival-shard", "workspace-survival", "hermetic-canary-guard"]
+    expected_keys = [spec.job_key for spec in STRESS_JOBS]
     assert _job_keys(text) == expected_keys
 
     artifacts: set[str] = set()
     for spec in STRESS_JOBS:
+        other = next(candidate for candidate in STRESS_JOBS if candidate.job_key != spec.job_key)
         lines = job_lines(text, spec.job_key)
         _validate_job_header(lines, spec)
         steps_by_name = {step.name: step for step in split_steps(text, spec.job_key)}
-        _validate_pytest_and_guard(steps_by_name, spec)
+        _validate_pytest_and_guard(steps_by_name, spec, other)
         _validate_timing_and_upload(steps_by_name, spec)
         artifacts.add(spec.artifact_name)
 
-    _validate_rollup_job(text)
     assert len(artifacts) == len(STRESS_JOBS)
 
 
-def test_stress_workflow_runs_sharded_survival_rollup_and_canary_in_parallel() -> None:
+def test_stress_workflow_runs_two_parallel_isolated_jobs() -> None:
     workflow = (WORKFLOWS / "test-stress.yml").read_text(encoding="utf-8")
-    assert _job_keys(workflow) == ["workspace-survival-shard", "workspace-survival", "hermetic-canary-guard"]
+    assert _job_keys(workflow) == ["workspace-survival", "hermetic-canary-guard"]
     validate_stress_workflow(workflow)
 
 
@@ -201,29 +151,3 @@ def test_serialized_stress_workflow_with_needs_fails_validation() -> None:
     )
     with pytest.raises(AssertionError, match="without needs"):
         validate_stress_workflow(serialized)
-
-
-@pytest.mark.parametrize("result", ["failure", "cancelled", "skipped", "timed_out"])
-def test_survival_rollup_condition_fails_for_non_success_shard_results(tmp_path: Path, result: str) -> None:
-    workflow = (WORKFLOWS / "test-stress.yml").read_text(encoding="utf-8")
-    lines = job_lines(workflow, "workspace-survival")
-    assert "    if: ${{ always() }}" in lines
-    for shard in range(1, UBUNTU_SHARDS + 1):
-        write_summary(
-            ShardSummary(
-                shard=shard,
-                shards=UBUNTU_SHARDS,
-                skipped=False,
-                collected_total=UBUNTU_SHARDS,
-                shard_files=(f"apps/sandbox-executor/tests/test_s{shard}.py",),
-                tests_run=1,
-                failures=0,
-                errors=0,
-                skipped_tests=0,
-                collection_error=False,
-            ),
-            tmp_path / f"shard-{shard}.json",
-        )
-    with pytest.raises(ValueError, match="did not succeed"):
-        verify_rollup(result, UBUNTU_SHARDS, tmp_path)
-    assert "Roll-up passed" in verify_rollup("success", UBUNTU_SHARDS, tmp_path)

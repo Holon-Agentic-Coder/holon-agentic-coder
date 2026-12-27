@@ -26,8 +26,8 @@ from sandbox_executor.flow.review import (
     acceptance_check,
     acceptance_resume,
     budget_window,
-    carried_findings,
     ledger_commit,
+    published_answers,
 )
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.head_test_evidence import _CI_WAIT_EXHAUSTED_KEY
@@ -233,7 +233,7 @@ def run_review_loop(  # noqa: PLR0913
         state.all_dispositions,
         effective_dry_run=effective_dry_run,
     )
-    state.carried_rows, carried_ids = carried_findings.deserialize_carried(context.carried_review_findings)
+    state.carried_rows, carried_ids = published_answers.carried_without_published(context)
     state.finding_action_ids.update(carried_ids)
     rt = _LoopRuntime(
         context,

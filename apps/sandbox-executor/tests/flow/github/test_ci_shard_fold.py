@@ -35,6 +35,7 @@ from sandbox_executor.review_target import ReviewTarget
 
 ROLLUP = "unit (ubuntu-latest)"
 SHARDS = tuple(f"unit-shard (ubuntu-latest, shard {index} of 3)" for index in (1, 2, 3))
+UNEXPANDED_SHARD = "unit-shard (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})"
 HYGIENE = "hygiene"
 JOB_IDS = {name: str(index) for index, name in enumerate((*SHARDS, ROLLUP, HYGIENE), start=1)}
 HEAD, TARGET = "a" * 40, "c" * 40
@@ -391,12 +392,25 @@ def test_a_red_shard_never_folds_with_the_roll_up_of_another_run() -> None:
 
 
 def test_a_matrix_cancelled_while_it_waits_for_the_gate_job_folds_as_a_cancelled_shard() -> None:
-    waiting = {
-        **_row(SHARDS[0], "CANCELLED"),
-        "name": "unit-shard (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})",
-    }
+    waiting = {**_row(SHARDS[0], "CANCELLED"), "name": UNEXPANDED_SHARD}
     rollup = _row(ROLLUP, "FAILURE")
     assert _fold_shard_checks([waiting, rollup]) == [{**waiting, "name": ROLLUP}]
+
+
+def test_a_matrix_cancelled_while_it_waits_for_the_gate_job_is_rerun_as_cancelled(tmp_path: Path) -> None:
+    waiting = {**_row(SHARDS[0], "CANCELLED"), "name": UNEXPANDED_SHARD}
+    cli = _GitHubCli(
+        [[waiting, _row(ROLLUP, "FAILURE")]],
+        [{"name": UNEXPANDED_SHARD, "conclusion": "cancelled", "steps": []}, _job(ROLLUP, "failure", *ROLLUP_STEPS)],
+        after_rerun=[GREEN_HEAD],
+    )
+    detail = gh_detail_lookup("/repo", {}, run=cli)({"name": ROLLUP, "link": waiting["link"]})
+    assert detail is not None
+    assert (detail["failed_steps"], detail["timing_gate"]) == ([], False)
+    context, ci = _routed(tmp_path, cli, BaselineSeams(target_head=lambda: None))
+    assert _last_class(context) == NOISE_CANCELLED
+    assert cli.reruns == [[HEAD_RUN]]
+    assert ci.ci_green is True
 
 
 def test_a_survival_shard_folds_under_its_own_roll_up() -> None:
@@ -438,13 +452,15 @@ def test_a_timing_failure_of_one_shard_is_rerun_as_timing_noise(tmp_path: Path) 
     assert cli.reruns == [[HEAD_RUN, "--failed"]]
 
 
+@pytest.mark.parametrize("shard_name", [SHARDS[0], UNEXPANDED_SHARD])
 @pytest.mark.parametrize(("shard_steps", "no_step_ran"), [([], True), ([{"conclusion": "failure"}], False)])
 def test_a_capacity_cancel_is_judged_by_the_red_shard_and_not_by_the_roll_up(
-    monkeypatch: pytest.MonkeyPatch, shard_steps: list[Row], no_step_ran: bool
+    monkeypatch: pytest.MonkeyPatch, shard_name: str, shard_steps: list[Row], no_step_ran: bool
 ) -> None:
-    jobs = [{"name": SHARDS[0], "conclusion": "cancelled", "steps": shard_steps}, _job(ROLLUP, "failure", "Verify")]
+    jobs = [{"name": shard_name, "conclusion": "cancelled", "steps": shard_steps}, _job(ROLLUP, "failure", "Verify")]
     answer = subprocess.CompletedProcess(["gh"], 0, json.dumps({"jobs": jobs}), "")
     monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: answer)
-    (check,) = latest_checks_for_head([_head_check(SHARDS[0], "cancelled"), _head_check(ROLLUP, "failure")], TARGET)
+    shard = {**_head_check(SHARDS[0], "cancelled"), "name": shard_name}
+    (check,) = latest_checks_for_head([shard, _head_check(ROLLUP, "failure")], TARGET)
     assert classify_head_checks([check]) == ci_head_checks.CANCELLED
     assert ci_head_checks.capacity_rerun("/repo").no_step_ran(check) is no_step_ran

@@ -60,11 +60,19 @@ def failure_detail(name: str, job: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def _shards_by_conclusion(rollup_name: str, jobs: Sequence[Mapping[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
+def _is_shard_of(rollup_name: str, job_name: str) -> bool:
     prefix = _ROLLUP_SHARD_PREFIXES.get(rollup_name)
+    if prefix is None:
+        return False
+    # why: a job cancelled while it waits for the gate job keeps the unfilled matrix expressions in its name
+    unexpanded = f"{prefix.partition('(')[0]}(${{{{"
+    return job_name.startswith((prefix, unexpanded))
+
+
+def _shards_by_conclusion(rollup_name: str, jobs: Sequence[Mapping[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
     shards: dict[str, list[Mapping[str, Any]]] = {}
     for job in jobs:
-        if prefix is not None and str(job.get("name") or "").startswith(prefix):
+        if _is_shard_of(rollup_name, str(job.get("name") or "")):
             shards.setdefault(str(job.get("conclusion") or "").lower(), []).append(job)
     return shards
 

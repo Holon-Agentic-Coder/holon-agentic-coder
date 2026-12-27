@@ -313,6 +313,13 @@ def test_a_queued_resume_is_parked_once_when_its_slot_left_the_table_and_holds_n
     }
 
 
+def test_a_queued_resume_whose_flow_ends_waiting_for_the_check_is_dropped(tmp_path: Path) -> None:
+    resumes = _resumes(tmp_path, RecordingMover())
+    write_resume_records(tmp_path / SLOT_RESUMES_FILE, {"7": _QUEUED})
+    resumes.flow_ended(_CARD_ENTRY, "awaiting_independent_check")
+    assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {}
+
+
 def test_a_queued_resume_whose_flow_ends_any_way_but_ready_goes_idle_and_keeps_its_count(tmp_path: Path) -> None:
     resumes = _resumes(tmp_path, RecordingMover())
     write_resume_records(tmp_path / SLOT_RESUMES_FILE, {"7": _QUEUED})
@@ -425,7 +432,11 @@ def _rig_after_two_resumes(tmp_path: Path, record: StageRecord) -> tuple[_Rig, _
     return rig, mover
 
 
-@pytest.mark.parametrize(("status", "resumes"), [("ready", 0), ("parked", 2)], ids=["ready_unverified", "parked"])
+@pytest.mark.parametrize(
+    ("status", "resumes"),
+    [("ready", 0), ("awaiting_independent_check", 0), ("parked", 2)],
+    ids=["ready_unverified", "waiting_unverified", "parked"],
+)
 def test_a_resumed_flow_held_on_exit_is_held_before_its_card_moves_and_a_ready_one_resets_its_count(
     tmp_path: Path, status: str, resumes: int
 ) -> None:
@@ -437,7 +448,11 @@ def test_a_resumed_flow_held_on_exit_is_held_before_its_card_moves_and_a_ready_o
     assert mover.calls == [(_CARD, COLUMN_READY)]
 
 
-@pytest.mark.parametrize(("status", "resumes"), [("ready", 0), ("halted", 2)], ids=["ready", "halted"])
+@pytest.mark.parametrize(
+    ("status", "resumes"),
+    [("ready", 0), ("awaiting_independent_check", 0), ("halted", 2)],
+    ids=["ready", "waiting", "halted"],
+)
 def test_a_flow_parked_by_a_stage_budget_resets_its_resume_count_only_once_it_reached_ready(
     tmp_path: Path, status: str, resumes: int
 ) -> None:

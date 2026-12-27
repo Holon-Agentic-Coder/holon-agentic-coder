@@ -19,6 +19,7 @@ from sandbox_executor.flow.review.resolver import (
 )
 from sandbox_executor.flow.review.resolver_partial_edits import _preserve_partial_resolver_edits
 from sandbox_executor.resolver_evidence import REJECTED
+from sandbox_executor.review_finding_outcomes import with_own_ids
 from sandbox_executor.review_report import (
     FindingDisposition,
     FindingRow,
@@ -74,14 +75,14 @@ def deserialize_carried(raw: Any) -> tuple[list[FindingRow], dict[str, str]]:
         if intro := str(entry.get("introduced_by_action_id") or "").strip():
             action_ids[row.id] = intro
             action_ids.setdefault(str(finding_signature(row.severity, row.path, row.line, row.summary)), intro)
-    return rows, action_ids
+    return with_own_ids(rows), action_ids
 
 
 def merge_findings(fresh: Sequence[FindingRow], carried: Sequence[FindingRow]) -> list[FindingRow]:
     merged: dict[tuple[str, str, int | None, str], FindingRow] = {}
     for row in (*carried, *fresh):
         merged.setdefault(finding_signature(row.severity, row.path, row.line, row.summary), row)
-    return list(merged.values())
+    return with_own_ids(merged.values())
 
 
 def undisposed(carried: Sequence[FindingRow], dispositions: Iterable[FindingDisposition]) -> list[FindingRow]:
@@ -92,10 +93,8 @@ def undisposed(carried: Sequence[FindingRow], dispositions: Iterable[FindingDisp
 
 
 def carried_blocker(carried: Sequence[FindingRow]) -> str:
-    if not carried:
-        return ""
     names = ", ".join(f"{row.id} ({row.path}{'' if row.line is None else f':{row.line}'})" for row in carried)
-    return f"{len(carried)} finding(s) from an earlier iteration have no disposition: {names}"
+    return f"{len(carried)} finding(s) from an earlier iteration have no disposition: {names}" if carried else ""
 
 
 @dataclass(frozen=True)

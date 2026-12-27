@@ -27,6 +27,7 @@ from sandbox_executor.flow.review.acceptance_verdict import (
     missing_named_test,
     path_matches_changed,
     repeats_earlier_met_report,
+    unmet_reason,
     validate_met_evidence,
 )
 
@@ -284,7 +285,7 @@ def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, s
         )
         return missing_test is None, f"{MISSING_TEST_REASON}: {missing_test}" if missing_test else RECORDED_MET_REASON
     if verdict is not None and verdict.verdict != MET:
-        return False, verdict.reason
+        return False, unmet_reason(verdict.reason)
     if is_test_or_ci_criterion(text) and not evidence.ci_green:
         return False, CI_NOT_GREEN_REASON
     path_met, path_reason = _apply_path_check(_check_named_paths(text, verdict, evidence), verdict)

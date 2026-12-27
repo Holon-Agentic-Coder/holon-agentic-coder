@@ -26,7 +26,7 @@ from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _resolve_reviewed_target
 from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration, _reviewer_ensemble_phase
 from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
-from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
+from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
 from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
 from sandbox_executor.flow.review.loop_exit import _evaluate_loop_exit
 from sandbox_executor.flow.review.loop_iteration_events import _mergeability_probe
@@ -34,6 +34,7 @@ from sandbox_executor.flow.review.loop_resolver_step import _carried_pass_after_
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
 from sandbox_executor.flow.review.pr_closing_guard import guard_closing_issue
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
+from sandbox_executor.flow.review.review_head import _follow_ledger_commit
 from sandbox_executor.flow.review.stall_guard import _handle_all_stall_round
 from sandbox_executor.flow.review.streaming_dispatch import _run_streaming_pass
 from sandbox_executor.flow.review.swallowed_review_failure import _logged_pr_creation_failure
@@ -305,11 +306,7 @@ def _prepare_iteration_head(
         return initial, merged_info
     boundary = "" if state.iteration >= 1 else f"before iteration {state.iteration + 1}"
     commit = _commit_pending_ledger_rows(rt.context, state.iteration, boundary)
-    state.resolved_target, state.prev_head_sha = _advance_past_ledger_commit(
-        state.resolved_target, state.prev_head_sha, commit
-    )
-    if commit is not None:
-        rt.test_gate.advance_ledger_head(commit.parent, commit.sha)
+    _follow_ledger_commit(rt, state, commit)
     return (None if commit is not None else initial), (False, None)
 
 

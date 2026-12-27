@@ -246,6 +246,9 @@ def test_the_derived_unit_and_build_names_match_the_required_ones() -> None:
     assert names["docker-build.yml"] == {"build"}
     assert names["test-stress.yml"] == {
         "Workspace survival (ubuntu-latest)",
+        "Workspace survival shard (ubuntu-latest, shard 1 of 3)",
+        "Workspace survival shard (ubuntu-latest, shard 2 of 3)",
+        "Workspace survival shard (ubuntu-latest, shard 3 of 3)",
         "Hermetic canary guard (ubuntu-latest)",
     }
 
@@ -259,6 +262,19 @@ def test_the_ubuntu_unit_check_shows_a_skipped_unit_test_step_only_when_every_sh
     assert [line for line in jobs["unit-ubuntu"] if line.startswith("    if:")] == ["    if: ${{ always() }}"]
     assert [step.condition for step in roll_up_steps] == ["${{ always() && steps.rollup.outputs.skip != 'true' }}"]
     assert [name for name in check_names("unit-shard", jobs["unit-shard"]) if name.startswith("unit (ubuntu")] == []
+
+
+def test_the_required_survival_check_is_the_roll_up_job_that_always_runs() -> None:
+    jobs = jobs_of((WORKFLOWS / "test-stress.yml").read_text(encoding="utf-8"))
+    named_like_the_check = [
+        key
+        for key, job in jobs.items()
+        if any(name.startswith("Workspace survival (") for name in check_names(key, job))
+    ]
+
+    assert named_like_the_check == ["workspace-survival"]
+    assert check_names("workspace-survival", jobs["workspace-survival"]) == ["Workspace survival (ubuntu-latest)"]
+    assert [line for line in jobs["workspace-survival"] if line.startswith("    if:")] == ["    if: ${{ always() }}"]
 
 
 def test_each_required_context_comes_from_exactly_one_gating_workflow() -> None:

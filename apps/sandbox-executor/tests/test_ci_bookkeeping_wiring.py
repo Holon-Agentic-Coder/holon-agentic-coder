@@ -49,6 +49,7 @@ SUMMARY_STEPS = ("Write shard roll-up summary", "Upload shard roll-up summary")
 UNGUARDED_IN = {
     ("test-hygiene.yml", "hygiene"): {"Set up Node.js", PRETTIER_STEP, JSON_STEP, MARKDOWN_STEP},
     ("test-unit.yml", "unit-shard"): set(SUMMARY_STEPS),
+    ("test-stress.yml", "workspace-survival-shard"): set(SUMMARY_STEPS),
     **{macos_job: {MACOS_GATE_STEP} for macos_job in MACOS_JOB_KEYS.items()},
 }
 
@@ -86,7 +87,15 @@ WIRING: dict[str, tuple[Wiring, ...]] = {
         ),
     ),
     "test-stress.yml": (
-        Wiring("workspace-survival", "Workspace survival", True),
+        Wiring(
+            "workspace-survival-shard",
+            "Workspace survival shard",
+            True,
+            shown_name=(
+                "Workspace survival shard (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})"
+            ),
+            os_input="shard ${{ matrix.shard }} of ${{ matrix.shards }}",
+        ),
         Wiring("hermetic-canary-guard", "Hermetic canary guard", True),
     ),
     "test-integration.yml": (Wiring("integration", "integration", True),),
@@ -105,6 +114,9 @@ class RollUp:
 
 ROLL_UPS: dict[str, tuple[RollUp, ...]] = {
     "test-unit.yml": (RollUp("unit-ubuntu", "unit (ubuntu-latest)", "unit-shard"),),
+    "test-stress.yml": (
+        RollUp("workspace-survival", "Workspace survival (ubuntu-latest)", "workspace-survival-shard"),
+    ),
 }
 EACH_WORKFLOW = pytest.mark.parametrize("workflow", sorted(WIRING))
 EACH_JOB = pytest.mark.parametrize(
@@ -370,12 +382,21 @@ def test_a_roll_up_job_always_runs_and_neither_asks_the_gate_nor_claims_a_full_r
     assert "strategy:" not in job
 
 
-def test_the_shard_summary_is_written_and_uploaded_whatever_happened_before() -> None:
-    steps = {step.name: step for step in steps_of("test-unit.yml", "unit-shard")}
+@pytest.mark.parametrize(
+    ("workflow", "job_key", "artefact"),
+    [
+        ("test-unit.yml", "unit-shard", "unit-shard-summary"),
+        ("test-stress.yml", "workspace-survival-shard", "survival-shard-summary"),
+    ],
+)
+def test_the_shard_summary_is_written_and_uploaded_whatever_happened_before(
+    workflow: str, job_key: str, artefact: str
+) -> None:
+    steps = {step.name: step for step in steps_of(workflow, job_key)}
     upload = steps[SUMMARY_STEPS[1]].text
 
     assert [steps[name].condition for name in SUMMARY_STEPS] == ["always()", "always()"]
-    assert "          name: unit-shard-summary-${{ matrix.shard }}\n" in upload
+    assert f"          name: {artefact}-${{{{ matrix.shard }}}}\n" in upload
     assert "          overwrite: true\n" in upload
     assert "          if-no-files-found: error" in upload
 

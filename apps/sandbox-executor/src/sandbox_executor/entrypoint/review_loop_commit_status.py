@@ -41,27 +41,23 @@ def _restore_non_ledger_paths(
     not_in_head: Sequence[str],
     run_cmd: RunCmd,
 ) -> str | None:
-    if tracked_in_head:
-        restore = run_cmd(
-            ["git", "restore", "--source=HEAD", "--staged", "--worktree", "--", *tracked_in_head],
-            cwd=repo_dir,
-            check=False,
-        )
-        if restore.returncode != 0:
-            return status_failure_detail(restore, "git restore failed")
-    if not not_in_head:
-        return None
-    # why: without -f git refuses to unstage a new file that was edited again after it was staged.
-    rm_cmd = ["git", "rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", *not_in_head]
-    rm_res = run_cmd(rm_cmd, cwd=repo_dir, check=False)
-    if rm_res.returncode != 0:
-        return status_failure_detail(rm_res, "git rm failed")
+    # why: a new path can take the place of a tracked file or directory, so it must be gone before the restore.
+    if not_in_head:
+        # why: git rm reads a new file as the tracked directory it replaced and refuses to unstage it.
+        unstage_cmd = ["git", "update-index", "--force-remove", "--", *not_in_head]
+        unstage = run_cmd(unstage_cmd, cwd=repo_dir, check=False)
+        if unstage.returncode != 0:
+            return status_failure_detail(unstage, "git update-index failed")
     for rel_path in not_in_head:
         if is_failure_mode_leftover(rel_path):
             continue
-        with contextlib.suppress(FileNotFoundError, IsADirectoryError):
+        with contextlib.suppress(FileNotFoundError, IsADirectoryError, NotADirectoryError):
             os.remove(os.path.join(repo_dir, rel_path))
-    return None
+    if not tracked_in_head:
+        return None
+    restore_cmd = ["git", "restore", "--source=HEAD", "--staged", "--worktree", "--", *tracked_in_head]
+    restore = run_cmd(restore_cmd, cwd=repo_dir, check=False)
+    return status_failure_detail(restore, "git restore failed") if restore.returncode != 0 else None
 
 
 def _partition_head_tracked_paths(

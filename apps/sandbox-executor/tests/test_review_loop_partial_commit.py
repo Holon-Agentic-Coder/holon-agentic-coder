@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -23,7 +25,10 @@ from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _S
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
 
+from tests.flow.review.test_loop_out_of_touch_set import IN_SCOPE, PLAN_ROW, _seed_plan_rows
+from tests.flow.review.test_touch_set_rollback_and_escalation import TEST_REQUEST, _make_runtime
 from tests.process_helpers import checked_git
+from tests.review_flow_repo import flow_worktree_copy
 
 _BRANCH = "I-1-x/P-1-test/E-1-test/_"
 _LEFTOVER = "holon-knowledge/kb/failure_modes/KB-failure-0a1b2c3d.json"
@@ -352,6 +357,32 @@ def test_multi_file_resolver_restores_the_half_edit_of_a_tracked_failure_mode_re
     _assert_everything_held_back(repo, base, _LEFTOVER)
 
     assert record.read_text(encoding="utf-8") == '{"count": 1}\n'
+    assert checked_git(repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("state", ["unstaged", "staged", "committed"])
+@pytest.mark.parametrize("replaced", ["file", "directory"])
+def test_multi_file_resolver_restores_a_file_and_a_directory_that_took_each_others_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: str, state: str
+) -> None:
+    repo, base = _init_repo(tmp_path, monkeypatch)
+    taken = repo / "src" / "a.py" if replaced == "file" else repo / "src"
+    if replaced == "file":
+        taken.unlink()
+        (taken / "sub").mkdir(parents=True)
+        (taken / "sub" / "part.py").write_text("p = 1\n", encoding="utf-8")
+    else:
+        shutil.rmtree(taken)
+        taken.write_text("flat = 1\n", encoding="utf-8")
+    if state != "unstaged":
+        checked_git(repo, "add", "-A")
+    if state == "committed":
+        checked_git(repo, "commit", "-q", "-m", "fix one")
+
+    _assert_everything_held_back(repo, base, "src/a.py")
+
+    assert (repo / "src" / "a.py").read_text(encoding="utf-8") == "a = 1\n"
+    assert (repo / "src" / "b.py").read_text(encoding="utf-8") == "b = 1\n"
     assert checked_git(repo, "status", "--porcelain") == ""
 
 
@@ -744,20 +775,17 @@ def test_m6_single_resolver_on_branch_reports_mixed_applied_and_open_in_log_ledg
     assert all("mixed applied and open" in row.recommendation for row in state.carried_rows)
 
 
-def _loop_with_held_back_first_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, second_run_lands: bool
-) -> tuple[_LoopRuntime, _ReviewLoopState, list[FindingRow], list[tuple[str, ...]]]:
-    repo, base = _init_repo(tmp_path, monkeypatch)
-    ctx = FlowContext(repo_dir=str(repo), target_worktree=str(repo), execution_branch=_BRANCH)
-    streaming_drops._record_no_code_round(ctx, base, 1, ("prior round dropped",))
-    given: list[tuple[str, ...]] = []
+def _held_back_round_findings() -> list[FindingRow]:
+    return [FindingRow(d.id, d.severity, d.path, d.line, (1,), d.summary, "fix it") for d in (*_pair(), _SEPARATE_FIX)]
 
+
+def _resolver_held_back_once(repo: Path, given: list[tuple[str, ...]], **second_run: str) -> Callable[..., Any]:
     def run_resolver_fn(**kwargs: Any) -> dict[str, Any]:
+        base = kwargs["target"].head_sha
         given.append(tuple(row.id for row in kwargs["findings"]))
         claimed = (*_pair(), _SEPARATE_FIX)
         if len(given) > 1:
-            decided = "applied" if second_run_lands else "open"
-            claimed = tuple(replace(d, disposition=decided) for d in claimed if d.id in given[-1])
+            claimed = tuple(replace(d, **second_run) for d in claimed if d.id in given[-1])
         if any(d.disposition == "applied" for d in claimed):
             (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
             (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
@@ -773,17 +801,25 @@ def _loop_with_held_back_first_run(
             "error": err,
         }
 
-    rt, state = _branch_resolver_runtime(ctx, repo, base, tmp_path / "executions.jsonl", run_resolver_fn)
-    findings = [
-        FindingRow(d.id, d.severity, d.path, d.line, (1,), d.summary, "fix it") for d in (*_pair(), _SEPARATE_FIX)
-    ]
-    return rt, state, findings, given
+    return run_resolver_fn
+
+
+def _loop_with_held_back_first_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **second_run: str
+) -> tuple[_LoopRuntime, _ReviewLoopState, list[FindingRow], list[tuple[str, ...]]]:
+    repo, base = _init_repo(tmp_path, monkeypatch)
+    ctx = FlowContext(repo_dir=str(repo), target_worktree=str(repo), execution_branch=_BRANCH)
+    streaming_drops._record_no_code_round(ctx, base, 1, ("prior round dropped",))
+    given: list[tuple[str, ...]] = []
+    resolver = _resolver_held_back_once(repo, given, **second_run)
+    rt, state = _branch_resolver_runtime(ctx, repo, base, tmp_path / "executions.jsonl", resolver)
+    return rt, state, _held_back_round_findings(), given
 
 
 def test_held_back_findings_land_in_a_second_run_of_the_same_round(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rt, state, findings, given = _loop_with_held_back_first_run(tmp_path, monkeypatch, second_run_lands=True)
+    rt, state, findings, given = _loop_with_held_back_first_run(tmp_path, monkeypatch, disposition="applied")
 
     outcome = loop_resolver_step._dispatch_and_apply(rt, state, findings)
 
@@ -799,7 +835,7 @@ def test_held_back_findings_land_in_a_second_run_of_the_same_round(
 def test_a_second_run_without_code_halts_with_the_reasons_of_both_rounds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rt, state, findings, given = _loop_with_held_back_first_run(tmp_path, monkeypatch, second_run_lands=False)
+    rt, state, findings, given = _loop_with_held_back_first_run(tmp_path, monkeypatch, disposition="open")
 
     outcome = loop_resolver_step._dispatch_and_apply(rt, state, findings)
 
@@ -810,10 +846,43 @@ def test_a_second_run_without_code_halts_with_the_reasons_of_both_rounds(
     assert [row.id for row in state.carried_rows] == ["FIND-1", "FIND-2", "FIND-3"]
 
 
+def test_a_second_run_that_rejects_every_held_back_finding_does_not_halt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rejection = {"disposition": "rejected", "rejection_reason": "inaccurate", "evidence": "src/a.py:1"}
+    rt, state, findings, given = _loop_with_held_back_first_run(tmp_path, monkeypatch, **rejection)
+
+    outcome = loop_resolver_step._dispatch_and_apply(rt, state, findings)
+
+    assert given == [("FIND-1", "FIND-2", "FIND-3"), ("FIND-1", "FIND-3")]
+    assert outcome is not None and state.resolver_error is None
+    assert {d.id: d.disposition for d in state.all_dispositions} == {"FIND-1": "rejected", "FIND-3": "rejected"}
+    assert [row.id for row in state.carried_rows] == ["FIND-2"]
+
+
+def test_held_back_findings_keep_their_reason_after_the_touch_set_was_widened(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    _, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    _seed_plan_rows(work, [PLAN_ROW])
+    given: list[tuple[str, ...]] = []
+    resolver = _resolver_held_back_once(work, given, disposition="open")
+    rt, state, _ = _make_runtime(work, {"scope": IN_SCOPE}, resolver)
+    state.carried_rows = _held_back_round_findings()
+    request = replace(TEST_REQUEST, finding_ids=("FIND-1", "FIND-2", "FIND-3"))
+
+    assert loop_resolver_step._act_on_out_of_touch_set(rt, state, request)
+
+    assert given == [("FIND-1", "FIND-2", "FIND-3"), ("FIND-1", "FIND-3")]
+    reason = "mixed applied and open findings on shared file(s): src/a.py"
+    assert {row.id for row in state.carried_rows if reason in row.recommendation} == {"FIND-1", "FIND-3"}
+    assert [row.id for row in state.carried_rows] == ["FIND-1", "FIND-2", "FIND-3"]
+
+
 def test_carried_pass_names_the_shared_file_in_log_ledger_and_carried_finding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rt, state, findings, given = _loop_with_held_back_first_run(tmp_path, monkeypatch, second_run_lands=True)
+    rt, state, findings, given = _loop_with_held_back_first_run(tmp_path, monkeypatch, disposition="applied")
     state.iteration, state.carried_rows = 0, findings
 
     loop_iteration._run_carried_pre_pass(rt, state)

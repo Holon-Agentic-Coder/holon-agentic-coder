@@ -335,7 +335,7 @@ def _halt_on_single_resolver_no_code(
     if not _use_single_resolver(context, current_sha):
         return False
     has_applied = any(getattr(d, "disposition", None) == "applied" for d in resolver_outcome.dispositions)
-    if not (has_applied or state.carried_rows or extra_reason):
+    if not (has_applied or state.carried_rows):
         return False
     reasons = (extra_reason,) if extra_reason else ("single resolver on branch committed no code",)
     count, halt_msg = _record_no_code_round(context, current_sha, state.iteration, reasons)

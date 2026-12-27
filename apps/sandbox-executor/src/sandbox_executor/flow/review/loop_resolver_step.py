@@ -288,7 +288,8 @@ def _act_on_out_of_touch_set(rt: _LoopRuntime, state: _ReviewLoopState, request:
         if not still_open:
             return True
         outcome = _dispatch_and_apply(rt, state, still_open)
-        state.carried_rows = undisposed_findings(carried_before, state.all_dispositions)
+        undecided = undisposed_findings(carried_before, state.all_dispositions)
+        state.carried_rows = streaming_patches._merge_dropped_carried(undecided, state.carried_rows)
         if outcome is None:
             return False
         pending = collect_requests(outcome.dispositions)

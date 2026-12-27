@@ -1,26 +1,32 @@
 from __future__ import annotations
 
 import dataclasses
-import os
+import keyword
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
 from sandbox_executor.entrypoint.review_loop_commit_status import (
     RunCmd,
-    _partition_head_tracked_paths,
     commits_since,
     discard_uncommitted_changes,
     is_ledger_path,
-    parse_porcelain_z_paths,
     status_failure_detail,
 )
 from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition
+from sandbox_executor.failure_mode_leftovers import is_failure_mode_leftover
 from sandbox_executor.touch_set import normalise_touch_path
 
 PARTIAL_ISOLATION_REASON_PREFIX = "mixed applied and open"
-# why: a renamed file that also holds a half edit can fall below the 50 percent that git uses by default.
-# why: rename detection pairs a deleted file with one new file only, copy detection with every part of a split.
-_MOVE_SIMILARITY = "--find-copies=30%"
+_IMPORT_LINE = re.compile(r"import\s|from\s+\S+\s+import\b")
+_WORDS_WITHOUT_CONTENT = frozenset(keyword.kwlist) | {
+    *("self", "cls", "property", "staticmethod", "classmethod", "__init__", "__name__", "__main__"),
+    *("null", "true", "false"),
+}
+
+
+class _GitReadError(RuntimeError):
+    pass
 
 
 def _shared_applied_open_paths(dispositions: Sequence[FindingDisposition]) -> tuple[str, ...]:
@@ -41,13 +47,13 @@ def _committed_paths_since(repo_dir: str, pre_resolver_head: str | None, run_cmd
     if head_res.returncode != 0 or not head or head == pre_resolver_head:
         return set()
     diff_res = run_cmd(
-        ["git", "diff", "--name-only", "--no-renames", pre_resolver_head, head],
+        ["git", "diff", "--name-only", "--no-renames", "-z", pre_resolver_head, head],
         cwd=repo_dir,
         check=False,
     )
     if diff_res.returncode != 0:
         return set()
-    return {normalise_touch_path(line) for line in (diff_res.stdout or "").splitlines() if line.strip()}
+    return {normalise_touch_path(path) for path in (diff_res.stdout or "").split("\0") if path}
 
 
 def _has_uncommitted_edit(repo_dir: str, rel_path: str, run_cmd: RunCmd) -> bool:
@@ -55,90 +61,83 @@ def _has_uncommitted_edit(repo_dir: str, rel_path: str, run_cmd: RunCmd) -> bool
     return res.returncode == 0 and bool((res.stdout or "").strip())
 
 
-def _register_untracked(repo_dir: str, paths: Sequence[str], run_cmd: RunCmd) -> str | None:
-    untracked_cmd = ["git", "ls-files", "--others", "--exclude-standard", "-z", "--", *paths]
-    untracked_res = run_cmd(untracked_cmd, cwd=repo_dir, check=False)
-    if untracked_res.returncode != 0:
-        return status_failure_detail(untracked_res, "git ls-files failed")
-    untracked = [path for path in (untracked_res.stdout or "").split("\0") if path]
-    if not untracked:
-        return None
-    # why: git pairs a deleted file only with a new file that the index knows.
-    add_res = run_cmd(["git", "add", "--intent-to-add", "--", *untracked], cwd=repo_dir, check=False)
-    return status_failure_detail(add_res, "git add failed") if add_res.returncode != 0 else None
+def _read_git(repo_dir: str, args: Sequence[str], run_cmd: RunCmd) -> str:
+    res = run_cmd(["git", *args], cwd=repo_dir, check=False)
+    if res.returncode != 0:
+        raise _GitReadError(status_failure_detail(res, f"git {args[0]} failed"))
+    return res.stdout or ""
 
 
-def _non_blank_lines(text: str) -> set[str]:
-    return {line.strip() for line in text.splitlines()} - {""}
+def _carries_content(line: str) -> bool:
+    # why: a line with undecodable bytes cannot be judged, so its loss is never ruled out.
+    if "\N{REPLACEMENT CHARACTER}" in line:
+        return True
+    words = re.findall(r"\w+", line)
+    names = {word for word in words if not word.isdigit()}
+    only_syntax = bool(names) and names <= _WORDS_WITHOUT_CONTENT
+    return bool(words) and not only_syntax and not _IMPORT_LINE.match(line)
 
 
-def _worktree_lines(repo_dir: str, rel_paths: Sequence[str]) -> set[str]:
-    files = [path for path in (Path(repo_dir, rel) for rel in rel_paths) if path.is_file() and not path.is_symlink()]
-    return {line for path in files for line in _non_blank_lines(path.read_text(encoding="utf-8", errors="replace"))}
+def _content_lines(text: str) -> set[str]:
+    return {line for line in map(str.strip, text.splitlines()) if _carries_content(line)}
 
 
-def _head_lines(repo_dir: str, rel_path: str, run_cmd: RunCmd) -> set[str]:
-    try:
-        blob_res = run_cmd(["git", "cat-file", "blob", f"HEAD:{rel_path}"], cwd=repo_dir, check=False)
-    # why: without readable lines the move cannot be proven safe, so the caller refuses it.
-    except UnicodeDecodeError:
+def _worktree_lines(repo_dir: str, rel_path: str) -> set[str]:
+    path = Path(repo_dir, rel_path)
+    if path.is_symlink():
+        return _content_lines(str(path.readlink()))
+    return _content_lines(path.read_text(encoding="utf-8", errors="replace")) if path.is_file() else set()
+
+
+def _blobs_at(repo_dir: str, revision: str, run_cmd: RunCmd) -> dict[str, str]:
+    listing = _read_git(repo_dir, ["ls-tree", "-r", "-z", revision], run_cmd)
+    entries = [entry.partition("\t") for entry in listing.split("\0") if entry]
+    return {path: meta.split()[2] for meta, _tab, path in entries if meta.split()[1] == "blob"}
+
+
+def _blob_lines(repo_dir: str, blob: str | None, run_cmd: RunCmd) -> set[str]:
+    if blob is None:
         return set()
-    return _non_blank_lines(blob_res.stdout or "") if blob_res.returncode == 0 else set()
+    # why: the command runner decodes strictly, so a blob that is not UTF-8 is only readable through a file.
+    unpacked = Path(repo_dir, _read_git(repo_dir, ["unpack-file", blob], run_cmd).strip())
+    try:
+        return _content_lines(unpacked.read_text(encoding="utf-8", errors="replace"))
+    finally:
+        unpacked.unlink()
 
 
-def _targets_holding_moved_content(
-    repo_dir: str, source: str, new_shared: Sequence[str], kept_lines: set[str], run_cmd: RunCmd
-) -> tuple[list[str], str | None]:
-    diff_cmd = ["git", "diff", "--name-status", "-z", _MOVE_SIMILARITY, "--diff-filter=RC", "HEAD"]
-    diff_res = run_cmd([*diff_cmd, "--", source, *new_shared], cwd=repo_dir, check=False)
-    if diff_res.returncode != 0:
-        return [], status_failure_detail(diff_res, "git diff failed")
-    targets = (diff_res.stdout or "").split("\0")[2::3]
-    if not targets:
-        return [], None
-    source_lines = _head_lines(repo_dir, source, run_cmd)
-    moved_lines = {target: source_lines & _worktree_lines(repo_dir, [target]) for target in targets}
-    return [target for target, moved in moved_lines.items() if not moved or moved - kept_lines], None
-
-
-def _uncommitted_paths(
-    repo_dir: str, shared: Sequence[str], run_cmd: RunCmd
-) -> tuple[list[str], list[str], str | None]:
-    register_err = _register_untracked(repo_dir, shared, run_cmd)
-    if register_err is not None:
-        return [], [], register_err
-    status_cmd = ["git", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"]
-    status_res = run_cmd(status_cmd, cwd=repo_dir, check=False)
-    if status_res.returncode != 0:
-        return [], [], status_failure_detail(status_res, "git status failed")
+def _unshared_changes(repo_dir: str, base: str, shared: Sequence[str], run_cmd: RunCmd) -> list[str]:
+    tracked = _read_git(repo_dir, ["diff", "--name-only", "--no-renames", "-z", base], run_cmd).split("\0")
+    untracked = _read_git(repo_dir, ["ls-files", "--others", "--exclude-standard", "-z"], run_cmd).split("\0")
+    changed = {*tracked, *(path for path in untracked if not is_failure_mode_leftover(path))} - {"", *shared}
     # why: a ledger file never enters the commit, neither as a deletion nor as the place that keeps moved content.
-    changed = [path for path in parse_porcelain_z_paths(status_res.stdout or "") if not is_ledger_path(path)]
-    return _partition_head_tracked_paths(repo_dir, changed, run_cmd)
+    return sorted(path for path in changed if not is_ledger_path(path))
 
 
-def _shared_rename_error(repo_dir: str, shared: Sequence[str], run_cmd: RunCmd) -> str | None:
-    in_head, added, paths_err = _uncommitted_paths(repo_dir, shared, run_cmd)
-    if paths_err is not None:
-        return paths_err
-    new_shared = [path for path in added if path in shared]
-    if not new_shared:
-        return None
-    # why: a shared source is restored by the clean-up.
-    unshared_in_head = [path for path in in_head if path not in shared]
-    unshared_added = [path for path in added if path not in shared]
-    kept_lines = _worktree_lines(repo_dir, [*unshared_in_head, *unshared_added])
+def _moves_lost_by_discard(repo_dir: str, base: str, shared: Sequence[str], run_cmd: RunCmd) -> list[str]:
+    head_blobs = _blobs_at(repo_dir, "HEAD", run_cmd)
+    remaining = {path: _blob_lines(repo_dir, head_blobs.get(path), run_cmd) for path in shared}
+    discarded = {path: _worktree_lines(repo_dir, path) - remaining[path] for path in shared}
+    if not any(discarded.values()):
+        return []
+    for path in _unshared_changes(repo_dir, base, shared, run_cmd):
+        remaining[path] = _worktree_lines(repo_dir, path)
+    kept = set().union(*remaining.values())
+    # why: the commit replaces everything since the base, so a removal the resolver committed itself counts too.
+    base_blobs = _blobs_at(repo_dir, base, run_cmd)
     moves: list[str] = []
-    for source in unshared_in_head:
-        if os.path.lexists(os.path.join(repo_dir, source)):
-            continue
-        targets, diff_err = _targets_holding_moved_content(repo_dir, source, new_shared, kept_lines, run_cmd)
-        if diff_err is not None:
-            return diff_err
-        moves.extend(f"{source} -> {target}" for target in targets)
-    if not moves:
-        return None
-    # why: removing a new file that holds moved content would commit the deletion of the old file and lose it.
-    return f"shared file(s) created by a rename: {', '.join(moves)}"
+    for source in remaining:
+        lost = _blob_lines(repo_dir, base_blobs.get(source), run_cmd) - kept
+        moves.extend(f"{source} -> {target}" for target in shared if target != source and lost & discarded[target])
+    return moves
+
+
+def _shared_move_error(repo_dir: str, base: str, shared: Sequence[str], run_cmd: RunCmd) -> str | None:
+    try:
+        moves = _moves_lost_by_discard(repo_dir, base, shared, run_cmd)
+    except _GitReadError as exc:
+        return str(exc)
+    return f"content moved into shared file(s) would be lost: {', '.join(moves)}" if moves else None
 
 
 def _downgrade_paths(
@@ -207,7 +206,7 @@ def _isolate_multi_file_shared(
     if inseparable:
         reason = f"{PARTIAL_ISOLATION_REASON_PREFIX} edits on shared file(s): {', '.join(inseparable)}"
         updated = _downgrade_paths(dispositions, set(inseparable), reason)
-    err = _shared_rename_error(repo_dir, shared, run_cmd)
+    err = _shared_move_error(repo_dir, pre_resolver_head or "HEAD", shared, run_cmd)
     if err is None:
         err = discard_uncommitted_changes(repo_dir, "HEAD", run_cmd, paths=shared)
     if err is not None:

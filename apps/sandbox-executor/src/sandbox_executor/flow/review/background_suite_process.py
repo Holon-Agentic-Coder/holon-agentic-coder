@@ -177,6 +177,11 @@ class SuiteProcess:
             if self._record_path:
                 _write_record(self._record_path, {**process_fields, **self._record})
 
+    def ended(self) -> bool:
+        with self._lock:
+            process = self._process
+        return process is not None and process.poll() is not None
+
     def kill(self) -> None:
         with self._lock:
             self._closed = True

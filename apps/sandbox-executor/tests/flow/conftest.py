@@ -19,6 +19,7 @@ from tests.flow.helpers import (
     guarded_flow_run,
 )
 from tests.flow.stage_templates import DEFAULT_SPEC, AgentsSpec, StageStart, StageTemplates, _point_consult_at
+from tests.ledger_conflict_repos import LedgerStageRepos, build_ledger_stage_repos, ledger_stage_repos_name
 from tests.process_helpers import checked_git
 from tests.repo_templates import copy_template, shared_template
 
@@ -48,6 +49,18 @@ def _knowledge_index_without_disk_wait(monkeypatch) -> Callable[[str], sqlite3.C
 @pytest.fixture(scope="session")
 def _flow_repos_template(tmp_path_factory, hermetic_git_config) -> Path:
     return shared_template(tmp_path_factory, "flow-template", build_flow_repos)[0]
+
+
+@pytest.fixture(scope="session")
+def ledger_stage_repos(tmp_path_factory, hermetic_git_config) -> LedgerStageRepos:
+    def copy_of_built_repos(tmp_path: Path, path: str, base: bytes, ours: bytes, theirs: bytes) -> Path:
+        name = ledger_stage_repos_name(path, base, ours, theirs)
+        template, _ = shared_template(
+            tmp_path_factory, name, lambda root: build_ledger_stage_repos(root, path, base, ours, theirs)
+        )
+        return copy_template(template, tmp_path) / "work"
+
+    return copy_of_built_repos
 
 
 @pytest.fixture

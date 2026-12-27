@@ -183,7 +183,8 @@ def _report_payload(payload: dict[str, object], as_json: bool) -> None:
         return
     for slot in cast("list[dict[str, object]]", payload["slots"]):
         entry = slot["entry_id"]
-        print(f"{slot['slot_id']}: {slot['state']}" + (f" ({entry})" if entry else ""))
+        waiting = f" since {slot['waiting_since']}: {slot['reason']}" if slot.get("waiting_since") else ""
+        print(f"{slot['slot_id']}: {slot['state']}" + (f" ({entry})" if entry else "") + waiting)
     for entry in cast("list[dict[str, object]]", payload["queue"]):
         print(f"queued {entry['entry_id']}: {entry['reason']}")
     if payload.get("all_idle") is True:

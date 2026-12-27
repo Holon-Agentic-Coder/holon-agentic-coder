@@ -48,9 +48,9 @@ from tests.ledger_conflict_repos import (
     EXECUTIONS_FRAGMENT,
     FLOW_BRANCH,
     LEDGER,
+    LedgerStageRepos,
     blob_bytes,
     build_flow_repos,
-    build_ledger_stage_repos,
     build_promoted_fragment_repos,
     commit_on,
     ledger_tip_state,
@@ -156,9 +156,9 @@ def index_and_file(work: Path, path: str) -> tuple[str, bytes]:
     return _git(work, "ls-files", "-s"), (work / path).read_bytes()
 
 
-def run_route(tmp_path: Path, route_name: str, case: Case) -> RouteRun:
+def run_route(repos: LedgerStageRepos, tmp_path: Path, route_name: str, case: Case) -> RouteRun:
     tmp_path.mkdir(parents=True, exist_ok=True)
-    work = build_ledger_stage_repos(tmp_path, case.path, case.base, case.ours, case.theirs)
+    work = repos(tmp_path, case.path, case.base, case.ours, case.theirs)
     route = ROUTES[route_name]
     if route.prepare is not None:
         route.prepare(work)
@@ -211,10 +211,10 @@ KEPT: dict[str, tuple[Case, bytes]] = {
 @pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("name", KEPT)
-def test_every_route_keeps_each_row_once_and_in_order(tmp_path, name, route, path):
+def test_every_route_keeps_each_row_once_and_in_order(ledger_stage_repos, tmp_path, name, route, path):
     case, expected = KEPT[name]
 
-    run = run_route(tmp_path, route, replace(case, path=path))
+    run = run_route(ledger_stage_repos, tmp_path, route, replace(case, path=path))
 
     assert run.merged.data == expected, run.merged.refusal
 
@@ -250,19 +250,19 @@ REFUSED: dict[str, Case] = {
 @pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("name", REFUSED)
-def test_every_route_refuses_naming_the_file_and_changes_nothing(tmp_path, name, route, path):
+def test_every_route_refuses_naming_the_file_and_changes_nothing(ledger_stage_repos, tmp_path, name, route, path):
     case = replace(REFUSED[name], path=path)
 
-    run = run_route(tmp_path, route, case)
+    run = run_route(ledger_stage_repos, tmp_path, route, case)
 
     assert_refused_and_nothing_changed(run, route, case)
 
 
 @pytest.mark.parametrize("route", ROUTES)
-def test_a_rewritten_row_is_never_kept_twice(tmp_path, route):
+def test_a_rewritten_row_is_never_kept_twice(ledger_stage_repos, tmp_path, route):
     case = replace(REFUSED["base-row-changed"], path=LEDGER)
 
-    run = run_route(tmp_path, route, case)
+    run = run_route(ledger_stage_repos, tmp_path, route, case)
 
     assert run.merged.data is None
     if ROUTES[route].leaves_merge_to_caller:
@@ -272,9 +272,9 @@ def test_a_rewritten_row_is_never_kept_twice(tmp_path, route):
         assert len(execution_ids) == len(set(execution_ids))
 
 
-def test_the_integration_merge_aborts_on_a_refused_canonical_ledger(tmp_path):
+def test_the_integration_merge_aborts_on_a_refused_canonical_ledger(ledger_stage_repos, tmp_path):
     case = replace(REFUSED["half-written-last-row-theirs"], path=LEDGER)
-    work = build_ledger_stage_repos(tmp_path, case.path, case.base, case.ours, case.theirs)
+    work = ledger_stage_repos(tmp_path, case.path, case.base, case.ours, case.theirs)
     head = _git(work, "rev-parse", "HEAD")
 
     reason, conflicts = _merge_in_worktree(str(work), "origin/main", "integration merge")
@@ -287,9 +287,11 @@ def test_the_integration_merge_aborts_on_a_refused_canonical_ledger(tmp_path):
 
 @pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
 @pytest.mark.parametrize("name", ["undecodable-ours", "undecodable-theirs"])
-def test_an_undecodable_ledger_blocks_the_target_sync_before_the_code_resolver(tmp_path, name, path):
+def test_an_undecodable_ledger_blocks_the_target_sync_before_the_code_resolver(
+    ledger_stage_repos, tmp_path, name, path
+):
     case = replace(REFUSED[name], path=path)
-    work = build_ledger_stage_repos(tmp_path, case.path, case.base, case.ours, case.theirs)
+    work = ledger_stage_repos(tmp_path, case.path, case.base, case.ours, case.theirs)
     resolver = _CodeResolverMustNotRun()
     request = SyncRequest(
         str(work), FLOW_BRANCH, "main", "execute", SyncBoundary.STAGE_START, str(work / LEDGER), EXECUTION_ID
@@ -333,9 +335,9 @@ def test_a_path_outside_the_ledger_allow_list_is_not_a_ledger(path):
     assert not is_ledger_path(path)
 
 
-def test_an_undecodable_source_file_is_still_a_code_conflict(tmp_path):
+def test_an_undecodable_source_file_is_still_a_code_conflict(ledger_stage_repos, tmp_path):
     source = "src/table.py"
-    work = build_ledger_stage_repos(tmp_path, source, b"x = 1\n", b"x = '\xff'\n", b"x = 3\n")
+    work = ledger_stage_repos(tmp_path, source, b"x = 1\n", b"x = '\xff'\n", b"x = 3\n")
     _start_merge(work)
 
     assert classify_merge_conflicts(str(work), [source]) == [(source, ConflictClass.CODE)]
@@ -386,10 +388,10 @@ def test_an_unmarked_ledger_only_the_upstream_probe_reported_keeps_its_bytes(tmp
 
 
 @pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
-def test_a_pre_push_sync_keeps_both_sides_in_order_and_passes_the_append_only_check(tmp_path, path):
+def test_a_pre_push_sync_keeps_both_sides_in_order_and_passes_the_append_only_check(ledger_stage_repos, tmp_path, path):
     case = Case(BASE, BASE + A1 + A3, BASE + A2, path)
 
-    run = run_route(tmp_path, "pre-push", case)
+    run = run_route(ledger_stage_repos, tmp_path, "pre-push", case)
 
     assert run.merged.data is not None, run.merged.refusal
     merged_rows = run.merged.data.splitlines()
@@ -412,10 +414,10 @@ COMMITTING_ROUTES = ("pre-push", "plan-tip", "codemod")
 @pytest.mark.parametrize("route_name", COMMITTING_ROUTES)
 @pytest.mark.parametrize("target_rows", UNSORTED_TARGET_ROWS.values(), ids=UNSORTED_TARGET_ROWS)
 def test_a_merge_never_moves_unsorted_target_rows_and_the_next_merge_is_not_refused(
-    tmp_path, target_rows, route_name, path
+    ledger_stage_repos, tmp_path, target_rows, route_name, path
 ):
     case = Case(BASE, BASE + A1 + A3, BASE + target_rows, path)
-    run = run_route(tmp_path, route_name, case)
+    run = run_route(ledger_stage_repos, tmp_path, route_name, case)
     assert run.merged.data is not None, run.merged.refusal
     target_then = case.theirs + A2
     commit_on(run.work, "main", {path: target_then}, "target appends a row")
@@ -443,9 +445,13 @@ ROWS_OF_TWO_FLOWS = {
 
 @pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
 @pytest.mark.parametrize("rows", ROWS_OF_TWO_FLOWS.values(), ids=ROWS_OF_TWO_FLOWS)
-def test_a_ledger_one_flow_merged_and_landed_is_merged_by_the_pre_push_sync_of_the_next_flow(tmp_path, rows, path):
+def test_a_ledger_one_flow_merged_and_landed_is_merged_by_the_pre_push_sync_of_the_next_flow(
+    ledger_stage_repos, tmp_path, rows, path
+):
     base, first_flow_row, target_row, second_flow_row = rows
-    first = run_route(tmp_path, "pre-push", Case(base, base + first_flow_row, base + target_row, path))
+    first = run_route(
+        ledger_stage_repos, tmp_path, "pre-push", Case(base, base + first_flow_row, base + target_row, path)
+    )
     landed = base + first_flow_row + target_row
     assert first.merged.data == landed, first.merged.refusal
     work = first.work
@@ -462,8 +468,10 @@ def test_a_ledger_one_flow_merged_and_landed_is_merged_by_the_pre_push_sync_of_t
     assert _rows_moved_or_changed_since(work, f"origin/{SECOND_FLOW}") == []
 
 
-def test_a_pre_push_sync_merges_in_its_own_repository_when_git_dir_names_another(tmp_path, monkeypatch):
-    work = build_ledger_stage_repos(tmp_path, LEDGER, BASE, BASE + A1, BASE + A2)
+def test_a_pre_push_sync_merges_in_its_own_repository_when_git_dir_names_another(
+    ledger_stage_repos, tmp_path, monkeypatch
+):
+    work = ledger_stage_repos(tmp_path, LEDGER, BASE, BASE + A1, BASE + A2)
     elsewhere = tmp_path / "elsewhere.git"
     _git(tmp_path, "init", "-q", "--bare", str(elsewhere))
     monkeypatch.setenv("GIT_DIR", str(elsewhere))
@@ -476,8 +484,8 @@ def test_a_pre_push_sync_merges_in_its_own_repository_when_git_dir_names_another
     assert _git(elsewhere, "count-objects").startswith("0 objects")
 
 
-def test_a_pre_push_sync_of_a_trusted_work_tree_writes_no_git_config(tmp_path, monkeypatch):
-    work = build_ledger_stage_repos(tmp_path, LEDGER, BASE, BASE + A1, BASE + A2)
+def test_a_pre_push_sync_of_a_trusted_work_tree_writes_no_git_config(ledger_stage_repos, tmp_path, monkeypatch):
+    work = ledger_stage_repos(tmp_path, LEDGER, BASE, BASE + A1, BASE + A2)
     configs = [work / ".git" / "config", isolate_git_global_config(monkeypatch, tmp_path / "git-global")]
     executor._configure_executor_identity(str(work))
     monkeypatch.setattr(seams, "_FALLBACK_SAFE_DIRECTORIES", {str(work.resolve())})
@@ -513,8 +521,10 @@ def test_a_fragment_deleted_on_the_target_is_refused_on_the_executor_routes(tmp_
     assert blob_bytes(work, f"HEAD:{EXECUTIONS_FRAGMENT}") == BASE + A1
 
 
-def test_the_role_merges_a_ledger_of_a_work_tree_another_user_owns_and_writes_no_git_config(tmp_path, monkeypatch):
-    work = build_ledger_stage_repos(tmp_path, LEDGER, BASE, BASE + A1, BASE + A2)
+def test_the_role_merges_a_ledger_of_a_work_tree_another_user_owns_and_writes_no_git_config(
+    ledger_stage_repos, tmp_path, monkeypatch
+):
+    work = ledger_stage_repos(tmp_path, LEDGER, BASE, BASE + A1, BASE + A2)
     _start_merge(work)
     configs = [work / ".git" / "config", isolate_git_global_config(monkeypatch, tmp_path / "git-global")]
     before = [config.read_bytes() for config in configs]

@@ -29,6 +29,7 @@ from sandbox_executor.test_slots import SlotSettings
 logger = logging.getLogger(__name__)
 
 _KILL_GRACE_SECONDS = 10.0
+_RESULT_GRACE_SECONDS = 10.0
 _UNMEASURED_EXIT_CODE = 1
 _NO_MEASUREMENT_REASON = "the background suite run ended without a measurement"
 _NO_RECORD_REASON = "the background suite record could not be written"
@@ -180,8 +181,13 @@ class BackgroundTestMeasurement:
         return self._settle(self._measurement, self._suite.clock() - waiting_since)
 
     def finished_result(self) -> BackgroundResult | None:
-        if self._result is None and self._thread is not None and not self._thread.is_alive():
-            return self._settle(self._measurement, 0.0)
+        if self._result is None and self._thread is not None:
+            if self._process.ended():
+                # why: the thread still reads the output and frees its slot after the suite ended, and a result lost
+                # why: here blocks the resume, which finds a started run without a recorded one
+                self._thread.join(_RESULT_GRACE_SECONDS)
+            if not self._thread.is_alive():
+                return self._settle(self._measurement, 0.0)
         return self._result
 
     def _settle(self, measurement: Any, waited_seconds: float) -> BackgroundResult:

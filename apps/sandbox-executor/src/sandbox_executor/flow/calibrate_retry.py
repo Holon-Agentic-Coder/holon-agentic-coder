@@ -17,7 +17,7 @@ from sandbox_executor.calibration import CalibrationFormatError, CalibrationSelf
 from sandbox_executor.ledger import LedgerRewriteError
 from sandbox_executor.preflight import PreflightStatus
 from sandbox_executor.preflight_output import matching_statuses
-from sandbox_executor.provider_limits import limit_stop_in_error_text
+from sandbox_executor.provider_limits import limit_stop_of_turn
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_failure import FailureCause, ReviewerFailure, quota_wait_seconds, wait_ceiling
 
@@ -51,6 +51,9 @@ class CalibrateFailure:
     cause: str
     wait_seconds: float | None = None
     quota_exhausted: bool = False
+    account_wide: bool = False
+    reset_at: datetime | None = None
+    unknown_zone: str | None = None
 
 
 # why: Stage 5 fails closed rather than writing a stub fallback report that reports success (incident PR #249)
@@ -60,6 +63,13 @@ class CalibrationRetriesExhausted(Exception):
         self.causes = list(causes)
         last = self.causes[-1] if self.causes else "unknown"
         super().__init__(f"{attempts} attempt(s) failed; last: {last}")
+
+
+class _CalibrateAccountLimitError(Exception):
+    def __init__(self, failure: CalibrateFailure, original: Exception) -> None:
+        self.failure = failure
+        self.original = original
+        super().__init__(failure.cause)
 
 
 def redacted_cause(exc: BaseException) -> str:
@@ -73,6 +83,31 @@ def _kind_by_type(exc: Exception) -> RetryKind | None:
     return RetryKind.TRANSIENT if isinstance(exc, _TRANSIENT_TYPES) else None
 
 
+def _classify_limit_stop(limit_stop: Any, cause: str, now: datetime, ceiling: float) -> CalibrateFailure:
+    reset_at = limit_stop.reset_at
+    if limit_stop.account_wide:
+        # why: account limits in calibration use HOLON_LIMIT_WAIT_MAX_SECONDS, never the shorter reviewer ceiling.
+        return CalibrateFailure(
+            RetryKind.QUOTA,
+            cause,
+            quota_exhausted=True,
+            account_wide=True,
+            reset_at=reset_at,
+            unknown_zone=limit_stop.unknown_zone,
+        )
+    wait = (reset_at - now).total_seconds() if reset_at else None
+    seconds = quota_wait_seconds(ReviewerFailure(FailureCause.QUOTA, cause, reset_at, wait), ceiling)
+    kind = RetryKind.PERMANENT if seconds is None else RetryKind.QUOTA
+    return CalibrateFailure(
+        kind,
+        cause,
+        wait_seconds=seconds,
+        quota_exhausted=True,
+        reset_at=reset_at,
+        unknown_zone=limit_stop.unknown_zone,
+    )
+
+
 def classify_calibrate_error(exc: Exception, now: datetime, ceiling: float) -> CalibrateFailure:
     cause = redacted_cause(exc)
     kind = _kind_by_type(exc)
@@ -81,14 +116,11 @@ def classify_calibrate_error(exc: Exception, now: datetime, ceiling: float) -> C
     text = str(exc)
     if matching_statuses(text) & _AUTH_STATUSES:
         return CalibrateFailure(RetryKind.PERMANENT, cause)
-    limit_stop = limit_stop_in_error_text(text, now)
+    # why: an exception text is judged as a failed turn's error output, so a quoted limit sentence or a branch name
+    # why: that names a limit decides nothing.
+    limit_stop = limit_stop_of_turn(1, text, "", now)
     if limit_stop is not None:
-        reset_at = limit_stop.reset_at
-        wait = (reset_at - now).total_seconds() if reset_at else None
-        seconds = quota_wait_seconds(ReviewerFailure(FailureCause.QUOTA, cause, reset_at, wait), ceiling)
-        if seconds is None:
-            return CalibrateFailure(RetryKind.PERMANENT, cause, quota_exhausted=True)
-        return CalibrateFailure(RetryKind.QUOTA, cause, wait_seconds=seconds, quota_exhausted=True)
+        return _classify_limit_stop(limit_stop, cause, now, ceiling)
     if detect_api_error(text) or _OVERLOADED_RE.search(text):
         return CalibrateFailure(RetryKind.TRANSIENT, cause)
     return CalibrateFailure(RetryKind.PERMANENT, cause)
@@ -128,6 +160,8 @@ class _RetryState:
 
     def record(self, exc: Exception) -> float:
         failure = classify_calibrate_error(exc, datetime.now(UTC), self.ceiling)
+        if failure.account_wide:
+            raise _CalibrateAccountLimitError(failure, exc) from exc
         self.causes.append(failure.cause)
         attempt = len(self.causes)
         replacement = self._step_down(failure)

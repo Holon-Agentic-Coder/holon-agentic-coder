@@ -105,8 +105,8 @@ def test_an_attempt_row_omits_only_the_optional_token_delta_field() -> None:
     assert set(STAGE_ATTEMPT_SCHEMA) - set(_attempt().to_row()) == {TOKEN_DELTA_FIELD}
 
 
-def test_clean_exit_classes_cover_ok_and_ready_but_not_halted_or_parked() -> None:
-    assert frozenset({"ok", "ready"}) == CLEAN_EXIT_CLASSES
+def test_clean_exit_classes_cover_ok_and_finished_flows_but_not_halted_or_parked() -> None:
+    assert frozenset({"ok", "ready", "awaiting_independent_check"}) == CLEAN_EXIT_CLASSES
     assert "halted" not in CLEAN_EXIT_CLASSES
     assert "parked" not in CLEAN_EXIT_CLASSES
 

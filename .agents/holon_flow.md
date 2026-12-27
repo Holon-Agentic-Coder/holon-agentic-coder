@@ -77,8 +77,8 @@ The Holon Flow pipeline executes sequentially through five distinct lifecycle st
 - **Human-Only PR Merging Invariant**:
   > **REVIEW APPROVED**: When the review loop achieves consensus approval (all reviewers approved with zero findings,
   > mergeable PR, and green head-verified CI or local tests), Stage 4 completes with `StageStatus.APPROVED`
-  > (`halted_for_human=False`, `[REVIEW APPROVED]`) and advances to Stage 5 calibration before leaving the PR ready for
-  > maintainer merge. Autonomous merging to `main` is strictly prohibited; `StageStatus.HALTED_FOR_HUMAN`
+  > (`halted_for_human=False`, `[REVIEW APPROVED]`) and advances to Stage 5 calibration before leaving the PR for the
+  > independent acceptance check. Autonomous merging to `main` is strictly prohibited; `StageStatus.HALTED_FOR_HUMAN`
   > (`[SAFETY HALT]`) is reserved for dry-run halts and manual-intervention boundaries.
 - **No Bypass**: Stage 4 cannot be skipped; every execution goes through the review loop.
 
@@ -183,8 +183,9 @@ The pipeline provides crash resilience and state preservation via atomic checkpo
 
 1. **Human-Only Merging**:
    - The flow runner will never execute `git merge` into `main`.
-   - On consensus approval, the pipeline outputs `[REVIEW APPROVED]` and leaves the PR ready for maintainer merge
-     (`[SAFETY HALT]` applies only to dry-run or safety halts).
+   - On consensus approval, the pipeline outputs `[REVIEW APPROVED]` and leaves the PR a draft until the independent
+     acceptance check has passed (exit code 4: finished, waits for that check) (`[SAFETY HALT]` applies only to dry-run
+     or safety halts).
 2. **Rebase Collisions**:
    - If upstream changes conflict during execution branch rebase, the pipeline halts with `FAILED` in the execute stage
      and saves checkpoint state.

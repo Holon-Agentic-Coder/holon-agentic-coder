@@ -185,7 +185,7 @@ class SlotOrchestrator:
         slot_pass = SlotPass(rows, self._running, state.idle, state.skipped, state.launched, state.refused, held_cards)
         record_slot_pass(self._ledger, self._seams.idle_time, slot_pass, now)
         return build_status_payload(
-            slots=status_slots(rows, self._running, self._draining, self._state_dir),
+            slots=status_slots(rows, self._running, self._draining, self._state_dir, self._flow_state_dir),
             queue=(*status_queue(state.remaining, state.skipped), *self._resumes.waiting_rows()),
             launch_refusals=self._launch_refusals.split_held(open_q, cards_by_id, now)[1],
         )

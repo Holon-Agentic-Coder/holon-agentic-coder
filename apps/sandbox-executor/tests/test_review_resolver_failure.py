@@ -490,7 +490,7 @@ def test_before_push_is_not_called_when_no_push_follows(tmp_path: Path, dispatch
 
 
 def test_failed_host_push_names_the_operation_branch_and_remote_without_credentials(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, host_push_waits: list[float]
 ) -> None:
     secret_url = "https://x-access-token:SECRET@github.com/acme/widgets.git"
     stderr = f"fatal: unable to access '{secret_url}/': The requested URL returned error: 403"
@@ -513,6 +513,7 @@ def test_failed_host_push_names_the_operation_branch_and_remote_without_credenti
     assert outcome.error is not None
     assert outcome.error.startswith("Resolver push failed: host push of 'feature' through remote 'origin' failed: ")
     assert "SECRET" not in outcome.error
+    assert host_push_waits == [1.0, 2.0]
 
 
 @pytest.mark.parametrize("reason", [None, "", "unspecified"])
@@ -558,8 +559,9 @@ def test_a_resolver_turn_on_a_session_limit_fails_and_names_the_usage_limit(tmp_
     from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError
 
     with pytest.raises(ResolverTurnError, match="quota: account-wide") as caught:
-        _resolver_turn(tmp_path, 1, stderr="You've hit your session limit")
+        _resolver_turn(tmp_path, 1, stderr=SESSION_LIMIT)
 
+    assert "usage limit reached" in str(caught.value)
     assert "session limit" in caught.value.output_tail
 
 

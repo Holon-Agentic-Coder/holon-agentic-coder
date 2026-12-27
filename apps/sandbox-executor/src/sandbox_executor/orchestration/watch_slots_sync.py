@@ -120,13 +120,13 @@ class PushWakeListener:
         self._state_changed = threading.Condition()
         self._wake_pending = False
         self._reading = False
-        self._reader: threading.Thread | None = None
 
     def wait(self, seconds: float, sleep: Callable[[float], None]) -> bool:
-        # why: a reader starts only after the previous one has ended, so two readers never run at once
-        if self._reader is None or not self._reader.is_alive():
-            self._start_reader()
         with self._state_changed:
+            # why: a thread stays alive for a moment after its reader noted its end, so only that note tells whether a
+            # why: reader still runs; two readers never run at once
+            if not self._reading:
+                self._start_reader()
             self._state_changed.wait_for(lambda: self._wake_pending or not self._reading, timeout=seconds)
             woken, reading = self._wake_pending, self._reading
             self._wake_pending = False
@@ -135,10 +135,9 @@ class PushWakeListener:
         return woken
 
     def _start_reader(self) -> None:
-        with self._state_changed:
-            self._reading = True
-        self._reader = threading.Thread(target=self._read_hub_events, name=READER_THREAD_NAME, daemon=True)
-        self._reader.start()
+        threading.Thread(target=self._read_hub_events, name=READER_THREAD_NAME, daemon=True).start()
+        # why: the caller holds the lock the reader needs to note its end, so this note never overwrites that one
+        self._reading = True
 
     def _read_hub_events(self) -> None:
         try:

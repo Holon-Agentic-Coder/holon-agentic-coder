@@ -35,6 +35,28 @@ def diagnosis_entries(diagnosis: Diagnosis | None) -> list[dict[str, Any]]:
     return [entry for source, rerun in reruns if (entry := rerun_entry(source, rerun)) is not None]
 
 
+def with_failure_verdict(
+    entries: Sequence[Mapping[str, Any]],
+    *,
+    cleared: Sequence[str] = (),
+    refused: Sequence[str] = (),
+) -> tuple[dict[str, Any], ...]:
+    given = {"cleared_failures": cleared, "refused_failures": refused}
+    listed = {
+        key: sorted({name.strip() for name in names if isinstance(name, str) and name.strip()})
+        for key, names in given.items()
+    }
+    names = {key: value for key, value in listed.items() if value}
+    copied = [dict(entry) for entry in entries]
+    if not names:
+        return tuple(copied)
+    # why: a verdict reached before any re-run started no process, so its names travel on an entry that is no run.
+    if not copied:
+        return (names,)
+    copied[-1].update(names)
+    return tuple(copied)
+
+
 def mode_and_seconds(measurement: TestMeasurement) -> str:
     seconds = "not measured" if measurement.seconds is None else f"{measurement.seconds:.{_SECONDS_DECIMALS}f}"
     return f"test_mode={measurement.mode}; test_seconds={seconds}"

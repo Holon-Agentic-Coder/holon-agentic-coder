@@ -12,6 +12,7 @@ from scripts.ci_bookkeeping_gate import BOOKKEEPING_ROOTS, RESULT_AFFECTING_LABE
 from scripts.ci_bookkeeping_gate_job import GATE_SKIP_STEP
 from scripts.ci_main_push_gate import GATED_WORKFLOWS, MAIN_PUSH_RUN_RULES, MAIN_PUSH_SKIP_RULES
 from scripts.ci_merge_push_gate import MERGE_PUSH_RUN_RULES, MERGE_PUSH_SKIP_RULES
+from scripts.ci_timing_shards import UBUNTU_SHARDS
 from tests.test_workflow_triggers import parse_triggers
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -21,6 +22,8 @@ ACTION_FILE = REPO_ROOT / ".github" / "actions" / "bookkeeping-gate" / "action.y
 README = WORKFLOWS / "README.md"
 
 GATE_STEP = "Bookkeeping gate"
+SHARED_DECISION_STEP = "Bookkeeping gate decision"
+SHARED_DECISION = "needs.gate.outputs.ubuntu-skip == 'true'"
 GUARD = "steps.bookkeeping.outputs.skip != 'true'"
 SKIP_ONLY = "steps.bookkeeping.outputs.skip == 'true'"
 PRETTIER_STEP = "Install Prettier"
@@ -35,6 +38,7 @@ MACOS_GATED = tuple(MACOS_JOB_KEYS)
 MACOS_JOB_RUNNERS = {"make.yml": "[ubuntu-latest, macos-latest]", "test-unit.yml": "[macos-latest]"}
 GATE_JOB_KEY = "gate"
 GATE_JOB_NAME = "macOS gate"
+UBUNTU_GATE_STEP = "Bookkeeping gate (ubuntu shards)"
 GATE_OUTPUT = "${{ steps.legs_skipped.outcome == 'success' }}"
 MACOS_GATE_STEP = "macOS gate decision"
 MACOS_LEG_SKIPPED = "matrix.os == 'macos-latest' && needs.gate.outputs.skip == 'true'"
@@ -60,6 +64,7 @@ class Wiring:
     matrix: bool
     shown_name: str = ""
     os_input: str = "${{ matrix.os }}"
+    decided_by_gate_job: bool = False
 
 
 WIRING: dict[str, tuple[Wiring, ...]] = {
@@ -76,7 +81,8 @@ WIRING: dict[str, tuple[Wiring, ...]] = {
             "unit-shard",
             True,
             shown_name="unit-shard (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})",
-            os_input="shard ${{ matrix.shard }} of ${{ matrix.shards }}",
+            os_input=f"shard 1 of {UBUNTU_SHARDS}",
+            decided_by_gate_job=True,
         ),
     ),
     "test-stress.yml": (
@@ -178,8 +184,8 @@ def steps_of(workflow: str, job_key: str = "") -> list[Step]:
 
 
 def gate_index(steps: list[Step]) -> int:
-    indexes = [index for index, step in enumerate(steps) if ACTION_PATH in step.text]
-    assert len(indexes) == 1, "exactly one step uses the bookkeeping gate action"
+    indexes = [index for index, step in enumerate(steps) if "\n        id: bookkeeping\n" in step.text]
+    assert len(indexes) == 1, "exactly one step holds the bookkeeping gate decision"
     return indexes[0]
 
 
@@ -302,18 +308,21 @@ def test_gate_is_the_first_step_after_the_checkout(workflow: str, wiring: Wiring
     index = gate_index(steps)
     gate = steps[index]
 
-    assert gate.name == GATE_STEP
+    assert gate.name == (SHARED_DECISION_STEP if wiring.decided_by_gate_job else GATE_STEP)
     assert gate.condition == ""
-    assert "        id: bookkeeping\n" in gate.text
-    assert f"        uses: {ACTION_PATH}\n" in gate.text
+    asking = [step.name for step in steps if ACTION_PATH in step.text]
+    assert asking == ([] if wiring.decided_by_gate_job else [GATE_STEP])
     assert steps[index - 1].name == "Checkout repository"
     assert all(step.name in BEFORE_THE_GATE for step in steps[:index])
 
 
 @EACH_JOB
 def test_gate_is_told_the_job_name_and_the_runner_label(workflow: str, wiring: Wiring) -> None:
-    steps = steps_of(workflow, wiring.job_key)
-    gate = steps[gate_index(steps)]
+    if wiring.decided_by_gate_job:
+        gate = {step.name: step for step in steps_of(workflow, GATE_JOB_KEY)}[UBUNTU_GATE_STEP]
+    else:
+        steps = steps_of(workflow, wiring.job_key)
+        gate = steps[gate_index(steps)]
 
     assert re.findall(r"^          job-name: (.+)$", gate.text, flags=re.MULTILINE) == [wiring.job_name]
     assert (f"          os: {wiring.os_input}" in gate.text.splitlines()) is wiring.matrix
@@ -566,7 +575,7 @@ def test_macos_gate_job_runs_on_ubuntu_and_ends_with_the_marker_step(workflow: s
 @MACOS_GATED_WORKFLOWS
 def test_macos_gate_job_asks_the_bookkeeping_gate_once_per_macos_leg(workflow: str) -> None:
     steps = steps_of(workflow, GATE_JOB_KEY)
-    gates = [step for step in steps if ACTION_PATH in step.text]
+    gates = [step for step in steps if ACTION_PATH in step.text and step.name != UBUNTU_GATE_STEP]
     marker = steps[-1]
 
     assert [step.name for step in gates] == [f"{GATE_STEP} ({leg})" for _, leg, _ in GATE_LEGS[workflow]]
@@ -576,6 +585,25 @@ def test_macos_gate_job_asks_the_bookkeeping_gate_once_per_macos_leg(workflow: s
         assert f"          job-name: {job_name}\n          os: {leg}" in gate.text
         assert f"steps.{step_id}.outputs.skip == 'true'" in marker.condition
     assert "always()" not in marker.text and "!= 'true'" not in marker.condition
+
+
+def test_one_answer_of_the_gate_job_decides_every_ubuntu_shard() -> None:
+    text = (WORKFLOWS / "test-unit.yml").read_text(encoding="utf-8")
+    gate_steps = steps_of("test-unit.yml", GATE_JOB_KEY)
+    asked = {step.name: step for step in gate_steps}[UBUNTU_GATE_STEP]
+    shard_lines = job_lines(text, "unit-shard")
+    shard_steps = steps_of("test-unit.yml", "unit-shard")
+    decision = shard_steps[gate_index(shard_steps)]
+
+    assert len(re.findall(r"^          job-name: unit-shard$", text, flags=re.MULTILINE)) == 1
+    assert asked.condition == ""
+    assert "        id: bookkeeping_ubuntu\n" in asked.text
+    assert "      ubuntu-skip: ${{ steps.bookkeeping_ubuntu.outputs.skip }}" in job_lines(text, GATE_JOB_KEY)
+    assert "bookkeeping_ubuntu" not in gate_steps[-1].condition
+    assert "    needs: gate" in shard_lines
+    assert [line for line in shard_lines if line.startswith("    if:")] == [NOT_CANCELLED]
+    assert f"          SHARDS_SKIPPED: ${{{{ {SHARED_DECISION} }}}}\n" in decision.text
+    assert decision.text.rstrip().endswith('run: echo "skip=${SHARDS_SKIPPED}" >> "$GITHUB_OUTPUT"')
 
 
 @MACOS_GATED_WORKFLOWS

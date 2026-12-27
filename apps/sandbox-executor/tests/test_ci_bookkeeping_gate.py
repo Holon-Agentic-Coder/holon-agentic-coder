@@ -47,6 +47,7 @@ from tests.ci_bookkeeping_fakes import (
     merge_scene,
     pull,
 )
+from tests.test_ci_bookkeeping_wiring import steps_of
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
@@ -729,12 +730,12 @@ def sharded_merge_scene(*base_jobs: dict[str, object]) -> FakeGitHub:
     return fake
 
 
-def decide_merged_shard(fake: FakeGitHub) -> Decision:
+def decide_merged_shard(fake: FakeGitHub, os_name: str = "shard 1 of 3") -> Decision:
     shard = context(
         before=PREVIOUS_HEAD_SHA,
         head_sha=NEW_HEAD_SHA,
         job_name="unit-shard",
-        os_name="shard 1 of 3",
+        os_name=os_name,
         base_ref="main",
     )
     return safe_decide(shard, fake.client)
@@ -799,6 +800,30 @@ def test_a_merge_push_runs_a_shard_when_the_previous_head_roll_up_failed() -> No
     decision = decide_merged_shard(fake)
 
     assert (decision.skip, decision.rule) == (False, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL)
+
+
+def test_the_answer_for_a_shard_changes_when_the_base_run_finishes_so_a_run_asks_only_once() -> None:
+    fake = sharded_merge_scene(SHARD_1, SHARD_2, {**SHARD_3, "status": "in_progress", "conclusion": None})
+    while_running = decide_merged_shard(fake)
+    fake.jobs[1000 + BASE_PUSH_RUN] = [SHARD_1, SHARD_2, SHARD_3, job(UNIT_JOB)]
+    after_the_end = decide_merged_shard(fake)
+    asking = [
+        (job_key, step.name)
+        for job_key in ("unit", "unit-shard", "unit-ubuntu", "gate")
+        for step in steps_of("test-unit.yml", job_key)
+        if "          job-name: unit-shard\n" in step.text
+    ]
+
+    assert (while_running.skip, after_the_end.skip) == (False, True)
+    assert asking == [("gate", "Bookkeeping gate (ubuntu shards)")]
+
+
+def test_every_ubuntu_shard_gets_the_same_answer_from_the_gate() -> None:
+    fake = sharded_merge_scene(SHARD_1, SHARD_2, SHARD_3, job(UNIT_JOB))
+
+    decisions = {decide_merged_shard(fake, f"shard {index} of 3") for index in (1, 2, 3)}
+
+    assert len(decisions) == 1
 
 
 def test_base_shards_of_two_runs_never_add_up() -> None:

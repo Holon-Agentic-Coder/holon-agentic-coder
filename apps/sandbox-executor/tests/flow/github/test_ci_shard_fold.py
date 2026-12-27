@@ -112,27 +112,24 @@ class _GitHubCli:
     jobs: list[Row] = field(default_factory=list)
     after_rerun: list[list[Row]] = field(default_factory=list)
     reruns: list[list[str]] = field(default_factory=list)
+    adapter: GitHubAdapter = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.adapter = GitHubAdapter("/repo", {}, run=self, which=lambda _name: "/usr/bin/gh")
 
     def __call__(self, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(argv, 0, self._answer(argv[1:]), "")
-
-    def _answer(self, args: list[str]) -> str:
-        match args:
+        answer = ""
+        match argv[1:]:
             case ["pr", "checks", *_]:
-                return json.dumps(self.polls.pop(0) if len(self.polls) > 1 else self.polls[0])
+                answer = json.dumps(self.polls.pop(0) if len(self.polls) > 1 else self.polls[0])
             case ["run", "rerun", *rerun]:
                 self.reruns.append(rerun)
                 self.polls = list(self.after_rerun)
-                return ""
             case ["run", "view", str(), "--json", "jobs"]:
-                return json.dumps({"jobs": self.jobs})
-        raise AssertionError(f"unexpected gh call: {args}")
-
-    def adapter(self) -> GitHubAdapter:
-        return GitHubAdapter("/repo", {}, run=self, which=lambda _name: "/usr/bin/gh")
-
-    def pr_checks(self) -> list[Row]:
-        return json.loads(self.adapter().gh_result(["pr", "checks", "7", "--json", CI_CHECK_FIELDS]).stdout)
+                answer = json.dumps({"jobs": self.jobs})
+            case unexpected:
+                raise AssertionError(f"unexpected gh call: {unexpected}")
+        return subprocess.CompletedProcess(argv, 0, answer, "")
 
 
 class _Clock:
@@ -152,7 +149,7 @@ def _context(tmp_path: Path) -> FlowContext:
 
 
 def _inputs(cli: _GitHubCli, **overrides: Any) -> CiInspectionInputs:
-    clock, github = _Clock(), cli.adapter()
+    clock, github = _Clock(), cli.adapter
     defaults: dict[str, Any] = {
         "repo_dir": "/repo",
         "review_target": "feature",
@@ -376,7 +373,8 @@ def test_the_head_check_carries_the_conclusion_and_the_job_of_the_red_shard() ->
 @pytest.mark.parametrize("shard_state", ["SUCCESS", "SKIPPED"])
 def test_a_red_roll_up_without_a_red_shard_stays_a_failure(shard_state: str) -> None:
     rows = _rows("SUCCESS", shard_state, "SUCCESS", rollup="FAILURE")
-    assert _GitHubCli([rows]).pr_checks() == rows
+    answer = _GitHubCli([rows]).adapter.gh_result(["pr", "checks", "7", "--json", CI_CHECK_FIELDS])
+    assert json.loads(answer.stdout) == rows
     detail = gh_detail_lookup("/repo", {}, run=_GitHubCli([], [_job(ROLLUP, "failure", ROLLUP_STEPS[0])]))(rows[-1])
     assert detail is not None
     assert (detail["failed_steps"], detail["timing_gate"]) == ([ROLLUP_STEPS[0]], False)
@@ -392,6 +390,15 @@ def test_a_red_shard_never_folds_with_the_roll_up_of_another_run() -> None:
     assert _fold_shard_checks([shard, other_rollup]) == [{**shard, "name": ROLLUP}, other_rollup]
 
 
+def test_a_matrix_cancelled_while_it_waits_for_the_gate_job_folds_as_a_cancelled_shard() -> None:
+    waiting = {
+        **_row(SHARDS[0], "CANCELLED"),
+        "name": "unit-shard (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})",
+    }
+    rollup = _row(ROLLUP, "FAILURE")
+    assert _fold_shard_checks([waiting, rollup]) == [{**waiting, "name": ROLLUP}]
+
+
 def test_a_survival_shard_folds_under_its_own_roll_up() -> None:
     shard = {**_row(SHARDS[0], "FAILURE"), "name": "Workspace survival shard (ubuntu-latest, shard 1 of 2)"}
     rollup = {**_row(ROLLUP, "FAILURE"), "name": "Workspace survival (ubuntu-latest)"}
@@ -402,7 +409,7 @@ def test_a_survival_shard_folds_under_its_own_roll_up() -> None:
 
 def test_a_reader_that_asks_for_no_link_sees_one_check_too() -> None:
     rows = [{key: row[key] for key in ("bucket", "name", "state")} for row in RED_HEAD]
-    answer = _GitHubCli([rows]).adapter().gh(["pr", "checks", "7", "--json", "bucket,name,state"], "/elsewhere")
+    answer = _GitHubCli([rows]).adapter.gh(["pr", "checks", "7", "--json", "bucket,name,state"], "/elsewhere")
     assert json.loads(answer.stdout) == [rows[0], {**rows[1], "name": ROLLUP}, rows[2]]
 
 

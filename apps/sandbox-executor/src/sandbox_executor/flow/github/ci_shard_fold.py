@@ -37,7 +37,9 @@ def _is_red(check: Mapping[str, Any]) -> bool:
 def _pair_key(check: Mapping[str, Any]) -> _PairKey | None:
     name = str(check.get("name") or "")
     for rollup_name, shard_prefix in _ROLLUP_SHARD_PREFIXES.items():
-        if name == rollup_name or name.startswith(shard_prefix):
+        # why: a job cancelled while it waits for the gate job keeps the unfilled matrix expressions in its name
+        unexpanded = f"{shard_prefix.partition('(')[0]}(${{{{"
+        if name == rollup_name or name.startswith((shard_prefix, unexpanded)):
             run_id = check.get("run_id") or parse_run_id(check.get("link"))
             return rollup_name, str(run_id or ""), int(check.get("check_suite_id") or 0)
     return None

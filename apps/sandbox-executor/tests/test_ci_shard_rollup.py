@@ -592,6 +592,21 @@ def test_the_summary_step_of_an_executed_shard_reads_the_files_of_the_unit_test_
     assert _run_summary_step(tmp_path, "false") == ShardSummary(2, 3, False, 2, ("b/test_b.py",), 1, 0, 0, 0, False)
 
 
+@pytest.mark.parametrize(("answer", "skipped"), [("true", True), ("false", False)])
+def test_the_decision_step_hands_the_answer_of_the_gate_job_to_the_summary_step(
+    tmp_path: Path, answer: str, skipped: bool
+) -> None:
+    step = {step.name: step for step in steps_of("test-unit.yml", "unit-shard")}["Bookkeeping gate decision"]
+    script = step.text.partition("        run: ")[2].splitlines()[0]
+    output = tmp_path / "output"
+
+    result = _run_script(script, tmp_path, {"SHARDS_SKIPPED": answer, "GITHUB_OUTPUT": str(output)})
+
+    assert result.returncode == 0, result.stderr
+    assert output.read_text(encoding="utf-8") == f"skip={answer}\n"
+    assert _run_summary_step(tmp_path, answer).skipped is skipped
+
+
 @pytest.mark.parametrize("bookkeeping_skip", ["false", ""])
 def test_the_summary_step_reports_an_error_when_the_unit_test_step_left_no_files(
     tmp_path: Path, bookkeeping_skip: str

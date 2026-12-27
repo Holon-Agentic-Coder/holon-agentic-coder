@@ -79,12 +79,15 @@ def _partition_head_tracked_paths(
     return tracked_in_head, not_in_head, None
 
 
-def discard_uncommitted_changes(repo_dir: str, reset_target: str, run_cmd: RunCmd) -> str | None:
+def discard_uncommitted_changes(
+    repo_dir: str, reset_target: str, run_cmd: RunCmd, paths: Sequence[str] = ()
+) -> str | None:
     if reset_target and reset_target != "HEAD":
         reset = run_cmd(["git", "reset", "--soft", reset_target], cwd=repo_dir, check=False)
         if reset.returncode != 0:
             return status_failure_detail(reset, "git reset failed")
-    status_res = run_cmd(["git", "status", "--porcelain", "-z", "--untracked-files=all"], cwd=repo_dir, check=False)
+    status_cmd = ["git", "status", "--porcelain", "-z", "--untracked-files=all", *(("--", *paths) if paths else ())]
+    status_res = run_cmd(status_cmd, cwd=repo_dir, check=False)
     if status_res.returncode != 0:
         return status_failure_detail(status_res, "git status failed")
     non_preserved = [p for p in parse_porcelain_z_paths(status_res.stdout or "") if not _is_preserved_path(p)]

@@ -691,8 +691,9 @@ def test_e2e_buildup_runs_a_test_file_that_a_later_patch_renames(
     assert "FAILED tests/test_const.py::test_limit" in drops["F5"].detail
 
 
-def test_e2e_buildup_runs_a_file_that_failed_only_in_the_wider_first_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("wide_test", ["tests/test_wide.py", "tests/test_a_wide.py"], ids=["named", "cut_off"])
+def test_e2e_buildup_runs_a_file_that_only_a_finding_without_a_patch_selects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wide_test: str
 ) -> None:
     repo, base_sha = _init_real_repo(
         tmp_path,
@@ -701,7 +702,7 @@ def test_e2e_buildup_runs_a_file_that_failed_only_in_the_wider_first_run(
             **_BULK_FILES,
             "note.txt": "ok\n",
             "wide.py": "V = 1\n",
-            "tests/test_wide.py": (
+            wide_test: (
                 "from pathlib import Path\nimport wide\n\n"
                 'def test_note():\n    assert wide.V == 1 and Path("note.txt").read_text().strip() == "ok"\n'
             ),
@@ -719,7 +720,39 @@ def test_e2e_buildup_runs_a_file_that_failed_only_in_the_wider_first_run(
     drops = _single_drop_by_finding(coord)
     assert set(drops) == {"F0", "F1", "F2", "F5"}
     assert drops["F0"].reason == "resolver_error"
-    assert "FAILED tests/test_wide.py::test_note" in drops["F5"].detail
+    assert f"FAILED {wide_test}::test_note" in drops["F5"].detail
+
+
+def test_e2e_two_patches_breaking_the_same_test_do_not_take_the_good_patches_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "one.txt": "ok\n",
+        "two.txt": "ok\n",
+        "wide.py": "V = 1\n",
+        "good.py": "G = 1\n",
+        "tests/test_wide.py": (
+            "from pathlib import Path\nimport wide\n\ndef test_notes():\n    assert wide.V >= 1\n"
+            '    assert [Path(n).read_text().strip() for n in ("one.txt", "two.txt")] == ["ok", "ok"]\n'
+        ),
+    }
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, files)
+    buildup_entries = _record_buildup_entries(monkeypatch)
+    edits = {
+        "F1": ("one.txt", "bad\n"),
+        "F2": ("two.txt", "bad\n"),
+        "F3": ("wide.py", "V = 2\n"),
+        "F4": ("good.py", "G = 2\n"),
+    }
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [(fid, rel) for fid, (rel, _content) in edits.items()])
+
+    assert outcome.pushed is True and outcome.error is None
+    assert [len(keys) for keys in buildup_entries] == [4]
+    _assert_only_edits_landed(repo, edits, {"F3", "F4"})
+    drops = _single_drop_by_finding(coord)
+    assert set(drops) == {"F1", "F2"}
+    assert all("FAILED tests/test_wide.py::test_notes" in drop.detail for drop in drops.values())
 
 
 @pytest.mark.parametrize("listing_readable", [True, False], ids=["readable_listing", "unreadable_listing"])

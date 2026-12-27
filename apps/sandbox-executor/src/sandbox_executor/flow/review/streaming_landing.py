@@ -276,10 +276,9 @@ def _measure_lint_and_targeted(
 
 
 class _CombinedTreeVerifier:
-    def __init__(self, target_branch: str, finding_paths_by_key: Mapping[str, tuple[str, ...]]) -> None:
+    def __init__(self, target_branch: str, named: Sequence[str]) -> None:
         self.target_branch = target_branch
-        self.finding_paths_by_key = dict(finding_paths_by_key)
-        self.named = sorted({path for paths in self.finding_paths_by_key.values() for path in paths})
+        self.named = sorted(set(named))
 
     def __call__(self, worktree: str, extra_ids: tuple[str, ...]) -> _ConsolidatedTreeVerdict:
         changed = sorted(local_tests.changed_paths_since_merge_base(worktree, self.target_branch) or ())
@@ -291,9 +290,9 @@ class _CombinedTreeVerifier:
 
 
 def _combined_tree_verifier(context: FlowContext, issues: Sequence[Any]) -> _CombinedVerifier:
-    by_key = {issue.issue_key: tuple(sorted({row.path for row in issue.findings if row.path})) for issue in issues}
+    named = [row.path for issue in issues for row in issue.findings if row.path]
     target_branch = str(context.intent_data.get("target_branch") or "main")
-    return _CombinedTreeVerifier(target_branch, by_key)
+    return _CombinedTreeVerifier(target_branch, named)
 
 
 def _verdict_improved(previous: _ConsolidatedTreeVerdict, candidate: _ConsolidatedTreeVerdict) -> bool:

@@ -231,7 +231,7 @@ class _StreamingCoordinator:
         # why: legacy full-suite verification tests require no single-patch retry when targeted_review_tests is off.
         if single_verify is None and self._cfg.context.targeted_review_tests:
             single_verify = streaming_singles._single_patch_verifier(self._cfg.context, ok)
-        request = _build_consolidation_request(self._cfg, ok, collected_drops, single_verify)
+        request = _build_consolidation_request(self._cfg, ok, collected_drops, single_verify, self._issues)
         result = _consolidate_with_verification(request, self._recorder)
         self.dropped_patches = (*empty_drops, *collected_drops)
         verdict = self._recorder.verdict if self._recorder is not None else None

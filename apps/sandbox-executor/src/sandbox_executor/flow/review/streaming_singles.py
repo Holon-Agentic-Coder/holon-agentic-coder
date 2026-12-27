@@ -208,15 +208,15 @@ def _verify_and_isolate_combined(
         return ctx.expected, (), tuple(drops), _first_failure_message(ctx, None), None
     if final_verdict.lint_passed and final_verdict.tests_passed:
         return _finalize_accepted_commit(ctx, kept, final_snap, drops, final_verdict)
-    surviving, surv_snap, iso_drops, surv_verdict, saw_incomplete = _isolate_combined_culprits(
+    surviving, surv_snap, iso_drops, surv_verdict, needs_buildup = _isolate_combined_culprits(
         iso, kept, final_verdict, round_failed_ids
     )
-    if saw_incomplete and iso.buildup_available:
+    drops.extend(iso_drops)
+    if needs_buildup:
         sha, keys, buildup_drops, err, verdict = _build_up_patches(
-            ctx, kept, baseline.snapshot, baseline.fixed_files, round_failed_ids
+            ctx, surviving, baseline.snapshot, baseline.fixed_files, round_failed_ids
         )
         return sha, keys, (*drops, *buildup_drops), err, verdict
-    drops.extend(iso_drops)
     if not surviving or surv_verdict is None:
         return ctx.expected, (), tuple(drops), _first_failure_message(ctx, None), None
     return _finalize_accepted_commit(ctx, surviving, surv_snap, drops, surv_verdict)
@@ -267,7 +267,7 @@ def _round_fixed_files(ctx: _SingleTryContext, applied_patches: Sequence[tuple[s
     return _fixed_round_selection(
         ctx.worktree,
         applied_patches,
-        ctx.combined_verify.finding_paths_by_key,
+        ctx.combined_verify.named,
         ctx.combined_verify.target_branch,
     )
 

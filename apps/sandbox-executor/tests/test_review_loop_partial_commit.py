@@ -220,6 +220,39 @@ def test_multi_file_resolver_keeps_applied_file_when_open_is_in_other_file(
     assert next(d for d in updated if d.id == "FIND-2").disposition == "open"
 
 
+@pytest.mark.parametrize("staged", [False, True], ids=["untracked", "staged"])
+def test_multi_file_resolver_removes_a_new_shared_file_and_lands_the_separate_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool
+) -> None:
+    repo, base = _init_repo(tmp_path, monkeypatch)
+    (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
+    (repo / "src" / "new.py").write_text("n = 1\nhalf = True\n", encoding="utf-8")
+    if staged:
+        checked_git(repo, "add", "src/new.py")
+    separate = FindingDisposition(
+        id="FIND-3", severity="important", path="src/b.py", line=1, summary="three", disposition="applied"
+    )
+
+    updated, head, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        _BRANCH,
+        1,
+        (*_pair("src/new.py", "src/new.py"), separate),
+        CommitOptions(pre_resolver_head=base),
+        callbacks=_callbacks(),
+    )
+
+    assert err is None and lint_ok and tests_ok and head != base
+    assert checked_git(repo, "diff", "--name-only", base, head) == "src/b.py"
+    assert not (repo / "src" / "new.py").exists()
+    msg = checked_git(repo, "log", "-1", "--format=%B", head)
+    assert "FIND-3" in msg and "FIND-1" not in msg and "FIND-2" not in msg
+    by_id = {d.id: d for d in updated}
+    assert by_id["FIND-3"].commit_sha == head
+    assert by_id["FIND-1"].disposition == "open" and "src/new.py" in (by_id["FIND-1"].evidence or "")
+    assert by_id["FIND-2"].disposition == "open"
+
+
 def test_single_resolver_keeps_applied_file_when_open_is_pathless_ci_finding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

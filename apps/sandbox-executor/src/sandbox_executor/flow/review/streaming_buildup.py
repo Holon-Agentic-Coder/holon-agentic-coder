@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.flow.github.stage5_test_failure import (
-    _UNIT_TEST_MARKER_SELECTION,
     _failed_test_ids_from_output,
     _run_targeted_selection,
     _select_targeted_tests,
@@ -19,7 +18,7 @@ from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_
 from sandbox_executor.flow.review.streaming_landing import (
     _ALREADY_FAILING_REASON,
     _build_subset_snapshot,
-    _collect_test_ids,
+    _collect_unit_test_ids,
     _CombinedVerifier,
     _failed_test_ids,
     _failing_ids_incomplete,
@@ -66,14 +65,13 @@ def _patch_diff_paths(patch_text: str) -> set[str]:
 def _fixed_round_selection(
     worktree: str,
     applied_patches: Sequence[tuple[str, str]],
-    finding_paths_by_key: Mapping[str, tuple[str, ...]],
+    named: Sequence[str],
     target_branch: str,
 ) -> tuple[str, ...]:
     changed = set(local_tests.changed_paths_since_merge_base(worktree, target_branch) or ())
     for _key, patch_text in applied_patches:
         changed.update(_patch_diff_paths(patch_text))
-    named = {path for key, _ in applied_patches for path in finding_paths_by_key.get(key, ())}
-    return tuple(sorted(_select_targeted_tests(worktree, sorted(changed), sorted(named))))
+    return tuple(sorted(_select_targeted_tests(worktree, sorted(changed), named)))
 
 
 def _existing_selection(worktree: str, fixed_files: Sequence[str]) -> tuple[str, ...]:
@@ -91,7 +89,7 @@ def _verify_fixed_selection(worktree: str, fixed_files: Sequence[str]) -> _Conso
 def _complete_failed_ids_for_selection(worktree: str, existing_files: Sequence[str]) -> tuple[frozenset[str], bool]:
     if not existing_files:
         return frozenset(), True
-    col = _collect_test_ids(worktree, existing_files, extra_args=_UNIT_TEST_MARKER_SELECTION)
+    col = _collect_unit_test_ids(worktree, existing_files)
     if col.unattributed_unreadable or col.unreadable_files or col.errored_files or col.collection_error_output:
         return frozenset(), False
     listed_ids = tuple(sorted(col.collected))
@@ -307,24 +305,28 @@ def _isolate_combined_culprits(
     current_snap = ""
     drops: list[_DroppedPatch] = []
     if _failing_ids_incomplete(current) or _has_unreadable_test_failure(current):
+        if iso.buildup_available:
+            return remaining, "", [], None, True
         _drop_all_remaining(iso, remaining, current, drops)
-        return [], "", drops, None, True
+        return [], "", drops, None, False
     extra_ids.update(_failed_test_ids(current))
-    saw_incomplete = False
     for key, _text in reversed(list(accepted)):
         if len(remaining) < 2:
             break
         trial, incomplete = _try_leave_one_out(iso, remaining, key, current, extra_ids)
         if incomplete and iso.buildup_available:
-            return [], "", [], None, True
-        saw_incomplete = saw_incomplete or incomplete
+            return list(accepted), "", [], None, True
         if trial is None:
             continue
         remaining, current, current_snap, step_drops = trial
         drops.extend(step_drops)
         if current.lint_passed and current.tests_passed:
             return remaining, current_snap, drops, current, False
-    if remaining and current.lint_passed and current.tests_passed:
-        return remaining, current_snap, drops, current, False
+    already_failing = (
+        _failure_drop_detail(current, iso.base_failed_ids, iso.base_lint_failed) == _ALREADY_FAILING_REASON
+    )
+    if iso.buildup_available and len(remaining) > 1 and not already_failing:
+        # why: patches that break the same test hide each other here, so only adding them one by one tells them apart.
+        return remaining, "", drops, None, True
     _drop_all_remaining(iso, remaining, current, drops)
-    return [], "", drops, None, saw_incomplete
+    return [], "", drops, None, False

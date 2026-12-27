@@ -8,7 +8,6 @@ from sandbox_executor.entrypoint.review_loop_commit_status import (
     commits_since,
     discard_uncommitted_changes,
     is_ledger_path,
-    status_failure_detail,
 )
 from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition
 from sandbox_executor.touch_set import normalise_touch_path
@@ -105,29 +104,18 @@ def _isolate_multi_file_shared(
     dispositions: tuple[FindingDisposition, ...],
     run_cmd: RunCmd,
 ) -> tuple[tuple[FindingDisposition, ...], bool, str | None]:
-    shared = _shared_applied_open_paths(dispositions)
+    shared = [path for path in _shared_applied_open_paths(dispositions) if not is_ledger_path(path)]
     if not shared:
         return dispositions, True, None
     committed = _committed_paths_since(repo_dir, pre_resolver_head, run_cmd)
-    separable = [path for path in shared if path in committed and not is_ledger_path(path)]
-    inseparable = [
-        path
-        for path in shared
-        if path not in committed and not is_ledger_path(path) and _has_uncommitted_edit(repo_dir, path, run_cmd)
-    ]
-    if separable:
-        restore = run_cmd(["git", "checkout", "HEAD", "--", *separable], cwd=repo_dir, check=False)
-        if restore.returncode != 0:
-            detail = status_failure_detail(restore, "git checkout failed")
-            return dispositions, False, f"Resolver partial-edit isolation failed: {detail}"
-    if not inseparable:
-        return dispositions, True, None
-    reason = f"{PARTIAL_ISOLATION_REASON_PREFIX} edits on shared file(s): {', '.join(inseparable)}"
-    updated = _downgrade_paths(dispositions, set(inseparable), reason)
-    restore = run_cmd(["git", "checkout", "HEAD", "--", *inseparable], cwd=repo_dir, check=False)
-    if restore.returncode != 0:
-        detail = status_failure_detail(restore, "git checkout failed")
-        return updated, False, f"Resolver partial-edit isolation failed: {detail}"
+    inseparable = [path for path in shared if path not in committed and _has_uncommitted_edit(repo_dir, path, run_cmd)]
+    updated = dispositions
+    if inseparable:
+        reason = f"{PARTIAL_ISOLATION_REASON_PREFIX} edits on shared file(s): {', '.join(inseparable)}"
+        updated = _downgrade_paths(dispositions, set(inseparable), reason)
+    err = discard_uncommitted_changes(repo_dir, "HEAD", run_cmd, paths=shared)
+    if err is not None:
+        return updated, False, f"Resolver partial-edit isolation failed: {err}"
     return updated, any(d.disposition == "applied" for d in updated), None
 
 

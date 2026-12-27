@@ -430,20 +430,9 @@ def test_e2e_buildup_four_patches_40_param_failures_lands_three_and_four_skips_s
         tmp_path,
         monkeypatch,
         {
-            "data1.txt": "ok\n",
-            "data2.txt": "ok\n",
-            "mod3.py": "V = 1\n",
-            "mod4.py": "V = 1\n",
+            **_BULK_FILES,
             "tests/test_bulk.py": (
-                "from pathlib import Path\nimport pytest\nimport mod3\nimport mod4\n\n"
-                '@pytest.mark.parametrize("i", range(20))\n'
-                "def test_part1(i):\n"
-                '    msg = f"part1 failure detail {i} " + ("A" * 160)\n'
-                '    assert Path("data1.txt").read_text().strip() == "ok", msg\n\n'
-                '@pytest.mark.parametrize("i", range(20))\n'
-                "def test_part2(i):\n"
-                '    msg = f"part2 failure detail {i} " + ("B" * 160)\n'
-                '    assert Path("data2.txt").read_text().strip() == "ok", msg\n\n'
+                f"import mod3\nimport mod4\n{_BULK_TEST}\n"
                 "def test_mods():\n"
                 "    assert mod3.V >= 1 and mod4.V >= 1\n\n"
                 "@pytest.mark.stress\n"
@@ -453,24 +442,12 @@ def test_e2e_buildup_four_patches_40_param_failures_lands_three_and_four_skips_s
             ),
         },
     )
-    outcome, coord = _run_e2e_streaming(
-        repo,
-        base_sha,
-        {
-            "F1": ("data1.txt", "bad\n"),
-            "F2": ("data2.txt", "bad\n"),
-            "F3": ("mod3.py", "V = 2\n"),
-            "F4": ("mod4.py", "V = 2\n"),
-        },
-        [("F1", "data1.txt"), ("F2", "data2.txt"), ("F3", "mod3.py"), ("F4", "mod4.py")],
-    )
+    specs = [(fid, rel) for fid, (rel, _content) in _BULK_EDITS.items()]
+    outcome, coord = _run_e2e_streaming(repo, base_sha, _BULK_EDITS, specs)
 
     assert outcome.pushed is True and outcome.error is None
     assert not stress_marker.exists()
-    assert (repo / "data1.txt").read_text(encoding="utf-8") == "ok\n"
-    assert (repo / "data2.txt").read_text(encoding="utf-8") == "ok\n"
-    assert (repo / "mod3.py").read_text(encoding="utf-8") == "V = 2\n"
-    assert (repo / "mod4.py").read_text(encoding="utf-8") == "V = 2\n"
+    _assert_only_edits_landed(repo, _BULK_EDITS, {"F3", "F4"})
     dropped_fids = {fid for drop in coord.dropped_patches for fid in drop.finding_ids}
     assert dropped_fids == {"F1", "F2"}
     assert all(drop.reason == "failed_verification" and drop.detail for drop in coord.dropped_patches)
@@ -829,6 +806,29 @@ def test_rule_a_cut_base_run_is_repeated_with_the_fixed_selection(
     _assert_only_edits_landed(repo, edits, {"F1", "F3"})
     drops = _single_drop_by_finding(coord)
     assert set(drops) == {"F5"} and "tests/test_const.py" in drops["F5"].detail
+
+
+def test_buildup_on_a_red_base_reads_ids_beside_a_file_with_only_deselected_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        **_BULK_FILES,
+        "data1.txt": "bad\n",
+        "const.py": "LIMIT = 1\n",
+        "tests/test_const.py": "from const import LIMIT\n\ndef test_limit():\n    assert LIMIT == 1\n",
+        "tests/test_slow.py": "import mod3\nimport pytest\n\n@pytest.mark.stress\ndef test_slow():\n    assert False\n",
+    }
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, files)
+    buildup_entries = _record_buildup_entries(monkeypatch)
+    edits = {"F3": ("mod3.py", "V = 2\n"), "F1": ("data1.txt", "ok\n"), "F5": ("const.py", "LIMIT = 2\n")}
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [(fid, rel) for fid, (rel, _content) in edits.items()])
+
+    assert outcome.pushed is True and outcome.error is None
+    assert len(buildup_entries) == 1
+    _assert_only_edits_landed(repo, edits, {"F1", "F3"})
+    drops = _single_drop_by_finding(coord)
+    assert set(drops) == {"F5"} and "FAILED tests/test_const.py::test_limit" in drops["F5"].detail
 
 
 def _patch_replacing(repo: Path, rel: str, content: str) -> str:

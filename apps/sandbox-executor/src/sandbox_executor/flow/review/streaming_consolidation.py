@@ -267,6 +267,7 @@ def _build_consolidation_request(
     ok: list[_Issue],
     drops: list[_DroppedPatch],
     single_verify: _SingleVerifier | None,
+    round_issues: Sequence[_Issue],
 ) -> _ConsolidationRequest:
     branch = cfg.target.head_branch or str(cfg.context.execution_branch or "")
     by_key = {issue.issue_key: issue for issue in ok}
@@ -274,7 +275,7 @@ def _build_consolidation_request(
     patches = [(i.issue_key, i.patch) for i in ok if i.patch.strip()]
     combined_verify = getattr(cfg, "combined_verify_fn", None)
     if combined_verify is None and cfg.context.targeted_review_tests:
-        combined_verify = _combined_tree_verifier(cfg.context, ok)
+        combined_verify = _combined_tree_verifier(cfg.context, round_issues)
     return _ConsolidationRequest(
         cfg.context.target_worktree,
         branch,

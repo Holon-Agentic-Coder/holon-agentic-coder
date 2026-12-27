@@ -338,6 +338,96 @@ def test_multi_file_resolver_stops_when_a_new_shared_file_is_a_rename(
     assert (repo / "src" / "new.py").read_text(encoding="utf-8") == f"a = 1\n{half_edit}"
 
 
+def _repo_with_functions_in_b(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str, list[str]]:
+    repo, _seed = _init_repo(tmp_path, monkeypatch)
+    functions = [f"def step_{i}() -> int:\n    return {i}\n" for i in range(10)]
+    (repo / "src" / "b.py").write_text("".join(functions), encoding="utf-8")
+    checked_git(repo, "commit", "-q", "-a", "-m", "functions")
+    return repo, checked_git(repo, "rev-parse", "HEAD"), functions
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
+def test_multi_file_resolver_stops_when_a_split_file_leaves_a_part_only_in_a_shared_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool
+) -> None:
+    repo, base, functions = _repo_with_functions_in_b(tmp_path, monkeypatch)
+    shared_part = "".join(functions[6:])
+    (repo / "src" / "b.py").unlink()
+    (repo / "src" / "c.py").write_text("".join(functions[:6]), encoding="utf-8")
+    (repo / "src" / "new.py").write_text(shared_part, encoding="utf-8")
+    if staged:
+        checked_git(repo, "add", "-A", "src")
+
+    _updated, head, _lint_ok, _tests_ok, err = _commit_resolution(
+        str(repo),
+        _BRANCH,
+        1,
+        (*_pair("src/new.py", "src/new.py"), replace(_SEPARATE_FIX, path="src/c.py")),
+        CommitOptions(pre_resolver_head=base),
+        callbacks=_callbacks(),
+    )
+
+    assert err is not None and "isolation failed" in err and "src/b.py -> src/new.py" in err
+    assert head == base == checked_git(repo, "rev-parse", "HEAD")
+    assert (repo / "src" / "new.py").read_text(encoding="utf-8") == shared_part
+
+
+@pytest.mark.parametrize("header", ["", "MOVED = True\n"], ids=["exact", "edited"])
+@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
+def test_multi_file_resolver_lands_a_separate_move_beside_a_similar_new_shared_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool, header: str
+) -> None:
+    repo, base, functions = _repo_with_functions_in_b(tmp_path, monkeypatch)
+    moved = header + "".join(functions)
+    (repo / "src" / "b.py").unlink()
+    (repo / "src" / "c.py").write_text(moved, encoding="utf-8")
+    (repo / "src" / "new.py").write_text("".join(functions[:6]) + "half = True\n", encoding="utf-8")
+    if staged:
+        checked_git(repo, "add", "-A", "src")
+
+    updated, head, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        _BRANCH,
+        1,
+        (*_pair("src/new.py", "src/new.py"), _SEPARATE_FIX),
+        CommitOptions(pre_resolver_head=base),
+        callbacks=_callbacks(),
+    )
+
+    assert err is None and lint_ok and tests_ok and head != base
+    changed = checked_git(repo, "diff", "--name-status", "--no-renames", base, head).split()
+    assert changed == ["D", "src/b.py", "A", "src/c.py"]
+    assert checked_git(repo, "show", f"{head}:src/c.py", strip=False) == moved
+    assert not (repo / "src" / "new.py").exists()
+    assert {d.id: d.disposition for d in updated} == {"FIND-1": "open", "FIND-2": "open", "FIND-3": "applied"}
+
+
+def test_multi_file_resolver_stops_when_a_renamed_shared_file_has_no_readable_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _seed = _init_repo(tmp_path, monkeypatch)
+    content = b"\xff\xfe\x00\x81" * 50
+    (repo / "src" / "icon.bin").write_bytes(content)
+    checked_git(repo, "add", "src/icon.bin")
+    checked_git(repo, "commit", "-q", "-m", "icon")
+    base = checked_git(repo, "rev-parse", "HEAD")
+    (repo / "src" / "icon.bin").rename(repo / "src" / "new.bin")
+    (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
+
+    _updated, head, _lint_ok, _tests_ok, err = _commit_resolution(
+        str(repo),
+        _BRANCH,
+        1,
+        (*_pair("src/new.bin", "src/new.bin"), _SEPARATE_FIX),
+        CommitOptions(pre_resolver_head=base),
+        callbacks=_callbacks(),
+    )
+
+    assert err is not None and "src/icon.bin -> src/new.bin" in err
+    assert head == base
+    assert (repo / "src" / "new.bin").read_bytes() == content
+
+
 @pytest.mark.parametrize("committed", [False, True], ids=["uncommitted", "committed"])
 def test_multi_file_resolver_restores_the_half_edit_of_a_tracked_failure_mode_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, committed: bool

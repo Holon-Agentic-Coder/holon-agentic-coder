@@ -219,7 +219,7 @@ def test_a_carried_finding_left_open_on_an_unchanged_head_halts_as_no_convergenc
 
     assert res["no_convergence"] is True
     assert log.count("ensemble") == 3
-    assert ctx.carried_review_findings == []
+    assert [f["id"] for f in ctx.carried_review_findings] == ["R1-F1"]
     rows = {r["review_finding_ids"][0]: r for r in _res_rows(tmp_path) if r["review_disposition"]}
     assert (rows["R1-F1"]["review_disposition"], rows["R1-F1"]["rejection_reason"]) == ("rejected", "no-convergence")
     assert rows["R1-F2"]["rejection_reason"] == "inaccurate"
@@ -262,7 +262,7 @@ def test_resume_with_an_unpushed_applied_fix_records_it_and_blocks_approval(
     assert res["no_convergence"] is True
     rows = {r["review_finding_ids"][0]: r.get("rejection_reason") for r in _res_rows(tmp_path)}
     assert rows == {"R1-F1": "no-convergence", "R1-F2": "inaccurate"}
-    assert ctx.carried_review_findings == []
+    assert [f["id"] for f in ctx.carried_review_findings] == ["R1-F1"]
 
 
 def test_a_failed_carried_pass_records_its_rejected_attempt(

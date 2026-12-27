@@ -38,6 +38,7 @@ from sandbox_executor.flow.review.verdict import _loop_status, render_final_verd
 from sandbox_executor.knowledge import append_action_event, compute_context_fingerprint
 from sandbox_executor.ledger import LedgerRewriteError, try_append_ledger_line
 from sandbox_executor.ledger.order import utc_now_z
+from sandbox_executor.review_finding_outcomes import undisposed_findings
 from sandbox_executor.review_report import (
     FindingRow,
     collect_review_data,
@@ -132,13 +133,10 @@ def _build_loop_result(state: _ReviewLoopState, inputs: _LoopResultInputs) -> di
 def _flush_post_loop_dispositions(rt: _LoopRuntime, state: _ReviewLoopState) -> list[FindingRow]:
     if rt.resolver_enabled and not rt.effective_dry_run and state.pending_dispositions:
         state.suppressed_ledger_records += rt.recorder.record(state.iteration, state.pending_dispositions)
-    remaining_findings = [
-        row
-        for row in merge_findings(
-            state.iter_findings or collect_review_data(state.reviewers).findings, state.carried_rows
-        )
-        if finding_signature(row.severity, row.path, row.line, row.summary) not in state.recorded_disposition_keys
-    ]
+    raised = merge_findings(state.iter_findings or collect_review_data(state.reviewers).findings, state.carried_rows)
+    # why: no-convergence is the reason of the halt, so the finding is still without an answer
+    answers = [d for d in state.all_dispositions if d.rejection_reason != "no-convergence"]
+    remaining_findings = undisposed_findings(raised, answers)
     if (
         rt.resolver_enabled
         and not rt.effective_dry_run
@@ -150,6 +148,8 @@ def _flush_post_loop_dispositions(rt: _LoopRuntime, state: _ReviewLoopState) -> 
             for d in deserialize_finding_dispositions([], remaining_findings, state.finding_action_ids)
         ]
         state.suppressed_ledger_records += rt.recorder.record(state.iteration, fallback_dispositions)
+    answered = [serialize_finding_disposition(d) for d in state.all_dispositions]
+    setattr(rt.context, ledger_commit._ANSWERS_ATTR, answered)
     return remaining_findings
 
 

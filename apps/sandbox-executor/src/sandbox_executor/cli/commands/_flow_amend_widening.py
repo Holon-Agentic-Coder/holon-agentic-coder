@@ -108,7 +108,8 @@ def _filter_added_paths(context: Any, added: Sequence[str], amended_intent: Mapp
     guarded = _ratchet_entries(context)
     eligible: list[str] = []
     for path in candidates:
-        if any(entry_matches(entry, path) for entry in guarded):
+        # why: MODULE_BUDGET_CONFIG is in whole_tree_ratchets.json but already authorised above
+        if path != MODULE_BUDGET_CONFIG and any(entry_matches(entry, path) for entry in guarded):
             logger.warning("Amended scope did not take over '%s': whole-tree ratchet or gate file.", path)
             continue
         eligible.append(path)

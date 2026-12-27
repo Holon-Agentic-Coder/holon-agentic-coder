@@ -128,7 +128,10 @@ def _seed_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
     (host / _RATCHET_GATE).write_text("GATE = 1\n", encoding="utf-8")
     ratchet_path = host / WHOLE_TREE_RATCHETS_CONFIG
     ratchet_path.parent.mkdir(parents=True, exist_ok=True)
-    ratchet_path.write_text(json.dumps({"scan_roots": ["src/"], "ratchet_paths": [_RATCHET_GATE]}), encoding="utf-8")
+    ratchet_path.write_text(
+        json.dumps({"scan_roots": ["src/"], "ratchet_paths": [_RATCHET_GATE, MODULE_BUDGET_CONFIG]}),
+        encoding="utf-8",
+    )
     (host / MODULE_BUDGET_CONFIG).write_text("{}\n", encoding="utf-8")
     _commit_all(host, "seed")
     checked_git(host, "remote", "add", "origin", str(origin))
@@ -378,3 +381,19 @@ def test_dry_run_writes_nothing_and_real_run_overrides_checkpoint_dry_run(env: S
     assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) == 0
     assert env.intent_row_count() == rows_before + 1
     assert touch_set_violation(env.context(), ["src/extra.py"]) == []
+
+
+def test_authorised_module_budget_change_is_taken_over_when_listed_in_ratchets(env: ScopeWideningEnv) -> None:
+    assert touch_set_violation(env.context(), [MODULE_BUDGET_CONFIG]) == [MODULE_BUDGET_CONFIG]
+    assert (
+        env.run_amend(
+            _base_fields(
+                scope=["src/app.py", MODULE_BUDGET_CONFIG, _RATCHET_GATE],
+                module_budget_change="maintainer approved",
+            )
+        )
+        == 0
+    )
+    ctx = env.context()
+    assert touch_set_violation(ctx, [MODULE_BUDGET_CONFIG]) == []
+    assert touch_set_violation(ctx, [_RATCHET_GATE]) == [_RATCHET_GATE]

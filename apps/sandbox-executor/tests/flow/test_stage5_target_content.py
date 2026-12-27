@@ -7,8 +7,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import host_remote, stage5
+from sandbox_executor.flow import stage5
 from sandbox_executor.flow.context import FlowContext
+
+from tests.flow.sleep_patch import scoped_sleep_patch
 
 PLAN_BRANCH = "I-1-demo/P-2-ANA-G4N/_"
 EXECUTION_BRANCH = "I-1-demo/P-2-ANA-G4N/E-3-ANA-G4N/_"
@@ -56,6 +58,11 @@ def _context(repo: Path, **intent: object) -> FlowContext:
         execution_branch=EXECUTION_BRANCH,
         intent_data={"target_branch": "main", **intent},
     )
+
+
+def _publish_a_part(repo: Path) -> None:
+    part = f"{PLAN_BRANCH.removesuffix('_')}P-4-ANA-G4N/_"
+    _git(repo, "push", "-q", "origin", f"main:refs/heads/{part}")
 
 
 def _changed(repo: Path) -> list[str]:
@@ -191,14 +198,76 @@ def test_a_target_without_a_common_commit_changes_nothing(repo: Path) -> None:
     assert _changed(repo) == [OWN, TAKEN]
 
 
-def test_a_file_only_the_plan_branch_added_is_no_change(repo: Path) -> None:
+@pytest.mark.parametrize("split", [True, False], ids=["a merged part", "no part"])
+def test_a_file_only_the_plan_branch_added_is_a_change_unless_the_flow_is_split(repo: Path, split: bool) -> None:
     _git(repo, "checkout", "-q", PLAN_BRANCH)
     _commit(repo, "src/planned.py", "planned\n")
     _git(repo, "push", "-q", "origin", PLAN_BRANCH)
-    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
-    _git(repo, "merge", "-q", "--no-ff", "-m", "merge the plan", PLAN_BRANCH)
+    _git(repo, "checkout", "-q", "-B", EXECUTION_BRANCH)
+    _commit(repo, OWN, "own\n")
+    if split:
+        _publish_a_part(repo)
 
-    assert _changed(repo) == [OWN]
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (split, () if split else ("src/planned.py",))
+
+
+@pytest.mark.parametrize(
+    "plan_branch",
+    ["I-1-demo/P-2-ANA-G4N/P-4-ANA-G4N/_", "I-1-demo/P-2-ANA-G4N--1-first/P-4-ANA-G4N/_"],
+    ids=["nested", "named after its part"],
+)
+def test_a_part_is_compared_with_its_own_plan_branch_also_without_its_intent(repo: Path, plan_branch: str) -> None:
+    _commit(repo, "src/earlier_part.py", "earlier\n")
+    _git(repo, "push", "-q", "origin", f"HEAD:refs/heads/{plan_branch}")
+    _commit(repo, "src/part.py", "part\n")
+    context = FlowContext(target_worktree=str(repo), plan_branch=plan_branch, execution_branch=EXECUTION_BRANCH)
+
+    assert stage5._stage5_diff_files(context)[0] == ["src/part.py"]
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["one flow", "split"])
+def test_a_file_only_a_merge_of_the_target_edited_stays_unlisted(repo: Path, split: bool) -> None:
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "tests/test_app.py", "main\n")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _git(repo, "merge", "-q", "--no-ff", "--no-commit", "main")
+    (repo / "tests/test_app.py").write_text("resolved\n")
+    _git(repo, "add", "--", "tests/test_app.py")
+    _git(repo, "commit", "-q", "-m", "merge main, resolved")
+    _commit(repo, TAKEN, "other\n")
+    if split:
+        _publish_a_part(repo)
+
+    assert _changed(repo) == [OWN, TAKEN]
+
+
+def _tree_of_the_plan_after(repo: Path, *parents: str) -> str:
+    linked = [argument for parent in parents for argument in ("-p", parent)]
+    return _git(repo, "commit-tree", f"{PLAN_BRANCH}^{{tree}}", *linked, "-m", "plan")
+
+
+@pytest.mark.parametrize(
+    "parents", [(), ("HEAD",), (PLAN_BRANCH, "HEAD")], ids=["the change itself", "taken back", "joined"]
+)
+def test_whatever_origin_holds_as_the_plan_branch_cannot_hide_a_change(repo: Path, parents: tuple[str, ...]) -> None:
+    _commit(repo, TAKEN, "other\n")
+    moved = _tree_of_the_plan_after(repo, *parents) if parents else "HEAD"
+    _git(repo, "push", "-q", "-f", "origin", f"{moved}:refs/heads/{PLAN_BRANCH}")
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (TAKEN,))
+
+
+def test_unreadable_parts_stop_with_the_reason(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fail_reads_matching(repo, monkeypatch, "P-2-ANA-G4N/P-", "fatal: Authentication failed", 99)
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert not readiness.ready and "Authentication failed" in str(readiness.detail)
 
 
 def test_the_comparison_uses_the_merge_base_and_not_a_later_target_tip(repo: Path) -> None:
@@ -338,12 +407,14 @@ def _publish_a_plan_commit_from_elsewhere(repo: Path, other: Path) -> str:
 
 def test_a_plan_tip_missing_in_the_worktree_is_fetched(repo: Path, tmp_path: Path) -> None:
     tip = _publish_a_plan_commit_from_elsewhere(repo, tmp_path / "other")
+    _publish_a_part(repo)
 
     assert _changed(repo) == [OWN]
     assert _git(repo, "cat-file", "-t", tip) == "commit"
 
 
 def test_a_plan_commit_that_cannot_be_fetched_stops_with_the_reason(repo: Path, tmp_path: Path) -> None:
+    _publish_a_part(repo)
     tip = _publish_a_plan_commit_from_elsewhere(repo, tmp_path / "other")
     (repo.parent / "origin.git" / "objects" / tip[:2] / tip[2:]).unlink()
 
@@ -353,15 +424,15 @@ def test_a_plan_commit_that_cannot_be_fetched_stops_with_the_reason(repo: Path, 
     assert "cannot be fetched" in str(readiness.detail) and PLAN_BRANCH in str(readiness.detail)
 
 
-def _fail_reads_of_the_plan_branch(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, message: str, times: int
+def _fail_reads_matching(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, name: str, message: str, times: int
 ) -> Callable[[], int]:
     shim, reads = repo.parent / "shim", repo.parent / "reads"
     shim.mkdir()
     reads.write_text("")
     (shim / "git").write_text(
         f"""#!/bin/sh
-case "$*" in ls-remote*{PLAN_BRANCH}*)
+case "$*" in ls-remote*{name}*)
   echo read >> "{reads}"
   if [ "$(wc -l < "{reads}")" -le {times} ]; then echo "{message}" >&2; exit 128; fi;;
 esac
@@ -370,7 +441,6 @@ exec "{shutil.which("git")}" "$@"
     )
     (shim / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setattr(host_remote.time, "sleep", lambda _seconds: None)
     return lambda: len(reads.read_text().splitlines())
 
 
@@ -383,23 +453,26 @@ exec "{shutil.which("git")}" "$@"
     ],
     ids=["once", "always", "refused"],
 )
-def test_an_unreadable_plan_branch_cannot_hide_a_change(
+def test_an_unreadable_plan_branch_of_a_split_flow_cannot_hide_a_change(
     repo: Path, monkeypatch: pytest.MonkeyPatch, message: str, failures: int, expected_reads: int
 ) -> None:
     _commit(repo, TAKEN, "other\n")
+    _publish_a_part(repo)
     _git(repo, "branch", "-f", PLAN_BRANCH, "HEAD")
-    reads = _fail_reads_of_the_plan_branch(repo, monkeypatch, message, failures)
+    reads = _fail_reads_matching(repo, monkeypatch, PLAN_BRANCH, message, failures)
 
-    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+    with scoped_sleep_patch("sandbox_executor.flow.host_remote"):
+        readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
 
     assert reads() == expected_reads
     assert (readiness.ready, readiness.out_of_scope_files) == (False, (TAKEN,))
 
 
-def test_a_healthy_flow_is_ready_although_the_plan_branch_cannot_be_read(
+def test_a_healthy_split_flow_is_ready_although_the_plan_branch_cannot_be_read(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _fail_reads_of_the_plan_branch(repo, monkeypatch, "fatal: Authentication failed", 99)
+    _publish_a_part(repo)
+    _fail_reads_matching(repo, monkeypatch, PLAN_BRANCH, "fatal: Authentication failed", 99)
 
     readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
 

@@ -2,43 +2,50 @@ from __future__ import annotations
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip
-from sandbox_executor.flow.stage5_base import _fetch_missing_commit, _run_unforged_git, _target_merge_bases
+from sandbox_executor.flow.stage5_base import _fetch_missing_commit, _merge_bases, _run_unforged_git, _target_tip
 from sandbox_executor.git import run_git
 from sandbox_executor.touch_set import code_paths
 
 
-def _code_changed_between(repo_dir: str, old: str, new: str) -> set[str]:
-    args = ["diff-tree", "-r", "--name-only", "--no-renames", "-z", old, new, "--"]
-    return set(code_paths([path for path in _run_unforged_git(repo_dir, args).stdout.split("\0") if path]))
-
-
-def _differing_from_its_target(context: FlowContext, commit: str) -> set[str]:
-    bases = _target_merge_bases(context, commit)
+def _own_code(repo_dir: str, commit: str, target_tip: str) -> set[tuple[str, str]]:
+    bases = _merge_bases(repo_dir, commit, target_tip)
     if not bases:
-        detail = "the unpublished commits of the plan branch cannot be compared with it"
+        detail = f"commit {commit} of the plan branch has no common commit with the target branch"
+        raise HostRemoteError("comparison", "the plan branch", "origin", detail)
+    own: set[tuple[str, str]] = set()
+    for base in bases:
+        args = ["diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames", "-z", base, commit, "--"]
+        fields = _run_unforged_git(repo_dir, args).stdout.split("\0")
+        own |= {(path, change) for change, path in zip(fields[::2], fields[1::2], strict=False) if code_paths([path])}
+    return own
+
+
+def _unpublished_code(context: FlowContext, branch: str, local: str) -> tuple[str | None, list[str]]:
+    repo_dir = context.target_worktree
+    tip = _origin_branch_tip(repo_dir, branch, context.log)
+    if tip:
+        _fetch_missing_commit(repo_dir, branch, tip)
+    if tip == local:
+        return tip, []
+    target_tip = _target_tip(context)
+    if not target_tip:
+        detail = "it cannot be read, so the unpublished commits of the plan branch cannot be compared with it"
         raise HostRemoteError("comparison", context.target_branch, "origin", detail)
-    return {path for base in bases for path in _code_changed_between(context.target_worktree, base, commit)}
-
-
-def _unpublished_code(context: FlowContext, tip: str | None, local: str) -> list[str]:
-    if tip is None:
-        return sorted(_differing_from_its_target(context, local))
-    unpublished = _code_changed_between(context.target_worktree, tip, local)
-    if not unpublished:
-        return []
-    # why: a file that is the target's own at both commits only came in with a merge of the target
-    own = _differing_from_its_target(context, tip) | _differing_from_its_target(context, local)
-    return sorted(unpublished & own)
+    unpublished = ["rev-list", local, "--not", target_tip, *([tip] if tip else []), "--"]
+    changed: set[str] = set()
+    # why: a change taken back later still hides itself, because its commit becomes the merge base of the execution
+    for commit in _run_unforged_git(repo_dir, unpublished).stdout.split():
+        published = _merge_bases(repo_dir, commit, tip)[:1] if tip else []
+        known = {change for plan in published for change in _own_code(repo_dir, plan, target_tip)}
+        changed |= {path for path, _change in _own_code(repo_dir, commit, target_tip) ^ known}
+    return tip, sorted(changed)
 
 
 def _leave_out_unpublished_code(context: FlowContext, branch: str) -> str | None:
     repo_dir = context.target_worktree
     try:
-        tip = _origin_branch_tip(repo_dir, branch, context.log)
-        if tip:
-            _fetch_missing_commit(repo_dir, branch, tip)
         local = run_git(["rev-parse", "HEAD"], cwd=repo_dir).stdout.strip()
-        code = _unpublished_code(context, tip, local)
+        tip, code = _unpublished_code(context, branch, local)
     except HostRemoteError as exc:
         return str(exc)
     if not code:

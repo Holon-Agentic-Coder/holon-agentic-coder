@@ -10,7 +10,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _execution_parent_plan_branch, _resolve_branch_ref
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.host_remote import HostRemoteError
-from sandbox_executor.flow.stage5_base import _published_plan_base, _run_unforged_git, _target_merge_bases
+from sandbox_executor.flow.stage5_base import _published_base, _run_unforged_git, _target_merge_bases
 from sandbox_executor.flow.stage5_ledger import recorded_verdicts
 from sandbox_executor.flow.stages.calibrate_fastpath import _stage5_fastpath_eligibility
 from sandbox_executor.flow.stages.touch_set_guard import (
@@ -166,7 +166,7 @@ def _stage5_diff_files(context: FlowContext) -> tuple[list[str], str | None, str
         else _execution_parent_plan_branch(str(context.execution_branch or ""))
     )
     try:
-        published = _published_plan_base(context, plan_branch, exec_ref) if plan_branch and exec_ref else None
+        published = _published_base(context, plan_branch, exec_ref) if exec_ref else None
         base_ref = published or _local_base(context, plan_branch)
         if not base_ref or not exec_ref:
             missing = [name for name, ref in (("base_ref", base_ref), ("exec_ref", exec_ref)) if not ref]

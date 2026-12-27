@@ -9,7 +9,17 @@ from sandbox_executor.flow.context import FlowStage, StageResult
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 
-from tests.flow.test_stage5_target_content import OWN, PLAN_BRANCH, TAKEN, _commit, _context, _git
+from tests.flow.test_stage5_target_content import (
+    EXECUTION_BRANCH,
+    OWN,
+    PLAN_BRANCH,
+    TAKEN,
+    _commit,
+    _context,
+    _git,
+    _publish_a_part,
+    _tree_of_the_plan_after,
+)
 from tests.flow.test_stage5_target_content import repo as repo
 
 HIDDEN = "src/hidden.py"
@@ -34,12 +44,9 @@ def _start_stage_3_again(repo: Path, lines: list[str] | None = None) -> StageRes
     return at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
 
 
-def _published(repo: Path) -> str:
-    return _git(repo.parent / "origin.git", "rev-parse", f"refs/heads/{PLAN_BRANCH}")
-
-
-def _published_files(repo: Path) -> list[str]:
-    return _git(repo.parent / "origin.git", "ls-tree", "-r", "--name-only", PLAN_BRANCH).splitlines()
+def _published_files(repo: Path) -> set[str]:
+    origin = repo.parent / "origin.git"
+    return set(_git(origin, "ls-tree", "-r", "--name-only", PLAN_BRANCH).splitlines())
 
 
 def _publish_child_code(repo: Path) -> None:
@@ -59,6 +66,20 @@ def test_code_only_the_local_plan_branch_holds_is_not_published(repo: Path) -> N
     assert failure is None
     assert "src/of_main.py" in _published_files(repo) and HIDDEN not in _published_files(repo)
     assert any(moved[:12] in line and HIDDEN in line for line in lines)
+
+
+@pytest.mark.parametrize("joined", [False, True], ids=["taken back", "joined"])
+def test_a_history_that_holds_the_code_is_not_published(repo: Path, joined: bool) -> None:
+    _publish_a_part(repo)
+    _git(repo, "checkout", "-q", "-B", EXECUTION_BRANCH, PLAN_BRANCH)
+    _commit(repo, HIDDEN, "hidden\n")
+    hidden = _git(repo, "rev-parse", "HEAD")
+    forged = _tree_of_the_plan_after(repo, *([PLAN_BRANCH] if joined else []), hidden)
+    _git(repo, "branch", "-f", PLAN_BRANCH, forged)
+
+    assert _start_stage_3_again(repo) is None
+
+    assert hidden not in _git(repo.parent / "origin.git", "rev-list", PLAN_BRANCH).split()
     readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
     assert (readiness.ready, readiness.out_of_scope_files) == (False, (HIDDEN,))
 
@@ -80,7 +101,7 @@ def test_a_merged_child_change_taken_back_locally_stays_published(repo: Path) ->
     _git(repo, "commit", "-q", "-m", "take the child back")
 
     assert _start_stage_3_again(repo) is None
-    assert {CHILD, "src/of_main.py"} <= set(_published_files(repo))
+    assert {CHILD, "src/of_main.py"} <= _published_files(repo)
 
 
 def test_code_on_a_plan_branch_origin_does_not_know_stops_with_the_reason(repo: Path) -> None:
@@ -110,6 +131,6 @@ def test_unpushed_plan_commits_are_still_published(repo: Path, split: bool) -> N
     unpushed = _git(repo, "rev-parse", "HEAD")
 
     assert _start_stage_3_again(repo) is None
-    assert _git(repo.parent / "origin.git", "merge-base", "--is-ancestor", unpushed, _published(repo)) == ""
-    assert {PLAN_FILE, LEDGER_ROW, "src/of_main.py"} <= set(_published_files(repo))
+    assert _git(repo.parent / "origin.git", "merge-base", "--is-ancestor", unpushed, PLAN_BRANCH) == ""
+    assert {PLAN_FILE, LEDGER_ROW, "src/of_main.py"} <= _published_files(repo)
     assert (CHILD in _published_files(repo)) is split

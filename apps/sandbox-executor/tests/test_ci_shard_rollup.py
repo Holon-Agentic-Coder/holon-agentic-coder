@@ -12,8 +12,18 @@ from pathlib import Path
 
 import pytest
 
+from scripts.ci_bookkeeping_chain import (
+    RULE_PREVIOUS_RUN_MISSING,
+    RULE_PREVIOUS_RUN_NOT_SUCCESSFUL,
+    RULE_PREVIOUS_RUN_SUCCEEDED,
+    RULE_PREVIOUS_RUN_UNVERIFIED,
+    find_real_success,
+    match_job,
+)
 from scripts.ci_shard_rollup import ShardSummary, main, verify_rollup, write_summary
 from scripts.ci_timing_shards import UBUNTU_SHARDS
+from tests.ci_bookkeeping_fakes import FULL_RUN_DONE, FULL_RUN_SKIPPED, UNIT_JOB, FakeGitHub, job
+from tests.test_ci_bookkeeping_chain import SHA_A, SHA_B, query
 from tests.test_ci_bookkeeping_wiring import REPO_ROOT, SUMMARY_STEPS, steps_of
 
 
@@ -584,3 +594,105 @@ def test_the_summary_step_reports_an_error_when_the_unit_test_step_left_no_files
     summary = _run_summary_step(tmp_path, bookkeeping_skip)
 
     assert (summary.skipped, summary.collection_error) == (False, True)
+
+
+def _ubuntu_shard_jobs(prefix: str, markers: tuple[str | None, ...]) -> list[dict[str, object]]:
+    total = len(markers)
+    return [
+        job(f"{prefix} (ubuntu-latest, shard {index} of {total})", marker=marker)
+        for index, marker in enumerate(markers, start=1)
+    ]
+
+
+def _rollup_job(shard_job: str, **overrides: object) -> dict[str, object]:
+    names = {"unit-shard": UNIT_JOB, "Workspace survival shard": "Workspace survival (ubuntu-latest)"}
+    return job(names[shard_job], **overrides)
+
+
+def test_match_job_does_not_collide_rollup_job_with_shard_jobs() -> None:
+    unit_jobs = [
+        job("unit (ubuntu-latest)", marker=FULL_RUN_DONE),
+        *_ubuntu_shard_jobs("unit-shard", (FULL_RUN_DONE, FULL_RUN_DONE, FULL_RUN_DONE)),
+    ]
+    assert (match_job(unit_jobs, "unit", "ubuntu-latest") or {}).get("name") == "unit (ubuntu-latest)"
+    assert (match_job(unit_jobs, "unit-shard", "shard 2 of 3") or {}).get("name") == (
+        "unit-shard (ubuntu-latest, shard 2 of 3)"
+    )
+
+    survival_jobs = [
+        job("Workspace survival (ubuntu-latest)", marker=FULL_RUN_DONE),
+        *_ubuntu_shard_jobs("Workspace survival shard", (FULL_RUN_DONE, FULL_RUN_DONE, FULL_RUN_DONE)),
+    ]
+    assert (match_job(survival_jobs, "Workspace survival", "ubuntu-latest") or {}).get("name") == (
+        "Workspace survival (ubuntu-latest)"
+    )
+    assert (match_job(survival_jobs, "Workspace survival shard", "shard 3 of 3") or {}).get("name") == (
+        "Workspace survival shard (ubuntu-latest, shard 3 of 3)"
+    )
+
+
+@pytest.mark.parametrize("shard_job", ["unit-shard", "Workspace survival shard"])
+def test_sharded_find_real_success_requires_evidence_from_every_shard(shard_job: str) -> None:
+    all_three = FakeGitHub().add_run(
+        49,
+        SHA_B,
+        *_ubuntu_shard_jobs(shard_job, (FULL_RUN_DONE, FULL_RUN_DONE, FULL_RUN_DONE)),
+        _rollup_job(shard_job),
+    )
+    ok = find_real_success(all_three.client, query(SHA_B, job_name=shard_job, os_name="shard 1 of 3"))
+    assert (ok.real_sha, ok.rule) == (SHA_B, RULE_PREVIOUS_RUN_SUCCEEDED)
+
+    only_two = FakeGitHub().add_run(
+        49,
+        SHA_B,
+        job(f"{shard_job} (ubuntu-latest, shard 1 of 3)", marker=FULL_RUN_DONE),
+        job(f"{shard_job} (ubuntu-latest, shard 2 of 3)", marker=FULL_RUN_DONE),
+        _rollup_job(shard_job),
+    )
+    missing = find_real_success(only_two.client, query(SHA_B, job_name=shard_job, os_name="shard 1 of 3"))
+    assert (missing.real_sha, missing.rule) == (None, RULE_PREVIOUS_RUN_MISSING)
+
+    mixed = FakeGitHub().add_run(
+        49,
+        SHA_B,
+        *_ubuntu_shard_jobs(shard_job, (FULL_RUN_DONE, FULL_RUN_DONE, FULL_RUN_SKIPPED)),
+        _rollup_job(shard_job),
+    )
+    unverified = find_real_success(mixed.client, query(SHA_B, job_name=shard_job, os_name="shard 1 of 3"))
+    assert (unverified.real_sha, unverified.rule) == (None, RULE_PREVIOUS_RUN_UNVERIFIED)
+
+    skipped_then_real = (
+        FakeGitHub()
+        .add_run(
+            48,
+            SHA_A,
+            *_ubuntu_shard_jobs(shard_job, (FULL_RUN_DONE, FULL_RUN_DONE, FULL_RUN_DONE)),
+            _rollup_job(shard_job),
+        )
+        .add_run(49, SHA_B, *_ubuntu_shard_jobs(shard_job, (FULL_RUN_SKIPPED, FULL_RUN_SKIPPED, FULL_RUN_SKIPPED)))
+    )
+    walked = find_real_success(skipped_then_real.client, query(SHA_B, job_name=shard_job, os_name="shard 2 of 3"))
+    assert (walked.real_sha, walked.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
+
+
+@pytest.mark.parametrize("shard_job", ["unit-shard", "Workspace survival shard"])
+@pytest.mark.parametrize(
+    ("rollup", "rule"),
+    [
+        pytest.param({"conclusion": "failure"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="failed"),
+        pytest.param({"conclusion": "cancelled"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="cancelled"),
+        pytest.param({"conclusion": "skipped"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="skipped"),
+        pytest.param({"status": "queued", "conclusion": None}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="unfinished"),
+        pytest.param(None, RULE_PREVIOUS_RUN_MISSING, id="missing"),
+    ],
+)
+def test_green_shards_prove_nothing_without_a_green_roll_up(
+    shard_job: str, rollup: dict[str, object] | None, rule: str
+) -> None:
+    rollup_jobs = [] if rollup is None else [_rollup_job(shard_job, **rollup)]
+    shards = _ubuntu_shard_jobs(shard_job, (FULL_RUN_DONE, FULL_RUN_DONE, FULL_RUN_DONE))
+    fake = FakeGitHub().add_run(49, SHA_B, *shards, *rollup_jobs)
+
+    result = find_real_success(fake.client, query(SHA_B, job_name=shard_job, os_name="shard 1 of 3"))
+
+    assert (result.real_sha, result.rule) == (None, rule)

@@ -27,6 +27,7 @@ from scripts.ci_bookkeeping_chain import (
     find_merge_chain,
     find_real_success_for_merge_chain,
     match_job,
+    match_rollup_job,
     verify_bookkeeping_chain,
 )
 from scripts.ci_bookkeeping_gate_job import required_shard_labels
@@ -231,6 +232,20 @@ def _required_base_jobs(context: GateContext, run_jobs: list[dict[str, object]])
     return resolved if len(resolved) == len(matched) else []
 
 
+def _base_rollup_check(context: GateContext, run_jobs: list[dict[str, object]], where: str) -> Decision | None:
+    if required_shard_labels(context.job_name, context.os_name) is None:
+        return None
+    rollup = match_rollup_job(run_jobs, context.job_name)
+    if rollup is None:
+        return Decision(False, RULE_BASE_RUN_MISSING, f"no single roll-up job in {where}")
+    if rollup.get("status") != "completed":
+        return Decision(False, RULE_BASE_RUN_NOT_FINISHED, f"{rollup.get('status') or 'unknown'} roll-up in {where}")
+    if rollup.get("conclusion") != "success":
+        outcome = rollup.get("conclusion") or "unknown"
+        return Decision(False, RULE_BASE_RUN_NOT_SUCCESSFUL, f"{outcome} roll-up in {where}")
+    return None
+
+
 def _base_run_check(context: GateContext, client: GateClient, sha: str) -> Decision | None:
     runs = list_push_runs(client, context.workflow_file, context.base_ref, sha)[:MAX_BASE_RUNS]
     listed = ((run.run_number, list_jobs(client, run.run_id)) for run in runs)
@@ -250,7 +265,7 @@ def _base_run_check(context: GateContext, client: GateClient, sha: str) -> Decis
     kind = next((kind for kind in map(classify_job, required) if kind != REAL_SUCCESS), None)
     if kind is not None:
         return Decision(False, RULE_BASE_RUN_UNVERIFIED, f"{kind}, no successful '{FULL_RUN_STEP}' in {where}")
-    return None
+    return _base_rollup_check(context, found[1], where)
 
 
 def _trees(client: GateClient, head: CommitRef) -> MergeTrees | Decision:

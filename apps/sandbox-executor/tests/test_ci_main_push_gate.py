@@ -585,6 +585,52 @@ def test_a_green_roll_up_over_three_real_shard_successes_skips() -> None:
     assert safe_decide(push_context(), fake.client).rule == "main-push-tested-tree"
 
 
+SHARD_QUERY = {"job_name": "unit-shard", "os_name": "shard 1 of 3"}
+
+
+def test_a_shard_skips_on_main_after_three_green_shards_and_a_green_roll_up() -> None:
+    fake = merged_scene(job(), *unit_shards({}, {}, {}))
+
+    assert safe_decide(push_context(**SHARD_QUERY), fake.client).rule == "main-push-tested-tree"
+
+
+@pytest.mark.parametrize("queried", [SHARD_QUERY, {}], ids=["shard", "roll-up"])
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "skipped"])
+def test_green_shards_never_hide_a_roll_up_without_success(conclusion: str, queried: dict[str, object]) -> None:
+    fake = merged_scene(job(conclusion=conclusion), *unit_shards({}, {}, {}))
+
+    decision = safe_decide(push_context(**queried), fake.client)
+
+    assert decision == Decision(False, "main-push-head-job-not-successful", f"{conclusion} roll-up in run {HEAD_RUN}")
+
+
+def test_a_shard_runs_on_main_when_the_head_has_no_roll_up() -> None:
+    fake = merged_scene(*unit_shards({}, {}, {}))
+
+    decision = safe_decide(push_context(**SHARD_QUERY), fake.client)
+
+    assert (decision.skip, decision.rule) == (False, "main-push-head-job-missing")
+
+
+def test_a_shard_on_main_waits_for_the_roll_up_of_the_head() -> None:
+    fake = merged_scene(job(status="in_progress", conclusion=None), *unit_shards({}, {}, {}))
+    settler = HeadJobSettler(fake, 1, job(), *unit_shards({}, {}, {}))
+
+    decision = decide_main_push(push_context(**SHARD_QUERY), fake.client, GATE_RULES, sleep=settler)
+
+    assert (decision.skip, settler.slept) == (True, [30])
+
+
+def test_a_shard_runs_on_main_when_the_roll_up_never_finishes() -> None:
+    fake = merged_scene(job(status="in_progress", conclusion=None), *unit_shards({}, {}, {}))
+
+    decision = decide_main_push(push_context(**SHARD_QUERY), fake.client, GATE_RULES, sleep=HeadJobSettler(fake))
+
+    assert decision == Decision(
+        False, "main-push-head-job-not-finished", f"in_progress roll-up in run {HEAD_RUN} after 900 s"
+    )
+
+
 def strict_zip_lines(source: str) -> list[int]:
     tree = ast.parse(source, feature_version=(3, 9))
     return [

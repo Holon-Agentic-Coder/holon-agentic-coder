@@ -4,12 +4,13 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
 from scripts.ci_bookkeeping_api import CommitRef, GateClient, RunRef, commit_ref, list_earlier_runs, list_jobs
-from scripts.ci_bookkeeping_gate_job import SKIPPED_BY_GATE_JOB, required_shard_labels
+from scripts.ci_bookkeeping_gate_job import ROLLUP_TO_SHARD_JOB, SKIPPED_BY_GATE_JOB, required_shard_labels
 
 # why: a gate-skipped job also concludes success, so only this last step, run after every earlier one passed, proves it.
 # why: a job without this step ran before the gate existed.
 FULL_RUN_STEP = "Full run completed"
 MAX_CHAIN_HOPS = 20
+SHARD_JOB_TO_ROLLUP = {shard_job: rollup for rollup, shard_job in ROLLUP_TO_SHARD_JOB.items()}
 ACTIVE_RUN_STATUSES = frozenset({"in_progress", "queued", "waiting", "pending", "requested"})
 
 REAL_SUCCESS = "real-success"
@@ -80,6 +81,12 @@ def _is_match(name: str, job_name: str, os_name: str) -> bool:
 def match_job(jobs: Sequence[dict[str, object]], job_name: str, os_name: str) -> dict[str, object] | None:
     matches = [job for job in jobs if _is_match(str(job.get("name", "")), job_name, os_name)]
     return matches[0] if len(matches) == 1 else None
+
+
+# why: green shards alone never prove that the tests they ran add up to the full collection; only the roll-up checks it.
+def match_rollup_job(jobs: Sequence[dict[str, object]], shard_job_name: str) -> dict[str, object] | None:
+    rollup = SHARD_JOB_TO_ROLLUP.get(shard_job_name)
+    return match_job(jobs, *rollup) if rollup is not None else None
 
 
 def classify_job(job: dict[str, object]) -> str:
@@ -228,6 +235,18 @@ def _failed_shards_result(resolved: Sequence[dict[str, object]], where: str) -> 
     )
 
 
+def _rollup_result(jobs: Sequence[dict[str, object]], run: RunRef, query: JobQuery) -> tuple[ChainResult, bool]:
+    where = f"run {run.run_number}"
+    rollup = match_rollup_job(jobs, query.job_name)
+    if rollup is None:
+        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"no single roll-up job in {where}"), False
+    if rollup.get("status") != "completed" or rollup.get("conclusion") != "success":
+        outcome = rollup.get("conclusion") or rollup.get("status") or "unknown"
+        detail = f"{outcome} roll-up in {where}"
+        return ChainResult(None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, detail), _is_cancelled_job(rollup)
+    return ChainResult(run.head_sha, RULE_PREVIOUS_RUN_SUCCEEDED, where), False
+
+
 def _visit_sharded(
     jobs: Sequence[dict[str, object]],
     run: RunRef,
@@ -243,7 +262,7 @@ def _visit_sharded(
     resolved = [entry for entry in matched if entry is not None]
     kinds = [classify_job(entry) for entry in resolved]
     if all(kind == REAL_SUCCESS for kind in kinds):
-        return ChainResult(run.head_sha, RULE_PREVIOUS_RUN_SUCCEEDED, where), False
+        return _rollup_result(jobs, run, query)
     if all(kind == GATE_SKIPPED for kind in kinds):
         return None, False
     failed_result = _failed_shards_result(resolved, where)

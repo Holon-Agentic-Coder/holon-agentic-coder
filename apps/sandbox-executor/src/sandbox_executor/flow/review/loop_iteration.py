@@ -27,7 +27,6 @@ from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _re
 from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration, _reviewer_ensemble_phase
 from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
 from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
-from sandbox_executor.flow.review.ledger_tip import _follow_ledger_commit
 from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
 from sandbox_executor.flow.review.loop_exit import _evaluate_loop_exit
 from sandbox_executor.flow.review.loop_iteration_events import _mergeability_probe
@@ -35,6 +34,7 @@ from sandbox_executor.flow.review.loop_resolver_step import _carried_pass_after_
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
 from sandbox_executor.flow.review.pr_closing_guard import guard_closing_issue
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
+from sandbox_executor.flow.review.review_head import _follow_ledger_commit
 from sandbox_executor.flow.review.stall_guard import _handle_all_stall_round
 from sandbox_executor.flow.review.streaming_dispatch import _run_streaming_pass
 from sandbox_executor.flow.review.swallowed_review_failure import _logged_pr_creation_failure

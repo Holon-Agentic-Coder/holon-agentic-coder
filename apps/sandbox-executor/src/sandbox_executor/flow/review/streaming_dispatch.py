@@ -26,11 +26,11 @@ from sandbox_executor.flow.review.consolidated_verification import (
     _verify_consolidated_tree,
     _verify_targeted_tree,
 )
-from sandbox_executor.flow.review.ledger_tip import _followed_target
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _apply_resolver_outcome, _ReviewLoopState, undisposed_findings
 from sandbox_executor.flow.review.resolver import _push_resolver_head, _run_resolver_pass
 from sandbox_executor.flow.review.resolver_normalize import ResolverInput, ResolverOutcome, _normalize_resolver_result
+from sandbox_executor.flow.review.review_head import _followed_target
 
 # why: the consolidation step lives in its own module, so streaming_dispatch re-exports the names callers already
 # why: import from here; the redundant aliases keep the re-exported ones importable instead of unused.

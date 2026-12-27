@@ -181,7 +181,7 @@ def _build_up_patches(
     # why: a file that failed earlier in the round can lie outside the selection, and a step must prove it passes.
     fixed_files = tuple(sorted({*selected_files, *(tid.split("::", 1)[0] for tid in earlier_failed_ids)}))
     base = _base_buildup_state(ctx.worktree, ctx.expected, base_snapshot, fixed_files)
-    # why: a later patch must not break again what a kept one repaired, while the drop reason needs the untouched base.
+    # why: a later patch must not break again what a kept one repaired; the final drop reason needs the untouched base.
     reference = base
     kept: list[tuple[str, str]] = []
     drops: list[_DroppedPatch] = []

@@ -169,6 +169,7 @@ def _step(block: list[str], item: str) -> Step:
 
 
 def steps_of(workflow: str, job_key: str = "") -> list[Step]:
+    job_key = job_key or MACOS_JOB_KEYS.get(workflow, "")
     if not job_key:
         wirings = WIRING[workflow]
         assert len(wirings) == 1, f"{workflow} has multiple jobs; pass job_key"
@@ -244,6 +245,12 @@ def test_split_steps_reads_the_named_job_of_several() -> None:
     assert [step.name for step in split_steps(text, "other")] == ["Fifth"]
     with pytest.raises(AssertionError, match="no job 'missing'"):
         split_steps(text, "missing")
+
+
+def test_steps_of_reads_the_macos_gated_job_and_refuses_other_workflows_with_several_jobs() -> None:
+    assert steps_of("test-unit.yml") == steps_of("test-unit.yml", "unit")
+    with pytest.raises(AssertionError, match="multiple jobs"):
+        steps_of("test-stress.yml")
 
 
 def test_every_workflow_that_runs_on_a_pull_request_is_wired() -> None:

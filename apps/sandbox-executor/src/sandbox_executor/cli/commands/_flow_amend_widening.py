@@ -5,7 +5,7 @@ import copy
 import logging
 import os
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -216,3 +216,17 @@ def rollback_host_scope_widening(context: Any, plan_branch: str | None, snapshot
         return
     if error := _restore_host_widenings(context, plan_branch, snapshot):
         logger.warning("Could not roll back the host widening state of '%s': %s", plan_branch, error)
+
+
+def record_row_with_scope_widening(
+    context: Any,
+    row: Mapping[str, Any],
+    prepared: AmendmentWidening,
+    record_row: Callable[[Any, Mapping[str, Any]], None],
+) -> None:
+    plan_branch, snapshot = apply_host_scope_widening(context, prepared)
+    try:
+        record_row(context, row)
+    except BaseException:
+        rollback_host_scope_widening(context, plan_branch, snapshot)
+        raise

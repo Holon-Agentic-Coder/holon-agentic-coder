@@ -69,11 +69,14 @@ def _write_json(path: Path, payload: dict[str, Any]) -> str:
 
 
 def _init_review_repo(tmp_path: Path) -> tuple[Path, str]:
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     repo = tmp_path / "worktree"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.name", "Holon Test")
     _git(repo, "config", "user.email", "holon-test@example.invalid")
+    _git(repo, "remote", "add", "origin", str(origin))
     src = repo / "src"
     src.mkdir()
     (src / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
@@ -88,6 +91,7 @@ def _init_review_repo(tmp_path: Path) -> tuple[Path, str]:
     (src / "extra.py").write_text("EXTRA = 2\n", encoding="utf-8")
     _git(repo, "add", "src/app.py", "src/extra.py")
     _git(repo, "commit", "-q", "-m", "update app and extra")
+    _git(repo, "push", "-q", "origin", "main", _INTENT_BRANCH, _PLAN_BRANCH, _EXEC_BRANCH)
     return repo, _git(repo, "rev-parse", "HEAD")
 
 
@@ -150,6 +154,13 @@ def _approved_reviewers(ensemble_size: int) -> list[ReviewerResult]:
 
 
 def _stub_cli_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewResumeHarness) -> None:
+    home = harness.worktree.parent / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        "sandbox_executor.flow.github.merge.gh_runner",
+        lambda *_a, **_kw: lambda args, _cwd: subprocess.CompletedProcess(["gh", *args], 0, "[]", ""),
+    )
     monkeypatch.setenv("HOLON_AGENT", "antigravity-agent")
     monkeypatch.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
     monkeypatch.setattr(

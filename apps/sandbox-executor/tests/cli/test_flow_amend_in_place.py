@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -126,7 +127,14 @@ def _commit_plan_revision(host: Path, revision: int) -> None:
 
 
 @pytest.fixture
-def repos(tmp_path: Path) -> InPlaceRepos:
+def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> InPlaceRepos:
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        "sandbox_executor.flow.github.merge.gh_runner",
+        lambda *_a, **_kw: lambda args, _cwd: subprocess.CompletedProcess(["gh", *args], 0, "[]", ""),
+    )
     origin, host = tmp_path / "origin.git", tmp_path / "host"
     checked_git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     checked_git(tmp_path, "init", "-q", "-b", "main", str(host))

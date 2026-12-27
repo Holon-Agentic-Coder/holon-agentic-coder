@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -291,7 +292,11 @@ def test_case_f_in_place_flow_without_its_plan_branch_never_adopts(
     assert planned.planner_dispatches() == []
 
 
-def test_scope_only_amendment_unchanged(executed: AmendedFlow) -> None:
+def test_scope_only_amendment_unchanged(executed: AmendedFlow, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "sandbox_executor.flow.github.merge.gh_runner",
+        lambda *_a, **_kw: lambda args, _cwd: subprocess.CompletedProcess(["gh", *args], 0, "[]", ""),
+    )
     _write_checkpoint(executed)
     origin_heads = executed.heads(executed.origin)
     widened = [*executed.context.intent_data.get("scope", []), "src/extra.py"]

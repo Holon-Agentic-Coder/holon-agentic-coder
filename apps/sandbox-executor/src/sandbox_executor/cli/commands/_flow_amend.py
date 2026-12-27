@@ -8,6 +8,7 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from sandbox_executor.cli.commands import _flow_amend_widening as _amend_widening
 from sandbox_executor.cli.commands._flow_amend_in_place import (
     checkpointed_child_contexts,
     decide_in_place_amendment,
@@ -237,11 +238,14 @@ def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_pa
     in_place = None
     if split is None:
         in_place = decide_in_place_amendment(context, amended_intent, changed_fields, dry_run)
+    widening = _amend_widening.prepare_amendment_widening(
+        args, context, amended_intent, changed_fields, (split, in_place)
+    )
     if dry_run:
         return _dry_run_report(args, context, checkpoint_path, amended_intent, (changed_fields, split, in_place))
     if split is not None:
         _apply_split_amendment(context, amended_intent, split)
-    _record_and_save(context, checkpoint_path, payload, amended_intent, (split, in_place))
+    _record_and_save(context, checkpoint_path, payload, amended_intent, (split, in_place, widening))
     context.intent_amended = True
     _choose_resume_stage(args, intent_file, changed_fields, split)
     return None
@@ -291,9 +295,9 @@ def _record_and_save(
     checkpoint_path: str,
     payload: dict[str, Any],
     amended_intent: dict[str, Any],
-    decision: tuple[_SplitAmendment | None, InPlaceAmendment | None],
+    decision: tuple[_SplitAmendment | None, InPlaceAmendment | None, _amend_widening.AmendmentWidening],
 ) -> None:
-    split, in_place = decision
+    split, in_place, widening = decision
     checkpoint_intent = context.intent_data if isinstance(context.intent_data, dict) else {}
     row_fields = _user_authored_fields(payload)
     if in_place is not None:
@@ -301,8 +305,8 @@ def _record_and_save(
     if split is not None:
         row_fields[_SPLIT_AMENDMENT_KEY] = split.as_metadata()
     row = amendment_row(context.intent_branch, checkpoint_intent, row_fields, utc_now_z())
-    # why: the row is committed and pushed first, so a refusal leaves the checkpoint as it was.
-    record_amendment_row(context, row)
+    # why: the host widening and ledger row precede the checkpoint save, so a refusal leaves both unchanged.
+    _amend_widening.record_row_with_scope_widening(context, row, widening, record_amendment_row)
     context.intent_data = amended_intent
     if split is not None:
         _record_child_amendment_rows(context, split.rereviewed_children)

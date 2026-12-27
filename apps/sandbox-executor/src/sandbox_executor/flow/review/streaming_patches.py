@@ -18,6 +18,7 @@ _PATCH_APPLY_RE = re.compile(
     re.MULTILINE,
 )
 _DIFF_HEADER_RE = re.compile(r"^diff --git a/.+? b/(.+)$", re.MULTILINE)
+_DIFF_BOTH_PATHS_RE = re.compile(r"^diff --git a/(.+?) b/(.+?)$", re.MULTILINE)
 _COLLECT_ERROR_RE = re.compile(r"ERROR collecting (.+?)(?:\s+_|$)")
 _NOT_FOUND_FILE_RE = re.compile(r"^ERROR:\s+file or directory not found:\s+(.+?)\s*$")
 
@@ -72,6 +73,10 @@ def _extract_issue_patch(
         return "", "applied finding has no commit"
     patch = run_git(["diff", "--binary", f"{base}..HEAD"], cwd=worktree).stdout
     return (patch, None) if patch.strip() else ("", "committed diff is empty")
+
+
+def _patch_diff_paths(patch_text: str) -> set[str]:
+    return {path for match in _DIFF_BOTH_PATHS_RE.finditer(patch_text) for path in (match.group(1), match.group(2))}
 
 
 def _conflict_paths(worktree: str, patch_text: str, stderr_text: str) -> tuple[str, ...]:

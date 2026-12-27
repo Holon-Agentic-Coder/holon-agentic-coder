@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -33,10 +32,8 @@ from sandbox_executor.flow.review.streaming_landing import (
     _verdict_improved,
     _verdict_lint_failed,
 )
-from sandbox_executor.flow.review.streaming_patches import _COLLECT_ERROR_RE, _try_apply_patch
+from sandbox_executor.flow.review.streaming_patches import _COLLECT_ERROR_RE, _patch_diff_paths, _try_apply_patch
 from sandbox_executor.git import run_git
-
-_DIFF_HEADER_RE = re.compile(r"^diff --git a/(.+?) b/(.+?)$", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -57,10 +54,6 @@ class _BaseBuildupState:
     tests_passed: bool
     failed_ids: frozenset[str]
     ids_complete: bool
-
-
-def _patch_diff_paths(patch_text: str) -> set[str]:
-    return {path for match in _DIFF_HEADER_RE.finditer(patch_text) for path in (match.group(1), match.group(2))}
 
 
 def _fixed_round_selection(
@@ -122,20 +115,23 @@ def _complete_failed_ids_for_selection(worktree: str, existing_files: Sequence[s
     return frozenset(ids), bool(ids) and (reported == 0 or len(ids) >= reported)
 
 
-def _buildup_step_accepts(
+def _accepted_step_state(
     worktree: str,
     fixed_files: Sequence[str],
     step_verdict: _ConsolidatedTreeVerdict,
-    base: _BaseBuildupState,
-) -> bool:
-    if _verdict_lint_failed(step_verdict) and not base.lint_failed:
-        return False
+    reference: _BaseBuildupState,
+) -> _BaseBuildupState | None:
+    lint_failed = _verdict_lint_failed(step_verdict)
+    if lint_failed and not reference.lint_failed:
+        return None
     if step_verdict.tests_passed:
-        return True
-    if base.tests_passed or not base.ids_complete:
-        return False
+        return _BaseBuildupState(lint_failed, True, frozenset(), True)
+    if reference.tests_passed or not reference.ids_complete:
+        return None
     step_ids, step_complete = _complete_failed_ids_for_selection(worktree, _existing_selection(worktree, fixed_files))
-    return step_complete and step_ids <= base.failed_ids
+    if not step_complete or not step_ids <= reference.failed_ids:
+        return None
+    return replace(reference, lint_failed=lint_failed, failed_ids=step_ids)
 
 
 def _base_buildup_state(
@@ -183,6 +179,8 @@ def _build_up_patches(
     # why: a file that failed earlier in the round can lie outside the selection, and a step must prove it passes.
     fixed_files = tuple(sorted({*selected_files, *(tid.split("::", 1)[0] for tid in earlier_failed_ids)}))
     base = _base_buildup_state(ctx.worktree, ctx.expected, base_snapshot, fixed_files)
+    # why: a later patch must not break again what a kept one repaired, while the drop reason needs the untouched base.
+    reference = base
     kept: list[tuple[str, str]] = []
     drops: list[_DroppedPatch] = []
     current_snapshot = base_snapshot
@@ -199,10 +197,11 @@ def _build_up_patches(
         msg_keys = (*[k for k, _ in kept], key)
         run_git(["commit", "-m", ctx.message_for(msg_keys)], cwd=ctx.worktree, env=_review_git_env(os.environ))
         step_verdict = _verify_fixed_selection(ctx.worktree, fixed_files)
-        if _buildup_step_accepts(ctx.worktree, fixed_files, step_verdict, base):
+        accepted_state = _accepted_step_state(ctx.worktree, fixed_files, step_verdict, reference)
+        if accepted_state is not None:
             kept.append((key, text))
             current_snapshot = new_snapshot
-            base = replace(base, lint_failed=base.lint_failed and _verdict_lint_failed(step_verdict))
+            reference = accepted_state
         else:
             drops.append(
                 _DroppedPatch(key, fids, "failed_verification", step_verdict.output_tail, check=step_verdict.step)
@@ -338,10 +337,7 @@ def _isolate_combined_culprits(
         drops.extend(step_drops)
         if current.lint_passed and current.tests_passed:
             return remaining, current_snap, drops, current, False
-    already_failing = (
-        _failure_drop_detail(current, iso.base_failed_ids, iso.base_lint_failed) == _ALREADY_FAILING_REASON
-    )
-    if iso.buildup_available and len(accepted) > 1 and not already_failing:
+    if iso.buildup_available and len(accepted) > 1:
         # why: patches that break the same test hide each other here, so only adding them one by one tells them apart.
         return list(accepted), "", [], None, True
     _drop_all_remaining(iso, remaining, current, drops)

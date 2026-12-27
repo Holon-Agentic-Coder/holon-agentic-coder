@@ -25,6 +25,7 @@ from sandbox_executor.flow.review import (
 from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverOutcome
+from sandbox_executor.flow.review.streaming_landing import _ALREADY_FAILING_REASON
 from sandbox_executor.ledger.merged import read_merged_rows
 
 from tests.flow.review.test_streaming_buildup_and_collection import (
@@ -327,6 +328,48 @@ def test_new_lint_error_after_a_kept_patch_repaired_lint_drops_only_its_own_patc
     assert set(drops) == {"F1", "F2", "F5"}
     _assert_bulk_breakers_named_with_own_test(drops)
     assert drops["F5"].check == "uv run task lint" and drops["F5"].detail == "new lint error"
+
+
+@pytest.mark.parametrize("case_count", [1, 20], ids=["after_the_search_for_causes", "after_a_cut_first_run"])
+@pytest.mark.parametrize("last_red_repaired", [True, False], ids=["base_repaired", "one_base_failure_left"])
+def test_patch_that_breaks_a_repaired_base_failure_again_drops_only_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case_count: int, last_red_repaired: bool
+) -> None:
+    files = {
+        "red.txt": "bad\n",
+        "guard.py": "G = 1\n",
+        "other.py": "OK = False\n",
+        "extra.py": "E = 1\n",
+        "good.py": "V = 1\n",
+        "tests/test_red.py": (
+            "from pathlib import Path\nimport pytest\nimport extra\nimport good\nimport guard\nimport other\n\n"
+            f'@pytest.mark.parametrize("i", range({case_count}))\n'
+            "def test_red(i):\n"
+            '    msg = f"red failure detail {i} " + ("R" * 160)\n'
+            '    assert (Path("red.txt").read_text(), guard.G, extra.E) == ("ok\\n", 1, 1), msg\n\n'
+            "def test_other():\n    assert other.OK and good.V\n"
+        ),
+    }
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, files)
+    buildup_entries = _record_buildup_entries(monkeypatch)
+    edits = {
+        "F1": ("red.txt", "ok\n"),
+        "F2": ("guard.py", "G = 2\n"),
+        "F3": ("other.py", f"OK = {last_red_repaired}\nFIXED = 1\n"),
+        "F4": ("extra.py", "E = 2\n"),
+        "F5": ("good.py", "V = 2\n"),
+    }
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [(fid, rel) for fid, (rel, _content) in edits.items()])
+
+    landed = {"F1", "F3", "F5"} if last_red_repaired else set()
+    assert outcome.pushed is last_red_repaired and (outcome.error is None) is last_red_repaired
+    assert [len(keys) for keys in buildup_entries] == [5]
+    _assert_only_edits_landed(repo, edits, landed)
+    drops = _single_drop_by_finding(coord)
+    assert set(drops) == set(edits) - landed
+    assert all("FAILED tests/test_red.py::test_red[" in drops[fid].detail for fid in ("F2", "F4"))
+    assert all(drops[fid].detail == _ALREADY_FAILING_REASON for fid in set(drops) - {"F2", "F4"})
 
 
 def test_deliberately_skipped_push_is_not_reported_as_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

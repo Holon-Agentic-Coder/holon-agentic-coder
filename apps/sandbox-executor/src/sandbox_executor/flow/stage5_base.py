@@ -36,16 +36,16 @@ def _target_merge_bases(context: FlowContext, head_ref: str) -> list[str]:
         # why: local and remote-tracking refs are agent-writable, so the target is the tip origin itself reports
         tip = _origin_branch_tip(repo_dir, target_branch, context.log)
     except HostRemoteError as exc:
-        context.log(f"Stage 5: the target branch '{target_branch}' cannot be read on origin: {exc}")
+        context.log(f"The target branch '{target_branch}' cannot be read on origin: {exc}")
         return []
     if not tip:
-        context.log(f"Stage 5: origin has no target branch '{target_branch}'")
+        context.log(f"Origin has no target branch '{target_branch}'")
         return []
     _fetch_missing_commit(repo_dir, target_branch, tip)
     found = _run_unforged_git(repo_dir, ["merge-base", "--all", head_ref, tip], check=False)
     bases = found.stdout.split() if found.returncode == 0 else []
     if not bases:
-        context.log(f"Stage 5: no merge base of the head and the target branch '{target_branch}'")
+        context.log(f"No merge base of {head_ref} and the target branch '{target_branch}'")
     return bases
 
 
@@ -55,10 +55,10 @@ def _published_plan_base(context: FlowContext, plan_branch: str, head_ref: str) 
         # why: an agent can move the local plan branch past its own change, which would leave an empty diff
         tip = _origin_branch_tip(repo_dir, plan_branch, context.log)
     except HostRemoteError as exc:
-        context.log(f"Stage 5: compared with the local plan branch, '{plan_branch}' cannot be read on origin: {exc}")
-        return None
-    if tip:
-        _fetch_missing_commit(repo_dir, plan_branch, tip)
-        return tip
-    context.log(f"Stage 5: origin has no plan branch '{plan_branch}', so the target branch is the base")
+        context.log(f"Stage 5: the target branch is the base, '{plan_branch}' cannot be read on origin: {exc}")
+    else:
+        if tip:
+            _fetch_missing_commit(repo_dir, plan_branch, tip)
+            return tip
+        context.log(f"Stage 5: origin has no plan branch '{plan_branch}', so the target branch is the base")
     return next(iter(_target_merge_bases(context, head_ref)), None)

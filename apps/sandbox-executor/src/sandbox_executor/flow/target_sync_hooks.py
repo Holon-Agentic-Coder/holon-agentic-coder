@@ -10,6 +10,7 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _track_local_branch
 from sandbox_executor.flow.parent_branch_refresh import take_in_remote_plan_branch
+from sandbox_executor.flow.plan_branch_publication import _leave_out_unpublished_code
 from sandbox_executor.flow.target_probe import TargetProbe, TargetProbeError, probe_target
 from sandbox_executor.flow.target_sync import _preflight_sync, sync_with_target
 from sandbox_executor.flow.target_sync_branch import (
@@ -172,6 +173,8 @@ def _reprobed_after_local_commits(
 
 
 def _sync_after_salvage(context: FlowContext, stage: FlowStage, req: SyncRequest, probe: TargetProbe) -> SyncResult:
+    if req.branch == context.plan_branch and (error := _leave_out_unpublished_code(context, req.branch)) is not None:
+        return SyncResult("blocked", "", "", "", error=error)
     _committed_engine_ledger_rows(context, req)
     if stage is FlowStage.REVIEW and req.boundary is SyncBoundary.FLOW_START:
         # why: container entrypoints import this module and must not load the host stage package the salvage needs

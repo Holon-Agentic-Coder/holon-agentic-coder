@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import stage5
+from sandbox_executor.flow import host_remote, stage5
 from sandbox_executor.flow.context import FlowContext
 
 PLAN_BRANCH = "I-1-demo/P-2-ANA-G4N/_"
@@ -348,3 +351,56 @@ def test_a_plan_commit_that_cannot_be_fetched_stops_with_the_reason(repo: Path, 
 
     assert not readiness.ready
     assert "cannot be fetched" in str(readiness.detail) and PLAN_BRANCH in str(readiness.detail)
+
+
+def _fail_reads_of_the_plan_branch(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, message: str, times: int
+) -> Callable[[], int]:
+    shim, reads = repo.parent / "shim", repo.parent / "reads"
+    shim.mkdir()
+    reads.write_text("")
+    (shim / "git").write_text(
+        f"""#!/bin/sh
+case "$*" in ls-remote*{PLAN_BRANCH}*)
+  echo read >> "{reads}"
+  if [ "$(wc -l < "{reads}")" -le {times} ]; then echo "{message}" >&2; exit 128; fi;;
+esac
+exec "{shutil.which("git")}" "$@"
+"""
+    )
+    (shim / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(host_remote.time, "sleep", lambda _seconds: None)
+    return lambda: len(reads.read_text().splitlines())
+
+
+@pytest.mark.parametrize(
+    ("message", "failures", "expected_reads"),
+    [
+        ("fatal: unable to access: The requested URL returned error: 502", 1, 2),
+        ("fatal: unable to access: The requested URL returned error: 502", 99, 6),
+        ("fatal: Authentication failed", 99, 1),
+    ],
+    ids=["once", "always", "refused"],
+)
+def test_an_unreadable_plan_branch_cannot_hide_a_change(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, message: str, failures: int, expected_reads: int
+) -> None:
+    _commit(repo, TAKEN, "other\n")
+    _git(repo, "branch", "-f", PLAN_BRANCH, "HEAD")
+    reads = _fail_reads_of_the_plan_branch(repo, monkeypatch, message, failures)
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert reads() == expected_reads
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (TAKEN,))
+
+
+def test_a_healthy_flow_is_ready_although_the_plan_branch_cannot_be_read(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fail_reads_of_the_plan_branch(repo, monkeypatch, "fatal: Authentication failed", 99)
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (True, ())

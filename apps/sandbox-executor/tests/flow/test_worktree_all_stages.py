@@ -326,7 +326,7 @@ def test_a_stale_repository_url_leaves_the_intent_stage_outcome_unchanged(flow_r
 
 
 def test_a_failed_host_push_fails_the_intent_stage_with_the_named_error(
-    flow_repos, tmp_path, monkeypatch: pytest.MonkeyPatch
+    flow_repos, tmp_path, monkeypatch: pytest.MonkeyPatch, host_push_waits
 ):
     host, origin = flow_repos
     secret = "s3cretTOKENvalue99"
@@ -340,6 +340,7 @@ def test_a_failed_host_push_fails_the_intent_stage_with_the_named_error(
     assert result.status == StageStatus.FAILED
     assert f"host push of '{ctx.intent_branch}' through remote 'origin' failed" in (result.error or "")
     assert secret not in (result.error or "")
+    assert host_push_waits == [1.0, 2.0]
     assert "Permission denied" not in (result.error or "")
 
 

@@ -24,6 +24,7 @@ from tests import fast_tmp_dirs, network_guard, serial_order_isolation
 from tests.checkout_ledger_stand_in import CheckoutLedgerStandIn, write_stand_in_ledgers
 from tests.credential_env import CREDENTIAL_ENV_NAMES
 from tests.fake_keychain import FakeKeychain
+from tests.flow.sleep_patch import time_with_sleep
 from tests.gh_write_guard import guarded_popen
 from tests.hermetic_fixtures import (
     REPO_ROOT,
@@ -352,6 +353,13 @@ def small_checkout_ledger_ids(monkeypatch: pytest.MonkeyPatch, checkout_ledger_s
         validate_stage_ledger(checked, stage)
 
     monkeypatch.setattr("sandbox_executor.flow.pipeline.validate_stage_ledger", validate_small_ledgers)
+
+
+@pytest.fixture
+def host_push_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    waits: list[float] = []
+    monkeypatch.setattr("sandbox_executor.flow.host_remote.time", time_with_sleep(waits.append))
+    return waits
 
 
 @pytest.fixture

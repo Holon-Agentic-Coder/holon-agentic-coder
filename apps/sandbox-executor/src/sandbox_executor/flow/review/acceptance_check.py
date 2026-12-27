@@ -17,7 +17,6 @@ from sandbox_executor.acceptance_contract import (
     acceptance_record_reusable,
     acceptance_request,
     criteria_verdicts,
-    evaluated_record,
     normalised_criterion,
 )
 from sandbox_executor.flow.conflict_resolver_role import _transport_file
@@ -52,6 +51,7 @@ from sandbox_executor.flow.review.ci_unchanged_guard import _evaluate_iteration_
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _review_base_ref
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
+from sandbox_executor.flow.review.split_acceptance import asked_on, evaluated_asked_record, met_note
 from sandbox_executor.flow.review.verdict import ConsensusVerdict
 from sandbox_executor.git_repository import GitCommandError
 from sandbox_executor.quota_park import read_quota_stop
@@ -224,7 +224,8 @@ def evaluate_record_at_head(
     )
     evaluated = evaluate_boxes(issue_state.boxes, evidence, issue_state.earlier_met)
     unmet = tuple((str(box["text"]), str(box["reason"])) for box in evaluated if not box["met"])
-    return AcceptanceOutcome(UNMET if unmet else MET, evaluated_record(record, head_eval.head_sha, unmet), unmet)
+    record = evaluated_asked_record(record, issue_state, head_eval.head_sha, unmet)
+    return AcceptanceOutcome(UNMET if unmet else MET, record, unmet)
 
 
 def check_approved_head(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> AcceptanceOutcome:
@@ -239,8 +240,8 @@ def check_approved_head(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
     target = with_pull_request_base(target, rt.github, _pr_number_of(state), rt.repo_dir, rt.target_branch)
     if isinstance(target, AcceptanceOutcome):
         return target
-    state.resolved_target = target
-    criteria = issue_state.criteria
+    issue_state = asked_on(rt.context, issue_state, target.base_branch)
+    state.resolved_target, criteria = target, issue_state.criteria
     record = covering_record(rt, state, criteria, head_sha)
     if record is None:
         judged = _judge_head(rt, target, criteria, head_sha)
@@ -345,5 +346,5 @@ def evaluate_exit_with_acceptance(
         return loop_state._budget_breach_exit(state, iteration_timer) if iteration_breached else withdrawn
     if outcome.status == MET:
         state.acceptance_record, state.acceptance_unmet = outcome.record, ()
-        rt.context.log(f"[Review Loop] Acceptance check: every asked criterion is met at {state.reviewed_head_sha}.")
+        rt.context.log(met_note(outcome.record, state.reviewed_head_sha))
     return exit_decision

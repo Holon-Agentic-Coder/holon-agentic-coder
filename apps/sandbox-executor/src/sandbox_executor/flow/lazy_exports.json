@@ -1283,6 +1283,17 @@
     "is_carriable_approval",
     "merge_selective_results"
   ],
+  "sandbox_executor.flow.review.split_acceptance": [
+    "JUDGED_AT_ROOT_KEY",
+    "SPLIT_PART_KEY",
+    "asked_on",
+    "evaluated_asked_record",
+    "met_note",
+    "part_reviewed_on"
+  ],
+  "sandbox_executor.flow.review.split_carried_criteria": [
+    "drop_carried_criteria_of_a_part"
+  ],
   "sandbox_executor.flow.review.sync_points": [
     "finalize_resolver_turn",
     "is_ledger_only_sync",

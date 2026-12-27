@@ -301,6 +301,8 @@ class AskedIssueState:
     boxes: tuple[dict[str, Any], ...]
     earlier_met: dict[str, list[str]]
     intent_criteria: tuple[str, ...]
+    split_part: str = ""
+    judged_at_root: tuple[str, ...] = ()
 
     @property
     def criteria(self) -> list[str]:

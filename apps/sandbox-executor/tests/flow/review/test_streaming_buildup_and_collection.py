@@ -54,6 +54,7 @@ from tests.flow.helpers import DEFERRED_EXECUTION_BRANCH, deferred_stage_3_row
 
 _OUTER_ENV_VARS = ("VIRTUAL_ENV", "UV_PROJECT", "PYTHONPATH", "PYTEST_ADDOPTS")
 _STREAM_BRANCH = "feature/stream"
+_RENAMED_TO = " => "
 _BULK_TEST = (
     "from pathlib import Path\nimport pytest\n\n"
     '@pytest.mark.parametrize("i", range(20))\n'
@@ -152,7 +153,12 @@ def _run_e2e_streaming(
 
     def resolve(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
         row = findings[0]
+        if row.id not in edits:
+            return ResolverOutcome(error="no patch")
         rel, content = edits[row.id]
+        source, _, rel = rel.rpartition(_RENAMED_TO)
+        if source:
+            run_git(["mv", source, rel], cwd=worktree)
         path = Path(worktree) / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
@@ -276,9 +282,9 @@ def test_collect_exit_zero_with_no_id_for_requested_file_is_unreadable(
         {"tests/test_empty_out.py": "def test_one():\n    assert True\n"},
     )
     monkeypatch.setattr(
-        streaming_landing.subprocess,
-        "run",
-        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, stdout="\n1 test collected in 0.01s\n", stderr=""),
+        local_tests,
+        "run_in_process_group",
+        lambda cmd, *_args: subprocess.CompletedProcess(cmd, 0, stdout="\n1 test collected in 0.01s\n", stderr=""),
     )
     col = _collect_test_ids(str(repo), ("tests/test_empty_out.py",))
     assert "tests/test_empty_out.py" in col.unreadable_files

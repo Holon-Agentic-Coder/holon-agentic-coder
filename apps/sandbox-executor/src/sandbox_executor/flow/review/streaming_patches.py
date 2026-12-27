@@ -17,6 +17,8 @@ _PATCH_APPLY_RE = re.compile(
     re.MULTILINE,
 )
 _DIFF_HEADER_RE = re.compile(r"^diff --git a/.+? b/(.+)$", re.MULTILINE)
+_COLLECT_ERROR_RE = re.compile(r"ERROR collecting (.+?)(?:\s+_|$)")
+_NOT_FOUND_FILE_RE = re.compile(r"^ERROR:\s+file or directory not found:\s+(.+?)\s*$")
 
 
 def _raw_supplied_dispositions(raw: Any) -> bool:
@@ -100,6 +102,46 @@ def _try_apply_patch(worktree: str, patch_text: str, snapshot: str) -> tuple[str
             os.remove(patch_file)
 
 
+def _match_requested_file(path: str, normalized: set[str]) -> str | None:
+    clean = path.strip().replace("\\", "/").removeprefix("./")
+    if clean in normalized:
+        return clean
+    matches = [req for req in normalized if req.endswith(f"/{clean}")]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _record_collection_line(
+    line: str, normalized: set[str], sets: tuple[set[str], set[str], set[str], set[str]]
+) -> bool:
+    collected, collected_files, errored, not_found = sets
+    if "::" in line and not line.startswith(("ERROR", "FAILED", "WARNING")):
+        file_part, node_part = line.split("::", 1)
+        matched = _match_requested_file(file_part, normalized)
+        if matched is not None and node_part and not node_part[0].isspace():
+            collected.add(f"{matched}::{node_part}")
+            collected_files.add(matched)
+        return False
+    if (match := _COLLECT_ERROR_RE.search(line)) is not None:
+        matched = _match_requested_file(match.group(1), normalized)
+        if matched is None:
+            return True
+        errored.add(matched)
+        return False
+    if (match := _NOT_FOUND_FILE_RE.match(line)) is not None:
+        matched = _match_requested_file(match.group(1), normalized)
+        if matched is not None:
+            not_found.add(matched)
+    return False
+
+
+def _parse_collection_output(output: str, normalized: set[str]) -> tuple[set[str], set[str], set[str], set[str], bool]:
+    sets: tuple[set[str], set[str], set[str], set[str]] = (set(), set(), set(), set())
+    unattributed = False
+    for raw in output.splitlines():
+        unattributed = _record_collection_line(raw.strip(), normalized, sets) or unattributed
+    return (*sets, unattributed)
+
+
 def _entry_test_ids(entry: Mapping[str, Any]) -> tuple[str, ...]:
     raw = entry.get("failing_test_ids")
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
@@ -152,21 +194,25 @@ def _annotate_dropped_findings(findings: Sequence[Any], reason_text: str) -> tup
     return tuple(annotated)
 
 
-def _match_claimed_ci_group(
-    group: list[dict[str, Any]], claimed: Mapping[str, Any]
-) -> tuple[Any | None, list[dict[str, Any]]]:
-    all_ids = tuple(dict.fromkeys(tid for e in group for tid in _entry_test_ids(e)))
-    owners = {id(claimed[tid]): claimed[tid] for tid in all_ids if tid in claimed}
-    if all_ids and len(owners) == 1 and all(tid in claimed for tid in all_ids):
-        return next(iter(owners.values())), []
-    if not owners:
-        return None, group
-    filtered: list[dict[str, Any]] = []
+def _attach_claimed_checks(
+    group: Sequence[dict[str, Any]], claimed: Mapping[str, Any]
+) -> tuple[list[tuple[str, tuple[str, ...]]], list[dict[str, Any]]]:
+    attached: list[tuple[str, tuple[str, ...]]] = []
+    unclaimed: list[dict[str, Any]] = []
     for entry in group:
-        uncovered = [tid for tid in _entry_test_ids(entry) if tid not in claimed]
+        test_ids = _entry_test_ids(entry)
+        owners = {claimed[tid].issue_key: claimed[tid] for tid in test_ids if tid in claimed}
+        if not owners:
+            unclaimed.append(entry)
+            continue
+        name = str(entry["name"])
+        for owner in owners.values():
+            owner.check_names = tuple(dict.fromkeys((*owner.check_names, name)))
+        attached.append((name, tuple(owners)))
+        uncovered = [tid for tid in test_ids if tid not in claimed]
         if uncovered:
-            filtered.append({**entry, "failing_test_ids": uncovered})
-    return None, filtered
+            unclaimed.append({**entry, "failing_test_ids": uncovered})
+    return attached, unclaimed
 
 
 def _merge_dropped_carried(base_carried: Sequence[Any], dropped_findings: Sequence[Any]) -> list[Any]:
@@ -203,17 +249,17 @@ def _dropped_findings_for(ok: Sequence[Any], drop_by_key: Mapping[str, str]) -> 
     return tuple(rows)
 
 
-def _resolved_check_names(ok: Sequence[Any], applied_landed: Sequence[str]) -> tuple[str, ...]:
+def _resolved_check_names(issues: Sequence[Any], applied_landed: Sequence[str]) -> tuple[str, ...]:
     landed = set(applied_landed)
     names: list[str] = []
-    for issue in ok:
-        if issue.issue_key not in landed:
-            continue
-        issue_names = getattr(issue, "check_names", ()) or (
-            (issue.check_name,) if getattr(issue, "check_name", "") else ()
-        )
-        names.extend(issue_names)
-    return tuple(dict.fromkeys(names))
+    unresolved: set[str] = set()
+    for issue in issues:
+        issue_names = issue.check_names or ((issue.check_name,) if issue.check_name else ())
+        if issue.issue_key in landed:
+            names.extend(issue_names)
+        else:
+            unresolved.update(issue_names)
+    return tuple(name for name in dict.fromkeys(names) if name not in unresolved)
 
 
 def _ci_group_spec(iteration: int, group: list[dict[str, Any]]) -> tuple[str, tuple[str, ...], tuple[str, ...], Any]:

@@ -21,12 +21,12 @@ from sandbox_executor.flow.review.consolidated_verification import (
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.records import _SEVERITY_RANK
 from sandbox_executor.flow.review.resolver import ResolverOutcome
-from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_drop_reason
-from sandbox_executor.flow.review.streaming_landing import (
-    _combined_tree_verifier,
-    _CombinedVerifier,
+from sandbox_executor.flow.review.streaming_drops import (
+    _DroppedPatch,
+    _format_drop_reason,
     _reconcile_unlanded_patches,
 )
+from sandbox_executor.flow.review.streaming_landing import _combined_tree_verifier, _CombinedVerifier
 from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
 from sandbox_executor.flow.review.streaming_singles import _SingleTryContext, _SingleVerifier, _try_patches_singly
 from sandbox_executor.git import run_git
@@ -227,7 +227,7 @@ def _commit_and_verify(
     verdict = verify(worktree)
     if verdict.lint_passed and verdict.tests_passed:
         return new_sha, applied_keys, [], None
-    if len(applied) >= 2 and request.single_verify is not None:
+    if request.single_verify is not None and (len(applied) >= 2 or request.combined_verify is not None):
         ctx = _SingleTryContext(
             worktree,
             expected,

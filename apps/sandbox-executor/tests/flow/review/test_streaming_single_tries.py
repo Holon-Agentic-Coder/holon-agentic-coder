@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import fcntl
 import os
 import stat
 import subprocess
 import sys
+import time
 import venv
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -18,6 +20,7 @@ from sandbox_executor.flow.review import (
     consolidated_verification,
     local_tests,
     streaming_dispatch,
+    streaming_landing,
     targeted_local_tests,
 )
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
@@ -31,7 +34,12 @@ from sandbox_executor.flow.review.streaming_consolidation import (
 )
 from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch
-from sandbox_executor.flow.review.streaming_landing import _existing_test_ids_in_tree, _test_id_exists_in_tree
+from sandbox_executor.flow.review.streaming_landing import (
+    _collect_test_ids,
+    _existing_test_ids_in_tree,
+    _resolve_extra_ids,
+    _test_id_exists_in_tree,
+)
 from sandbox_executor.flow.review.streaming_singles import (
     _single_patch_verifier,
     _SingleTryContext,
@@ -40,6 +48,8 @@ from sandbox_executor.flow.review.streaming_singles import (
 from sandbox_executor.git import run_git
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
+
+from tests.flow.review.test_streaming_buildup_and_collection import _init_real_repo
 
 LINT_CMD = ("uv", "run", "task", "lint")
 FULL_SUITE_CMD = ("uv", "run", "task", "test")
@@ -824,3 +834,55 @@ def test_collect_only_symlinked_worktree_resolves_node_ids(tmp_path: Path, monke
     assert _test_id_exists_in_tree(str(link_tree), "tests/test_hidden.py::test_hidden") is True
     assert _test_id_exists_in_tree(str(link_tree), "tests/test_hidden.py::test_absent") is False
     assert _test_id_exists_in_tree(str(link_tree), "tests/test_broken.py::test_any") is True
+
+
+def test_extra_id_whose_file_has_only_deselected_tests_counts_as_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _base_sha = _init_real_repo(
+        tmp_path,
+        monkeypatch,
+        {
+            "tests/test_slow.py": "import pytest\n\n@pytest.mark.stress\ndef test_slow():\n    assert False\n",
+            "tests/test_unit.py": "def test_unit():\n    assert True\n",
+        },
+    )
+    resolved, collection = _resolve_extra_ids(str(repo), ("tests/test_slow.py", "tests/test_unit.py"))
+    assert resolved == ("tests/test_unit.py::test_unit",)
+    assert not collection.unreadable_files and not collection.unattributed_unreadable
+
+
+def test_timed_out_collection_leaves_no_pytest_child_running(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lock_file, started = tmp_path / "child.lock", tmp_path / "child.started"
+    repo, _base_sha = _init_real_repo(
+        tmp_path,
+        monkeypatch,
+        {
+            "tests/conftest.py": (
+                "import fcntl\nimport time\nfrom pathlib import Path\n\n"
+                f'HELD = open({str(lock_file)!r}, "w")\n'
+                "fcntl.flock(HELD, fcntl.LOCK_EX)\n"
+                f'Path({str(started)!r}).write_text("started")\n'
+                "time.sleep(120)\n"
+            ),
+            "tests/test_hang.py": "def test_hang():\n    assert True\n",
+        },
+    )
+    for cap_seconds in (4.0, 20.0, 50.0):
+        monkeypatch.setattr(streaming_landing, "_COLLECT_TIMEOUT_CAP_SECONDS", cap_seconds)
+        collection = _collect_test_ids(str(repo), ("tests/test_hang.py",))
+        assert collection.unattributed_unreadable is True
+        if started.exists():
+            break
+
+    assert started.exists()
+    deadline = time.monotonic() + 10.0
+    with lock_file.open("w") as probe:
+        # why: the kernel frees the lock when its holder dies, so taking it proves that the pytest child is gone.
+        while True:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                assert time.monotonic() < deadline, "the pytest child outlived the timed-out collection"
+                time.sleep(0.1)

@@ -4,10 +4,15 @@ import os
 import re
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from sandbox_executor.flow.github.stage5_test_failure import _RERUN_COMMAND, check_log_failures
+from sandbox_executor.flow.github.stage5_test_failure import (
+    _MAX_RECORDED_IDS,
+    _RERUN_COMMAND,
+    _UNIT_TEST_MARKER_SELECTION,
+    check_log_failures,
+)
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.consolidated_verification import (
     _TARGETED_STEP,
@@ -17,7 +22,7 @@ from sandbox_executor.flow.review.consolidated_verification import (
     _short_summary_env,
 )
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch
-from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
+from sandbox_executor.flow.review.streaming_patches import _parse_collection_output, _try_apply_patch
 from sandbox_executor.git import run_git
 from sandbox_executor.resolver_result import bounded_output_tail
 
@@ -26,8 +31,8 @@ if TYPE_CHECKING:
 
 _CombinedVerifier = Callable[[str, tuple[str, ...]], _ConsolidatedTreeVerdict]
 _ALREADY_FAILING_REASON = "already failing before the round"
-_COLLECT_ERROR_RE = re.compile(r"ERROR collecting (.+?)(?:\s+_|$)")
-_NOT_FOUND_FILE_RE = re.compile(r"^ERROR:\s+file or directory not found:\s+(.+?)\s*$")
+_PYTEST_FAILED_COUNT_RE = re.compile(r"\b(\d+)\s+failed\b")
+_PYTEST_ERROR_COUNT_RE = re.compile(r"\b(\d+)\s+errors?\b")
 _NOT_FOUND_ID_RE = re.compile(r"^ERROR:\s+not found:\s+(.+?)\s*$")
 _NO_TESTS_RAN_RE = re.compile(r"\bno tests ran\b|\bcollected 0 items\b", re.IGNORECASE)
 _COLLECT_TIMEOUT_CAP_SECONDS = 60.0
@@ -37,29 +42,17 @@ _PYTEST_NO_TESTS_EXIT = 5
 
 
 @dataclass(frozen=True)
+class _JoinedRunsVerdict(_ConsolidatedTreeVerdict):
+    ids_incomplete: bool = False
+
+
+@dataclass(frozen=True)
 class _CollectionResult:
     collected: frozenset[str] = frozenset()
     errored_files: frozenset[str] = frozenset()
     unreadable_files: frozenset[str] = frozenset()
     unattributed_unreadable: bool = False
     collection_error_output: str = ""
-
-
-def _reconcile_unlanded_patches(
-    input_keys: Sequence[str],
-    landed_keys: Sequence[str],
-    existing_drops: Sequence[_DroppedPatch],
-    finding_ids_by_key: Mapping[str, tuple[str, ...]],
-    fallback: tuple[str, str],
-) -> list[_DroppedPatch]:
-    fallback_reason, fallback_detail = fallback
-    skip = set(landed_keys) | {drop.issue_key for drop in existing_drops}
-    reconciled = list(existing_drops)
-    for key in input_keys:
-        if key not in skip:
-            reconciled.append(_DroppedPatch(key, finding_ids_by_key.get(key, ()), fallback_reason, fallback_detail))
-            skip.add(key)
-    return reconciled
 
 
 def _is_lint_verdict(verdict: _ConsolidatedTreeVerdict) -> bool:
@@ -84,49 +77,34 @@ def _has_unreadable_test_failure(verdict: _ConsolidatedTreeVerdict) -> bool:
     return not verdict.tests_passed and not _is_lint_verdict(verdict) and not _failed_test_ids(verdict)
 
 
+def _reported_failure_count(output: str) -> int:
+    for line in reversed(output.splitlines()):
+        failed = _PYTEST_FAILED_COUNT_RE.search(line)
+        errored = _PYTEST_ERROR_COUNT_RE.search(line)
+        if failed or errored:
+            return (int(failed.group(1)) if failed else 0) + (int(errored.group(1)) if errored else 0)
+    return 0
+
+
+def _output_ids_incomplete(output: str) -> bool:
+    ids = check_log_failures(output)[0]
+    if not ids or len(ids) >= _MAX_RECORDED_IDS:
+        return True
+    reported = _reported_failure_count(output)
+    return reported > len(ids) or (output.startswith("…") and reported == 0)
+
+
+def _failing_ids_incomplete(verdict: _ConsolidatedTreeVerdict) -> bool:
+    if verdict.tests_passed or _is_lint_verdict(verdict):
+        return False
+    if isinstance(verdict, _JoinedRunsVerdict):
+        return verdict.ids_incomplete
+    return _output_ids_incomplete(verdict.output_tail or "")
+
+
 def _tree_run_context(worktree: str) -> tuple[str, dict[str, str]]:
     root = os.path.realpath(worktree)
     return root, _short_summary_env(_frozen_env(root))
-
-
-def _match_requested_file(path: str, normalized: set[str]) -> str | None:
-    clean = path.strip().replace("\\", "/").removeprefix("./")
-    if clean in normalized:
-        return clean
-    matches = [req for req in normalized if req.endswith(f"/{clean}")]
-    return matches[0] if len(matches) == 1 else None
-
-
-def _record_collection_line(
-    line: str, normalized: set[str], sets: tuple[set[str], set[str], set[str], set[str]]
-) -> bool:
-    collected, collected_files, errored, not_found = sets
-    if "::" in line and not line.startswith(("ERROR", "FAILED", "WARNING")):
-        file_part, node_part = line.split("::", 1)
-        matched = _match_requested_file(file_part, normalized)
-        if matched is not None and node_part and not node_part[0].isspace():
-            collected.add(f"{matched}::{node_part}")
-            collected_files.add(matched)
-        return False
-    if (match := _COLLECT_ERROR_RE.search(line)) is not None:
-        matched = _match_requested_file(match.group(1), normalized)
-        if matched is None:
-            return True
-        errored.add(matched)
-        return False
-    if (match := _NOT_FOUND_FILE_RE.match(line)) is not None:
-        matched = _match_requested_file(match.group(1), normalized)
-        if matched is not None:
-            not_found.add(matched)
-    return False
-
-
-def _parse_collection_output(output: str, normalized: set[str]) -> tuple[set[str], set[str], set[str], set[str], bool]:
-    sets: tuple[set[str], set[str], set[str], set[str]] = (set(), set(), set(), set())
-    unattributed = False
-    for raw in output.splitlines():
-        unattributed = _record_collection_line(raw.strip(), normalized, sets) or unattributed
-    return (*sets, unattributed)
 
 
 def _collect_test_ids(worktree: str, files: Sequence[str], extra_args: Sequence[str] = ()) -> _CollectionResult:
@@ -135,7 +113,7 @@ def _collect_test_ids(worktree: str, files: Sequence[str], extra_args: Sequence[
     timeout = min(float(local_tests.configured_timeout()), _COLLECT_TIMEOUT_CAP_SECONDS)
     cmd = [*_RERUN_COMMAND, "--collect-only", "--verbosity=-1", *extra_args, *files]
     try:
-        result = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, check=False, timeout=timeout)
+        result = local_tests.run_in_process_group(cmd, root, timeout, env)
     except (subprocess.TimeoutExpired, OSError):
         return _CollectionResult(unattributed_unreadable=True)
     output = f"{result.stdout}\n{result.stderr}"
@@ -156,6 +134,16 @@ def _collect_test_ids(worktree: str, files: Sequence[str], extra_args: Sequence[
     return _CollectionResult(frozenset(collected), unattributed_unreadable=True)
 
 
+def _collect_unit_test_ids(worktree: str, files: Sequence[str]) -> _CollectionResult:
+    collection = _collect_test_ids(worktree, files, _UNIT_TEST_MARKER_SELECTION)
+    if not collection.unreadable_files:
+        return collection
+    # why: a file whose tests are all deselected lists no id either; the listing without markers tells the two apart.
+    unmarked = _collect_test_ids(worktree, sorted(collection.unreadable_files))
+    deselected = {test_id.split("::", 1)[0] for test_id in unmarked.collected}
+    return replace(collection, unreadable_files=collection.unreadable_files - deselected)
+
+
 def _has_unclosed_bracket(node_id: str) -> bool:
     return "[" in node_id and node_id.count("[") > node_id.count("]")
 
@@ -166,12 +154,10 @@ def _resolve_candidate_id(tid: str, rel: str, norm: str, collection: _Collection
     )
     if _has_unclosed_bracket(norm):
         return [norm.split("[", 1)[0]] if unreadable else sorted(c for c in collection.collected if c.startswith(norm))
-    matched = (
-        unreadable
-        or norm in collection.collected
-        or any(c.startswith((f"{norm}::", f"{norm}[")) for c in collection.collected)
-    )
-    return [tid] if matched else []
+    if unreadable or norm in collection.collected:
+        return [tid]
+    # why: running the file or test by its bare name would also start the tests that the marker selection leaves out.
+    return sorted(c for c in collection.collected if c.startswith((f"{norm}::", f"{norm}[")))
 
 
 def _resolve_extra_ids(worktree: str, test_ids: Sequence[str]) -> tuple[tuple[str, ...], _CollectionResult]:
@@ -184,7 +170,7 @@ def _resolve_extra_ids(worktree: str, test_ids: Sequence[str]) -> tuple[tuple[st
     files = list(dict.fromkeys(rel for _, rel, _ in candidates))
     if not files:
         return (), _CollectionResult()
-    collection = _collect_test_ids(worktree, files)
+    collection = _collect_unit_test_ids(worktree, files)
     resolved = [item for tid, rel, norm in candidates for item in _resolve_candidate_id(tid, rel, norm, collection)]
     return tuple(dict.fromkeys(resolved)), collection
 
@@ -219,19 +205,20 @@ def _matches_not_found(test_id: str, missing: frozenset[str]) -> bool:
     return norm in missing or any(nf.endswith(f"/{norm}") for nf in missing)
 
 
-def _run_extra_ids(worktree: str, existing: tuple[str, ...]) -> tuple[str, float] | None:
+def _run_extra_ids(worktree: str, existing: tuple[str, ...], collection: _CollectionResult) -> tuple[str, float] | None:
     root, env = _tree_run_context(worktree)
-    rerun = local_tests.run_failing_ids(existing, env, root)
+    unreadable = collection.unattributed_unreadable or bool(collection.unreadable_files)
+    markers = _UNIT_TEST_MARKER_SELECTION if unreadable else ()
+    rerun = local_tests.run_failing_ids((*markers, *existing), env, root)
     elapsed = rerun.seconds or 0.0
     if not rerun.passed and rerun.ran:
         missing = _not_found_rerun_ids(rerun.output, root)
-        if missing:
-            remaining = tuple(tid for tid in existing if not _matches_not_found(tid, missing))
-            if not remaining:
-                return None
-            if len(remaining) < len(existing):
-                rerun = local_tests.run_failing_ids(remaining, env, root)
-                elapsed += rerun.seconds or 0.0
+        remaining = tuple(tid for tid in existing if not _matches_not_found(tid, missing))
+        if not remaining:
+            return None
+        if len(remaining) < len(existing):
+            rerun = local_tests.run_failing_ids((*markers, *remaining), env, root)
+            elapsed += rerun.seconds or 0.0
     if rerun.ran and rerun.passed and not _NO_TESTS_RAN_RE.search(rerun.output):
         return None
     detail = bounded_output_tail(rerun.output) if rerun.output else "extra test rerun ran no tests"
@@ -241,12 +228,15 @@ def _run_extra_ids(worktree: str, existing: tuple[str, ...]) -> tuple[str, float
 def _merge_extra_rerun(
     verdict: _ConsolidatedTreeVerdict, extra_tail: str, extra_seconds: float
 ) -> _ConsolidatedTreeVerdict:
-    tail = extra_tail if verdict.tests_passed else bounded_output_tail(f"{verdict.output_tail}\n{extra_tail}".strip())
+    runs = [extra_tail] if verdict.tests_passed else [verdict.output_tail, extra_tail]
+    tail = bounded_output_tail("\n".join(runs).strip())
+    named = {test_id for run in runs for test_id in check_log_failures(run)[0]}
+    # why: the joined text ends with the count of the last run only, so each run is judged before the join.
+    incomplete = any(map(_output_ids_incomplete, runs)) or not named <= set(check_log_failures(tail)[0])
     step = _TARGETED_STEP if verdict.tests_passed else (verdict.step or _TARGETED_STEP)
     mode = verdict.test_mode or "targeted"
-    return _ConsolidatedTreeVerdict(
-        verdict.lint_passed, False, step, tail, True, mode, (verdict.test_seconds or 0.0) + extra_seconds
-    )
+    seconds = (verdict.test_seconds or 0.0) + extra_seconds
+    return _JoinedRunsVerdict(verdict.lint_passed, False, step, tail, True, mode, seconds, incomplete)
 
 
 def _measure_lint_and_targeted(
@@ -279,7 +269,7 @@ def _measure_lint_and_targeted(
         return _merge_extra_rerun(verdict, collection.collection_error_output, 0.0)
     if not existing:
         return verdict
-    extra_failure = _run_extra_ids(worktree, existing)
+    extra_failure = _run_extra_ids(worktree, existing, collection)
     if extra_failure is None:
         return verdict
     return _merge_extra_rerun(verdict, extra_failure[0], extra_failure[1])

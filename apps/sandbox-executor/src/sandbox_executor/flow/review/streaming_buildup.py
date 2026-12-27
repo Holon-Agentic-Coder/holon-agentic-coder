@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.flow.github.stage5_test_failure import (
-    _MAX_RECORDED_IDS,
     _UNIT_TEST_MARKER_SELECTION,
     _failed_test_ids_from_output,
     _run_targeted_selection,
@@ -19,25 +18,24 @@ from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_drop_reason
 from sandbox_executor.flow.review.streaming_landing import (
     _ALREADY_FAILING_REASON,
-    _COLLECT_ERROR_RE,
     _build_subset_snapshot,
     _collect_test_ids,
     _CombinedVerifier,
     _failed_test_ids,
+    _failing_ids_incomplete,
     _has_unreadable_test_failure,
     _is_lint_verdict,
     _measure_lint_and_targeted,
     _not_found_rerun_ids,
+    _reported_failure_count,
     _restore_clean_snapshot,
     _tree_run_context,
     _verdict_improved,
     _verdict_lint_failed,
 )
-from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
+from sandbox_executor.flow.review.streaming_patches import _COLLECT_ERROR_RE, _try_apply_patch
 from sandbox_executor.git import run_git
 
-_PYTEST_FAILED_COUNT_RE = re.compile(r"\b(\d+)\s+failed\b")
-_PYTEST_ERROR_COUNT_RE = re.compile(r"\b(\d+)\s+errors?\b")
 _DIFF_HEADER_RE = re.compile(r"^diff --git a/(.+?) b/(.+?)$", re.MULTILINE)
 
 
@@ -59,26 +57,6 @@ class _BaseBuildupState:
     tests_passed: bool
     failed_ids: frozenset[str]
     ids_complete: bool
-
-
-def _reported_failure_count(output: str) -> int:
-    for line in reversed(output.splitlines()):
-        failed = _PYTEST_FAILED_COUNT_RE.search(line)
-        errored = _PYTEST_ERROR_COUNT_RE.search(line)
-        if failed or errored:
-            return (int(failed.group(1)) if failed else 0) + (int(errored.group(1)) if errored else 0)
-    return 0
-
-
-def _failing_ids_incomplete(verdict: _ConsolidatedTreeVerdict) -> bool:
-    if verdict.tests_passed or _is_lint_verdict(verdict):
-        return False
-    ids = _failed_test_ids(verdict)
-    if not ids or len(ids) >= _MAX_RECORDED_IDS:
-        return True
-    tail = verdict.output_tail or ""
-    reported = _reported_failure_count(tail)
-    return reported > len(ids) or (tail.startswith("…") and reported == 0)
 
 
 def _patch_diff_paths(patch_text: str) -> set[str]:
@@ -186,8 +164,11 @@ def _build_up_patches(
     ctx: Any,
     applied_patches: Sequence[tuple[str, str]],
     base_snapshot: str,
-    fixed_files: tuple[str, ...],
+    selected_files: tuple[str, ...],
+    earlier_failed_ids: Collection[str],
 ) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
+    # why: a file that failed earlier in the round can lie outside the selection, and a step must prove it passes.
+    fixed_files = tuple(sorted({*selected_files, *(tid.split("::", 1)[0] for tid in earlier_failed_ids)}))
     base = _base_buildup_state(ctx.worktree, ctx.expected, base_snapshot, fixed_files)
     kept: list[tuple[str, str]] = []
     drops: list[_DroppedPatch] = []

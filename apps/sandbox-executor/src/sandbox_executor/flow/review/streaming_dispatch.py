@@ -117,17 +117,13 @@ class _StreamingCoordinator:
             self._submit(_Issue(key, tuple(group)))
 
     def _submit_ci_group(self, group: list[dict[str, Any]]) -> None:
-        names = tuple(dict.fromkeys(str(e["name"]) for e in group if e.get("name")))
-        if not names:
-            return
         with self._lock:
-            existing, dispatch = streaming_patches._match_claimed_ci_group(group, self._claimed_tests)
-            if existing is not None:
-                existing.check_names = tuple(dict.fromkeys((*existing.check_names, *names)))
+            attached, dispatch = streaming_patches._attach_claimed_checks(group, self._claimed_tests)
+            for name, owner_keys in attached:
                 self._cfg.context.log(
-                    f"[Review Loop] Grouped CI check(s) {', '.join(names)} with resolver {existing.issue_key}."
+                    f"[Review Loop] Grouped CI check(s) {name} with resolver {', '.join(owner_keys)}."
                 )
-            elif dispatch:
+            if dispatch:
                 key, d_names, test_ids, row = streaming_patches._ci_group_spec(self._cfg.iteration, dispatch)
                 issue = _Issue(key, (row,), d_names[0], check_names=d_names)
                 if self._enqueue_unlocked(issue):
@@ -302,7 +298,7 @@ class _StreamingCoordinator:
         landed, drop_by_key = self._record_finalize_drops(issues, ok, applied, (pushed, push_error))
         self.dropped_findings = streaming_patches._dropped_findings_for(issues, drop_by_key)
         dispositions = streaming_patches._outcome_dispositions(issues, landed, drop_by_key)
-        resolved = streaming_patches._resolved_check_names(ok, landed)
+        resolved = streaming_patches._resolved_check_names(issues, landed)
         outcome = self._pushed_outcome(ok, head, dispositions, pushed, error or push_error)
         unseen = streaming_drops._record_streaming_fixed_run(
             self._cfg.context, self._cfg.target.head_sha, settled, list(self._entries.values()), resolved

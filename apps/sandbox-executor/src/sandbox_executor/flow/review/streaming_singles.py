@@ -11,7 +11,6 @@ from sandbox_executor.flow.review.consolidated_verification import _Consolidated
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.streaming_buildup import (
     _build_up_patches,
-    _failing_ids_incomplete,
     _fixed_round_selection,
     _isolate_combined_culprits,
     _IsolationContext,
@@ -23,6 +22,7 @@ from sandbox_executor.flow.review.streaming_landing import (
     _CombinedTreeVerifier,
     _CombinedVerifier,
     _failed_test_ids,
+    _failing_ids_incomplete,
     _has_unreadable_test_failure,
     _is_lint_verdict,
     _measure_lint_and_targeted,
@@ -212,7 +212,9 @@ def _verify_and_isolate_combined(
         iso, kept, final_verdict, round_failed_ids
     )
     if saw_incomplete and iso.buildup_available:
-        sha, keys, buildup_drops, err, verdict = _build_up_patches(ctx, kept, baseline.snapshot, baseline.fixed_files)
+        sha, keys, buildup_drops, err, verdict = _build_up_patches(
+            ctx, kept, baseline.snapshot, baseline.fixed_files, round_failed_ids
+        )
         return sha, keys, (*drops, *buildup_drops), err, verdict
     drops.extend(iso_drops)
     if not surviving or surv_verdict is None:
@@ -302,7 +304,7 @@ def _handle_initial_verdict(
     if _complete_run_failures_unknown(initial):
         return _drop_all_after_first_run(ctx, applied_patches, initial, _COMPLETE_RUN_UNKNOWN_REASON)
     if fixed_files and _failing_ids_incomplete(initial):
-        return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files)
+        return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files, _failed_test_ids(initial))
     if ctx.combined_verify is not None and _has_unreadable_test_failure(initial):
         return _drop_all_after_first_run(ctx, applied_patches, initial)
     return None
@@ -312,10 +314,12 @@ def _try_patches_singly(
     ctx: _SingleTryContext,
     applied_patches: Sequence[tuple[str, str]],
 ) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
-    fixed_files = _round_fixed_files(ctx, applied_patches)
+    consolidated_files = _round_fixed_files(ctx, applied_patches)
     run_git(["reset", "--hard", ctx.expected], cwd=ctx.worktree)
     run_git(["clean", "-fd"], cwd=ctx.worktree, check=False)
     base_snapshot = run_git(["rev-parse", "HEAD^{tree}"], cwd=ctx.worktree).stdout.strip()
+    # why: each tree lists only the test files it has, so a renamed or deleted test file is found in the base tree only.
+    fixed_files = tuple(sorted({*consolidated_files, *_round_fixed_files(ctx, applied_patches)}))
     early = _handle_initial_verdict(ctx, applied_patches, base_snapshot, fixed_files)
     if early is not None:
         return early
@@ -326,7 +330,7 @@ def _try_patches_singly(
         and _failing_ids_incomplete(base_verdict)
         and _buildup_available(ctx, baseline.fixed_files)
     ):
-        return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files)
+        return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files, round_failed_ids)
     accepted, accepted_verdicts, drops, last_failure = _run_single_tries_loop(
         ctx, applied_patches, base_snapshot, baseline, round_failed_ids
     )

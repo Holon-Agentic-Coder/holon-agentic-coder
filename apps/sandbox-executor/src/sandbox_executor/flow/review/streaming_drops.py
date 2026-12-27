@@ -18,17 +18,6 @@ from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.ledger.fragments import select_ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 
-_DROP_REASONS = frozenset(
-    {
-        "conflict",
-        "failed_verification",
-        "empty",
-        "branch_ahead",
-        "push_refused",
-        "resolver_error",
-        "consolidation_error",
-    }
-)
 _NO_CODE_KEY = "streaming_no_code"
 _SIMPLE_REASON_LABELS = {
     "empty": "empty",
@@ -193,6 +182,23 @@ def _error_drops_for(issues: Sequence[Any]) -> tuple[_DroppedPatch, ...]:
         if err:
             drops.append(_drop_for_issue(issue, "resolver_error", err))
     return tuple(drops)
+
+
+def _reconcile_unlanded_patches(
+    input_keys: Sequence[str],
+    landed_keys: Sequence[str],
+    existing_drops: Sequence[_DroppedPatch],
+    finding_ids_by_key: Mapping[str, tuple[str, ...]],
+    fallback: tuple[str, str],
+) -> list[_DroppedPatch]:
+    fallback_reason, fallback_detail = fallback
+    skip = set(landed_keys) | {drop.issue_key for drop in existing_drops}
+    reconciled = list(existing_drops)
+    for key in input_keys:
+        if key not in skip:
+            reconciled.append(_DroppedPatch(key, finding_ids_by_key.get(key, ()), fallback_reason, fallback_detail))
+            skip.add(key)
+    return reconciled
 
 
 def _push_refused_drops_for(

@@ -20,6 +20,10 @@ _ERROR_CONTEXT_MAX_CHARS = 2000
 _LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
 
 
+class GitReadError(RuntimeError):
+    pass
+
+
 def is_ledger_path(rel_path: str) -> bool:
     norm = rel_path.replace("\\", "/").lstrip("./")
     return norm.startswith(_LEDGER_DIR_PREFIX) or norm == _LEDGER_DIR_PREFIX.rstrip("/")
@@ -104,6 +108,19 @@ def status_failure_detail(result: subprocess.CompletedProcess[str], fallback: st
     if len(detail) > _ERROR_CONTEXT_MAX_CHARS:
         return detail[: _ERROR_CONTEXT_MAX_CHARS - 3] + "..."
     return detail
+
+
+def read_git(repo_dir: str, args: Sequence[str], run_cmd: RunCmd) -> str:
+    res = run_cmd(["git", *args], cwd=repo_dir, check=False)
+    if res.returncode != 0:
+        raise GitReadError(status_failure_detail(res, f"git {args[0]} failed"))
+    return res.stdout or ""
+
+
+def blobs_at(repo_dir: str, revision: str, run_cmd: RunCmd) -> dict[str, str]:
+    listing = read_git(repo_dir, ["ls-tree", "-r", "-z", revision], run_cmd)
+    entries = [entry.partition("\t") for entry in listing.split("\0") if entry]
+    return {path: meta.split()[2] for meta, _tab, path in entries if meta.split()[1] == "blob"}
 
 
 def check_worktree_has_changes(repo_dir: str, pathspec: Sequence[str], run_cmd: RunCmd) -> tuple[bool, str | None]:

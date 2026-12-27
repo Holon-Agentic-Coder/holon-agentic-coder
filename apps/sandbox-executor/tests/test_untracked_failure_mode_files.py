@@ -27,6 +27,7 @@ from sandbox_executor.git import GitRepository
 from sandbox_executor.review_report_dispositions import FindingDisposition
 
 from tests.process_helpers import checked_git
+from tests.test_review_loop_partial_commit import _commit_shared_pair_and_separate_fix, _init_repo
 
 _PLAN_PREFIX = "I-1-x/P-2-claude-agent-claude-opus-5-5"
 _PLAN = f"{_PLAN_PREFIX}/_"
@@ -402,3 +403,133 @@ def test_mixed_uncommitted_applied_and_open_on_one_file_commits_nothing_and_repo
     assert all(item.disposition == "open" and item.commit_sha is None for item in updated)
     applied_downgraded = next(item for item in updated if item.id == "FIND-APPLIED")
     assert "src/app.py" in (applied_downgraded.evidence or "")
+
+
+def _repo_with_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str | None]) -> tuple[Path, str]:
+    repo, _seed = _init_repo(tmp_path, monkeypatch)
+    _write_files(repo, files)
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", "files")
+    return repo, checked_git(repo, "rev-parse", "HEAD")
+
+
+def _write_files(repo: Path, files: dict[str, str | None]) -> None:
+    for path, text in files.items():
+        if text is None:
+            (repo / path).unlink()
+        else:
+            (repo / path).write_text(text, encoding="utf-8")
+
+
+_REEXPORTS = "from pkg.left import Left\nfrom pkg.right import Right\n"
+_MINIFIED = '{"name":"widget","version":"1.0","colour":"red","size":"large","owner":"team"}'
+
+
+@pytest.mark.parametrize(
+    ("seed", "edits", "shared"),
+    [
+        ({"src/m.py": _REEXPORTS}, {"src/m.py": None, "src/new.py": _REEXPORTS}, "src/new.py"),
+        ({"src/m.py": "import os\n"}, {"src/m.py": None, "src/new.py": "import os\nhalf = True\n"}, "src/new.py"),
+        ({"src/m.py": _REEXPORTS}, {"src/m.py": None, "src/a.py": f"{_REEXPORTS}a = 1\n"}, "src/a.py"),
+        (
+            {"src/m.py": f"{_REEXPORTS}__all__ = ['Left', 'Right']\n"},
+            {
+                "src/m.py": "from pkg.left import Left\n__all__ = ['Left']\n",
+                "src/a.py": "from pkg.right import Right\na = 1\n",
+            },
+            "src/a.py",
+        ),
+        (
+            {"src/m.py": "from pkg import (\n    Left,  # noqa: F401\n    Right,\n)\n"},
+            {"src/m.py": "from pkg import Left\n", "src/a.py": "from pkg import Right\na = 1\n"},
+            "src/a.py",
+        ),
+        ({"src/m.py": ""}, {"src/m.py": None, "src/new.py": ""}, "src/new.py"),
+        (
+            {"src/m.json": _MINIFIED},
+            {"src/m.json": None, "src/new.json": _MINIFIED.replace("red", "blue")},
+            "src/new.json",
+        ),
+        (
+            {
+                "src/m.py": "class Box:\n    def size(self):\n        return 1\n"
+                "\n    def name(self):\n        return 2\n"
+            },
+            {
+                "src/m.py": "class Box:\n    def size(self):\n        return 1\n",
+                "src/a.py": "a = 1\n\n\nclass Half:\n    def name(self):\n        return 2\n",
+            },
+            "src/a.py",
+        ),
+        (
+            {"src/m.py": "m = 1\nLIMIT = 5\n", "src/n.py": "n = 1\nLIMIT = 5\n"},
+            {"src/m.py": "m = 1\n", "src/n.py": "n = 1\n", "src/a.py": "a = 1\nLIMIT = 5\n"},
+            "src/a.py",
+        ),
+    ],
+    ids=[
+        "import_only_rename",
+        "import_only_rename_with_edit",
+        "import_only_merge",
+        "reexport_into_tracked",
+        "regrouped_reexport",
+        "empty_rename",
+        "one_line_rename_with_edit",
+        "small_method",
+        "one_constant_out_of_two_files",
+    ],
+)
+def test_multi_file_resolver_stops_when_a_move_leaves_no_ordinary_equal_block(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seed: dict[str, str | None],
+    edits: dict[str, str | None],
+    shared: str,
+) -> None:
+    repo, base = _repo_with_files(tmp_path, monkeypatch, seed)
+    _write_files(repo, edits)
+
+    _by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, shared, next(iter(seed)))
+
+    assert err is not None and all(f"{source} -> {shared}" in err for source in seed)
+    assert head == base == checked_git(repo, "rev-parse", "HEAD")
+    assert (repo / shared).read_text(encoding="utf-8") == edits[shared]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "half"),
+    [
+        (
+            "def first(value):\n    result = value\n    return result\n",
+            "def first(value):\n    result = value\n    return result + 1\n",
+            "a = 1\n\n\ndef half():\n    result = a\n    return result\n",
+        ),
+        (
+            "import os\nimport shared_tools\n\nm = 1\n",
+            "m = 1\n",
+            "import os\nimport shared_tools\n\na = 1\n",
+        ),
+        ("LIMIT = 5\n", "LIMIT = 6\n", "a = 1\nLIMIT = 5\n"),
+        (
+            "def main() -> None:\n    first()\n",
+            "def main() -> int:\n    return first()\n",
+            "a = 1\n\n\ndef main() -> None:\n    a.half()\n",
+        ),
+        ("m = 1\nlogger = make_logger(__name__)\n", "m = 1\n", "a = 1\nlogger = make_logger(__name__)\n"),
+    ],
+    ids=["generic_return", "unused_imports", "changed_constant", "changed_signature", "line_kept_by_other_files"],
+)
+def test_multi_file_resolver_lands_a_separate_fix_that_shares_one_common_line_with_the_discarded_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str, after: str, half: str
+) -> None:
+    untouched = "import shared_tools\n\nlogger = make_logger(__name__)\n"
+    repo, base = _repo_with_files(tmp_path, monkeypatch, {"src/m.py": before, "src/untouched.py": untouched})
+    _write_files(repo, {"src/m.py": after, "src/a.py": half})
+
+    by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, "src/a.py", "src/m.py")
+
+    assert err is None
+    assert checked_git(repo, "diff", "--name-only", base, head) == "src/m.py"
+    assert checked_git(repo, "show", f"{head}:src/m.py", strip=False) == after
+    assert (repo / "src" / "a.py").read_text(encoding="utf-8") == "a = 1\n"
+    assert by_id["FIND-3"].commit_sha == head and by_id["FIND-1"].disposition == "open"

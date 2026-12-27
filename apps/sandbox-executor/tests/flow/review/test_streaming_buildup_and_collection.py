@@ -634,6 +634,7 @@ def test_rule_b_cut_complete_first_run_lands_nothing_and_names_every_patch(
         return measurement
 
     monkeypatch.setattr(local_tests, "run_measurement", measure)
+    monkeypatch.setattr(local_tests, "_targeted_request", lambda *_args: {})
     buildup_entries = _record_buildup_entries(monkeypatch)
 
     specs = [(fid, rel) for fid, (rel, _content) in _BULK_EDITS.items()]

@@ -680,21 +680,21 @@ def test_main_push_refuses_rollup_with_skipped_shards() -> None:
     assert decision.rule == "main-push-head-skip-unproven"
 
 
-def unit_shard(index: int, **overrides: object) -> dict[str, object]:
-    return job(f"unit-shard (ubuntu-latest, shard {index} of 3)", **{"marker": FULL_RUN_DONE, **overrides})
+UNIT_SHARD_JOBS = tuple(f"unit-shard (ubuntu-latest, shard {index} of 3)" for index in (1, 2, 3))
+SHARD_1, SHARD_2, SHARD_3 = (job(name, marker=FULL_RUN_DONE) for name in UNIT_SHARD_JOBS)
 
 
 @pytest.mark.parametrize(
     ("third", "rule"),
     [
-        pytest.param({"conclusion": "failure"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="failed"),
-        pytest.param({"conclusion": "cancelled"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="cancelled"),
-        pytest.param({"marker": None}, RULE_PREVIOUS_RUN_UNVERIFIED, id="no marker step"),
+        pytest.param({**SHARD_3, "conclusion": "failure"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="failed"),
+        pytest.param({**SHARD_3, "conclusion": "cancelled"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="cancelled"),
+        pytest.param(job(UNIT_SHARD_JOBS[2]), RULE_PREVIOUS_RUN_UNVERIFIED, id="no marker step"),
     ],
 )
 def test_one_shard_without_a_real_success_proves_nothing(third: dict[str, object], rule: str) -> None:
     fake = FakeGitHub().add_comparison(SHA_B, SHA_C, PLAN_FILE)
-    fake.add_run(49, SHA_B, unit_shard(1), unit_shard(2), unit_shard(3, **third), job(UNIT_JOB))
+    fake.add_run(49, SHA_B, SHARD_1, SHARD_2, third, job(UNIT_JOB))
 
     decision = safe_decide(context(job_name="unit-shard", os_name="shard 1 of 3"), fake.client)
 
@@ -703,7 +703,7 @@ def test_one_shard_without_a_real_success_proves_nothing(third: dict[str, object
 
 def test_a_bookkeeping_only_head_runs_every_shard_after_a_failed_roll_up() -> None:
     fake = FakeGitHub().add_comparison(SHA_B, SHA_C, PLAN_FILE)
-    fake.add_run(49, SHA_B, unit_shard(1), unit_shard(2), unit_shard(3), job(UNIT_JOB, conclusion="failure"))
+    fake.add_run(49, SHA_B, SHARD_1, SHARD_2, SHARD_3, job(UNIT_JOB, conclusion="failure"))
 
     for shard in (1, 2, 3):
         decision = safe_decide(context(job_name="unit-shard", os_name=f"shard {shard} of 3"), fake.client)
@@ -712,7 +712,7 @@ def test_a_bookkeeping_only_head_runs_every_shard_after_a_failed_roll_up() -> No
 
 def test_evidence_of_three_shards_never_serves_a_four_shard_query() -> None:
     fake = FakeGitHub().add_comparison(SHA_B, SHA_C, PLAN_FILE)
-    fake.add_run(49, SHA_B, unit_shard(1), unit_shard(2), unit_shard(3), job(UNIT_JOB))
+    fake.add_run(49, SHA_B, SHARD_1, SHARD_2, SHARD_3, job(UNIT_JOB))
 
     decision = safe_decide(context(job_name="unit-shard", os_name="shard 1 of 4"), fake.client)
 
@@ -724,7 +724,7 @@ def sharded_merge_scene(*base_jobs: dict[str, object]) -> FakeGitHub:
     pushed, merged_in = {"scripts/ci_x.py": "VALUE = 2\n"}, {"docs/a.md": "b\n"}
     fake = merge_scene(files, {**files, **pushed}, {**files, **merged_in}, {**files, **pushed, **merged_in})
     fake.add_comparison(PREVIOUS_HEAD_SHA, NEW_HEAD_SHA, "scripts/ci_x.py")
-    fake.jobs[1000 + PREVIOUS_RUN] = [unit_shard(1), unit_shard(2), unit_shard(3), job(UNIT_JOB)]
+    fake.jobs[1000 + PREVIOUS_RUN] = [SHARD_1, SHARD_2, SHARD_3, job(UNIT_JOB)]
     fake.jobs[1000 + BASE_PUSH_RUN] = list(base_jobs)
     return fake
 
@@ -741,7 +741,7 @@ def decide_merged_shard(fake: FakeGitHub) -> Decision:
 
 
 def test_a_merge_push_skips_a_shard_when_every_base_shard_really_ran() -> None:
-    decision = decide_merged_shard(sharded_merge_scene(unit_shard(1), unit_shard(2), unit_shard(3), job(UNIT_JOB)))
+    decision = decide_merged_shard(sharded_merge_scene(SHARD_1, SHARD_2, SHARD_3, job(UNIT_JOB)))
 
     assert (decision.skip, decision.rule) == (True, "merge-push-clean-main-merge")
 
@@ -749,25 +749,27 @@ def test_a_merge_push_skips_a_shard_when_every_base_shard_really_ran() -> None:
 @pytest.mark.parametrize(
     ("siblings", "rule"),
     [
-        pytest.param([unit_shard(2)], "merge-push-base-run-missing", id="missing"),
-        pytest.param([unit_shard(2), unit_shard(3), unit_shard(3)], "merge-push-base-run-missing", id="listed twice"),
+        pytest.param([SHARD_2], "merge-push-base-run-missing", id="missing"),
+        pytest.param([SHARD_2, SHARD_3, SHARD_3], "merge-push-base-run-missing", id="listed twice"),
         pytest.param(
-            [unit_shard(2), unit_shard(3, status="in_progress", conclusion=None)],
+            [SHARD_2, {**SHARD_3, "status": "in_progress", "conclusion": None}],
             "merge-push-base-run-not-finished",
             id="unfinished",
         ),
         pytest.param(
-            [unit_shard(2), unit_shard(3, conclusion="failure")], "merge-push-base-run-not-successful", id="failed"
+            [SHARD_2, {**SHARD_3, "conclusion": "failure"}], "merge-push-base-run-not-successful", id="failed"
         ),
         pytest.param(
-            [unit_shard(2), unit_shard(3, marker=FULL_RUN_SKIPPED)], "merge-push-base-run-unverified", id="gate-skipped"
+            [SHARD_2, job(UNIT_SHARD_JOBS[2], marker=FULL_RUN_SKIPPED)],
+            "merge-push-base-run-unverified",
+            id="gate-skipped",
         ),
     ],
 )
 def test_a_merge_push_runs_a_shard_when_a_base_sibling_has_no_real_success(
     siblings: list[dict[str, object]], rule: str
 ) -> None:
-    decision = decide_merged_shard(sharded_merge_scene(unit_shard(1), *siblings, job(UNIT_JOB)))
+    decision = decide_merged_shard(sharded_merge_scene(SHARD_1, *siblings, job(UNIT_JOB)))
 
     assert (decision.skip, decision.rule) == (False, rule)
 
@@ -785,14 +787,14 @@ def test_a_merge_push_runs_a_shard_when_a_base_sibling_has_no_real_success(
 def test_a_merge_push_runs_a_shard_when_the_base_roll_up_is_not_green(
     rollup: list[dict[str, object]], rule: str
 ) -> None:
-    decision = decide_merged_shard(sharded_merge_scene(unit_shard(1), unit_shard(2), unit_shard(3), *rollup))
+    decision = decide_merged_shard(sharded_merge_scene(SHARD_1, SHARD_2, SHARD_3, *rollup))
 
     assert (decision.skip, decision.rule) == (False, rule)
 
 
 def test_a_merge_push_runs_a_shard_when_the_previous_head_roll_up_failed() -> None:
-    fake = sharded_merge_scene(unit_shard(1), unit_shard(2), unit_shard(3), job(UNIT_JOB))
-    fake.jobs[1000 + PREVIOUS_RUN] = [unit_shard(1), unit_shard(2), unit_shard(3), job(UNIT_JOB, conclusion="failure")]
+    fake = sharded_merge_scene(SHARD_1, SHARD_2, SHARD_3, job(UNIT_JOB))
+    fake.jobs[1000 + PREVIOUS_RUN] = [SHARD_1, SHARD_2, SHARD_3, job(UNIT_JOB, conclusion="failure")]
 
     decision = decide_merged_shard(fake)
 
@@ -800,8 +802,8 @@ def test_a_merge_push_runs_a_shard_when_the_previous_head_roll_up_failed() -> No
 
 
 def test_base_shards_of_two_runs_never_add_up() -> None:
-    fake = sharded_merge_scene(unit_shard(1), unit_shard(2), job(UNIT_JOB))
-    fake.add_push_run(BASE_PUSH_RUN + 1, BASE_HEAD_SHA, unit_shard(1), unit_shard(3), job(UNIT_JOB))
+    fake = sharded_merge_scene(SHARD_1, SHARD_2, job(UNIT_JOB))
+    fake.add_push_run(BASE_PUSH_RUN + 1, BASE_HEAD_SHA, SHARD_1, SHARD_3, job(UNIT_JOB))
 
     decision = decide_merged_shard(fake)
 
@@ -809,6 +811,6 @@ def test_base_shards_of_two_runs_never_add_up() -> None:
 
 
 def test_the_unit_lookup_finds_only_the_roll_up_job_beside_the_shard_jobs() -> None:
-    jobs = [unit_shard(1), unit_shard(2), unit_shard(3), job(UNIT_JOB)]
+    jobs = [SHARD_1, SHARD_2, SHARD_3, job(UNIT_JOB)]
 
     assert match_job(jobs, "unit", "ubuntu-latest") == job(UNIT_JOB)

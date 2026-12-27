@@ -137,10 +137,6 @@ def test_main_refuses_a_shard_out_of_range() -> None:
     assert main(["--shard", "3", "--shards", "2"], collection, io.StringIO()) == 2
 
 
-def workflow_job(job_key: str) -> str:
-    return "\n".join(job_lines(WORKFLOW.read_text(encoding="utf-8"), job_key))
-
-
 def unit_test_commands(job_key: str) -> list[str]:
     step = {step.name: step for step in steps_of(WORKFLOW.name, job_key)}["Run unit tests"]
     return [line.strip() for line in step.text.partition("        run: |\n")[2].splitlines() if line.strip()]
@@ -158,7 +154,7 @@ def expected_unit_test_commands(timings: str) -> list[str]:
 
 
 def test_workflow_runs_two_macos_shards_split_by_hash() -> None:
-    job = workflow_job("unit")
+    job = "\n".join(job_lines(WORKFLOW.read_text(encoding="utf-8"), "unit"))
 
     assert "        os: [macos-latest]\n        shard: [1, 2]\n" in job
     assert "          - os: macos-latest\n            timing-min-delta: 150\n            shards: 2\n" in job
@@ -171,7 +167,7 @@ def test_workflow_runs_two_macos_shards_split_by_hash() -> None:
 
 
 def test_workflow_splits_the_ubuntu_suite_by_recorded_timings() -> None:
-    job = workflow_job("unit-shard")
+    job = "\n".join(job_lines(WORKFLOW.read_text(encoding="utf-8"), "unit-shard"))
     names = check_names("unit-shard", job.splitlines()[1:])
 
     assert "        os: [ubuntu-latest]\n" in job
@@ -186,7 +182,7 @@ def test_workflow_splits_the_ubuntu_suite_by_recorded_timings() -> None:
 
 
 def test_workflow_keeps_timing_records_and_baselines_per_macos_shard() -> None:
-    job = workflow_job("unit")
+    job = "\n".join(job_lines(WORKFLOW.read_text(encoding="utf-8"), "unit"))
 
     assert '--workflow test-unit --job "${{ matrix.timing-job }}" --os "${{ matrix.os }}"' in job
     assert "name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}" in job

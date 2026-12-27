@@ -272,7 +272,9 @@ def decide_main_push(context: GateContext, client: GateClient, rules: GateRules,
     blocked = _event_check(context)
     if blocked is not None:
         return blocked
-    superseded = superseded_check(context, client)
+    # why: main's tip can move between shard starts, so this skip could split one run's shards and fail its roll-up.
+    is_shard = required_shard_labels(context.job_name, context.os_name) is not None
+    superseded = None if is_shard else superseded_check(context, client)
     if superseded is not None:
         return superseded
     pull = _merged_pull_request(context, client)

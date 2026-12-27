@@ -8,6 +8,7 @@ import subprocess
 import textwrap
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -288,73 +289,69 @@ def _run_cli(*argv: str) -> tuple[int, str, str]:
     return main(argv, stdout=stdout, stderr=stderr), stdout.getvalue(), stderr.getvalue()
 
 
-def _skip_decision(root: Path, shards_result: str = "success") -> tuple[int, str, str]:
-    return _run_cli("skip-decision", "--shards-result", shards_result, "--summary-dir", str(root))
-
-
-def _verify_executed(root: Path) -> tuple[int, str, str]:
-    return _run_cli("verify", "--require-executed", "--shards-result", "success", "--summary-dir", str(root))
-
-
-def _replace_shard(root: Path, summary: ShardSummary) -> None:
-    write_summary(summary, root / f"shard-summary-{summary.shard}" / "summary.json")
-
-
-def _all_skipped(root: Path) -> None:
-    _write_valid_three_shard_dir(root, skipped=True)
-
-
 def _two_skipped(root: Path) -> None:
-    _all_skipped(root)
+    _write_valid_three_shard_dir(root, skipped=True)
     (root / "shard-summary-3" / "summary.json").unlink()
 
 
 def _duplicate_skipped(root: Path) -> None:
-    _all_skipped(root)
+    _write_valid_three_shard_dir(root, skipped=True)
     write_summary(ShardSummary(1, 3, True, 0, (), 0, 0, 0, 0, False), root / "again" / "summary.json")
 
 
 def _invalid_json(root: Path) -> None:
-    _all_skipped(root)
+    _write_valid_three_shard_dir(root, skipped=True)
     (root / "shard-summary-2" / "summary.json").write_text("{", encoding="utf-8")
 
 
 def _mixed(root: Path) -> None:
     _write_valid_three_shard_dir(root)
-    _replace_shard(root, ShardSummary(2, 3, True, 0, (), 0, 0, 0, 0, False))
+    write_summary(ShardSummary(2, 3, True, 0, (), 0, 0, 0, 0, False), root / "shard-summary-2" / "summary.json")
 
 
 def _short_count(root: Path) -> None:
     _write_valid_three_shard_dir(root)
-    _replace_shard(root, ShardSummary(2, 3, False, 6, ("tests/test_s2.py",), 1, 0, 0, 0, False))
+    write_summary(
+        ShardSummary(2, 3, False, 6, ("tests/test_s2.py",), 1, 0, 0, 0, False),
+        root / "shard-summary-2" / "summary.json",
+    )
 
 
 def _empty_shard(root: Path) -> None:
     _write_valid_three_shard_dir(root)
-    _replace_shard(root, ShardSummary(2, 3, False, 6, (), 2, 0, 0, 0, False))
+    write_summary(ShardSummary(2, 3, False, 6, (), 2, 0, 0, 0, False), root / "shard-summary-2" / "summary.json")
 
 
 def _collection_error(root: Path) -> None:
     _write_valid_three_shard_dir(root)
-    _replace_shard(root, ShardSummary(2, 3, False, 6, ("tests/test_s2.py",), 2, 0, 0, 0, True))
+    write_summary(
+        ShardSummary(2, 3, False, 6, ("tests/test_s2.py",), 2, 0, 0, 0, True), root / "shard-summary-2" / "summary.json"
+    )
 
 
 def _overlap(root: Path) -> None:
     _write_valid_three_shard_dir(root)
-    _replace_shard(root, ShardSummary(2, 3, False, 6, ("apps/sandbox-executor/tests/test_s1.py",), 2, 0, 0, 0, False))
+    write_summary(
+        ShardSummary(2, 3, False, 6, ("apps/sandbox-executor/tests/test_s1.py",), 2, 0, 0, 0, False),
+        root / "shard-summary-2" / "summary.json",
+    )
 
 
 def test_skip_decision_is_true_for_a_green_matrix_of_skipped_shards(tmp_path: Path) -> None:
-    _all_skipped(tmp_path)
+    _write_valid_three_shard_dir(tmp_path, skipped=True)
 
-    assert _skip_decision(tmp_path) == (0, "skip=true\n", "")
+    assert _run_cli("skip-decision", "--shards-result", "success", "--summary-dir", str(tmp_path)) == (
+        0,
+        "skip=true\n",
+        "",
+    )
 
 
 @pytest.mark.parametrize("shards_result", ["failure", "cancelled", "skipped", "timed_out", "", "Success"])
 def test_skip_decision_is_false_for_every_other_matrix_result(tmp_path: Path, shards_result: str) -> None:
-    _all_skipped(tmp_path)
+    _write_valid_three_shard_dir(tmp_path, skipped=True)
 
-    code, stdout, stderr = _skip_decision(tmp_path, shards_result)
+    code, stdout, stderr = _run_cli("skip-decision", "--shards-result", shards_result, "--summary-dir", str(tmp_path))
 
     assert (code, stdout) == (0, "skip=false\n")
     assert repr(shards_result) in stderr
@@ -376,14 +373,16 @@ def test_skip_decision_is_false_without_three_skipped_summaries(
 ) -> None:
     build(tmp_path)
 
-    code, stdout, stderr = _skip_decision(tmp_path)
+    code, stdout, stderr = _run_cli("skip-decision", "--shards-result", "success", "--summary-dir", str(tmp_path))
 
     assert (code, stdout) == (0, "skip=false\n")
     assert reason in stderr
 
 
 def test_skip_decision_is_false_without_a_summary_directory(tmp_path: Path) -> None:
-    code, stdout, stderr = _skip_decision(tmp_path / "absent")
+    code, stdout, stderr = _run_cli(
+        "skip-decision", "--shards-result", "success", "--summary-dir", str(tmp_path / "absent")
+    )
 
     assert (code, stdout) == (0, "skip=false\n")
     assert "does not exist" in stderr
@@ -392,7 +391,9 @@ def test_skip_decision_is_false_without_a_summary_directory(tmp_path: Path) -> N
 def test_verify_require_executed_passes_for_three_complete_shards(tmp_path: Path) -> None:
     _write_valid_three_shard_dir(tmp_path)
 
-    code, stdout, stderr = _verify_executed(tmp_path)
+    code, stdout, stderr = _run_cli(
+        "verify", "--require-executed", "--shards-result", "success", "--summary-dir", str(tmp_path)
+    )
 
     assert (code, stderr) == (0, "")
     assert "3 shards, 3 files, 6 tests run" in stdout
@@ -401,7 +402,9 @@ def test_verify_require_executed_passes_for_three_complete_shards(tmp_path: Path
 @pytest.mark.parametrize(
     ("build", "reason"),
     [
-        pytest.param(_all_skipped, "executed shards are required", id="all skipped"),
+        pytest.param(
+            partial(_write_valid_three_shard_dir, skipped=True), "executed shards are required", id="all skipped"
+        ),
         pytest.param(_mixed, "Re-run all jobs", id="mixed"),
         pytest.param(_short_count, "does not match collected_total", id="short count"),
         pytest.param(_empty_shard, "empty file list", id="empty file list"),
@@ -412,7 +415,9 @@ def test_verify_require_executed_passes_for_three_complete_shards(tmp_path: Path
 def test_verify_require_executed_fails(tmp_path: Path, build: Callable[[Path], None], reason: str) -> None:
     build(tmp_path)
 
-    code, stdout, stderr = _verify_executed(tmp_path)
+    code, stdout, stderr = _run_cli(
+        "verify", "--require-executed", "--shards-result", "success", "--summary-dir", str(tmp_path)
+    )
 
     assert (code, stdout) == (1, "")
     assert reason in stderr
@@ -424,7 +429,7 @@ def test_the_default_shard_count_is_the_ubuntu_shard_count(tmp_path: Path) -> No
             ShardSummary(shard, UBUNTU_SHARDS, True, 0, (), 0, 0, 0, 0, False), tmp_path / f"{shard}" / "summary.json"
         )
 
-    assert _skip_decision(tmp_path)[1] == "skip=true\n"
+    assert _run_cli("skip-decision", "--shards-result", "success", "--summary-dir", str(tmp_path))[1] == "skip=true\n"
     assert _run_cli("verify", "--shards-result", "success", "--summary-dir", str(tmp_path))[0] == 0
 
 
@@ -523,7 +528,7 @@ def test_the_roll_up_job_fails_for_every_matrix_result_but_success(
 
 def test_the_roll_up_job_skips_its_unit_test_step_when_every_shard_was_skipped(tmp_path: Path) -> None:
     summaries = tmp_path / "summaries"
-    _all_skipped(summaries)
+    _write_valid_three_shard_dir(summaries, skipped=True)
 
     job = _run_roll_up_job(tmp_path, summaries, "success")
 

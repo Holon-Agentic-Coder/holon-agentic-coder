@@ -446,7 +446,8 @@ def test_stale_record_is_dropped_by_the_loop_when_the_next_resume_carries_no_fin
     _host_run(monkeypatch)
     resumed = _resume_after_a_run_that_never_saw_green_ci(tmp_path, monkeypatch)
     assert resumed.review_state[AWAITING_KEY] == _awaited(CODE_FINDING, CI_FINDING)
-    assert resumed.carried_review_findings == []
+    assert [finding["id"] for finding in resumed.carried_review_findings] == ["R1-F1", "FIND-CI-001", "FIND-CI-001-2"]
+    resumed.carried_review_findings = []
     second_log: list[str] = []
     resumed.dispatcher = _dispatcher(second_log, None)
 

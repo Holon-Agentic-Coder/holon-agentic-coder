@@ -8,6 +8,7 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
+from sandbox_executor.configuration_read_retry import ConfigurationUnreadableError, run_with_configuration_retry
 from sandbox_executor.entrypoint.review_loop_commit import RunCmd, _bounded_error_context
 from sandbox_executor.entrypoint.review_verification import missing_tool_result
 from sandbox_executor.git_object_retry import run_completed_with_object_retry
@@ -227,7 +228,15 @@ def _fail_preparation(
 
 def _prepare_workspace(repo_dir: str, raw: str, run_cmd_fn: RunCmd | None = None) -> ReviewTarget:
     target = _resolve_target(repo_dir, raw)
-    return _validate_mounted_workspace(repo_dir, target, run_cmd_fn)
+    runner = run_cmd_fn or run_cmd
+    try:
+        return _validate_mounted_workspace(
+            repo_dir, target, lambda args, **options: run_with_configuration_retry(lambda: runner(args, **options))
+        )
+    except ConfigurationUnreadableError as exc:
+        raise ReviewPreparationError(
+            "validate", f"mounted workspace at '{repo_dir}' could not be checked: {exc}"
+        ) from exc
 
 
 # why: the host owns the canonical ledger and records a --result-file pass from that file, so writing it would duplicate

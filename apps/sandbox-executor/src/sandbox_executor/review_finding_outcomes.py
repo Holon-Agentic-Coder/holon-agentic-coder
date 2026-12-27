@@ -23,6 +23,16 @@ def undisposed_findings(findings: Sequence[FindingRow], dispositions: Iterable[F
     return [row for row in findings if finding_signature(row.severity, row.path, row.line, row.summary) not in disposed]
 
 
+def renewed_answers(answers: Iterable[FindingDisposition], new: FindingDisposition) -> list[FindingDisposition]:
+    if not is_disposed(new) or new.rejection_reason == "no-convergence":
+        return list(answers)
+    asked = finding_signature(new.severity, new.path, new.line, new.summary)
+    return [
+        new if finding_signature(d.severity, d.path, d.line, d.summary) == asked and d.disposition == "applied" else d
+        for d in answers
+    ]
+
+
 def answers_not_asked_again(
     answers: Iterable[FindingDisposition], asked: Sequence[FindingRow]
 ) -> tuple[FindingDisposition, ...]:

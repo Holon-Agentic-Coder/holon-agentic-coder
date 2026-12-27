@@ -20,11 +20,19 @@ from sandbox_executor.flow.review.consolidated_verification import _Consolidated
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
-from sandbox_executor.flow.review.streaming_landing import _verdict_improved
+from sandbox_executor.flow.review.streaming_landing import _CombinedTreeVerifier, _verdict_improved
 from sandbox_executor.flow.review.streaming_singles import _SingleTryContext, _try_patches_singly
 from sandbox_executor.git import run_git
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
+
+from tests.flow.review.test_streaming_buildup_and_collection import (
+    _BULK_EDITS,
+    _BULK_FILES,
+    _init_real_repo,
+    _patch_replacing,
+    _try_context,
+)
 
 _BRANCH = "feature/r1-r4"
 
@@ -854,3 +862,27 @@ def test_combined_isolation_does_not_drop_innocent_patch_when_lint_turns_into_te
     assert (repo / "b.py").read_text(encoding="utf-8") == "B = FIX_BASE\n"
     assert (repo / "c.py").read_text(encoding="utf-8") == "C = 2\n"
     assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)
+
+
+def test_known_complete_first_run_with_failures_outside_the_selection_still_lands_good_patches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pair_test = (
+        "from pathlib import Path\n\ndef test_pair():\n"
+        '    assert Path("data1.txt").read_text() == Path("data2.txt").read_text() == "ok\\n"\n'
+    )
+    mods_test = "import mod3\nimport mod4\n\ndef test_mods():\n    assert mod3.V + mod4.V >= 2\n"
+    files = {**_BULK_FILES, "tests/test_bulk.py": pair_test, "tests/test_mods.py": mods_test}
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, files)
+    patches = [(f"k{fid[1:]}", _patch_replacing(repo, *edit)) for fid, edit in _BULK_EDITS.items()]
+    initial = _ConsolidatedTreeVerdict(
+        True, False, "uv run task test", "FAILED tests/test_bulk.py::test_pair\n1 failed, 1 passed", test_mode="full"
+    )
+    verifier = _CombinedTreeVerifier("main", [rel for rel, _content in _BULK_EDITS.values()])
+
+    _sha, keys, drops, err, verdict = _try_patches_singly(_try_context(repo, base_sha, verifier, initial), patches)
+
+    assert keys == ("k3", "k4") and err is None
+    assert verdict is not None and verdict.tests_passed
+    assert [drop.issue_key for drop in drops] == ["k1", "k2"]
+    assert all("FAILED tests/test_bulk.py::test_pair" in drop.detail for drop in drops)

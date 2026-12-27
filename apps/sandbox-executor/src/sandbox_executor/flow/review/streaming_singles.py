@@ -200,7 +200,7 @@ def _verify_and_isolate_combined(
         ctx.message_for,
         baseline.failed_ids,
         base_lint_failed=baseline.lint_failed,
-        buildup_available=_buildup_available(ctx, baseline.fixed_files),
+        buildup_available=bool(baseline.fixed_files),
     )
     final_verdict, final_snap, kept, conflict_drops = _verify_subset_tree(iso, accepted, round_failed_ids)
     drops.extend(conflict_drops)
@@ -234,15 +234,6 @@ def _complete_run_failures_unknown(verdict: _ConsolidatedTreeVerdict) -> bool:
     file_failed_to_collect = any("::" not in test_id for test_id in _failed_test_ids(verdict))
     run_stopped_early = _STOPPED_RUN_RE.search(verdict.output_tail or "") is not None
     return file_failed_to_collect or run_stopped_early or _failing_ids_incomplete(verdict)
-
-
-def _buildup_available(ctx: _SingleTryContext, fixed_files: tuple[str, ...]) -> bool:
-    if not fixed_files:
-        return False
-    if ctx.initial_verdict is None or not _is_full_suite_verdict(ctx.initial_verdict):
-        return True
-    # why: the build-up runs only the fixed selection, so it cannot prove a failure in any other file gone.
-    return {test_id.split("::", 1)[0] for test_id in _failed_test_ids(ctx.initial_verdict)} <= set(fixed_files)
 
 
 def _finalize_without_combined(
@@ -325,11 +316,7 @@ def _try_patches_singly(
         return early
     round_failed_ids = set(_failed_test_ids(ctx.initial_verdict)) if ctx.initial_verdict is not None else set()
     baseline, base_verdict = _base_tree_baseline(ctx, base_snapshot, round_failed_ids, fixed_files)
-    if (
-        base_verdict is not None
-        and _failing_ids_incomplete(base_verdict)
-        and _buildup_available(ctx, baseline.fixed_files)
-    ):
+    if base_verdict is not None and _failing_ids_incomplete(base_verdict) and baseline.fixed_files:
         return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files, round_failed_ids)
     accepted, accepted_verdicts, drops, last_failure = _run_single_tries_loop(
         ctx, applied_patches, base_snapshot, baseline, round_failed_ids

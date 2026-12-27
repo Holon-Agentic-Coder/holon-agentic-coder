@@ -35,11 +35,6 @@ def commits_since(repo_dir: str, base_sha: str | None, run_cmd: RunCmd) -> int:
     return int(raw) if raw.isdigit() else -1
 
 
-def _is_preserved_path(rel_path: str) -> bool:
-    norm = rel_path.replace("\\", "/")
-    return is_failure_mode_leftover(norm) or is_ledger_path(norm)
-
-
 def _restore_non_ledger_paths(
     repo_dir: str,
     tracked_in_head: Sequence[str],
@@ -56,10 +51,14 @@ def _restore_non_ledger_paths(
             return status_failure_detail(restore, "git restore failed")
     if not not_in_head:
         return None
-    rm_res = run_cmd(["git", "rm", "-q", "--cached", "--ignore-unmatch", "--", *not_in_head], cwd=repo_dir, check=False)
+    # why: without -f git refuses to unstage a new file that was edited again after it was staged.
+    rm_cmd = ["git", "rm", "-q", "-f", "--cached", "--ignore-unmatch", "--", *not_in_head]
+    rm_res = run_cmd(rm_cmd, cwd=repo_dir, check=False)
     if rm_res.returncode != 0:
         return status_failure_detail(rm_res, "git rm failed")
     for rel_path in not_in_head:
+        if is_failure_mode_leftover(rel_path):
+            continue
         with contextlib.suppress(FileNotFoundError, IsADirectoryError):
             os.remove(os.path.join(repo_dir, rel_path))
     return None
@@ -90,10 +89,10 @@ def discard_uncommitted_changes(
     status_res = run_cmd(status_cmd, cwd=repo_dir, check=False)
     if status_res.returncode != 0:
         return status_failure_detail(status_res, "git status failed")
-    non_preserved = [p for p in parse_porcelain_z_paths(status_res.stdout or "") if not _is_preserved_path(p)]
-    if not non_preserved:
+    non_ledger = [p for p in parse_porcelain_z_paths(status_res.stdout or "") if not is_ledger_path(p)]
+    if not non_ledger:
         return None
-    tracked_in_head, not_in_head, err = _partition_head_tracked_paths(repo_dir, non_preserved, run_cmd)
+    tracked_in_head, not_in_head, err = _partition_head_tracked_paths(repo_dir, non_ledger, run_cmd)
     if err is not None:
         return err
     return _restore_non_ledger_paths(repo_dir, tracked_in_head, not_in_head, run_cmd)

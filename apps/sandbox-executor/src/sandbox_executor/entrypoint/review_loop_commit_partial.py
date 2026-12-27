@@ -8,6 +8,7 @@ from sandbox_executor.entrypoint.review_loop_commit_status import (
     commits_since,
     discard_uncommitted_changes,
     is_ledger_path,
+    status_failure_detail,
 )
 from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition
 from sandbox_executor.touch_set import normalise_touch_path
@@ -45,6 +46,21 @@ def _committed_paths_since(repo_dir: str, pre_resolver_head: str | None, run_cmd
 def _has_uncommitted_edit(repo_dir: str, rel_path: str, run_cmd: RunCmd) -> bool:
     res = run_cmd(["git", "status", "--porcelain", "--", rel_path], cwd=repo_dir, check=False)
     return res.returncode == 0 and bool((res.stdout or "").strip())
+
+
+def _possible_rename_error(repo_dir: str, shared: Sequence[str], run_cmd: RunCmd) -> str | None:
+    cmd = ["git", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"]
+    res = run_cmd(cmd, cwd=repo_dir, check=False)
+    if res.returncode != 0:
+        return status_failure_detail(res, "git status failed")
+    entries = [(token[:2], token[3:]) for token in (res.stdout or "").split("\0") if len(token) > 3]
+    deleted = {path for status, path in entries if "D" in status and "A" not in status and not is_ledger_path(path)}
+    added = {path for status, path in entries if status == "??" or "A" in status}
+    new_shared = sorted((added & set(shared)) - deleted)
+    if not new_shared or not deleted:
+        return None
+    # why: removing a renamed file without its old path would commit the deletion of the old file.
+    return f"new shared file(s) {', '.join(new_shared)} may be a rename of deleted file(s) {', '.join(sorted(deleted))}"
 
 
 def _downgrade_paths(
@@ -113,7 +129,9 @@ def _isolate_multi_file_shared(
     if inseparable:
         reason = f"{PARTIAL_ISOLATION_REASON_PREFIX} edits on shared file(s): {', '.join(inseparable)}"
         updated = _downgrade_paths(dispositions, set(inseparable), reason)
-    err = discard_uncommitted_changes(repo_dir, "HEAD", run_cmd, paths=shared)
+    err = _possible_rename_error(repo_dir, shared, run_cmd)
+    if err is None:
+        err = discard_uncommitted_changes(repo_dir, "HEAD", run_cmd, paths=shared)
     if err is not None:
         return updated, False, f"Resolver partial-edit isolation failed: {err}"
     return updated, any(d.disposition == "applied" for d in updated), None

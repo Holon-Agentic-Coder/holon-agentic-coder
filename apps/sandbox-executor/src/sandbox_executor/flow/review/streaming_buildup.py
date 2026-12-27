@@ -325,8 +325,8 @@ def _isolate_combined_culprits(
     already_failing = (
         _failure_drop_detail(current, iso.base_failed_ids, iso.base_lint_failed) == _ALREADY_FAILING_REASON
     )
-    if iso.buildup_available and len(remaining) > 1 and not already_failing:
+    if iso.buildup_available and len(accepted) > 1 and not already_failing:
         # why: patches that break the same test hide each other here, so only adding them one by one tells them apart.
-        return remaining, "", drops, None, True
+        return list(accepted), "", [], None, True
     _drop_all_remaining(iso, remaining, current, drops)
     return [], "", drops, None, False

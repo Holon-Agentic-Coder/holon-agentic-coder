@@ -28,6 +28,11 @@ _BRANCH = "I-1-x/P-1-test/E-1-test/_"
 _LEFTOVER = "holon-knowledge/kb/failure_modes/KB-failure-0a1b2c3d.json"
 
 
+_SEPARATE_FIX = FindingDisposition(
+    id="FIND-3", severity="important", path="src/b.py", line=1, summary="three", disposition="applied"
+)
+
+
 def _init_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -220,24 +225,23 @@ def test_multi_file_resolver_keeps_applied_file_when_open_is_in_other_file(
     assert next(d for d in updated if d.id == "FIND-2").disposition == "open"
 
 
-@pytest.mark.parametrize("staged", [False, True], ids=["untracked", "staged"])
+@pytest.mark.parametrize("state", ["untracked", "staged", "staged_then_edited"])
 def test_multi_file_resolver_removes_a_new_shared_file_and_lands_the_separate_fix(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
     repo, base = _init_repo(tmp_path, monkeypatch)
     (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
     (repo / "src" / "new.py").write_text("n = 1\nhalf = True\n", encoding="utf-8")
-    if staged:
+    if state != "untracked":
         checked_git(repo, "add", "src/new.py")
-    separate = FindingDisposition(
-        id="FIND-3", severity="important", path="src/b.py", line=1, summary="three", disposition="applied"
-    )
+    if state == "staged_then_edited":
+        (repo / "src" / "new.py").write_text("n = 2\nhalf = True\n", encoding="utf-8")
 
     updated, head, lint_ok, tests_ok, err = _commit_resolution(
         str(repo),
         _BRANCH,
         1,
-        (*_pair("src/new.py", "src/new.py"), separate),
+        (*_pair("src/new.py", "src/new.py"), _SEPARATE_FIX),
         CommitOptions(pre_resolver_head=base),
         callbacks=_callbacks(),
     )
@@ -251,6 +255,84 @@ def test_multi_file_resolver_removes_a_new_shared_file_and_lands_the_separate_fi
     assert by_id["FIND-3"].commit_sha == head
     assert by_id["FIND-1"].disposition == "open" and "src/new.py" in (by_id["FIND-1"].evidence or "")
     assert by_id["FIND-2"].disposition == "open"
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
+def test_multi_file_resolver_stops_when_a_new_shared_file_may_be_a_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool
+) -> None:
+    repo, base = _init_repo(tmp_path, monkeypatch)
+    (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
+    (repo / "src" / "a.py").rename(repo / "src" / "new.py")
+    if staged:
+        checked_git(repo, "add", "src/a.py", "src/new.py")
+
+    _updated, head, _lint_ok, _tests_ok, err = _commit_resolution(
+        str(repo),
+        _BRANCH,
+        1,
+        (*_pair("src/new.py", "src/new.py"), _SEPARATE_FIX),
+        CommitOptions(pre_resolver_head=base),
+        callbacks=_callbacks(),
+    )
+
+    assert err is not None and "isolation failed" in err and "src/new.py" in err and "src/a.py" in err
+    assert head == base == checked_git(repo, "rev-parse", "HEAD")
+    assert (repo / "src" / "new.py").read_text(encoding="utf-8") == "a = 1\n"
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["uncommitted", "committed"])
+def test_multi_file_resolver_restores_the_half_edit_of_a_tracked_failure_mode_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, committed: bool
+) -> None:
+    repo, _seed = _init_repo(tmp_path, monkeypatch)
+    record = repo / _LEFTOVER
+    record.parent.mkdir(parents=True)
+    record.write_text('{"count": 1}\n', encoding="utf-8")
+    checked_git(repo, "add", _LEFTOVER)
+    checked_git(repo, "commit", "-q", "-m", "track record")
+    base = checked_git(repo, "rev-parse", "HEAD")
+    landed = '{"count": 1}\n'
+    if committed:
+        landed = '{"count": 2}\n'
+        record.write_text(landed, encoding="utf-8")
+        checked_git(repo, "commit", "-q", "-a", "-m", "fix one")
+    record.write_text('{"count": 3, "half": true}\n', encoding="utf-8")
+    (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
+
+    updated, head, _lint_ok, _tests_ok, err = _commit_resolution(
+        str(repo),
+        _BRANCH,
+        1,
+        (*_pair(_LEFTOVER, _LEFTOVER), _SEPARATE_FIX),
+        CommitOptions(pre_resolver_head=base),
+        callbacks=_callbacks(),
+    )
+
+    assert err is None and head != base
+    assert checked_git(repo, "show", f"{head}:{_LEFTOVER}", strip=False) == landed
+    assert record.read_text(encoding="utf-8") == landed
+    assert checked_git(repo, "show", f"{head}:src/b.py", strip=False) == "b = 2\n"
+    assert next(d for d in updated if d.id == "FIND-1").disposition == ("applied" if committed else "open")
+
+
+def test_discard_keeps_a_staged_new_failure_mode_record_as_an_untracked_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base = _init_repo(tmp_path, monkeypatch)
+    record = repo / _LEFTOVER
+    record.parent.mkdir(parents=True)
+    record.write_text('{"count": 1}\n', encoding="utf-8")
+    checked_git(repo, "add", _LEFTOVER)
+    (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+
+    _updated, head, _lint_ok, _tests_ok, err = _commit_resolution(
+        str(repo), _BRANCH, 1, _pair(), CommitOptions(pre_resolver_head=base), callbacks=_callbacks()
+    )
+
+    assert err is None and head == base
+    assert record.read_text(encoding="utf-8") == '{"count": 1}\n'
+    assert checked_git(repo, "status", "--porcelain", "--untracked-files=all") == f"?? {_LEFTOVER}"
 
 
 def test_single_resolver_keeps_applied_file_when_open_is_pathless_ci_finding(

@@ -73,6 +73,10 @@ _BULK_FILES = {
     "mod4.py": "V = 1\n",
     "tests/test_bulk.py": f"import mod3\nimport mod4\n{_BULK_TEST}",
 }
+_CONST_FILES = {
+    "const.py": "LIMIT = 1\n",
+    "tests/test_const.py": "from const import LIMIT\n\ndef test_limit():\n    assert LIMIT == 1\n",
+}
 _BULK_EDITS = {
     "F1": ("data1.txt", "bad\n"),
     "F2": ("data2.txt", "bad\n"),
@@ -550,33 +554,20 @@ def test_incomplete_failing_ids_not_accepted_or_mislabeled_as_preexisting() -> N
 def test_verify_and_isolate_combined_skips_buildup_for_full_suite_initial_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo, base_sha = _init_real_repo(
-        tmp_path,
-        monkeypatch,
-        {
-            "mod1.py": "V = 1\n",
-            "tests/test_mod1.py": "import mod1\n\ndef test_mod1():\n    assert mod1.V >= 1\n",
-            "tests/test_unselected.py": "import mod1\n\ndef test_unselected():\n    assert mod1.V == 1\n",
-        },
-    )
+    files = {
+        "mod1.py": "V = 1\n",
+        "tests/test_mod1.py": "import mod1\n\ndef test_mod1():\n    assert mod1.V >= 1\n",
+        "tests/test_unselected.py": "import mod1\n\ndef test_unselected():\n    assert mod1.V == 1\n",
+    }
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, files)
     base_snapshot = run_git(["rev-parse", "HEAD^{tree}"], cwd=str(repo)).stdout.strip()
-    (repo / "mod1.py").write_text("V = 2\n", encoding="utf-8")
-    patch_text = run_git(["diff"], cwd=str(repo)).stdout
-    run_git(["checkout", "--", "mod1.py"], cwd=str(repo))
-
+    patch_text = _patch_replacing(repo, "mod1.py", "V = 2\n")
     incomplete_tail = "…\nFAILED tests/test_unselected.py::test_unselected\n2 failed in 0.1s"
     initial = _ConsolidatedTreeVerdict(
         True, False, "uv run task test", "FAILED tests/test_unselected.py::test_unselected", test_mode="full"
     )
-    ctx = _SingleTryContext(
-        worktree=str(repo),
-        expected=base_sha,
-        finding_ids_by_key={"k1": ("F1",)},
-        single_verify=lambda _k, _wt: _ConsolidatedTreeVerdict(True, True),
-        message_for=lambda keys: f"apply {','.join(keys)}",
-        combined_verify=lambda _wt, _extra: _ConsolidatedTreeVerdict(True, False, "targeted tests", incomplete_tail),
-        initial_verdict=initial,
-    )
+    combined = _ConsolidatedTreeVerdict(True, False, "targeted tests", incomplete_tail)
+    ctx = _try_context(repo, base_sha, lambda _wt, _extra: combined, initial)
     baseline = _BaseBaseline(snapshot=base_snapshot, fixed_files=("tests/test_mod1.py",))
     sha, keys, drops, err, verdict = _verify_and_isolate_combined(
         ctx, [("k1", patch_text)], [], baseline, {"tests/test_unselected.py::test_unselected"}
@@ -625,18 +616,13 @@ def _assert_bulk_breakers_named_with_own_test(drops: Mapping[str, _DroppedPatch]
 def test_rule_b_cut_complete_first_run_lands_nothing_and_names_every_patch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo, base_sha = _init_real_repo(
-        tmp_path,
-        monkeypatch,
-        {
-            **_BULK_FILES,
-            "tests/test_bulk.py": _BULK_TEST,
-            "tests/test_mods.py": (
-                "import mod3\nimport mod4\n\ndef test_mods():\n    assert mod3.V >= 1 and mod4.V >= 1\n"
-            ),
-            "holon-knowledge/ledger/executions.jsonl": json.dumps(deferred_stage_3_row("a" * 40)) + "\n",
-        },
-    )
+    files = {
+        **_BULK_FILES,
+        "tests/test_bulk.py": _BULK_TEST,
+        "tests/test_mods.py": "import mod3\nimport mod4\n\ndef test_mods():\n    assert mod3.V >= 1 and mod4.V >= 1\n",
+        "holon-knowledge/ledger/executions.jsonl": json.dumps(deferred_stage_3_row("a" * 40)) + "\n",
+    }
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, files)
     run_git(["branch", "-m", DEFERRED_EXECUTION_BRANCH], cwd=str(repo))
     measured_modes: list[str] = []
 
@@ -651,13 +637,8 @@ def test_rule_b_cut_complete_first_run_lands_nothing_and_names_every_patch(
     monkeypatch.setattr(local_tests, "run_measurement", measure)
     buildup_entries = _record_buildup_entries(monkeypatch)
 
-    outcome, coord = _run_e2e_streaming(
-        repo,
-        base_sha,
-        _BULK_EDITS,
-        [(fid, rel) for fid, (rel, _content) in _BULK_EDITS.items()],
-        branch=DEFERRED_EXECUTION_BRANCH,
-    )
+    specs = [(fid, rel) for fid, (rel, _content) in _BULK_EDITS.items()]
+    outcome, coord = _run_e2e_streaming(repo, base_sha, _BULK_EDITS, specs, branch=DEFERRED_EXECUTION_BRANCH)
 
     unknown = "the failures of the complete test run are not fully known"
     assert outcome.pushed is False
@@ -694,15 +675,7 @@ def test_rule_b_complete_run_is_fully_known_only_when_every_test_ran_and_is_name
 def test_rule_a_short_import_error_in_first_run_still_lands_good_patches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo, base_sha = _init_real_repo(
-        tmp_path,
-        monkeypatch,
-        {
-            **_BULK_FILES,
-            "const.py": "LIMIT = 1\n",
-            "tests/test_const.py": "from const import LIMIT\n\ndef test_limit():\n    assert LIMIT == 1\n",
-        },
-    )
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, {**_BULK_FILES, **_CONST_FILES})
     buildup_entries = _record_buildup_entries(monkeypatch)
     edits = {**_BULK_EDITS, "F5": ("const.py", "RENAMED = 1\n")}
 
@@ -779,16 +752,8 @@ def test_rule_a_cut_ids_only_in_leave_one_out_run_still_land_good_patches(
 def test_rule_a_cut_base_run_is_repeated_with_the_fixed_selection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo, base_sha = _init_real_repo(
-        tmp_path,
-        monkeypatch,
-        {
-            **_BULK_FILES,
-            "data1.txt": "bad\n",
-            "const.py": "LIMIT = 1\n",
-            "tests/test_const.py": "from const import LIMIT\n\ndef test_limit():\n    assert LIMIT == 1\n",
-        },
-    )
+    files = {**_BULK_FILES, **_CONST_FILES, "data1.txt": "bad\n"}
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, files)
     verified_heads: list[str] = []
     real_verify = streaming_buildup._verify_fixed_selection
 
@@ -829,6 +794,20 @@ def test_buildup_on_a_red_base_reads_ids_beside_a_file_with_only_deselected_test
     _assert_only_edits_landed(repo, edits, {"F1", "F3"})
     drops = _single_drop_by_finding(coord)
     assert set(drops) == {"F5"} and "FAILED tests/test_const.py::test_limit" in drops["F5"].detail
+
+
+def _try_context(
+    repo: Path, base_sha: str, combined_verify: Any, initial: _ConsolidatedTreeVerdict
+) -> _SingleTryContext:
+    return _SingleTryContext(
+        worktree=str(repo),
+        expected=base_sha,
+        finding_ids_by_key={f"k{n}": (f"F{n}",) for n in range(5)},
+        single_verify=lambda _k, _wt: _ConsolidatedTreeVerdict(True, True),
+        message_for=lambda keys: f"apply {','.join(keys)}",
+        combined_verify=combined_verify,
+        initial_verdict=initial,
+    )
 
 
 def _patch_replacing(repo: Path, rel: str, content: str) -> str:
@@ -873,15 +852,7 @@ def test_rule_a_cut_combined_verdict_starts_buildup_with_all_patches_that_applie
     accepted = [(f"k{n}", _patch_replacing(repo, f"mod{n}.py", "V = 2\n")) for n in (1, 2, 3)]
     accepted.append(("k4", _patch_replacing(repo, "mod1.py", "V = 7\n")))
     scripted = iter(combined_verdicts)
-    ctx = _SingleTryContext(
-        worktree=str(repo),
-        expected=base_sha,
-        finding_ids_by_key={f"k{n}": (f"F{n}",) for n in range(5)},
-        single_verify=lambda _k, _wt: _ConsolidatedTreeVerdict(True, True),
-        message_for=lambda keys: f"apply {','.join(keys)}",
-        combined_verify=lambda _wt, _extra: next(scripted),
-        initial_verdict=initial,
-    )
+    ctx = _try_context(repo, base_sha, lambda _wt, _extra: next(scripted), initial)
     single_drop = _DroppedPatch("k0", ("F0",), "failed_verification", "own failure", check="targeted tests")
     buildup_entries = _record_buildup_entries(monkeypatch)
 
@@ -898,3 +869,29 @@ def test_rule_a_cut_combined_verdict_starts_buildup_with_all_patches_that_applie
     assert verdict is not None and verdict.tests_passed
     assert [(drop.issue_key, drop.reason) for drop in drops] == [("k0", "failed_verification"), ("k4", "conflict")]
     assert drops[0] == single_drop and drops[1].paths == ("mod1.py",)
+
+
+@pytest.mark.parametrize(
+    ("finding_ids", "landed"), [(("F1", "F4"), {"F4"}), (("F1", "F2", "F3", "F4"), {"F3", "F4"})], ids=["two", "four"]
+)
+def test_search_that_ends_without_a_passing_tree_returns_its_drops_to_the_buildup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finding_ids: tuple[str, ...], landed: set[str]
+) -> None:
+    joint_test = (
+        "from pathlib import Path\nimport mod3\nimport mod4\n\ndef test_own():\n"
+        '    assert Path("data1.txt").read_text() == Path("data2.txt").read_text() == "ok\\n"\n\n'
+        "def test_joint():\n"
+        '    assert Path("data1.txt").read_text() == "ok\\n" or mod4.V == 1\n'
+    )
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, {**_BULK_FILES, "tests/test_bulk.py": joint_test})
+    buildup_entries = _record_buildup_entries(monkeypatch)
+    edits = {fid: _BULK_EDITS[fid] for fid in finding_ids}
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [(fid, rel) for fid, (rel, _content) in edits.items()])
+
+    assert outcome.pushed is True and outcome.error is None
+    assert [len(keys) for keys in buildup_entries] == [len(finding_ids)]
+    _assert_only_edits_landed(repo, edits, landed)
+    drops = _single_drop_by_finding(coord)
+    assert set(drops) == set(finding_ids) - landed
+    assert all("FAILED tests/test_bulk.py::test_own" in drop.detail for drop in drops.values())

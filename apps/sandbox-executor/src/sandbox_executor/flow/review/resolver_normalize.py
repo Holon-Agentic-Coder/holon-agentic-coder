@@ -47,6 +47,18 @@ def _build_action_id_lookup(findings: Sequence[FindingRow], action_ids: Mapping[
     return {key: value for key, value in merged.items() if value}
 
 
+# why: a resolver names the commit of its own worktree, which is not on the branch when the push was refused
+def landed_dispositions(outcome: ResolverOutcome) -> tuple[FindingDisposition, ...]:
+    if outcome.pushed:
+        return tuple(outcome.dispositions)
+    return tuple(
+        dataclasses.replace(item, commit_sha=None)
+        if item.disposition == "applied" and item.commit_sha != outcome.head_sha
+        else item
+        for item in outcome.dispositions
+    )
+
+
 def _serialize_mixed_dispositions(raw_items: Sequence[Any]) -> list[Any]:
     return [serialize_finding_disposition(item) if isinstance(item, FindingDisposition) else item for item in raw_items]
 

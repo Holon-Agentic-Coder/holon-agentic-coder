@@ -19,13 +19,14 @@ JUDGED_MET = "the diff delivers it"
 
 
 class JudgedCriteria(Mapping[str, CriterionVerdict]):
-    def __init__(self, unmet: Mapping[str, str] | None = None) -> None:
+    def __init__(self, unmet: Mapping[str, str] | None = None, evidence: Sequence[str] = ("src/feature.py",)) -> None:
         self.unmet = dict(unmet or {})
+        self.evidence = tuple(evidence)
 
     def __getitem__(self, criterion: str) -> CriterionVerdict:
         reason = self.unmet.get(criterion)
         return (
-            CriterionVerdict(criterion, MET, JUDGED_MET)
+            CriterionVerdict(criterion, MET, JUDGED_MET, evidence=self.evidence)
             if reason is None
             else CriterionVerdict(criterion, UNMET, reason)
         )
@@ -37,13 +38,22 @@ class JudgedCriteria(Mapping[str, CriterionVerdict]):
         return 0
 
 
-def judged(criteria: Sequence[str], unmet: Mapping[str, str] | None = None) -> list[CriterionVerdict]:
+def judged(
+    criteria: Sequence[str],
+    unmet: Mapping[str, str] | None = None,
+    evidence: Sequence[str] = ("src/feature.py",),
+) -> list[CriterionVerdict]:
     unmet_by_key = {normalised_criterion(text): reason for text, reason in (unmet or {}).items()}
     by_key: dict[str, CriterionVerdict] = {}
+    evidence_tuple = tuple(evidence)
     for text in criteria:
         key = normalised_criterion(text)
         reason = unmet_by_key.get(key)
-        verdict = CriterionVerdict(text, MET, JUDGED_MET) if reason is None else CriterionVerdict(text, UNMET, reason)
+        verdict = (
+            CriterionVerdict(text, MET, JUDGED_MET, evidence=evidence_tuple)
+            if reason is None
+            else CriterionVerdict(text, UNMET, reason)
+        )
         by_key.setdefault(key, verdict)
     return list(by_key.values())
 

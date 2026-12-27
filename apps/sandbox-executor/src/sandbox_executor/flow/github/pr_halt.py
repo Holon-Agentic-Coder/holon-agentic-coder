@@ -6,9 +6,8 @@ from typing import Any
 
 from sandbox_executor.acceptance_contract import (
     ACCEPTANCE_RECORD_KEY,
-    AcceptanceReplyFailure,
-    criteria_verdicts,
-    unmet_criteria,
+    COVERS_HEAD_KEY,
+    unmet_in_record,
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageStatus
 from sandbox_executor.flow.github.adapter import (
@@ -29,7 +28,6 @@ from sandbox_executor.flow.github.pr_links import superseded_by_sentence
 from sandbox_executor.flow.issue_criteria import resolve_issue_number
 from sandbox_executor.flow.review.acceptance_check import (
     ACCEPTANCE_FAILURE_KEY,
-    COVERS_HEAD_KEY,
     review_consensus,
 )
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
@@ -76,12 +74,10 @@ def _comment_has_marker(comments: Any, marker: str) -> bool:
     return any(isinstance(item, dict) and marker in str(item.get("body") or "") for item in comments)
 
 
-def _unmet_in_record(record: Any, head: Any) -> list[tuple[str, str]] | None:
+def _unmet_at_head(record: Any, head: Any) -> list[tuple[str, str]] | None:
     if not isinstance(record, dict) or not head or head not in (record.get("head_sha"), record.get(COVERS_HEAD_KEY)):
         return None
-    criteria = record.get("criteria")
-    verdicts = criteria_verdicts(record.get("verdicts"), criteria if isinstance(criteria, list) else [])
-    return None if isinstance(verdicts, AcceptanceReplyFailure) else unmet_criteria(verdicts)
+    return unmet_in_record(record)
 
 
 def _acceptance_hold(context: FlowContext) -> tuple[str, str] | None:
@@ -91,7 +87,7 @@ def _acceptance_hold(context: FlowContext) -> tuple[str, str] | None:
     if context.dry_run or consensus.get("status") == _MERGED_STATUS or resolve_issue_number(context) is None:
         return None
     head = consensus.get("target_commit")
-    unmet = _unmet_in_record(consensus.get(ACCEPTANCE_RECORD_KEY), head)
+    unmet = _unmet_at_head(consensus.get(ACCEPTANCE_RECORD_KEY), head)
     if unmet is None:
         return "acceptance-unverified", f"No acceptance record covers head {head}."
     if not unmet:

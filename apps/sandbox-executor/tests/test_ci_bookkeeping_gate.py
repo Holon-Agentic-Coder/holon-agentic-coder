@@ -7,7 +7,15 @@ from email.message import Message
 import pytest
 
 from scripts.ci_bookkeeping_api import COMPARE_FILE_CAP, GateContext
-from scripts.ci_bookkeeping_chain import CHAIN_RULES, RULE_PREVIOUS_RUN_SUCCEEDED, Decision, match_job
+from scripts.ci_bookkeeping_chain import (
+    CHAIN_RULES,
+    RULE_PREVIOUS_RUN_MISSING,
+    RULE_PREVIOUS_RUN_NOT_SUCCESSFUL,
+    RULE_PREVIOUS_RUN_SUCCEEDED,
+    RULE_PREVIOUS_RUN_UNVERIFIED,
+    Decision,
+    match_job,
+)
 from scripts.ci_bookkeeping_gate import (
     BOOKKEEPING_ROOTS,
     BOOKKEEPING_SUFFIXES,
@@ -672,6 +680,32 @@ def test_main_push_refuses_rollup_with_skipped_shards() -> None:
 
 def unit_shard(index: int, **overrides: object) -> dict[str, object]:
     return job(f"unit-shard (ubuntu-latest, shard {index} of 3)", **{"marker": FULL_RUN_DONE, **overrides})
+
+
+@pytest.mark.parametrize(
+    ("third", "rule"),
+    [
+        pytest.param({"conclusion": "failure"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="failed"),
+        pytest.param({"conclusion": "cancelled"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="cancelled"),
+        pytest.param({"marker": None}, RULE_PREVIOUS_RUN_UNVERIFIED, id="no marker step"),
+    ],
+)
+def test_one_shard_without_a_real_success_proves_nothing(third: dict[str, object], rule: str) -> None:
+    fake = FakeGitHub().add_comparison(SHA_B, SHA_C, PLAN_FILE)
+    fake.add_run(49, SHA_B, unit_shard(1), unit_shard(2), unit_shard(3, **third))
+
+    decision = safe_decide(context(job_name="unit-shard", os_name="shard 1 of 3"), fake.client)
+
+    assert (decision.skip, decision.rule) == (False, rule)
+
+
+def test_evidence_of_three_shards_never_serves_a_four_shard_query() -> None:
+    fake = FakeGitHub().add_comparison(SHA_B, SHA_C, PLAN_FILE)
+    fake.add_run(49, SHA_B, unit_shard(1), unit_shard(2), unit_shard(3))
+
+    decision = safe_decide(context(job_name="unit-shard", os_name="shard 1 of 4"), fake.client)
+
+    assert (decision.skip, decision.rule) == (False, RULE_PREVIOUS_RUN_MISSING)
 
 
 def sharded_merge_scene(*base_jobs: dict[str, object]) -> FakeGitHub:

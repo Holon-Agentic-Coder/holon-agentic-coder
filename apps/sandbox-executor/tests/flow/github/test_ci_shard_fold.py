@@ -43,6 +43,9 @@ HEAD_RUN, TARGET_RUN = "31", "21"
 BROKEN = "pkg/tests/test_broken.py"
 FAILING_TEST = f"{BROKEN}::test_broken"
 SHARD_LOG = f"{SHARDS[1]}\tRun unit tests\t2026-12-15T12:00:00Z FAILED {FAILING_TEST} - assert 1 == 2\n"
+OTHER_FAILING_TEST = "pkg/tests/test_other.py::test_other"
+OTHER_SHARD_LOG = SHARD_LOG.replace(FAILING_TEST, OTHER_FAILING_TEST).replace(SHARDS[1], SHARDS[0])
+SET_UP_LOG = f"{SHARDS[0]}\tCheckout repository\t2026-12-15T12:00:00Z fatal: unable to access the remote\n" * 30
 SUMMARY_STEPS = ("Write shard roll-up summary", "Upload shard roll-up summary")
 ROLLUP_STEPS = ("Verify shard roll-up", "Run unit tests")
 GATE = "CI Timing Gate (compare with main)"
@@ -257,6 +260,43 @@ def test_a_real_test_failure_in_one_shard_is_one_defect_naming_the_roll_up_and_t
 
 
 @pytest.mark.parametrize(
+    ("first_step", "first_log", "second_log", "failing_tests"),
+    [
+        ("Run unit tests", OTHER_SHARD_LOG, SHARD_LOG, [FAILING_TEST, OTHER_FAILING_TEST]),
+        ("Checkout repository", SET_UP_LOG, SHARD_LOG, [FAILING_TEST]),
+        ("Run unit tests", SHARD_LOG, SET_UP_LOG, [FAILING_TEST]),
+        ("Run unit tests", None, SHARD_LOG, [FAILING_TEST]),
+    ],
+    ids=["different-tests", "set-up-failure-first", "set-up-failure-last", "first-log-unreadable"],
+)
+def test_the_one_defect_names_the_failing_tests_of_every_red_shard(
+    monkeypatch: pytest.MonkeyPatch, first_step: str, first_log: str | None, second_log: str, failing_tests: list[str]
+) -> None:
+    logs = {JOB_IDS[SHARDS[0]]: first_log, JOB_IDS[SHARDS[1]]: second_log}
+
+    def job_log(argv: list[str], *_args: Any) -> subprocess.CompletedProcess[str]:
+        log = logs[argv[argv.index("--job") + 1]]
+        if log is None:
+            raise subprocess.TimeoutExpired(argv, 30.0)
+        return subprocess.CompletedProcess(argv, 0, log, "")
+
+    monkeypatch.setattr(fixed_run_failures, "_run_gh", job_log)
+    jobs = [
+        _job(SHARDS[0], "failure", first_step),
+        _job(SHARDS[1], "failure", "Run unit tests"),
+        _job(ROLLUP, "failure", *ROLLUP_STEPS),
+    ]
+    cli = _GitHubCli([_rows("FAILURE", "FAILURE", "SUCCESS", rollup="FAILURE")], jobs)
+    inputs = _inputs(cli, log_lookup=None)
+
+    (entry,) = fixed_run_failures._check_entries(inputs.probe_ci(), inputs)
+
+    assert (entry["name"], entry["classification"]) == (ROLLUP, DEFECT)
+    assert entry["failing_test_ids"] == failing_tests
+    assert FAILING_TEST in entry["log_tail"]
+
+
+@pytest.mark.parametrize(
     "polls",
     [
         [_rows("IN_PROGRESS", "IN_PROGRESS", "QUEUED"), RED_HEAD],
@@ -347,18 +387,21 @@ def test_a_red_shard_is_shown_at_once_while_a_sibling_runs_for_the_first_time() 
 
 
 @pytest.mark.parametrize(
-    ("shard_states", "shown"),
+    ("shard_states", "by_severity"),
     [
-        (("CANCELLED", "TIMED_OUT", "FAILURE"), 2),
-        (("CANCELLED", "TIMED_OUT", "CANCELLED"), 1),
-        (("CANCELLED", "SUCCESS", "CANCELLED"), 0),
-        (("FAILURE", "FAILURE", "SUCCESS"), 0),
+        (("CANCELLED", "TIMED_OUT", "FAILURE"), (2, 1, 0)),
+        (("CANCELLED", "TIMED_OUT", "CANCELLED"), (1, 0, 2)),
+        (("CANCELLED", "SUCCESS", "CANCELLED"), (0, 2)),
+        (("FAILURE", "FAILURE", "SUCCESS"), (0, 1)),
     ],
 )
-def test_the_one_check_carries_the_most_telling_red_shard(shard_states: tuple[str, ...], shown: int) -> None:
+def test_the_one_check_carries_the_most_telling_red_shard_and_the_links_of_all(
+    shard_states: tuple[str, ...], by_severity: tuple[int, ...]
+) -> None:
     rows = _rows(*shard_states, rollup="FAILURE")
     folded = [check for check in _fold_shard_checks(rows) if check["name"] == ROLLUP]
-    assert folded == [{**rows[shown], "name": ROLLUP}]
+    links = [rows[at]["link"] for at in by_severity]
+    assert folded == [{**rows[by_severity[0]], "name": ROLLUP, "red_shard_links": links}]
 
 
 def test_the_head_check_carries_the_conclusion_and_the_job_of_the_red_shard() -> None:

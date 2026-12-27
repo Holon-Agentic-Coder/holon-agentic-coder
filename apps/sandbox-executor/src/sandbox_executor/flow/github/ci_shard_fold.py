@@ -13,6 +13,7 @@ from sandbox_executor.flow.github.ci_failure_detail import (
 _Check = dict[str, Any]
 _PairKey = tuple[str, str, int]
 
+_RED_SHARD_LINKS = "red_shard_links"
 _STILL_RUNNING = ""
 _COMPLETED = "completed"
 _QUEUED = "queued"
@@ -63,6 +64,13 @@ def _under_rollup_name(shard: _Check, rollup_name: str) -> _Check:
     return named
 
 
+def _one_red_check(red_shards: Sequence[_Check], rollup_name: str) -> _Check:
+    by_severity = sorted(red_shards, key=lambda shard: (_severity(shard), shard["name"]))
+    one_check = _under_rollup_name(by_severity[0], rollup_name)
+    links = [shard["link"] for shard in by_severity if shard.get("link")]
+    return {**one_check, _RED_SHARD_LINKS: links} if len(links) > 1 else one_check
+
+
 def _fold_pair(rollup_name: str, pair: Mapping[int, _Check]) -> tuple[_Check, set[int]] | None:
     rollup = {at for at, check in pair.items() if check["name"] == rollup_name}
     red = {at for at, check in pair.items() if at not in rollup and _is_red(check)}
@@ -73,8 +81,7 @@ def _fold_pair(rollup_name: str, pair: Mapping[int, _Check]) -> tuple[_Check, se
         shown = min(running, key=lambda at: (_is_queued(pair[at]), pair[at]["name"]))
         return _under_rollup_name(pair[shown], rollup_name), running | red | rollup
     if red:
-        shown = min(red, key=lambda at: (_severity(pair[at]), pair[at]["name"]))
-        return _under_rollup_name(pair[shown], rollup_name), red | rollup
+        return _one_red_check([pair[at] for at in red], rollup_name), red | rollup
     return None
 
 

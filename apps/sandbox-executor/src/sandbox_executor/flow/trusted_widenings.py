@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import fcntl
 import hashlib
 import json
@@ -155,15 +156,126 @@ def _record_accepted(repo_dir: str, plan_id: str, entries: Sequence[Any], run_id
     _update_plan(repo_dir, plan_id, lambda plan: plan.update(accepted=accepted))
 
 
-def _record_widening(repo_dir: str, plan_id: str, paths: Sequence[str], reason: str, run_id: str) -> None:
-    widening = {"paths": list(paths), "reason": reason, "run_id": run_id, "recorded_at": utc_now_z()}
+def _active_entry_paths(widening: Any) -> list[str] | None:
+    if not isinstance(widening, dict):
+        return None
+    paths = widening.get("paths")
+    if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+        return None
+    withdrawn = widening.get("withdrawn_paths")
+    if withdrawn is not None and (
+        not isinstance(withdrawn, list) or not all(isinstance(path, str) for path in withdrawn)
+    ):
+        return None
+    withdrawn_set = set(withdrawn or ())
+    return [path for path in paths if path not in withdrawn_set]
 
+
+def _append_widening(repo_dir: str, plan_id: str, widening: dict[str, Any]) -> None:
     def append_new_widening(plan: dict[str, Any]) -> None:
         widenings = plan.setdefault("widenings", [])
-        if not any(prior.get("paths") == widening["paths"] for prior in widenings):
+        if not any(
+            isinstance(prior, dict)
+            and prior.get("origin") == widening.get("origin")
+            and _active_entry_paths(prior) == widening["paths"]
+            for prior in widenings
+        ):
             widenings.append(widening)
 
     _update_plan(repo_dir, plan_id, append_new_widening)
+
+
+def _record_widening(repo_dir: str, plan_id: str, paths: Sequence[str], reason: str, run_id: str) -> None:
+    widening = {"paths": list(paths), "reason": reason, "run_id": run_id, "recorded_at": utc_now_z()}
+    _append_widening(repo_dir, plan_id, widening)
+
+
+def _record_origin_widening(
+    repo_dir: str, plan_id: str, paths: Sequence[str], reason: str, meta: tuple[str, str]
+) -> None:
+    run_id, origin = meta
+    widening: dict[str, Any] = {
+        "paths": list(paths),
+        "reason": reason,
+        "run_id": run_id,
+        "origin": origin,
+        "recorded_at": utc_now_z(),
+    }
+    _append_widening(repo_dir, plan_id, widening)
+
+
+def _withdraw_from_entry(entry: dict[str, Any], targets: set[str]) -> bool:
+    entry_paths = entry.get("paths")
+    if not isinstance(entry_paths, list):
+        return False
+    matched = [item for item in entry_paths if item in targets]
+    if not matched:
+        return False
+    existing = entry.get("withdrawn_paths")
+    withdrawn = list(existing) if isinstance(existing, list) else []
+    updated = list(dict.fromkeys([*withdrawn, *matched]))
+    if updated == existing:
+        return False
+    entry["withdrawn_paths"] = updated
+    return True
+
+
+def _withdraw_widening(repo_dir: str, plan_id: str, paths: Sequence[str], origin: str) -> None:
+    targets = set(paths)
+    if not targets:
+        return
+    with _locked_state(repo_dir) as (path, state):
+        plan = state["plans"].get(plan_id)
+        if not isinstance(plan, dict) or not isinstance(plan.get("widenings"), list):
+            return
+        changed = False
+        for entry in plan["widenings"]:
+            if isinstance(entry, dict) and entry.get("origin") == origin and _withdraw_from_entry(entry, targets):
+                changed = True
+        if changed:
+            _write_atomically(path, state)
+
+
+def _read_origin_widened_paths(repo_dir: str, plan_id: str, origin: str) -> tuple[str, ...]:
+    try:
+        state = _loaded_state(_state_file(repo_dir))
+    except (OSError, _TrustedStateLocationError) as exc:
+        _logger.warning("Ignoring trusted widening state: %s", exc)
+        return ()
+    plan = state["plans"].get(plan_id) if state is not None else None
+    if not isinstance(plan, dict) or not isinstance(plan.get("widenings"), list):
+        return ()
+    widened: dict[str, None] = {}
+    for entry in plan["widenings"]:
+        if isinstance(entry, dict) and entry.get("origin") == origin:
+            active = _active_entry_paths(entry)
+            if active is not None:
+                widened.update(dict.fromkeys(active))
+    return tuple(widened)
+
+
+def _snapshot_plan_widenings(repo_dir: str, plan_id: str) -> list[dict[str, Any]] | None:
+    state = _loaded_state(_state_file(repo_dir))
+    plan = state["plans"].get(plan_id) if state is not None else None
+    if not isinstance(plan, dict) or not isinstance(plan.get("widenings"), list):
+        return None
+    return copy.deepcopy(plan["widenings"])
+
+
+def _restore_plan_widenings(repo_dir: str, plan_id: str, snapshot: list[dict[str, Any]] | None) -> None:
+    with _locked_state(repo_dir) as (path, state):
+        if snapshot is None:
+            plan = state["plans"].get(plan_id)
+            if not isinstance(plan, dict):
+                return
+            if plan.get("accepted") is None and "amended_intent" not in plan:
+                del state["plans"][plan_id]
+            else:
+                plan["widenings"] = []
+        else:
+            plan = state["plans"].setdefault(plan_id, {"accepted": None, "widenings": []})
+            plan["widenings"] = copy.deepcopy(snapshot)
+        _write_atomically(path, state)
 
 
 def _record_amended_intent(repo_dir: str, plan_id: str, fields: Mapping[str, Any]) -> None:
@@ -191,10 +303,10 @@ def _plan_record_from(plan: Any) -> _PlanRecord | None:
         return None
     widened: dict[str, None] = {}
     for widening in plan.get("widenings", []):
-        paths = widening.get("paths") if isinstance(widening, dict) else None
-        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+        active = _active_entry_paths(widening)
+        if active is None:
             return None
-        widened.update(dict.fromkeys(paths))
+        widened.update(dict.fromkeys(active))
     return _PlanRecord(None if entries is None else tuple(entries), tuple(widened))
 
 

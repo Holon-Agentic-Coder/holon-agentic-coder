@@ -11,8 +11,12 @@ from sandbox_executor.flow.trusted_widenings import (
     _read_plan_record,
     _record_accepted,
     _record_amended_intent,
+    _record_origin_widening,
     _record_widening,
+    _restore_plan_widenings,
+    _snapshot_plan_widenings,
     _TrustedStateLocationError,
+    _withdraw_widening,
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.git_ref_helpers import _execution_parent_plan_branch, _resolve_branch_ref
@@ -186,14 +190,55 @@ def _record_accepted_touch_set(context: FlowContext, plan_branch: str, touch_set
     return None
 
 
-def _record_host_widening(context: FlowContext, plan_branch: str, paths: Sequence[str], reason: str) -> str | None:
+def _record_host_widening(
+    context: FlowContext,
+    plan_branch: str,
+    paths: Sequence[str],
+    reason: str,
+    *,
+    origin: str | None = None,
+) -> str | None:
+    if not paths:
+        return None
+    plan_id = _plan_key(plan_branch)
+    run_id = _run_identity(context)
+    try:
+        if origin is None:
+            _record_widening(context.target_worktree, plan_id, list(paths), reason, run_id)
+        else:
+            _record_origin_widening(context.target_worktree, plan_id, list(paths), reason, (run_id, origin))
+    except _STATE_WRITE_FAILURES as exc:
+        return f"could not record the widening of {plan_id}: {exc}"
+    return None
+
+
+def _withdraw_host_widening(context: FlowContext, plan_branch: str, paths: Sequence[str], origin: str) -> str | None:
     if not paths:
         return None
     plan_id = _plan_key(plan_branch)
     try:
-        _record_widening(context.target_worktree, plan_id, list(paths), reason, _run_identity(context))
+        _withdraw_widening(context.target_worktree, plan_id, list(paths), origin)
     except _STATE_WRITE_FAILURES as exc:
-        return f"could not record the widening of {plan_id}: {exc}"
+        return f"could not withdraw the widening of {plan_id}: {exc}"
+    return None
+
+
+def _snapshot_host_widenings(context: FlowContext, plan_branch: str) -> tuple[list[dict[str, Any]] | None, str | None]:
+    plan_id = _plan_key(plan_branch)
+    try:
+        return _snapshot_plan_widenings(context.target_worktree, plan_id), None
+    except _STATE_WRITE_FAILURES as exc:
+        return None, f"could not snapshot the widening state of {plan_id}: {exc}"
+
+
+def _restore_host_widenings(
+    context: FlowContext, plan_branch: str, snapshot: list[dict[str, Any]] | None
+) -> str | None:
+    plan_id = _plan_key(plan_branch)
+    try:
+        _restore_plan_widenings(context.target_worktree, plan_id, snapshot)
+    except _STATE_WRITE_FAILURES as exc:
+        return f"could not restore the widening state of {plan_id}: {exc}"
     return None
 
 

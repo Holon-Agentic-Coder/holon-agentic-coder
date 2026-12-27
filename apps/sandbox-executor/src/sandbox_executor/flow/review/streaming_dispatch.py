@@ -126,10 +126,10 @@ class _StreamingCoordinator:
                     f"[Review Loop] Grouped CI check(s) {name} with resolver {', '.join(owner_keys)}."
                 )
             if dispatch:
-                key, d_names, test_ids, row = streaming_patches._ci_group_spec(self._cfg.iteration, dispatch)
+                key, d_names, ids, row = streaming_patches._ci_group_spec(self._cfg.iteration, dispatch, self._seen)
                 issue = _Issue(key, (row,), d_names[0], check_names=d_names)
                 if self._enqueue_unlocked(issue):
-                    self._claimed_tests.update(dict.fromkeys(test_ids, issue))
+                    self._claimed_tests.update(dict.fromkeys(ids, issue))
 
     def _rerun_noise(self, entry: Mapping[str, Any]) -> None:
         run_id = str(entry.get("run_id") or "")

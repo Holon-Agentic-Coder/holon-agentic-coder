@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -553,7 +552,7 @@ def test_multiple_dropped_ci_groups_all_stay_in_carried_rows(tmp_path: Path, mon
     assert any("unit" in s and TEST_A in s for s in summaries)
     assert any("other-suite" in s and TEST_B in s for s in summaries)
     assert all("uv run task lint" in row.recommendation for row in state.carried_rows)
-    assert all(re.fullmatch(r"FIND-CI-001-\w+-RUN", row.id) for row in state.carried_rows)
+    assert [row.id for row in state.carried_rows] == ["FIND-CI-001-RUN", "FIND-CI-001-2-RUN"]
     returned = [
         {"id": row.id, "disposition": kind} for row, kind in zip(state.carried_rows, ("open", "applied"), strict=True)
     ]

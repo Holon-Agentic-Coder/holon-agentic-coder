@@ -37,6 +37,7 @@ from sandbox_executor.flow.review.rejected_attempt_record import _record_rejecte
 from sandbox_executor.flow.review.review_head import _follow_ledger_commit
 from sandbox_executor.flow.review.stall_guard import _handle_all_stall_round
 from sandbox_executor.flow.review.streaming_dispatch import _run_streaming_pass
+from sandbox_executor.flow.review.streaming_drops import _record_single_resolver_mixed_drop
 from sandbox_executor.flow.review.swallowed_review_failure import _logged_pr_creation_failure
 from sandbox_executor.flow.review.sync_points import sync_after_resolver_turn, sync_iteration_mergeability
 from sandbox_executor.flow.review.targeted_local_tests import _record_iteration_row, _recording_gate_runs
@@ -132,6 +133,7 @@ def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) 
             state.carried_rows, state.finding_action_ids, carried_pass, deps
         )
     state.carried_rows, state.pending_dispositions = pre.carried_rows, pre.pending_dispositions
+    _record_single_resolver_mixed_drop(rt, state, pre.outcome, carried_pass.iteration)
     state.blocked_on = pre.blocked_on
     state.carried_head_changed, state.carried_failed = pre.head_changed, bool(pre.resolver_error)
     state.resolver_error = records._bounded_error_context(pre.resolver_error) if pre.resolver_error else None

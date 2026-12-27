@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import hashlib
 import os
 import re
 import tempfile
@@ -91,8 +90,8 @@ def _patch_diff_paths(patch_text: str) -> set[str]:
 
 def _conflict_paths(worktree: str, patch_text: str, stderr_text: str) -> tuple[str, ...]:
     found: set[str] = set()
-    unmerged = run_git(["diff", "--name-only", "--diff-filter=U"], cwd=worktree, check=False).stdout
-    found.update(line.strip() for line in unmerged.splitlines() if line.strip())
+    unmerged = run_git(["diff", "--name-only", "-z", "--diff-filter=U"], cwd=worktree, check=False).stdout
+    found.update(path for path in unmerged.split("\0") if path)
     for pattern in (_PATCH_FAILED_RE, _PATCH_APPLY_RE):
         found.update(match.group(1).strip() for match in pattern.finditer(stderr_text) if match.group(1).strip())
     if not found:
@@ -278,12 +277,15 @@ def _resolved_check_names(issues: Sequence[Any], applied_landed: Sequence[str]) 
     return tuple(name for name in dict.fromkeys(names) if name not in unresolved)
 
 
-def _ci_group_spec(iteration: int, group: list[dict[str, Any]]) -> tuple[str, tuple[str, ...], tuple[str, ...], Any]:
+def _ci_group_spec(
+    iteration: int, group: list[dict[str, Any]], seen: set[str]
+) -> tuple[str, tuple[str, ...], tuple[str, ...], Any]:
     names = tuple(dict.fromkeys(str(e["name"]) for e in group if e.get("name")))
     test_ids = tuple(dict.fromkeys(tid for e in group for tid in _entry_test_ids(e)))
     carried = [fixed_run_failures._handover_finding(iteration, group)]
     row = fixed_run_failures.deserialize_carried(carried)[0][0]
     key = f"ci-tests:{'|'.join(sorted(test_ids))}" if test_ids else f"ci:{names[0]}"
     # why: returned dispositions are matched by finding id, so two groups of one round must not share an id.
-    digest = hashlib.sha256(key.encode()).hexdigest()[:8]
-    return key, names, test_ids, dataclasses.replace(row, id=f"FIND-CI-{iteration:03d}-{digest}-RUN")
+    earlier = sum(other.startswith(("ci-tests:", "ci:")) for other in seen)
+    number = f"-{earlier + 1}" if earlier else ""
+    return key, names, test_ids, dataclasses.replace(row, id=f"FIND-CI-{iteration:03d}{number}-RUN")

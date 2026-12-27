@@ -98,10 +98,10 @@ def _same_code_head(context: FlowContext, recorded_sha: str, head_sha: str) -> b
     repo_dir = context.target_worktree
     if not repo_dir or not os.path.exists(os.path.join(repo_dir, ".git")):
         return False
-    diff = run_git(["diff", "--name-only", "--no-renames", recorded_sha, head_sha], cwd=repo_dir, check=False)
+    diff = run_git(["diff", "--name-only", "-z", "--no-renames", recorded_sha, head_sha], cwd=repo_dir, check=False)
     if diff.returncode != 0:
         return False
-    paths = [line.strip() for line in (diff.stdout or "").splitlines() if line.strip()]
+    paths = [path for path in (diff.stdout or "").split("\0") if path]
     return not paths or select_ledger_commit_paths(paths) == paths
 
 
@@ -301,7 +301,7 @@ def _apply_streaming_pass_outcome(
     return _update_no_code_streak(rt.context, state, current_sha, transition.pushed_head, reasons)
 
 
-def _record_single_resolver_mixed_drop(rt: Any, state: Any, resolver_outcome: Any) -> str | None:
+def _record_single_resolver_mixed_drop(rt: Any, state: Any, resolver_outcome: Any, iteration: int) -> str | None:
     dispositions = getattr(resolver_outcome, "dispositions", ()) or ()
     reason = streaming_patches._partial_isolation_reason(dispositions)
     if not reason:
@@ -315,8 +315,8 @@ def _record_single_resolver_mixed_drop(rt: Any, state: Any, resolver_outcome: An
         )
     )
     drop = _DroppedPatch("single-resolver", affected_ids, "empty", reason)
-    _log_dropped_patches(rt.context, state.iteration, (drop,))
-    _record_dropped_patches(rt.context, rt.exec_file, rt.review_target, state.iteration, (drop,))
+    _log_dropped_patches(rt.context, iteration, (drop,))
+    _record_dropped_patches(rt.context, rt.exec_file, rt.review_target, iteration, (drop,))
     affected_set = set(affected_ids)
     state.carried_rows = [
         streaming_patches._annotate_dropped_findings((row,), reason)[0] if row.id in affected_set else row

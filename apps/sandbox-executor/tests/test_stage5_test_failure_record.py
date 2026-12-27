@@ -18,9 +18,11 @@ from sandbox_executor.flow.github.ci_reverify import _gh_failed_check_output, re
 from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
 from sandbox_executor.flow.review import (
     consolidated_verification,
+    loop_resolver_step,
     streaming_dispatch,
     streaming_drops,
     streaming_landing,
+    streaming_patches,
 )
 from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
@@ -39,6 +41,8 @@ from tests.flow.review.test_streaming_buildup_and_collection import (
     _single_drop_by_finding,
 )
 from tests.flow.review.test_streaming_dropped_patches import (
+    LOG_A,
+    LOG_B,
     _check,
     _ci_inputs,
     _commit_file,
@@ -453,3 +457,61 @@ def test_deliberately_skipped_push_is_not_reported_as_refused(tmp_path: Path, mo
     assert finding.id not in {row.id for row in state.carried_rows}
     assert "push refused" not in "\n".join(rt.context.logs)
     assert streaming_drops._NO_CODE_KEY not in rt.context.review_state
+
+
+def test_merge_conflict_on_a_non_ascii_name_is_reported_unquoted(tmp_path: Path) -> None:
+    repo, _base = _init_streaming_repo(tmp_path, {"src/größe.py": "V = 1\n"})
+    checked_git(repo, "checkout", "-q", "-b", "other")
+    _commit_file(str(repo), "src/größe.py", "V = 2\n")
+    checked_git(repo, "checkout", "-q", "feature/drop")
+    _commit_file(str(repo), "src/größe.py", "V = 3\n")
+    merge = subprocess.run(["git", "merge", "other"], cwd=repo, capture_output=True, text=True, check=False)
+
+    assert merge.returncode != 0
+    assert streaming_patches._conflict_paths(str(repo), "", "") == ("src/größe.py",)
+
+
+def test_commit_of_a_ledger_file_with_a_non_ascii_name_keeps_the_same_code_head(tmp_path: Path) -> None:
+    repo, base_sha = _init_streaming_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    context = FlowContext(target_worktree=str(repo))
+    ledger_head = _commit_file(str(repo), "holon-knowledge/ledger/pending/größe.jsonl", "{}\n")
+
+    assert streaming_drops._same_code_head(context, base_sha, ledger_head) is True
+    code_head = _commit_file(str(repo), "größe.py", "VAL = 1\n")
+    assert streaming_drops._same_code_head(context, base_sha, code_head) is False
+
+
+def test_two_carried_ci_groups_have_numbered_ids_and_settle_separately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_streaming_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    red = (_check("unit", "fail", "101"), _check("other-suite", "fail", "102"))
+
+    def streamed(*, worktree: str, findings: list[Any], **_kwargs: Any) -> ResolverOutcome:
+        sha = _commit_file(worktree, f"fix-{'one' if 'unit' in findings[0].summary else 'two'}.py", "VAL = 2\n")
+        return ResolverOutcome(dispositions=(_disp(findings[0], "applied", sha),), head_sha=sha)
+
+    refused = _ConsolidatedTreeVerdict(False, False, "uv run task lint", "lint fail")
+    monkeypatch.setattr(streaming_dispatch, "_consolidated_tree_verifier", lambda *_args: lambda _tree: refused)
+    state = _ReviewLoopState.create(1, 5, False, review_target="feature/drop")
+    state.iteration = 1
+    state.resolved_target = _target(head_sha=base_sha)
+    state.last_ci_status = _status(*red, _check("Lint", "pending", "103"))
+    settled = _status(*red, _check("Lint", "pass", "103"))
+    ci_inputs = _ci_inputs(lambda: settled, logs={"unit": LOG_A, "other-suite": LOG_B})
+    rt = _make_runtime(repo, tmp_path / "executions.jsonl", ci_inputs, streamed, state)
+    assert streaming_dispatch._run_streaming_pass(rt, state, []) is True
+    carried = {row.id: row for row in state.carried_rows}
+    assert list(carried) == ["FIND-CI-001-RUN", "FIND-CI-001-2-RUN"]
+
+    def one_of_two(**_kwargs: Any) -> dict[str, Any]:
+        decided = {"FIND-CI-001-RUN": "applied", "FIND-CI-001-2-RUN": "open"}
+        sha = _commit_file(str(repo), "alpha.py", "VAL = 2\n")
+        return {"dispositions": [{"id": i, "disposition": d} for i, d in decided.items()], "head_sha": sha}
+
+    rt.run_resolver_fn = one_of_two
+    outcome = loop_resolver_step._dispatch_and_apply(rt, state, state.carried_rows)
+
+    assert outcome is not None and outcome.pushed
+    assert [d.id for d in state.all_dispositions if d.disposition == "applied"] == ["FIND-CI-001-RUN"]
+    assert state.carried_rows == [carried["FIND-CI-001-2-RUN"]]

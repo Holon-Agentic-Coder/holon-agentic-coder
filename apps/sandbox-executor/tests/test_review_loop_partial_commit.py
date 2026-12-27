@@ -11,7 +11,7 @@ import pytest
 from sandbox_executor.entrypoint.review_loop_commit import CommitCallbacks, CommitOptions, _commit_resolution
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
-from sandbox_executor.flow.review import loop_resolver_step, streaming_drops
+from sandbox_executor.flow.review import loop_iteration, loop_resolver_step, streaming_drops
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
 from sandbox_executor.flow.review.local_tests import _ReviewTestGate
@@ -807,4 +807,24 @@ def test_a_second_run_without_code_halts_with_the_reasons_of_both_rounds(
     assert outcome is None and state.resolver_error is not None
     assert "prior round dropped" in state.resolver_error
     assert "mixed applied and open findings on shared file(s): src/a.py" in state.resolver_error
+    assert [row.id for row in state.carried_rows] == ["FIND-1", "FIND-2", "FIND-3"]
+
+
+def test_carried_pass_names_the_shared_file_in_log_ledger_and_carried_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt, state, findings, given = _loop_with_held_back_first_run(tmp_path, monkeypatch, second_run_lands=True)
+    state.iteration, state.carried_rows = 0, findings
+
+    loop_iteration._run_carried_pre_pass(rt, state)
+
+    reason = "mixed applied and open findings on shared file(s): src/a.py"
+    assert given == [("FIND-1", "FIND-2", "FIND-3")] and state.resolver_error is None
+    assert any("at iteration 1 for FIND-1, FIND-3" in line and reason in line for line in rt.context.logs)
+    rows = [json.loads(line) for line in Path(rt.exec_file).read_text(encoding="utf-8").splitlines() if line.strip()]
+    dropped = [
+        (r["review_iteration"], r["review_finding_ids"]) for r in rows if reason in (r.get("error_context") or "")
+    ]
+    assert dropped == [(1, ["FIND-1", "FIND-3"])]
+    assert {row.id for row in state.carried_rows if reason in row.recommendation} == {"FIND-1", "FIND-3"}
     assert [row.id for row in state.carried_rows] == ["FIND-1", "FIND-2", "FIND-3"]

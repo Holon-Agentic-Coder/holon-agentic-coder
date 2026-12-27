@@ -115,6 +115,7 @@ class StubHosting:
             "number": self.number,
             "title": "feat(x): X",
             "state": "OPEN",
+            "body": "",
             "isDraft": self.draft,
             "comments": self.comments,
             "headRefOid": self.stale_head or _git(self._repo.origin, "rev-parse", f"refs/heads/{branch}"),

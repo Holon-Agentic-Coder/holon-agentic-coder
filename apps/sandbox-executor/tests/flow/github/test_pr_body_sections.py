@@ -45,12 +45,9 @@ class StoredPullRequest:
         return self.body
 
 
-def _list_of_files(count: int) -> str:
-    return "\n".join([FILES_IN_SCOPE_HEADING, *(f"- `src/module_{index:05d}.py`" for index in range(count))])
-
-
-def _with_file_list(count: int) -> str:
-    return f"## Summary\nNew.\n\n{_list_of_files(count)}\n\n## References\nNone\n"
+def _with_file_list(count: int, before: str = "## Summary\nNew.\n\n", after: str = "\n\n## References\nNone\n") -> str:
+    files = [f"- `src/module_{index:05d}.py`" for index in range(count)]
+    return before + "\n".join([FILES_IN_SCOPE_HEADING, *files]) + after
 
 
 @pytest.mark.parametrize("line_end", ["\n", "\r\n"], ids=["lf", "crlf"])
@@ -112,7 +109,7 @@ def test_a_section_the_flow_wrote_itself_is_not_added_twice() -> None:
 
 
 def test_a_body_over_the_limit_loses_files_of_the_generated_list_and_no_section() -> None:
-    quoting = f"<!-- notes:start -->\n{_list_of_files(3)}\n<!-- notes:end -->"
+    quoting = _with_file_list(3, "<!-- notes:start -->\n", "\n<!-- notes:end -->")
     generated = file_list_within_body_limit(_with_file_list(5000))
 
     updated = StoredPullRequest(f"Old.\n\n{DEPENDENCIES}\n\n{quoting}\n").update(generated)

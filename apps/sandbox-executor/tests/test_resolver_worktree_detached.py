@@ -95,9 +95,11 @@ def test_a_detached_head_that_is_not_the_review_head_is_still_refused(flow: Path
     _commit(flow, "app.py", "print('two')\n")
     resolver = _resolver(flow, tmp_path / "resolver", f"{BRANCH}~1")
 
-    with pytest.raises(ReviewPreparationError, match="not at the tip"):
+    with pytest.raises(ReviewPreparationError, match="not at the tip") as refusal:
         _validate_mounted_workspace(str(resolver), TARGET, _container_run_cmd)
 
+    assert f"the mounted resolver worktree '{resolver.resolve()}'" in str(refusal.value)
+    assert str(flow.resolve()) not in str(refusal.value)
     assert _is_detached(resolver)
 
 

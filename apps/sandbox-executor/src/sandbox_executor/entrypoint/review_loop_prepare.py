@@ -15,6 +15,7 @@ from sandbox_executor.git_retry_state import subprocess_probe
 from sandbox_executor.ledger import generate_action_id, try_append_action_record
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
+from sandbox_executor.resolver_result import PREPARATION_FAILED
 from sandbox_executor.review_target import (
     ReviewTarget,
     ReviewTargetError,
@@ -22,7 +23,14 @@ from sandbox_executor.review_target import (
     is_pr_reference,
     resolve_review_target,
 )
-from sandbox_executor.worktree_head import GitRunner, ReattachOutcome, ReattachStatus, read_head_state, reattach_branch
+from sandbox_executor.worktree_head import (
+    GitRunner,
+    ReattachOutcome,
+    ReattachStatus,
+    read_head_state,
+    reattach_branch,
+    stale_resolver_worktree,
+)
 
 
 # why: git's own error messages can carry the GitHub token when a remote URL embeds it
@@ -121,7 +129,8 @@ def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget, run_cmd_fn
             _stay_detached_at_review_head(repo_dir, target.head_branch, outcome, git)
             return
         if outcome.status is not ReattachStatus.REATTACHED:
-            raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {outcome.message}")
+            detail = stale_resolver_worktree(repo_dir, target.head_branch, git) or outcome.message
+            raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {detail}")
         print(outcome.message, file=sys.stderr)
         current_branch = target.head_branch
     if current_branch and current_branch != target.head_branch:
@@ -194,14 +203,14 @@ def _fail_preparation(
     detail = _bounded_error_context(str(error))
     ledger_file = _SCRATCH_LEDGER if result_file else None
     if not _record_preparation_failure(repo_dir, raw, error.stage, detail, ledger_file):
-        print(f"Review preparation failed ({error.stage}): {detail}", file=sys.stderr)
+        print(f"{PREPARATION_FAILED} ({error.stage}): {detail}", file=sys.stderr)
         print("No ledger row was written: the workspace has no holon-knowledge/ledger/ directory.", file=sys.stderr)
     result = {
         "target": raw,
         "consensus": {"approved": False, "status": "failed", "iterations": 0},
         "ensemble_verdict": "FAILED",
         "reviewers": [],
-        "error": f"Review preparation failed ({error.stage}): {detail}",
+        "error": f"{PREPARATION_FAILED} ({error.stage}): {detail}",
     }
     _write_json_result_file(result_file, result)
     if json_output:

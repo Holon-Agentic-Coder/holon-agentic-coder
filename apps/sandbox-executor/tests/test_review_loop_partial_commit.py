@@ -86,6 +86,13 @@ def _commit_shared_pair_and_separate_fix(
     return {d.id: d for d in updated}, head, err
 
 
+def _assert_everything_held_back(repo: Path, base: str, shared: str) -> None:
+    by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, shared)
+    assert err is None and head == base == checked_git(repo, "rev-parse", "HEAD")
+    assert all(d.disposition == "open" and d.commit_sha is None for d in by_id.values())
+    assert all(shared in (by_id[key].evidence or "") for key in ("FIND-1", "FIND-3"))
+
+
 def test_single_file_both_uncommitted_in_same_file_leaves_both_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -241,8 +248,33 @@ def test_multi_file_resolver_keeps_applied_file_when_open_is_in_other_file(
     assert next(d for d in updated if d.id == "FIND-2").disposition == "open"
 
 
+@pytest.mark.parametrize("committed", [False, True], ids=["uncommitted", "committed"])
+def test_multi_file_resolver_holds_back_everything_when_content_moves_into_a_shared_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, committed: bool
+) -> None:
+    repo, _seed = _init_repo(tmp_path, monkeypatch)
+    ledger = repo / "holon-knowledge" / "ledger" / "executions.jsonl"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text('{"action_id": "ACT-SEED"}\n', encoding="utf-8")
+    (repo / "src" / "b.py").write_text("b = 1\nmoved = 'content'\n", encoding="utf-8")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", "track ledger")
+    base = checked_git(repo, "rev-parse", "HEAD")
+    (repo / "src" / "b.py").write_text("b = 1\n", encoding="utf-8")
+    (repo / "src" / "a.py").write_text("a = 1\nmoved = 'content'\n", encoding="utf-8")
+    if committed:
+        checked_git(repo, "commit", "-q", "-a", "-m", "fix one and three")
+    rows = '{"action_id": "ACT-SEED"}\n{"action_id": "ACT-PENDING"}\n'
+    ledger.write_text(rows, encoding="utf-8")
+
+    _assert_everything_held_back(repo, base, "src/a.py")
+
+    assert checked_git(repo, "diff", "--name-only", base) == "holon-knowledge/ledger/executions.jsonl"
+    assert ledger.read_text(encoding="utf-8") == rows
+
+
 @pytest.mark.parametrize("state", ["untracked", "staged", "staged_then_edited"])
-def test_multi_file_resolver_removes_a_new_shared_file_and_lands_the_separate_fix(
+def test_multi_file_resolver_removes_a_new_shared_file_and_holds_back_the_separate_fix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
     repo, base = _init_repo(tmp_path, monkeypatch)
@@ -253,39 +285,11 @@ def test_multi_file_resolver_removes_a_new_shared_file_and_lands_the_separate_fi
     if state == "staged_then_edited":
         (repo / "src" / "new.py").write_text("n = 2\nhalf = True\n", encoding="utf-8")
 
-    by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, "src/new.py")
+    _assert_everything_held_back(repo, base, "src/new.py")
 
-    assert err is None and head != base
-    assert checked_git(repo, "diff", "--name-only", base, head) == "src/b.py"
     assert not (repo / "src" / "new.py").exists()
-    msg = checked_git(repo, "log", "-1", "--format=%B", head)
-    assert "FIND-3" in msg and "FIND-1" not in msg and "FIND-2" not in msg
-    assert by_id["FIND-3"].commit_sha == head
-    assert by_id["FIND-1"].disposition == "open" and "src/new.py" in (by_id["FIND-1"].evidence or "")
-    assert by_id["FIND-2"].disposition == "open"
-
-
-@pytest.mark.parametrize("separate_path", ["src/b.py", "src/c.py"], ids=["named_by_a_fix", "named_by_no_fix"])
-@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
-def test_multi_file_resolver_lands_an_unrelated_deletion_beside_a_new_shared_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool, separate_path: str
-) -> None:
-    repo, base = _init_repo(tmp_path, monkeypatch)
-    (repo / "src" / "b.py").unlink()
-    (repo / "src" / "c.py").write_text("merged = 'from b'\n", encoding="utf-8")
-    (repo / "src" / "new.py").write_text("def shared() -> None:\n    return None\n", encoding="utf-8")
-    if staged:
-        checked_git(repo, "add", "-A", "src")
-
-    by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, "src/new.py", separate_path)
-
-    assert err is None and head != base
-    changed = checked_git(repo, "diff", "--name-status", "--no-renames", base, head).split()
-    assert changed == ["D", "src/b.py", "A", "src/c.py"]
-    assert not (repo / "src" / "new.py").exists()
+    assert (repo / "src" / "b.py").read_text(encoding="utf-8") == "b = 1\n"
     assert checked_git(repo, "status", "--porcelain") == ""
-    assert by_id["FIND-3"].commit_sha == head
-    assert by_id["FIND-1"].disposition == by_id["FIND-2"].disposition == "open"
 
 
 def test_multi_file_resolver_restores_a_shared_file_renamed_to_another_shared_file(
@@ -295,7 +299,7 @@ def test_multi_file_resolver_restores_a_shared_file_renamed_to_another_shared_fi
     (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
     (repo / "src" / "a.py").rename(repo / "src" / "new.py")
 
-    _updated, head, _lint_ok, _tests_ok, err = _commit_resolution(
+    updated, head, _lint_ok, _tests_ok, err = _commit_resolution(
         str(repo),
         _BRANCH,
         1,
@@ -304,171 +308,14 @@ def test_multi_file_resolver_restores_a_shared_file_renamed_to_another_shared_fi
         callbacks=_callbacks(),
     )
 
-    assert err is None
-    assert checked_git(repo, "diff", "--name-only", base, head) == "src/b.py"
+    assert err is None and head == base == checked_git(repo, "rev-parse", "HEAD")
+    assert all(d.disposition == "open" and d.commit_sha is None for d in updated)
     assert (repo / "src" / "a.py").read_text(encoding="utf-8") == "a = 1\n"
     assert not (repo / "src" / "new.py").exists()
+    assert checked_git(repo, "status", "--porcelain") == ""
 
 
-@pytest.mark.parametrize("half_edit", ["", "half = True\n"], ids=["exact", "edited"])
-@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
-def test_multi_file_resolver_stops_when_a_new_shared_file_is_a_rename(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool, half_edit: str
-) -> None:
-    repo, base = _init_repo(tmp_path, monkeypatch)
-    (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
-    (repo / "src" / "a.py").rename(repo / "src" / "new.py")
-    (repo / "src" / "new.py").write_text(f"a = 1\n{half_edit}", encoding="utf-8")
-    if staged:
-        checked_git(repo, "add", "src/a.py", "src/new.py")
-
-    _by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, "src/new.py")
-
-    assert err is not None and "isolation failed" in err and "src/new.py" in err and "src/a.py" in err
-    assert head == base == checked_git(repo, "rev-parse", "HEAD")
-    assert (repo / "src" / "new.py").read_text(encoding="utf-8") == f"a = 1\n{half_edit}"
-
-
-def _repo_with_functions_in_b(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str, list[str]]:
-    repo, _seed = _init_repo(tmp_path, monkeypatch)
-    functions = [f"def step_{i}() -> int:\n    return {i}\n" for i in range(10)]
-    (repo / "src" / "b.py").write_text("".join(functions), encoding="utf-8")
-    checked_git(repo, "commit", "-q", "-a", "-m", "functions")
-    return repo, checked_git(repo, "rev-parse", "HEAD"), functions
-
-
-@pytest.mark.parametrize("cut", [6, 9], ids=["large_part", "small_part"])
-@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
-def test_multi_file_resolver_stops_when_a_split_file_leaves_a_part_only_in_a_shared_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool, cut: int
-) -> None:
-    repo, base, functions = _repo_with_functions_in_b(tmp_path, monkeypatch)
-    shared_part = "".join(functions[cut:])
-    (repo / "src" / "b.py").unlink()
-    (repo / "src" / "c.py").write_text("".join(functions[:cut]), encoding="utf-8")
-    (repo / "src" / "new.py").write_text(shared_part, encoding="utf-8")
-    if staged:
-        checked_git(repo, "add", "-A", "src")
-
-    _by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, "src/new.py", "src/c.py")
-
-    assert err is not None and "isolation failed" in err and "src/b.py -> src/new.py" in err
-    assert head == base == checked_git(repo, "rev-parse", "HEAD")
-    assert (repo / "src" / "new.py").read_text(encoding="utf-8") == shared_part
-
-
-@pytest.mark.parametrize("header", ["", "MOVED = True\n"], ids=["exact", "edited"])
-@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
-def test_multi_file_resolver_lands_a_separate_move_beside_a_similar_new_shared_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool, header: str
-) -> None:
-    repo, base, functions = _repo_with_functions_in_b(tmp_path, monkeypatch)
-    moved = header + "".join(functions)
-    (repo / "src" / "b.py").unlink()
-    (repo / "src" / "c.py").write_text(moved, encoding="utf-8")
-    (repo / "src" / "new.py").write_text("".join(functions[:6]) + "half = True\n", encoding="utf-8")
-    if staged:
-        checked_git(repo, "add", "-A", "src")
-
-    by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, "src/new.py")
-
-    assert err is None and head != base
-    changed = checked_git(repo, "diff", "--name-status", "--no-renames", base, head).split()
-    assert changed == ["D", "src/b.py", "A", "src/c.py"]
-    assert checked_git(repo, "show", f"{head}:src/c.py", strip=False) == moved
-    assert not (repo / "src" / "new.py").exists()
-    assert {d.id: d.disposition for d in by_id.values()} == {"FIND-1": "open", "FIND-2": "open", "FIND-3": "applied"}
-
-
-def test_multi_file_resolver_stops_when_a_renamed_shared_file_has_no_readable_lines(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo, _seed = _init_repo(tmp_path, monkeypatch)
-    content = b"\xff\xfe\x00\x81" * 50
-    (repo / "src" / "icon.bin").write_bytes(content)
-    checked_git(repo, "add", "src/icon.bin")
-    checked_git(repo, "commit", "-q", "-m", "icon")
-    base = checked_git(repo, "rev-parse", "HEAD")
-    (repo / "src" / "icon.bin").rename(repo / "src" / "new.bin")
-    (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
-
-    _by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, "src/new.bin")
-
-    assert err is not None and "src/icon.bin -> src/new.bin" in err
-    assert head == base
-    assert (repo / "src" / "new.bin").read_bytes() == content
-
-
-@pytest.mark.parametrize("commit_removal", [False, True], ids=["uncommitted_removal", "committed_removal"])
-@pytest.mark.parametrize(
-    ("shared", "left_in_b"),
-    [
-        ("src/a.py", None),
-        ("src/a.py", slice(0, 9)),
-        ("src/new.py", slice(0, 9)),
-        ("src/new.py", slice(0, 5)),
-    ],
-    ids=["merge_into_tracked", "part_into_tracked", "small_part_into_new", "half_into_new"],
-)
-def test_multi_file_resolver_stops_when_only_a_shared_file_holds_the_content_moved_out_of_another(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: str, left_in_b: slice | None, commit_removal: bool
-) -> None:
-    repo, base, functions = _repo_with_functions_in_b(tmp_path, monkeypatch)
-    moved = functions
-    if left_in_b is None:
-        (repo / "src" / "b.py").unlink()
-    else:
-        (repo / "src" / "b.py").write_text("".join(functions[left_in_b]), encoding="utf-8")
-        moved = functions[left_in_b.stop :]
-    if commit_removal:
-        checked_git(repo, "commit", "-q", "-a", "-m", "remove from b")
-    merged = "a = 1\n" + "".join(moved)
-    (repo / shared).write_text(merged, encoding="utf-8")
-
-    _by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, shared)
-
-    assert err is not None and "isolation failed" in err and f"src/b.py -> {shared}" in err
-    assert head == base == checked_git(repo, "rev-parse", "HEAD")
-    assert (repo / shared).read_text(encoding="utf-8") == merged
-
-
-def test_multi_file_resolver_stops_when_a_part_of_a_file_that_is_not_utf8_moves_into_a_shared_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo, _seed = _init_repo(tmp_path, monkeypatch)
-    (repo / "src" / "b.py").write_bytes("name = 'caf\u00e9'\nlimit = 5\n".encode("latin-1"))
-    checked_git(repo, "commit", "-q", "-a", "-m", "latin-1")
-    base = checked_git(repo, "rev-parse", "HEAD")
-    (repo / "src" / "b.py").write_bytes("name = 'caf\u00e9'\n".encode("latin-1"))
-    (repo / "src" / "a.py").write_text("a = 1\nlimit = 5\n", encoding="utf-8")
-
-    _by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, "src/a.py")
-
-    assert err is not None and "src/b.py -> src/a.py" in err
-    assert head == base
-    assert checked_git(repo, "status", "--porcelain").split() == ["M", "src/a.py", "M", "src/b.py"]
-
-
-def test_multi_file_resolver_lands_a_removal_that_shares_only_syntax_with_the_discarded_edit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo, _seed = _init_repo(tmp_path, monkeypatch)
-    syntax = "from __future__ import annotations\nimport os\n\n\ndef {}() -> None:\n    return None\n"
-    (repo / "src" / "b.py").write_text(syntax.format("removed"), encoding="utf-8")
-    checked_git(repo, "commit", "-q", "-a", "-m", "syntax")
-    base = checked_git(repo, "rev-parse", "HEAD")
-    (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
-    (repo / "src" / "a.py").write_text(syntax.format("half"), encoding="utf-8")
-
-    by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, "src/a.py")
-
-    assert err is None
-    assert checked_git(repo, "diff", "--name-only", base, head) == "src/b.py"
-    assert (repo / "src" / "a.py").read_text(encoding="utf-8") == "a = 1\n"
-    assert by_id["FIND-3"].commit_sha == head and by_id["FIND-1"].disposition == "open"
-
-
-def test_multi_file_resolver_lands_the_committed_fix_of_a_shared_file_with_a_non_ascii_name(
+def test_multi_file_resolver_undoes_the_committed_fix_of_a_shared_file_with_a_non_ascii_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo, base = _init_repo(tmp_path, monkeypatch)
@@ -479,13 +326,10 @@ def test_multi_file_resolver_lands_the_committed_fix_of_a_shared_file_with_a_non
     (repo / shared).write_text("size = 2\nhalf = True\n", encoding="utf-8")
     (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
 
-    by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, shared)
+    _assert_everything_held_back(repo, base, shared)
 
-    assert err is None
-    assert checked_git(repo, "show", f"{head}:{shared}", strip=False) == "size = 2\n"
-    assert by_id["FIND-1"].disposition == "applied" and by_id["FIND-1"].commit_sha == head
-    assert by_id["FIND-2"].disposition == "open"
-    assert by_id["FIND-3"].commit_sha == head
+    assert not (repo / shared).exists()
+    assert checked_git(repo, "status", "--porcelain") == ""
 
 
 @pytest.mark.parametrize("committed", [False, True], ids=["uncommitted", "committed"])
@@ -499,21 +343,16 @@ def test_multi_file_resolver_restores_the_half_edit_of_a_tracked_failure_mode_re
     checked_git(repo, "add", _LEFTOVER)
     checked_git(repo, "commit", "-q", "-m", "track record")
     base = checked_git(repo, "rev-parse", "HEAD")
-    landed = '{"count": 1}\n'
     if committed:
-        landed = '{"count": 2}\n'
-        record.write_text(landed, encoding="utf-8")
+        record.write_text('{"count": 2}\n', encoding="utf-8")
         checked_git(repo, "commit", "-q", "-a", "-m", "fix one")
     record.write_text('{"count": 3, "half": true}\n', encoding="utf-8")
     (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
 
-    by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, _LEFTOVER)
+    _assert_everything_held_back(repo, base, _LEFTOVER)
 
-    assert err is None and head != base
-    assert checked_git(repo, "show", f"{head}:{_LEFTOVER}", strip=False) == landed
-    assert record.read_text(encoding="utf-8") == landed
-    assert checked_git(repo, "show", f"{head}:src/b.py", strip=False) == "b = 2\n"
-    assert by_id["FIND-1"].disposition == ("applied" if committed else "open")
+    assert record.read_text(encoding="utf-8") == '{"count": 1}\n'
+    assert checked_git(repo, "status", "--porcelain") == ""
 
 
 def test_discard_keeps_a_staged_new_failure_mode_record_as_an_untracked_file(

@@ -212,10 +212,6 @@ def _build_resolver_prompt(
         if has_ci
         else ""
     )
-    shared_ids = len({row.id for row in findings}) < len(findings)
-    own_entries = (
-        " Some findings share an `id`: write one entry for each finding, in the order below." if shared_ids else ""
-    )
     touch_set = kwargs.get("touch_set")
     touch_section = _touch_set_prompt_section(touch_set, head_branch=head_branch)
     impacted_line = (
@@ -251,7 +247,7 @@ def _build_resolver_prompt(
         "Never force-push or rewrite git history. Do not run git commit or git push yourself; leave your edits "
         "in the working tree so the harness can verify, attach review trailers, commit, and push. "
         f"Write the JSON list of dispositions to `{dispositions_path}` "
-        f"with keys `id`, `disposition`, `rejection_reason` and `evidence`.{own_entries}\n"
+        "with keys `id`, `disposition`, `rejection_reason` and `evidence`.\n"
         f"{touch_section}\n"
         f"```json\n{json.dumps(serialized, indent=2)}\n```\n"
     )

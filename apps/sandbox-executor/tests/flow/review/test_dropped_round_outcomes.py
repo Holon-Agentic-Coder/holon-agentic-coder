@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import subprocess
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint.review_loop_prompt import _build_resolver_prompt
 from sandbox_executor.flow import serialize_open
 from sandbox_executor.flow.review import consolidated_verification, loop_iteration, streaming_dispatch
+from sandbox_executor.flow.review.carried_findings import deserialize_carried, merge_findings
+from sandbox_executor.flow.review.resolver_normalize import ResolverOutcome, landed_dispositions
 from sandbox_executor.review_ensemble import (
     ParsedTrailer,
     ReviewCounts,
@@ -18,7 +21,7 @@ from sandbox_executor.review_ensemble import (
     ReviewFinding,
     reviewer_report_rel,
 )
-from sandbox_executor.review_report import FindingRow, deserialize_finding_dispositions, serialize_finding_for_resolver
+from sandbox_executor.review_report import FindingDisposition, FindingRow, serialize_finding_for_resolver
 from sandbox_executor.review_target import resolve_review_target
 
 from tests.flow.github.fake_github import ci_checks_payload
@@ -73,7 +76,7 @@ class _Resolver:
         self.work, self.answers = work, answers
         self.handed: list[list[str]] = []
         self.fixed: set[str] = set()
-        self.only_claims = False
+        self.only_claims: bool | tuple[int, ...] = False
 
     def __call__(
         self, *, target: Any, iteration: int, findings: list[FindingRow], worktree: str = "", **_kwargs: Any
@@ -82,7 +85,8 @@ class _Resolver:
         self.handed.append([row.summary for row in findings])
         if not findings[0].path:
             return {"dispositions": [], "head_sha": target.head_sha, "pushed": False}
-        if self.only_claims and not worktree:
+        claims = iteration in self.only_claims if isinstance(self.only_claims, tuple) else self.only_claims
+        if claims and not worktree:
             return {"dispositions": self.answers(findings, "c" * 40), "head_sha": target.head_sha, "pushed": False}
         if self.fixed.issuperset(self.handed[-1]):
             return {"dispositions": self.answers(findings, ""), "head_sha": target.head_sha, "pushed": False}
@@ -110,9 +114,23 @@ def _second_round_not_answered(findings: list[FindingRow], commit_sha: str) -> l
     return [item for item in answers if item["summary"] != SUMMARIES[2]]
 
 
-def _second_round_left_open_by_id_only(findings: list[FindingRow], commit_sha: str) -> list[dict[str, Any]]:
-    answers = _second_round_left_open(findings, commit_sha)
-    return [{key: item[key] for key in ("id", "disposition", "commit_sha")} for item in answers]
+def _by_id_only(answers: Answers, findings: list[FindingRow], commit_sha: str) -> list[dict[str, Any]]:
+    keys = ("id", "disposition", "commit_sha")
+    first_of_each_id: dict[str, dict[str, Any]] = {}
+    for item in answers(findings, commit_sha):
+        first_of_each_id.setdefault(item["id"], {key: item[key] for key in keys})
+    return list(first_of_each_id.values())
+
+
+def _first_round_left_open_later(findings: list[FindingRow], commit_sha: str) -> list[dict[str, Any]]:
+    answers = _answers_like_the_container(findings, commit_sha)
+    later = len(findings) > 1
+    return [{**item, "disposition": "open"} if later and item["summary"] == SUMMARIES[1] else item for item in answers]
+
+
+def _first_round_not_answered_later(findings: list[FindingRow], commit_sha: str) -> list[dict[str, Any]]:
+    answers = _answers_like_the_container(findings, commit_sha)
+    return [item for item in answers if len(findings) == 1 or item["summary"] != SUMMARIES[1]]
 
 
 @pytest.fixture
@@ -139,8 +157,13 @@ def review(
     return run
 
 
-def test_fixes_that_land_after_two_dropped_rounds_end_in_an_approval(review: Any) -> None:
-    result, context, resolver, work = review(_answers_like_the_container)
+@pytest.mark.parametrize(
+    "answers",
+    [_answers_like_the_container, partial(_by_id_only, _answers_like_the_container)],
+    ids=["full-answers", "answers-with-the-id-only"],
+)
+def test_fixes_that_land_after_two_dropped_rounds_end_in_an_approval(review: Any, answers: Answers) -> None:
+    result, context, resolver, work = review(answers)
 
     log = "\n".join(context.logs)
     assert (result["consensus"]["approved"], result["total_iterations"]) == (True, 4), log
@@ -149,7 +172,9 @@ def test_fixes_that_land_after_two_dropped_rounds_end_in_an_approval(review: Any
 
 
 @pytest.mark.parametrize(
-    "answers", [_second_round_left_open, _second_round_not_answered, _second_round_left_open_by_id_only]
+    "answers",
+    [_second_round_left_open, _second_round_not_answered, partial(_by_id_only, _second_round_left_open)],
+    ids=["left-open", "not-answered", "left-open-by-id-only"],
 )
 def test_a_dropped_fix_that_nothing_covers_blocks_although_every_reviewer_approves(
     review: Any, answers: Answers
@@ -160,7 +185,7 @@ def test_a_dropped_fix_that_nothing_covers_blocks_although_every_reviewer_approv
     assert [item["verdict"] for item in result["reviewers"]] == ["APPROVED"] * 3
     assert resolver.handed[-1] == [SUMMARIES[2]]
     blocked = [line for line in context.logs if "Consensus blocked at iteration 6: 1 finding(s) without" in line]
-    assert len(blocked) == 1 and blocked[0].endswith(": R1-F1.")
+    assert len(blocked) == 1 and blocked[0].endswith(": R1-F1-2.")
 
 
 @pytest.mark.parametrize("streamed", [(1,), ()], ids=["the-push-of-the-fix-is-refused", "the-commit-is-only-claimed"])
@@ -204,36 +229,52 @@ def test_a_claimed_commit_in_the_first_pass_of_a_resumed_review_is_no_outcome(
     assert any("1 finding(s) without a resolver outcome" in blocker for blocker in result["consensus_blockers"])
 
 
-SHARED = [FindingRow("R1-F1", "important", "src/app.py", n, (1,), SUMMARIES[n], "fix it") for n in (1, 2)]
-
-
-def _applied_lines(raw: list[dict[str, Any]], rows: Sequence[FindingRow] = SHARED) -> list[int | None]:
-    return [item.line for item in deserialize_finding_dispositions(raw, rows) if item.disposition == "applied"]
-
-
-def test_answers_with_a_shared_id_reach_the_finding_they_describe_in_any_order() -> None:
-    first, second = _answers_like_the_container(SHARED, "a" * 40)
-
-    assert _applied_lines([second, first]) == [1, 2]
-    assert _applied_lines([second]) == [2]
-    assert _applied_lines([first, first]) == [1]
-
-
-@pytest.mark.parametrize(("answer_count", "applied"), [(1, []), (2, [1, 2]), (3, [])])
-def test_answers_that_name_only_a_shared_id_count_when_each_finding_has_one(
-    answer_count: int, applied: list[int]
+@pytest.mark.parametrize("answers", [_first_round_left_open_later, _first_round_not_answered_later])
+@pytest.mark.parametrize("streamed", [(1,), ()], ids=["the-push-was-refused", "the-commit-does-not-exist"])
+def test_a_later_push_for_another_finding_never_covers_an_earlier_applied_answer(
+    review: Any, monkeypatch: pytest.MonkeyPatch, streamed: tuple[int, ...], answers: Answers
 ) -> None:
-    assert _applied_lines([{"id": "R1-F1", "disposition": "applied"}] * answer_count) == applied
+    refused = (False, "Resolver push failed: the remote refused it")
+    monkeypatch.setattr(streaming_dispatch, "_push_resolver_head", lambda *_a, **_k: refused)
+
+    result, context, resolver, work = review(
+        answers, streamed, verified=0, objections=2, max_iterations=3, only_claims=() if streamed else (1,)
+    )
+
+    assert checked_git(work, "log", "--format=%s", "-1", "--", "src/app.py") == "fix(review): round 2"
+    assert [item["verdict"] for item in result["reviewers"]] == ["APPROVED"] * 3
+    assert result["consensus"]["approved"] is False
+    assert resolver.handed[-1] == [SUMMARIES[1]]
+    assert any("iteration 3: 1 finding(s) without a resolver outcome" in line for line in context.logs)
 
 
-def test_an_answer_to_an_id_of_one_finding_counts_as_before() -> None:
-    assert _applied_lines([{"id": "R1-F1", "disposition": "applied"}], SHARED[1:]) == [2]
+def test_an_unpushed_answer_names_no_landed_commit_even_when_it_names_the_head_of_the_resolver() -> None:
+    applied, rejected = (
+        FindingDisposition("R1-F1", "important", "src/app.py", 1, "wrong", disposition=decided, commit_sha="a" * 40)
+        for decided in ("applied", "rejected")
+    )
+    refused = ResolverOutcome((applied, rejected), head_sha="a" * 40, pushed=False)
+
+    assert [item.commit_sha for item in landed_dispositions(refused)] == [None, "a" * 40]
+    assert landed_dispositions(dataclasses.replace(refused, pushed=True)) == (applied, rejected)
 
 
-@pytest.mark.parametrize(("rows", "asked"), [(SHARED, True), (SHARED[:1], False)], ids=["shared-id", "own-id"])
-def test_the_resolver_is_asked_for_one_entry_per_finding_when_ids_are_shared(
-    tmp_path: Path, rows: list[FindingRow], asked: bool
-) -> None:
-    prompt = _build_resolver_prompt(str(tmp_path), "feature/x", 3, rows, "/tmp/dispositions.json")
+FIRST, SECOND, THIRD, FOURTH = (
+    FindingRow(ident, "important", "src/app.py", number, (1,), f"wrong in round {number}", "fix it")
+    for number, ident in enumerate(("R1-F1", "R1-F1", "R1-F1", "R1-F1-3"), start=1)
+)
 
-    assert ("write one entry for each finding, in the order below" in prompt) is asked
+
+def test_each_finding_keeps_an_id_of_its_own_from_round_to_round() -> None:
+    second = merge_findings([SECOND], [FIRST])
+    third = merge_findings([THIRD, FOURTH], second)
+
+    assert [(row.id, row.line) for row in second] == [("R1-F1", 1), ("R1-F1-2", 2)]
+    assert [(row.id, row.line) for row in third] == [("R1-F1", 1), ("R1-F1-2", 2), ("R1-F1-4", 3), ("R1-F1-3", 4)]
+    assert merge_findings([SECOND], third) == third
+
+
+def test_findings_saved_with_a_shared_id_get_ids_of_their_own_on_resume() -> None:
+    rows, _action_ids = deserialize_carried(serialize_open([FIRST, SECOND], {}))
+
+    assert [(row.id, row.line) for row in rows] == [("R1-F1", 1), ("R1-F1-2", 2)]

@@ -231,35 +231,18 @@ def _disposition_from_mapping(
     )
 
 
-def _index_raw_dispositions(raw: Any) -> tuple[list[Mapping[str, Any]], dict[str, list[Mapping[str, Any]]]]:
-    by_id: dict[str, list[Mapping[str, Any]]] = {}
+def _index_raw_dispositions(raw: Any) -> tuple[list[Mapping[str, Any]], dict[str, Mapping[str, Any]]]:
+    by_id: dict[str, Mapping[str, Any]] = {}
     ordered_raw: list[Mapping[str, Any]] = []
     if not isinstance(raw, list):
         return ordered_raw, by_id
     for entry in raw[:MAX_BLOCK_ENTRIES]:
         if isinstance(entry, Mapping):
             ordered_raw.append(entry)
-            if ident := str(entry.get("id") or "").strip():
-                by_id.setdefault(ident, []).append(entry)
+            ident = str(entry.get("id") or "").strip()
+            if ident and ident not in by_id:
+                by_id[ident] = entry
     return ordered_raw, by_id
-
-
-def _describes(entry: Mapping[str, Any], row: FindingRow) -> bool:
-    _ident, severity, path, line, summary, _recommendation = _resolve_finding_metadata(entry, row)
-    return finding_signature(severity, path, line, summary) == finding_signature(
-        row.severity, row.path, row.line, row.summary
-    )
-
-
-# why: reviewer ids such as R1-F1 come back every round, so a carried finding shares its id with a newer one
-def _own_entry(
-    row: FindingRow, sharing_id: Sequence[FindingRow], entries: Sequence[Mapping[str, Any]]
-) -> Mapping[str, Any] | None:
-    if len(sharing_id) == 1:
-        return entries[0] if entries else None
-    if any(entry.get("summary") for entry in entries):
-        return next((entry for entry in entries if entry.get("summary") and _describes(entry, row)), None)
-    return entries[sharing_id.index(row)] if len(entries) == len(sharing_id) else None
 
 
 def deserialize_finding_dispositions(
@@ -275,8 +258,7 @@ def deserialize_finding_dispositions(
 
     results: list[FindingDisposition] = []
     for idx, row in enumerate(expected_findings):
-        sharing_id = [other for other in expected_findings if other.id == row.id]
-        matched = _own_entry(row, sharing_id, by_id.get(row.id, ()))
+        matched = by_id.get(row.id)
         if matched is None and idx < len(ordered_raw) and not str(ordered_raw[idx].get("id") or "").strip():
             matched = ordered_raw[idx]
         results.append(_disposition_from_mapping(matched or {}, row, lookup))

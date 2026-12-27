@@ -24,6 +24,7 @@ from scripts.ci_bookkeeping_chain import (
     classify_job,
     find_real_success,
     match_job,
+    match_rollup_job,
 )
 from scripts.ci_bookkeeping_gate_job import ROLLUP_TO_SHARD_JOB, has_shard_jobs, required_shard_labels
 from scripts.ci_main_push_superseded import superseded_check
@@ -151,6 +152,7 @@ def _shards_incomplete(context: GateContext, run_jobs: list[dict[str, object]]) 
     if labels is None:
         return False
     matched = [match_job(run_jobs, context.job_name, label) for label in labels]
+    matched.append(match_rollup_job(run_jobs, context.job_name))
     return any(entry is not None and entry.get("status") != "completed" for entry in matched)
 
 
@@ -178,13 +180,24 @@ def _classify_shard_kinds(resolved: list[dict[str, object]], where: str) -> str 
         return GATE_SKIPPED
     if UNVERIFIED in kinds:
         return Decision(False, RULE_HEAD_JOB_UNVERIFIED, f"unverified shard in {where}")
-    failed = next(
-        (entry for entry, kind in zip(resolved, kinds, strict=True) if kind not in (REAL_SUCCESS, GATE_SKIPPED)),
-        None,
-    )
+    failed = next((entry for entry in resolved if classify_job(entry) not in (REAL_SUCCESS, GATE_SKIPPED)), None)
     if failed is not None:
         return Decision(False, RULE_HEAD_JOB_NOT_SUCCESSFUL, f"{failed.get('conclusion') or 'unknown'} in {where}")
     return Decision(False, RULE_HEAD_SKIP_UNPROVEN, f"mixed skipped and executed shards in {where}")
+
+
+def _rollup_check(run_jobs: list[dict[str, object]], shard_job_name: str, where: str, waited: int) -> Decision | None:
+    rollup = match_rollup_job(run_jobs, shard_job_name)
+    if rollup is None:
+        return Decision(False, RULE_HEAD_JOB_MISSING, f"no single roll-up job in {where}")
+    if rollup.get("status") != "completed":
+        status = rollup.get("status") or "unknown"
+        return Decision(False, RULE_HEAD_JOB_NOT_FINISHED, f"{status} roll-up in {where} after {waited} s")
+    if rollup.get("conclusion") != "success":
+        return Decision(
+            False, RULE_HEAD_JOB_NOT_SUCCESSFUL, f"{rollup.get('conclusion') or 'unknown'} roll-up in {where}"
+        )
+    return None
 
 
 def _sharded_head_kind(
@@ -202,7 +215,9 @@ def _sharded_head_kind(
     if unfinished is not None:
         status = unfinished.get("status") or "unknown"
         return Decision(False, RULE_HEAD_JOB_NOT_FINISHED, f"{status} in {where} after {waited} s")
-    return _classify_shard_kinds(resolved, where)
+    kind = _classify_shard_kinds(resolved, where)
+    blocked = _rollup_check(run_jobs, shard_job_name, where, waited) if kind == REAL_SUCCESS else None
+    return blocked or kind
 
 
 def _resolve_head_kind(

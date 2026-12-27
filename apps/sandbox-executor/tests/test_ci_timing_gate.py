@@ -27,7 +27,7 @@ from scripts.ci_timing_gate import (
     safe_fetch,
 )
 from scripts.ci_timing_record import Thresholds, TimingRecord
-from scripts.ci_timing_shards import shard_artefact_name, unit_ubuntu_shard_job
+from scripts.ci_timing_shards import UBUNTU_SHARDS, shard_artefact_name, unit_ubuntu_shard_job
 from tests.ci_timing_fixtures import (
     GITHUB_RUN_VARIABLES,
     UNIT_ARTEFACT_NAME,
@@ -40,6 +40,7 @@ from tests.ci_timing_fixtures import (
     write_junit,
     zipped,
 )
+from tests.test_ci_bookkeeping_wiring import job_lines, split_steps
 
 DEFAULTS = Thresholds()
 ADVISORY = Thresholds(ceiling=900.0, advisory_ceiling=True)
@@ -549,7 +550,8 @@ def test_macos_cold_start_passes_noise_but_not_the_ceiling() -> None:
 
 def test_unit_workflow_compares_with_main_per_runner_os() -> None:
     repo_root = Path(__file__).resolve().parents[3]
-    content = (repo_root / ".github" / "workflows" / "test-unit.yml").read_text(encoding="utf-8")
+    text = (repo_root / ".github" / "workflows" / "test-unit.yml").read_text(encoding="utf-8")
+    content = "\n".join(job_lines(text, "unit"))
 
     assert "- name: CI Timing Gate (compare with main)" in content
     assert "scripts/ci_timing_gate.py" in content
@@ -558,7 +560,6 @@ def test_unit_workflow_compares_with_main_per_runner_os() -> None:
     assert content.index("Record job start time") < content.index("actions/checkout")
     assert "github.event_name == 'pull_request' && 'compare' || 'record'" in content
 
-    assert re.search(r"- os: ubuntu-latest\n\s+timing-min-delta: 120\b", content)
     assert re.search(r"- os: macos-latest\n\s+timing-min-delta: 150\b", content)
     assert '--min-delta "${{ matrix.timing-min-delta }}"' in content
 
@@ -570,6 +571,27 @@ def test_unit_workflow_compares_with_main_per_runner_os() -> None:
     assert '--job "${{ matrix.timing-job }}"' in content
     assert "name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}" in content
     assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" in content
+
+
+@pytest.mark.parametrize("shard", range(1, UBUNTU_SHARDS + 1))
+def test_every_ubuntu_unit_shard_has_a_hard_ceiling_and_a_baseline_of_its_own(shard: int) -> None:
+    text = (Path(__file__).resolve().parents[3] / ".github" / "workflows" / "test-unit.yml").read_text("utf-8")
+    job = "\n".join(job_lines(text, "unit-shard"))
+    leg = {"${{ matrix.shard }}": str(shard), "${{ matrix.os }}": "ubuntu-latest"}
+    for expression, value in leg.items():
+        job = job.replace(expression, value)
+    steps = {step.name: step.text for step in split_steps(job)}
+    gate = steps["CI Timing Gate (compare with main)"]
+
+    assert re.search(r"- os: ubuntu-latest\n\s+timing-min-delta: 120\b", job)
+    assert f'--workflow test-unit --job "{unit_ubuntu_shard_job(shard)}" --os "ubuntu-latest" ' in gate
+    assert '--min-delta "${{ matrix.timing-min-delta }}" --ceiling 900 ' in gate
+    assert "--ceiling-advisory false " in gate
+    assert "github.event_name == 'pull_request' && 'compare' || 'record'" in gate
+    assert (
+        f"          name: {shard_artefact_name('test-unit', unit_ubuntu_shard_job(shard), 'ubuntu-latest')}\n"
+        in steps["Upload timing record"]
+    )
 
 
 @pytest.mark.parametrize(

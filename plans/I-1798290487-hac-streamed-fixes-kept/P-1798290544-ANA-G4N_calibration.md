@@ -6,15 +6,15 @@
 - **Intent Branch:** `I-1798290487-hac-streamed-fixes-kept/_`
 - **Evaluating Agent:** `claude-agent/claude-opus-5-6`
 - **Plan Agent:** `claude-agent/claude-opus-5-6`
-- **Evaluation Timestamp:** `2026-12-27T06:56:04.000Z`
-- **Evaluated Commit SHA:** `13ceaa1ff9449377371dcfca69aaa7112d8929e2`
-- **Base SHA:** `9539c37c9685ee49ed05d6bbdfe122aec9441073`
-- **Merge-Base SHA:** `9539c37c9685ee49ed05d6bbdfe122aec9441073`
-- **Merged Commits:** `19`
-- **Patch Size Base:** `target_merge_base` (merge-base `9539c37c9685ee49ed05d6bbdfe122aec9441073` with the target
+- **Evaluation Timestamp:** `2026-12-27T11:07:55.000Z`
+- **Evaluated Commit SHA:** `9ce61f460279018f4081243813576393c63065cf`
+- **Base SHA:** `e6ecf9a8fed0cef21d64d6fb647b1bbf4d50713f`
+- **Merge-Base SHA:** `e6ecf9a8fed0cef21d64d6fb647b1bbf4d50713f`
+- **Merged Commits:** `23`
+- **Patch Size Base:** `target_merge_base` (merge-base `e6ecf9a8fed0cef21d64d6fb647b1bbf4d50713f` with the target
   branch)
-- **Actual Tokens:** `1,107,676`
-- **Execution Duration:** `578.1s`
+- **Actual Tokens:** `3,488,478`
+- **Execution Duration:** `2347.0s`
 
 ---
 
@@ -22,35 +22,35 @@
 
 | Metric                                             | Predicted (`pred`) | Actual (`actual`) | Absolute Error (`abs(pred - actual)`) | Accuracy Rating | Bias Direction             |
 | :------------------------------------------------- | :----------------- | :---------------- | :------------------------------------ | :-------------- | :------------------------- |
-| **$P(\text{success})$**                            | `0.81`             | `1.00`            | `0.19`                                | Moderate        | Slight Underconfidence     |
-| **Entropy ($\Delta S$)**                           | `7.00`             | `3.04`            | `3.96`                                | Moderate        | Overestimated Risk         |
-| **Impact**                                         | `90.00`            | `90.00`           | `0.00`                                | Exact           | Perfectly Calibrated       |
-| **Cost**                                           | `16.00`            | `13.60`           | `2.40`                                | Moderate        | Conservative Cost Estimate |
-| **Learning Value**                                 | `4.00`             | `4.00`            | `0.00`                                | Exact           | Perfectly Calibrated       |
-| **Expected Value — Clean (without bugs)**          | `79.76`            | `77.49`           | `2.27`                                | High            | Optimistic Overestimate    |
-| **Expected Value — Observed (with bugs included)** | `79.76`            | `77.49`           | `2.27`                                | High            | Optimistic Overestimate    |
+| **$P(\text{success})$**                            | `0.78`             | `1.00`            | `0.22`                                | Moderate        | Slight Underconfidence     |
+| **Entropy ($\Delta S$)**                           | `9.00`             | `3.04`            | `5.96`                                | Moderate        | Overestimated Risk         |
+| **Impact**                                         | `82.00`            | `82.00`           | `0.00`                                | Exact           | Perfectly Calibrated       |
+| **Cost**                                           | `15.00`            | `12.75`           | `2.25`                                | Moderate        | Conservative Cost Estimate |
+| **Learning Value**                                 | `5.50`             | `5.50`            | `0.00`                                | Exact           | Perfectly Calibrated       |
+| **Expected Value — Clean (without bugs)**          | `71.10`            | `71.09`           | `0.01`                                | High            | Optimistic Overestimate    |
+| **Expected Value — Observed (with bugs included)** | `71.10`            | `71.09`           | `0.01`                                | High            | Optimistic Overestimate    |
 | **Bug EV Drag**                                    | `0.00`             | `0.00`            | `0.00`                                | -               | Drag Penalty               |
 
 ---
 
 ## 2. Mathematical Derivations & Calibration Errors
 
-- **Success Probability Error:** $|0.81 - 1.00| = 0.19$
-- **Entropy Error:** $|7.00 - 3.04| = 3.96$
-- **Impact Error:** $|90.00 - 90.00| = 0.00$
-- **Cost Error:** $|16.00 - 13.60| = 2.40$
-- **Learning Value Error:** $|4.00 - 4.00| = 0.00$
+- **Success Probability Error:** $|0.78 - 1.00| = 0.22$
+- **Entropy Error:** $|9.00 - 3.04| = 5.96$
+- **Impact Error:** $|82.00 - 82.00| = 0.00$
+- **Cost Error:** $|15.00 - 12.75| = 2.25$
+- **Learning Value Error:** $|5.50 - 5.50| = 0.00$
 - **Expected Value Realization:**
-  $$EV_{\text{pred}} = 0.81 \times 90.0 + 0.5 \times 4.0 - 0.3 \times 7.00 - 16.00 + 22.96 = 79.76$$
-  $$EV_{\text{actual}} = EV_{\text{clean}} = 1.00 \times 90.0 + 0.5 \times 4.0 - 0.3 \times 3.04 - 13.60 = 77.49$$
-  $$EV_{\text{with\_bugs}} = 1.00 \times 90.0 + 0.5 \times 4.0 - 0.3 \times 3.04 - 13.60 = 77.49$$
-  $$\text{Bug EV Drag} = round(EV_{\text{clean}} - EV_{\text{with\_bugs}}, 2) = 0.00$$ $$\Delta EV = -2.27$$
+  $$EV_{\text{pred}} = 0.78 \times 82.0 + 0.5 \times 5.5 - 0.3 \times 9.00 - 15.00 + 22.09 = 71.10$$
+  $$EV_{\text{actual}} = EV_{\text{clean}} = 1.00 \times 82.0 + 0.5 \times 5.5 - 0.3 \times 3.04 - 12.75 = 71.09$$
+  $$EV_{\text{with\_bugs}} = 1.00 \times 82.0 + 0.5 \times 5.5 - 0.3 \times 3.04 - 12.75 = 71.09$$
+  $$\text{Bug EV Drag} = round(EV_{\text{clean}} - EV_{\text{with\_bugs}}, 2) = 0.00$$ $$\Delta EV = -0.01$$
 
 ---
 
 ## 3. Entropy Factor Breakdown
 
-- **State Surface Area (SSA):** Predicted `0.6` vs Observed `10.0` (20 files modified).
+- **State Surface Area (SSA):** Predicted `0.6` vs Observed `10.0` (22 files modified).
 - **Irreversibility (IRR):** Predicted `0.0` vs Observed `0.0` (Zero destructive or stateful changes).
 - **Conflict Likelihood (CL):** Predicted `0.1` vs Observed `0.0` (Clean sequential branch merges).
 - **Sandbox Escape Risk (SER):** Predicted `0.0` vs Observed `0.0` (Zero security exceptions).
@@ -60,7 +60,7 @@
 
 ## 4. Calibration Assessment
 
-Plan `P-1798290544-ANA-G4N` executed with minimal error ($p\_success\_error = 0.19$, $cost\_error = 2.40$). The
+Plan `P-1798290544-ANA-G4N` executed with minimal error ($p\_success\_error = 0.22$, $cost\_error = 2.25$). The
 calibration step successfully completed the execution lifecycle and delivered verified post-execution analysis.
 
 ---
@@ -82,24 +82,24 @@ Declared entries the diff did not touch:
 
 ## 6. Review Churn
 
-- **Full reviews:** `18`
-- **Scoped reviews:** `18`
+- **Full reviews:** `23`
+- **Scoped reviews:** `20`
 - **Approval carry-overs:** `0`
-- **Pipeline runs:** `7`
+- **Pipeline runs:** `10`
 - **Pipeline reruns:** `2`
-- **Non-defect churn (target merge):** `6`
+- **Non-defect churn (target merge):** `8`
 - **Non-defect churn (bookkeeping):** `0`
 - **Non-defect churn (CI noise):** `2`
-- **Review iterations:** `15` of cap `25`; converged: `yes`
+- **Review iterations:** `7` of cap `25`; converged: `yes`
 
 ---
 
 ## 7. Self-Explaining Code Counts
 
 Against the merge base with origin/main: added 0 docstring(s), added 0 comment(s), removed 0 docstring(s) and removed 0
-comment(s) across 27 changed file(s).
+comment(s) across 30 changed file(s).
 
-- Changed files checked: 27
+- Changed files checked: 30
 - Added docstrings: 0
 - Added comments (not '# why:'): 0
 - Removed docstrings: 0

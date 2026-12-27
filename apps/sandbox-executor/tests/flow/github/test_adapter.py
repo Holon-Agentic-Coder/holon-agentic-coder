@@ -69,7 +69,7 @@ def _assert_pr_call(call: tuple[list[str], dict[str, Any]], argv: list[str], tim
             ["gh", "pr", "comment", "42", "--body", "R"],
             60,
         ),
-        (lambda a: a.pr_view_number("feat"), ["gh", "pr", "view", "feat", "--json", "number,title,state"], 60),
+        (lambda a: a.pr_view_number("feat"), ["gh", "pr", "view", "feat", "--json", "number,title,state,body"], 60),
     ],
 )
 def test_pr_methods_pin_argv_cwd_env_and_timeout(call, argv, timeout):
@@ -347,7 +347,7 @@ def test_open_or_update_creates_new_pr_when_branch_pr_is_inactive(state: str) ->
 
 
 def test_open_or_update_edits_open_pr() -> None:
-    open_view = json.dumps({"number": 99, "title": "Old", "state": "OPEN"})
+    open_view = json.dumps({"number": 99, "title": "Old", "state": "OPEN", "body": "Old body"})
     run = RecordingRun((0, open_view, ""), (0, "ok", ""))
     action, number, result = gh_adapter(run=run).open_or_update("feat", "main", "New title", "New body")
     assert (action, number, result.ok) == ("edit", 99, True)

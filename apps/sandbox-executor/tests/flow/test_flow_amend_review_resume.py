@@ -29,7 +29,7 @@ from sandbox_executor.review_ensemble_types import (
     ReviewerVerdict,
 )
 
-from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
+from tests.flow.github.fake_github import FakeGitHub, StoredPullRequestGitHub, ci_checks_payload, merge_view
 from tests.flow.stage_templates import AgentsSpec, StageStart
 from tests.flow.stages.test_plan_amend import AmendedFlow, amended_flow_from
 
@@ -566,3 +566,28 @@ def test_dry_run_of_an_amended_resume_reports_the_decisions_of_the_real_run_and_
     assert (flow.agents.revised_branches, flow.agents.continued_branches) == ([flow.plan_branch], [execution_branch])
     assert (flow.plan_branches(flow.origin), flow.revisions()) == ({flow.plan_branch}, [1, 2])
     assert flow.execution_branches(flow.origin) == {execution_branch}
+
+
+def test_a_resumed_review_keeps_the_dependencies_block_of_the_pull_request(
+    monkeypatch: pytest.MonkeyPatch, review_resume_harness: ReviewResumeHarness
+) -> None:
+    block = "<!-- dependencies:start -->\n## Dependencies\n\n- Blocked by: #1\n<!-- dependencies:end -->"
+    replaced = review_resume_harness.github
+    github = StoredPullRequestGitHub(
+        stored_body=f"Old text.\n\n{block}\n",
+        standing_view=replaced.standing_view,
+        checks=replaced.checks,
+        head_sha=replaced.head_sha,
+        repo_dir=replaced.repo_dir,
+    )
+    review_resume_harness.github = github
+    checkpoint = review_resume_harness.checkpoint_path
+
+    exit_code = _run_flow_cli(
+        monkeypatch,
+        ["holon", "flow", review_resume_harness.amended_intent_file, "--checkpoint", checkpoint, "--amend-intent"],
+    )
+
+    assert exit_code == 0
+    assert "Old text." not in github.stored_body and "## Summary" in github.stored_body
+    assert github.stored_body.endswith(f"\n\n{block}\n")

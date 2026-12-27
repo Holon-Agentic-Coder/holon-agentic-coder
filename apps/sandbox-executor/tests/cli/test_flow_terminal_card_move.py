@@ -628,3 +628,20 @@ def test_a_failed_restore_withdraws_the_ready_comment_it_posted(
     assert gh.pr_comments and all("<!-- holon-pr-ready:" not in comment["body"] for comment in gh.pr_comments)
     assert "<!-- holon-pr-ready-superseded:abc1234 -->" in gh.pr_comments[0]["body"]
     assert "ready_withdrawal_error" not in state
+
+
+def test_the_refs_rewrite_shortens_the_file_list_and_keeps_the_dependencies_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    heading = "## Files in Scope"
+    block = f"<!-- dependencies:start -->\n{heading}\n- Blocked by: #1\n<!-- dependencies:end -->\n"
+    file_list = "\n".join([heading, *(f"- `src/module_{index:05d}.py`" for index in range(2400))])
+    body = f"Closes #1843\n\n{file_list}\n\n"
+    gh = CardMoveFakeGh(pr_comment_fail=True)
+    gh.pr_body = f"{body}{'x' * (65536 - len(body) - len(block) - 1)}\n{block}"
+
+    _gate_once(tmp_path, monkeypatch, gh)
+
+    assert gh.pr_body.startswith("Refs #1843 <!-- holon-closes:1843 -->\n") and "- Not listed: " in gh.pr_body
+    assert gh.pr_body.endswith(f"\n{block}")
+    assert len(gh.pr_body) <= 65536

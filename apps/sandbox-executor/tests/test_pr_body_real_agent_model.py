@@ -7,7 +7,7 @@ from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStat
 from sandbox_executor.flow.review.ensemble import _semantic_pr_text
 from sandbox_executor.flow.stages.plan_support import plan_metrics, plan_stage_payload
 
-from tests.flow.github.fake_github import FakeGitHub, merge_view
+from tests.flow.github.fake_github import FakeGitHub, StoredPullRequestGitHub, merge_view
 from tests.flow.helpers import _verified_diff
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers
 
@@ -146,3 +146,14 @@ def test_review_loop_create_and_edit_write_the_runner(tmp_path, monkeypatch, ope
     assert bodies
     for body in bodies:
         _assert_metadata_lines(body, RUNNER_AGENT_LINE, RUNNER_MODEL_LINE)
+
+
+def test_a_fresh_review_keeps_the_dependencies_block_of_the_open_pull_request(tmp_path, monkeypatch):
+    block = "<!-- dependencies:start -->\n## Dependencies\n\n- Blocked by: #1\n<!-- dependencies:end -->"
+    ctx = _context_with_plan_from_file(tmp_path)
+    github = StoredPullRequestGitHub(stored_body=f"Old text.\n\n{block}\n", standing_view=merge_view())
+
+    [generated] = _bodies_written_by_review_loop(ctx, github, monkeypatch)
+
+    assert block not in generated
+    assert github.stored_body == f"{generated.rstrip()}\n\n{block}\n"

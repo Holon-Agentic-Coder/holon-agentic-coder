@@ -393,7 +393,7 @@ def test_a_malformed_checkpoint_value_renders_the_no_link_body():
 
 def test_a_failing_body_edit_returns_a_failure_without_raising():
     calls: list[list[str]] = []
-    scripted = [(0, json.dumps({"number": 5, "state": "OPEN"}), ""), (1, "", "gh pr edit failed")]
+    scripted = [(0, json.dumps({"number": 5, "state": "OPEN", "body": ""}), ""), (1, "", "gh pr edit failed")]
 
     def run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(list(argv))
@@ -409,7 +409,7 @@ def test_a_failing_body_edit_returns_a_failure_without_raising():
 
 def test_the_pull_request_edit_carries_the_short_supersedes_line_once():
     calls: list[list[str]] = []
-    scripted = [(0, json.dumps({"number": 5, "state": "OPEN"}), ""), (0, "", "")]
+    scripted = [(0, json.dumps({"number": 5, "state": "OPEN", "body": ""}), ""), (0, "", "")]
 
     def run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(list(argv))

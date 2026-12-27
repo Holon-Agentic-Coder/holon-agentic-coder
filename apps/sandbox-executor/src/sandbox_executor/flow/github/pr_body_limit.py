@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+from sandbox_executor.flow.github.pr_body_sections import _section_bounds, _with_sections_of
+
 GITHUB_PR_BODY_LIMIT = 65536
 FILES_IN_SCOPE_HEADING = "## Files in Scope"
 
@@ -22,7 +24,12 @@ def _not_listed_line(count: int, line_end: bytes) -> bytes:
 
 def _file_list_bounds(lines: list[bytes]) -> tuple[int, int] | None:
     heading = FILES_IN_SCOPE_HEADING.encode(_ENCODING)
-    headings = [index for index, line in enumerate(lines) if line.removesuffix(_CARRIAGE_RETURN) == heading]
+    marked = _section_bounds([line.decode(_ENCODING, _LONE_SURROGATES_KEPT) for line in lines])
+    headings = [
+        index
+        for index, line in enumerate(lines)
+        if line.removesuffix(_CARRIAGE_RETURN) == heading and not any(start < index < end for start, end in marked)
+    ]
     if not headings:
         return None
     # why: a description may quote the heading, and the generated section always comes after the description
@@ -60,3 +67,12 @@ def file_list_within_body_limit(body: str) -> str:
     first, end = bounds
     bounded = [*lines[:first], *_shortened_file_list(lines[first:end], excess), *lines[end:]]
     return _NEWLINE.join(bounded).decode(_ENCODING, _LONE_SURROGATES_KEPT)
+
+
+def _updated_body(generated: str, stored: str) -> str | None:
+    updated = _with_sections_of(stored, generated)
+    if updated == generated:
+        return generated
+    bounded = file_list_within_body_limit(updated)
+    # why: GitHub refuses a longer body, and a kept section is never cut to make it fit
+    return bounded if len(bounded.encode(_ENCODING, _LONE_SURROGATES_KEPT)) <= GITHUB_PR_BODY_LIMIT else None

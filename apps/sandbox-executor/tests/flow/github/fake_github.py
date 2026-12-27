@@ -2,9 +2,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import InitVar, dataclass, field
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, MERGEABILITY_FIELDS, PR_TIMEOUT_SECONDS
+from sandbox_executor.flow.github.adapter import (
+    CI_CHECK_FIELDS,
+    MERGEABILITY_FIELDS,
+    PR_TIMEOUT_SECONDS,
+    GitHubAdapter,
+)
 from sandbox_executor.flow.github.adapter_runner import GH_MISSING, GhResult
 
 if TYPE_CHECKING:
@@ -186,3 +192,22 @@ class FakeGitHub:
         if self.cli is None:
             raise AssertionError(f"FakeGitHub has no cli backend for gh {args}")
         return self.cli(list(args), cwd or self.repo_dir)
+
+
+@dataclass
+class StoredPullRequestGitHub(FakeGitHub):
+    stored_body: str = ""
+    number: int = 7
+
+    def _answer_gh(self, argv: list[str], **_kwargs: Any) -> SimpleNamespace:
+        if argv[1:3] == ["pr", "edit"] and "--body" in argv:
+            self.stored_body = argv[argv.index("--body") + 1]
+        view = {"number": self.number, "title": "Old", "state": "OPEN", "body": self.stored_body}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(view), stderr="")
+
+    def open_or_update(
+        self, branch: str, base: str, title: str, body: str, *, draft: bool = False
+    ) -> tuple[str, int | None, GhResult]:
+        self._call("open_or_update", branch, base, title, body)
+        adapter = GitHubAdapter("/repo", run=self._answer_gh, which=lambda _: "/usr/bin/gh")
+        return adapter.open_or_update(branch, base, title, body, draft=draft)

@@ -18,6 +18,7 @@ from sandbox_executor.flow.github.adapter_runner import (
 )
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.merge_message import MergeMessage, merge_message_refusal
+from sandbox_executor.flow.github.pr_body_limit import _updated_body
 from sandbox_executor.flow.github.rest_client import RestClient, RestClientError
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,7 @@ MERGEABILITY_FIELDS = "number,state,mergeable,mergeStateStatus,statusCheckRollup
 # why: the only gh pr merge method flags allowed; never --rebase, --auto or --admin.
 ALLOWED_MERGE_FLAGS = ("--merge", "--squash")
 
-_PR_VIEW_FIELDS = "number,title,state"
+_PR_VIEW_FIELDS = "number,title,state,body"
 _INACTIVE_PR_STATES = frozenset({"MERGED", "CLOSED"})
 _PR_HEAD_SHA_FIELD = "headRefOid"
 _PULL_NUMBER_PATTERN = re.compile(r"/pull/(\d+)")
@@ -195,6 +196,17 @@ class GitHubAdapter(GitForge):
                 )
         return result
 
+    def _body_with_kept_sections(self, branch: str, view: dict[str, Any], body: str) -> str:
+        # why: the event hub's view of a pull request holds no body
+        if "body" not in view:
+            view = parse_gh_json(self.gh_result(["pr", "view", branch, "--json", "body"]).stdout)
+        stored = view.get("body") if isinstance(view, dict) else None
+        updated = _updated_body(body, stored) if isinstance(stored, str) else None
+        if updated is None:
+            why = "is too long with its kept sections" if isinstance(stored, str) else "could not be read"
+            logger.warning("The body of the pull request of %s stays as it is: it %s", branch, why)
+        return updated or ""
+
     def open_or_update(
         self, branch: str, base: str, title: str, body: str, *, draft: bool = False
     ) -> tuple[str, int | None, GhResult]:
@@ -210,8 +222,9 @@ class GitHubAdapter(GitForge):
                     GhResult(view.available, 1, view.stdout, view.stderr, error="invalid gh pr view JSON"),
                 )
             if not _is_inactive_pr_state(data):
-                number = data.get("number")
-                return "edit", number, self.gh_result(_build_pr_edit_args(branch, title, body), PR_TIMEOUT_SECONDS)
+                kept_body = self._body_with_kept_sections(branch, data, body) if body else ""
+                edited = self.gh_result(_build_pr_edit_args(branch, title, kept_body), PR_TIMEOUT_SECONDS)
+                return "edit", data.get("number"), edited
         created = self.gh_result(_build_pr_create_args(branch, base, title, body, draft=draft), PR_TIMEOUT_SECONDS)
         return "create", _parse_created_pr_number(created), created
 

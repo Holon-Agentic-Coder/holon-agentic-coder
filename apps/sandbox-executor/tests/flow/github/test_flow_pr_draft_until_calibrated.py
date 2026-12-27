@@ -69,7 +69,7 @@ def test_a_new_flow_pr_is_created_as_a_draft() -> None:
 
 
 def test_an_existing_open_flow_pr_is_edited_without_a_draft_change() -> None:
-    run = RecordingGhRun((0, json.dumps({"number": 7, "title": "Old", "state": "OPEN"}), ""), SUCCEEDED)
+    run = RecordingGhRun((0, json.dumps({"number": 7, "title": "Old", "state": "OPEN", "body": ""}), ""), SUCCEEDED)
 
     result = create_or_update_pr("/repo", "feat", "main", "Title", "Body", github=gh_adapter(run=run))
 

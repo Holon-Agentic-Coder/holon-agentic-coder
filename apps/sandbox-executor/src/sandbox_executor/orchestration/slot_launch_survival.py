@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from sandbox_executor.orchestration.flow_exit import classify_flow_exit
+from sandbox_executor.exit_codes import FINISHED_FLOW_EXIT_CODES
+from sandbox_executor.orchestration.flow_exit import FINISHED_FLOW_CLASSES, classify_flow_exit
 
 
 def launch_survived(exit_code: int | None, flow_state: dict[str, Any] | None, freshly_written: bool) -> bool:
@@ -10,4 +11,6 @@ def launch_survived(exit_code: int | None, flow_state: dict[str, Any] | None, fr
     if exit_code is None:
         return True
     # why: a state file written in the grace window is this launch's own, so a flow that finished counts as launched
-    return freshly_written and exit_code == 0 and classify_flow_exit(flow_state, exit_code).flow_class == "ready"
+    if not freshly_written or exit_code not in FINISHED_FLOW_EXIT_CODES:
+        return False
+    return classify_flow_exit(flow_state, exit_code).flow_class in FINISHED_FLOW_CLASSES

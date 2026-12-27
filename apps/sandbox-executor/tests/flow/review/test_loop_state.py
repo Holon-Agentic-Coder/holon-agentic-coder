@@ -353,7 +353,7 @@ def test_apply_resolver_outcome_buffers_flushes_and_advances_head():
     assert len(state.carried_rows) == 2
 
     state.iteration = 2
-    outcome_pushed = _FakeResolverOutcome(dispositions=(), head_sha="sha2", pushed=True)
+    outcome_pushed = _FakeResolverOutcome(dispositions=(_disposition(row_b, "applied"),), head_sha="sha2", pushed=True)
     t2 = _apply_resolver_outcome(state, outcome_pushed, [row_a, row_b], "sha1")
     assert len(t2.to_record) == 1
     assert t2.to_record[0].commit_sha == "sha2"
@@ -361,7 +361,7 @@ def test_apply_resolver_outcome_buffers_flushes_and_advances_head():
     assert t2.pushed_head == "sha2"
     assert state.reviewed_head_sha == "sha2"
     assert state.ci_wait is None
-    assert [r.id for r in state.carried_rows] == ["FIND-002"]
+    assert [r.id for r in state.carried_rows] == ["FIND-001"]
 
     state_last = _ReviewLoopState.create(1, 2, False)
     state_last.iteration = 2

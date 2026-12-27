@@ -11,11 +11,11 @@ import pytest
 
 from scripts.ci_timing_shards import UBUNTU_SHARDS
 from scripts.unit_test_shard import (
-    collected_test_count,
     collected_test_files,
     files_in_shard,
     load_timings,
     main,
+    parse_collection,
     shard_of,
     weighted_files_in_shard,
 )
@@ -254,8 +254,7 @@ def test_unknown_file_uses_hash_fallback_without_shifting_timed_files() -> None:
 )
 def test_collection_error_exits_with_code_two(error_line: str) -> None:
     lines = ["apps/sandbox-executor/tests/test_ok.py::test_one\n", f"{error_line}\n"]
-    with pytest.raises(ValueError, match="collection"):
-        collected_test_count(lines)
+    assert parse_collection(lines) == (["apps/sandbox-executor/tests/test_ok.py"], 1, True)
     stdout = io.StringIO()
     assert main(["--shard", "1", "--shards", "3"], io.StringIO("".join(lines)), stdout) == 2
     assert stdout.getvalue() == ""
@@ -268,8 +267,7 @@ def test_parametrized_node_id_with_collection_error_text_is_not_an_error() -> No
         f"{test_file}::test_collection_error_exits_with_code_two[ERROR collecting test_broken.py]\n",
         "2 tests collected in 0.50s\n",
     ]
-    assert collected_test_files(lines) == [test_file]
-    assert collected_test_count(lines) == 2
+    assert parse_collection(lines) == ([test_file], 2, False)
     stdout = io.StringIO()
     assert main(["--shard", "1", "--shards", "1"], io.StringIO("".join(lines)), stdout) == 0
     assert stdout.getvalue().splitlines() == [test_file]

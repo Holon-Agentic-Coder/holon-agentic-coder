@@ -7,7 +7,7 @@ GATE_SKIP_STEP = "macOS legs skipped"
 SKIPPED_BY_GATE_JOB = "skipped_by_gate_job"
 MACOS_RUNNER = "macos-latest"
 SHARD_LABEL_PATTERN = re.compile(r"^shard (\d+) of (\d+)$")
-SHARDED_ROLLUP_JOBS = frozenset({"unit-shard", "Workspace survival shard"})
+SHARD_JOB_NAMES = frozenset({"unit-shard", "Workspace survival shard"})
 ROLLUP_TO_SHARD_JOB = {
     ("unit", "ubuntu-latest"): "unit-shard",
     ("Workspace survival", "ubuntu-latest"): "Workspace survival shard",
@@ -15,7 +15,7 @@ ROLLUP_TO_SHARD_JOB = {
 
 
 def required_shard_labels(job_name: str, os_name: str) -> tuple[str, ...] | None:
-    if job_name not in SHARDED_ROLLUP_JOBS:
+    if job_name not in SHARD_JOB_NAMES:
         return None
     match = SHARD_LABEL_PATTERN.fullmatch(os_name.strip())
     if match is None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +20,8 @@ from scripts.unit_test_shard import (
     weighted_files_in_shard,
 )
 from tests.hermetic_fixtures import REPO_ROOT, UNIT_MARKER_EXPRESSION
+from tests.test_ci_bookkeeping_wiring import job_lines, steps_of
+from tests.test_required_check_names import check_names
 
 SHARD_SCRIPT = Path(REPO_ROOT) / "scripts" / "unit_test_shard.py"
 TIMINGS_FILE = Path(REPO_ROOT) / "scripts" / "unit_test_timings.json"
@@ -134,34 +137,59 @@ def test_main_refuses_a_shard_out_of_range() -> None:
     assert main(["--shard", "3", "--shards", "2"], collection, io.StringIO()) == 2
 
 
-def test_workflow_runs_two_macos_shards_and_the_whole_suite_on_ubuntu() -> None:
-    text = WORKFLOW.read_text(encoding="utf-8")
-    pytest_flags = f'uv run pytest -n auto --dist worksteal -v -l --tb=short -m "{UNIT_MARKER_EXPRESSION}"'
+def workflow_job(job_key: str) -> str:
+    return "\n".join(job_lines(WORKFLOW.read_text(encoding="utf-8"), job_key))
 
-    assert "        os: [ubuntu-latest, macos-latest]\n        shard: [1, 2]\n" in text
-    assert "        exclude:\n          - os: ubuntu-latest\n            shard: 2\n" in text
-    assert "          - os: ubuntu-latest\n            timing-min-delta: 120\n            shards: 1\n" in text
-    assert "          - os: macos-latest\n            timing-min-delta: 150\n            shards: 2\n" in text
+
+def unit_test_commands(job_key: str) -> list[str]:
+    step = {step.name: step for step in steps_of(WORKFLOW.name, job_key)}["Run unit tests"]
+    return [line.strip() for line in step.text.partition("        run: |\n")[2].splitlines() if line.strip()]
+
+
+def expected_unit_test_commands(timings: str) -> list[str]:
+    return [
+        "uv sync --locked",
+        f'uv run pytest --collect-only -q -m "{UNIT_MARKER_EXPRESSION}" > unit-collection.txt',
+        'python3 scripts/unit_test_shard.py --shard "${{ matrix.shard }}" --shards "${{ matrix.shards }}"'
+        f"{timings} < unit-collection.txt > unit-shard-files.txt",
+        f'uv run pytest -n auto --dist worksteal -v -l --tb=short -m "{UNIT_MARKER_EXPRESSION}"'
+        " --junitxml=unit-report.xml @unit-shard-files.txt",
+    ]
+
+
+def test_workflow_runs_two_macos_shards_split_by_hash() -> None:
+    job = workflow_job("unit")
+
+    assert "        os: [macos-latest]\n        shard: [1, 2]\n" in job
+    assert "          - os: macos-latest\n            timing-min-delta: 150\n            shards: 2\n" in job
     for shard in (1, 2):
         assert (
             f"          - os: macos-latest\n            shard: {shard}\n"
             f"            timing-job: unit-shard-{shard}\n            gate-leg: shard {shard} of 2\n"
-        ) in text
-    assert f'uv run pytest --collect-only -q -m "{UNIT_MARKER_EXPRESSION}" > unit-collection.txt' in text
-    assert (
-        'python3 scripts/unit_test_shard.py --shard "${{ matrix.shard }}" --shards "${{ matrix.shards }}"'
-        " < unit-collection.txt > unit-shard-files.txt"
-    ) in text
-    assert f"{pytest_flags} --junitxml=unit-report.xml @unit-shard-files.txt\n" in text
-    assert f"          else\n            {pytest_flags} --junitxml=unit-report.xml\n          fi\n" in text
+        ) in job
+    assert unit_test_commands("unit") == expected_unit_test_commands("")
 
 
-def test_workflow_keeps_timing_records_and_baselines_per_shard() -> None:
-    text = WORKFLOW.read_text(encoding="utf-8")
+def test_workflow_splits_the_ubuntu_suite_by_recorded_timings() -> None:
+    job = workflow_job("unit-shard")
+    names = check_names("unit-shard", job.splitlines()[1:])
 
-    assert '--workflow test-unit --job "${{ matrix.timing-job }}" --os "${{ matrix.os }}"' in text
-    assert "name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}" in text
-    assert "            timing-job: unit\n" in text
+    assert "        os: [ubuntu-latest]\n" in job
+    assert f"        shard: {list(range(1, UBUNTU_SHARDS + 1))}\n" in job
+    assert re.findall(r"^            shards: (.+)$", job, flags=re.MULTILINE) == [str(UBUNTU_SHARDS)]
+    assert names == [
+        f"unit-shard (ubuntu-latest, shard {shard} of {UBUNTU_SHARDS})" for shard in range(1, UBUNTU_SHARDS + 1)
+    ]
+    assert unit_test_commands("unit-shard") == expected_unit_test_commands(
+        f" --timings {TIMINGS_FILE.relative_to(REPO_ROOT).as_posix()}"
+    )
+
+
+def test_workflow_keeps_timing_records_and_baselines_per_macos_shard() -> None:
+    job = workflow_job("unit")
+
+    assert '--workflow test-unit --job "${{ matrix.timing-job }}" --os "${{ matrix.os }}"' in job
+    assert "name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}" in job
 
 
 def independent_macos_shard(path: str) -> int:

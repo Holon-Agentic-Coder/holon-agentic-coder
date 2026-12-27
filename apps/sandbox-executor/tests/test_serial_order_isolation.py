@@ -4,12 +4,16 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from scripts.ci_timing_shards import UBUNTU_SHARDS
 from tests import serial_order_isolation
+from tests.hermetic_fixtures import UNIT_MARKER_EXPRESSION
+from tests.test_ci_bookkeeping_wiring import GUARD, steps_of
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = PACKAGE_ROOT.parents[1]
@@ -182,11 +186,38 @@ def test_child_pytest_respects_random_seed_and_detects_state_leak(tmp_path: Path
 
 
 def test_unit_workflow_wires_scheduled_serial_random_order_step() -> None:
-    text = TEST_UNIT_WORKFLOW.read_text(encoding="utf-8")
-    step_header = "- name: Run serial random-order unit tests (schedule)"
-    assert step_header in text
-    step_block = text.split(step_header, 1)[1].split("- name: Full run completed", 1)[0]
-    assert "if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'" in step_block
-    assert 'if [ "$EVENT_NAME" = "schedule" ] && [ "$RUNNER_OS_LABEL" = "ubuntu-latest" ]; then' in step_block
-    assert 'HOLON_PYTEST_RANDOM_SEED="$RANDOM_SEED" uv run pytest' in step_block
-    assert " -n " not in step_block
+    step_name = "Run serial random-order unit tests (schedule)"
+    step = {step.name: step for step in steps_of(TEST_UNIT_WORKFLOW.name, "unit-shard")}[step_name]
+    commands = [line for line in step.text.splitlines() if "uv run pytest" in line]
+
+    assert TEST_UNIT_WORKFLOW.read_text(encoding="utf-8").count(f"- name: {step_name}\n") == 1
+    assert step.condition == GUARD
+    assert "          SHARD: ${{ matrix.shard }}\n" in step.text
+    assert len(commands) == 1
+    assert commands[0].strip().startswith('HOLON_PYTEST_RANDOM_SEED="$RANDOM_SEED" uv run pytest ')
+    assert commands[0].endswith(f' -m "{UNIT_MARKER_EXPRESSION}"')
+    assert "unit-shard-files" not in step.text
+    assert " -n " not in step.text
+
+
+@pytest.mark.parametrize(("event_name", "shards"), [("schedule", [1]), ("pull_request", []), ("push", [])])
+def test_only_one_scheduled_shard_runs_the_serial_random_order_suite(
+    tmp_path: Path, event_name: str, shards: list[int]
+) -> None:
+    step = next(s for s in steps_of(TEST_UNIT_WORKFLOW.name, "unit-shard") if "serial random-order" in s.name)
+    script = textwrap.dedent(step.text.partition("        run: |\n")[2])
+    fake_uv = tmp_path / "uv"
+    fake_uv.write_text('#!/bin/sh\necho "uv $HOLON_PYTEST_RANDOM_SEED"\n', encoding="utf-8")
+    fake_uv.chmod(0o755)
+    started = []
+    for shard in range(1, UBUNTU_SHARDS + 1):
+        env = {
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "EVENT_NAME": event_name,
+            "SHARD": str(shard),
+            "RANDOM_SEED": "42",
+        }
+        result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True, check=True)
+        started += [shard] * result.stdout.splitlines().count("uv 42")
+
+    assert started == shards

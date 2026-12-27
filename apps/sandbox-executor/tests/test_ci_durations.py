@@ -404,6 +404,7 @@ def test_ceilings_are_read_from_the_committed_workflows() -> None:
         ("test-stress.yml", "workspace-survival"): 900,
         ("test-stress.yml", "Workspace survival"): 900,
         ("test-unit.yml", "unit"): 900,
+        ("test-unit.yml", "unit-shard"): 900,
         ("ci-durations.yml", "report"): 600,
     }
     assert {key: ceilings.get(key) for key in expected} == expected
@@ -412,6 +413,7 @@ def test_ceilings_are_read_from_the_committed_workflows() -> None:
     assert stress.ceiling_key == ("test-stress.yml", stress.job_key)
     assert ceilings.get(stress.ceiling_key) == 900
     assert ceilings.get(point(1, 1.0, job="lint").ceiling_key) is None
+    assert ceilings.get(("test-unit.yml", "unit-ubuntu")) is None
 
 
 _COMPOSITE = """\

@@ -2,13 +2,19 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
+import subprocess
+import textwrap
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 from scripts.ci_shard_rollup import ShardSummary, main, verify_rollup, write_summary
 from scripts.ci_timing_shards import UBUNTU_SHARDS
+from tests.test_ci_bookkeeping_wiring import REPO_ROOT, SUMMARY_STEPS, steps_of
 
 
 def _write_junit(path: Path, passed: int = 0, failures: int = 0, errors: int = 0, skipped: int = 0) -> None:
@@ -410,3 +416,171 @@ def test_the_default_shard_count_is_the_ubuntu_shard_count(tmp_path: Path) -> No
 
     assert _skip_decision(tmp_path)[1] == "skip=true\n"
     assert _run_cli("verify", "--shards-result", "success", "--summary-dir", str(tmp_path))[0] == 0
+
+
+FAKE_GH = """#!/bin/sh
+echo "$@" >> "$FAKE_GH_CALLS"
+while [ $# -gt 1 ]; do
+  [ "$1" = "--dir" ] && target="$2"
+  shift
+done
+cp -R "$FAKE_GH_SUMMARIES/." "$target/"
+exit "$FAKE_GH_EXIT"
+"""
+RUN_CONDITION = "${{ always() && steps.rollup.outputs.skip != 'true' }}"
+
+
+def _committed_script(job_key: str, step_name: str) -> str:
+    step = {step.name: step for step in steps_of("test-unit.yml", job_key)}[step_name]
+    script = textwrap.dedent(step.text.partition("        run: |\n")[2])
+    assert script.strip()
+    assert "${{" not in script, "workflow values reach the script through env"
+    return script
+
+
+def _run_script(script: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", "-e", "-c", script],
+        cwd=cwd,
+        env={"PATH": os.environ["PATH"], **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@dataclass(frozen=True)
+class RollUpJob:
+    skipped_unit_tests: bool
+    exit_code: int
+    downloads: list[str]
+    log: str
+
+
+def _run_roll_up_job(tmp_path: Path, summaries: Path, shards_result: str, gh_exit: int = 0) -> RollUpJob:
+    runner_temp, tools = tmp_path / "runner-temp", tmp_path / "tools"
+    runner_temp.mkdir()
+    tools.mkdir()
+    fake_gh = tools / "gh"
+    fake_gh.write_text(FAKE_GH, encoding="utf-8")
+    fake_gh.chmod(0o755)
+    calls, output = tmp_path / "gh-calls.txt", tmp_path / "output.txt"
+    calls.touch()
+    env = {
+        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_RUN_ID": "77",
+        "GITHUB_REPOSITORY": "owner/repo",
+        "SHARDS_RESULT": shards_result,
+        "FAKE_GH_CALLS": str(calls),
+        "FAKE_GH_SUMMARIES": str(summaries),
+        "FAKE_GH_EXIT": str(gh_exit),
+    }
+    first = _run_script(_committed_script("unit-ubuntu", "Verify shard roll-up"), REPO_ROOT, env)
+    assert first.returncode == 0, first.stderr
+    assert output.read_text(encoding="utf-8") in ("skip=true\n", "skip=false\n")
+    skipped = output.read_text(encoding="utf-8") == "skip=true\n"
+    downloads = calls.read_text(encoding="utf-8").splitlines()
+    if skipped:
+        return RollUpJob(True, 0, downloads, first.stdout)
+    second = _run_script(_committed_script("unit-ubuntu", "Run unit tests"), REPO_ROOT, env)
+    return RollUpJob(False, second.returncode, downloads, first.stdout + second.stdout + second.stderr)
+
+
+def test_the_unit_test_step_of_the_roll_up_runs_unless_every_shard_was_skipped() -> None:
+    steps = {step.name: step for step in steps_of("test-unit.yml", "unit-ubuntu")}
+
+    assert list(steps) == ["Checkout repository", "Verify shard roll-up", "Run unit tests"]
+    assert "        id: rollup\n" in steps["Verify shard roll-up"].text
+    assert steps["Verify shard roll-up"].condition == "always()"
+    assert steps["Run unit tests"].condition == RUN_CONDITION
+
+
+@pytest.mark.parametrize("shards_result", ["failure", "cancelled", "skipped", "timed_out", ""])
+@pytest.mark.parametrize("skipped", [True, False])
+def test_the_roll_up_job_fails_for_every_matrix_result_but_success(
+    tmp_path: Path, shards_result: str, skipped: bool
+) -> None:
+    summaries = tmp_path / "summaries"
+    _write_valid_three_shard_dir(summaries, skipped=skipped)
+
+    job = _run_roll_up_job(tmp_path, summaries, shards_result)
+
+    assert (job.skipped_unit_tests, job.exit_code, job.downloads) == (False, 1, [])
+    assert "did not succeed" in job.log
+
+
+def test_the_roll_up_job_skips_its_unit_test_step_when_every_shard_was_skipped(tmp_path: Path) -> None:
+    summaries = tmp_path / "summaries"
+    _all_skipped(summaries)
+
+    job = _run_roll_up_job(tmp_path, summaries, "success")
+
+    assert (job.skipped_unit_tests, job.exit_code) == (True, 0)
+    assert len(job.downloads) == 1
+    assert job.downloads[0].startswith("run download 77 --repo owner/repo --pattern unit-shard-summary-* --dir ")
+
+
+def test_the_roll_up_job_passes_for_three_complete_shards(tmp_path: Path) -> None:
+    summaries = tmp_path / "summaries"
+    _write_valid_three_shard_dir(summaries)
+
+    job = _run_roll_up_job(tmp_path, summaries, "success")
+
+    assert (job.skipped_unit_tests, job.exit_code) == (False, 0)
+    assert "6 tests run (collected 6)" in job.log
+
+
+@pytest.mark.parametrize(
+    ("build", "gh_exit", "reason"),
+    [
+        pytest.param(_mixed, 0, "Mixed skipped", id="mixed"),
+        pytest.param(_two_skipped, 0, "missing=[3]", id="missing summary"),
+        pytest.param(_short_count, 0, "does not match collected_total", id="short count"),
+        pytest.param(_empty_shard, 0, "empty file list", id="empty shard"),
+        pytest.param(_collection_error, 0, "collection or reporting error", id="collection error"),
+        pytest.param(lambda root: root.mkdir(), 1, "could not be downloaded", id="failed download"),
+    ],
+)
+def test_the_roll_up_job_fails_without_complete_evidence(
+    tmp_path: Path, build: Callable[[Path], None], gh_exit: int, reason: str
+) -> None:
+    summaries = tmp_path / "summaries"
+    build(summaries)
+
+    job = _run_roll_up_job(tmp_path, summaries, "success", gh_exit)
+
+    assert (job.skipped_unit_tests, job.exit_code) == (False, 1)
+    assert reason in job.log
+
+
+def _run_summary_step(shard_root: Path, bookkeeping_skip: str) -> ShardSummary:
+    shutil.copytree(REPO_ROOT / "scripts", shard_root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    env = {"BOOKKEEPING_SKIP": bookkeeping_skip, "SHARD": "2", "SHARDS": "3"}
+    result = _run_script(_committed_script("unit-shard", SUMMARY_STEPS[0]), shard_root, env)
+    assert result.returncode == 0, result.stderr
+    upload = {step.name: step for step in steps_of("test-unit.yml", "unit-shard")}[SUMMARY_STEPS[1]]
+    assert "          path: unit-shard-summary/summary.json\n" in upload.text
+    return ShardSummary.from_json(json.loads((shard_root / "unit-shard-summary" / "summary.json").read_text("utf-8")))
+
+
+def test_the_summary_step_of_a_skipped_shard_writes_a_skipped_summary(tmp_path: Path) -> None:
+    assert _run_summary_step(tmp_path, "true") == ShardSummary(2, 3, True, 0, (), 0, 0, 0, 0, False)
+
+
+def test_the_summary_step_of_an_executed_shard_reads_the_files_of_the_unit_test_step(tmp_path: Path) -> None:
+    (tmp_path / "unit-collection.txt").write_text("a/test_a.py::test_1\nb/test_b.py::test_2\n", encoding="utf-8")
+    (tmp_path / "unit-shard-files.txt").write_text("b/test_b.py\n", encoding="utf-8")
+    _write_junit(tmp_path / "unit-report.xml", passed=1)
+
+    assert _run_summary_step(tmp_path, "false") == ShardSummary(2, 3, False, 2, ("b/test_b.py",), 1, 0, 0, 0, False)
+
+
+@pytest.mark.parametrize("bookkeeping_skip", ["false", ""])
+def test_the_summary_step_reports_an_error_when_the_unit_test_step_left_no_files(
+    tmp_path: Path, bookkeeping_skip: str
+) -> None:
+    summary = _run_summary_step(tmp_path, bookkeeping_skip)
+
+    assert (summary.skipped, summary.collection_error) == (False, True)

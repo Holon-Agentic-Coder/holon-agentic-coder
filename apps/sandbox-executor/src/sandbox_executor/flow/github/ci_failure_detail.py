@@ -85,10 +85,12 @@ def _red_shard_jobs(rollup_name: str, jobs: Sequence[Mapping[str, Any]]) -> list
     ]
 
 
-def _is_whole_matrix(shard_jobs: Sequence[Mapping[str, Any]]) -> bool:
+def _is_whole_judged_matrix(shards: Mapping[str, Sequence[Mapping[str, Any]]]) -> bool:
+    shard_jobs = [job for same_conclusion in shards.values() for job in same_conclusion]
     labels = [_SHARD_LABEL_PATTERN.search(str(job.get("name") or "")) for job in shard_jobs]
     numbered = [(int(label[1]), int(label[2])) for label in labels if label is not None]
-    return sorted(numbered) == [(number, len(shard_jobs)) for number in range(1, len(shard_jobs) + 1)]
+    whole_matrix = [(number, len(shard_jobs)) for number in range(1, len(shard_jobs) + 1)]
+    return shards.keys() <= _JUDGED_CONCLUSIONS and sorted(numbered) == whole_matrix
 
 
 def _job_failure_detail(name: str, jobs: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
@@ -101,8 +103,7 @@ def _job_failure_detail(name: str, jobs: Sequence[Mapping[str, Any]]) -> dict[st
     durations = [detail["duration_seconds"] for detail in details if detail["duration_seconds"] is not None]
     # why: fail safe: an unjudged shard, or a roll-up that broke by itself, needs more than a timing rerun
     allows_timing_rerun = (
-        shards.keys() <= _JUDGED_CONCLUSIONS
-        and _is_whole_matrix([job for judged in shards.values() for job in judged])
+        _is_whole_judged_matrix(shards)
         and set(failure_detail(name, rollup)["failed_steps"]) <= _ROLLUP_VERIFICATION_STEP_NAMES
     )
     return {

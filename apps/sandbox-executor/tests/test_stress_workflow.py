@@ -36,6 +36,7 @@ from tests.test_required_check_names import (
 from tests.test_unit_test_shard import collection_output, real_unit_test_files, unit_test_commands
 
 STRESS_WORKFLOW = "test-stress.yml"
+COMMITTED_WORKFLOW = (WORKFLOWS / STRESS_WORKFLOW).read_text(encoding="utf-8")
 SHARD_JOB = "workspace-survival-shard"
 ROLL_UP_JOB = "workspace-survival"
 SURVIVAL_STEP = "Run workspace-survival stress suite"
@@ -130,10 +131,6 @@ def _job_keys(text: str) -> list[str]:
     return re.findall(r"^  ([\w-]+):$", jobs_block, flags=re.MULTILINE)
 
 
-def _committed_workflow() -> str:
-    return (WORKFLOWS / STRESS_WORKFLOW).read_text(encoding="utf-8")
-
-
 def _steps_by_name(text: str, job_key: str) -> dict[str, Step]:
     return {step.name: step for step in split_steps(text, job_key)}
 
@@ -200,7 +197,8 @@ def validate_stress_workflow(text: str) -> None:
 
 
 def test_stress_workflow_runs_the_shards_and_the_canary_guard_in_parallel_before_the_roll_up() -> None:
-    validate_stress_workflow(_committed_workflow())
+    assert _job_keys(COMMITTED_WORKFLOW) == ["workspace-survival-shard", "hermetic-canary-guard", "workspace-survival"]
+    validate_stress_workflow(COMMITTED_WORKFLOW)
 
 
 def test_old_single_job_stress_workflow_fails_validation() -> None:
@@ -215,7 +213,7 @@ def _replaced(text: str, old: str, new: str) -> str:
 
 def test_serialized_stress_workflow_with_needs_fails_validation() -> None:
     header = "  hermetic-canary-guard:\n    name: Hermetic canary guard\n"
-    serialized = _replaced(_committed_workflow(), header, f"{header}    needs: {SHARD_JOB}\n")
+    serialized = _replaced(COMMITTED_WORKFLOW, header, f"{header}    needs: {SHARD_JOB}\n")
     with pytest.raises(AssertionError, match="without needs"):
         validate_stress_workflow(serialized)
 
@@ -235,7 +233,7 @@ def _shard_split_arguments(text: str) -> list[list[str]]:
 def test_the_committed_shard_arguments_put_every_test_file_in_exactly_one_shard() -> None:
     files = real_unit_test_files()
     printed: list[str] = []
-    for arguments in _shard_split_arguments(_committed_workflow()):
+    for arguments in _shard_split_arguments(COMMITTED_WORKFLOW):
         completed = subprocess.run(
             [sys.executable, *arguments],
             cwd=REPO_ROOT,
@@ -253,9 +251,7 @@ def test_the_committed_shard_arguments_put_every_test_file_in_exactly_one_shard(
 
 
 def test_the_survival_shards_collect_with_the_command_of_the_unit_shards() -> None:
-    collect = [
-        line.partition(" > ")[0] for line in _survival_commands(_committed_workflow()) if "--collect-only" in line
-    ]
+    collect = [line.partition(" > ")[0] for line in _survival_commands(COMMITTED_WORKFLOW) if "--collect-only" in line]
 
     assert collect == [
         line.partition(" > ")[0] for line in unit_test_commands("unit-shard") if "--collect-only" in line
@@ -279,7 +275,8 @@ def validate_shard_count(text: str) -> None:
 
 
 def test_every_shard_count_of_the_workflow_is_the_ubuntu_shard_count() -> None:
-    validate_shard_count(_committed_workflow())
+    validate_shard_count(COMMITTED_WORKFLOW)
+    assert "--expected-shards" not in COMMITTED_WORKFLOW
 
 
 @pytest.mark.parametrize(
@@ -296,14 +293,13 @@ def test_every_shard_count_of_the_workflow_is_the_ubuntu_shard_count() -> None:
 )
 def test_one_other_shard_count_in_the_workflow_fails_validation(old: str, new: str) -> None:
     with pytest.raises(AssertionError):
-        validate_shard_count(_replaced(_committed_workflow(), old, new))
+        validate_shard_count(_replaced(COMMITTED_WORKFLOW, old, new))
 
 
 def test_the_survival_step_runs_the_survival_test_itself_on_the_files_of_the_shard() -> None:
-    workflow = _committed_workflow()
-    step = _steps_by_name(workflow, SHARD_JOB)[SURVIVAL_STEP].text
+    step = _steps_by_name(COMMITTED_WORKFLOW, SHARD_JOB)[SURVIVAL_STEP].text
 
-    assert _survival_commands(workflow) == [
+    assert _survival_commands(COMMITTED_WORKFLOW) == [
         "uv sync --locked",
         f'uv run pytest --collect-only -q -m "{UNIT_MARKER_EXPRESSION}" > survival-collection.txt',
         'python3 scripts/unit_test_shard.py --shard "${{ matrix.shard }}" --shards "${{ matrix.shards }}"'
@@ -313,7 +309,7 @@ def test_the_survival_step_runs_the_survival_test_itself_on_the_files_of_the_sha
     assert f"          {SURVIVAL_SHARD_FILES_VAR}: ${{{{ github.workspace }}}}/survival-shard-files.txt\n" in step
     assert f"          {SURVIVAL_CHILD_JUNIT_VAR}: ${{{{ github.workspace }}}}/survival-child-report.xml\n" in step
     for copied_test_code in ("HOLON_STRESS_CHILD", "git clone", "rev-parse"):
-        assert copied_test_code not in workflow
+        assert copied_test_code not in COMMITTED_WORKFLOW
 
 
 OUTCOME_COUNTERS = {"skipped": "skipped", "failure": "failures"}
@@ -331,7 +327,7 @@ def _run_guard(directory: Path, outcomes: Mapping[str, str]) -> subprocess.Compl
     return subprocess.run(
         [sys.executable, "-"],
         cwd=directory,
-        input=_guard_script(_committed_workflow(), SHARD_JOB),
+        input=_guard_script(COMMITTED_WORKFLOW, SHARD_JOB),
         capture_output=True,
         text=True,
         check=False,
@@ -370,7 +366,7 @@ def test_the_guard_fails_without_a_pass_of_one_expected_test(
 
 def test_the_roll_up_job_only_verifies_the_shard_summaries() -> None:
     script = committed_script(STRESS_WORKFLOW, ROLL_UP_JOB, "Verify shard roll-up")
-    steps = split_steps(_committed_workflow(), ROLL_UP_JOB)
+    steps = split_steps(COMMITTED_WORKFLOW, ROLL_UP_JOB)
 
     assert [(step.name, step.condition) for step in steps] == [
         ("Checkout repository", ""),

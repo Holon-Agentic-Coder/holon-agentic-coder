@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -257,13 +258,69 @@ def test_multi_file_resolver_removes_a_new_shared_file_and_lands_the_separate_fi
     assert by_id["FIND-2"].disposition == "open"
 
 
+@pytest.mark.parametrize("separate_path", ["src/b.py", "src/c.py"], ids=["named_by_a_fix", "named_by_no_fix"])
 @pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
-def test_multi_file_resolver_stops_when_a_new_shared_file_may_be_a_rename(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool
+def test_multi_file_resolver_lands_an_unrelated_deletion_beside_a_new_shared_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool, separate_path: str
+) -> None:
+    repo, base = _init_repo(tmp_path, monkeypatch)
+    (repo / "src" / "b.py").unlink()
+    (repo / "src" / "c.py").write_text("merged = 'from b'\n", encoding="utf-8")
+    (repo / "src" / "new.py").write_text("def shared() -> None:\n    return None\n", encoding="utf-8")
+    if staged:
+        checked_git(repo, "add", "-A", "src")
+    separate = replace(_SEPARATE_FIX, path=separate_path)
+
+    updated, head, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        _BRANCH,
+        1,
+        (*_pair("src/new.py", "src/new.py"), separate),
+        CommitOptions(pre_resolver_head=base),
+        callbacks=_callbacks(),
+    )
+
+    assert err is None and lint_ok and tests_ok and head != base
+    changed = checked_git(repo, "diff", "--name-status", "--no-renames", base, head).split()
+    assert changed == ["D", "src/b.py", "A", "src/c.py"]
+    assert not (repo / "src" / "new.py").exists()
+    assert checked_git(repo, "status", "--porcelain") == ""
+    by_id = {d.id: d for d in updated}
+    assert by_id["FIND-3"].commit_sha == head
+    assert by_id["FIND-1"].disposition == by_id["FIND-2"].disposition == "open"
+
+
+def test_multi_file_resolver_restores_a_shared_file_renamed_to_another_shared_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo, base = _init_repo(tmp_path, monkeypatch)
     (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
     (repo / "src" / "a.py").rename(repo / "src" / "new.py")
+
+    _updated, head, _lint_ok, _tests_ok, err = _commit_resolution(
+        str(repo),
+        _BRANCH,
+        1,
+        (*_pair("src/a.py", "src/a.py"), *_pair("src/new.py", "src/new.py"), _SEPARATE_FIX),
+        CommitOptions(pre_resolver_head=base),
+        callbacks=_callbacks(),
+    )
+
+    assert err is None
+    assert checked_git(repo, "diff", "--name-only", base, head) == "src/b.py"
+    assert (repo / "src" / "a.py").read_text(encoding="utf-8") == "a = 1\n"
+    assert not (repo / "src" / "new.py").exists()
+
+
+@pytest.mark.parametrize("half_edit", ["", "half = True\n"], ids=["exact", "edited"])
+@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
+def test_multi_file_resolver_stops_when_a_new_shared_file_is_a_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: bool, half_edit: str
+) -> None:
+    repo, base = _init_repo(tmp_path, monkeypatch)
+    (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
+    (repo / "src" / "a.py").rename(repo / "src" / "new.py")
+    (repo / "src" / "new.py").write_text(f"a = 1\n{half_edit}", encoding="utf-8")
     if staged:
         checked_git(repo, "add", "src/a.py", "src/new.py")
 
@@ -278,7 +335,7 @@ def test_multi_file_resolver_stops_when_a_new_shared_file_may_be_a_rename(
 
     assert err is not None and "isolation failed" in err and "src/new.py" in err and "src/a.py" in err
     assert head == base == checked_git(repo, "rev-parse", "HEAD")
-    assert (repo / "src" / "new.py").read_text(encoding="utf-8") == "a = 1\n"
+    assert (repo / "src" / "new.py").read_text(encoding="utf-8") == f"a = 1\n{half_edit}"
 
 
 @pytest.mark.parametrize("committed", [False, True], ids=["uncommitted", "committed"])

@@ -551,7 +551,7 @@ def test_incomplete_failing_ids_not_accepted_or_mislabeled_as_preexisting() -> N
     assert _failure_drop_detail(verdict, base_ids) != _ALREADY_FAILING_REASON
 
 
-def test_verify_and_isolate_combined_skips_buildup_for_full_suite_initial_verdict(
+def test_verify_and_isolate_combined_buildup_drops_patch_that_fails_outside_selection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     files = {
@@ -569,10 +569,12 @@ def test_verify_and_isolate_combined_skips_buildup_for_full_suite_initial_verdic
     combined = _ConsolidatedTreeVerdict(True, False, "targeted tests", incomplete_tail)
     ctx = _try_context(repo, base_sha, lambda _wt, _extra: combined, initial)
     baseline = _BaseBaseline(snapshot=base_snapshot, fixed_files=("tests/test_mod1.py",))
+    buildup_entries = _record_buildup_entries(monkeypatch)
     sha, keys, drops, err, verdict = _verify_and_isolate_combined(
         ctx, [("k1", patch_text)], [], baseline, {"tests/test_unselected.py::test_unselected"}
     )
 
+    assert buildup_entries == [("k1",)]
     assert sha == base_sha
     assert keys == ()
     assert verdict is None

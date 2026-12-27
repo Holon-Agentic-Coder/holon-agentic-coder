@@ -14,6 +14,8 @@ from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition
 from sandbox_executor.touch_set import normalise_touch_path
 
 PARTIAL_ISOLATION_REASON_PREFIX = "mixed applied and open"
+# why: a renamed file that also holds a half edit can fall below the 50 percent that git uses by default.
+_RENAME_SIMILARITY = "--find-renames=30%"
 
 
 def _shared_applied_open_paths(dispositions: Sequence[FindingDisposition]) -> tuple[str, ...]:
@@ -48,19 +50,32 @@ def _has_uncommitted_edit(repo_dir: str, rel_path: str, run_cmd: RunCmd) -> bool
     return res.returncode == 0 and bool((res.stdout or "").strip())
 
 
-def _possible_rename_error(repo_dir: str, shared: Sequence[str], run_cmd: RunCmd) -> str | None:
-    cmd = ["git", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"]
-    res = run_cmd(cmd, cwd=repo_dir, check=False)
-    if res.returncode != 0:
-        return status_failure_detail(res, "git status failed")
-    entries = [(token[:2], token[3:]) for token in (res.stdout or "").split("\0") if len(token) > 3]
-    deleted = {path for status, path in entries if "D" in status and "A" not in status and not is_ledger_path(path)}
-    added = {path for status, path in entries if status == "??" or "A" in status}
-    new_shared = sorted((added & set(shared)) - deleted)
-    if not new_shared or not deleted:
+def _shared_rename_error(repo_dir: str, shared: Sequence[str], run_cmd: RunCmd) -> str | None:
+    untracked_cmd = ["git", "ls-files", "--others", "--exclude-standard", "-z", "--", *shared]
+    untracked_res = run_cmd(untracked_cmd, cwd=repo_dir, check=False)
+    if untracked_res.returncode != 0:
+        return status_failure_detail(untracked_res, "git ls-files failed")
+    untracked = [path for path in (untracked_res.stdout or "").split("\0") if path]
+    if untracked:
+        # why: git pairs a deleted file only with a new file that the index knows.
+        add_res = run_cmd(["git", "add", "--intent-to-add", "--", *untracked], cwd=repo_dir, check=False)
+        if add_res.returncode != 0:
+            return status_failure_detail(add_res, "git add failed")
+    diff_cmd = ["git", "diff", "--name-status", "-z", _RENAME_SIMILARITY, "--diff-filter=RC", "HEAD"]
+    diff_res = run_cmd(diff_cmd, cwd=repo_dir, check=False)
+    if diff_res.returncode != 0:
+        return status_failure_detail(diff_res, "git diff failed")
+    tokens = (diff_res.stdout or "").split("\0")
+    # why: a shared source is restored by the clean-up and a ledger source never enters the commit.
+    renames = [
+        f"{source} -> {target}"
+        for source, target in zip(tokens[1::3], tokens[2::3], strict=False)
+        if target in shared and source not in shared and not is_ledger_path(source)
+    ]
+    if not renames:
         return None
     # why: removing a renamed file without its old path would commit the deletion of the old file.
-    return f"new shared file(s) {', '.join(new_shared)} may be a rename of deleted file(s) {', '.join(sorted(deleted))}"
+    return f"shared file(s) created by a rename: {', '.join(renames)}"
 
 
 def _downgrade_paths(
@@ -129,7 +144,7 @@ def _isolate_multi_file_shared(
     if inseparable:
         reason = f"{PARTIAL_ISOLATION_REASON_PREFIX} edits on shared file(s): {', '.join(inseparable)}"
         updated = _downgrade_paths(dispositions, set(inseparable), reason)
-    err = _possible_rename_error(repo_dir, shared, run_cmd)
+    err = _shared_rename_error(repo_dir, shared, run_cmd)
     if err is None:
         err = discard_uncommitted_changes(repo_dir, "HEAD", run_cmd, paths=shared)
     if err is not None:

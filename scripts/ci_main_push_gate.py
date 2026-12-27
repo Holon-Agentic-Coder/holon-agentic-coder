@@ -178,10 +178,7 @@ def _classify_shard_kinds(resolved: list[dict[str, object]], where: str) -> str 
         return GATE_SKIPPED
     if UNVERIFIED in kinds:
         return Decision(False, RULE_HEAD_JOB_UNVERIFIED, f"unverified shard in {where}")
-    failed = next(
-        (entry for entry, kind in zip(resolved, kinds, strict=True) if kind not in (REAL_SUCCESS, GATE_SKIPPED)),
-        None,
-    )
+    failed = next((entry for entry in resolved if classify_job(entry) not in (REAL_SUCCESS, GATE_SKIPPED)), None)
     if failed is not None:
         return Decision(False, RULE_HEAD_JOB_NOT_SUCCESSFUL, f"{failed.get('conclusion') or 'unknown'} in {where}")
     return Decision(False, RULE_HEAD_SKIP_UNPROVEN, f"mixed skipped and executed shards in {where}")

@@ -7,10 +7,11 @@ from collections.abc import Callable
 from dataclasses import replace
 from email.message import Message
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
-from scripts import ci_main_push_gate
+from scripts import ci_bookkeeping_chain, ci_main_push_gate
 from scripts.ci_bookkeeping_api import GateContext
 from scripts.ci_bookkeeping_chain import Decision
 from scripts.ci_bookkeeping_gate import (
@@ -553,7 +554,53 @@ def test_main_runs_in_full_when_the_token_may_not_read_pull_requests(
     assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=false\n"
 
 
-def test_the_module_keeps_python_39_syntax() -> None:
-    source = Path(ci_main_push_gate.__file__).read_text(encoding="utf-8")
+def unit_shards(*overrides: dict[str, object]) -> list[dict[str, object]]:
+    return [
+        job(f"unit-shard (ubuntu-latest, shard {index} of 3)", **{"marker": FULL_RUN_DONE, **changed})
+        for index, changed in enumerate(overrides, start=1)
+    ]
 
-    ast.parse(source, filename=ci_main_push_gate.__file__, feature_version=(3, 9))
+
+@pytest.mark.parametrize(
+    ("shards", "rule"),
+    [
+        pytest.param([{"marker": FULL_RUN_SKIPPED}] * 3, "main-push-head-skip-unproven", id="all skipped"),
+        pytest.param([{}, {}, {"marker": FULL_RUN_SKIPPED}], "main-push-head-skip-unproven", id="one skipped"),
+        pytest.param([{}, {}], "main-push-head-job-missing", id="one missing"),
+        pytest.param([{}, {}, {"conclusion": "failure"}], "main-push-head-job-not-successful", id="one failed"),
+        pytest.param([{}, {}, {"conclusion": "cancelled"}], "main-push-head-job-not-successful", id="one cancelled"),
+    ],
+)
+def test_a_green_roll_up_never_hides_a_shard_without_a_real_success(shards: list[dict[str, object]], rule: str) -> None:
+    fake = merged_scene(job(marker=FULL_RUN_DONE), *unit_shards(*shards))
+
+    decision = safe_decide(push_context(), fake.client)
+
+    assert (decision.skip, decision.rule) == (False, rule)
+
+
+def test_a_green_roll_up_over_three_real_shard_successes_skips() -> None:
+    fake = merged_scene(job(), *unit_shards({}, {}, {}))
+
+    assert safe_decide(push_context(), fake.client).rule == "main-push-tested-tree"
+
+
+def strict_zip_lines(source: str) -> list[int]:
+    tree = ast.parse(source, feature_version=(3, 9))
+    return [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "zip"
+        and any(keyword.arg == "strict" for keyword in node.keywords)
+    ]
+
+
+@pytest.mark.parametrize("module", [ci_main_push_gate, ci_bookkeeping_chain], ids=lambda module: module.__name__)
+def test_the_module_keeps_python_39_syntax_and_calls(module: ModuleType) -> None:
+    assert strict_zip_lines(Path(str(module.__file__)).read_text(encoding="utf-8")) == []
+
+
+def test_the_python_39_check_finds_a_strict_zip() -> None:
+    assert strict_zip_lines("pairs = zip((1,), (2,))\nstrict = list(zip((1,), (2,), strict=True))\n") == [2]

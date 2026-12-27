@@ -896,3 +896,33 @@ def test_sharded_find_real_success_requires_evidence_from_every_shard(shard_job:
     )
     walked = find_real_success(skipped_then_real.client, query(SHA_B, job_name=shard_job, os_name="shard 2 of 3"))
     assert (walked.real_sha, walked.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
+
+
+@pytest.mark.parametrize(
+    ("third", "rule"),
+    [
+        pytest.param({"conclusion": "failure"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="failed"),
+        pytest.param({"conclusion": "cancelled"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="cancelled"),
+        pytest.param({"marker": None}, RULE_PREVIOUS_RUN_UNVERIFIED, id="no marker step"),
+    ],
+)
+def test_one_shard_without_a_real_success_proves_nothing(third: dict[str, object], rule: str) -> None:
+    shards = [
+        *_ubuntu_shard_jobs("unit-shard", (FULL_RUN_DONE, FULL_RUN_DONE, FULL_RUN_DONE))[:2],
+        job("unit-shard (ubuntu-latest, shard 3 of 3)", **{"marker": FULL_RUN_DONE, **third}),
+    ]
+    fake = FakeGitHub().add_run(49, SHA_B, *shards)
+
+    found = find_real_success(fake.client, query(SHA_B, job_name="unit-shard", os_name="shard 1 of 3"))
+
+    assert (found.real_sha, found.rule) == (None, rule)
+
+
+def test_evidence_of_three_shards_never_serves_a_four_shard_query() -> None:
+    fake = FakeGitHub().add_run(
+        49, SHA_B, *_ubuntu_shard_jobs("unit-shard", (FULL_RUN_DONE, FULL_RUN_DONE, FULL_RUN_DONE))
+    )
+
+    found = find_real_success(fake.client, query(SHA_B, job_name="unit-shard", os_name="shard 1 of 4"))
+
+    assert (found.real_sha, found.rule) == (None, RULE_PREVIOUS_RUN_MISSING)

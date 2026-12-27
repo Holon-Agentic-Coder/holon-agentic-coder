@@ -515,3 +515,41 @@ def test_two_carried_ci_groups_have_numbered_ids_and_settle_separately(
     assert outcome is not None and outcome.pushed
     assert [d.id for d in state.all_dispositions if d.disposition == "applied"] == ["FIND-CI-001-RUN"]
     assert state.carried_rows == [carried["FIND-CI-001-2-RUN"]]
+
+
+@pytest.mark.parametrize(
+    ("order", "landed", "later"),
+    [
+        (("F1", "F2", "F3", "F4", "F5", "F6"), {"F3", "F4", "F5"}, "F6"),
+        (("F6", "F5", "F1", "F2", "F3", "F4"), {"F3", "F4", "F6"}, "F5"),
+    ],
+    ids=["breakers_first", "joint_import_error_first"],
+)
+def test_two_breakers_and_a_joint_import_error_drop_only_their_own_patches_in_any_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: tuple[str, ...], landed: set[str], later: str
+) -> None:
+    files = {
+        **_BULK_FILES,
+        "tests/test_bulk.py": _BULK_FILES["tests/test_bulk.py"].replace("range(20)", "range(2)"),
+        "five.py": "V = 1\n",
+        "six.py": "V = 1\n",
+        "tests/test_sum.py": (
+            "import five\nimport six\n\n"
+            "if five.V + six.V > 3:\n"
+            '    raise ImportError("five and six do not fit together")\n\n'
+            "def test_sum():\n    assert five.V + six.V <= 3\n"
+        ),
+    }
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, files)
+    all_edits = {**_BULK_EDITS, "F5": ("five.py", "V = 2\n"), "F6": ("six.py", "V = 2\n")}
+    edits = {fid: all_edits[fid] for fid in order}
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [(fid, rel) for fid, (rel, _content) in edits.items()])
+
+    assert outcome.pushed is True and outcome.error is None
+    _assert_only_edits_landed(repo, edits, landed)
+    drops = _single_drop_by_finding(coord)
+    assert set(drops) == {"F1", "F2", later}
+    _assert_bulk_breakers_named_with_own_test(drops)
+    assert "tests/test_sum.py" in drops[later].detail
+    assert "five and six do not fit together" in drops[later].detail

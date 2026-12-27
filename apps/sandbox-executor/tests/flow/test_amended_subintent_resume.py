@@ -322,6 +322,10 @@ def _resume_outcome(flow: AmendedFlow, case: _DryRunCase, dry_run: bool) -> tupl
 
 @pytest.mark.parametrize("name", list(_DRY_RUN_CASES))
 def test_dry_run_writes_nothing(executed: AmendedFlow, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    monkeypatch.setattr(
+        "sandbox_executor.flow.github.merge.gh_runner",
+        lambda *_a, **_kw: lambda args, _cwd: subprocess.CompletedProcess(["gh", *args], 0, "[]", ""),
+    )
     case = _DRY_RUN_CASES[name]
     case.prepare(executed, monkeypatch)
     if case.codemod_gate:

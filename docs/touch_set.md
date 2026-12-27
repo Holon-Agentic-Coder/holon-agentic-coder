@@ -297,6 +297,22 @@ commit has left behind is dropped. A record written before the `kind` mark exist
   `required_files` or `scope_expansion` keeps the requested or checkpointed resume stage, so a flow halted in Stage 4
   resumes in Stage 4 with the same intent id, plan and execution; any other amendment rewinds to planning. A failed
   commit or push of the amendment row refuses the resume before any stage runs and names the cause.
+- When `--amend-intent` adds a file to `scope` and keeps the plan branch (both in a flow that was never split and in the
+  parent plan of a split flow, also when no sub-intent planned or widened the file), the plan touch set takes it over so
+  Stage 5 accepts it. Before the amendment row is committed, the widened touch set is admitted under `admission_lock`
+  with `decide_admission` (without `record_admission`, so the checkpoint is not written) using the current command's
+  `--dry-run` and `--allow-overlap` switches rather than stored checkpoint flags, and recorded in the host widening
+  store (`~/.holon/flow-trust`). Files also named in `out_of_scope` or `reserved`,
+  `holon-config/hygiene/module_budgets.json` without `module_budget_change`, whole-tree ratchet or gate files, directory
+  entries and glob patterns are never taken over and each is named with its reason in command output; an unreadable
+  ratchet list ends the command non-zero. A refused admission (naming the file and holder), an unwritable host record or
+  a failed amendment row commit rolls back any host widening, leaves no amendment row recorded as succeeded, leaves the
+  checkpoint unchanged and leaves the file refused by Stage 5. A later `--amend-intent` that removes the file from
+  `scope` or names it in `out_of_scope` or `reserved` withdraws only the `"amendment"`-origin host entry so Stage 5
+  refuses it again, while entries from the plan itself, review or execution widenings, legacy host records and
+  `flow/stages/parent_takeover.py` stay admitted. Not covered: an amendment that only lifts an exclusion or adds
+  `module_budget_change` for a file already in `scope`, and an amendment that plans anew on a new plan branch. A
+  `--dry-run` writes no host record, ledger row or checkpoint.
 - A new intent for a work item that already has an unfinished intent sharing a scope path is refused in Stage 1. The
   refusal leads with the supported path, amending the intent and resuming the unfinished flow from its checkpoint with
   `--amend-intent`, states that a fresh intent for unfinished work is refused, and names the unfinished intent. A

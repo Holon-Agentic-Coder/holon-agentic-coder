@@ -96,7 +96,7 @@ def test_a_failed_reviewer_returns_no_verdict() -> None:
     ]
 
 
-def test_a_pushed_resolution_stamps_every_applied_fix_with_the_pushed_head() -> None:
+def test_a_pushed_resolution_stamps_only_applied_fixes_that_lack_a_commit() -> None:
     outcome = SimpleNamespace(
         dispositions=[
             nit_outcome("applied"),
@@ -109,7 +109,7 @@ def test_a_pushed_resolution_stamps_every_applied_fix_with_the_pushed_head() -> 
 
     transition = _apply_resolver_outcome(_ReviewLoopState(1, 1, 1, 1), outcome, [], "before")
 
-    assert [d.commit_sha for d in transition.to_record] == ["pushed", "pushed"]
+    assert [d.commit_sha for d in transition.to_record] == ["pushed", "own"]
     assert [d.commit_sha for d in transition.rejected_now] == [None]
 
 

@@ -40,6 +40,7 @@ class ScriptedAgents:
     def __init__(self) -> None:
         self.quota_spent_at: tuple[int, ...] = ()
         self.objecting = True
+        self.objects_only_at_first = False
         self.answer = LEFT_OPEN
         self.reviews = 0
         self.fixes = 0
@@ -62,9 +63,10 @@ class ScriptedAgents:
             failed = serialize_review_outcome(spent, ConsensusVerdict.FAILED)
             result_file.write_text(json.dumps(failed), encoding="utf-8")
             return 0
-        first = objecting_reviewer(1) if self.objecting else clean_reviewer(1, runner, model)
+        objecting = self.objecting and not (self.objects_only_at_first and self.reviews > 1)
+        first = objecting_reviewer(1) if objecting else clean_reviewer(1, runner, model)
         reviewers = [first, *(clean_reviewer(index, runner, model) for index in (2, 3))]
-        verdict = ConsensusVerdict.CHANGES_REQUESTED if self.objecting else ConsensusVerdict.APPROVED
+        verdict = ConsensusVerdict.CHANGES_REQUESTED if objecting else ConsensusVerdict.APPROVED
         result_file.write_text(json.dumps(serialize_review_outcome(reviewers, verdict)), encoding="utf-8")
         return 0
 
@@ -97,6 +99,10 @@ class ResumedReview:
     def saved(self) -> list[str]:
         context = json.loads(self.flow.repo.checkpoint.read_bytes())["context"]
         return [finding["summary"] for finding in context["carried_review_findings"]]
+
+    def logged(self, text: str) -> bool:
+        context = json.loads(self.flow.repo.checkpoint.read_bytes())["context"]
+        return any(text in line for line in context["logs"])
 
     def published(self) -> str:
         branch = _git(self.flow.host, "rev-parse", "--abbrev-ref", "HEAD")
@@ -163,6 +169,7 @@ def halt_on_a_refused_push_before_every_model_is_out_of_quota(
     review.agents.quota_spent_at = tuple(range(2, 30))
     status = review.run(FIXED, objecting=True, iterations=3)
     assert review.agents.reviews == 3
+    assert review.logged("blocked at iteration 2: 1 finding(s) without a resolver outcome")
     hook.unlink()
     review.agents.quota_spent_at = ()
     return status
@@ -248,11 +255,39 @@ def test_no_review_approves_a_fix_that_is_not_on_origin(
     assert review.saved() == []
 
 
+UNREADABLE = {
+    "refused": host_remote.HostRemoteError("fetch", "branch", "origin", "no answer"),
+    "timed-out": TimeoutError("git fetch ran for 300 s"),
+}
+
+
+@pytest.mark.parametrize("failure", list(UNREADABLE.values()), ids=list(UNREADABLE))
+def test_a_healthy_review_outlives_one_failed_read_of_origin(
+    review: ResumedReview, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    failures = [failure]
+
+    def unreadable_once(*args: Any) -> None:
+        if failures:
+            raise failures.pop()
+        host_remote.fetch_base(*args)
+
+    monkeypatch.setattr(published_answers, "fetch_base", unreadable_once)
+    review.agents.objects_only_at_first = True
+
+    assert review.run(FIXED, objecting=True, iterations=4) == "approved"
+
+    assert failures == []
+    assert "fixed" in review.published()
+    assert review.saved() == []
+
+
+@pytest.mark.parametrize("failure", list(UNREADABLE.values()), ids=list(UNREADABLE))
 def test_a_published_fix_waits_for_a_read_of_origin_and_is_not_asked_for_again(
-    review: ResumedReview, monkeypatch: pytest.MonkeyPatch
+    review: ResumedReview, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
     def unreadable(*_args: Any) -> None:
-        raise host_remote.HostRemoteError("fetch", "branch", "origin", "no answer")
+        raise failure
 
     with monkeypatch.context() as offline:
         offline.setattr(published_answers, "fetch_base", unreadable)

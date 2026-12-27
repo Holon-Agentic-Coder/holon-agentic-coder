@@ -322,7 +322,8 @@ def _run_resolver_pass(
     lookup = _build_action_id_lookup(resolver_input.findings, resolver_input.action_ids)
     resolved_input = dataclasses.replace(resolver_input, action_ids=lookup)
     if run_resolver_fn is None:
-        return _dispatch_review_resolver(context, target, iteration, resolved_input)
+        outcome = _dispatch_review_resolver(context, target, iteration, resolved_input)
+        return dataclasses.replace(outcome, dispositions=landed_dispositions(outcome))
     try:
         raw = run_resolver_fn(
             target=target,

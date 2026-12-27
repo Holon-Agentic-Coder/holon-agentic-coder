@@ -18,7 +18,11 @@ def _commits_on_origin(context: FlowContext, commits: Iterable[str]) -> frozense
     branch, repo_dir = ledger_commit._ledger_branch(context), context.target_worktree
     if branch is None or not Path(repo_dir, ".git").exists():
         return None
-    if error := remote_error(fetch_base, repo_dir, branch):
+    try:
+        error = remote_error(fetch_base, repo_dir, branch)
+    except TimeoutError as exc:
+        error = str(exc) or "the read timed out"
+    if error:
         ledger_commit._warn(context, f"origin was not read, so no fix counts as landed for now: {error}")
         return frozenset()
     published = f"refs/remotes/origin/{branch}"

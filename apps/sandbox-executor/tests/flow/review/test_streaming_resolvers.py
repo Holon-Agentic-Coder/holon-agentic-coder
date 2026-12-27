@@ -501,7 +501,7 @@ def test_parallel_worktree_resolvers_land_in_one_verified_atomic_commit(tmp_path
     assert settled["pending"] == 0 and resolved == (HYGIENE, UNIT) and unseen == ()
     message = run_git(["log", "-1", "--format=%B", outcome.head_sha], cwd=str(repo)).stdout
     assert "Action-Origin: pr_review" in message and "Review-Iteration: 1" in message
-    assert "Review-Finding-Ids: FIND-CI-001-RUN" in message
+    assert "Review-Finding-Ids: FIND-CI-001-RUN, FIND-CI-001-2-RUN" in message.splitlines()
     assert "Review-Severity: important" in message
 
 

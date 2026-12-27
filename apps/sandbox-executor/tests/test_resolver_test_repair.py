@@ -9,7 +9,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import resolver_test_failure, review_loop, review_loop_test_repair
+from sandbox_executor.entrypoint import (
+    resolver_test_failure,
+    review_loop,
+    review_loop_resolver,
+    review_loop_test_repair,
+)
 from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError
 from sandbox_executor.entrypoint.review_loop_test_repair import MAX_TEST_REPAIR_TURNS
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
@@ -169,6 +174,33 @@ def test_no_repair_turn_starts_once_the_review_iteration_budget_is_used_up(
     assert outcome["exit_code"] == 1
     assert FAILING in outcome["error"]
     assert ("not started: review stage budget of 100 s exceeded" in outcome["error"]) == (turns_taken < 3)
+    resolver.assert_nothing_committed()
+
+
+def test_a_running_repair_turn_is_stopped_when_the_review_iteration_budget_ends(
+    resolver: Resolver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [0.0]
+
+    class SlowRunner:
+        def build_command(self, _prompt: str, _model: str) -> list[str]:
+            now[0] = 100.0
+            return ["sleep", "5"]
+
+    def slow(repo: Path) -> list[dict[str, Any]]:
+        review_loop_resolver.run_budgeted_turn(str(repo), "fake-agent", "fake-model", "prompt")
+        return [APPLIED]
+
+    monkeypatch.delenv("HOLON_STAGE_BUDGET_SECONDS", raising=False)
+    monkeypatch.setenv("HOLON_STAGE_BUDGET_REVIEW_ITERATION_MINUTES", str(100 / 60))
+    monkeypatch.setattr(review_loop_test_repair, "_clock", lambda: now[0])
+    monkeypatch.setattr(review_loop_resolver, "get_runner", lambda *_args, **_options: SlowRunner())
+
+    outcome = resolver.run(edits("breaks\n"), slow)
+
+    assert "Repair turn 1 failed: " in outcome["error"]
+    assert "stage budget of 100 s exceeded" in outcome["error"]
+    assert FAILING in outcome["error"]
     resolver.assert_nothing_committed()
 
 

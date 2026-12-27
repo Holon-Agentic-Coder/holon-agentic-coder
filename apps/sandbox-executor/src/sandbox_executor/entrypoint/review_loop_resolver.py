@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.agent_runner import get_runner
-from sandbox_executor.budgets import load_budgets
+from sandbox_executor.budgets import _ACTIVE_STAGE_TIMER, load_budgets
 from sandbox_executor.entrypoint.rejected_attempt import load_rejected_attempt, read_saved_patch
 from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
 from sandbox_executor.entrypoint.resolver_turn_failure import (
@@ -104,6 +104,7 @@ def run_budgeted_turn(repo_dir: str, agent_name: str, model_name: str, prompt: s
             cwd=repo_dir,
             turn_budgets=turn_budgets,
             watch_tree=repo_dir,
+            stage_timer=_ACTIVE_STAGE_TIMER.get(),
             **delivery.run_turn_kwargs,
         )
         started = _clock()

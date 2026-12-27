@@ -285,6 +285,7 @@ def test_a_waiting_draft_withdraws_the_ready_comment_of_an_earlier_head(
     assert (exit_code, state["status"]) == (4, "awaiting_independent_check")
     assert "<!-- holon-pr-ready-superseded:0ld0000 -->" in gh.pr_comments[0]["body"]
     assert "ready_withdrawal_error" not in state
+    assert gh.mutations == []
 
 
 def test_a_waiting_draft_records_a_ready_comment_it_could_not_withdraw(

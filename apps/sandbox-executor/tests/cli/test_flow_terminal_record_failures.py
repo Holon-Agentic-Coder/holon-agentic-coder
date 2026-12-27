@@ -80,6 +80,21 @@ def test_a_failed_section_write_is_not_dropped_by_any_way_of_recording(
     assert "the issue body edit failed" in str(state.get("stale_tick_error", state["cause"]))
 
 
+def test_a_failed_pull_request_url_read_is_named_on_the_unverified_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unread = frozenset({normalised_criterion("Add `src/missing.py`")})
+    monkeypatch.setattr(acceptance_mod, "issue_attestations", lambda *_args: (frozenset(), unread))
+    gh = CardMoveFakeGh(issue_body=EARLIER_ALL_MET_ISSUE_BODY.format(second="Add `src/missing.py`"))
+    gh.is_draft = True
+    gh.failing_commands = (("pr", "view", "42", "--json", "url"),)
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert (exit_code, state["status"]) == (1, "not_ready")
+    assert "the pull request URL read failed" in str(state.get("stale_tick_error", state["cause"]))
+
+
 def test_a_crash_in_the_acceptance_step_leaves_a_not_ready_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

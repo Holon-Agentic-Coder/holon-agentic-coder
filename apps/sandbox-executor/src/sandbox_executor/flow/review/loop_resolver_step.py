@@ -172,8 +172,7 @@ def _rerun_held_back(
     rt.held_back_rerun_iteration = state.iteration
     held_ids, before = [row.id for row in held], state.carried_rows
     rt.context.log(
-        f"[Review Loop] Running the resolver again at iteration {state.iteration} with only the held-back "
-        f"finding(s) {', '.join(held_ids)}."
+        f"[Review Loop] Rerunning the resolver at iteration {state.iteration} for held-back {', '.join(held_ids)}."
     )
     second = _dispatch_and_apply(rt, state, held, reason)
     still_open = undisposed_findings(before, state.all_dispositions)

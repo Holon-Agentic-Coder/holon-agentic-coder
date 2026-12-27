@@ -6,7 +6,14 @@ from functools import partial
 from typing import Any
 
 import pytest
-from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY, UNMET, CriterionVerdict, acceptance_record
+from sandbox_executor.acceptance_contract import (
+    ACCEPTANCE_RECORD_KEY,
+    MET,
+    UNMET,
+    CriterionVerdict,
+    acceptance_record,
+    evaluated_record,
+)
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.pr_halt import hold_halted_pr, on_hold_marker
@@ -368,6 +375,32 @@ def test_hold_halted_pr_preserves_unmet_criteria_on_non_approval_halt_and_long_d
     assert f"- {unmet_one}: missing retry" in comment_body
     assert f"- {unmet_two}: cut off" in comment_body
     assert len(comment_body) <= 4100
+
+
+def test_hold_comment_names_every_rule_only_unmet_criterion_after_a_resolver_error_at_the_cap() -> None:
+    criteria = [f"Add `src/missing_{number}.py` with parser {number}" for number in range(40)]
+    judged_met = [CriterionVerdict(text, MET, "the diff adds it", ("src/app.py",)) for text in criteria]
+    refused = [(text, f"named file not in the diff: src/missing_{number}.py") for number, text in enumerate(criteria)]
+    record = evaluated_record(acceptance_record("deadbeef", criteria, judged_met), "deadbeef", refused)
+    run = RecordingRun((0, _pr_view_json(is_draft=False), ""), (0, "", ""), (0, "", ""))
+    context = _context(
+        {
+            "review": StageResult(
+                stage=FlowStage.REVIEW,
+                status=StageStatus.HALTED_FOR_HUMAN,
+                error="resolver failed: exited with code 1 at the iteration cap",
+                payload={
+                    "pr": {"pr_number": PR_NUMBER},
+                    "consensus": {"approved": False, "target_commit": "newhead", ACCEPTANCE_RECORD_KEY: record},
+                },
+            )
+        }
+    )
+
+    outcome = hold_halted_pr(context, github=gh_adapter(run=run))
+
+    assert outcome["marked_draft"] is True and outcome["commented"] is True
+    assert all(f"  - {text}: {reason}\n" in run.calls[2][5] for text, reason in refused)
 
 
 @pytest.mark.parametrize("phrase", ["still pending", "pending_ci", "ci budget"])

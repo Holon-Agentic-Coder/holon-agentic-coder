@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.github.ci_early_end import _ending_with_refused_round
 from sandbox_executor.flow.github.ci_failure_detail import gh_detail_lookup
 from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS
 from sandbox_executor.flow.github.ci_wait import _notify_transitions, wait_for_pending_ci
@@ -29,6 +30,7 @@ from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import _push_resolver_head, _run_resolver_pass
 from sandbox_executor.flow.review.resolver_normalize import ResolverInput, ResolverOutcome, _normalize_resolver_result
+from sandbox_executor.flow.review.review_head import _followed_target
 
 # why: the consolidation step lives in its own module, so streaming_dispatch re-exports the names callers already
 # why: import from here; the redundant aliases keep the re-exported ones importable instead of unused.
@@ -200,6 +202,7 @@ class _StreamingCoordinator:
             return dict(initial)
         budget = min(ci.ci_policy.budget_seconds, fixed_run_failures.FIXED_RUN_SETTLE_BUDGET_SECONDS)
         policy = replace(ci.ci_policy, budget_seconds=budget, on_transition=self.on_transition)
+        policy = _ending_with_refused_round(policy, self._cfg.context, self._cfg.iteration, self._futures)
         # why: stop_on_failure=False keeps fail-fast off, so a failed leg never cancels its pending siblings
         return wait_for_pending_ci(self._cfg.context, ci.probe_ci, initial, policy, stop_on_failure=False)[0]
 
@@ -329,7 +332,7 @@ def _run_streaming_pass(rt: _LoopRuntime, state: _ReviewLoopState, actionable: S
     to_resolve = carried_findings.merge_findings(list(actionable), state.carried_rows)
     cfg = _StreamingConfig(
         rt.context,
-        target,
+        target := _followed_target(rt, state, target),
         state.iteration,
         rt.ci_seams,
         rt.run_resolver_fn,

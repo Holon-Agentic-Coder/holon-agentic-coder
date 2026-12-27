@@ -1,0 +1,377 @@
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.cli import main
+from sandbox_executor.cli.commands import _flow_amend_record as amend_record
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.checkpoint import load_checkpoint
+from sandbox_executor.flow.pipeline import PipelineEngine
+from sandbox_executor.flow.stages.parent_takeover import _take_over_child_files
+from sandbox_executor.flow.stages.recorded_touch_sets import _plan_key
+from sandbox_executor.flow.stages.touch_set_guard import touch_set_violation
+from sandbox_executor.flow.trusted_widenings import (
+    _record_accepted,
+    _record_widening,
+    _repository_key,
+    _trusted_state_dir,
+)
+from sandbox_executor.flow.whole_tree_ratchets import WHOLE_TREE_RATCHETS_CONFIG
+from sandbox_executor.intent_refresh import SELF_EXPLAINING_MARKER
+from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
+
+from tests.process_helpers import checked_git, write_json_lines
+
+_INTENT_PREFIX = "I-1798371787-scope-widening"
+_INTENT_BRANCH = f"{_INTENT_PREFIX}/_"
+_PLAN_ID = "P-1798371846-ANA-G4N"
+_PLAN_BRANCH = f"{_INTENT_PREFIX}/{_PLAN_ID}/_"
+_EXEC_BRANCH = f"{_INTENT_PREFIX}/{_PLAN_ID}/E-1798372116-ANA-G4N/_"
+_CHILD_PLAN_ID = "P-1798371900-SUB-1"
+_CHILD_EXEC = f"{_INTENT_PREFIX}/{_PLAN_ID}/sub/{_CHILD_PLAN_ID}/E-1798371901-SUB-1/_"
+_LEDGER_DIR = "holon-knowledge/ledger"
+_RATCHET_GATE = "scripts/ratchet_gate.py"
+_ALL_REFS = ("for-each-ref", "--format=%(refname) %(objectname)")
+
+
+def _base_fields(**overrides: Any) -> dict[str, Any]:
+    return {
+        "slug": "scope-widening",
+        "title": "Scope widening",
+        "goal": f"Widen scope on amendment; {SELF_EXPLAINING_MARKER}.",
+        "acceptance_criteria": ["Stage 5 accepts amended scope files"],
+        "target_branch": "main",
+        "scope": ["src/app.py"],
+        "out_of_scope": ["src/excluded.py"],
+        "reserved": ["src/reserved.py"],
+        **overrides,
+    }
+
+
+def _commit_all(repo: Path, message: str) -> None:
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", message)
+
+
+@dataclass
+class ScopeWideningEnv:
+    origin: Path
+    host: Path
+    home: Path
+    checkpoint: Path
+    intent_file: Path
+    open_prs: list[dict[str, Any]]
+    monkeypatch: pytest.MonkeyPatch
+
+    def state_file(self) -> Path:
+        return Path(_trusted_state_dir(str(self.host))) / f"{_repository_key(str(self.host))}.json"
+
+    def write_checkpoint(self, context: FlowContext) -> None:
+        self.checkpoint.write_text(
+            json.dumps({"context": context.to_dict(), "current_stage": FlowStage.REVIEW.value}),
+            encoding="utf-8",
+        )
+
+    def context(self) -> FlowContext:
+        return load_checkpoint(str(self.checkpoint)).context
+
+    def intent_row_count(self) -> int:
+        return len(read_merged_rows_at_ref(str(self.origin), f"refs/heads/{_INTENT_BRANCH}", "intents.jsonl"))
+
+    def run_amend(self, fields: dict[str, Any], *extra_flags: str) -> int:
+        self.intent_file.write_text(json.dumps(fields), encoding="utf-8")
+        argv = [
+            "holon",
+            "flow",
+            str(self.intent_file),
+            "--checkpoint",
+            str(self.checkpoint),
+            "--amend-intent",
+            *extra_flags,
+        ]
+        self.monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as exited:
+            main()
+        return int(exited.value.code)
+
+    def snapshot(self) -> tuple[str, str, bytes, bytes | None]:
+        sf = self.state_file()
+        return (
+            checked_git(self.origin, *_ALL_REFS),
+            checked_git(self.host, *_ALL_REFS),
+            self.checkpoint.read_bytes(),
+            sf.read_bytes() if sf.exists() else None,
+        )
+
+
+def _seed_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
+    origin, host = tmp_path / "origin.git", tmp_path / "host"
+    checked_git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    checked_git(tmp_path, "init", "-q", "-b", "main", str(host))
+    for ledger in ("intents.jsonl", "plans.jsonl", "executions.jsonl"):
+        write_json_lines(host / _LEDGER_DIR / ledger, [])
+    (host / "src" / "dir").mkdir(parents=True)
+    for rel in ("src/app.py", "src/extra.py", "src/stray.py", "src/excluded.py", "src/reserved.py", "src/dir/mod.py"):
+        (host / rel).write_text("x = 1\n", encoding="utf-8")
+    (host / "scripts").mkdir()
+    (host / _RATCHET_GATE).write_text("GATE = 1\n", encoding="utf-8")
+    ratchet_path = host / WHOLE_TREE_RATCHETS_CONFIG
+    ratchet_path.parent.mkdir(parents=True, exist_ok=True)
+    ratchet_path.write_text(json.dumps({"scan_roots": ["src/"], "ratchet_paths": [_RATCHET_GATE]}), encoding="utf-8")
+    (host / MODULE_BUDGET_CONFIG).write_text("{}\n", encoding="utf-8")
+    _commit_all(host, "seed")
+    checked_git(host, "remote", "add", "origin", str(origin))
+    checked_git(host, "push", "-q", "origin", "main")
+    checked_git(host, "checkout", "-q", "-b", _INTENT_BRANCH)
+    intent_row = {**_base_fields(), "status": "created", "created_at": "2026-12-27T00:00:00Z", "branch": _INTENT_PREFIX}
+    write_json_lines(host / _LEDGER_DIR / "intents.jsonl", [intent_row])
+    _commit_all(host, "intent")
+    checked_git(host, "checkout", "-q", "-b", _PLAN_BRANCH)
+    plan_row = {
+        "plan_id": _PLAN_ID,
+        "intent_branch": _INTENT_BRANCH,
+        "status": "proposed",
+        "touch_set": ["src/app.py"],
+        "ledger_revision": 1,
+    }
+    write_json_lines(host / _LEDGER_DIR / "plans.jsonl", [plan_row])
+    _commit_all(host, "plan")
+    checked_git(host, "checkout", "-q", "-b", _EXEC_BRANCH)
+    (host / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _commit_all(host, "execute")
+    checked_git(host, "push", "-q", "origin", _INTENT_BRANCH, _PLAN_BRANCH, _EXEC_BRANCH)
+    _record_accepted(str(host), _PLAN_ID, ["src/app.py"], "run-seed")
+    return origin, host, intent_row
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ScopeWideningEnv:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    origin, host, intent_row = _seed_repo(tmp_path)
+
+    open_prs: list[dict[str, Any]] = []
+
+    def fake_gh(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["pr", "list"]:
+            return subprocess.CompletedProcess(["gh", *args], 0, json.dumps(open_prs), "")
+        if args[:2] == ["pr", "diff"]:
+            num = int(args[2])
+            head = next((pr["headRefName"] for pr in open_prs if pr["number"] == num), "")
+            diff = checked_git(Path(cwd), "diff", f"origin/main...origin/{head}") if head else ""
+            return subprocess.CompletedProcess(["gh", *args], 0, diff + "\n", "")
+        return subprocess.CompletedProcess(["gh", *args], 0, "[]", "")
+
+    monkeypatch.setattr("sandbox_executor.flow.github.merge.gh_runner", lambda *_a, **_kw: fake_gh)
+    monkeypatch.setattr("sandbox_executor.cli.preflight_gate", lambda *_a, **_kw: None)
+    monkeypatch.setattr("sandbox_executor.cli.commands.flow.refresh_stale_runner_image", lambda *_a, **_kw: None)
+    monkeypatch.setattr("sandbox_executor.cli.commands.flow.refuse_overlapping_launch", lambda *_a, **_kw: None)
+    monkeypatch.setattr("sandbox_executor.cli.commands.flow.redirect_default_branch_target", lambda *_a, **_kw: None)
+    monkeypatch.setattr("sandbox_executor.cli.commands.flow.apply_terminal_gate", lambda _c, code, _r: code)
+    monkeypatch.setattr(
+        "sandbox_executor.cli.commands.flow.flow_lease_scope", lambda *_a, **_kw: contextlib.nullcontext()
+    )
+    monkeypatch.setattr(
+        PipelineEngine,
+        "run",
+        lambda self, from_stage=None: {
+            "status": "completed",
+            "stages": {},
+            "context": self.context.to_dict(),
+            "exit_code": 0,
+        },
+    )
+
+    context = FlowContext(target_worktree=str(host), intent_data=dict(intent_row))
+    context.intent_branch = _INTENT_BRANCH
+    context.plan_branch = _PLAN_BRANCH
+    context.execution_branch = _EXEC_BRANCH
+    env_obj = ScopeWideningEnv(
+        origin, host, home, tmp_path / "checkpoint.json", tmp_path / "intent.json", open_prs, monkeypatch
+    )
+    env_obj.write_checkpoint(context)
+    return env_obj
+
+
+def test_non_split_and_split_parent_take_over_amended_scope_for_stage5(env: ScopeWideningEnv) -> None:
+    assert touch_set_violation(env.context(), ["src/app.py", "src/extra.py"]) == ["src/extra.py"]
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) == 0
+    ctx = env.context()
+    assert touch_set_violation(ctx, ["src/app.py", "src/extra.py"]) == []
+    assert touch_set_violation(ctx, ["src/app.py", "src/extra.py", "src/stray.py"]) == ["src/stray.py"]
+
+    split_ctx = env.context()
+    split_ctx.intent_data["scope"] = ["src/app.py"]
+    split_ctx.stage_results["plan"] = StageResult(
+        FlowStage.PLAN,
+        StageStatus.SUCCESS,
+        payload={"sub_intents": [{"slug": "part-1", "intent_branch": f"{_INTENT_PREFIX}/sub/part-1/_"}]},
+    )
+    env.write_checkpoint(split_ctx)
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/dir/mod.py"])) == 0
+    assert touch_set_violation(env.context(), ["src/app.py", "src/dir/mod.py"]) == []
+    assert touch_set_violation(env.context(), ["src/stray.py"]) == ["src/stray.py"]
+
+
+def test_ineligible_entries_are_skipped_with_reasons_and_unreadable_ratchet_fails(
+    env: ScopeWideningEnv, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING)
+    ineligible = [
+        "src/excluded.py",
+        "src/reserved.py",
+        MODULE_BUDGET_CONFIG,
+        _RATCHET_GATE,
+        "src/dir/",
+        "src/*.py",
+    ]
+    assert env.run_amend(_base_fields(scope=["src/app.py", *ineligible])) == 0
+    text = caplog.text
+    for item in ineligible:
+        assert item in text
+    assert "out_of_scope" in text and "reserved" in text
+    assert "module budget" in text and "ratchet" in text
+    assert "directory entry" in text and "glob pattern" in text
+    ctx = env.context()
+    for changed in ("src/excluded.py", "src/reserved.py", MODULE_BUDGET_CONFIG, _RATCHET_GATE, "src/dir/mod.py"):
+        assert touch_set_violation(ctx, [changed]) == [changed]
+
+    checked_git(env.host, "checkout", "-q", "main")
+    (env.host / WHOLE_TREE_RATCHETS_CONFIG).write_text("{broken json", encoding="utf-8")
+    _commit_all(env.host, "break ratchet config")
+    checked_git(env.host, "push", "-q", "origin", "main")
+    checked_git(env.host, "checkout", "-q", _EXEC_BRANCH)
+    before = env.snapshot()
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) != 0
+    assert env.snapshot() == before
+    assert touch_set_violation(env.context(), ["src/extra.py"]) == ["src/extra.py"]
+
+
+def test_admission_overlap_switches_and_failure_atomicity(
+    env: ScopeWideningEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other_branch = "I-1798371787-other/P-1798371846-OTH-1/E-1798372116-OTH-1/_"
+    checked_git(env.host, "checkout", "-q", "-b", other_branch, "main")
+    (env.host / "src" / "extra.py").write_text("x = 99\n", encoding="utf-8")
+    _commit_all(env.host, "other flow changes extra")
+    checked_git(env.host, "push", "-q", "origin", other_branch)
+    checked_git(env.host, "checkout", "-q", _EXEC_BRANCH)
+
+    own_pr = {"number": 42, "headRefName": _EXEC_BRANCH, "baseRefName": "main"}
+    other_pr = {"number": 99, "headRefName": other_branch, "baseRefName": "main"}
+    env.open_prs.extend([own_pr, other_pr])
+    ctx = env.context()
+    ctx.allow_overlap = True
+    env.write_checkpoint(ctx)
+    before = env.snapshot()
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) != 0
+    err = capsys.readouterr().err
+    assert "src/extra.py" in err and "pull request #99" in err
+    assert env.snapshot() == before
+    assert touch_set_violation(env.context(), ["src/extra.py"]) == ["src/extra.py"]
+
+    ctx.allow_overlap = False
+    env.write_checkpoint(ctx)
+    token_file = env.home / ".config" / "holon" / "maintainer_auth"
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text("test-maintainer-token\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    with env.monkeypatch.context() as mp:
+        mp.setenv("HOLON_MAINTAINER_AUTH", "test-maintainer-token")
+        assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"]), "--allow-overlap") == 0
+    assert touch_set_violation(env.context(), ["src/extra.py"]) == []
+
+    env.open_prs[:] = [own_pr]
+    ctx2 = env.context()
+    ctx2.intent_data["scope"] = ["src/app.py"]
+    env.write_checkpoint(ctx2)
+
+    def fail_write(*_a: Any, **_kw: Any) -> None:
+        raise OSError("disk full")
+
+    before_write_fail = env.snapshot()
+    with env.monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.stages.recorded_touch_sets._record_origin_widening", fail_write)
+        assert env.run_amend(_base_fields(scope=["src/app.py", "src/stray.py"])) != 0
+    assert "disk full" in capsys.readouterr().err
+    assert env.snapshot() == before_write_fail
+    assert touch_set_violation(env.context(), ["src/stray.py"]) == ["src/stray.py"]
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/stray.py"])) == 0
+    assert touch_set_violation(env.context(), ["src/stray.py"]) == []
+
+
+def test_failed_amendment_row_rolls_back_host_widening(
+    env: ScopeWideningEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = env.snapshot()
+    with env.monkeypatch.context() as mp:
+        mp.setattr(amend_record, "_append_failure", lambda *_a, **_kw: "push rejected")
+        assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) != 0
+    assert "push rejected" in capsys.readouterr().err
+    assert env.snapshot() == before
+    assert touch_set_violation(env.context(), ["src/extra.py"]) == ["src/extra.py"]
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) == 0
+    assert touch_set_violation(env.context(), ["src/extra.py"]) == []
+
+
+def test_removal_exclusion_origin_separation_and_legacy_records(env: ScopeWideningEnv) -> None:
+    _record_widening(str(env.host), _PLAN_ID, ["src/dir/mod.py"], "review widening", "run-legacy")
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py", "src/stray.py", "src/dir/mod.py"])) == 0
+    _record_widening(str(env.host), _CHILD_PLAN_ID, ["src/stray.py"], "child widening", "run-child")
+    err, _taken = _take_over_child_files(
+        env.context(), _PLAN_BRANCH, [{"slug": "part-1", "execution_branch": _CHILD_EXEC}]
+    )
+    assert err is None
+
+    assert env.run_amend(_base_fields(scope=["src/app.py"])) == 0
+    ctx = env.context()
+    assert touch_set_violation(ctx, ["src/extra.py"]) == ["src/extra.py"]
+    assert touch_set_violation(ctx, ["src/app.py", "src/stray.py", "src/dir/mod.py"]) == []
+
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) == 0
+    assert touch_set_violation(env.context(), ["src/extra.py"]) == []
+
+    assert (
+        env.run_amend(
+            _base_fields(scope=["src/app.py", "src/extra.py"], out_of_scope=["src/excluded.py", "src/extra.py"])
+        )
+        == 0
+    )
+    assert touch_set_violation(env.context(), ["src/extra.py"]) == ["src/extra.py"]
+
+    assert env.run_amend(_base_fields(scope=["src/app.py"], out_of_scope=["src/excluded.py"])) == 0
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"], out_of_scope=["src/excluded.py"])) == 0
+    assert touch_set_violation(env.context(), ["src/extra.py"]) == []
+    assert (
+        env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"], reserved=["src/reserved.py", "src/extra.py"]))
+        == 0
+    )
+    assert touch_set_violation(env.context(), ["src/extra.py"]) == ["src/extra.py"]
+    assert _plan_key(_PLAN_BRANCH) == _PLAN_ID
+
+
+def test_dry_run_writes_nothing_and_real_run_overrides_checkpoint_dry_run(env: ScopeWideningEnv) -> None:
+    ctx = env.context()
+    ctx.dry_run = False
+    env.write_checkpoint(ctx)
+    before = env.snapshot()
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"]), "--dry-run") == 0
+    assert env.snapshot() == before
+    assert touch_set_violation(env.context(), ["src/extra.py"]) == ["src/extra.py"]
+
+    ctx.dry_run = True
+    env.write_checkpoint(ctx)
+    rows_before = env.intent_row_count()
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) == 0
+    assert env.intent_row_count() == rows_before + 1
+    assert touch_set_violation(env.context(), ["src/extra.py"]) == []

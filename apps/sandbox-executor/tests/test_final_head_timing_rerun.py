@@ -12,6 +12,7 @@ from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github import ci_reverify
 from sandbox_executor.flow.github.ci_failure_detail import (
     STEP_LOOKUP_TIMEOUT_SECONDS,
+    describe_failure,
     failure_detail,
     gh_detail_lookup,
 )
@@ -454,6 +455,41 @@ def test_rollup_timing_only_shard_failure_is_classified_and_rerun(
     record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
     assert record["state"] == "success"
     assert fakes.dispatched == ["42"]
+
+
+@pytest.mark.parametrize(
+    ("shard_runs", "seconds", "described"),
+    [
+        ([("failure", "00:12:00"), ("failure", "00:19:06"), ("success", "00:25:00")], 1146.0, ", 19.1 min"),
+        ([("failure", None), ("success", "00:25:00")], None, ""),
+    ],
+)
+def test_rollup_timing_only_failure_reports_the_slowest_failed_shard(
+    tmp_path: Path, shard_runs: list[tuple[str, str | None]], seconds: float | None, described: str
+) -> None:
+    rollup_name = "unit (ubuntu-latest)"
+    started = "2026-01-01T00:00:00Z"
+    rollup = {
+        "name": rollup_name,
+        "conclusion": "failure",
+        "startedAt": started,
+        "completedAt": "2026-01-01T00:00:06Z",
+        "steps": [{"name": "Run unit tests", "conclusion": "failure"}],
+    }
+    shards = [
+        {
+            "name": f"unit-shard (ubuntu-latest, shard {index} of 3)",
+            "conclusion": conclusion,
+            "startedAt": started,
+            "completedAt": completed and f"2026-01-01T{completed}Z",
+            "steps": [{"name": GATE, "conclusion": conclusion}],
+        }
+        for index, (conclusion, completed) in enumerate(shard_runs, start=1)
+    ]
+    detail = gh_detail_lookup(str(tmp_path), {}, run=_fake_gh_run([rollup, *shards]))(_check(rollup_name, "fail"))
+    assert detail is not None
+    assert detail["duration_seconds"] == seconds
+    assert describe_failure(detail) == f"{rollup_name} (CI Timing Gate{described})"
 
 
 def _failed_rollup_outcome(

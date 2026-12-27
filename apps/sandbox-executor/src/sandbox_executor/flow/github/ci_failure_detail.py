@@ -55,18 +55,16 @@ def failure_detail(name: str, job: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def _failed_shards_are_timing_only(shard_jobs: Sequence[Mapping[str, Any]]) -> bool:
-    if not shard_jobs:
-        return False
+def _timing_only_shard_failures(shard_jobs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     conclusions = [str(entry.get("conclusion") or "").lower() for entry in shard_jobs]
     if any(conclusion not in ("success", "failure") for conclusion in conclusions):
-        return False
-    failed_shards = [
-        entry for entry, conclusion in zip(shard_jobs, conclusions, strict=True) if conclusion == "failure"
+        return []
+    failures = [
+        failure_detail(str(entry.get("name")), entry)
+        for entry, conclusion in zip(shard_jobs, conclusions, strict=True)
+        if conclusion == "failure"
     ]
-    if not failed_shards:
-        return False
-    return all(failure_detail(str(entry.get("name")), entry)["timing_gate"] for entry in failed_shards)
+    return failures if all(failure["timing_gate"] for failure in failures) else []
 
 
 def _rollup_failure_detail(
@@ -82,9 +80,12 @@ def _rollup_failure_detail(
     if any(step not in _ROLLUP_VERIFICATION_STEP_NAMES for step in failed_steps):
         return detail
     shard_jobs = [entry for entry in jobs if str(entry.get("name") or "").startswith(prefix)]
-    if _failed_shards_are_timing_only(shard_jobs):
-        return {**detail, "timing_gate": True}
-    return detail
+    shard_failures = _timing_only_shard_failures(shard_jobs)
+    if not shard_failures:
+        return detail
+    durations = [failure["duration_seconds"] for failure in shard_failures]
+    slowest = max((seconds for seconds in durations if seconds is not None), default=None)
+    return {**detail, "timing_gate": True, "duration_seconds": slowest}
 
 
 def gh_detail_lookup(

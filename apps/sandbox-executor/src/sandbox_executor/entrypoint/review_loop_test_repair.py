@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
 import sys
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
+from sandbox_executor.budgets import StageTimer, load_budgets
 from sandbox_executor.entrypoint.rejected_attempt import load_rejected_attempt
 from sandbox_executor.entrypoint.review_loop_resolver import _ResolverTurnAttempt
 from sandbox_executor.entrypoint.targeted_test_mode import ReviewTestRun
@@ -12,6 +15,7 @@ from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS,
 from sandbox_executor.review_report import FindingDisposition
 
 MAX_TEST_REPAIR_TURNS = 2
+_clock = time.monotonic
 _TESTS_FAILED = "Resolver pre-push test failed ("
 _REPAIRABLE_AFTER_A_REPAIR = (_TESTS_FAILED, "Resolver pre-push lint failed (")
 
@@ -52,11 +56,24 @@ class TestRepair:
 
     repo_dir: str
     iteration: int
-    prompt: str
     take_turn: Callable[[str], TurnResult]
     tests: ReviewTestRun
-    quota_park: dict[str, Any] | None
-    step_downs: list[dict[str, Any]]
+    prompt: str = ""
+    quota_park: dict[str, Any] | None = None
+    step_downs: list[dict[str, Any]] = field(default_factory=list)
+    # why: the host stops its iteration timer before the resolver starts, so the resolver pass counts the budget itself.
+    timer: StageTimer = field(
+        default_factory=lambda: StageTimer("review", load_budgets(os.environ).stage_seconds("review_iteration"), _clock)
+    )
+
+    def first_turn(self, prompt: str) -> _ResolverTurnAttempt:
+        self.prompt = prompt
+        return self._recorded_turn(prompt)
+
+    def _recorded_turn(self, prompt: str) -> _ResolverTurnAttempt:
+        attempt, self.quota_park, step_downs = self.take_turn(prompt)
+        self.step_downs.extend(step_downs)
+        return attempt
 
     def commit_repaired(self, raw_dispositions: list[dict[str, Any]], commit: Commit) -> CommitResult:
         result = CommitResult(*commit(raw_dispositions))
@@ -66,8 +83,9 @@ class TestRepair:
         failing = result
         for turn in range(1, MAX_TEST_REPAIR_TURNS + 1):
             print(f"Resolver: repair turn {turn} of {MAX_TEST_REPAIR_TURNS}: {result.error}", file=sys.stderr)
-            attempt, self.quota_park, step_downs = self.take_turn(self._repair_prompt(turn, result.error or ""))
-            self.step_downs.extend(step_downs)
+            if not self.timer.has_time_left():
+                return failing._replace(error=f"{failing.error}\nRepair turn {turn} not started: {self.timer.breach()}")
+            attempt = self._recorded_turn(self._repair_prompt(turn, result.error or ""))
             if attempt.error is not None:
                 return failing._replace(error=f"{failing.error}\nRepair turn {turn} failed: {attempt.error}")
             _forget_refused_names()

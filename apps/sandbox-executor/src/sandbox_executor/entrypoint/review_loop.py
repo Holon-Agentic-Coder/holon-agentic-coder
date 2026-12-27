@@ -177,11 +177,8 @@ def _run_resolver_mode(
 
     raw_dispositions: list[dict[str, Any]] = []
     output_tail = ""
-    quota_park: dict[str, Any] | None = None
-    step_downs: list[dict[str, Any]] = []
     # why: a namespace built without the review flag stays in full mode; only an exact True turns the targeted mode on.
     targeted = getattr(args, "targeted_review_tests", False) is True
-    prompt = ""
     target = _ResolverStepDownTarget(
         agent=agent_name,
         model=model_name,
@@ -189,6 +186,7 @@ def _run_resolver_mode(
         no_fallback=_resolver_no_fallback(findings_source),
     )
     take_turn = functools.partial(_run_resolver_with_step_down, repo_dir, head_branch, args.iteration, target=target)
+    repair = TestRepair(repo_dir, args.iteration, take_turn, _RESOLVER_TESTS)
     if error is None and findings and not args.dry_run:
         prompt = _build_resolver_prompt(
             repo_dir,
@@ -199,7 +197,7 @@ def _run_resolver_mode(
             touch_set=touch_set,
             **({"targeted_tests": True} if targeted else {}),
         ) + previous_failure_section(repo_dir, pre_resolver_head)
-        attempt, quota_park, step_downs = take_turn(prompt)
+        attempt = repair.first_turn(prompt)
         raw_dispositions, error, output_tail = attempt.raw_dispositions, attempt.error, attempt.output_tail
 
     dispositions = deserialize_finding_dispositions(raw_dispositions, findings, action_ids)
@@ -213,16 +211,12 @@ def _run_resolver_mode(
                     intent_data=intent_data,
                     touch_set=touch_set,
                 )
-                repair = TestRepair(
-                    repo_dir, args.iteration, prompt, take_turn, _RESOLVER_TESTS, quota_park, step_downs
-                )
 
                 def commit(raw: list[dict[str, Any]]) -> CommitAnswer:
                     answers = deserialize_finding_dispositions(raw, findings, action_ids)
                     return _commit_resolution(repo_dir, head_branch, args.iteration, answers, options)
 
                 dispositions, head_sha, lint_ok, tests_ok, error = repair.commit_repaired(raw_dispositions, commit)
-                quota_park = repair.quota_park
     except Exception as exc:
         # why: whatever escapes verification or commit, the host still gets a result with the error preserved
         error = f"Resolver verification or commit failed: {_bounded_error_context(str(exc))}"
@@ -234,8 +228,8 @@ def _run_resolver_mode(
         tests_ok,
         error,
         output_tail,
-        quota_park=quota_park,
-        model_step_downs=tuple(step_downs),
+        quota_park=repair.quota_park,
+        model_step_downs=tuple(repair.step_downs),
         test_fields=_RESOLVER_TESTS.outcome_fields(),
     )
     outcome = _build_resolver_outcome(args, head_branch, repo_dir, findings, result)

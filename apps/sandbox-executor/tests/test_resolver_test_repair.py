@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import resolver_test_failure, review_loop
+from sandbox_executor.entrypoint import resolver_test_failure, review_loop, review_loop_test_repair
 from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError
 from sandbox_executor.entrypoint.review_loop_test_repair import MAX_TEST_REPAIR_TURNS
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
@@ -152,6 +152,23 @@ def test_the_last_failing_turn_stops_with_the_failing_names_and_commits_nothing(
     assert outcome["error"].startswith("Resolver pre-push test failed (")
     assert FAILING in outcome["error"]
     assert outcome["failed_tests"] == [FAILING]
+    resolver.assert_nothing_committed()
+
+
+@pytest.mark.parametrize(("seconds_per_turn", "turns_taken"), [(100.0, 1), (99.0, 2), (50.0, 2), (10.0, 3)])
+def test_no_repair_turn_starts_once_the_review_iteration_budget_is_used_up(
+    resolver: Resolver, monkeypatch: pytest.MonkeyPatch, seconds_per_turn: float, turns_taken: int
+) -> None:
+    monkeypatch.delenv("HOLON_STAGE_BUDGET_SECONDS", raising=False)
+    monkeypatch.setenv("HOLON_STAGE_BUDGET_REVIEW_ITERATION_MINUTES", str(100 / 60))
+    monkeypatch.setattr(review_loop_test_repair, "_clock", lambda: len(resolver.prompts) * seconds_per_turn)
+
+    outcome = resolver.run(*[edits("breaks\n")] * 3)
+
+    assert len(resolver.prompts) == turns_taken
+    assert outcome["exit_code"] == 1
+    assert FAILING in outcome["error"]
+    assert ("not started: review stage budget of 100 s exceeded" in outcome["error"]) == (turns_taken < 3)
     resolver.assert_nothing_committed()
 
 

@@ -227,6 +227,7 @@
     "normalised_evidence_item",
     "read_asked_issue_state",
     "read_earlier_reports",
+    "read_pull_request_base",
     "resolution_marker",
     "resolves_to_source_code_name",
     "test_exists_at_head",
@@ -802,10 +803,10 @@
     "drop_stale_unmet",
     "evaluate_exit_with_acceptance",
     "evaluate_record_at_head",
-    "judged_result",
     "record_head_covers",
     "review_consensus",
-    "unmet_findings"
+    "unmet_findings",
+    "with_pull_request_base"
   ],
   "sandbox_executor.flow.review.acceptance_gate": [
     "AcceptanceGateResult",
@@ -846,6 +847,7 @@
     "evidence_item_exists_at_head",
     "glob_matches_changed",
     "is_ci_passing_criterion",
+    "judged_result",
     "missing_named_test",
     "path_matches_changed",
     "repeats_earlier_met_report",

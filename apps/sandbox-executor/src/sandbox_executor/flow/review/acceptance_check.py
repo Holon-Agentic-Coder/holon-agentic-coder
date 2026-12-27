@@ -5,7 +5,7 @@ import functools
 import json
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sandbox_executor.acceptance_contract import (
@@ -32,6 +32,7 @@ from sandbox_executor.flow.criterion_evidence import (
     exists_at_head,
     file_exists_at_head,
     read_asked_issue_state,
+    read_pull_request_base,
     resolves_to_source_code_name,
     test_exists_at_head,
     tracked_paths_at_head,
@@ -40,6 +41,7 @@ from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.review import loop_state
 from sandbox_executor.flow.review.acceptance_gate_rules import PullRequestEvidence, evaluate_boxes
+from sandbox_executor.flow.review.acceptance_verdict import judged_result
 from sandbox_executor.flow.review.approval_fingerprint import (
     approval_fingerprint_of,
     fingerprints_match,
@@ -57,7 +59,7 @@ from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_ensemble_types import ReviewCounts, ReviewerResult, ReviewerStatus
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_request import build_scoped_diff
-from sandbox_executor.review_target import ReviewTarget
+from sandbox_executor.review_target import ReviewTarget, _fetched_branch_ref
 
 NOT_APPLICABLE = "not_applicable"
 MET = "met"
@@ -90,6 +92,23 @@ def asked_issue_state(
     if isinstance(loaded, str):
         return AcceptanceOutcome(FAILED, failure=loaded)
     return loaded
+
+
+def with_pull_request_base(
+    target: ReviewTarget, github: GitForge, pr_number: str, repo_dir: str, target_branch: str
+) -> ReviewTarget | AcceptanceOutcome:
+    if target.base_branch or not pr_number:
+        return target
+    base = read_pull_request_base(github, pr_number)
+    if base is None:
+        return AcceptanceOutcome(FAILED, failure=f"the base branch of pull request #{pr_number} could not be read")
+    try:
+        ref, problem = (base, "") if base in ("", target_branch) else _fetched_branch_ref(repo_dir, base, "base branch")
+    except OSError as exc:
+        ref, problem = None, redact_agent_secrets(str(exc))
+    if ref is None:
+        return AcceptanceOutcome(FAILED, failure=problem)
+    return replace(target, base_branch=base or None)
 
 
 def _pr_number_of(state: loop_state._ReviewLoopState) -> str:
@@ -165,21 +184,6 @@ def dispatch_acceptance_check(
     return result
 
 
-def judged_result(
-    result: Any, criteria: Sequence[str], head_sha: str
-) -> tuple[CriterionVerdict, ...] | AcceptanceReplyFailure:
-    if not isinstance(result, dict):
-        return AcceptanceReplyFailure("the acceptance check returned no result")
-    if (status := result.get("status")) != "ok":
-        cause = str(result.get("cause") or f"the acceptance check reported status {status!r}")
-        if result.get("quota_stop") and read_quota_stop(cause) is None:
-            cause = f"exited with code 1 (quota): {cause}"
-        return AcceptanceReplyFailure(cause)
-    if result.get("head_sha") != head_sha:
-        return AcceptanceReplyFailure(f"the check judged head {result.get('head_sha')!r}, not {head_sha!r}")
-    return criteria_verdicts(result.get("verdicts"), criteria)
-
-
 def _judge_head(
     rt: _LoopRuntime, target: ReviewTarget, criteria: Sequence[str], head_sha: str
 ) -> tuple[CriterionVerdict, ...] | AcceptanceReplyFailure:
@@ -187,7 +191,7 @@ def _judge_head(
         return ()
     run_check = rt.run_acceptance_check_fn or dispatch_acceptance_check
     try:
-        result = run_check(rt.context, target, list(criteria), rt.target_branch)
+        result = run_check(rt.context, target, list(criteria), target.base_branch or rt.target_branch)
     except (OSError, GitCommandError, RuntimeError) as exc:
         return AcceptanceReplyFailure(f"{type(exc).__name__}: {redact_agent_secrets(str(exc))}")
     return judged_result(result, criteria, head_sha)
@@ -232,6 +236,10 @@ def check_approved_head(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
     target, head_sha = state.resolved_target, state.reviewed_head_sha
     if target is None or not head_sha:
         return AcceptanceOutcome(FAILED, failure="the approved head is not resolved")
+    target = with_pull_request_base(target, rt.github, _pr_number_of(state), rt.repo_dir, rt.target_branch)
+    if isinstance(target, AcceptanceOutcome):
+        return target
+    state.resolved_target = target
     criteria = issue_state.criteria
     record = covering_record(rt, state, criteria, head_sha)
     if record is None:
@@ -312,17 +320,10 @@ def _halt_on_failed_check(
     state.acceptance_failure = failure
     state.infra_error = f"acceptance check failed: {failure}"
     if read_quota_stop(failure) is not None:
+        number, agent, model = len(state.reviewers) + 1, container_agent(rt.context), rt.context.model
         state.reviewers.append(
             ReviewerResult(
-                len(state.reviewers) + 1,
-                container_agent(rt.context),
-                rt.context.model,
-                ReviewerStatus.FAILED,
-                None,
-                ReviewCounts(),
-                (),
-                "",
-                failure_reason=failure,
+                number, agent, model, ReviewerStatus.FAILED, None, ReviewCounts(), (), "", failure_reason=failure
             )
         )
     return loop_state._IterationExit(

@@ -53,7 +53,12 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
 
 
 def _fake_github(
-    repo: Path, criteria: list[str], *, checks: list[dict[str, str]] | None = None, pr_head: str | None = None
+    repo: Path,
+    criteria: list[str],
+    *,
+    checks: list[dict[str, str]] | None = None,
+    pr_head: str | None = None,
+    pr_base: str = "main",
 ) -> GitHubAdapter:
     head = pr_head or _git(repo, "rev-parse", "HEAD")
     listed_checks = [PASSED_CHECK] if checks is None else checks
@@ -64,6 +69,8 @@ def _fake_github(
             return SimpleNamespace(returncode=0, stdout=json.dumps({"body": body, "comments": []}), stderr="")
         if cmd[1:3] == ["pr", "view"] and cmd[-1] == "headRefOid":
             return SimpleNamespace(returncode=0, stdout=json.dumps({"headRefOid": head}), stderr="")
+        if cmd[1:3] == ["pr", "view"] and cmd[-1] == "baseRefName":
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"baseRefName": pr_base}), stderr="")
         if cmd[1:3] == ["pr", "checks"]:
             return SimpleNamespace(returncode=0, stdout=json.dumps(listed_checks), stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -249,8 +256,8 @@ def test_a_resume_with_an_unreadable_diff_fails_the_check_instead_of_reporting_u
 
 @pytest.mark.parametrize(
     ("resolved_base", "recorded_base"),
-    [("release", "main"), (None, "release")],
-    ids=["base_of_the_pull_request", "recorded_base_of_a_branch_target"],
+    [("release", "main"), (None, "main"), (None, "release")],
+    ids=["base_of_a_pull_request_target", "branch_target_recorded_against_main", "branch_target_recorded_at_the_base"],
 )
 @pytest.mark.parametrize("has_record", [True, False], ids=["reused_record", "fresh_check"])
 def test_a_resume_reads_the_changed_paths_against_the_pull_request_base(
@@ -281,11 +288,47 @@ def test_a_resume_reads_the_changed_paths_against_the_pull_request_base(
             "verdicts": [{"criterion": c, "verdict": MET, "reason": "ok", "evidence": ["change.py"]} for c in asked],
         }
 
-    result = _run_engine_review_loop(context, github=_fake_github(repo, criteria), run_acceptance_check_fn=_check)
+    result = _run_engine_review_loop(
+        context, github=_fake_github(repo, criteria, pr_base="release"), run_acceptance_check_fn=_check
+    )
 
     assert result["approved"] is False
     assert "1 acceptance criteria unmet: Add `feature.py`" in result["error"]
     assert judged_bases == ([] if has_record else ["release"])
+    assert result["consensus"]["base_branch"] == "release"
+
+
+@pytest.mark.parametrize("has_record", [True, False], ids=["reused_record", "fresh_check"])
+def test_an_approved_resume_records_the_base_it_evaluated_against(tmp_path: Path, has_record: bool) -> None:
+    repo, release_head = _init_repo(tmp_path)
+    _git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    _git(repo, "update-ref", "refs/remotes/origin/release", release_head)
+    (repo / "change.py").write_text("z = 3\n", encoding="utf-8")
+    _git(repo, "add", "change.py")
+    _git(repo, "commit", "-q", "-m", "change")
+    head = _git(repo, "rev-parse", "HEAD")
+    criteria = ["Add `change.py`"]
+    record = acceptance_record(head, criteria, [CriterionVerdict(criteria[0], MET, "present", ("change.py",))])
+    context = _approved_context(repo, head, record=record if has_record else None)
+    github = _fake_github(repo, criteria, pr_base="release")
+
+    def _check(_ctx: FlowContext, target: Any, asked: list[str], _base: str) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "head_sha": target.head_sha,
+            "verdicts": [{"criterion": c, "verdict": MET, "reason": "ok", "evidence": ["change.py"]} for c in asked],
+        }
+
+    assert acceptance_record_covers_head(context, str(repo), head, github=github) is False
+    result = _run_engine_review_loop(context, github=github, run_acceptance_check_fn=_check)
+
+    assert result["approved"] is True
+    assert result["consensus"]["base_branch"] == "release"
+    against_main = approval_fingerprint_of(str(repo), head, "main")
+    against_release = approval_fingerprint_of(str(repo), head, "release")
+    assert result["consensus"]["approval_fingerprint"] == against_release != against_main
+    context.stage_results["review"].payload["consensus"] = result["consensus"]
+    assert acceptance_record_covers_head(context, str(repo), head, github=github) is True
 
 
 def test_standalone_resume_rejects_empty_evidence_and_rechecks_legacy_record(tmp_path: Path) -> None:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,6 +15,7 @@ from tests.flow.review.test_acceptance_check import (
     RecordingResolver,
     ScriptedCheck,
     _issue_body,
+    _issue_cli,
     failed_reply,
     raising_reply,
     run_loop,
@@ -307,31 +310,91 @@ def test_a_mechanical_target_merge_keeps_the_fingerprint_and_reuses_the_record(t
     assert reused["consensus"][ACCEPTANCE_RECORD_KEY]["covers_head_sha"] == merged
 
 
+def _release_based_execution_branch(tmp_path: Path) -> tuple[Path, str]:
+    repo, origin = tmp_path / "repo", tmp_path / "origin.git"
+    repo.mkdir()
+    _real_git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _real_git(repo, "init", "-q", "-b", "main")
+    _real_git(repo, "remote", "add", "origin", str(origin))
+    _commit(repo, "README.md", "base\n")
+    _real_git(repo, "checkout", "-q", "-b", "release")
+    _commit(repo, "src/released.py", "print('already on the release branch')\n")
+    _real_git(repo, "checkout", "-q", "-b", EXEC_TARGET)
+    head = _commit(repo, "src/app.py", "print('the change')\n")
+    _real_git(repo, "push", "-q", "origin", "--all")
+    return repo, head
+
+
+def _pull_request_base_cli(criteria: Sequence[str], view: subprocess.CompletedProcess[str]) -> Any:
+    issue_cli = _issue_cli(_issue_body(criteria))
+
+    def run(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
+        return view if args == ["pr", "view", "1", "--json", "baseRefName"] else issue_cli(args, cwd)
+
+    return run
+
+
+def run_loop_with_the_real_branch_resolution(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, criteria: Sequence[str], view: subprocess.CompletedProcess[str]
+) -> tuple[dict[str, Any], ScriptedCheck, RecordingResolver]:
+    from sandbox_executor.flow.review import ensemble, loop_iteration
+
+    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", ensemble._resolve_reviewed_target)
+    check, resolver = ScriptedCheck(verdicts_reply()), RecordingResolver()
+    cli = _pull_request_base_cli(criteria, view)
+    res, _ctx = run_loop(repo, check, LoopSetup(cli=cli, resolver=resolver, max_iterations=1, auto_pr=True))
+    return res, check, resolver
+
+
+RELEASE_BASE_VIEW = subprocess.CompletedProcess([], 0, json.dumps({"baseRefName": "release"}), "")
+
+
 def test_a_path_only_the_pull_request_base_holds_is_unmet_in_the_loop(tmp_path, monkeypatch):
-    from sandbox_executor.flow.review import loop_iteration
-    from sandbox_executor.review_target import ReviewTarget
-
-    _real_git(tmp_path, "init", "-q", "-b", "main")
-    _commit(tmp_path, "README.md", "base\n")
-    _real_git(tmp_path, "checkout", "-q", "-b", "release")
-    _commit(tmp_path, "src/released.py", "print('already on the release branch')\n")
-    _real_git(tmp_path, "checkout", "-q", "-b", "feature-x")
-    head = _commit(tmp_path, "src/app.py", "print('the change')\n")
-    reviewed = ReviewTarget(
-        raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=head, pr_number=77, base_branch="release"
-    )
-    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_a, **_k: (reviewed, None))
+    repo, _head = _release_based_execution_branch(tmp_path)
     criteria = ["Update `src/app.py`", "Update `src/released.py`"]
-    resolver = RecordingResolver()
 
-    res, _ctx = run_loop(
-        tmp_path,
-        ScriptedCheck(verdicts_reply()),
-        LoopSetup(body=_issue_body(criteria), resolver=resolver, max_iterations=1),
-    )
+    res, check, resolver = run_loop_with_the_real_branch_resolution(repo, monkeypatch, criteria, RELEASE_BASE_VIEW)
 
     assert res["consensus"]["approved"] is False
+    assert [call["base_branch"] for call in check.calls] == ["release"]
     assert [row.summary for row in resolver.findings[0]] == [f"Acceptance criterion unmet: {criteria[1]}"]
+
+
+def test_the_consensus_records_the_base_of_the_pull_request(tmp_path, monkeypatch):
+    from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
+
+    repo, head = _release_based_execution_branch(tmp_path)
+
+    res, _check, _resolver = run_loop_with_the_real_branch_resolution(
+        repo, monkeypatch, ["Update `src/app.py`"], RELEASE_BASE_VIEW
+    )
+
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"]["base_branch"] == "release"
+    against_main = approval_fingerprint_of(str(repo), head, "main")
+    against_release = approval_fingerprint_of(str(repo), head, "release")
+    assert res["consensus"]["approval_fingerprint"] == against_release != against_main
+
+
+@pytest.mark.parametrize(
+    ("view", "cause"),
+    [
+        (subprocess.CompletedProcess([], 1, "", "HTTP 502"), "the base branch of pull request #1 could not be read"),
+        (
+            subprocess.CompletedProcess([], 0, json.dumps({"baseRefName": "gone"}), ""),
+            "base branch 'gone' could not be fetched from origin",
+        ),
+    ],
+    ids=["unreadable_pull_request", "missing_branch"],
+)
+def test_a_pull_request_base_that_cannot_be_used_fails_the_check(tmp_path, monkeypatch, view, cause):
+    repo, _head = _release_based_execution_branch(tmp_path)
+
+    res, check, _resolver = run_loop_with_the_real_branch_resolution(repo, monkeypatch, ["Update `src/app.py`"], view)
+
+    assert check.calls == []
+    assert res["consensus"]["approved"] is False
+    assert cause in res["consensus"]["acceptance_failure"]
 
 
 def _attesting_issue_cli(merged_state: str | None) -> Any:
@@ -466,7 +529,9 @@ def test_loop_enforces_untick_hold_from_issue_comments(tmp_path, monkeypatch, re
             args, 0, json.dumps({"body": _issue_body(["Feature works"]), "comments": comments}), ""
         )
 
-    reviewed = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="head-77", pr_number=77)
+    reviewed = ReviewTarget(
+        raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="head-77", pr_number=77, base_branch="main"
+    )
     monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_a, **_k: (reviewed, None))
     resolver = RecordingResolver()
     check = ScriptedCheck(verdicts_reply())

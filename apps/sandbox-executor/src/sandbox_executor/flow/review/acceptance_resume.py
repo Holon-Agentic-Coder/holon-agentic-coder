@@ -11,7 +11,7 @@ from sandbox_executor.acceptance_contract import (
     acceptance_record_reusable,
 )
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.criterion_evidence import AskedIssueState, HeadEvalContext
+from sandbox_executor.flow.criterion_evidence import AskedIssueState, HeadEvalContext, read_pull_request_base
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.ci import probe_ci_checks
 from sandbox_executor.flow.github.forge import GitForge
@@ -26,10 +26,11 @@ from sandbox_executor.flow.review.acceptance_check import (
     asked_issue_state,
     dispatch_acceptance_check,
     evaluate_record_at_head,
-    judged_result,
     record_head_covers,
     review_consensus,
+    with_pull_request_base,
 )
+from sandbox_executor.flow.review.acceptance_verdict import judged_result
 from sandbox_executor.flow.review.approval_coverage import BOOKKEEPING, SAME_FINGERPRINT, SAME_HEAD, approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.container_agent import container_agent
@@ -39,6 +40,7 @@ from sandbox_executor.git_repository import GitCommandError
 from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_accounting import accounting_of
+from sandbox_executor.review_target import ReviewTarget
 
 _COVERED_METHODS = frozenset({SAME_HEAD, SAME_FINGERPRINT, BOOKKEEPING})
 
@@ -87,9 +89,11 @@ def acceptance_record_covers_head(
     issue_state = asked_issue_state(context, github, pr_number)
     if isinstance(issue_state, AcceptanceOutcome):
         return issue_state.status == NOT_APPLICABLE
-    if not acceptance_record_reusable(record, issue_state.criteria, head_sha, covers):
-        return False
     base_branch = str(review_consensus(context).get("base_branch") or context.target_branch)
+    # why: the terminal gate reads the recorded base, so another base needs a resume that records it
+    base_moved = bool(pr_number) and read_pull_request_base(github, pr_number) not in ("", base_branch)
+    if base_moved or not acceptance_record_reusable(record, issue_state.criteria, head_sha, covers):
+        return False
     head_eval = HeadEvalContext(
         repo_dir=repo_dir,
         base_branch=base_branch,
@@ -116,14 +120,25 @@ def _existing_pr_payload(context: FlowContext) -> dict[str, Any]:
     return dict(existing_pr) if isinstance(existing_pr, dict) else {}
 
 
+def _approval_at_base(
+    context: FlowContext, params: _StandaloneResumeTarget, target: ReviewTarget
+) -> dict[str, str | None]:
+    recorded = review_consensus(context)
+    recorded_base = str(recorded.get("base_branch") or params.target_branch)
+    base_branch = target.base_branch or recorded_base
+    fingerprint = recorded.get("approval_fingerprint") if base_branch == recorded_base else None
+    return {
+        "target_commit": target.head_sha,
+        "base_branch": base_branch,
+        "approval_fingerprint": fingerprint
+        or approval_fingerprint_of(context.target_worktree, target.head_sha, base_branch),
+    }
+
+
 def _standalone_approved_result(
-    context: FlowContext, params: _StandaloneResumeTarget, head_sha: str, record: dict[str, Any]
+    context: FlowContext, params: _StandaloneResumeTarget, target: ReviewTarget, record: dict[str, Any]
 ) -> dict[str, Any]:
     existing = dict(review_consensus(context))
-    base_branch = str(existing.get("base_branch") or params.target_branch)
-    fingerprint = existing.get("approval_fingerprint") or approval_fingerprint_of(
-        context.target_worktree, head_sha, base_branch
-    )
     iterations = int(existing.get("iterations") or context.review_iterations_done or 0)
     max_iterations = int(existing.get("max_review_iterations") or context.max_review_iterations or 25)
     consensus = {
@@ -134,9 +149,7 @@ def _standalone_approved_result(
         "passes": 0,
         "max_review_iterations": max_iterations,
         "status": "approved",
-        "target_commit": head_sha,
-        "base_branch": base_branch,
-        "approval_fingerprint": fingerprint,
+        **_approval_at_base(context, params, target),
         ACCEPTANCE_RECORD_KEY: record,
     }
     consensus.pop(ACCEPTANCE_FAILURE_KEY, None)
@@ -161,7 +174,7 @@ def _standalone_approved_result(
 def _standalone_halted_result(
     context: FlowContext,
     params: _StandaloneResumeTarget,
-    head_sha: str,
+    target: ReviewTarget,
     error: str,
     outcome: AcceptanceOutcome,
 ) -> dict[str, Any]:
@@ -177,8 +190,7 @@ def _standalone_halted_result(
         "passes": 0,
         "max_review_iterations": max_iterations,
         "status": "failed",
-        "target_commit": head_sha,
-        "base_branch": str(existing.get("base_branch") or params.target_branch),
+        **_approval_at_base(context, params, target),
         "halt_kind": "resourcing" if quota_halted else "code_defect",
     }
     if outcome.record is not None:
@@ -217,12 +229,12 @@ def _standalone_halted_result(
 
 
 def _evaluate_standalone_criteria(
-    context: FlowContext, params: _StandaloneResumeTarget, target: Any, issue_state: AskedIssueState
+    context: FlowContext, params: _StandaloneResumeTarget, target: ReviewTarget, issue_state: AskedIssueState
 ) -> AcceptanceOutcome:
     head_sha = target.head_sha
     criteria = issue_state.criteria
     pr_ref = _approved_pr_number(context, target.pr_number) or params.review_target
-    base_branch = str(target.base_branch or review_consensus(context).get("base_branch") or params.target_branch)
+    base_branch = target.base_branch or str(review_consensus(context).get("base_branch") or params.target_branch)
     head_eval = HeadEvalContext(
         repo_dir=params.repo_dir,
         base_branch=base_branch,
@@ -251,20 +263,20 @@ def _evaluate_standalone_criteria(
 
 
 def _outcome_to_result(
-    context: FlowContext, params: _StandaloneResumeTarget, head_sha: str, outcome: AcceptanceOutcome
+    context: FlowContext, params: _StandaloneResumeTarget, target: ReviewTarget, outcome: AcceptanceOutcome
 ) -> dict[str, Any] | None:
     if outcome.status == MET and outcome.record is not None:
         review_consensus(context)[ACCEPTANCE_RECORD_KEY] = outcome.record
-        return _standalone_approved_result(context, params, head_sha, outcome.record)
+        return _standalone_approved_result(context, params, target, outcome.record)
     if outcome.status == FAILED:
         failure = outcome.failure or "no cause was reported"
-        return _standalone_halted_result(context, params, head_sha, f"acceptance check failed: {failure}", outcome)
+        return _standalone_halted_result(context, params, target, f"acceptance check failed: {failure}", outcome)
     if outcome.status == UNMET and outcome.record is not None:
         review_consensus(context)[ACCEPTANCE_RECORD_KEY] = outcome.record
         if params.budget_exhausted:
             named = "; ".join(f"{c} ({r})" for c, r in outcome.unmet)
             return _standalone_halted_result(
-                context, params, head_sha, f"{len(outcome.unmet)} acceptance criteria unmet: {named}", outcome
+                context, params, target, f"{len(outcome.unmet)} acceptance criteria unmet: {named}", outcome
             )
     return None
 
@@ -278,16 +290,15 @@ def _run_standalone(context: FlowContext, params: _StandaloneResumeTarget) -> di
     coverage = approval_covers(context, params.repo_dir, target.head_sha)
     if coverage.covers is not True or coverage.how not in _COVERED_METHODS:
         return None
-    issue_state = asked_issue_state(context, params.github, _approved_pr_number(context, target.pr_number))
+    pr_number = _approved_pr_number(context, target.pr_number)
+    issue_state = asked_issue_state(context, params.github, pr_number)
     if isinstance(issue_state, AcceptanceOutcome):
-        if issue_state.status == NOT_APPLICABLE:
-            return None
-        failure = issue_state.failure or "the linked issue could not be read"
-        return _standalone_halted_result(
-            context, params, target.head_sha, f"acceptance check failed: {failure}", issue_state
-        )
-    outcome = _evaluate_standalone_criteria(context, params, target, issue_state)
-    return _outcome_to_result(context, params, target.head_sha, outcome)
+        return _outcome_to_result(context, params, target, issue_state)
+    based = with_pull_request_base(target, params.github, pr_number, params.repo_dir, params.target_branch)
+    if isinstance(based, AcceptanceOutcome):
+        return _outcome_to_result(context, params, target, based)
+    outcome = _evaluate_standalone_criteria(context, params, based, issue_state)
+    return _outcome_to_result(context, params, based, outcome)
 
 
 def resume_from_runtime(rt: Any) -> dict[str, Any] | None:

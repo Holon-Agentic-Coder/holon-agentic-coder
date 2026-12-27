@@ -97,7 +97,7 @@ def _default_resolver_failure_loop(
         ),
         stage=STAGE_4,
         head_sha=functools.partial(_git_output, repo_dir, "rev-parse", "HEAD"),
-        # why: the resolver agent already had its turn; a failing verification goes back to the next iteration.
+        # why: this loop only names the cause; the resolver's own repair turns follow in review_loop_test_repair.
         fix_turn=None,
     )
     return TestFailureLoop(ports)

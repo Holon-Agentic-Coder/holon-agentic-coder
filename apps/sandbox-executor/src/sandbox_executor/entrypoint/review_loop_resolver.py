@@ -24,10 +24,11 @@ from sandbox_executor.entrypoint.resolver_turn_failure import (
 from sandbox_executor.entrypoint.review_loop_prompt import (
     FindingDisposition,
     FindingRow,
+    _read_json_payload,
     serialize_finding_disposition,
 )
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
-from sandbox_executor.flow_limits import active_flow_limits, flow_limits_scope
+from sandbox_executor.flow_limits import NO_FALLBACK_PAYLOAD_KEY, active_flow_limits, flow_limits_scope
 from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
 from sandbox_executor.quota_park import (
     RECORD_TIME_FORMAT,
@@ -45,6 +46,11 @@ from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, TEST_RUNS_K
 from sandbox_executor.turns import TurnResult, run_turn
 
 _clock = time.monotonic
+
+
+def _resolver_no_fallback(findings_source: str | None) -> bool:
+    payload = _read_json_payload(findings_source)
+    return isinstance(payload, dict) and bool(payload.get(NO_FALLBACK_PAYLOAD_KEY))
 
 
 class ResolverTurnError(RuntimeError):

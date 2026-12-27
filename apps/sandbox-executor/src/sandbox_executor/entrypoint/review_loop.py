@@ -32,11 +32,13 @@ from sandbox_executor.entrypoint.review_loop_prompt import (
 )
 from sandbox_executor.entrypoint.review_loop_resolver import (
     _build_resolver_outcome,
+    _resolver_no_fallback,
     _ResolverRunOutcome,
     _ResolverStepDownTarget,
     _ResolverTurnAttempt,
     _run_resolver_with_step_down,
 )
+from sandbox_executor.entrypoint.review_loop_test_repair import CommitAnswer, TestRepair
 from sandbox_executor.entrypoint.review_markdown_gate import run_markdown_gate
 from sandbox_executor.entrypoint.targeted_test_mode import ReviewTestRun
 from sandbox_executor.entrypoint.uv_lock import check_lockfile
@@ -45,7 +47,6 @@ from sandbox_executor.flow.review.delta_review_forwarding import load_forwarded_
 from sandbox_executor.flow.review.loop import run_review_loop
 from sandbox_executor.flow.review.verdict import review_loop_approved, review_summary_lines
 from sandbox_executor.flow.stage_conflicts import check_and_resolve_stage_conflicts
-from sandbox_executor.flow_limits import NO_FALLBACK_PAYLOAD_KEY
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.module_budget_guard import with_module_budget_flag
 from sandbox_executor.plan_artifact_format import format_own_plan_artifacts
@@ -154,11 +155,6 @@ def _execute_resolver_turn(
     return _ResolverTurnAttempt(raw_dispositions, error, output_tail, quota_stop)
 
 
-def _resolver_no_fallback(findings_source: str | None) -> bool:
-    payload = _read_json_payload(findings_source)
-    return isinstance(payload, dict) and bool(payload.get(NO_FALLBACK_PAYLOAD_KEY))
-
-
 def _run_resolver_mode(
     args: argparse.Namespace,
     repo_dir: str,
@@ -185,6 +181,14 @@ def _run_resolver_mode(
     step_downs: list[dict[str, Any]] = []
     # why: a namespace built without the review flag stays in full mode; only an exact True turns the targeted mode on.
     targeted = getattr(args, "targeted_review_tests", False) is True
+    prompt = ""
+    target = _ResolverStepDownTarget(
+        agent=agent_name,
+        model=model_name,
+        execute_turn=_execute_resolver_turn,
+        no_fallback=_resolver_no_fallback(findings_source),
+    )
+    take_turn = functools.partial(_run_resolver_with_step_down, repo_dir, head_branch, args.iteration, target=target)
     if error is None and findings and not args.dry_run:
         prompt = _build_resolver_prompt(
             repo_dir,
@@ -195,15 +199,7 @@ def _run_resolver_mode(
             touch_set=touch_set,
             **({"targeted_tests": True} if targeted else {}),
         ) + previous_failure_section(repo_dir, pre_resolver_head)
-        target = _ResolverStepDownTarget(
-            agent=agent_name,
-            model=model_name,
-            execute_turn=_execute_resolver_turn,
-            no_fallback=_resolver_no_fallback(findings_source),
-        )
-        attempt, quota_park, step_downs = _run_resolver_with_step_down(
-            repo_dir, head_branch, args.iteration, prompt, target
-        )
+        attempt, quota_park, step_downs = take_turn(prompt)
         raw_dispositions, error, output_tail = attempt.raw_dispositions, attempt.error, attempt.output_tail
 
     dispositions = deserialize_finding_dispositions(raw_dispositions, findings, action_ids)
@@ -217,9 +213,16 @@ def _run_resolver_mode(
                     intent_data=intent_data,
                     touch_set=touch_set,
                 )
-                dispositions, head_sha, lint_ok, tests_ok, error = _commit_resolution(
-                    repo_dir, head_branch, args.iteration, dispositions, options, pre_resolver_head=pre_resolver_head
+                repair = TestRepair(
+                    repo_dir, args.iteration, prompt, take_turn, _RESOLVER_TESTS, quota_park, step_downs
                 )
+
+                def commit(raw: list[dict[str, Any]]) -> CommitAnswer:
+                    answers = deserialize_finding_dispositions(raw, findings, action_ids)
+                    return _commit_resolution(repo_dir, head_branch, args.iteration, answers, options)
+
+                dispositions, head_sha, lint_ok, tests_ok, error = repair.commit_repaired(raw_dispositions, commit)
+                quota_park = repair.quota_park
     except Exception as exc:
         # why: whatever escapes verification or commit, the host still gets a result with the error preserved
         error = f"Resolver verification or commit failed: {_bounded_error_context(str(exc))}"

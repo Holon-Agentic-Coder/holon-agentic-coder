@@ -14,6 +14,7 @@ from sandbox_executor.flow.review import (
     loop_state,
     records,
     streaming_drops,
+    streaming_patches,
 )
 from sandbox_executor.flow.review import (
     adjudication as review_adjudication,
@@ -62,6 +63,7 @@ from sandbox_executor.out_of_touch_set_evidence import (
     prior_expansion_paths,
     widened_plan_row,
 )
+from sandbox_executor.resolver_evidence import OPEN
 from sandbox_executor.review_report import FindingRow, ci_failure_finding, finding_signature
 from sandbox_executor.touch_set import entry_matches
 
@@ -148,8 +150,42 @@ def _pre_resolver_short_circuit(rt: _LoopRuntime, state: _ReviewLoopState, to_re
     return _halt_on_out_of_touch_set(rt, state, request, decision.reason, state.reviewed_head_sha or "")
 
 
+def _proceed_on_pushed_head(
+    rt: _LoopRuntime, state: _ReviewLoopState, resolver_outcome: ResolverOutcome, pushed_head: str
+) -> None:
+    streaming_drops._clear_no_code_rounds(rt.context)
+    acceptance_check.clear_unmet_on_new_head(state)
+    rt.context.log(
+        f"[Review Loop] Resolver pushed new head '{pushed_head}' at iteration {state.iteration}; "
+        "proceeding to re-review."
+    )
+    # why: tests_passed defaults to True when the container omits it, so reuse needs explicit test evidence.
+    if resolver_outcome.tests_passed and str(resolver_outcome.test_summary or "").strip():
+        rt.test_gate.record_resolver_passed_head(
+            resolver_outcome.head_sha, pushed=resolver_outcome.pushed, tests_passed=resolver_outcome.tests_passed
+        )
+
+
+def _rerun_held_back(
+    rt: _LoopRuntime, state: _ReviewLoopState, first: ResolverOutcome, held: list[FindingRow], reason: str | None
+) -> ResolverOutcome | None:
+    rt.held_back_rerun_iteration = state.iteration
+    held_ids, before = [row.id for row in held], state.carried_rows
+    rt.context.log(
+        f"[Review Loop] Running the resolver again at iteration {state.iteration} with only the held-back "
+        f"finding(s) {', '.join(held_ids)}."
+    )
+    second = _dispatch_and_apply(rt, state, held, reason)
+    still_open = undisposed_findings(before, state.all_dispositions)
+    state.carried_rows = streaming_patches._merge_dropped_carried(still_open, state.carried_rows)
+    if second is None:
+        return None
+    others = tuple(d for d in first.dispositions if d.disposition == OPEN and d.id not in held_ids)
+    return dataclasses.replace(second, dispositions=(*others, *second.dispositions))
+
+
 def _dispatch_and_apply(
-    rt: _LoopRuntime, state: _ReviewLoopState, to_resolve: list[FindingRow]
+    rt: _LoopRuntime, state: _ReviewLoopState, to_resolve: list[FindingRow], first_reason: str | None = None
 ) -> ResolverOutcome | None:
     target = state.resolved_target
     if target is None:
@@ -192,24 +228,16 @@ def _dispatch_and_apply(
     state.carried_rows = undisposed_findings(to_resolve, state.all_dispositions)
     mixed_reason = streaming_drops._record_single_resolver_mixed_drop(rt, state, resolver_outcome)
     if transition.pushed_head:
-        streaming_drops._clear_no_code_rounds(rt.context)
-        acceptance_check.clear_unmet_on_new_head(state)
-        rt.context.log(
-            f"[Review Loop] Resolver pushed new head '{transition.pushed_head}' at iteration {state.iteration}; "
-            "proceeding to re-review."
-        )
-        # why: tests_passed defaults to True when the container omits it, so reuse needs explicit test evidence.
-        if resolver_outcome.tests_passed and str(resolver_outcome.test_summary or "").strip():
-            rt.test_gate.record_resolver_passed_head(
-                resolver_outcome.head_sha,
-                pushed=resolver_outcome.pushed,
-                tests_passed=resolver_outcome.tests_passed,
-            )
-    elif streaming_drops._halt_on_single_resolver_no_code(
-        rt.context, state, current_sha, resolver_outcome, extra_reason=mixed_reason
-    ):
-        return None
-    return resolver_outcome
+        _proceed_on_pushed_head(rt, state, resolver_outcome, transition.pushed_head)
+        return resolver_outcome
+    held = streaming_patches._held_back_rows(state.carried_rows, resolver_outcome.dispositions)
+    if held and rt.held_back_rerun_iteration != state.iteration:
+        return _rerun_held_back(rt, state, resolver_outcome, held, mixed_reason)
+    reasons = "; ".join(dict.fromkeys(filter(None, (first_reason, mixed_reason)))) or None
+    halted = streaming_drops._halt_on_single_resolver_no_code(
+        rt.context, state, current_sha, resolver_outcome, extra_reason=reasons
+    )
+    return None if halted else resolver_outcome
 
 
 def _widening_unavailable(rt: _LoopRuntime, facts: _PlanCorrectionFacts) -> str | None:

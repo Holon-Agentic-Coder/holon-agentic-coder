@@ -41,6 +41,7 @@ def _legacy_uncommitted_patch(worktree: str, base: str, committed: bool) -> tupl
 
 
 _PARTIAL_ISOLATION_MARKER = "mixed applied and open"
+_SHARED_FILE_REASON = f"{_PARTIAL_ISOLATION_MARKER} findings on shared file(s): "
 
 
 def _partial_isolation_reason(dispositions: Sequence[Any]) -> str | None:
@@ -49,6 +50,15 @@ def _partial_isolation_reason(dispositions: Sequence[Any]) -> str | None:
         if _PARTIAL_ISOLATION_MARKER in evidence:
             return evidence
     return None
+
+
+def _held_back_rows(rows: Sequence[Any], dispositions: Sequence[Any]) -> list[Any]:
+    held_ids = {
+        item.id
+        for item in dispositions
+        if item.disposition == "open" and str(item.evidence or "").startswith(_SHARED_FILE_REASON)
+    }
+    return [row for row in rows if row.id in held_ids]
 
 
 def _extract_issue_patch(

@@ -626,54 +626,10 @@ def test_m5_single_resolver_pathless_ci_applied_and_one_file_review_open_lands_c
     assert by_id["FIND-1"].disposition == "open" and by_id["FIND-1"].commit_sha is None
 
 
-def test_m6_single_resolver_on_branch_reports_mixed_applied_and_open_in_log_ledger_finding_and_halt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo, base = _init_repo(tmp_path, monkeypatch)
-    exec_file = tmp_path / "executions.jsonl"
-    ctx = FlowContext(repo_dir=str(repo), target_worktree=str(repo), execution_branch=_BRANCH)
-    streaming_drops._record_no_code_round(ctx, base, 1, ("prior round dropped",))
+def _branch_resolver_runtime(
+    ctx: FlowContext, repo: Path, base: str, exec_file: Path, run_resolver_fn: Any
+) -> tuple[_LoopRuntime, _ReviewLoopState]:
     target = ReviewTarget(raw="pr", pr_number=1, head_branch=_BRANCH, head_sha=base, base_branch="main")
-    findings = [
-        FindingRow(
-            id="FIND-1",
-            severity="important",
-            path="src/a.py",
-            line=1,
-            summary="one",
-            recommendation="r1",
-            reviewers=("r",),
-        ),
-        FindingRow(
-            id="FIND-2",
-            severity="important",
-            path="src/a.py",
-            line=2,
-            summary="two",
-            recommendation="r2",
-            reviewers=("r",),
-        ),
-    ]
-
-    def run_resolver_fn(**_kwargs: Any) -> dict[str, Any]:
-        (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
-        checked_git(repo, "add", "src/a.py")
-        checked_git(repo, "commit", "-q", "-m", "c1")
-        (repo / "src" / "a.py").write_text("a = 3\n", encoding="utf-8")
-        checked_git(repo, "add", "src/a.py")
-        checked_git(repo, "commit", "-q", "-m", "c2")
-        updated, head, lint_ok, tests_ok, err = _commit_resolution(
-            str(repo), _BRANCH, 2, _pair(), CommitOptions(pre_resolver_head=base), callbacks=_callbacks()
-        )
-        return {
-            "dispositions": updated,
-            "head_sha": head,
-            "pushed": False,
-            "lint_passed": lint_ok,
-            "tests_passed": tests_ok,
-            "error": err,
-        }
-
     ci_inputs = CiInspectionInputs(
         repo_dir=str(repo),
         review_target="pr",
@@ -721,6 +677,57 @@ def test_m6_single_resolver_on_branch_reports_mixed_applied_and_open_in_log_ledg
         skip_post=True,
         auto_pr=False,
     )
+    return rt, state
+
+
+def test_m6_single_resolver_on_branch_reports_mixed_applied_and_open_in_log_ledger_finding_and_halt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base = _init_repo(tmp_path, monkeypatch)
+    exec_file = tmp_path / "executions.jsonl"
+    ctx = FlowContext(repo_dir=str(repo), target_worktree=str(repo), execution_branch=_BRANCH)
+    streaming_drops._record_no_code_round(ctx, base, 1, ("prior round dropped",))
+    findings = [
+        FindingRow(
+            id="FIND-1",
+            severity="important",
+            path="src/a.py",
+            line=1,
+            summary="one",
+            recommendation="r1",
+            reviewers=("r",),
+        ),
+        FindingRow(
+            id="FIND-2",
+            severity="important",
+            path="src/a.py",
+            line=2,
+            summary="two",
+            recommendation="r2",
+            reviewers=("r",),
+        ),
+    ]
+
+    def run_resolver_fn(**_kwargs: Any) -> dict[str, Any]:
+        (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+        checked_git(repo, "add", "src/a.py")
+        checked_git(repo, "commit", "-q", "-m", "c1")
+        (repo / "src" / "a.py").write_text("a = 3\n", encoding="utf-8")
+        checked_git(repo, "add", "src/a.py")
+        checked_git(repo, "commit", "-q", "-m", "c2")
+        updated, head, lint_ok, tests_ok, err = _commit_resolution(
+            str(repo), _BRANCH, 2, _pair(), CommitOptions(pre_resolver_head=base), callbacks=_callbacks()
+        )
+        return {
+            "dispositions": updated,
+            "head_sha": head,
+            "pushed": False,
+            "lint_passed": lint_ok,
+            "tests_passed": tests_ok,
+            "error": err,
+        }
+
+    rt, state = _branch_resolver_runtime(ctx, repo, base, exec_file, run_resolver_fn)
 
     outcome = loop_resolver_step._dispatch_and_apply(rt, state, findings)
 
@@ -735,3 +742,69 @@ def test_m6_single_resolver_on_branch_reports_mixed_applied_and_open_in_log_ledg
     )
     assert len(state.carried_rows) == 2
     assert all("mixed applied and open" in row.recommendation for row in state.carried_rows)
+
+
+def _loop_with_held_back_first_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, second_run_lands: bool
+) -> tuple[_LoopRuntime, _ReviewLoopState, list[FindingRow], list[tuple[str, ...]]]:
+    repo, base = _init_repo(tmp_path, monkeypatch)
+    ctx = FlowContext(repo_dir=str(repo), target_worktree=str(repo), execution_branch=_BRANCH)
+    streaming_drops._record_no_code_round(ctx, base, 1, ("prior round dropped",))
+    given: list[tuple[str, ...]] = []
+
+    def run_resolver_fn(**kwargs: Any) -> dict[str, Any]:
+        given.append(tuple(row.id for row in kwargs["findings"]))
+        claimed = (*_pair(), _SEPARATE_FIX)
+        if len(given) > 1:
+            decided = "applied" if second_run_lands else "open"
+            claimed = tuple(replace(d, disposition=decided) for d in claimed if d.id in given[-1])
+        if any(d.disposition == "applied" for d in claimed):
+            (repo / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+            (repo / "src" / "b.py").write_text("b = 2\n", encoding="utf-8")
+        updated, head, lint_ok, tests_ok, err = _commit_resolution(
+            str(repo), _BRANCH, 2, claimed, CommitOptions(pre_resolver_head=base), callbacks=_callbacks()
+        )
+        return {
+            "dispositions": updated,
+            "head_sha": head,
+            "pushed": head != base,
+            "lint_passed": lint_ok,
+            "tests_passed": tests_ok,
+            "error": err,
+        }
+
+    rt, state = _branch_resolver_runtime(ctx, repo, base, tmp_path / "executions.jsonl", run_resolver_fn)
+    findings = [
+        FindingRow(d.id, d.severity, d.path, d.line, (1,), d.summary, "fix it") for d in (*_pair(), _SEPARATE_FIX)
+    ]
+    return rt, state, findings, given
+
+
+def test_held_back_findings_land_in_a_second_run_of_the_same_round(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt, state, findings, given = _loop_with_held_back_first_run(tmp_path, monkeypatch, second_run_lands=True)
+
+    outcome = loop_resolver_step._dispatch_and_apply(rt, state, findings)
+
+    assert given == [("FIND-1", "FIND-2", "FIND-3"), ("FIND-1", "FIND-3")]
+    assert outcome is not None and outcome.pushed and state.resolver_error is None
+    decided = {d.id: d.disposition for d in outcome.dispositions}
+    assert decided == {"FIND-1": "applied", "FIND-2": "open", "FIND-3": "applied"}
+    assert {d.id for d in state.all_dispositions if d.commit_sha == outcome.head_sha} == {"FIND-1", "FIND-3"}
+    assert [row.id for row in state.carried_rows] == ["FIND-2"]
+    assert "streaming_no_code" not in rt.context.review_state
+
+
+def test_a_second_run_without_code_halts_with_the_reasons_of_both_rounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt, state, findings, given = _loop_with_held_back_first_run(tmp_path, monkeypatch, second_run_lands=False)
+
+    outcome = loop_resolver_step._dispatch_and_apply(rt, state, findings)
+
+    assert given == [("FIND-1", "FIND-2", "FIND-3"), ("FIND-1", "FIND-3")]
+    assert outcome is None and state.resolver_error is not None
+    assert "prior round dropped" in state.resolver_error
+    assert "mixed applied and open findings on shared file(s): src/a.py" in state.resolver_error
+    assert [row.id for row in state.carried_rows] == ["FIND-1", "FIND-2", "FIND-3"]

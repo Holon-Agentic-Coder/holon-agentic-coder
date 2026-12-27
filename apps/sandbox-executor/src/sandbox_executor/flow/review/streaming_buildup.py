@@ -148,7 +148,9 @@ def _base_buildup_state(
         return _BaseBuildupState(lint_failed, True, frozenset(), True)
     failed_ids, ids_complete = _complete_failed_ids_for_selection(worktree, _existing_selection(worktree, fixed_files))
     _restore_clean_snapshot(worktree, expected, base_snapshot)
-    return _BaseBuildupState(lint_failed, False, failed_ids, ids_complete)
+    # why: a test file that does not import at the base leaves the list incomplete, yet its failure is still known.
+    known_ids = failed_ids if ids_complete else failed_ids | set(_failed_test_ids(base_verdict))
+    return _BaseBuildupState(lint_failed, False, known_ids, ids_complete)
 
 
 def _final_buildup_drop_detail(
@@ -203,9 +205,8 @@ def _build_up_patches(
             current_snapshot = new_snapshot
             reference = accepted_state
         else:
-            drops.append(
-                _DroppedPatch(key, fids, "failed_verification", step_verdict.output_tail, check=step_verdict.step)
-            )
+            detail = _failure_drop_detail(step_verdict, reference.failed_ids, reference.lint_failed)
+            drops.append(_DroppedPatch(key, fids, "failed_verification", detail, check=step_verdict.step))
             last_failure = f"{step_verdict.step} failed on single patch {key}: {step_verdict.output_tail}"
         _restore_clean_snapshot(ctx.worktree, ctx.expected, current_snapshot)
     return _finalize_buildup(ctx, kept, drops, (base_snapshot, current_snapshot, fixed_files, base, last_failure))

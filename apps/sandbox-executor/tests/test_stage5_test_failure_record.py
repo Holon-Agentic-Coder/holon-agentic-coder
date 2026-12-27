@@ -372,6 +372,58 @@ def test_patch_that_breaks_a_repaired_base_failure_again_drops_only_itself(
     assert all(drops[fid].detail == _ALREADY_FAILING_REASON for fid in set(drops) - {"F2", "F4"})
 
 
+_UNIMPORTABLE_BASE_FILES = {
+    "alpha.py": "A = 1\n",
+    "beta.py": "B = 1\n",
+    "good.py": "V = 1\n",
+    "tests/test_unimportable.py": (
+        "import absent_at_base\nimport alpha\nimport beta\nimport good\n\n"
+        "if (alpha.A, beta.B) != (1, 1):\n"
+        '    raise ImportError("alpha and beta must stay 1")\n\n'
+        "def test_good():\n    assert good.V and absent_at_base\n"
+    ),
+}
+
+
+def test_patches_beside_a_test_file_that_does_not_import_at_the_base_are_named_already_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, _UNIMPORTABLE_BASE_FILES)
+    buildup_entries = _record_buildup_entries(monkeypatch)
+    edits = {"F1": ("alpha.py", "A = 1\nX = 1\n"), "F2": ("beta.py", "B = 1\nX = 1\n"), "F3": ("good.py", "V = 2\n")}
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [(fid, rel) for fid, (rel, _content) in edits.items()])
+
+    assert outcome.pushed is False
+    assert outcome.error is not None and "tests/test_unimportable.py" in outcome.error
+    assert [len(keys) for keys in buildup_entries] == [3]
+    _assert_only_edits_landed(repo, edits, set())
+    drops = _single_drop_by_finding(coord)
+    assert {fid: drop.detail for fid, drop in drops.items()} == dict.fromkeys(edits, _ALREADY_FAILING_REASON)
+
+
+def test_patches_that_break_a_repaired_import_again_are_named_with_their_own_import_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, _UNIMPORTABLE_BASE_FILES)
+    buildup_entries = _record_buildup_entries(monkeypatch)
+    edits = {
+        "F1": ("absent_at_base.py", "HERE = 1\n"),
+        "F2": ("alpha.py", "A = 2\n"),
+        "F3": ("good.py", "V = 2\n"),
+        "F4": ("beta.py", "B = 2\n"),
+    }
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [(fid, rel) for fid, (rel, _content) in edits.items()])
+
+    assert outcome.pushed is True and outcome.error is None
+    assert [len(keys) for keys in buildup_entries] == [4]
+    _assert_only_edits_landed(repo, edits, {"F1", "F3"})
+    drops = _single_drop_by_finding(coord)
+    assert set(drops) == {"F2", "F4"}
+    assert all("alpha and beta must stay 1" in drop.detail for drop in drops.values())
+
+
 def test_deliberately_skipped_push_is_not_reported_as_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, base_sha = _init_streaming_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
     unit = _check("Unit", "fail", "101")

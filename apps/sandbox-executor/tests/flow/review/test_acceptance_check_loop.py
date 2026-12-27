@@ -307,6 +307,33 @@ def test_a_mechanical_target_merge_keeps_the_fingerprint_and_reuses_the_record(t
     assert reused["consensus"][ACCEPTANCE_RECORD_KEY]["covers_head_sha"] == merged
 
 
+def test_a_path_only_the_pull_request_base_holds_is_unmet_in_the_loop(tmp_path, monkeypatch):
+    from sandbox_executor.flow.review import loop_iteration
+    from sandbox_executor.review_target import ReviewTarget
+
+    _real_git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "README.md", "base\n")
+    _real_git(tmp_path, "checkout", "-q", "-b", "release")
+    _commit(tmp_path, "src/released.py", "print('already on the release branch')\n")
+    _real_git(tmp_path, "checkout", "-q", "-b", "feature-x")
+    head = _commit(tmp_path, "src/app.py", "print('the change')\n")
+    reviewed = ReviewTarget(
+        raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=head, pr_number=77, base_branch="release"
+    )
+    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_a, **_k: (reviewed, None))
+    criteria = ["Update `src/app.py`", "Update `src/released.py`"]
+    resolver = RecordingResolver()
+
+    res, _ctx = run_loop(
+        tmp_path,
+        ScriptedCheck(verdicts_reply()),
+        LoopSetup(body=_issue_body(criteria), resolver=resolver, max_iterations=1),
+    )
+
+    assert res["consensus"]["approved"] is False
+    assert [row.summary for row in resolver.findings[0]] == [f"Acceptance criterion unmet: {criteria[1]}"]
+
+
 def _attesting_issue_cli(merged_state: str | None) -> Any:
     body = _issue_body(CRITERIA).replace(f"- [ ] {CRITERIA[0]}", f"- [x] {CRITERIA[0]}")
     comments = [{"body": f"- met: {CRITERIA[0]}\n\n<!-- holon-acceptance-sync:pr-40 -->"}]

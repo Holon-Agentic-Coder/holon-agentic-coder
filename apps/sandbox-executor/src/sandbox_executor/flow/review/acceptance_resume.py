@@ -222,9 +222,10 @@ def _evaluate_standalone_criteria(
     head_sha = target.head_sha
     criteria = issue_state.criteria
     pr_ref = _approved_pr_number(context, target.pr_number) or params.review_target
+    base_branch = str(target.base_branch or review_consensus(context).get("base_branch") or params.target_branch)
     head_eval = HeadEvalContext(
         repo_dir=params.repo_dir,
-        base_branch=params.target_branch,
+        base_branch=base_branch,
         head_sha=head_sha,
         ci_green=_no_ci_failure_at_head(params.repo_dir, params.github, pr_ref, head_sha),
     )
@@ -240,7 +241,7 @@ def _evaluate_standalone_criteria(
         return evaluate_record_at_head(acceptance_record(head_sha, criteria, ()), issue_state, head_eval)
     run_check = params.run_acceptance_check_fn or dispatch_acceptance_check
     try:
-        raw = run_check(context, target, list(criteria), params.target_branch)
+        raw = run_check(context, target, list(criteria), base_branch)
     except (OSError, GitCommandError, RuntimeError) as exc:
         return AcceptanceOutcome(FAILED, failure=f"{type(exc).__name__}: {redact_agent_secrets(str(exc))}")
     judged = judged_result(raw, criteria, head_sha)

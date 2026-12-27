@@ -240,7 +240,7 @@ def check_approved_head(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
             return AcceptanceOutcome(FAILED, failure=judged.cause)
         record = acceptance_record(head_sha, criteria, judged)
     ci_green = ci_status_is_green(state.last_ci_status) and not state.tests_failed
-    head_eval = HeadEvalContext(rt.repo_dir, rt.target_branch, head_sha, ci_green)
+    head_eval = HeadEvalContext(rt.repo_dir, state.effective_base_branch, head_sha, ci_green)
     return evaluate_record_at_head(record, issue_state, head_eval)
 
 

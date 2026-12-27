@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import subprocess
+import threading
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +14,9 @@ from sandbox_executor.entrypoint.review_loop_prepare import ReviewPreparationErr
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import consolidated_verification, loop_iteration
+from sandbox_executor.flow.review.ci_failure_routing import FailedRun
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
+from sandbox_executor.flow.review.ci_noise_rerun import _note_noise_rerun, defect_check_names
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
@@ -21,7 +24,16 @@ from sandbox_executor.resolver_result import PREPARATION_FAILED
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget, resolve_review_target
 
+from tests.flow.review.test_acceptance_check import (
+    CRITERIA,
+    LoopSetup,
+    RecordingResolver,
+    ScriptedCheck,
+    run_loop,
+    verdicts_reply,
+)
 from tests.process_helpers import checked_git
+from tests.review_flow_repo import append_row, flow_worktree_copy
 
 BRANCH = "I-1-x/P-2-y/E-3-z/_"
 LEDGER = "holon-knowledge/ledger/pending/executions/I-1-x.jsonl"
@@ -108,19 +120,21 @@ class _Clock:
         self.sleeps.append(seconds)
 
 
-def _ci_inputs(repo_dir: Path, probe: Callable[[], dict[str, Any]], clock: _Clock) -> CiInspectionInputs:
+def _ci_inputs(
+    repo_dir: Path, probe: Callable[[], dict[str, Any]], clock: _Clock, interval: float = 5.0
+) -> CiInspectionInputs:
     return CiInspectionInputs(
         repo_dir=str(repo_dir),
         review_target=BRANCH,
         proxy_env={},
         github=None,
         test_gate=None,
-        ci_policy=CiWaitPolicy(180.0, 5.0, clock=clock.clock, sleep=clock.sleep),
+        ci_policy=CiWaitPolicy(180.0, interval, clock=clock.clock, sleep=clock.sleep),
         probe_ci=probe,
         wait_registration=lambda *_args, **_kwargs: None,
         pr_allowed=True,
         ci_registration_timeout=None,
-        ci_poll_interval=5.0,
+        ci_poll_interval=interval,
         clock=clock.clock,
         sleep=clock.sleep,
         detail_lookup=lambda _check: None,
@@ -150,10 +164,16 @@ def _resumed_loop(flow: Path, resolver: _ContainerResolver) -> tuple[SimpleNames
     return rt, state
 
 
-def _run_rounds(monkeypatch: pytest.MonkeyPatch, flow: Path, rt: Any, state: _ReviewLoopState, rounds: int) -> None:
+def _run_rounds(
+    monkeypatch: pytest.MonkeyPatch,
+    rt: Any,
+    state: _ReviewLoopState,
+    rounds: int,
+    ci_status: dict[str, Any] | None = None,
+) -> None:
     def inspect(_rt: Any, loop_state: _ReviewLoopState, *_rest: Any) -> bool:
-        loop_state.last_ci_status = _ci_status("fail", "pending")
-        _append(flow, LEDGER, f'{{"round": {loop_state.iteration}}}')
+        loop_state.last_ci_status = ci_status or _ci_status("fail", "pending")
+        _append(Path(rt.repo_dir), LEDGER, f'{{"round": {loop_state.iteration}}}')
         return False
 
     adjudication = SimpleNamespace(actionable=[FINDING])
@@ -186,7 +206,7 @@ def test_a_streamed_resolver_starts_and_lands_while_the_tip_is_ledger_commits_ah
     rt, state = _resumed_loop(flow, resolver)
     assert state.reviewed_head_sha == pushed_head != unpushed_exit_commit
 
-    _run_rounds(monkeypatch, flow, rt, state, rounds=2)
+    _run_rounds(monkeypatch, rt, state, rounds=2)
 
     assert resolver.refusals == []
     assert sorted(set(resolver.started)) == [1, 2]
@@ -222,7 +242,7 @@ def test_a_tip_that_differs_in_code_still_refuses_the_resolver_and_names_its_wor
     _commit(flow, "app.py", "VALUE = 2")
     _commit(flow, LEDGER, '{"row": "after the code commit"}')
 
-    _run_rounds(monkeypatch, flow, rt, state, rounds=1)
+    _run_rounds(monkeypatch, rt, state, rounds=1)
 
     assert resolver.started == [] and state.reviewed_head_sha == reviewed_head
     assert resolver.refusals
@@ -232,10 +252,52 @@ def test_a_tip_that_differs_in_code_still_refuses_the_resolver_and_names_its_wor
     assert any("Round 1 ends without waiting" in line and "not at the tip" in line for line in rt.context.logs)
 
 
-def _coordinator(tmp_path: Path, probe: Any, clock: _Clock, resolver: Any) -> _StreamingCoordinator:
+def test_an_unmet_criterion_reaches_the_resolver_while_the_tip_is_a_ledger_commit_ahead(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    append_row(work, {"execution_id": "E-stage-4-exit"})
+    checked_git(work, "commit", "-qam", "chore(review): record review ledger rows (stage 4 exit)")
+    monkeypatch.setattr(
+        loop_iteration, "_resolve_reviewed_target", lambda repo, branch: (resolve_review_target(repo, branch), None)
+    )
+    resolver = RecordingResolver()
+
+    _result, context = run_loop(
+        work, ScriptedCheck(verdicts_reply(CRITERIA[0])), LoopSetup(resolver=resolver, max_iterations=2)
+    )
+
+    assert resolver.findings, context.logs
+    assert CRITERIA[0] in resolver.findings[0][0].summary
+
+
+def test_a_rerun_noise_check_is_no_defect_while_the_tip_is_a_ledger_commit_ahead(
+    flow: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unpushed_exit_commit = _commit(flow, LEDGER, '{"row": "stage 4 exit, kept local"}')
+    rt, state = _resumed_loop(flow, _ContainerResolver())
+    assert state.reviewed_head_sha != unpushed_exit_commit
+    noisy, defect = "check-0", "check-1"
+    _note_noise_rerun(rt.context, str(state.reviewed_head_sha), [FailedRun(noisy, "7", "failure")])
+    defects_at_the_resolver_step: list[list[str]] = []
+
+    def resolver_step(_rt: Any, loop_state: _ReviewLoopState, *_rest: Any) -> bool:
+        head = loop_state.reviewed_head_sha
+        defects_at_the_resolver_step.append(defect_check_names(rt.context, head, [noisy, defect]))
+        return False
+
+    monkeypatch.setattr(loop_iteration, "_run_resolver_step", resolver_step)
+    _run_rounds(monkeypatch, rt, state, rounds=1, ci_status=_ci_status("fail", "fail"))
+
+    assert defects_at_the_resolver_step == [[defect]]
+
+
+def _coordinator(
+    tmp_path: Path, probe: Any, clock: _Clock, resolver: Any, interval: float = 5.0
+) -> _StreamingCoordinator:
     target = ReviewTarget(raw=BRANCH, head_branch=BRANCH, head_sha="a" * 40)
     context = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
-    inputs = _ci_inputs(tmp_path, probe, clock)
+    inputs = _ci_inputs(tmp_path, probe, clock, interval)
     return _StreamingCoordinator(_StreamingConfig(context, target, 4, inputs, run_resolver_fn=resolver))
 
 
@@ -274,4 +336,29 @@ def test_a_round_with_one_started_resolver_keeps_waiting_for_ci(tmp_path: Path, 
 
     assert settled["pending"] == 0
     assert clock.sleeps == [5.0, 10.0]
+    assert not any("ends without waiting" in line for line in coordinator._cfg.context.logs)
+
+
+def test_a_round_keeps_checking_ci_while_a_started_resolver_still_runs(tmp_path: Path) -> None:
+    ci_was_checked = threading.Event()
+    checked_while_running: list[bool] = []
+
+    def resolver(*, findings: list[FindingRow], **_kwargs: Any) -> ResolverOutcome:
+        if findings[0].path == "started.py":
+            checked_while_running.append(ci_was_checked.wait(timeout=20.0))
+            return ResolverOutcome(head_sha="a" * 40)
+        return REFUSAL
+
+    def probe() -> dict[str, Any]:
+        ci_was_checked.set()
+        return _ci_status("fail", "pass")
+
+    coordinator = _coordinator(tmp_path, probe, _Clock(), resolver, interval=0.01)
+
+    _outcome, settled, *_rest = coordinator.run(
+        _ci_status("fail", "pending"), [replace(FINDING, path="refused.py"), replace(FINDING, path="started.py")]
+    )
+
+    assert checked_while_running == [True]
+    assert settled["pending"] == 0
     assert not any("ends without waiting" in line for line in coordinator._cfg.context.logs)

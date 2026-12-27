@@ -26,6 +26,7 @@ from sandbox_executor.flow.review.consolidated_verification import (
     _verify_consolidated_tree,
     _verify_targeted_tree,
 )
+from sandbox_executor.flow.review.ledger_tip import _followed_target
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _apply_resolver_outcome, _ReviewLoopState, undisposed_findings
 from sandbox_executor.flow.review.resolver import _push_resolver_head, _run_resolver_pass
@@ -326,7 +327,7 @@ def _run_streaming_pass(rt: _LoopRuntime, state: _ReviewLoopState, actionable: S
     rejected = tuple(state.rejected_history.values())
     cfg = _StreamingConfig(
         rt.context,
-        target,
+        target := _followed_target(rt, state, target),
         state.iteration,
         rt.ci_seams,
         rt.run_resolver_fn,

@@ -12,6 +12,7 @@ from sandbox_executor.flow.review.ledger_commit import (
 )
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.review_target import ReviewTarget
 
 
 def _ledger_only_tip(repo_dir: str, branch: str, head_sha: str) -> str:
@@ -38,6 +39,11 @@ def _follow_ledger_tip(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
         state.prev_head_sha = tip
     state.resolved_target = dataclasses.replace(target, head_sha=tip)
     rt.test_gate.advance_ledger_head(target.head_sha, tip)
+
+
+def _followed_target(rt: _LoopRuntime, state: _ReviewLoopState, target: ReviewTarget) -> ReviewTarget:
+    _follow_ledger_tip(rt, state)
+    return state.resolved_target or target
 
 
 def _follow_ledger_commit(rt: _LoopRuntime, state: _ReviewLoopState, commit: _LedgerCommit | None) -> None:

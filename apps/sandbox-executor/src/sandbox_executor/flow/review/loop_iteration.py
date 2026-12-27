@@ -27,7 +27,7 @@ from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _re
 from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration, _reviewer_ensemble_phase
 from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
 from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
-from sandbox_executor.flow.review.ledger_tip import _follow_ledger_commit, _follow_ledger_tip
+from sandbox_executor.flow.review.ledger_tip import _follow_ledger_commit
 from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
 from sandbox_executor.flow.review.loop_exit import _evaluate_loop_exit
 from sandbox_executor.flow.review.loop_iteration_events import _mergeability_probe
@@ -339,7 +339,6 @@ def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
                 break
             if _begin_turn(rt, state, adjudication, ci_finding):
                 continue
-            _follow_ledger_tip(rt, state)
             if _run_streaming_pass(rt, state, adjudication.actionable):
                 continue
             if not _run_resolver_step(rt, state, adjudication, ci_finding, approval_fingerprint_of):

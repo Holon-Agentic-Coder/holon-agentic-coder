@@ -17,6 +17,7 @@ from sandbox_executor.flow.github import token_scopes
 from sandbox_executor.knowledge import consult
 from sandbox_executor.knowledge.ledger_fragment_sync import sync_ledger_and_fragments
 from sandbox_executor.launcher import coherence, env_files, mounts
+from sandbox_executor.ledger import validate_stage_ledger
 from sandbox_executor.runners import antigravity, claude_models
 
 from tests import fast_tmp_dirs, network_guard, serial_order_isolation
@@ -342,6 +343,15 @@ def small_checkout_ledgers(monkeypatch: pytest.MonkeyPatch, checkout_ledger_stan
         sync_ledger_and_fragments(db_path, stand_in)
 
     monkeypatch.setattr(consult, "sync_ledger_and_fragments", sync_small_ledgers)
+
+
+@pytest.fixture(autouse=True)
+def small_checkout_ledger_ids(monkeypatch: pytest.MonkeyPatch, checkout_ledger_stand_in: CheckoutLedgerStandIn) -> None:
+    def validate_small_ledgers(repo_dir: str | None, stage: object) -> None:
+        checked = checkout_ledger_stand_in.repository_for(repo_dir or os.curdir)
+        validate_stage_ledger(checked, stage)
+
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.validate_stage_ledger", validate_small_ledgers)
 
 
 @pytest.fixture

@@ -51,3 +51,6 @@ class CheckoutLedgerStandIn:
     def ledger_for(self, ledger: str) -> str:
         relative = os.path.relpath(os.path.realpath(ledger), os.path.realpath(REPO_ROOT))
         return str(self.root / relative) if os.path.dirname(relative) == LEDGER_DIR else ledger
+
+    def repository_for(self, repo_dir: str) -> str:
+        return str(self.root) if os.path.realpath(repo_dir) == os.path.realpath(REPO_ROOT) else repo_dir

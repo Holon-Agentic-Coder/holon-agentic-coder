@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
@@ -17,6 +16,7 @@ from sandbox_executor.review_ensemble_serialization import serialize_review_outc
 
 from tests.cli.test_flow_background_fail_closed_cli import PASSING_CHECK, REVIEWER_FINDING, ReviewResumeRun, flow
 from tests.flow.helpers import _git
+from tests.flow.sleep_patch import scoped_sleep_patch
 from tests.review_fakes import clean_reviewer, objecting_reviewer
 
 __all__ = ["flow"]
@@ -143,9 +143,8 @@ def streamed_fixes(review: ResumedReview, monkeypatch: pytest.MonkeyPatch) -> It
         pending = {} if review.agents.handed else {"bucket": "pending", "state": "IN_PROGRESS"}
         return 0, json.dumps([failing, {**PASSING_CHECK, **pending}])
 
-    with monkeypatch.context() as streamed:
+    with monkeypatch.context() as streamed, scoped_sleep_patch("sandbox_executor.flow.review.loop"):
         streamed.setattr(hosting, "_answer", one_failed_and_one_pending_check)
-        streamed.setattr(time, "sleep", lambda _seconds: None)
         verdict = _ConsolidatedTreeVerdict(True, True)
         streamed.setattr(streaming_dispatch, "_consolidated_tree_verifier", lambda *_args: lambda _tree: verdict)
         yield

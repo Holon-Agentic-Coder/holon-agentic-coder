@@ -203,6 +203,7 @@ def test_an_applied_answer_whose_commit_is_not_on_the_branch_is_no_outcome(
     assert checked_git(work, "log", "--format=%s", "-1", on_origin, "--", "src/app.py") == "feature"
     assert result["consensus"]["approved"] is False
     assert any("iteration 2: 1 finding(s) without a resolver outcome" in line for line in context.logs)
+    assert [row["summary"] for row in result["open_findings"]] == [SUMMARIES[1]]
 
 
 def test_a_claimed_commit_in_the_first_pass_of_a_resumed_review_is_no_outcome(

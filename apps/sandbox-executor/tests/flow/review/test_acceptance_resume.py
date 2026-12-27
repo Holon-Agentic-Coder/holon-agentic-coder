@@ -331,6 +331,43 @@ def test_an_approved_resume_records_the_base_it_evaluated_against(tmp_path: Path
     assert acceptance_record_covers_head(context, str(repo), head, github=github) is True
 
 
+def test_a_resume_after_a_merge_of_main_checks_again_against_the_release_base(tmp_path: Path) -> None:
+    from sandbox_executor.cli.commands._flow_terminal_record import recorded_verdicts
+
+    repo, checked = _init_repo(tmp_path)
+    _git(repo, "update-ref", "refs/remotes/origin/release", "main")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "landed.py").write_text("w = 4\n", encoding="utf-8")
+    _git(repo, "add", "landed.py")
+    _git(repo, "commit", "-q", "-m", "landed on main")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-edit", "main")
+    merged = _git(repo, "rev-parse", "HEAD")
+    criteria = ["Add `feature.py`"]
+    record = acceptance_record(checked, criteria, [CriterionVerdict(criteria[0], MET, "present", ("feature.py",))])
+    context = _approved_context(repo, checked, record=record)
+    checked_heads: list[str] = []
+
+    def _check(_ctx: FlowContext, target: Any, asked: list[str], _base: str) -> dict[str, Any]:
+        checked_heads.append(target.head_sha)
+        return {
+            "status": "ok",
+            "head_sha": target.head_sha,
+            "verdicts": [{"criterion": c, "verdict": MET, "reason": "ok", "evidence": ["feature.py"]} for c in asked],
+        }
+
+    result = _run_engine_review_loop(
+        context, github=_fake_github(repo, criteria, pr_base="release"), run_acceptance_check_fn=_check
+    )
+
+    assert result["approved"] is True
+    assert result["consensus"]["base_branch"] == "release"
+    assert checked_heads == [merged]
+    context.stage_results["review"].payload["consensus"] = result["consensus"]
+    assert recorded_verdicts(context, str(repo), merged, criteria).missing_cause is None
+
+
 def test_standalone_resume_rejects_empty_evidence_and_rechecks_legacy_record(tmp_path: Path) -> None:
     repo, head = _init_repo(tmp_path)
     criteria = ["Add `feature.py`"]

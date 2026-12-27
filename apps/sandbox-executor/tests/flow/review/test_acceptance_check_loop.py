@@ -310,6 +310,28 @@ def test_a_mechanical_target_merge_keeps_the_fingerprint_and_reuses_the_record(t
     assert reused["consensus"][ACCEPTANCE_RECORD_KEY]["covers_head_sha"] == merged
 
 
+def test_a_merge_of_main_checks_again_when_the_pull_request_base_is_release(tmp_path, monkeypatch):
+    repo, checked = _release_based_execution_branch(tmp_path)
+    _real_git(repo, "checkout", "-q", "main")
+    _commit(repo, "src/landed.py", "print('landed on main')\n")
+    _real_git(repo, "checkout", "-q", EXEC_TARGET)
+    _real_git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "--no-edit", "main")
+    _real_git(repo, "push", "-q", "origin", "--all")
+    merged = _real_git(repo, "rev-parse", "HEAD")
+    criteria = ["Update `src/app.py`"]
+    verdicts = verdicts_reply()(checked, criteria)["verdicts"]
+    record = {"head_sha": checked, "criteria": criteria, "verdicts": verdicts}
+
+    res, check, _resolver = run_loop_with_the_real_branch_resolution(
+        repo, monkeypatch, criteria, RELEASE_BASE_VIEW, {ACCEPTANCE_RECORD_KEY: record, "base_branch": "main"}
+    )
+
+    assert [call["head_sha"] for call in check.calls] == [merged]
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"]["base_branch"] == "release"
+    assert res["consensus"][ACCEPTANCE_RECORD_KEY]["head_sha"] == merged
+
+
 def _release_based_execution_branch(tmp_path: Path) -> tuple[Path, str]:
     repo, origin = tmp_path / "repo", tmp_path / "origin.git"
     repo.mkdir()
@@ -335,14 +357,19 @@ def _pull_request_base_cli(criteria: Sequence[str], view: subprocess.CompletedPr
 
 
 def run_loop_with_the_real_branch_resolution(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, criteria: Sequence[str], view: subprocess.CompletedProcess[str]
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    criteria: Sequence[str],
+    view: subprocess.CompletedProcess[str],
+    checkpoint: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], ScriptedCheck, RecordingResolver]:
     from sandbox_executor.flow.review import ensemble, loop_iteration
 
     monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", ensemble._resolve_reviewed_target)
     check, resolver = ScriptedCheck(verdicts_reply()), RecordingResolver()
     cli = _pull_request_base_cli(criteria, view)
-    res, _ctx = run_loop(repo, check, LoopSetup(cli=cli, resolver=resolver, max_iterations=1, auto_pr=True))
+    setup = LoopSetup(cli=cli, resolver=resolver, max_iterations=1, auto_pr=True, checkpoint=checkpoint)
+    res, _ctx = run_loop(repo, check, setup)
     return res, check, resolver
 
 

@@ -132,15 +132,15 @@ def _head_covers(repo_dir: str, base_branch: str, recorded_head: str, head_sha: 
     return fingerprints_match(recorded, approval_fingerprint_of(repo_dir, head_sha, base_branch))
 
 
-def record_head_covers(context: FlowContext, repo_dir: str) -> Callable[[str, str], bool]:
-    base_branch = str(review_consensus(context).get("base_branch") or context.target_branch)
-    return functools.partial(_head_covers, repo_dir, base_branch)
+def record_head_covers(context: FlowContext, repo_dir: str, base_branch: str = "") -> Callable[[str, str], bool]:
+    base = base_branch or str(review_consensus(context).get("base_branch") or context.target_branch)
+    return functools.partial(_head_covers, repo_dir, base)
 
 
 def covering_record(
     rt: _LoopRuntime, state: loop_state._ReviewLoopState, criteria: Sequence[str], head_sha: str
 ) -> dict[str, Any] | None:
-    covers = record_head_covers(rt.context, rt.repo_dir)
+    covers = record_head_covers(rt.context, rt.repo_dir, state.effective_base_branch)
     for record in (state.acceptance_record, review_consensus(rt.context).get(ACCEPTANCE_RECORD_KEY)):
         if isinstance(record, dict) and acceptance_record_reusable(record, criteria, head_sha, covers):
             return dict(record)

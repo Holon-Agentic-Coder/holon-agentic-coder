@@ -242,7 +242,7 @@ def _evaluate_standalone_criteria(
         ci_green=_no_ci_failure_at_head(params.repo_dir, params.github, pr_ref, head_sha),
     )
     existing = review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
-    covers = record_head_covers(context, params.repo_dir)
+    covers = record_head_covers(context, params.repo_dir, base_branch)
     if isinstance(existing, dict) and acceptance_record_reusable(existing, criteria, head_sha, covers):
         return evaluate_record_at_head(existing, issue_state, head_eval)
     context.log(

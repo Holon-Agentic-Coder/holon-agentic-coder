@@ -63,6 +63,18 @@ def _no_ci_failure_at_head(repo_dir: str, github: GitForge, pr_ref: str, head_sh
     return not probe_ci_checks(repo_dir, pr_ref, github=github).get("failed")
 
 
+def _record_covering_head(
+    context: FlowContext, head_sha: str, covers: Callable[[str, str], bool]
+) -> dict[str, Any] | None:
+    record = review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
+    if not isinstance(record, dict):
+        return None
+    recorded_head = record.get("head_sha")
+    if not isinstance(recorded_head, str) or not recorded_head:
+        return None
+    return record if recorded_head == head_sha or covers(recorded_head, head_sha) else None
+
+
 def acceptance_record_covers_head(
     context: FlowContext,
     repo_dir: str,
@@ -73,16 +85,9 @@ def acceptance_record_covers_head(
 ) -> bool:
     if resolve_issue_number(context) is None:
         return True
-    record = review_consensus(context).get(ACCEPTANCE_RECORD_KEY)
-    if not isinstance(record, dict):
-        return False
     covers = record_head_covers(context, repo_dir)
-    recorded_head = record.get("head_sha")
-    if (
-        not isinstance(recorded_head, str)
-        or not recorded_head
-        or (recorded_head != head_sha and not covers(recorded_head, head_sha))
-    ):
+    record = _record_covering_head(context, head_sha, covers)
+    if record is None:
         return False
     github = github or GitHubAdapter(repo_dir, review_proxy_env(context))
     pr_number = pr_number or _approved_pr_number(context, None)

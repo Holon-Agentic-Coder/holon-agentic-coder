@@ -266,7 +266,9 @@ class TestPlanCandidatesAndAdoption:
         ctx.intent_data["replan_feedback"] = "over budget: write a smaller plan"
         assert adopt_existing_plan(ctx, intent_prefix) == ("", None)
 
-    def test_adopt_existing_plan_publishes_local_only_complete_branch_and_reports_push_errors(self, stage_start):
+    def test_adopt_existing_plan_publishes_local_only_complete_branch_and_reports_push_errors(
+        self, stage_start, host_push_waits
+    ):
         host, origin, ctx = _after_stage_1(stage_start)
         agents = ctx.dispatcher
         intent_prefix = ctx.intent_branch.removesuffix("/_")
@@ -284,6 +286,7 @@ class TestPlanCandidatesAndAdoption:
         assert err is None
         assert adopted == local_branch
         assert _plan_branches(origin) == [local_branch]
+        assert host_push_waits == [1.0, 2.0]
 
 
 class TestStage2AdoptionWiring:
@@ -330,7 +333,9 @@ class TestStage2AdoptionWiring:
         assert ctx.plan_branch is not None and ctx.plan_branch != stale
         assert any(stale in line and "ignored" in line for line in ctx.logs)
 
-    def test_failed_push_of_local_only_complete_branch_fails_stage2_and_leaves_plan_branch_unset(self, stage_start):
+    def test_failed_push_of_local_only_complete_branch_fails_stage2_and_leaves_plan_branch_unset(
+        self, stage_start, host_push_waits
+    ):
         host, _origin, ctx = _after_stage_1(stage_start)
         agents = ctx.dispatcher
         agents("planner", ctx.agent, ctx.model, [ctx.intent_branch, ctx.agent, ctx.model], target_worktree=str(host))
@@ -344,11 +349,12 @@ class TestStage2AdoptionWiring:
         assert res.status == StageStatus.FAILED
         assert f"host push of '{local_branch}'" in (res.error or "")
         assert ctx.plan_branch is None
+        assert host_push_waits == [1.0, 2.0]
         assert "planner" not in agents.roles()
 
 
 class TestRecordPlanBranchBeforePush:
-    def test_checkpoint_records_plan_branch_before_failed_push(self, stage_start, tmp_path):
+    def test_checkpoint_records_plan_branch_before_failed_push(self, stage_start, tmp_path, host_push_waits):
         cp_path = tmp_path / "checkpoint.json"
         host, origin, ctx = _after_stage_1(stage_start, checkpoint_path=cp_path)
         _git(host, "config", "remote.origin.pushurl", "https://127.0.0.1:9/unreachable/repo.git")
@@ -357,6 +363,7 @@ class TestRecordPlanBranchBeforePush:
 
         assert res.status == StageStatus.FAILED
         assert "host push of" in (res.error or "")
+        assert host_push_waits == [1.0, 2.0]
         assert _plan_branches(origin) == []
         (local_branch,) = _plan_branches(host)
         recorded_cp = load_checkpoint(str(cp_path))

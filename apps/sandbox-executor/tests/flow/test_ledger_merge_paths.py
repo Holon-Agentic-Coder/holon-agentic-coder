@@ -23,8 +23,8 @@ from tests.ledger_conflict_repos import (
     EXECUTIONS_FRAGMENT,
     FLOW_BRANCH,
     LEDGER,
+    LedgerStageRepos,
     blob_bytes,
-    build_ledger_stage_repos,
 )
 
 LINE_SEPARATOR = chr(0x2028)
@@ -106,9 +106,9 @@ DRIVERS: dict[str, Callable[[Path, str], Merged]] = {
 }
 
 
-def _merged(tmp_path: Path, driver: str, case: Case) -> tuple[Path, Merged]:
+def _merged(repos: LedgerStageRepos, tmp_path: Path, driver: str, case: Case) -> tuple[Path, Merged]:
     tmp_path.mkdir(parents=True, exist_ok=True)
-    work = build_ledger_stage_repos(tmp_path, case.path, case.base, case.ours, case.theirs)
+    work = repos(tmp_path, case.path, case.base, case.ours, case.theirs)
     return work, DRIVERS[driver](work, case.path)
 
 
@@ -129,8 +129,8 @@ REFUSED_CASES = {
 
 @pytest.mark.parametrize("driver", DRIVERS)
 @pytest.mark.parametrize("case", REFUSED_CASES.values(), ids=REFUSED_CASES)
-def test_every_path_refuses_naming_the_file_and_keeps_the_branch_bytes(tmp_path, driver, case):
-    work, merged = _merged(tmp_path, driver, case)
+def test_every_path_refuses_naming_the_file_and_keeps_the_branch_bytes(ledger_stage_repos, tmp_path, driver, case):
+    work, merged = _merged(ledger_stage_repos, tmp_path, driver, case)
 
     assert merged.data is None
     assert merged.refusal.startswith(f"{case.path} refused"), merged.refusal
@@ -138,17 +138,17 @@ def test_every_path_refuses_naming_the_file_and_keeps_the_branch_bytes(tmp_path,
 
 
 @pytest.mark.parametrize("driver", DRIVERS)
-def test_a_removed_base_row_is_never_put_back(tmp_path, driver):
+def test_a_removed_base_row_is_never_put_back(ledger_stage_repos, tmp_path, driver):
     case = REFUSED_CASES["ours-removed-base-rows"]
-    work, merged = _merged(tmp_path, driver, case)
+    work, merged = _merged(ledger_stage_repos, tmp_path, driver, case)
 
     assert merged.data is None
     assert B1 not in blob_bytes(work, f"HEAD:{case.path}")
 
 
 @pytest.mark.parametrize("driver", DRIVERS)
-def test_a_raw_line_separator_stays_inside_its_row(tmp_path, driver):
-    _, merged = _merged(tmp_path, driver, Case(BASE, BASE + SEPARATED, BASE + A2))
+def test_a_raw_line_separator_stays_inside_its_row(ledger_stage_repos, tmp_path, driver):
+    _, merged = _merged(ledger_stage_repos, tmp_path, driver, Case(BASE, BASE + SEPARATED, BASE + A2))
 
     assert merged.data == BASE + SEPARATED + A2, merged.refusal
     assert merged.data.count(b"\n") == 4
@@ -167,16 +167,16 @@ def _is_ordered_subsequence(rows: list[bytes], merged_rows: list[bytes]) -> bool
 
 
 @pytest.mark.parametrize("case", PLAIN_CASES.values(), ids=PLAIN_CASES)
-def test_every_path_gives_the_same_rows_in_the_same_order(tmp_path, case):
-    results = {name: _merged(tmp_path / name, name, case)[1] for name in DRIVERS}
+def test_every_path_gives_the_same_rows_in_the_same_order(ledger_stage_repos, tmp_path, case):
+    results = {name: _merged(ledger_stage_repos, tmp_path / name, name, case)[1] for name in DRIVERS}
 
     assert {name: merged.data for name, merged in results.items()} == dict.fromkeys(DRIVERS, BASE + A1 + A2 + A3)
 
 
 @pytest.mark.parametrize("driver", DRIVERS)
 @pytest.mark.parametrize("case", PLAIN_CASES.values(), ids=PLAIN_CASES)
-def test_the_target_rows_stay_an_ordered_subsequence(tmp_path, driver, case):
-    _, merged = _merged(tmp_path, driver, case)
+def test_the_target_rows_stay_an_ordered_subsequence(ledger_stage_repos, tmp_path, driver, case):
+    _, merged = _merged(ledger_stage_repos, tmp_path, driver, case)
 
     assert merged.data is not None, merged.refusal
     assert _is_ordered_subsequence(case.theirs.splitlines(), merged.data.splitlines())
@@ -193,9 +193,9 @@ class _CodeResolverMustNotRun:
 
 
 @pytest.mark.parametrize("case", ["crlf-ours", "broken-json-base", "theirs-removed-base-rows"])
-def test_a_target_sync_refusal_aborts_the_merge_before_the_code_resolver(tmp_path, case):
+def test_a_target_sync_refusal_aborts_the_merge_before_the_code_resolver(ledger_stage_repos, tmp_path, case):
     refused = REFUSED_CASES[case]
-    work = build_ledger_stage_repos(tmp_path, refused.path, refused.base, refused.ours, refused.theirs)
+    work = ledger_stage_repos(tmp_path, refused.path, refused.base, refused.ours, refused.theirs)
     resolver = _CodeResolverMustNotRun()
     request = SyncRequest(
         str(work), FLOW_BRANCH, "main", "execute", SyncBoundary.STAGE_START, str(work / LEDGER), "E-3-z"
@@ -210,9 +210,9 @@ def test_a_target_sync_refusal_aborts_the_merge_before_the_code_resolver(tmp_pat
 
 
 @pytest.mark.parametrize("case", ["crlf-ours", "broken-json-base", "theirs-removed-base-rows"])
-def test_a_parent_refresh_refusal_aborts_the_merge_and_names_the_file(tmp_path, case):
+def test_a_parent_refresh_refusal_aborts_the_merge_and_names_the_file(ledger_stage_repos, tmp_path, case):
     refused = REFUSED_CASES[case]
-    work = build_ledger_stage_repos(tmp_path, refused.path, refused.base, refused.ours, refused.theirs)
+    work = ledger_stage_repos(tmp_path, refused.path, refused.base, refused.ours, refused.theirs)
     head = _git(work, "rev-parse", "HEAD")
 
     error = parent_branch_refresh._merge_remote_tip(str(work), FLOW_BRANCH, _git(work, "rev-parse", "origin/main"))

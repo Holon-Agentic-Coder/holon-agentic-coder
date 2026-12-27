@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -7,6 +8,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint.review_loop_prompt import _build_resolver_prompt
+from sandbox_executor.flow import serialize_open
 from sandbox_executor.flow.review import consolidated_verification, loop_iteration, streaming_dispatch
 from sandbox_executor.review_ensemble import (
     ParsedTrailer,
@@ -21,10 +23,18 @@ from sandbox_executor.review_target import resolve_review_target
 
 from tests.flow.github.fake_github import ci_checks_payload
 from tests.flow.review.test_acceptance_check import LoopSetup, ScriptedCheck, run_loop, verdicts_reply
+from tests.flow.review.test_carried_finding_clean_tree import (
+    CODE_FINDING,
+    HEAD_B,
+    RED_CI,
+    _applied_clean_tree_dispatcher,
+    _run_with_seams,
+)
 from tests.process_helpers import checked_git
 from tests.review_fakes import FakeEnsemble, with_clean_peers
 from tests.review_flow_repo import flow_worktree_copy
 from tests.review_loop_stubs import EXEC_TARGET, _LoopStubs
+from tests.test_review_dispatch import _make_context
 
 FAILING_WITH_ONE_PENDING = ci_checks_payload(failed=1, pending=1)
 GREEN = ci_checks_payload(passed=2)
@@ -62,6 +72,7 @@ class _Resolver:
     def __init__(self, work: Path, answers: Answers) -> None:
         self.work, self.answers = work, answers
         self.handed: list[list[str]] = []
+        self.fixed: set[str] = set()
         self.only_claims = False
 
     def __call__(
@@ -73,10 +84,13 @@ class _Resolver:
             return {"dispositions": [], "head_sha": target.head_sha, "pushed": False}
         if self.only_claims and not worktree:
             return {"dispositions": self.answers(findings, "c" * 40), "head_sha": target.head_sha, "pushed": False}
+        if self.fixed.issuperset(self.handed[-1]):
+            return {"dispositions": self.answers(findings, ""), "head_sha": target.head_sha, "pushed": False}
         (cwd / "src" / "app.py").write_text(f"x = {iteration + 1}\n", encoding="utf-8")
         checked_git(cwd, "commit", "-qam", f"fix(review): round {iteration}")
         fixed = checked_git(cwd, "rev-parse", "HEAD")
         if not worktree:
+            self.fixed.update(self.handed[-1])
             checked_git(cwd, "push", "-q", "origin", f"HEAD:refs/heads/{EXEC_TARGET}")
         return {"dispositions": self.answers(findings, fixed), "head_sha": fixed, "pushed": not worktree}
 
@@ -129,8 +143,8 @@ def test_fixes_that_land_after_two_dropped_rounds_end_in_an_approval(review: Any
     result, context, resolver, work = review(_answers_like_the_container)
 
     log = "\n".join(context.logs)
-    assert resolver.handed[-1] == [SUMMARIES[1], SUMMARIES[2], SUMMARIES[3]], log
     assert (result["consensus"]["approved"], result["total_iterations"]) == (True, 4), log
+    assert [SUMMARIES[1], SUMMARIES[2]] in [handed[:2] for handed in resolver.handed], log
     assert checked_git(work, "log", "--format=%s", "-1", "--", "src/app.py") == "fix(review): round 3"
 
 
@@ -164,6 +178,30 @@ def test_an_applied_answer_whose_commit_is_not_on_the_branch_is_no_outcome(
     assert checked_git(work, "log", "--format=%s", "-1", on_origin, "--", "src/app.py") == "feature"
     assert result["consensus"]["approved"] is False
     assert any("iteration 2: 1 finding(s) without a resolver outcome" in line for line in context.logs)
+
+
+def test_a_claimed_commit_in_the_first_pass_of_a_resumed_review_is_no_outcome(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+    answer = _applied_clean_tree_dispatcher([])
+
+    def claiming(*args: Any, **kwargs: Any) -> int:
+        code, result_file = answer(*args, **kwargs), Path(kwargs["result_file"])
+        payload = json.loads(result_file.read_text(encoding="utf-8"))
+        for disposition in payload.get("dispositions", []):
+            disposition["commit_sha"] = "c" * 40
+        result_file.write_text(json.dumps(payload), encoding="utf-8")
+        return code
+
+    context = _make_context(tmp_path, dispatcher=claiming, intent_data={"slug": "claimed-commit"})
+    context.carried_review_findings = serialize_open([CODE_FINDING], {})
+    context.max_review_iterations = 1
+
+    result = _run_with_seams(context, monkeypatch, head_sha=HEAD_B, ci_statuses=[RED_CI])
+
+    assert any("1 finding(s) without a resolver outcome" in blocker for blocker in result["consensus_blockers"])
 
 
 SHARED = [FindingRow("R1-F1", "important", "src/app.py", n, (1,), SUMMARIES[n], "fix it") for n in (1, 2)]

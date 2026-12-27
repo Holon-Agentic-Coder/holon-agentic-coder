@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sandbox_executor.flow.github.stage5_test_failure import (
@@ -79,10 +79,12 @@ def _existing_selection(worktree: str, fixed_files: Sequence[str]) -> tuple[str,
     return tuple(path for path in fixed_files if os.path.isfile(os.path.join(root, path)))
 
 
-def _verify_fixed_selection(worktree: str, fixed_files: Sequence[str]) -> _ConsolidatedTreeVerdict:
+def _verify_fixed_selection(
+    worktree: str, fixed_files: Sequence[str], extra_ids: Sequence[str] = ()
+) -> _ConsolidatedTreeVerdict:
     existing = _existing_selection(worktree, fixed_files)
     return _measure_lint_and_targeted(
-        lambda tree: _run_targeted_selection(tree, existing, local_tests.ShortSummaryRunner()), worktree
+        lambda tree: _run_targeted_selection(tree, existing, local_tests.ShortSummaryRunner()), worktree, extra_ids
     )
 
 
@@ -187,6 +189,7 @@ def _build_up_patches(
         if _buildup_step_accepts(ctx.worktree, fixed_files, step_verdict, base):
             kept.append((key, text))
             current_snapshot = new_snapshot
+            base = replace(base, lint_failed=base.lint_failed and _verdict_lint_failed(step_verdict))
         else:
             drops.append(
                 _DroppedPatch(key, fids, "failed_verification", step_verdict.output_tail, check=step_verdict.step)

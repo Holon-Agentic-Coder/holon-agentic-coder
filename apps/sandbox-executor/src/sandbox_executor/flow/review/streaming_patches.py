@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
 import os
 import re
 import tempfile
@@ -268,4 +269,6 @@ def _ci_group_spec(iteration: int, group: list[dict[str, Any]]) -> tuple[str, tu
     carried = [fixed_run_failures._handover_finding(iteration, group)]
     row = fixed_run_failures.deserialize_carried(carried)[0][0]
     key = f"ci-tests:{'|'.join(sorted(test_ids))}" if test_ids else f"ci:{names[0]}"
-    return key, names, test_ids, row
+    # why: returned dispositions are matched by finding id, so two groups of one round must not share an id.
+    digest = hashlib.sha256(key.encode()).hexdigest()[:8]
+    return key, names, test_ids, dataclasses.replace(row, id=f"FIND-CI-{iteration:03d}-{digest}-RUN")

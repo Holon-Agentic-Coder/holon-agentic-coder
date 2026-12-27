@@ -175,19 +175,6 @@ def _resolve_extra_ids(worktree: str, test_ids: Sequence[str]) -> tuple[tuple[st
     return tuple(dict.fromkeys(resolved)), collection
 
 
-def _existing_test_ids_in_tree(worktree: str, test_ids: Sequence[str]) -> tuple[str, ...]:
-    resolved, _collection = _resolve_extra_ids(worktree, test_ids)
-    return resolved
-
-
-def _test_id_exists_in_tree(worktree: str, test_id: str) -> bool:
-    rel = test_id.split("::", 1)[0].strip().replace("\\", "/").removeprefix("./")
-    if not rel or not os.path.isfile(os.path.join(os.path.realpath(worktree), rel)):
-        return False
-    resolved, _collection = _resolve_extra_ids(worktree, (test_id,))
-    return bool(resolved)
-
-
 def _not_found_rerun_ids(output: str, root: str) -> frozenset[str]:
     prefix = root.replace("\\", "/").rstrip("/") + "/"
     missing: set[str] = set()

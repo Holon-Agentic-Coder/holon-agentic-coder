@@ -36,9 +36,7 @@ from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _S
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch
 from sandbox_executor.flow.review.streaming_landing import (
     _collect_test_ids,
-    _existing_test_ids_in_tree,
     _resolve_extra_ids,
-    _test_id_exists_in_tree,
 )
 from sandbox_executor.flow.review.streaming_singles import (
     _single_patch_verifier,
@@ -677,7 +675,7 @@ def test_collect_only_broken_import_fails_patch_and_lands_good_patch(
         "import nonexistent_module_xyz_12345\n\ndef test_ok():\n    assert True\n", encoding="utf-8"
     )
     _ensure_local_pytest_venv(broken_tree, monkeypatch)
-    assert _test_id_exists_in_tree(str(broken_tree), "tests/test_imp.py::test_ok") is True
+    assert _resolve_extra_ids(str(broken_tree), ("tests/test_imp.py::test_ok",))[0] == ("tests/test_imp.py::test_ok",)
 
     _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_imp.py",), repo)
     outcome, coord = _run_real_pytest_streaming(
@@ -788,10 +786,7 @@ def test_guard_syntax_error_not_counted_as_test_absent(tmp_path: Path, monkeypat
     (broken_tree / "tests").mkdir(parents=True)
     (broken_tree / "tests/test_syn.py").write_text("def test_ok(:\n    assert True\n", encoding="utf-8")
     _ensure_local_pytest_venv(broken_tree, monkeypatch)
-    assert _test_id_exists_in_tree(str(broken_tree), "tests/test_syn.py::test_ok") is True
-    assert _existing_test_ids_in_tree(str(broken_tree), ("tests/test_syn.py::test_ok",)) == (
-        "tests/test_syn.py::test_ok",
-    )
+    assert _resolve_extra_ids(str(broken_tree), ("tests/test_syn.py::test_ok",))[0] == ("tests/test_syn.py::test_ok",)
 
     _wire_real_pytest(monkeypatch, lambda _named: ("tests/test_syn.py",), repo)
     outcome, coord = _run_real_pytest_streaming(
@@ -819,7 +814,7 @@ def test_unattributed_conftest_collection_error_with_file_error_keeps_all_ids(
     (tree / "tests" / "sub" / "test_good.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
 
     ids = ("tests/test_broken.py::test_bad", "tests/sub/test_good.py::test_ok")
-    assert _existing_test_ids_in_tree(str(tree), ids) == tuple(sorted(ids))
+    assert _resolve_extra_ids(str(tree), ids)[0] == tuple(sorted(ids))
 
 
 def test_collect_only_symlinked_worktree_resolves_node_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -831,9 +826,8 @@ def test_collect_only_symlinked_worktree_resolves_node_ids(tmp_path: Path, monke
     link_tree = tmp_path / "link_tree"
     link_tree.symlink_to(real_tree)
 
-    assert _test_id_exists_in_tree(str(link_tree), "tests/test_hidden.py::test_hidden") is True
-    assert _test_id_exists_in_tree(str(link_tree), "tests/test_hidden.py::test_absent") is False
-    assert _test_id_exists_in_tree(str(link_tree), "tests/test_broken.py::test_any") is True
+    ids = ("tests/test_broken.py::test_any", "tests/test_hidden.py::test_absent", "tests/test_hidden.py::test_hidden")
+    assert _resolve_extra_ids(str(link_tree), ids)[0] == (ids[0], ids[2])
 
 
 def test_extra_id_whose_file_has_only_deselected_tests_counts_as_absent(

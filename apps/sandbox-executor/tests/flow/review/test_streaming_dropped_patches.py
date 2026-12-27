@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ from sandbox_executor.flow.review.streaming_dispatch import (
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.merged import read_merged_rows
-from sandbox_executor.review_report import FindingDisposition, FindingRow
+from sandbox_executor.review_report import FindingDisposition, FindingRow, deserialize_finding_dispositions
 from sandbox_executor.review_target import ReviewTarget
 
 TEST_A = "tests/test_alpha.py::test_one"
@@ -552,6 +553,12 @@ def test_multiple_dropped_ci_groups_all_stay_in_carried_rows(tmp_path: Path, mon
     assert any("unit" in s and TEST_A in s for s in summaries)
     assert any("other-suite" in s and TEST_B in s for s in summaries)
     assert all("uv run task lint" in row.recommendation for row in state.carried_rows)
+    assert all(re.fullmatch(r"FIND-CI-001-\w+-RUN", row.id) for row in state.carried_rows)
+    returned = [
+        {"id": row.id, "disposition": kind} for row, kind in zip(state.carried_rows, ("open", "applied"), strict=True)
+    ]
+    parsed = deserialize_finding_dispositions(returned, state.carried_rows)
+    assert [d.disposition for d in parsed] == ["open", "applied"]
 
 
 def test_late_ci_check_with_additional_failing_test_dispatches_uncovered_test(tmp_path: Path) -> None:

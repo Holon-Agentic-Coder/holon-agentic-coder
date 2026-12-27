@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 from collections.abc import Mapping
 from dataclasses import replace
@@ -501,7 +502,7 @@ def test_parallel_worktree_resolvers_land_in_one_verified_atomic_commit(tmp_path
     assert settled["pending"] == 0 and resolved == (HYGIENE, UNIT) and unseen == ()
     message = run_git(["log", "-1", "--format=%B", outcome.head_sha], cwd=str(repo)).stdout
     assert "Action-Origin: pr_review" in message and "Review-Iteration: 1" in message
-    assert "Review-Finding-Ids: FIND-CI-001-RUN" in message
+    assert re.search(r"^Review-Finding-Ids: FIND-CI-001-(\w+)-RUN, FIND-CI-001-(?!\1)\w+-RUN$", message, re.MULTILINE)
     assert "Review-Severity: important" in message
 
 

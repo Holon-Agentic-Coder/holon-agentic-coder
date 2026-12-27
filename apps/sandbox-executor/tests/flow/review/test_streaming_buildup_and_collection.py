@@ -36,7 +36,6 @@ from sandbox_executor.flow.review.streaming_landing import (
     _ALREADY_FAILING_REASON,
     _collect_test_ids,
     _CollectionResult,
-    _existing_test_ids_in_tree,
     _measure_lint_and_targeted,
     _resolve_extra_ids,
 )
@@ -292,7 +291,7 @@ def test_collect_exit_zero_with_no_id_for_requested_file_is_unreadable(
     )
     col = _collect_test_ids(str(repo), ("tests/test_empty_out.py",))
     assert "tests/test_empty_out.py" in col.unreadable_files
-    assert _existing_test_ids_in_tree(str(repo), ("tests/test_empty_out.py::test_one",)) == (
+    assert _resolve_extra_ids(str(repo), ("tests/test_empty_out.py::test_one",))[0] == (
         "tests/test_empty_out.py::test_one",
     )
 
@@ -402,9 +401,7 @@ def test_worktree_without_venv_treats_missing_pytest_as_unreadable_never_absent(
     )
     col = _collect_test_ids(str(repo), ("tests/test_no_venv.py",))
     assert col.unattributed_unreadable is True
-    assert _existing_test_ids_in_tree(str(repo), ("tests/test_no_venv.py::test_ok",)) == (
-        "tests/test_no_venv.py::test_ok",
-    )
+    assert _resolve_extra_ids(str(repo), ("tests/test_no_venv.py::test_ok",))[0] == ("tests/test_no_venv.py::test_ok",)
 
 
 def test_collection_error_in_requested_file_fails_verification_of_tree(

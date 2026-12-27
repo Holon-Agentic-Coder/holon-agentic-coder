@@ -14,6 +14,7 @@ from sandbox_executor.flow.review.streaming_buildup import (
     _fixed_round_selection,
     _isolate_combined_culprits,
     _IsolationContext,
+    _verify_fixed_selection,
     _verify_subset_tree,
 )
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_drop_reason
@@ -93,12 +94,22 @@ def _first_failure_message(ctx: _SingleTryContext, fallback: str | None) -> str:
 
 
 def _base_tree_baseline(
-    ctx: _SingleTryContext, base_snapshot: str, round_failed_ids: set[str], fixed_files: tuple[str, ...]
+    ctx: _SingleTryContext,
+    applied_patches: Sequence[tuple[str, str]],
+    base_snapshot: str,
+    round_failed_ids: set[str],
+    fixed_files: tuple[str, ...],
 ) -> tuple[_BaseBaseline, _ConsolidatedTreeVerdict | None]:
     if ctx.combined_verify is None:
         return _BaseBaseline(snapshot=base_snapshot, fixed_files=fixed_files), None
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
-    verdict = ctx.combined_verify(ctx.worktree, tuple(sorted(round_failed_ids)))
+    # why: a round over the test file cap keeps only its named tests, while each single try selects its own again.
+    files = {*fixed_files, *(path for patch in applied_patches for path in _round_fixed_files(ctx, (patch,)))}
+    if files:
+        outside = sorted(tid for tid in round_failed_ids if tid.split("::", 1)[0] not in files)
+        verdict = _verify_fixed_selection(ctx.worktree, sorted(files), outside)
+    else:
+        verdict = ctx.combined_verify(ctx.worktree, tuple(sorted(round_failed_ids)))
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
     base_ids = frozenset(_failed_test_ids(verdict))
     round_failed_ids.update(base_ids)
@@ -315,7 +326,7 @@ def _try_patches_singly(
     if early is not None:
         return early
     round_failed_ids = set(_failed_test_ids(ctx.initial_verdict)) if ctx.initial_verdict is not None else set()
-    baseline, base_verdict = _base_tree_baseline(ctx, base_snapshot, round_failed_ids, fixed_files)
+    baseline, base_verdict = _base_tree_baseline(ctx, applied_patches, base_snapshot, round_failed_ids, fixed_files)
     if base_verdict is not None and _failing_ids_incomplete(base_verdict) and baseline.fixed_files:
         return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files, round_failed_ids)
     accepted, accepted_verdicts, drops, last_failure = _run_single_tries_loop(

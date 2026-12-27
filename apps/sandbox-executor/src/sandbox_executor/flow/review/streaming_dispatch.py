@@ -280,7 +280,8 @@ class _StreamingCoordinator:
         cfg = self._cfg
         pushed, push_error = push_result
         in_git = _is_commit(cfg.context.target_worktree, cfg.target.head_sha)
-        push_failed = bool(applied) and not pushed and (in_git or bool(push_error))
+        push_expected = in_git and not cfg.context.skip_push
+        push_failed = bool(applied) and not pushed and (push_expected or bool(push_error))
         push_drops = streaming_drops._push_refused_drops_for(ok, applied, push_error) if push_failed else ()
         self.dropped_patches = (*self.dropped_patches, *streaming_drops._error_drops_for(issues), *push_drops)
         target_name = cfg.review_target or cfg.target.raw
@@ -288,7 +289,7 @@ class _StreamingCoordinator:
         streaming_drops._record_dropped_patches(
             cfg.context, cfg.exec_file, target_name, cfg.iteration, self.dropped_patches
         )
-        landed = applied if (pushed or (not in_git and not push_error)) else ()
+        landed = () if push_failed else applied
         return landed, {drop.issue_key: streaming_drops._format_drop_reason(drop) for drop in self.dropped_patches}
 
     def _finalize(self, settled: dict[str, Any], issues: list[_Issue]) -> tuple[Any, ...]:

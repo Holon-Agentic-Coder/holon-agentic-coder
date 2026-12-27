@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +16,38 @@ from sandbox_executor.flow.github import ci_reverify
 from sandbox_executor.flow.github.ci_failure_detail import short_sha
 from sandbox_executor.flow.github.ci_reverify import _gh_failed_check_output, reverify_and_report
 from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
+from sandbox_executor.flow.review import (
+    consolidated_verification,
+    streaming_dispatch,
+    streaming_drops,
+    streaming_landing,
+)
+from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.ledger.merged import read_merged_rows
 
+from tests.flow.review.test_streaming_buildup_and_collection import (
+    _BULK_EDITS,
+    _BULK_FILES,
+    _assert_bulk_breakers_named_with_own_test,
+    _assert_only_edits_landed,
+    _init_real_repo,
+    _record_buildup_entries,
+    _run_e2e_streaming,
+    _single_drop_by_finding,
+)
+from tests.flow.review.test_streaming_dropped_patches import (
+    _check,
+    _ci_inputs,
+    _commit_file,
+    _disp,
+    _finding,
+    _make_runtime,
+    _status,
+    _target,
+)
+from tests.flow.review.test_streaming_dropped_patches import _init_repo as _init_streaming_repo
 from tests.process_helpers import checked_git
 
 APPROVED = "a" * 40
@@ -222,3 +253,90 @@ def test_nested_check_log_failures_match_flat_unit_job_ids_and_ignore_completed_
     assert flat_ids == (node_id,)
     assert nested_ids == flat_ids
     assert ignored_ids == ()
+
+
+def _fail_lint_with(monkeypatch: pytest.MonkeyPatch, lint_errors: Callable[[Path], list[str]]) -> None:
+    def lint_check(worktree: str) -> _ConsolidatedTreeVerdict | None:
+        errors = lint_errors(Path(worktree))
+        return _ConsolidatedTreeVerdict(False, False, "uv run task lint", "; ".join(errors)) if errors else None
+
+    monkeypatch.setattr(consolidated_verification, "_failed_lint", lint_check)
+    monkeypatch.setattr(streaming_landing, "_failed_lint", lint_check)
+
+
+def test_base_run_covers_the_tests_that_only_a_changed_path_of_a_patch_selects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "good.py": "G = 1\n",
+        "state.txt": "bad\n",
+        "tests/test_state.py": (
+            "from pathlib import Path\nimport good\n\n"
+            'def test_state():\n    assert good.G and Path("state.txt").read_text().strip() == "ok"\n'
+        ),
+    }
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, files)
+    _fail_lint_with(monkeypatch, lambda tree: ["lint error"] if (tree / "lint_only.py").exists() else [])
+    edits = {"F1": ("good.py", "G = 2\n"), "F2": ("state.txt", "ok\n"), "F3": ("lint_only.py", "import os\n")}
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [(fid, f"notes/{fid}.md") for fid in edits])
+
+    assert outcome.pushed is True and outcome.error is None
+    _assert_only_edits_landed(repo, edits, {"F1", "F2"})
+    drops = _single_drop_by_finding(coord)
+    assert set(drops) == {"F3"} and drops["F3"].check == "uv run task lint"
+
+
+def test_new_lint_error_after_a_kept_patch_repaired_lint_drops_only_its_own_patch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, {**_BULK_FILES, "style.py": "OLD = 1\n"})
+
+    def lint_errors(tree: Path) -> list[str]:
+        old = ["old lint error"] if "OLD" in (tree / "style.py").read_text(encoding="utf-8") else []
+        return [*old, *(["new lint error"] if (tree / "lint_only.py").exists() else [])]
+
+    _fail_lint_with(monkeypatch, lint_errors)
+    buildup_entries = _record_buildup_entries(monkeypatch)
+    edits = {"F0": ("style.py", "CLEAN = 1\n"), **_BULK_EDITS, "F5": ("lint_only.py", "import os\n")}
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [(fid, rel) for fid, (rel, _content) in edits.items()])
+
+    assert outcome.pushed is True and outcome.error is None
+    assert len(buildup_entries) == 1
+    _assert_only_edits_landed(repo, edits, {"F0", "F3", "F4"})
+    drops = _single_drop_by_finding(coord)
+    assert set(drops) == {"F1", "F2", "F5"}
+    _assert_bulk_breakers_named_with_own_test(drops)
+    assert drops["F5"].check == "uv run task lint" and drops["F5"].detail == "new lint error"
+
+
+def test_deliberately_skipped_push_is_not_reported_as_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, base_sha = _init_streaming_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    unit = _check("Unit", "fail", "101")
+    settled = _status(unit, _check("Lint", "pass", "102"))
+    finding = _finding(id="FIND-SKIPPED", path="alpha.py")
+
+    def resolver_fn(*, findings: list[Any], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        if findings[0].id != finding.id:
+            return ResolverOutcome(dispositions=(_disp(findings[0], "open"),), head_sha=base_sha)
+        sha = _commit_file(worktree, "alpha.py", "VAL = 2\n")
+        return ResolverOutcome(dispositions=(_disp(finding, "applied", sha),), head_sha=sha)
+
+    passing = _ConsolidatedTreeVerdict(True, True)
+    monkeypatch.setattr(streaming_dispatch, "_consolidated_tree_verifier", lambda *_args: lambda _tree: passing)
+    state = _ReviewLoopState.create(1, 1, False, review_target="feature/drop")
+    state.iteration = 1
+    state.resolved_target = _target(head_sha=base_sha)
+    state.last_ci_status = _status(unit, _check("Lint", "pending", "102"))
+    ledger = tmp_path / "executions.jsonl"
+    rt = _make_runtime(repo, ledger, _ci_inputs(lambda: settled), resolver_fn, state)
+    rt.context.skip_push = True
+
+    assert streaming_dispatch._run_streaming_pass(rt, state, [finding]) is True
+    assert (repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 2\n"
+    assert checked_git(repo, "rev-parse", "origin/feature/drop") == base_sha
+    assert [d.disposition for d in state.all_dispositions if d.id == finding.id] == ["applied"]
+    assert finding.id not in {row.id for row in state.carried_rows}
+    assert "push refused" not in "\n".join(rt.context.logs)
+    assert streaming_drops._NO_CODE_KEY not in rt.context.review_state

@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import subprocess
-from collections.abc import Callable, Sequence
-from typing import Any
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
+from typing import Any, NamedTuple
 
 from sandbox_executor.failure_mode_leftovers import has_changes_besides_leftovers, is_failure_mode_leftover
 from sandbox_executor.git_object_retry import is_unreadable_object_text
@@ -14,14 +17,25 @@ from sandbox_executor.module_budget_guard import (
     refusal_message,
 )
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.touch_set import normalise_touch_path
 
 RunCmd = Callable[..., subprocess.CompletedProcess[str]]
 _ERROR_CONTEXT_MAX_CHARS = 2000
 _LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
 
 
+_FROM_IMPORT = re.compile(r"^([ \t]*from[ \t]+\S+[ \t]+import)\b[ \t]*(\([^)]*\)[^\n]*|[^\n]*)", re.MULTILINE)
+
+
 class GitReadError(RuntimeError):
     pass
+
+
+class LineChange(NamedTuple):
+    before: tuple[str, ...] | None
+    after: tuple[str, ...] | None
+    gained: set[str]
+    lost: set[str]
 
 
 def is_ledger_path(rel_path: str) -> bool:
@@ -117,10 +131,100 @@ def read_git(repo_dir: str, args: Sequence[str], run_cmd: RunCmd) -> str:
     return res.stdout or ""
 
 
-def blobs_at(repo_dir: str, revision: str, run_cmd: RunCmd) -> dict[str, str]:
+def _blobs_at(repo_dir: str, revision: str, run_cmd: RunCmd) -> dict[str, str]:
     listing = read_git(repo_dir, ["ls-tree", "-r", "-z", revision], run_cmd)
     entries = [entry.partition("\t") for entry in listing.split("\0") if entry]
     return {path: meta.split()[2] for meta, _tab, path in entries if meta.split()[1] == "blob"}
+
+
+def _blob_text(repo_dir: str, blob: str | None, run_cmd: RunCmd) -> str | None:
+    if blob is None:
+        return None
+    # why: the command runner decodes strictly, so a blob that is not UTF-8 is only readable through a file.
+    unpacked = Path(repo_dir, read_git(repo_dir, ["unpack-file", blob], run_cmd).strip())
+    try:
+        return unpacked.read_text(encoding="utf-8", errors="replace")
+    finally:
+        unpacked.unlink()
+
+
+def texts_at(repo_dir: str, revision: str, paths: Iterable[str], run_cmd: RunCmd) -> dict[str, str | None]:
+    blobs = _blobs_at(repo_dir, revision, run_cmd)
+    return {path: _blob_text(repo_dir, blobs.get(path), run_cmd) for path in paths}
+
+
+def _texts_with_word(repo_dir: str, revision: str, word: str, run_cmd: RunCmd) -> list[str]:
+    res = run_cmd(
+        ["git", "grep", "--no-color", "-l", "-z", "-w", "-F", "-e", word, revision], cwd=repo_dir, check=False
+    )
+    if res.returncode > 1:
+        raise GitReadError(status_failure_detail(res, "git grep failed"))
+    paths = [entry.removeprefix(f"{revision}:") for entry in (res.stdout or "").split("\0")]
+    return [text for text in texts_at(repo_dir, revision, paths, run_cmd).values() if text is not None]
+
+
+def committed_paths_since(repo_dir: str, pre_resolver_head: str | None, run_cmd: RunCmd) -> set[str]:
+    if not pre_resolver_head:
+        return set()
+    head_res = run_cmd(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo_dir, check=False)
+    head = (head_res.stdout or "").strip()
+    if head_res.returncode != 0 or not head or head == pre_resolver_head:
+        return set()
+    diff_res = run_cmd(
+        ["git", "diff", "--name-only", "--no-renames", "-z", pre_resolver_head, head],
+        cwd=repo_dir,
+        check=False,
+    )
+    if diff_res.returncode != 0:
+        return set()
+    return {normalise_touch_path(path) for path in (diff_res.stdout or "").split("\0") if path}
+
+
+def has_uncommitted_edit(repo_dir: str, rel_path: str, run_cmd: RunCmd) -> bool:
+    res = run_cmd(["git", "status", "--porcelain", "--", rel_path], cwd=repo_dir, check=False)
+    return res.returncode == 0 and bool((res.stdout or "").strip())
+
+
+def worktree_text(repo_dir: str, rel_path: str) -> str | None:
+    path = Path(repo_dir, rel_path)
+    if path.is_symlink():
+        return str(path.readlink())
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
+
+
+def unshared_changes(repo_dir: str, base: str, shared: Sequence[str], run_cmd: RunCmd) -> list[str]:
+    tracked = read_git(repo_dir, ["diff", "--name-only", "--no-renames", "-z", base], run_cmd).split("\0")
+    untracked = read_git(repo_dir, ["ls-files", "--others", "--exclude-standard", "-z"], run_cmd).split("\0")
+    changed = {*tracked, *(path for path in untracked if not is_failure_mode_leftover(path))} - {"", *shared}
+    # why: a ledger file never enters the commit, neither as a deletion nor as the place that keeps moved content.
+    return sorted(path for path in changed if not is_ledger_path(path))
+
+
+def _one_name_per_import(match: re.Match[str]) -> str:
+    names = [name.strip() for name in re.sub(r"#[^\n]*", "", match[2]).strip("() \t\r\n").split(",")]
+    return "\n".join(f"{match[1]} {name}" for name in names if name) or match[0]
+
+
+def non_blank_lines(text: str) -> tuple[str, ...]:
+    # why: a moved re-export is often regrouped, so each imported name is compared on its own.
+    expanded = _FROM_IMPORT.sub(_one_name_per_import, text)
+    # why: an entry of a list or of a JSON object gains or loses its comma when it moves to another position.
+    lines = (line.rstrip().rstrip(",") for line in expanded.splitlines())
+    return tuple(line for line in lines if line.strip())
+
+
+def line_change(before_text: str | None, after_text: str | None) -> LineChange:
+    before, after = (None if text is None else non_blank_lines(text) for text in (before_text, after_text))
+    # why: a copy that was already there keeps nothing of a move, so equal lines are counted.
+    old, new = (Counter(line.strip() for line in lines or ()) for lines in (before, after))
+    return LineChange(before, after, set(new - old), set(old - new))
+
+
+def is_imported_from(repo_dir: str, base: str, run_cmd: RunCmd, source: str, name: str) -> bool:
+    module = Path(source).stem
+    importer = re.compile(rf"from\s+[\w.]*\b{re.escape(module)}\s+import\s+{re.escape(name)}\b")
+    texts = _texts_with_word(repo_dir, base, module, run_cmd)
+    return any(importer.match(line.strip()) for text in texts for line in non_blank_lines(text))
 
 
 def check_worktree_has_changes(repo_dir: str, pathspec: Sequence[str], run_cmd: RunCmd) -> tuple[bool, str | None]:

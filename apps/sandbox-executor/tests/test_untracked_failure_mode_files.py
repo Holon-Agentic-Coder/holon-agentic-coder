@@ -533,3 +533,212 @@ def test_multi_file_resolver_lands_a_separate_fix_that_shares_one_common_line_wi
     assert checked_git(repo, "show", f"{head}:src/m.py", strip=False) == after
     assert (repo / "src" / "a.py").read_text(encoding="utf-8") == "a = 1\n"
     assert by_id["FIND-3"].commit_sha == head and by_id["FIND-1"].disposition == "open"
+
+
+_HELPER = "def load(path):\n    text = path.read_text(encoding='utf-8')\n    return text.strip()\n"
+_REEXPORT = "from pkg.right import Right\n"
+_PALETTE = "class Colour(Enum):\n    RED = 1\n    BLUE = 2\n"
+_OPTIONS = "@dataclass\nclass Options:\n    name: str\n    limit: int = 5\n"
+_PACKAGE = '{\n  "dependencies": {\n    "left-pad": "1.0",\n    "lodash": "4.0"\n  }\n}\n'
+_WORKFLOW = "jobs:\n  build:\n    image: slim\n    timeout: 30\n"
+_SETTINGS = '{\n  "name": "widget",\n  "colour": "red",\n  "size": 5\n}\n'
+
+
+@pytest.mark.parametrize(
+    ("seed", "edits", "shared"),
+    [
+        (
+            {"src/m.py": f"m = 1\n\n\n{_HELPER}", "src/n.py": _HELPER},
+            {"src/m.py": "m = 1\n", "src/a.py": f"a = 1\n\n\n{_HELPER}"},
+            "src/a.py",
+        ),
+        (
+            {"src/m.py": "m = 1\nLIMIT = 5\n", "src/n.py": "n = 1\nLIMIT = 5\n"},
+            {"src/m.py": "m = 1\n", "src/a.py": "a = 1\nLIMIT = 5\n"},
+            "src/a.py",
+        ),
+        (
+            {"src/m.py": "m = 1\nLIMIT = 5\n", "src/n.py": "n = 1\nLIMIT = 5\n"},
+            {"src/m.py": "m = 1\n", "src/n.py": "n = 2\nLIMIT = 5\n", "src/a.py": "a = 1\nLIMIT = 5\n"},
+            "src/a.py",
+        ),
+        (
+            {"src/m.py": _HELPER, "src/n.py": _HELPER},
+            {"src/m.py": None, "src/new.py": _HELPER.replace("load(path)", "load(path, half)")},
+            "src/new.py",
+        ),
+        (
+            {"src/m.py": f"{_REEXPORT}m = 1\n", "src/n.py": f"from src.m import Right\n{_REEXPORT}"},
+            {"src/m.py": "m = 1\n", "src/a.py": f"{_REEXPORT}a = 1\n"},
+            "src/a.py",
+        ),
+        (
+            {"src/m.py": f"{_REEXPORT.strip()}  # noqa: F401\nm = 1\n", "src/n.py": _REEXPORT},
+            {"src/m.py": "m = 1\n", "src/a.py": f"{_REEXPORT}a = 1\n"},
+            "src/a.py",
+        ),
+        (
+            {"src/__init__.py": f"{_REEXPORT}m = 1\n", "src/n.py": _REEXPORT},
+            {"src/__init__.py": "m = 1\n", "src/a.py": f"{_REEXPORT}a = 1\n"},
+            "src/a.py",
+        ),
+        (
+            {"src/m.py": f"{_REEXPORT}m = 1\n__all__ = ['Right', 'm']\n", "src/n.py": _REEXPORT},
+            {"src/m.py": "m = 1\n__all__ = ['m']\n", "src/a.py": f"{_REEXPORT}a = 1\n"},
+            "src/a.py",
+        ),
+        (
+            {"src/m.py": _PALETTE},
+            {"src/m.py": _PALETTE.replace("    BLUE = 2\n", ""), "src/a.py": "class Half(Enum):\n    BLUE = 2\n"},
+            "src/a.py",
+        ),
+        (
+            {"src/m.py": f"{_PALETTE}\n\nclass Paint(Enum):\n    BLUE = 3\n"},
+            {
+                "src/m.py": "class Colour(Enum):\n    RED = 1\n\n\nclass Paint(Enum):\n    BLUE = 3\n",
+                "src/a.py": "class Half(Enum):\n    BLUE = 2\n",
+            },
+            "src/a.py",
+        ),
+        (
+            {"src/m.py": _OPTIONS},
+            {
+                "src/m.py": _OPTIONS.replace("    limit: int = 5\n", ""),
+                "src/a.py": "@dataclass\nclass Half:\n    limit: int = 5\n",
+            },
+            "src/a.py",
+        ),
+        (
+            {"src/m.json": _PACKAGE},
+            {
+                "src/m.json": '{\n  "dependencies": {\n    "left-pad": "1.0"\n  }\n}\n',
+                "src/a.py": '{\n  "half": {\n    "lodash": "4.0",\n    "other": "2.0"\n  }\n}\n',
+            },
+            "src/a.py",
+        ),
+        (
+            {"src/m.yml": _WORKFLOW},
+            {
+                "src/m.yml": _WORKFLOW.replace("    timeout: 30\n", ""),
+                "src/a.py": "jobs:\n  half:\n    timeout: 30\n",
+            },
+            "src/a.py",
+        ),
+        (
+            {"src/m.json": _SETTINGS, "src/n.json": _SETTINGS},
+            {"src/m.json": None, "src/new.json": _SETTINGS.replace("red", "blue")},
+            "src/new.json",
+        ),
+        (
+            {"src/m.py": "def load(path):\n    return path.read_text(encoding='utf-8')\n"},
+            {"src/m.py": None, "src/new.py": "def load(path, half):\n    return path.read_text(encoding='utf-8')\n"},
+            "src/new.py",
+        ),
+    ],
+    ids=[
+        "duplicated_helper",
+        "constant_equal_in_an_untouched_file",
+        "constant_equal_in_a_changed_file",
+        "renamed_and_edited_duplicate",
+        "imported_reexport",
+        "marked_reexport",
+        "package_reexport",
+        "listed_reexport",
+        "enum_member",
+        "enum_member_with_a_namesake",
+        "dataclass_field",
+        "json_entry",
+        "nested_yaml_key",
+        "indented_json_rename_with_edit",
+        "short_function_rename_with_edit",
+    ],
+)
+def test_multi_file_resolver_stops_when_moved_content_only_looks_safe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seed: dict[str, str | None],
+    edits: dict[str, str | None],
+    shared: str,
+) -> None:
+    repo, base = _repo_with_files(tmp_path, monkeypatch, seed)
+    _write_files(repo, edits)
+    source = next(iter(seed))
+
+    _by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, shared, source)
+
+    assert err is not None and f"{source} -> {shared}" in err
+    assert head == base == checked_git(repo, "rev-parse", "HEAD")
+    assert (repo / shared).read_text(encoding="utf-8") == edits[shared]
+
+
+_READ_TEXT = "    text = path.read_text(encoding='utf-8')\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "half"),
+    [
+        (
+            f"def load(path):\n{_READ_TEXT}    return parse(text)\n",
+            "def load(path):\n    return parse(path.read_bytes())\n",
+            f"a = 1\n\n\ndef half(path):\n{_READ_TEXT}    return a\n",
+        ),
+        (
+            f"def load(\n    path: Path,\n) -> str:\n# marker\n{_READ_TEXT}    return parse(text)\n",
+            "def load(\n    path: Path,\n) -> str:\n# marker\n    return parse(path.read_bytes())\n",
+            f"a = 1\n\n\ndef half(path):\n{_READ_TEXT}    return a\n",
+        ),
+        (
+            "import json\nimport shared_tools\nfrom pkg.right import Right\n\nm = 1\n",
+            "m = 1\n",
+            "import json\nimport shared_tools\nfrom pkg.right import Right\n\na = 1\n",
+        ),
+        (
+            "@dataclass(frozen=True)\nclass Old:\n    size: int\n",
+            "m = 1\n",
+            "a = 1\n\n\n@dataclass(frozen=True)\nclass Half:\n    name: str\n",
+        ),
+        (
+            "def load(path: Path) -> str:\n    return path.read_text(encoding='utf-8')\n",
+            None,
+            "def store(path: Path, value: str) -> None:\n    path.write_text(value, encoding='utf-8')\n",
+        ),
+        (
+            "from __future__ import annotations\n",
+            None,
+            "from __future__ import annotations\n\nhalf = True\n",
+        ),
+        (
+            "from __future__ import annotations\n\n\ndef stub() -> None: ...\n",
+            None,
+            "from __future__ import annotations\n\n\ndef half(value: int) -> int:\n    return value\n",
+        ),
+        (
+            "def total(items):\n    return sum(items)\n",
+            None,
+            "def total_price(orders):\n    return sum(order.items for order in orders)\n",
+        ),
+    ],
+    ids=[
+        "body_line_with_many_names",
+        "body_line_after_a_long_signature",
+        "unused_imports_in_no_untouched_file",
+        "decorator",
+        "deletion_with_shared_vocabulary",
+        "deletion_of_a_future_import",
+        "deletion_of_a_stub",
+        "deletion_of_a_two_line_module",
+    ],
+)
+def test_multi_file_resolver_lands_a_separate_fix_that_only_resembles_a_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str, after: str | None, half: str
+) -> None:
+    repo, base = _repo_with_files(tmp_path, monkeypatch, {"src/m.py": before})
+    status, shared = ("D", "src/new.py") if after is None else ("M", "src/a.py")
+    _write_files(repo, {"src/m.py": after, shared: half})
+
+    by_id, head, err = _commit_shared_pair_and_separate_fix(repo, base, shared, "src/m.py")
+
+    assert err is None
+    assert checked_git(repo, "diff", "--name-status", "--no-renames", base, head).split() == [status, "src/m.py"]
+    assert checked_git(repo, "status", "--porcelain") == ""
+    assert by_id["FIND-3"].commit_sha == head and by_id["FIND-1"].disposition == "open"

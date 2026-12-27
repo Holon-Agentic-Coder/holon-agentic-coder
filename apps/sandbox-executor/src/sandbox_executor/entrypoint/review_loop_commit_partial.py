@@ -4,37 +4,53 @@ import dataclasses
 import keyword
 import re
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from functools import partial
 from itertools import pairwise
 from pathlib import Path
+from typing import NamedTuple
 
 from sandbox_executor.entrypoint.review_loop_commit_status import (
     GitReadError,
+    LineChange,
     RunCmd,
-    blobs_at,
     commits_since,
+    committed_paths_since,
     discard_uncommitted_changes,
+    has_uncommitted_edit,
+    is_imported_from,
     is_ledger_path,
-    read_git,
-    status_failure_detail,
+    line_change,
+    non_blank_lines,
+    texts_at,
+    unshared_changes,
+    worktree_text,
 )
 from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition
-from sandbox_executor.failure_mode_leftovers import is_failure_mode_leftover
 from sandbox_executor.touch_set import normalise_touch_path
 
 PARTIAL_ISOLATION_REASON_PREFIX = "mixed applied and open"
-_FROM_IMPORT = re.compile(r"^([ \t]*from[ \t]+\S+[ \t]+import)\b[ \t]*(\([^)]*\)|[^\n]*)", re.MULTILINE)
 _IMPORT_LINE = re.compile(r"(?:import|from(?=\s+\S+\s+import\b))\s+(\w*)")
-_EXPORT_LIST_LINE = re.compile(r"__all__\b|[\"'][\w.]+[\"'],?$")
-_BINDING = re.compile(r"\s*(?:async\s+def|def|class)\s+(\w+)|(\w[\w.-]*)\s*[:=]")
+_EXPORT_LIST_LINE = re.compile(r"__all__\b|[\"'#]")
+_MARKED_EXPORTS = re.compile(
+    r"^[ \t]*from[^\n(]*\([ \t]*#[^\n]*F401[^)]*|^[^\n]*F401[^\n]*|^__all__[^\n=]*=\s*[\[(][^\])]*", re.MULTILINE
+)
+_BINDING = re.compile(r"(?:(?:async\s+)?def|class)\s+(\w+)|[\"']?([\w@$][\w.@$/-]*)[\"']?\s*[:=](?!=)")
+_FUNCTION_HEADER = re.compile(r"(?:async\s+)?(?:def|function)\s|[\w-]+\(\)\s*\{|if\s+__name__\b")
 _MIN_RUN_WEIGHT = 4
-_MIN_RESEMBLANCE = 0.3
-_MAX_SEARCH_CHARS = 500
+_MIN_RESEMBLANCE = 0.6
 _WORDS_WITHOUT_CONTENT = frozenset(keyword.kwlist) | {
     *("self", "cls", "property", "staticmethod", "classmethod", "__init__", "__name__", "__main__"),
     *("null", "true", "false"),
 }
+
+
+class _PlacedLine(NamedTuple):
+    text: str
+    indent: int
+    name: str
+    scope: tuple[str, ...]
+    in_function: bool
 
 
 def _shared_applied_open_paths(dispositions: Sequence[FindingDisposition]) -> tuple[str, ...]:
@@ -47,39 +63,6 @@ def _shared_applied_open_paths(dispositions: Sequence[FindingDisposition]) -> tu
     return tuple(sorted(applied & opened))
 
 
-def _committed_paths_since(repo_dir: str, pre_resolver_head: str | None, run_cmd: RunCmd) -> set[str]:
-    if not pre_resolver_head:
-        return set()
-    head_res = run_cmd(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo_dir, check=False)
-    head = (head_res.stdout or "").strip()
-    if head_res.returncode != 0 or not head or head == pre_resolver_head:
-        return set()
-    diff_res = run_cmd(
-        ["git", "diff", "--name-only", "--no-renames", "-z", pre_resolver_head, head],
-        cwd=repo_dir,
-        check=False,
-    )
-    if diff_res.returncode != 0:
-        return set()
-    return {normalise_touch_path(path) for path in (diff_res.stdout or "").split("\0") if path}
-
-
-def _has_uncommitted_edit(repo_dir: str, rel_path: str, run_cmd: RunCmd) -> bool:
-    res = run_cmd(["git", "status", "--porcelain", "--", rel_path], cwd=repo_dir, check=False)
-    return res.returncode == 0 and bool((res.stdout or "").strip())
-
-
-def _one_name_per_import(match: re.Match[str]) -> str:
-    names = [name.strip() for name in re.sub(r"#[^\n]*", "", match[2]).strip("() \t\r\n").split(",")]
-    return "\n".join(f"{match[1]} {name}" for name in names if name) or match[0]
-
-
-def _non_blank_lines(text: str) -> tuple[str, ...]:
-    # why: a moved re-export is often regrouped, so each imported name is compared on its own.
-    expanded = _FROM_IMPORT.sub(_one_name_per_import, text)
-    return tuple(line.rstrip() for line in expanded.splitlines() if line.strip())
-
-
 def _stripped(lines: Iterable[str]) -> set[str]:
     return {line.strip() for line in lines}
 
@@ -89,41 +72,15 @@ def _words(lines: Iterable[str]) -> set[str]:
     return {word for line in lines for word in re.findall("[\\w\N{REPLACEMENT CHARACTER}]+", line)}
 
 
+def _carries_content(line: str) -> bool:
+    words = _words([line])
+    names = {word for word in words if not word.isdigit()}
+    only_syntax = bool(names) and names <= _WORDS_WITHOUT_CONTENT
+    return bool(words) and not only_syntax and not _IMPORT_LINE.match(line.strip())
+
+
 def _content_lines(lines: Iterable[str]) -> list[str]:
-    content = []
-    for line in lines:
-        words = _words([line])
-        names = {word for word in words if not word.isdigit()}
-        only_syntax = bool(names) and names <= _WORDS_WITHOUT_CONTENT
-        if words and not only_syntax and not _IMPORT_LINE.match(line.strip()):
-            content.append(line)
-    return content
-
-
-def _worktree_lines(repo_dir: str, rel_path: str) -> tuple[str, ...] | None:
-    path = Path(repo_dir, rel_path)
-    if path.is_symlink():
-        return _non_blank_lines(str(path.readlink()))
-    return _non_blank_lines(path.read_text(encoding="utf-8", errors="replace")) if path.is_file() else None
-
-
-def _blob_lines(repo_dir: str, blob: str | None, run_cmd: RunCmd) -> tuple[str, ...] | None:
-    if blob is None:
-        return None
-    # why: the command runner decodes strictly, so a blob that is not UTF-8 is only readable through a file.
-    unpacked = Path(repo_dir, read_git(repo_dir, ["unpack-file", blob], run_cmd).strip())
-    try:
-        return _non_blank_lines(unpacked.read_text(encoding="utf-8", errors="replace"))
-    finally:
-        unpacked.unlink()
-
-
-def _unshared_changes(repo_dir: str, base: str, shared: Sequence[str], run_cmd: RunCmd) -> list[str]:
-    tracked = read_git(repo_dir, ["diff", "--name-only", "--no-renames", "-z", base], run_cmd).split("\0")
-    untracked = read_git(repo_dir, ["ls-files", "--others", "--exclude-standard", "-z"], run_cmd).split("\0")
-    changed = {*tracked, *(path for path in untracked if not is_failure_mode_leftover(path))} - {"", *shared}
-    # why: a ledger file never enters the commit, neither as a deletion nor as the place that keeps moved content.
-    return sorted(path for path in changed if not is_ledger_path(path))
+    return [line for line in lines if _carries_content(line)]
 
 
 def _resemblance(source: Sequence[str], other: Sequence[str]) -> float:
@@ -134,114 +91,137 @@ def _resemblance(source: Sequence[str], other: Sequence[str]) -> float:
     return len(first & second) / max(len(first), len(second), 1)
 
 
-def _is_renamed(source: Sequence[str], target: Sequence[str], target_is_new: bool, kept: list[tuple[str, ...]]) -> bool:
-    wanted = _stripped(source)
-    target_holds_all, *kept_hold_all = [
-        wanted <= _stripped(lines) and bool(source or not lines) for lines in (target, *kept)
-    ]
-    if target_holds_all:
-        return not any(kept_hold_all)
-    # why: files with a common line are judged by their lines, a rewritten one-line file has only its words.
-    if not target_is_new or _stripped(_content_lines(source)) & _stripped(target):
+def _telling_lines(lines: Sequence[str]) -> list[str]:
+    imports = [line for line in lines if (match := _IMPORT_LINE.match(line.strip())) and match[1] != "__future__"]
+    return _content_lines(lines) or imports
+
+
+def _gained_all(change: LineChange, wanted: set[str]) -> bool:
+    return wanted <= _stripped(change.after or ()) and not wanted.isdisjoint(change.gained)
+
+
+def _is_renamed(source: Sequence[str], target: LineChange, kept: Sequence[LineChange]) -> bool:
+    telling = _telling_lines(source)
+    if not telling:
+        target_is_copy, *kept_are_copies = [
+            change.before is None and change.after == source for change in (target, *kept)
+        ]
+        return target_is_copy and not any(kept_are_copies)
+    wanted = _stripped(telling)
+    if _gained_all(target, wanted):
+        return not any(_gained_all(change, wanted) for change in kept)
+    # why: without a common line only a rewritten one-line file can be told from an unrelated deletion.
+    comparable = target.before is None and (len(wanted) == 1 or not wanted.isdisjoint(target.gained))
+    return comparable and _resembles_most(telling, target, kept)
+
+
+def _resembles_most(telling: Sequence[str], target: LineChange, kept: Sequence[LineChange]) -> bool:
+    kept_lines = set().union(*(change.gained for change in kept))
+    lost = [line for line in telling if line.strip() not in kept_lines]
+    score = _resemblance(lost, target.after or ())
+    return score >= _MIN_RESEMBLANCE and all(_resemblance(lost, change.after or ()) < score for change in kept)
+
+
+def _placed_lines(lines: Iterable[str]) -> list[_PlacedLine]:
+    placed: list[_PlacedLine] = []
+    enclosing: list[_PlacedLine] = []
+    for line in lines:
+        text = line.strip()
+        indent = len(line) - len(line.lstrip())
+        # why: after the end of a long signature, of a string or of a comment the block above goes on.
+        closes = text.startswith((")", "]", "}", "#", '"""'))
+        while enclosing and enclosing[-1].indent >= indent + closes:
+            enclosing.pop()
+        binding = _BINDING.match(text)
+        name = (binding[1] or binding[2]) if binding else ""
+        scope = tuple(header.name or header.text for header in enclosing)
+        in_function = any(_FUNCTION_HEADER.match(header.text) for header in enclosing)
+        placed.append(_PlacedLine(text, indent, name, scope, in_function))
+        if not closes:
+            enclosing.append(placed[-1])
+    return placed
+
+
+def _counts_alone(line: _PlacedLine, still_bound: Collection[tuple[str, ...]]) -> bool:
+    # why: one statement of a function body, a decorator, a comment or a line about its own module is equal by chance.
+    if line.in_function or line.text[0] in "@#" or "__name__" in line.text:
         return False
-    kept_lines = set().union(*map(_stripped, kept))
-    lost = [line for line in _content_lines(source) or source if line.strip() not in kept_lines]
-    score = _resemblance(lost, target)
-    return score >= _MIN_RESEMBLANCE and all(_resemblance(lost, lines) < score for lines in kept)
+    return not line.name or (*line.scope, line.name) not in still_bound
 
 
-def _stands_alone(line: str, still_bound: set[str]) -> bool:
-    binding = _BINDING.match(line)
-    return (binding[1] or binding[2]) not in still_bound if binding else not line[0].isspace()
-
-
-def _moved_blocks(before: Sequence[str], after: Sequence[str], moved: set[str], target: Sequence[str]) -> list[str]:
+def _moved_runs(before: Sequence[str], moved: set[str], target: Sequence[str]) -> list[list[_PlacedLine]]:
     neighbours = set(pairwise(line.strip() for line in _content_lines(target)))
-    runs: list[list[str]] = []
+    runs: list[list[_PlacedLine]] = []
     previous = ""
-    for line in _content_lines(before):
-        current = line.strip()
-        if current not in moved:
+    for line in _placed_lines(before):
+        if not _carries_content(line.text):
+            continue
+        if line.text not in moved:
             previous = ""
             continue
-        if (previous, current) in neighbours:
+        if (previous, line.text) in neighbours:
             runs[-1].append(line)
         else:
             runs.append([line])
-        previous = current
-    still_bound = {binding[1] or binding[2] for line in after if (binding := _BINDING.match(line))}
-    evidence: list[str] = []
-    for run in runs:
-        names = {word for word in _words(run) - _WORDS_WITHOUT_CONTENT if not word.isdigit()}
-        # why: one short line inside a body, such as a return, is equal by chance in unrelated edits.
-        if len(run) + len(names) >= _MIN_RUN_WEIGHT or any(_stands_alone(line, still_bound) for line in run):
-            evidence.extend(line.strip() for line in run)
-    return evidence
+        previous = line.text
+    return runs
 
 
-def _moved_imports(before: Sequence[str], gone: set[str], moved: set[str]) -> list[str]:
-    content = _stripped(_content_lines(before))
-    # why: a file that also loses code loses the imports of that code, which is no move.
-    if any(not _EXPORT_LIST_LINE.match(line) for line in content & gone):
-        return []
-    imports = [(line, match[1]) for line in moved if (match := _IMPORT_LINE.match(line))]
-    return [line for line, module in imports if not content or module not in sys.stdlib_module_names]
+def _is_moved_block(run: Sequence[_PlacedLine], still_bound: Collection[tuple[str, ...]]) -> bool:
+    names = {word for word in _words(line.text for line in run) - _WORDS_WITHOUT_CONTENT if not word.isdigit()}
+    is_long = len(run) > 1 and len(run) + len(names) >= _MIN_RUN_WEIGHT
+    return is_long or any(_counts_alone(line, still_bound) for line in run)
 
 
-def _survives_unchanged(repo_dir: str, base: str, untouched_blobs: dict[str, str], run_cmd: RunCmd, line: str) -> bool:
-    import_prefix = _FROM_IMPORT.match(line)
-    # why: a process argument holds no null byte and has a length limit, the full line is compared below.
-    needle = import_prefix[1] if import_prefix else max(line.split("\0"), key=len)[:_MAX_SEARCH_CHARS]
-    res = run_cmd(["git", "grep", "--no-color", "-l", "-z", "-F", "-e", needle, base], cwd=repo_dir, check=False)
-    if res.returncode > 1:
-        raise GitReadError(status_failure_detail(res, "git grep failed"))
-    paths = [entry.removeprefix(f"{base}:") for entry in (res.stdout or "").split("\0")]
-    blobs = [untouched_blobs[path] for path in paths if path in untouched_blobs]
-    return any(line in _stripped(_blob_lines(repo_dir, blob, run_cmd) or ()) for blob in blobs)
+def _holds_moved_block(source: LineChange, moved: set[str], target: Sequence[str]) -> bool:
+    still_bound = {(*line.scope, line.name) for line in _placed_lines(source.after or ()) if line.name}
+    return any(_is_moved_block(run, still_bound) for run in _moved_runs(source.before or (), moved, target))
 
 
-def _targets_of_lost_moves(
-    source: str,
-    before: Sequence[str],
-    remaining: dict[str, tuple[str, ...] | None],
-    discarded: dict[str, tuple[str, ...]],
-    survives: Callable[[str], bool],
-) -> list[str]:
-    after = remaining[source]
-    kept = [lines for lines in remaining.values() if lines is not None]
-    gone = _stripped(before) - set().union(*map(_stripped, kept))
-    targets: list[str] = []
-    for target, lines in discarded.items():
-        if target == source:
+def _holds_moved_reexport(
+    source: str, before_text: str, moved: set[str], is_reexported: Callable[[str, str], bool]
+) -> bool:
+    marked = _words(_MARKED_EXPORTS.findall(before_text))
+    content = _content_lines(non_blank_lines(before_text))
+    exports_all = Path(source).name == "__init__.py" or all(_EXPORT_LIST_LINE.match(line.strip()) for line in content)
+    for line in moved:
+        module = _IMPORT_LINE.match(line)
+        if not module or module[1] == "__future__":
             continue
-        moved = gone & _stripped(lines)
-        evidence = _moved_blocks(before, after or (), moved, lines) + _moved_imports(before, gone, moved)
-        renamed = after is None and _is_renamed(before, lines, remaining[target] is None, kept)
-        if renamed or not all(map(survives, evidence)):
-            targets.append(target)
-    return targets
+        names = line.partition("#")[0].split()
+        # why: any other removed import is an unused one, which leaves nothing behind that could be lost.
+        if (exports_all and module[1] not in sys.stdlib_module_names) or names[-1] in marked:
+            return True
+        if names[-3:-1] == [names[-1], "as"] or is_reexported(source, names[-1]):
+            return True
+    return False
 
 
 def _moves_lost_by_discard(repo_dir: str, base: str, shared: Sequence[str], run_cmd: RunCmd) -> list[str]:
-    head_blobs = blobs_at(repo_dir, "HEAD", run_cmd)
-    remaining = {path: _blob_lines(repo_dir, head_blobs.get(path), run_cmd) for path in shared}
-    worktree = {path: _worktree_lines(repo_dir, path) for path in shared}
-    discarded = {path: lines for path, lines in worktree.items() if lines is not None and lines != remaining[path]}
-    if not discarded:
+    after = texts_at(repo_dir, "HEAD", shared, run_cmd)
+    worktree = {path: worktree_text(repo_dir, path) for path in shared}
+    edited = [path for path, text in worktree.items() if text is not None and text != after[path]]
+    if not edited:
         return []
-    for path in _unshared_changes(repo_dir, base, shared, run_cmd):
-        remaining[path] = _worktree_lines(repo_dir, path)
+    discarded = {path: line_change(after[path], worktree[path]) for path in edited}
+    after |= {path: worktree_text(repo_dir, path) for path in unshared_changes(repo_dir, base, shared, run_cmd)}
     # why: the commit replaces everything since the base, so a removal the resolver committed itself counts too.
-    base_blobs = blobs_at(repo_dir, base, run_cmd)
-    untouched_blobs = {path: blob for path, blob in base_blobs.items() if path not in remaining}
-    survives = partial(_survives_unchanged, repo_dir, base, untouched_blobs, run_cmd)
-    moves: list[str] = []
-    for source in remaining:
-        before = _blob_lines(repo_dir, base_blobs.get(source), run_cmd)
-        if before is not None:
-            targets = _targets_of_lost_moves(source, before, remaining, discarded, survives)
-            moves.extend(f"{source} -> {target}" for target in targets)
-    return moves
+    before = texts_at(repo_dir, base, after, run_cmd)
+    changes = {path: line_change(before[path], after[path]) for path in after}
+    is_reexported = partial(is_imported_from, repo_dir, base, run_cmd)
+
+    def is_lost_move(source: str, target: str) -> bool:
+        change, discard = changes[source], discarded[target]
+        kept = [other for path, other in changes.items() if path != source]
+        moved = (change.lost & discard.gained).difference(*(other.gained for other in kept))
+        if change.before is not None and change.after is None and _is_renamed(change.before, discard, kept):
+            return True
+        return _holds_moved_block(change, moved, discard.after or ()) or _holds_moved_reexport(
+            source, before[source] or "", moved, is_reexported
+        )
+
+    pairs = ((source, target) for source in changes for target in discarded if source != target)
+    return [f"{source} -> {target}" for source, target in pairs if is_lost_move(source, target)]
 
 
 def _shared_move_error(repo_dir: str, base: str, shared: Sequence[str], run_cmd: RunCmd) -> str | None:
@@ -312,8 +292,8 @@ def _isolate_multi_file_shared(
     shared = [path for path in _shared_applied_open_paths(dispositions) if not is_ledger_path(path)]
     if not shared:
         return dispositions, True, None
-    committed = _committed_paths_since(repo_dir, pre_resolver_head, run_cmd)
-    inseparable = [path for path in shared if path not in committed and _has_uncommitted_edit(repo_dir, path, run_cmd)]
+    committed = committed_paths_since(repo_dir, pre_resolver_head, run_cmd)
+    inseparable = [path for path in shared if path not in committed and has_uncommitted_edit(repo_dir, path, run_cmd)]
     updated = dispositions
     if inseparable:
         reason = f"{PARTIAL_ISOLATION_REASON_PREFIX} edits on shared file(s): {', '.join(inseparable)}"

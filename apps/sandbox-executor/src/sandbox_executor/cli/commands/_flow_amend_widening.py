@@ -12,10 +12,12 @@ from typing import Any
 from sandbox_executor.cli.commands._flow_amend_record import SCOPE_ONLY_FIELDS, _listed_paths
 from sandbox_executor.excluded_paths import ExcludedEntry, excluded_entries, excluded_path_refusal
 from sandbox_executor.exit_errors import CliRefusal
+from sandbox_executor.flow import admission as _flow_admission
 from sandbox_executor.flow.admission import format_refusal
 from sandbox_executor.flow.admission_decision import AdmissionDecision, decide_admission
 from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_lock
 from sandbox_executor.flow.base_files import list_base_files
+from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.in_flight import AdmissionUnavailable, host_git
 from sandbox_executor.flow.stages.recorded_touch_sets import (
     _effective_plan_branch,
@@ -27,7 +29,7 @@ from sandbox_executor.flow.stages.recorded_touch_sets import (
 )
 from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
 from sandbox_executor.flow.stages.touch_set_widening import widen_touch_set
-from sandbox_executor.flow.trusted_widenings import _read_origin_widened_paths
+from sandbox_executor.flow.trusted_widenings import _read_origin_widened_paths, _read_plan_record
 from sandbox_executor.flow.whole_tree_ratchets import load_whole_tree_ratchets
 from sandbox_executor.module_budget_guard import (
     MODULE_BUDGET_CHANGE_FIELD,
@@ -55,7 +57,14 @@ def _keeps_plan_branch(context: Any, changed_fields: Sequence[str], decision: tu
     repo_dir = getattr(context, "target_worktree", None)
     if not repo_dir or not os.path.exists(os.path.join(repo_dir, ".git")):
         return None
-    return _effective_plan_branch(context)
+    plan_branch = _effective_plan_branch(context)
+    if not plan_branch:
+        return None
+    # why: a flow without a published/local plan branch or host touch-set record has no plan touch set to widen
+    has_ref = _resolve_branch_ref(repo_dir, plan_branch) is not None
+    if not has_ref and _read_plan_record(repo_dir, _plan_key(plan_branch)) is None:
+        return None
+    return plan_branch
 
 
 def _static_skip_reason(path: str, amended_intent: Mapping[str, Any], excluded: Sequence[ExcludedEntry]) -> str | None:
@@ -130,6 +139,14 @@ def _dry_run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
     return host_git(args, cwd)
 
 
+def _has_custom_admission_hook() -> bool:
+    hook = _flow_admission.check_admission
+    return (
+        getattr(hook, "__module__", None) != _flow_admission.__name__
+        or getattr(hook, "__name__", None) != "check_admission"
+    )
+
+
 def _admit_widened_scope(
     args: argparse.Namespace, context: Any, plan_branch: str, added_paths: Sequence[str]
 ) -> AdmissionDecision:
@@ -144,6 +161,9 @@ def _admit_widened_scope(
     # why: the current command's switches decide admission, never stale flags stored in the checkpoint
     admission_ctx.dry_run = bool(getattr(args, "dry_run", False))
     admission_ctx.allow_overlap = bool(getattr(args, "allow_overlap", False))
+    if _has_custom_admission_hook():
+        # why: honour callers that replace flow.admission.check_admission instead of shelling out to host git/gh
+        return _flow_admission.check_admission(admission_ctx)
     if admission_ctx.dry_run:
         return decide_admission(admission_ctx, None, _dry_run_git, None, own=widened)
     try:

@@ -80,14 +80,7 @@ class AmendRepos:
 
 
 @pytest.fixture
-def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AmendRepos:
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(
-        "sandbox_executor.flow.github.merge.gh_runner",
-        lambda *_a, **_kw: lambda args, _cwd: subprocess.CompletedProcess(["gh", *args], 0, "[]", ""),
-    )
+def repos(tmp_path: Path) -> AmendRepos:
     origin, host = tmp_path / "origin.git", tmp_path / "host"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(host)], check=True, capture_output=True)
@@ -196,7 +189,7 @@ def test_unreachable_origin_refuses_before_any_row(repos: AmendRepos) -> None:
     checkpoint_before = repos.checkpoint.read_bytes()
 
     with pytest.raises(CliRefusal) as refusal:
-        repos.amend({**_user_fields(), "out_of_scope": ["docs/kept.md"]})
+        repos.amend(_widened_fields())
 
     assert "could not fetch" in refusal.value.message
     assert _INTENT_PREFIX in refusal.value.message

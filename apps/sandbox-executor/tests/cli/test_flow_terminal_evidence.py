@@ -703,7 +703,8 @@ def test_an_attested_item_is_reported_as_attested_and_not_as_verified_at_the_cur
         f"**All acceptance criteria met** — 1 verified against PR #42 at head `abc1234`; 1 {note}.\n"
     )
     assert f"\n- attested: {ROLLOUT} ({note})\n" in resolution
-    assert "\n- met: Update `src/feature.py`\n" in resolution and f"- met: {ROLLOUT}" not in resolution
+    expected_met = "\n- met: Update `src/feature.py` (evidence: src/feature.py)\n"
+    assert expected_met in resolution and f"- met: {ROLLOUT}" not in resolution
     assert f"All 2 acceptance criteria met\n\n- {ROLLOUT}: {note}\n" in gh.issue_body
     rerun_exit_code, _rerun_state = _gate_run(tmp_path, monkeypatch, gh)
     assert rerun_exit_code == 0 and gh.issue_body.count(f"- {ROLLOUT}: {note}") == 1
@@ -788,15 +789,16 @@ def test_a_named_file_missing_from_the_diff_still_moves_a_partly_met_card_and_ke
     assert pr_body_edits and all("Refs #1843" in body and "Closes" not in body for body in pr_body_edits)
 
 
-def test_a_held_row_keeps_the_earlier_met_evidence_for_the_next_run_but_attests_nothing() -> None:
+@pytest.mark.parametrize("slice_annotation", ["", " (slice: #11)"])
+def test_a_held_row_keeps_the_earlier_met_evidence_for_the_next_run_but_attests_nothing(slice_annotation: str) -> None:
     held = {
-        "text": "Update `src/feature.py`",
+        "text": f"Update `src/feature.py`{slice_annotation}",
         "met": False,
         "reason": UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
         "evidence": (),
         "held_evidence": ("src/feature.py", "tests/test_feature.py"),
     }
-    body = resolution_row(held)
+    body = resolution_row(held, 1843)
 
     assert list(earlier_met_rows(body, with_held=True).values()) == [["src/feature.py", "tests/test_feature.py"]]
     assert earlier_met_rows(body) == {}
@@ -861,7 +863,6 @@ def test_undecided_bare_name_gets_open_for_a_person_and_deleted_file_is_not_miss
 def test_not_shown_by_diff_only_promotes_ci_passing_criteria_on_green_ci(criterion: str, expected_met: bool) -> None:
     from sandbox_executor.acceptance_contract import NOT_SHOWN_BY_DIFF, CriterionVerdict
     from sandbox_executor.flow.issue_criteria import normalised_criterion
-    from sandbox_executor.flow.review.acceptance_verdict import open_for_person_criteria
 
     verdict = CriterionVerdict(criterion, NOT_SHOWN_BY_DIFF, "requires execution")
     evidence = replace(EVIDENCE, ci_green=True, recorded={normalised_criterion(criterion): verdict})
@@ -871,10 +872,8 @@ def test_not_shown_by_diff_only_promotes_ci_passing_criteria_on_green_ci(criteri
     assert met is expected_met
     if expected_met:
         assert reason == RECORDED_MET_REASON
-        assert open_for_person_criteria([verdict]) == ()
     else:
         assert reason == "open for a person: requires execution"
-        assert open_for_person_criteria([verdict]) == ((criterion, "requires execution"),)
 
 
 @pytest.mark.parametrize("slice_delivered", [True, False], ids=["completed_slice_card", "open_slice_card"])

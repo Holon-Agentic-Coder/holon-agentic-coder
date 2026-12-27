@@ -67,10 +67,10 @@ CLASHES: dict[str, Case] = {
 
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("name", CLASHES)
-def test_every_route_stops_on_two_contents_of_one_identity(tmp_path, name, route):
+def test_every_route_stops_on_two_contents_of_one_identity(ledger_stage_repos, tmp_path, name, route):
     case = CLASHES[name]
 
-    run = run_route(tmp_path, route, case)
+    run = run_route(ledger_stage_repos, tmp_path, route, case)
 
     assert_refused_and_nothing_changed(run, route, case)
 
@@ -123,10 +123,10 @@ FURTHER_REVISIONS: dict[str, Case] = {
 
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("name", FURTHER_REVISIONS)
-def test_every_route_keeps_the_rows_the_engine_appends_by_design(tmp_path, name, route):
+def test_every_route_keeps_the_rows_the_engine_appends_by_design(ledger_stage_repos, tmp_path, name, route):
     case = FURTHER_REVISIONS[name]
     held = len(case.base)
 
-    run = run_route(tmp_path, route, case)
+    run = run_route(ledger_stage_repos, tmp_path, route, case)
 
     assert run.merged.data == case.base + case.ours[held:] + case.theirs[held:], run.merged.refusal

@@ -79,7 +79,7 @@ def test_push_checked_out_branch_never_forces_a_non_fast_forward(flow_repos):
     assert _git(origin, "rev-parse", "refs/heads/I-1-demo/_") == tip
 
 
-def test_push_checked_out_branch_error_carries_no_credentials(flow_repos, monkeypatch):
+def test_push_checked_out_branch_error_carries_no_credentials(flow_repos, monkeypatch, host_push_waits):
     host, _origin = flow_repos
     _commit_on(host, "I-1-demo/_", "work")
     _git(host, "config", "remote.origin.pushurl", TOKENISED_URL)
@@ -90,6 +90,7 @@ def test_push_checked_out_branch_error_carries_no_credentials(flow_repos, monkey
 
     assert "host push of 'I-1-demo/_' through remote 'origin' failed" in str(raised.value)
     assert SECRET not in str(raised.value)
+    assert host_push_waits == [1.0, 2.0]
 
 
 def test_prepare_worktree_names_a_failed_fetch(flow_repos):
@@ -134,7 +135,9 @@ def test_a_failed_planner_exit_still_publishes_the_branch_it_committed(flow_repo
     assert "/P-" in _git(origin, "for-each-ref", "refs/heads")
 
 
-def test_a_failed_host_push_fails_the_plan_stage_with_the_named_error(flow_repos, tmp_path, monkeypatch):
+def test_a_failed_host_push_fails_the_plan_stage_with_the_named_error(
+    flow_repos, tmp_path, monkeypatch, host_push_waits
+):
     host, origin = flow_repos
     ctx = _dispatch_context(host, FakeRoleAgents(tmp_path, origin))
     assert run_intent_stage(ctx).status == StageStatus.SUCCESS
@@ -146,9 +149,12 @@ def test_a_failed_host_push_fails_the_plan_stage_with_the_named_error(flow_repos
     assert result.status == StageStatus.FAILED
     assert "host push of" in (result.error or "")
     assert SECRET not in (result.error or "")
+    assert host_push_waits == [1.0, 2.0]
 
 
-def test_a_failed_host_push_fails_the_execute_stage_with_the_named_error(flow_repos, tmp_path, monkeypatch):
+def test_a_failed_host_push_fails_the_execute_stage_with_the_named_error(
+    flow_repos, tmp_path, monkeypatch, host_push_waits
+):
     host, origin = flow_repos
     ctx = _dispatch_context(host, FakeRoleAgents(tmp_path, origin))
     assert run_intent_stage(ctx).status == StageStatus.SUCCESS
@@ -161,6 +167,7 @@ def test_a_failed_host_push_fails_the_execute_stage_with_the_named_error(flow_re
     assert result.status == StageStatus.FAILED
     assert "host push of" in (result.error or "")
     assert SECRET not in (result.error or "")
+    assert host_push_waits == [1.0, 2.0]
 
 
 PLAN_BRANCH = "I-1-x/P-2-y/_"

@@ -14,12 +14,17 @@ from sandbox_executor.entrypoint.test_failure_classify import NOT_RUN
 from sandbox_executor.flow import process_reaper, run_lock
 from sandbox_executor.flow.admission import AdmissionDecision
 from sandbox_executor.flow.github import token_scopes
+from sandbox_executor.knowledge import consult
+from sandbox_executor.knowledge.ledger_fragment_sync import sync_ledger_and_fragments
 from sandbox_executor.launcher import coherence, env_files, mounts
+from sandbox_executor.ledger import validate_stage_ledger
 from sandbox_executor.runners import antigravity, claude_models
 
 from tests import fast_tmp_dirs, network_guard, serial_order_isolation
+from tests.checkout_ledger_stand_in import CheckoutLedgerStandIn, write_stand_in_ledgers
 from tests.credential_env import CREDENTIAL_ENV_NAMES
 from tests.fake_keychain import FakeKeychain
+from tests.flow.sleep_patch import time_with_sleep
 from tests.gh_write_guard import guarded_popen
 from tests.hermetic_fixtures import (
     REPO_ROOT,
@@ -322,6 +327,45 @@ def checkout_ledger_guard() -> Iterator[None]:
             + " -- pin repo_dir and the working directory to tmp_path to fix this.",
             pytrace=False,
         )
+
+
+@pytest.fixture(scope="session")
+def checkout_ledger_stand_in(tmp_path_factory: pytest.TempPathFactory) -> CheckoutLedgerStandIn:
+    root = tmp_path_factory.mktemp("checkout-ledgers")
+    write_stand_in_ledgers(root)
+    return CheckoutLedgerStandIn(root)
+
+
+# why: the checkout's own ledgers grow with every flow, so indexing them again in each test gets slower every day.
+@pytest.fixture(autouse=True)
+def small_checkout_ledgers(monkeypatch: pytest.MonkeyPatch, checkout_ledger_stand_in: CheckoutLedgerStandIn) -> None:
+    def sync_small_ledgers(db_path: str, ledger: str) -> None:
+        stand_in = checkout_ledger_stand_in.ledger_for(ledger)
+        sync_ledger_and_fragments(db_path, stand_in)
+
+    monkeypatch.setattr(consult, "sync_ledger_and_fragments", sync_small_ledgers)
+
+
+@pytest.fixture(autouse=True)
+def small_checkout_ledger_ids(monkeypatch: pytest.MonkeyPatch, checkout_ledger_stand_in: CheckoutLedgerStandIn) -> None:
+    def validate_small_ledgers(repo_dir: str | None, stage: object) -> None:
+        checked = checkout_ledger_stand_in.repository_for(repo_dir or os.curdir)
+        validate_stage_ledger(checked, stage)
+
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.validate_stage_ledger", validate_small_ledgers)
+
+
+@pytest.fixture
+def host_push_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    waits: list[float] = []
+    monkeypatch.setattr("sandbox_executor.flow.host_remote.time", time_with_sleep(waits.append))
+    return waits
+
+
+@pytest.fixture
+def real_checkout_ledgers(small_checkout_ledgers: None, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(consult, "sync_ledger_and_fragments", sync_ledger_and_fragments)
+    return Path(REPO_ROOT) / "holon-knowledge" / "ledger"
 
 
 @pytest.fixture(autouse=True)

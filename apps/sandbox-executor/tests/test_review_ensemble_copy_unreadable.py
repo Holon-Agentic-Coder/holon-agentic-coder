@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import git_object_retry
-from sandbox_executor.git import GitCommandError, run_git
+from sandbox_executor.git import run_git
 from sandbox_executor.review_ensemble_copy import CopyConfig, needed_review_refs, prepare_reviewer_copy
 
 from tests.test_review_ensemble_copy import _commit_file, _git, _init_repo_with_lineage, _make_request
@@ -159,7 +159,7 @@ def test_a_failed_listing_of_the_needed_refs_is_an_error(tmp_path: Path) -> None
             args = ["for-each-ref", "--no-such-option"]
         return run_git(args, **kwargs)
 
-    with pytest.raises(GitCommandError):
-        prepare_reviewer_copy(
-            _make_request(repo, head_sha), str(tmp_path / "copy"), config=CopyConfig(git=failing_listing)
-        )
+    config = CopyConfig(sleep=lambda _seconds: None, git=failing_listing)
+
+    with pytest.raises(RuntimeError, match="no-such-option"):
+        prepare_reviewer_copy(_make_request(repo, head_sha), str(tmp_path / "copy"), config=config)

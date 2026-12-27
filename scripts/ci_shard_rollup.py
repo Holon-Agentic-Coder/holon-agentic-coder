@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import TextIO
 
 try:
-    from scripts.ci_timing_shards import junit_counts
+    from scripts.ci_timing_shards import UBUNTU_SHARDS, junit_counts
     from scripts.unit_test_shard import normalised_test_path, parse_collection
 except ImportError:  # why: running as a script file puts only scripts/ on sys.path
-    from ci_timing_shards import junit_counts
+    from ci_timing_shards import UBUNTU_SHARDS, junit_counts
     from unit_test_shard import normalised_test_path, parse_collection
 
 
@@ -199,15 +199,37 @@ def _validate_executed_shard(summary: ShardSummary, seen_files: set[str]) -> Non
     seen_files.update(summary.shard_files)
 
 
-def verify_rollup(shards_result: str, expected_shards: int, summary_dir: str | Path) -> str:
+def all_shards_skipped(
+    shards_result: str, expected_shards: int, summary_dir: str | Path, stderr: TextIO = sys.stderr
+) -> bool:
+    if shards_result != "success":
+        print(f"No skip: shards_result={shards_result!r}", file=stderr)
+        return False
+    try:
+        summaries = load_summaries(summary_dir, expected_shards)
+    except (OSError, ValueError) as error:
+        print(f"No skip: {error}", file=stderr)
+        return False
+    executed = [summary.shard for summary in summaries if not summary.skipped]
+    if executed:
+        print(f"No skip: shards {executed} executed", file=stderr)
+        return False
+    return True
+
+
+def verify_rollup(
+    shards_result: str, expected_shards: int, summary_dir: str | Path, *, require_executed: bool = False
+) -> str:
     if shards_result != "success":
         raise ValueError(f"Shard matrix did not succeed: shards_result={shards_result!r}")
     summaries = load_summaries(summary_dir, expected_shards)
     skipped_flags = {summary.skipped for summary in summaries}
     if skipped_flags == {True}:
+        if require_executed:
+            raise ValueError(f"All {expected_shards} shards were bookkeeping-skipped, but executed shards are required")
         return f"Roll-up passed: all {expected_shards} shards were bookkeeping-skipped."
     if len(skipped_flags) > 1:
-        raise ValueError("Mixed skipped and executed shards are invalid")
+        raise ValueError("Mixed skipped and executed shards are invalid; use 'Re-run all jobs' to run every shard")
     seen_files: set[str] = set()
     for summary in summaries:
         _validate_executed_shard(summary, seen_files)
@@ -241,9 +263,11 @@ def build_parser() -> argparse.ArgumentParser:
     write_parser.add_argument("--collection-error", action="store_true")
 
     verify_parser = subparsers.add_parser("verify")
-    verify_parser.add_argument("--shards-result", required=True)
-    verify_parser.add_argument("--expected-shards", type=int, required=True)
-    verify_parser.add_argument("--summary-dir", required=True)
+    verify_parser.add_argument("--require-executed", action="store_true")
+    for reader in (verify_parser, subparsers.add_parser("skip-decision")):
+        reader.add_argument("--shards-result", required=True)
+        reader.add_argument("--expected-shards", type=int, default=UBUNTU_SHARDS)
+        reader.add_argument("--summary-dir", required=True)
     return parser
 
 
@@ -258,7 +282,13 @@ def main(argv: Sequence[str] | None = None, stdout: TextIO = sys.stdout, stderr:
             write_summary(summary, args.output)
             print(f"Wrote shard {summary.shard}/{summary.shards} summary to {args.output}.", file=stdout)
             return 0
-        message = verify_rollup(args.shards_result, args.expected_shards, args.summary_dir)
+        if args.command == "skip-decision":
+            skip = all_shards_skipped(args.shards_result, args.expected_shards, args.summary_dir, stderr)
+            print(f"skip={'true' if skip else 'false'}", file=stdout)
+            return 0
+        message = verify_rollup(
+            args.shards_result, args.expected_shards, args.summary_dir, require_executed=args.require_executed
+        )
         print(message, file=stdout)
         return 0
     except ValueError as error:

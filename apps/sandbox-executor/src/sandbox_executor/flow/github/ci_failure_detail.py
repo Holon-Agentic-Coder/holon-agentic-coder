@@ -99,8 +99,7 @@ def _job_failure_detail(name: str, jobs: Sequence[Mapping[str, Any]]) -> dict[st
     shards = _shards_by_conclusion(name, jobs)
     details = [failure_detail(name, shard) for shard in shards.get("failure") or red_shards]
     durations = [detail["duration_seconds"] for detail in details if detail["duration_seconds"] is not None]
-    # why: fail safe: a cancelled, skipped, running or unreported shard, or a roll-up that broke by itself, needs more
-    # than a timing rerun
+    # why: fail safe: an unjudged shard, or a roll-up that broke by itself, needs more than a timing rerun
     allows_timing_rerun = (
         shards.keys() <= _JUDGED_CONCLUSIONS
         and _is_whole_matrix([job for judged in shards.values() for job in judged])

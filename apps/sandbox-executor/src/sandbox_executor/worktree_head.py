@@ -143,6 +143,20 @@ def _held_elsewhere(repo_dir: str, state: HeadState, git: GitRunner) -> Reattach
     return ReattachOutcome(ReattachStatus.REFUSED, message, held_by=holder)
 
 
+def stale_resolver_worktree(repo_dir: str, branch: str, run: GitRunner | None = None) -> str | None:
+    git = run or run_git
+    state = read_head_state(repo_dir, branch, git)
+    if not state.detached_elsewhere or not state.branch_tip or not worktree_holding_branch(repo_dir, branch, git):
+        return None
+    own = _stdout(git(["rev-parse", "--absolute-git-dir"], cwd=repo_dir, check=False))
+    return (
+        f"the mounted resolver worktree '{_linked_worktree_path(own)}' is detached at "
+        f"{state.sha[:_SHORT_SHA_LENGTH]}, not at the tip {state.branch_tip[:_SHORT_SHA_LENGTH]} of '{branch}'; "
+        "refusing to start on an older tree. Only this resolver worktree is out of date: it has to be made again at "
+        "the tip, and no other worktree needs a repair."
+    )
+
+
 def reattach_branch(repo_dir: str, branch: str, run: GitRunner | None = None) -> ReattachOutcome:
     git = run or run_git
     state = read_head_state(repo_dir, branch, git)

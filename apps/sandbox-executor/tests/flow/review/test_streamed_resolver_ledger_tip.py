@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -26,10 +27,10 @@ BRANCH = "I-1-x/P-2-y/E-3-z/_"
 LEDGER = "holon-knowledge/ledger/pending/executions/I-1-x.jsonl"
 
 
-def _finding(path: str) -> FindingRow:
-    return FindingRow(
-        id=f"R1-{path}", severity="important", path=path, line=1, reviewers=(), summary=path, recommendation="fix"
-    )
+FINDING = FindingRow(
+    id="R1-F1", severity="important", path="app.py", line=1, reviewers=(), summary="wrong value", recommendation="fix"
+)
+REFUSAL = ResolverOutcome(head_sha="a" * 40, error=f"{PREPARATION_FAILED} (validate): the worktree is out of date")
 
 
 def _ci_status(*buckets: str) -> dict[str, Any]:
@@ -127,25 +128,10 @@ def _ci_inputs(repo_dir: Path, probe: Callable[[], dict[str, Any]], clock: _Cloc
     )
 
 
-class _TestGate:
-    def __init__(self) -> None:
-        self.moves: list[tuple[str, str]] = []
-
-    def advance_ledger_head(self, old_head: str, new_head: str) -> None:
-        self.moves.append((old_head, new_head))
-
-    def accept_resolver_evidence(self, _sha: str, _rejected: Any) -> None:
-        raise AssertionError("no finding is rejected here")
-
-
-def _context(flow: Path) -> FlowContext:
-    return FlowContext(repo_dir=str(flow), execution_branch=BRANCH, agent="a", model="m", token_reduce=False)
-
-
 def _resumed_loop(flow: Path, resolver: _ContainerResolver) -> tuple[SimpleNamespace, _ReviewLoopState]:
-    settled = _ci_status("fail", "pass")
+    settled, moves = _ci_status("fail", "pass"), list[tuple[str, str]]()
     rt = SimpleNamespace(
-        context=_context(flow),
+        context=FlowContext(repo_dir=str(flow), execution_branch=BRANCH, agent="a", model="m", token_reduce=False),
         repo_dir=str(flow),
         review_target=BRANCH,
         target_branch="main",
@@ -155,7 +141,7 @@ def _resumed_loop(flow: Path, resolver: _ContainerResolver) -> tuple[SimpleNames
         effective_dry_run=False,
         ci_seams=_ci_inputs(flow, lambda: settled, _Clock()),
         run_resolver_fn=resolver,
-        test_gate=_TestGate(),
+        test_gate=SimpleNamespace(moves=moves, advance_ledger_head=lambda old, new: moves.append((old, new))),
         recorder=SimpleNamespace(record=lambda *_args: 0),
         counted_passes=0,
     )
@@ -170,7 +156,7 @@ def _run_rounds(monkeypatch: pytest.MonkeyPatch, flow: Path, rt: Any, state: _Re
         _append(flow, LEDGER, f'{{"round": {loop_state.iteration}}}')
         return False
 
-    adjudication = SimpleNamespace(actionable=[_finding("app.py")])
+    adjudication = SimpleNamespace(actionable=[FINDING])
     replaced: dict[str, Callable[..., Any]] = {
         "check_pr_mergeability": lambda *_a, **_k: {},
         "_can_continue_review_loop": lambda _counted, loop_state: loop_state.iteration < rounds,
@@ -248,13 +234,9 @@ def test_a_tip_that_differs_in_code_still_refuses_the_resolver_and_names_its_wor
 
 def _coordinator(tmp_path: Path, probe: Any, clock: _Clock, resolver: Any) -> _StreamingCoordinator:
     target = ReviewTarget(raw=BRANCH, head_branch=BRANCH, head_sha="a" * 40)
-    context = _context(tmp_path)
+    context = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
     inputs = _ci_inputs(tmp_path, probe, clock)
     return _StreamingCoordinator(_StreamingConfig(context, target, 4, inputs, run_resolver_fn=resolver))
-
-
-def _refused(**_kwargs: Any) -> ResolverOutcome:
-    return ResolverOutcome(head_sha="a" * 40, error=f"{PREPARATION_FAILED} (validate): the worktree is out of date")
 
 
 def test_a_round_whose_resolvers_are_all_refused_ends_without_another_ci_check(tmp_path: Path) -> None:
@@ -262,9 +244,11 @@ def test_a_round_whose_resolvers_are_all_refused_ends_without_another_ci_check(t
         raise AssertionError("the round must not wait for another CI check")
 
     clock = _Clock()
-    coordinator = _coordinator(tmp_path, probe, clock, _refused)
+    coordinator = _coordinator(tmp_path, probe, clock, lambda **_kwargs: REFUSAL)
 
-    outcome, settled, *_rest = coordinator.run(_ci_status("fail", "pending"), [_finding(f"f{i}.py") for i in range(6)])
+    outcome, settled, *_rest = coordinator.run(
+        _ci_status("fail", "pending"), [replace(FINDING, path=f"f{i}.py") for i in range(6)]
+    )
 
     assert clock.sleeps == []
     assert settled["pending"] == 1
@@ -275,17 +259,17 @@ def test_a_round_whose_resolvers_are_all_refused_ends_without_another_ci_check(t
 
 @pytest.mark.parametrize("other_error", [None, "Resolver container exited with code 1"])
 def test_a_round_with_one_started_resolver_keeps_waiting_for_ci(tmp_path: Path, other_error: str | None) -> None:
-    def resolver(*, findings: list[FindingRow], **kwargs: Any) -> ResolverOutcome:
+    def resolver(*, findings: list[FindingRow], **_kwargs: Any) -> ResolverOutcome:
         if findings[0].path == "started.py":
             return ResolverOutcome(head_sha="a" * 40, error=other_error)
-        return _refused(**kwargs)
+        return REFUSAL
 
     clock = _Clock()
     polls = iter([_ci_status("fail", "pending"), _ci_status("fail", "pass")])
     coordinator = _coordinator(tmp_path, lambda: next(polls), clock, resolver)
 
     _outcome, settled, *_rest = coordinator.run(
-        _ci_status("fail", "pending"), [_finding("refused.py"), _finding("started.py")]
+        _ci_status("fail", "pending"), [replace(FINDING, path="refused.py"), replace(FINDING, path="started.py")]
     )
 
     assert settled["pending"] == 0

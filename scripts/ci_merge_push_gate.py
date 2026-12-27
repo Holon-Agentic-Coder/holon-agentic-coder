@@ -246,6 +246,19 @@ def _base_rollup_check(context: GateContext, run_jobs: list[dict[str, object]], 
     return None
 
 
+def _base_jobs_check(required: list[dict[str, object]], where: str) -> Decision | None:
+    unfinished = next((job for job in required if job.get("status") != "completed"), None)
+    if unfinished is not None:
+        return Decision(False, RULE_BASE_RUN_NOT_FINISHED, f"{unfinished.get('status') or 'unknown'} in {where}")
+    failed = next((job for job in required if classify_job(job) == NOT_SUCCESSFUL), None)
+    if failed is not None:
+        return Decision(False, RULE_BASE_RUN_NOT_SUCCESSFUL, f"{failed.get('conclusion') or 'unknown'} in {where}")
+    kind = next((kind for kind in map(classify_job, required) if kind != REAL_SUCCESS), None)
+    if kind is not None:
+        return Decision(False, RULE_BASE_RUN_UNVERIFIED, f"{kind}, no successful '{FULL_RUN_STEP}' in {where}")
+    return None
+
+
 def _base_run_check(context: GateContext, client: GateClient, sha: str) -> Decision | None:
     runs = list_push_runs(client, context.workflow_file, context.base_ref, sha)[:MAX_BASE_RUNS]
     listed = ((run.run_number, list_jobs(client, run.run_id)) for run in runs)
@@ -256,16 +269,7 @@ def _base_run_check(context: GateContext, client: GateClient, sha: str) -> Decis
     required = _required_base_jobs(context, found[1])
     if not required:
         return Decision(False, RULE_BASE_RUN_MISSING, f"missing shard job in {where}")
-    unfinished = next((job for job in required if job.get("status") != "completed"), None)
-    if unfinished is not None:
-        return Decision(False, RULE_BASE_RUN_NOT_FINISHED, f"{unfinished.get('status') or 'unknown'} in {where}")
-    failed = next((job for job in required if classify_job(job) == NOT_SUCCESSFUL), None)
-    if failed is not None:
-        return Decision(False, RULE_BASE_RUN_NOT_SUCCESSFUL, f"{failed.get('conclusion') or 'unknown'} in {where}")
-    kind = next((kind for kind in map(classify_job, required) if kind != REAL_SUCCESS), None)
-    if kind is not None:
-        return Decision(False, RULE_BASE_RUN_UNVERIFIED, f"{kind}, no successful '{FULL_RUN_STEP}' in {where}")
-    return _base_rollup_check(context, found[1], where)
+    return _base_jobs_check(required, where) or _base_rollup_check(context, found[1], where)
 
 
 def _trees(client: GateClient, head: CommitRef) -> MergeTrees | Decision:

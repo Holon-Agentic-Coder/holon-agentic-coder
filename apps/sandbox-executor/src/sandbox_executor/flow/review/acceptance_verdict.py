@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import PurePosixPath
+from typing import Any
 
 from sandbox_executor.acceptance_contract import (
     MET,
     NOT_SHOWN_BY_DIFF,
     UNMET,
+    AcceptanceReplyFailure,
     CriterionVerdict,
+    criteria_verdicts,
     normalised_criterion,
 )
 from sandbox_executor.flow.criterion_evidence import (
@@ -16,6 +19,7 @@ from sandbox_executor.flow.criterion_evidence import (
     is_test_identifier,
     normalised_evidence_item,
 )
+from sandbox_executor.quota_park import read_quota_stop
 
 OPEN_FOR_PERSON_REASON = "open for a person"
 CI_DECIDED_NOT_GREEN_REASON = "ci_not_green"
@@ -294,3 +298,18 @@ def summarise_verdict_counts(verdicts: Iterable[CriterionVerdict]) -> tuple[int,
         elif verdict.verdict == NOT_SHOWN_BY_DIFF:
             not_shown += 1
     return met, unmet, not_shown
+
+
+def judged_result(
+    result: Any, criteria: Sequence[str], head_sha: str
+) -> tuple[CriterionVerdict, ...] | AcceptanceReplyFailure:
+    if not isinstance(result, dict):
+        return AcceptanceReplyFailure("the acceptance check returned no result")
+    if (status := result.get("status")) != "ok":
+        cause = str(result.get("cause") or f"the acceptance check reported status {status!r}")
+        if result.get("quota_stop") and read_quota_stop(cause) is None:
+            cause = f"exited with code 1 (quota): {cause}"
+        return AcceptanceReplyFailure(cause)
+    if result.get("head_sha") != head_sha:
+        return AcceptanceReplyFailure(f"the check judged head {result.get('head_sha')!r}, not {head_sha!r}")
+    return criteria_verdicts(result.get("verdicts"), criteria)

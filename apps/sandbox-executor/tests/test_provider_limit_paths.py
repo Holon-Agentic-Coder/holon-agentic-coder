@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 
@@ -10,6 +12,7 @@ from sandbox_executor.flow.calibrate_retry import RetryKind, classify_calibrate_
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, NO_RESET_TIME, WAITING, decide_limit_wait
 from sandbox_executor.flow_limits import DEFAULT_LIMIT_WAIT_MAX_SECONDS, LIMIT_WAIT_MAX_SECONDS_ENV
+from sandbox_executor.preflight import PreflightResult, run_preflight_probe
 from sandbox_executor.preflight_cooldown import marker_path, model_marker_path, read_active_marker
 from sandbox_executor.provider_limits import LimitScope
 from sandbox_executor.quota_park import (
@@ -179,6 +182,35 @@ def _assert_waited_for_the_reset_and_launched_on_fable(
     assert read_active_marker(marker_path("claude")) is None
 
 
+def test_a_launch_step_down_names_a_time_zone_that_cannot_be_read(launch: _StubbedFlow) -> None:
+    launch.answer_quota(claude_fable_5_2=f"{FABLE_LIMIT} - resets 5:40pm (IST)")
+
+    launch.run("claude", FABLE)
+
+    [line] = launch.step_down_lines()
+    assert line.endswith(
+        f"{STEP_DOWN_PREFIX} claude / {FABLE} is out of quota "
+        f"(unknown timezone 'IST' (no reset time could be read)); continuing on {OPUS_5_6}."
+    )
+
+
+def test_a_relaunch_during_the_cooldown_still_names_the_time_zone_that_cannot_be_read(
+    launch: _StubbedFlow, capsys: pytest.CaptureFixture[str]
+) -> None:
+    launch.answer_quota(claude_fable_5_2=f"{FABLE_LIMIT} - resets 5:40pm (IST)")
+    launch.run("claude", FABLE)
+    first_launch_output = capsys.readouterr().err
+
+    launch.run("claude", FABLE)
+
+    expected_line = (
+        f"{STEP_DOWN_PREFIX} claude / {FABLE} is out of quota "
+        f"(unknown timezone 'IST' (no reset time could be read)); continuing on {OPUS_5_6}."
+    )
+    assert expected_line in first_launch_output
+    assert expected_line in capsys.readouterr().err
+
+
 def _run_while_the_limit_resets_during_the_wait(
     launch: _StubbedFlow, monkeypatch: pytest.MonkeyPatch, resumed: FlowContext | None = None
 ) -> list[float]:
@@ -224,6 +256,51 @@ def test_a_resume_answered_with_an_account_limit_waits_for_a_reset_inside_the_wi
 
     _assert_waited_for_the_reset_and_launched_on_fable(launch, capsys.readouterr().err, sleeps, named_reset)
     assert launch.pipeline_contexts == [checkpointed]
+
+
+class _ProbeReadingBothStreams:
+    def __init__(self, stdout: str, stderr: str) -> None:
+        self.quota_answers = {FABLE: (stdout, stderr)}
+        self.probed_models: list[str] = []
+
+    def __call__(self, agent: str, model: str, *, timeout: float | None = None) -> PreflightResult:
+        self.probed_models.append(model)
+        answer = self.quota_answers.get(model)
+        completed = (
+            subprocess.CompletedProcess([], 0, "OK", "")
+            if answer is None
+            else subprocess.CompletedProcess([], 1, *answer)
+        )
+        return run_preflight_probe(agent, model, runner_fn=lambda *_args, **_kwargs: completed)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr"),
+    [
+        pytest.param(SESSION_LIMIT, "warning: the cleanup failed\n", id="warning-on-stderr"),
+        pytest.param(SESSION_LIMIT, "HTTP 429 Too Many Requests\n", id="unnamed-limit-on-stderr"),
+        pytest.param(
+            json.dumps({"type": "result", "usage": "x" * 2000, "is_error": True, "result": SESSION_LIMIT}),
+            "warning: the cleanup failed\n",
+            id="limit-past-the-cut-of-the-excerpt",
+        ),
+    ],
+)
+def test_a_launch_waits_for_an_account_limit_whichever_stream_of_the_probe_states_it(
+    launch: _StubbedFlow,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stdout: str,
+    stderr: str,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api-test-value")
+    launch.probe = _ProbeReadingBothStreams(stdout, stderr)
+
+    sleeps = _run_while_the_limit_resets_during_the_wait(launch, monkeypatch)
+
+    _assert_waited_for_the_reset_and_launched_on_fable(
+        launch, capsys.readouterr().err, sleeps, (MELBOURNE, "%H:%M", "17:40")
+    )
 
 
 def _claude_turn_stopped_by(message: str) -> TurnResult:

@@ -47,8 +47,10 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
     (repo / "base.py").write_text("x = 1\n", encoding="utf-8")
-    _git(repo, "add", "base.py")
+    _git(repo, "add", "base.py", "src/app.py")
     _git(repo, "commit", "-q", "-m", "base")
     _git(repo, "checkout", "-q", "-b", BRANCH)
     (repo / "feature.py").write_text("y = 2\n", encoding="utf-8")
@@ -168,7 +170,7 @@ def _run_host_after_container(
 def test_host_loop_runs_acceptance_check_after_approved_container_result_when_met(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    check = ScriptedCheck(verdicts_reply(evidence=("feature.py",)))
+    check = ScriptedCheck(verdicts_reply())
 
     result, dispatches, head_sha = _run_host_after_container(tmp_path, monkeypatch, check)
 
@@ -260,7 +262,7 @@ def test_host_resume_path_still_runs_standalone_acceptance_check_without_record(
             "status": "ok",
             "head_sha": target.head_sha,
             "verdicts": [
-                {"criterion": c, "verdict": MET, "reason": "present in diff", "evidence": ["feature.py"]} for c in asked
+                {"criterion": c, "verdict": MET, "reason": "present in diff", "evidence": ["src/app.py"]} for c in asked
             ],
         }
 

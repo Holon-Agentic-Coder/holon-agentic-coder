@@ -224,7 +224,14 @@ class ScriptedCheck:
 
     def __call__(self, context: Any, target: Any, criteria: list[str], target_branch: str) -> dict[str, Any]:
         passes = len(self.ensemble.calls) if self.ensemble is not None else None
-        self.calls.append({"head_sha": target.head_sha, "criteria": list(criteria), "ensemble_passes": passes})
+        self.calls.append(
+            {
+                "head_sha": target.head_sha,
+                "criteria": list(criteria),
+                "ensemble_passes": passes,
+                "base_branch": target_branch,
+            }
+        )
         reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         return reply(target.head_sha, criteria)
 
@@ -276,6 +283,7 @@ class LoopSetup:
     stubs: _LoopStubs | None = None
     checkpoint: dict[str, Any] | None = None
     synthetic_changed_paths: tuple[str, ...] = ("src/app.py",)
+    auto_pr: bool = False
 
 
 def run_loop(
@@ -302,7 +310,7 @@ def run_loop(
             target=EXEC_TARGET,
             max_iterations=setup.max_iterations,
             ensemble_size=3,
-            auto_pr=False,
+            auto_pr=setup.auto_pr,
             run_ensemble_fn=setup.ensemble or FakeEnsemble(lambda _size: with_clean_peers([])),
             run_resolver_fn=setup.resolver or RecordingResolver(),
             run_acceptance_check_fn=check,

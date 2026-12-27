@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,6 +10,7 @@ from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_ti
 from sandbox_executor.flow.trusted_widenings import (
     _read_plan_record,
     _record_accepted,
+    _record_amended_intent,
     _record_widening,
     _TrustedStateLocationError,
 )
@@ -193,4 +194,17 @@ def _record_host_widening(context: FlowContext, plan_branch: str, paths: Sequenc
         _record_widening(context.target_worktree, plan_id, list(paths), reason, _run_identity(context))
     except _STATE_WRITE_FAILURES as exc:
         return f"could not record the widening of {plan_id}: {exc}"
+    return None
+
+
+def _record_host_amendment(context: FlowContext, row: Mapping[str, Any]) -> str | None:
+    if not context.plan_branch or not context.target_worktree:
+        return None
+    plan_id = _plan_key(str(context.plan_branch))
+    kept = ("scope", "out_of_scope", "reserved", "module_budget_change")
+    fields = {key: row[key] for key in kept if key in row} | {"intent_branch": str(context.intent_branch)}
+    try:
+        _record_amended_intent(context.target_worktree, plan_id, fields)
+    except _STATE_WRITE_FAILURES as exc:
+        return f"could not record the amended scope of {plan_id}: {exc}"
     return None

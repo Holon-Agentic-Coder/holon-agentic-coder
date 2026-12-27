@@ -334,3 +334,12 @@ def read_asked_issue_state(context: FlowContext, github: GitForge, pr_number: st
     boxes = asked_criteria(collect_issue_boxes(issue), listed_intent, attested)
     earlier = read_earlier_reports(issue, pr_number, listed_intent)
     return AskedIssueState(boxes=tuple(boxes), earlier_met=earlier.met, intent_criteria=listed_intent)
+
+
+def read_pull_request_base(github: GitForge, pr_number: str) -> str | None:
+    try:
+        proc = github.gh(["pr", "view", pr_number, "--json", "baseRefName"])
+    except (OSError, ValueError):
+        return None
+    view = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    return str(view.get("baseRefName") or "").strip() if isinstance(view, dict) else None

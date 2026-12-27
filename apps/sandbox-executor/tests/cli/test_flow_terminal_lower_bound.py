@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.acceptance_contract import acceptance_record
+from sandbox_executor.acceptance_contract import MET, CriterionVerdict, acceptance_record
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
     NAMED_FILE_NOT_IN_DIFF_REASON,
@@ -20,9 +20,12 @@ from sandbox_executor.cli.commands._flow_terminal_evidence import (
     criterion_verdict,
 )
 from sandbox_executor.cli.commands._flow_terminal_record import recorded_verdicts
+from sandbox_executor.flow.context import FlowStage
 
 from tests.cli.acceptance_record_support import JudgedCriteria, judged, with_review_record
 from tests.cli.test_flow_terminal_acceptance import RecordingGh, _make_context, _wire_gate
+from tests.cli.test_flow_terminal_card_move import CALIBRATION_PATH
+from tests.cli.test_flow_terminal_record import HeadFakeGh, _gate, _recorded_context
 
 TARGET_BRANCH_URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 TARGET_BRANCH_BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
@@ -184,6 +187,30 @@ def test_a_record_carries_over_a_mechanical_target_merge_but_not_a_code_change(t
 
     assert carried.missing_cause is None and list(carried.by_criterion) == ["Update src/feature.py"]
     assert stale.missing_cause is not None and not stale.by_criterion
+
+
+def test_the_gate_finds_a_deleted_test_on_the_reviewed_pull_request_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "release-repo"
+    _git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    _commit_file(repo, "README.txt", "base\n")
+    _git(repo, "checkout", "-q", "-b", "release")
+    _commit_file(repo, "tests/test_old.py", "def test_old():\n    assert True\n")
+    _git(repo, "checkout", "-q", "-b", "feature-x")
+    _git(repo, "rm", "-q", "tests/test_old.py")
+    head = _commit_file(repo, "src/feature.py", "x = 1\n")
+    criterion = "The old check is gone"
+    verdict = CriterionVerdict(criterion, MET, "deleted", evidence=("tests/test_old.py::test_old",))
+    gh = HeadFakeGh(head, issue_body=f"- [ ] {criterion}\n")
+    gh.changed_paths = [CALIBRATION_PATH, "src/feature.py", "tests/test_old.py"]
+    context = _recorded_context(tmp_path, head, [verdict])
+    context.stage_results[FlowStage.REVIEW.value].payload["consensus"]["base_branch"] = "release"
+
+    _exit_code, state = _gate(monkeypatch, repo, gh, context)
+
+    boxes = state["acceptance_verification"]["boxes"]
+    assert [(box["met"], box["reason"]) for box in boxes] == [(True, RECORDED_MET_REASON)]
 
 
 @pytest.mark.usefixtures("asked_criteria_recorded_met")

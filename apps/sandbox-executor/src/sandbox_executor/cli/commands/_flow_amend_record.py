@@ -23,6 +23,7 @@ from sandbox_executor.flow.review.ledger_commit import (
     _verified_rev,
 )
 from sandbox_executor.flow.stages.plan_amend import recorded_in_place_amendment
+from sandbox_executor.flow.stages.recorded_touch_sets import _record_host_amendment
 from sandbox_executor.git import run_git
 from sandbox_executor.intent_refresh import listed_expansion_path
 from sandbox_executor.ledger import LedgerRewriteError, read_merged_rows_at_ref
@@ -290,4 +291,7 @@ def record_amendment_row(context: Any, row: Mapping[str, Any]) -> None:
         _refuse_unsynced_local_branch(context, branch)
         recorded_on.append(branch)
     _refuse_uncommitted_ledger(repo_dir)
+    # why: a ledger row is agent-writable, so only this host copy may later name files for the parent plan.
+    if error := _record_host_amendment(context, numbered):
+        raise CliRefusal(f"Error: {error}. The amendment row is committed and pushed; run the same command again.")
     logger.info("Committed and pushed the intent amendment row on %s.", ", ".join(recorded_on))

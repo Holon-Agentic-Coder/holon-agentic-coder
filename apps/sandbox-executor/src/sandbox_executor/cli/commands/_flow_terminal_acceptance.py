@@ -55,6 +55,7 @@ from sandbox_executor.flow.issue_criteria import (
     resolve_issue_number,
 )
 from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
+from sandbox_executor.flow.review.acceptance_check import review_consensus
 from sandbox_executor.redaction import redact_agent_secrets
 
 
@@ -95,10 +96,8 @@ def _evaluate_issue(
     changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
     if isinstance(changed_paths, str):
         return changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths)
-    # why: GitHub's changed paths already name deleted files, so an unreadable git diff hides only rename sources
-    deleted_or_renamed = deleted_or_renamed_at_head(adapter.repo_dir, context.target_branch, verdict.head_sha) or ()
-    is_merged = partial(pull_request_is_merged, adapter)
-    attested, unconfirmed = issue_attestations(issue_data, verdict.pr_number, is_merged)
+    reviewed_base = str(review_consensus(context).get("base_branch") or context.target_branch)
+    attested, unconfirmed = issue_attestations(issue_data, verdict.pr_number, partial(pull_request_is_merged, adapter))
     asked = asked_texts(context, issue_data, attested)
     recorded = recorded_verdicts(context, adapter.repo_dir, verdict.head_sha, asked)
     evidence = PullRequestEvidence(
@@ -112,10 +111,11 @@ def _evaluate_issue(
         file_exists_at_head=partial(file_exists_at_head, adapter.repo_dir, verdict.head_sha),
         tracked_paths_at_head=partial(tracked_paths_at_head, adapter.repo_dir, verdict.head_sha),
         test_exists_at_head=partial(test_exists_at_head, adapter.repo_dir, verdict.head_sha),
-        cited_test_exists=partial(cited_test_exists, adapter.repo_dir, context.target_branch, verdict.head_sha),
-        bare_test_nodes=partial(bare_test_nodes, adapter.repo_dir, context.target_branch, verdict.head_sha),
+        cited_test_exists=partial(cited_test_exists, adapter.repo_dir, reviewed_base, verdict.head_sha),
+        bare_test_nodes=partial(bare_test_nodes, adapter.repo_dir, reviewed_base, verdict.head_sha),
         slice_card_delivers=partial(slice_card_delivers, adapter),
-        deleted_or_renamed_paths=deleted_or_renamed,
+        # why: GitHub's changed paths already name deleted files, so an unreadable git diff hides only rename sources
+        deleted_or_renamed_paths=deleted_or_renamed_at_head(adapter.repo_dir, reviewed_base, verdict.head_sha) or (),
         is_code_name=partial(resolves_to_source_code_name, adapter.repo_dir, verdict.head_sha),
     )
     return _EvaluatedIssue(target, evaluate_boxes(raw_boxes, evidence, earlier.met), recorded.missing_cause)

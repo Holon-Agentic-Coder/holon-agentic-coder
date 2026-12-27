@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -63,13 +64,10 @@ class ScriptedAgents:
 
 
 class ResumedReview:
-    def __init__(self, flow: ReviewResumeRun, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, flow: ReviewResumeRun) -> None:
         self.flow = flow
         self.agents = ScriptedAgents(flow)
         self.iterations = 0
-        flow.arrange()
-        monkeypatch.setattr("sandbox_executor.launcher.role_dispatch.dispatch_role_agent", self.agents)
-        monkeypatch.setattr(host_remote, "PUSH_BACKOFF_SECONDS", 0.0)
 
     def run(self, answer: Answer, *, objecting: bool, iterations: int = 2) -> str:
         self.agents.answer, self.agents.objecting = answer, objecting
@@ -84,11 +82,11 @@ class ResumedReview:
 
 @pytest.fixture
 def review(flow: ReviewResumeRun, monkeypatch: pytest.MonkeyPatch) -> ResumedReview:
-    return ResumedReview(flow, monkeypatch)
-
-
-def halt_at_the_limit(review: ResumedReview) -> str:
-    return review.run(ONLY_CLAIMED, objecting=True, iterations=1)
+    flow.arrange()
+    resumed = ResumedReview(flow)
+    monkeypatch.setattr("sandbox_executor.launcher.role_dispatch.dispatch_role_agent", resumed.agents)
+    monkeypatch.setattr(host_remote, "PUSH_BACKOFF_SECONDS", 0.0)
+    return resumed
 
 
 def halt_on_a_refused_push(review: ResumedReview) -> str:
@@ -103,11 +101,14 @@ def halt_on_a_refused_push(review: ResumedReview) -> str:
     return status
 
 
-def halt_without_convergence(review: ResumedReview) -> str:
-    return review.run(ONLY_CLAIMED, objecting=True, iterations=4)
+HALTS = {
+    "at-the-limit": partial(ResumedReview.run, answer=ONLY_CLAIMED, objecting=True, iterations=1),
+    "on-a-refused-push": halt_on_a_refused_push,
+    "without-convergence": partial(ResumedReview.run, answer=ONLY_CLAIMED, objecting=True, iterations=4),
+}
 
 
-@pytest.mark.parametrize("halt", [halt_at_the_limit, halt_on_a_refused_push, halt_without_convergence])
+@pytest.mark.parametrize("halt", list(HALTS.values()), ids=list(HALTS))
 @pytest.mark.parametrize("answer", [FIXED, REJECTED], ids=["fixed", "rejected"])
 def test_a_resumed_review_approves_only_once_the_saved_finding_has_an_answer(
     review: ResumedReview, halt: Callable[[ResumedReview], str], answer: Answer

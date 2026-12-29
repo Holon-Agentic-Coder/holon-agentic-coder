@@ -83,12 +83,9 @@ def _linked_checkpoint(flow: InPlaceRepos, agents: RoleAgents, shape: str, issue
     return checkpoint
 
 
-def _review(flow: InPlaceRepos, checkpoint: Path) -> int:
-    return split_cli._flow(flow, "--checkpoint", str(checkpoint), "--from-stage", "review", amend=False)
-
-
-def _flow_log(checkpoint: Path) -> list[str]:
-    return list(load_checkpoint(str(checkpoint)).context.logs)
+def _review(flow: InPlaceRepos, checkpoint: Path) -> tuple[int, list[str]]:
+    exit_code = split_cli._flow(flow, "--checkpoint", str(checkpoint), "--from-stage", "review", amend=False)
+    return exit_code, list(load_checkpoint(str(checkpoint)).context.logs)
 
 
 def _lines_holding(lines: list[str], phrase: str) -> list[str]:
@@ -100,11 +97,10 @@ def test_the_flow_names_the_unmatched_criterion_before_the_first_review(
 ) -> None:
     checkpoint = _linked_checkpoint(split, agents, "completed-parent-all-merged")
 
-    exit_code = _review(split, checkpoint)
+    exit_code, log = _review(split, checkpoint)
 
     assert judge.asked == [(split_cli.PARENT, ASKED)], caplog.text
     assert exit_code == 0, caplog.text
-    log = _flow_log(checkpoint)
     early = _lines_holding(log, EARLY_LINE)
     assert len(early) == 1 and UNMATCHED in early[0] and HELD_AT_THE_GATE in early[0], log
     review_loop_lines = [index for index, line in enumerate(log) if "[Review Loop]" in line]
@@ -115,20 +111,15 @@ def test_the_flow_names_the_unmatched_criterion_before_the_first_review(
     assert f"{UNMATCHED} (no criterion of the intent matches it)" in result
 
 
-def _refuse_issue_reads(agents: RoleAgents, count: int) -> None:
-    (agents.records / "refused-issue-reads").write_text(str(count), encoding="utf-8")
-
-
 def test_an_issue_that_is_unreadable_before_the_review_is_logged_and_the_review_goes_on(
     split: InPlaceRepos, agents: RoleAgents, judge: Judge, caplog: Any
 ) -> None:
     checkpoint = _linked_checkpoint(split, agents, "completed-parent-all-merged")
-    _refuse_issue_reads(agents, 1)
+    (agents.records / "refused-issue-reads").write_text("1", encoding="utf-8")
 
-    exit_code = _review(split, checkpoint)
+    exit_code, log = _review(split, checkpoint)
 
     assert exit_code == 0, caplog.text
-    log = _flow_log(checkpoint)
     (not_made,) = _lines_holding(log, NOT_MADE)
     assert not_made.endswith(f"{NOT_MADE}{NOT_READ}; the review goes on.")
     assert not _lines_holding(log, EARLY_LINE)
@@ -142,12 +133,11 @@ def test_an_issue_that_stays_unreadable_still_fails_the_acceptance_check_closed(
     split: InPlaceRepos, agents: RoleAgents, judge: Judge, caplog: Any
 ) -> None:
     checkpoint = _linked_checkpoint(split, agents, "completed-parent-all-merged")
-    _refuse_issue_reads(agents, 99)
+    (agents.records / "refused-issue-reads").write_text("99", encoding="utf-8")
 
-    exit_code = _review(split, checkpoint)
+    exit_code, log = _review(split, checkpoint)
 
     assert exit_code == 1, caplog.text
-    log = _flow_log(checkpoint)
     (not_made,) = _lines_holding(log, NOT_MADE)
     assert agents.log.count(REVIEWER_RUN) == split_cli.REVIEWERS
     assert judge.asked == []
@@ -166,15 +156,15 @@ def test_a_resumed_approved_head_gets_both_lines_again_without_a_reviewer(
     split: InPlaceRepos, agents: RoleAgents, judge: Judge, caplog: Any
 ) -> None:
     checkpoint = _linked_checkpoint(split, agents, "completed-parent-all-merged")
-    first_exit_code = _review(split, checkpoint)
-    logged, called = len(_flow_log(checkpoint)), len(agents.log)
+    first_exit_code, first_log = _review(split, checkpoint)
+    logged, called = len(first_log), len(agents.log)
     # why: the command skips Stage 4 for an approved head whose record covers it, so only a head without one is resumed
     _forget_the_acceptance_record(checkpoint)
 
-    second_exit_code = _review(split, checkpoint)
+    second_exit_code, log = _review(split, checkpoint)
 
     assert (first_exit_code, second_exit_code) == (0, 0), caplog.text
-    resumed_log = _flow_log(checkpoint)[logged:]
+    resumed_log = log[logged:]
     assert _lines_holding(resumed_log, "running standalone acceptance check without dispatching reviewers")
     assert REVIEWER_RUN not in agents.log[called:]
     (early,) = _lines_holding(resumed_log, EARLY_LINE)
@@ -188,13 +178,13 @@ def test_an_approved_head_whose_record_covers_it_is_not_reviewed_again(
     split: InPlaceRepos, agents: RoleAgents, judge: Judge, caplog: Any
 ) -> None:
     checkpoint = _linked_checkpoint(split, agents, "completed-parent-all-merged")
-    first_exit_code = _review(split, checkpoint)
-    logged, called = len(_flow_log(checkpoint)), len(agents.log)
+    first_exit_code, first_log = _review(split, checkpoint)
+    logged, called = len(first_log), len(agents.log)
 
-    second_exit_code = _review(split, checkpoint)
+    second_exit_code, log = _review(split, checkpoint)
 
     assert (first_exit_code, second_exit_code) == (0, 0), caplog.text
-    resumed_log = _flow_log(checkpoint)[logged:]
+    resumed_log = log[logged:]
     assert _lines_holding(resumed_log, "Resume stage switched from review to calibrate")
     assert not _lines_holding(resumed_log, "[Review Loop]")
     assert REVIEWER_RUN not in agents.log[called:] and len(judge.asked) == 1
@@ -228,7 +218,7 @@ def test_the_parts_of_a_split_flow_keep_their_line_and_only_the_combined_pull_re
     assert split_cli._flow(split, *command, amend=False, work_item=WORK_ITEM) == 0, caplog.text
 
     assert judge.asked == [(split_cli.PARENT, ASKED)]
-    log = _flow_log(checkpoint)
+    log = list(load_checkpoint(str(checkpoint)).context.logs)
     of_parts = [line for line in log if line.startswith("[sub-intent ")]
     judged_at_the_root = f"3 judged at the root: {'; '.join((*ASKED, UNMATCHED))}"
     unfinished = {"halted-child": split_resume.HALTED_CHILD, "pending-child": split_resume.PENDING_CHILD}

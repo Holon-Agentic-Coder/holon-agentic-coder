@@ -24,7 +24,7 @@ def _held_at_the_gate_line(issue_number: int | None, state: AskedIssueState) -> 
 
 def _name_criteria_the_review_does_not_judge(context: FlowContext, github: GitForge) -> None:
     # why: a part of a split flow is on purpose not judged against the whole card, so nothing is compared for it
-    if context.dry_run or part_reviewed_on(context, context.target_branch):
+    if context.dry_run or resolve_issue_number(context) is None or part_reviewed_on(context, context.target_branch):
         return
     try:
         state = read_asked_issue_state(context, github)

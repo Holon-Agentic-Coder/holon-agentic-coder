@@ -49,7 +49,8 @@ def comment_numeric_id(comment: dict[str, Any]) -> str | None:
 
 
 def resolve_issue_number(context: FlowContext) -> int | None:
-    for raw in (context.closing_issue, context.intent_data.get("work_item")):
+    # why: a stage context that carries no closing issue is linked only through the work item of its intent
+    for raw in (getattr(context, "closing_issue", None), context.intent_data.get("work_item")):
         if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
             return raw
         if isinstance(raw, str) and (m := _CLOSING_ISSUE_NUM_RE.search(raw.strip())) and (val := int(m.group(1))) > 0:

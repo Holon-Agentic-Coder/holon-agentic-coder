@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -263,11 +264,13 @@ def _state(asked: Any, *unasked: str, **fields: Any) -> AskedIssueState:
 
 
 def _judged(asked: Any) -> dict[str, Any]:
-    return acceptance_record(HEAD, asked, [CriterionVerdict(text, "met", "the diff shows it") for text in asked])
+    verdicts = [CriterionVerdict(text, "met", "the diff shows it") for text in asked]
+    return acceptance_record(HEAD, asked, verdicts)
 
 
 def _counted(asked: Any, *unasked: str, unmet: Any = ()) -> dict[str, Any]:
-    return _counted_record(_judged(asked), _state(asked, *unasked), HEAD, unmet)
+    issue_state = _state(asked, *unasked)
+    return _counted_record(_judged(asked), issue_state, HEAD, unmet)
 
 
 def test_the_met_line_states_two_of_three_and_names_the_third_behind_the_words_of_today() -> None:
@@ -359,16 +362,15 @@ def test_a_record_with_the_list_is_reused_and_read_as_before() -> None:
     assert unmet_in_record(_counted(LISTED[:2], WITH_A_TRAILING_NOTE)) == []
 
 
-def _part_state(**fields: Any) -> AskedIssueState:
-    return AskedIssueState((), {}, LISTED, split_part="first-part", judged_at_root=LISTED, **fields)
+PART_STATE = AskedIssueState((), {}, LISTED, split_part="first-part", judged_at_root=LISTED)
 
 
 def test_the_record_and_the_line_of_a_part_of_a_split_flow_stay_as_today() -> None:
     left_out = ({**_box(WITH_A_TRAILING_NOTE), "reason": _NO_INTENT_MATCH_REASON},)
 
-    record = _counted_record(_judged(()), _part_state(unasked=left_out), HEAD, ())
+    record = _counted_record(_judged(()), replace(PART_STATE, unasked=left_out), HEAD, ())
 
-    assert record == evaluated_asked_record(_judged(()), _part_state(), HEAD, ())
+    assert record == evaluated_asked_record(_judged(()), PART_STATE, HEAD, ())
     assert (record[SPLIT_PART_KEY], _UNASKED_CRITERIA_KEY in record) == ("first-part", False)
     assert _met_line(record, HEAD) == met_note(record, HEAD)
     assert "Asked" not in _met_line(record, HEAD)
@@ -377,7 +379,7 @@ def test_the_record_and_the_line_of_a_part_of_a_split_flow_stay_as_today() -> No
 def test_a_part_does_not_keep_the_list_an_earlier_evaluation_left() -> None:
     of_the_root = _counted((), *LISTED)
 
-    record = _counted_record(of_the_root, _part_state(), HEAD, ())
+    record = _counted_record(of_the_root, PART_STATE, HEAD, ())
 
     assert _UNASKED_CRITERIA_KEY not in record
     assert _met_line(record, HEAD) == met_note(record, HEAD)
@@ -469,23 +471,6 @@ class ResumedHead:
         self.asked.append(list(criteria))
         return verdicts_reply(*(criteria if self.unmet else ()), evidence=("feature.py",))(target.head_sha, criteria)
 
-    def through_the_engine(self) -> dict[str, Any]:
-        return _run_engine_review_loop(self.context, github=self.forge, run_acceptance_check_fn=self.judge)
-
-    def through_the_review_loop(self) -> dict[str, Any]:
-        return run_review_loop(
-            self.context,
-            target="feature",
-            auto_pr=False,
-            skip_post=True,
-            github=self.forge,
-            run_ensemble_fn=self._no_reviewer,
-            run_acceptance_check_fn=self.judge,
-        )
-
-    def _no_reviewer(self, *_args: Any, **_kwargs: Any) -> list[Any]:
-        raise AssertionError("a resumed approved head dispatches no reviewer")
-
     @property
     def result_lines(self) -> list[str]:
         return _lines_holding(self.context, "Acceptance check:")
@@ -500,14 +485,26 @@ def _resumed_head(tmp_path: Path, stored_record: bool, **fields: Any) -> Resumed
     return ResumedHead(context, _fake_github(repo, [RESUMED_ASKED, RESUMED_UNMATCHED]), head, **fields)
 
 
-@pytest.mark.parametrize("entry", ["through_the_engine", "through_the_review_loop"])
+def _no_reviewer(*_args: Any, **_kwargs: Any) -> list[Any]:
+    raise AssertionError("a resumed approved head dispatches no reviewer")
+
+
+RESUMED_THROUGH = {
+    "through_the_engine": _run_engine_review_loop,
+    "through_the_review_loop": partial(
+        run_review_loop, target="feature", auto_pr=False, skip_post=True, run_ensemble_fn=_no_reviewer
+    ),
+}
+
+
+@pytest.mark.parametrize("entry", RESUMED_THROUGH.values(), ids=RESUMED_THROUGH.keys())
 @pytest.mark.parametrize("stored_record", [True, False], ids=["covering-record", "no-record"])
 def test_a_resumed_approved_head_states_the_count_behind_its_met_line(
-    tmp_path: Path, entry: str, stored_record: bool
+    tmp_path: Path, entry: Any, stored_record: bool
 ) -> None:
     resumed = _resumed_head(tmp_path, stored_record)
 
-    result = getattr(resumed, entry)()
+    result = entry(resumed.context, github=resumed.forge, run_acceptance_check_fn=resumed.judge)
 
     assert result["approved"] is True
     assert resumed.asked == ([] if stored_record else [[RESUMED_ASKED]])
@@ -519,7 +516,7 @@ def test_a_resumed_approved_head_states_the_count_behind_its_met_line(
 def test_a_resumed_approved_head_states_the_count_behind_its_unmet_line(tmp_path: Path) -> None:
     resumed = _resumed_head(tmp_path, stored_record=False, unmet=True)
 
-    result = resumed.through_the_engine()
+    result = _run_engine_review_loop(resumed.context, github=resumed.forge, run_acceptance_check_fn=resumed.judge)
 
     assert result["approved"] is False
     assert f"1 acceptance criteria unmet: {RESUMED_ASKED}" in result["error"] and "Asked" not in result["error"]
@@ -538,13 +535,9 @@ NOT_READ = f"linked issue #{ISSUE_NUMBER} could not be read"
 MATCHED_AND_UNMATCHED = (LISTED[0], LISTED[1], WITH_A_TRAILING_NOTE)
 
 
-def _early_lines(context: Any) -> list[str]:
-    return _lines_holding(context, "Acceptance criteria:")
-
-
 def _named_before_the_review(context: FlowContext, forge: RecordingForge) -> list[str]:
     _name_criteria_the_review_does_not_judge(context, forge)
-    return _early_lines(context)
+    return _lines_holding(context, "Acceptance criteria:")
 
 
 def test_an_unticked_criterion_that_the_intent_does_not_match_is_named_with_the_note_about_the_gate(
@@ -667,7 +660,7 @@ def test_a_stage_that_steps_down_names_the_criteria_once_and_before_its_first_re
     scripted, named_when_a_review_starts = [_claude_quota_loop(), approved], []
 
     def review_loop(call_context: FlowContext, **_kwargs: Any) -> dict[str, Any]:
-        named_when_a_review_starts.append(len(_early_lines(call_context)))
+        named_when_a_review_starts.append(len(_lines_holding(call_context, "Acceptance criteria:")))
         return scripted.pop(0)
 
     monkeypatch.setattr(review_stage, "GitHubAdapter", lambda *_a, **_kw: forge)

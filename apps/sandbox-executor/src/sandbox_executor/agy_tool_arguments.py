@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, TypeGuard
 
@@ -14,6 +15,12 @@ _ARG_CONTAINERS = ("input", "parameters", "arguments", "args", "params", "tool_i
 _NESTED_ENVELOPES = ("tool_info", "function", "tool_call", "call")
 _CONVERSATION_KEY = "conversation_id"
 _EMPTY_CONTAINER_TEXTS = frozenset({"", "{}", "[]", "null", '""'})
+QUOTED = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:(?!\\").)*\\")"""
+# why: a comment line is skipped, because a quote in it (`# 5" wide`) pairs with nothing in the commands after it.
+_QUOTE_TOKEN = rf"""(?<!\S)#[^\n]*\n|{QUOTED}|(\\?["'])|\\."""
+_PROSE_APOSTROPHE = r"""(?<![^\s"(])[A-Za-z]+'(?!\S*')[A-Za-z]*"""
+# why: an apostrophe in a word of prose (`don't`) can be text or an opening quote, so each word is read both ways.
+_QUOTE_READINGS = (re.compile(rf"(?s){_QUOTE_TOKEN}"), re.compile(rf"(?s){_PROSE_APOSTROPHE}|{_QUOTE_TOKEN}"))
 _METADATA_KEYS = frozenset(
     {
         "event",
@@ -97,6 +104,35 @@ def _is_command(value: Any) -> TypeGuard[str | list[str]]:
 def extract_tool_commands(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> list[str | list[str]]:
     sources = (*argument_mappings(raw), extra) if extra else argument_mappings(raw)
     return [value for mapping in sources for key in COMMAND_KEYS if _is_command(value := mapping.get(key))]
+
+
+# why: whether a word starts inside a quote of an earlier word cannot be told for sure, so it is read from each state;
+# why: a quote is certain only when every reading leaves it open, and a complete quoted text leaves none open.
+def opened_quotes(word: str, open_quotes: set[str]) -> tuple[list[tuple[re.Match[str], bool]], set[str]]:
+    closings = {quote: re.search(_closing_pattern(quote), word) for quote in open_quotes}
+    starts = [0, *(closing.end() if closing else len(word) for closing in closings.values())]
+    readings = [_lone_quotes(reading, word, start) for start in starts for reading in _QUOTE_READINGS]
+    opened = sorted({at: match for lone in readings for at, match in lone.items()}.items())
+    still_open = {quote for quote, closing in closings.items() if closing is None}
+    left_open = {lone[max(lone)][1] for lone in readings if lone}
+    return [(match, all(at in lone for lone in readings)) for at, match in opened], still_open | left_open
+
+
+def _lone_quotes(reading: re.Pattern[str], word: str, start: int) -> dict[int, re.Match[str]]:
+    return {match.start(): match for match in reading.finditer(word, start) if match[1]}
+
+
+def _closing_pattern(quote: str) -> str:
+    return r'(?<!\\)"' if quote == '"' else re.escape(quote)
+
+
+# why: a value whose own closing quote never comes still ends at the next quote of its kind, escaped or not.
+def closing_quote(words: Sequence[str], start: int, quote: str) -> tuple[int, re.Match[str] | None]:
+    for pattern in (_closing_pattern(quote), quote[-1]):
+        for at in range(start, len(words)):
+            if closing := re.search(pattern, words[at]):
+                return at, closing
+    return len(words), None
 
 
 def call_commands(call: Mapping[str, Any]) -> list[str]:

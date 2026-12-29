@@ -97,7 +97,7 @@ def test_a_value_that_is_no_list_of_words_is_no_command(run: Runner, words: Any)
         (["# don't\n--token \"{value}", '{value}"'], """'# don'"'"'t\n--token {mask}' '{mask}'"""),
         (['Bearer "{value}', '{value}"'], "'Bearer {mask}' '{mask}'"),
         (['Bearer "{value}"', '{"api_key": "{value}"}'], """'Bearer {mask}' '{"api_key": "{mask}"}'"""),
-        (['--token="{value}', '{"api_key": "{value}"}'], """'--token={mask}' '{mask}api_key: "{mask}"}'"""),
+        (['--token="{value}', '{"api_key": "{value}"}'], """'--token={mask}' '{mask}key: "{mask}"}'"""),
     ],
 )
 def test_a_value_that_spans_two_words_of_a_list_is_masked(words: list[str], expected: str) -> None:
@@ -107,12 +107,42 @@ def test_a_value_that_spans_two_words_of_a_list_is_masked(words: list[str], expe
     assert _commands(_codex_run(command=["curl", *listed])) == [[f"curl {masked}"]]
 
 
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["-d", '{"user":"a', 'b","password":"{value}', '{value}"}', "url"],
+        ["-d", '{"note":"a', "it's", 'b","x":"c', 'd","token":"{value}', '{value}","api_key":"{value}', '{value}"}'],
+        ["-d", '{"note":"a', '\\"b\\"', 'c","token":"', '{value}"}'],
+        ['-H "Accept: json" -H Authorization:Bearer "{value}', '{value}"'],
+        ['-H "Accept:', 'json" -H Authorization:Bearer "{value}', '{value}"'],
+        ['"x" https://host/?a=1&token="{value}', '{value}"'],
+        ["-H", 'X-A: "a", Authorization: Bearer "{value}', '{value}"'],
+        ['--token "{value}', '{value}"{value}password={value}'],
+        ['--token "{value}', '{value}"{value}.{value}password={value}'],
+        ["--token=a'{value}", "{value}'"],
+        ["--token", "a'{value}", "{value}'"],
+        ["'x' API_KEY=a'{value}", "{value}'"],
+        ['5" wide', '"a" --token "{value}', '{value}"'],
+        ["don't --token \"{value} it's", '{value}"'],
+        ['--token "{value} \\"x', '{value}"'],
+        ['--token "{value}', 'x\\"{value}"'],
+        ['--token \\"{value}', '{value}\\" url'],
+        ['token=\\"{value}', '{value}" url'],
+    ],
+)
+def test_no_part_of_a_split_value_is_recorded_whatever_quotes_stand_before_it(words: list[str]) -> None:
+    value = _random_text("split value")
+    ((command,),) = _commands(_codex_run(command=["curl", *(word.replace("{value}", value) for word in words)]))
+    assert value not in command and REDACTION_MARKER in command
+
+
 @pytest.mark.parametrize("words", [['say "a', 'b"'], ['API_KEY="', "x"], ['password: "a\nb', 'c"'], ["--token", "-v"]])
 def test_words_without_a_split_value_stay_readable(words: list[str]) -> None:
     assert _commands(_codex_run(command=["echo", *words])) == [[shlex.join(["echo", *words])]]
 
 
-@pytest.mark.parametrize("later", ['"q"', 'a"b', 'a "b" c', "'q'"])
+@pytest.mark.parametrize("before", [[], ['5" wide', "don't"]], ids=["alone", "after-open-quotes"])
+@pytest.mark.parametrize("later", ['"q"', 'a"b', 'a "b" c', "'q'", "a's"])
 @pytest.mark.parametrize(
     "quoted",
     [
@@ -124,14 +154,22 @@ def test_words_without_a_split_value_stay_readable(words: list[str]) -> None:
         'sh -c "curl --token {value} url"',
         'API_KEY="{value}" curl url',
         'echo Bearer "{value}" url',
+        "grep -rnE'token=' src",
+        'cut -d\'"\' -f2 f; grep "token=" f',
+        'awk -F\'"\' 1 f; grep "token=" f',
+        '# 5" wide\ngrep "token=" f',
+        "# don't\ncut -d'\"' -f2 f; grep \"token=\" f",
+        "cat src'/a 1'; grep 'token=' f",
+        "sed 's/\"token=\"//' f",
+        'echo \\"; grep "token=" f',
     ],
 )
-def test_a_complete_quoted_value_hides_no_command_after_it(quoted: str, later: str) -> None:
+def test_a_complete_quoted_value_hides_no_command_after_it(quoted: str, later: str, before: list[str]) -> None:
     value = _random_text("complete value")
     script = quoted.replace("{value}", value)
     for run, refused in ((FULL_SUITE, True), (TARGETED, False)):
         words = ["bash", "-lc", f"{script}; {run}", "_", later]
-        ((command,),) = _commands(_codex_run(command=words))
+        ((command,),) = _commands(_codex_run(command=[*before, *words]))
         assert run in command and value not in command
         assert (scoped_refusal(_codex_run(command=words)) is not None) is refused
 

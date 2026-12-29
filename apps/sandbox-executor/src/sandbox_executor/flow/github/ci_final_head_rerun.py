@@ -16,8 +16,14 @@ from sandbox_executor.flow.github.ci_final_head_seams import (
     _FinalHeadCheck,
     _resolve_final_head,
 )
+from sandbox_executor.flow.github.ci_policy import _extract_failed_ci_check_names, _is_failed, _is_pending
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
-from sandbox_executor.flow.github.ci_timing_rerun import _dispatch_rerun, _wait_for_rerun_start
+from sandbox_executor.flow.github.ci_timing_rerun import (
+    _CHECKOUT_RERUN,
+    _dispatch_rerun,
+    _rerun_kind,
+    _wait_for_rerun_start,
+)
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 
 logger = logging.getLogger(__name__)
@@ -110,7 +116,11 @@ def _failed_run_ids(ci_status: dict[str, Any], names: list[str]) -> list[str] | 
     return run_ids
 
 
-def _eligible_run_ids(check: _FinalHeadCheck, record: dict[str, Any], ci_status: dict[str, Any]) -> list[str] | None:
+def _reported_checks(ci_status: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [check for check in ci_status.get("checks") or [] if isinstance(check, dict)]
+
+
+def _timing_run_ids(check: _FinalHeadCheck, record: dict[str, Any], ci_status: dict[str, Any]) -> list[str] | None:
     if ci_status.get("pending", 0) > 0:
         return None
     failed_details = record["failed_details"]
@@ -130,6 +140,34 @@ def _eligible_run_ids(check: _FinalHeadCheck, record: dict[str, Any], ci_status:
     return _failed_run_ids(ci_status, record["failed_checks"])
 
 
+def _eligible_run_ids(check: _FinalHeadCheck, record: dict[str, Any], ci_status: dict[str, Any]) -> list[str] | None:
+    if _rerun_kind(record) != _CHECKOUT_RERUN:
+        return _timing_run_ids(check, record, ci_status)
+    # why: a second failed check of the same name has no detail of its own, so it could be a real failure
+    every_failure_has_a_detail = sum(map(_is_failed, _reported_checks(ci_status))) == len(record["failed_details"])
+    return _failed_run_ids(ci_status, record["failed_checks"]) if every_failure_has_a_detail else None
+
+
+def _runs_ended_without_another_failure(
+    check: _FinalHeadCheck, probe: Probe, policy: CiWaitPolicy, run_ids: list[str], known_failures: list[str]
+) -> bool:
+    # why: GitHub refuses to rerun a run while one of its jobs is still going
+    deadline = policy.clock() + policy.budget_seconds
+    while True:
+        ci_status = probe()
+        other_failures = set(_extract_failed_ci_check_names(ci_status)) - set(known_failures)
+        if other_failures:
+            check.context.log(
+                f"Final-head CI: no rerun, because another check failed: {', '.join(sorted(other_failures))}"
+            )
+            return False
+        pending = [c for c in _reported_checks(ci_status) if _is_pending(c) and parse_run_id(c.get("link")) in run_ids]
+        remaining = deadline - policy.clock()
+        if not pending or remaining <= 0:
+            return not pending
+        policy.sleep(min(policy.ceiling, remaining))
+
+
 def _rerun_timing_once(
     check: _FinalHeadCheck,
     record: dict[str, Any],
@@ -139,10 +177,14 @@ def _rerun_timing_once(
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     seams = check.seams
     rerun = seams.rerun_dispatcher or functools.partial(_dispatch_rerun, check.github)
+    policy = seams.policy or CiWaitPolicy(resolve_review_ci_wait_seconds(os.environ))
+    if _rerun_kind(record) == _CHECKOUT_RERUN and not _runs_ended_without_another_failure(
+        check, select_probe(check)[0], policy, run_ids, record["failed_checks"]
+    ):
+        return None
     if not all(rerun(run_id) for run_id in run_ids):
         return None
     probe = select_probe(check)[0]
-    policy = seams.policy or CiWaitPolicy(resolve_review_ci_wait_seconds(os.environ))
     registration_timeout = resolve_ci_registration_timeout(seams.registration_timeout)
     _wait_for_rerun_start(probe, record["failed_checks"], policy, registration_timeout)
     return classify_settled(check)

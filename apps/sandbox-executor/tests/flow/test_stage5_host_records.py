@@ -1,42 +1,88 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
-from sandbox_executor.flow import stage5
+from sandbox_executor.flow import PipelineEngine, stage5, target_sync_merge
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.stages.flow_start_record import _new_start_key
+from sandbox_executor.flow.target_probe import TargetProbe
+from sandbox_executor.flow.target_sync import sync_with_target
+from sandbox_executor.flow.target_sync_result import CodeResolution, SyncBoundary, SyncRequest, SyncResult
+from sandbox_executor.flow.target_sync_resume import adopt_merge_in_progress
 
+from tests.flow.decomposition_fakes import NestedRoleAgents, decomposed_flow
+from tests.flow.helpers import SUB_INTENT_LIST, _budget_context
 from tests.flow.test_stage5_target_content import (
     EXECUTION_BRANCH,
     OWN,
     PART,
     PLAN_BRANCH,
+    TAKEN,
     _commit,
     _context,
+    _fail_reads_matching,
     _git,
+    _record_a_flow_start,
+    _record_a_split,
 )
 from tests.flow.test_stage5_target_content import repo as repo
+from tests.flow.test_target_sync_resume import _interrupted_merge
 
 HIDDEN = "src/hidden.py"
+RESOLVED_TEST = "tests/test_app.py"
+OF_A_PART = "src/of_a_part.py"
+PLAN_FILE = "plans/I-1-demo/P-2-ANA-G4N.md"
+NOTES = "executions/E-3-ANA-G4N.md"
+LEDGER = "holon-knowledge/ledger/executions.jsonl"
+PENDING_ROWS = "holon-knowledge/ledger/pending/plans/I-1-demo.jsonl"
+REFUSED = "fatal: Authentication failed"
 
 
-def _parents(repo: Path) -> list[str]:
+def _head(repo: Path, revision: str = "HEAD") -> str:
+    return _git(repo, "rev-parse", revision)
+
+
+def _assert_parents(repo: Path, *expected: str) -> None:
     stored = _git(repo, "--no-replace-objects", "cat-file", "commit", "HEAD").split("\n\n")[0]
-    return [line.removeprefix("parent ") for line in stored.splitlines() if line.startswith("parent ")]
+    assert tuple(line[7:] for line in stored.splitlines() if line.startswith("parent ")) == expected
 
 
 def _move_head_to(repo: Path, tree_of: str, *parents: str) -> None:
-    commits = [_git(repo, "rev-parse", parent) for parent in parents]
+    commits = [_head(repo, parent) for parent in parents]
     linked = [argument for commit in commits for argument in ("-p", commit)]
     head = _git(repo, "commit-tree", f"{tree_of}^{{tree}}", *linked, "-m", "another shape")
     _git(repo, "reset", "-q", "--hard", head)
-    assert _parents(repo) == commits
+    _assert_parents(repo, *commits)
+
+
+def _one_more_commit(repo: Path) -> None:
+    before = _head(repo)
+    _commit(repo, OWN, "own, once more\n")
+    _assert_parents(repo, before)
+
+
+def _advance_target(repo: Path, **files: str) -> None:
+    _git(repo, "checkout", "-q", "main")
+    for path, text in (files or {"src/later.py": "later\n"}).items():
+        _commit(repo, path, text)
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
 
 
 def _plain_commit(repo: Path) -> None:
-    before = _git(repo, "rev-parse", "HEAD")
+    before = _head(repo)
     _commit(repo, HIDDEN, "hidden\n")
-    assert _parents(repo) == [before]
+    _assert_parents(repo, before)
+
+
+def _merge_of_an_earlier_flow_commit(repo: Path) -> None:
+    earlier = _head(repo)
+    _plain_commit(repo)
+    _move_head_to(repo, "HEAD", earlier, "HEAD")
 
 
 def _target_as_first_parent(repo: Path) -> None:
@@ -44,7 +90,91 @@ def _target_as_first_parent(repo: Path) -> None:
     _move_head_to(repo, "HEAD", "main", "HEAD")
 
 
-HISTORIES = {"plain commit": _plain_commit, "target commit as first parent": _target_as_first_parent}
+def _target_as_first_parent_and_one_more(repo: Path) -> None:
+    _target_as_first_parent(repo)
+    _one_more_commit(repo)
+
+
+def _older_target_as_first_parent(repo: Path) -> None:
+    _plain_commit(repo)
+    _move_head_to(repo, "HEAD", "main~1", "HEAD")
+
+
+def _merge_of_the_target_adding_the_file(repo: Path) -> None:
+    _advance_target(repo)
+    before = _head(repo)
+    _git(repo, "merge", "-q", "--no-ff", "--no-commit", "main")
+    (repo / HIDDEN).write_text("hidden\n")
+    _git(repo, "add", "--", HIDDEN)
+    _git(repo, "commit", "-q", "-m", "merge main")
+    _assert_parents(repo, before, _head(repo, "main"))
+
+
+def _one_commit_on_the_target(repo: Path) -> None:
+    _plain_commit(repo)
+    _move_head_to(repo, "HEAD", "main")
+
+
+def _parentless_first_parent(repo: Path) -> None:
+    _plain_commit(repo)
+    parentless = _git(repo, "commit-tree", "HEAD^{tree}", "-m", "no parent")
+    _move_head_to(repo, "HEAD", parentless, "HEAD")
+
+
+def _parentless_first_parent_and_one_more(repo: Path) -> None:
+    _parentless_first_parent(repo)
+    _one_more_commit(repo)
+
+
+def _behind_a_graft(repo: Path) -> None:
+    _advance_target(repo)
+    _plain_commit(repo)
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "grafts").write_text(f"{_head(repo, 'main')} {_head(repo)}\n")
+    assert _git(repo, "merge-base", "HEAD", "main") == _head(repo)
+
+
+def _behind_a_replace_reference(repo: Path) -> None:
+    _plain_commit(repo)
+    same_tree = _git(repo, "commit-tree", "HEAD^{tree}", "-p", "main~1", "-m", "the tree of the head")
+    _git(repo, "replace", _head(repo, "main"), same_tree)
+    assert not _git(repo, "diff", "--name-only", _git(repo, "merge-base", "HEAD", "main"), "HEAD")
+
+
+HISTORIES = {
+    "plain commit": _plain_commit,
+    "merge of an earlier flow commit and the commit": _merge_of_an_earlier_flow_commit,
+    "target first": _target_as_first_parent,
+    "target first and one more commit": _target_as_first_parent_and_one_more,
+    "older target first": _older_target_as_first_parent,
+    "merge of the target adding the file": _merge_of_the_target_adding_the_file,
+    "one commit on the target": _one_commit_on_the_target,
+    "parentless commit first": _parentless_first_parent,
+    "parentless commit first and one more commit": _parentless_first_parent_and_one_more,
+    "graft": _behind_a_graft,
+    "replace reference": _behind_a_replace_reference,
+}
+
+
+def _leave_the_plan(_repo: Path) -> None:
+    pass
+
+
+def _move_the_plan_to_the_head(repo: Path) -> None:
+    _git(repo, "branch", "-f", PLAN_BRANCH, "HEAD")
+    _git(repo, "update-ref", f"refs/remotes/origin/{PLAN_BRANCH}", "HEAD")
+
+
+def _move_the_plan_past_the_head(repo: Path) -> None:
+    past = _git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "past the head")
+    _git(repo, "branch", "-f", PLAN_BRANCH, past)
+
+
+PLAN_PLACES = {
+    "plan unmoved": _leave_the_plan,
+    "plan at the head": _move_the_plan_to_the_head,
+    "plan past the head": _move_the_plan_past_the_head,
+}
 
 
 def _named_files(repo: Path) -> tuple[bool, tuple[str, ...]]:
@@ -52,24 +182,394 @@ def _named_files(repo: Path) -> tuple[bool, tuple[str, ...]]:
     return readiness.ready, readiness.out_of_scope_files
 
 
+@pytest.mark.parametrize("place_the_plan", PLAN_PLACES.values(), ids=PLAN_PLACES.keys())
 @pytest.mark.parametrize("history", HISTORIES.values(), ids=HISTORIES.keys())
 def test_a_file_outside_the_touch_set_is_named_whatever_the_history_looks_like(
-    repo: Path, history: Callable[[Path], None]
+    repo: Path, history: Callable[[Path], None], place_the_plan: Callable[[Path], None]
 ) -> None:
     history(repo)
+    place_the_plan(repo)
 
     assert _named_files(repo) == (False, (HIDDEN,))
 
 
-def test_a_second_branch_named_like_a_part_does_not_make_a_flow_split(repo: Path) -> None:
+@pytest.mark.parametrize("split", [False, True], ids=["one flow", "split"])
+def test_a_head_without_a_common_commit_stops_with_the_reason(repo: Path, split: bool) -> None:
+    _plain_commit(repo)
+    _move_head_to(repo, "HEAD")
+    _move_the_plan_to_the_head(repo)
+    if split:
+        _record_a_split(repo)
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, ())
+    assert f"no common commit with '{PLAN_BRANCH if split else 'main'}'" in str(readiness.detail)
+
+
+def _publish_code_on_the_plan(repo: Path, path: str = HIDDEN) -> None:
     _git(repo, "checkout", "-q", PLAN_BRANCH)
-    _commit(repo, HIDDEN, "hidden\n")
-    _git(repo, "push", "-q", "origin", PLAN_BRANCH, f"main:refs/heads/{PART}")
+    _commit(repo, path, "from the plan\n")
+    _git(repo, "push", "-q", "origin", PLAN_BRANCH)
     _git(repo, "checkout", "-q", "-B", EXECUTION_BRANCH)
     _commit(repo, OWN, "own\n")
 
+
+@pytest.mark.parametrize("second_branch", [False, True], ids=["alone", "with a second branch named like a part"])
+def test_code_on_the_published_plan_branch_of_an_unsplit_flow_is_named(repo: Path, second_branch: bool) -> None:
+    _publish_code_on_the_plan(repo)
+    if second_branch:
+        _git(repo, "push", "-q", "origin", f"main:refs/heads/{PART}")
+
     assert _named_files(repo) == (False, (HIDDEN,))
 
 
-def test_a_healthy_unsplit_flow_is_ready(repo: Path) -> None:
+def test_a_checkpoint_that_says_split_does_not_make_a_flow_split(repo: Path) -> None:
+    _publish_code_on_the_plan(repo)
+    context = _context(repo, scope=[OWN])
+    payload = {"decomposed": True, "plan_branch": PLAN_BRANCH, "children": [{"intent_branch": PART}]}
+    checkpoint = Path(_new_start_key(str(repo), context.intent_data))
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_text(
+        json.dumps({"context": context.to_dict(), "stage_results": {"execute": {"payload": payload}}})
+    )
+    context.checkpoint_path = str(checkpoint)
+    context.stage_results[FlowStage.EXECUTE.value] = StageResult(
+        stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload
+    )
+
+    readiness = stage5._check_stage5_readiness(context)
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (HIDDEN,))
+
+
+def _resolver(worktree: str, code_paths: list[str], _probe: TargetProbe) -> CodeResolution:
+    for path in (*code_paths, RESOLVED_TEST):
+        (Path(worktree) / path).write_text("resolved\n")
+        _git(Path(worktree), "add", "--", path)
+    return CodeResolution(resolved=True, tier="fake", attempts=1, test_result="passed", test_edits=(RESOLVED_TEST,))
+
+
+def _sync_request(repo: Path) -> SyncRequest:
+    ledger = str(repo / LEDGER)
+    boundary = SyncBoundary.STAGE_START
+    return SyncRequest(
+        str(repo), EXECUTION_BRANCH, "main", "review", boundary, ledger, "E-3-ANA-G4N", code_resolver=_resolver
+    )
+
+
+def _synced(repo: Path) -> SyncResult:
+    return sync_with_target(_sync_request(repo))
+
+
+def _adopted(repo: Path) -> SyncResult:
+    _interrupted_merge(repo, "origin/main")
+    adoption = adopt_merge_in_progress(_sync_request(repo))
+    assert adoption is not None and adoption.result is not None
+    return adoption.result
+
+
+def _push_refused(*_args: object, **_kwargs: object) -> None:
+    raise TimeoutError("push rejected: timed out")
+
+
+def _move_target_into_a_conflict(repo: Path) -> None:
+    _advance_target(repo, **{OWN: "of main\n", RESOLVED_TEST: "of main\n"})
+
+
+def _merge_record_file(repo: Path, commit: str) -> Path:
+    return repo.parent / "home" / ".holon" / "flow-trust" / "flow-merges" / f"{commit}.json"
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["one flow", "split"])
+@pytest.mark.parametrize("push_fails", [False, True], ids=["pushed", "push failed"])
+@pytest.mark.parametrize("sync", [_synced, _adopted], ids=["synced", "adopted"])
+def test_a_file_only_a_recorded_merge_of_the_target_edited_is_not_named(
+    repo: Path, sync: Callable[[Path], SyncResult], push_fails: bool, split: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if split:
+        _record_a_split(repo)
+    if push_fails:
+        monkeypatch.setattr(target_sync_merge, "push_commit", _push_refused)
+    _move_target_into_a_conflict(repo)
+    before = _head(repo)
+
+    result = sync(repo)
+
+    assert result.status == ("blocked" if push_fails else "merged")
+    _assert_parents(repo, before, _head(repo, "main"))
     assert _named_files(repo) == (True, ())
+
+
+def _without_the_record(repo: Path) -> None:
+    result = _synced(repo)
+    _merge_record_file(repo, result.head_after).unlink()
+
+
+def _after_a_flow_commit_changed_the_file(repo: Path) -> None:
+    _commit(repo, RESOLVED_TEST, "of the flow\n")
+    _synced(repo)
+
+
+def _then_the_file_changed_again(repo: Path) -> None:
+    _synced(repo)
+    _commit(repo, RESOLVED_TEST, "changed again\n")
+
+
+def _then_changed_and_taken_back(repo: Path) -> None:
+    _then_the_file_changed_again(repo)
+    _commit(repo, RESOLVED_TEST, "resolved\n")
+
+
+def _then_changed_by_a_merge_without_a_record(repo: Path) -> None:
+    _synced(repo)
+    recorded = _head(repo)
+    _then_the_file_changed_again(repo)
+    changed = _head(repo)
+    _git(repo, "reset", "-q", "--hard", recorded)
+    _one_more_commit(repo)
+    _move_head_to(repo, changed, "HEAD", recorded)
+
+
+def _then_a_merge_dropped_it_again(repo: Path) -> None:
+    _synced(repo)
+    _git(repo, "rm", "-q", "--", RESOLVED_TEST)
+    _git(repo, "commit", "-q", "-m", "dropped")
+    dropped = _head(repo)
+    _git(repo, "reset", "-q", "--hard", "HEAD~1")
+    _move_head_to(repo, dropped, "HEAD", "main~1")
+
+
+NAMED_EDITS = {
+    "the merge has no record": _without_the_record,
+    "a flow commit changed it as well": _after_a_flow_commit_changed_the_file,
+    "a later commit changed it again": _then_the_file_changed_again,
+    "a later commit changed it and another took that back": _then_changed_and_taken_back,
+    "a later merge without a record changed it": _then_changed_by_a_merge_without_a_record,
+    "a later merge took the older version of the target": _then_a_merge_dropped_it_again,
+}
+
+
+@pytest.mark.parametrize("edit", NAMED_EDITS.values(), ids=NAMED_EDITS.keys())
+def test_an_edit_that_is_not_only_of_a_recorded_merge_is_named(repo: Path, edit: Callable[[Path], None]) -> None:
+    _move_target_into_a_conflict(repo)
+
+    edit(repo)
+
+    assert _named_files(repo) == (False, (RESOLVED_TEST,))
+
+
+def test_the_left_out_files_are_logged(repo: Path) -> None:
+    _move_target_into_a_conflict(repo)
+    _synced(repo)
+    context, lines = _context(repo, scope=[OWN]), []
+    context.log = lines.append
+
+    assert stage5._check_stage5_readiness(context).ready
+    (line,) = [line for line in lines if RESOLVED_TEST in line]
+    assert "the host recorded" in line
+
+
+def _record_files(repo: Path, kind: str) -> list[Path]:
+    return list((repo.parent / "home" / ".holon" / "flow-trust" / kind).glob("*.json"))
+
+
+def _start_without_the_field(repo: Path) -> None:
+    (record_file,) = _record_files(repo, "flow-starts")
+    fields = json.loads(record_file.read_text())
+    del fields["splits_recorded"]
+    record_file.write_text(json.dumps(fields))
+
+
+def _no_start(repo: Path) -> None:
+    (record_file,) = _record_files(repo, "flow-starts")
+    record_file.unlink()
+
+
+@pytest.mark.parametrize("earlier", [_no_start, _start_without_the_field], ids=["no record", "record without field"])
+def test_an_earlier_split_flow_with_merged_parts_keeps_the_old_rule(
+    repo: Path, earlier: Callable[[Path], None]
+) -> None:
+    _publish_code_on_the_plan(repo, OF_A_PART)
+    _git(repo, "push", "-q", "origin", f"main:refs/heads/{PART}")
+    context = _context(repo, scope=[OWN])
+    earlier(repo)
+
+    files, _exec_ref, error = stage5._stage5_diff_files(context)
+    readiness = stage5._check_stage5_readiness(context)
+
+    assert (files, error) == ([OWN], None)
+    assert (readiness.ready, readiness.out_of_scope_files) == (True, ())
+
+
+@pytest.mark.parametrize("earlier", [_no_start, _start_without_the_field], ids=["no record", "record without field"])
+def test_the_old_rule_leaves_out_no_recorded_edit(repo: Path, earlier: Callable[[Path], None]) -> None:
+    _move_target_into_a_conflict(repo)
+    _synced(repo)
+    context = _context(repo, scope=[OWN])
+    earlier(repo)
+
+    assert stage5._check_stage5_readiness(context).out_of_scope_files == (RESOLVED_TEST,)
+
+
+@pytest.mark.parametrize("kind", ["flow-starts", "flow-splits", "flow-merges"])
+def test_an_unreadable_record_stops_with_the_reason_and_without_a_path(repo: Path, kind: str) -> None:
+    _record_a_split(repo)
+    _move_target_into_a_conflict(repo)
+    merge_commit = _synced(repo).head_after
+    context = _context(repo, scope=[OWN])
+    (record_file,) = _record_files(repo, kind)
+    record_file.write_text("{")
+
+    readiness = stage5._check_stage5_readiness(context)
+
+    detail = str(readiness.detail)
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, ())
+    assert "cannot be read: it holds no valid JSON" in detail
+    assert (merge_commit if kind == "flow-merges" else PLAN_BRANCH.removesuffix("/_")) in detail
+    assert str(repo.parent) not in detail and "flow-trust" not in detail
+
+
+def test_unpushed_plan_notes_and_ledger_commits_do_not_stop_an_unsplit_flow(repo: Path) -> None:
+    _advance_target(repo)
+    _git(repo, "checkout", "-q", PLAN_BRANCH)
+    for path in (PLAN_FILE, NOTES, PENDING_ROWS):
+        _commit(repo, path, "{}\n")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "sync: merge main", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge the plan", PLAN_BRANCH)
+
+    assert _head(repo, PLAN_BRANCH) != _git(repo, "ls-remote", "origin", PLAN_BRANCH).split()[0]
+    assert _named_files(repo) == (True, ())
+
+
+def test_a_recorded_split_parent_with_merged_parts_is_ready(repo: Path) -> None:
+    _publish_code_on_the_plan(repo, OF_A_PART)
+    _record_a_split(repo)
+
+    assert _named_files(repo) == (True, ())
+
+
+def _context_of_a_part(repo: Path) -> FlowContext:
+    execution = PART.removesuffix("_") + "E-5-ANA-G4N/_"
+    _git(repo, "checkout", "-q", "-B", PART, PLAN_BRANCH)
+    _commit(repo, "src/planned_with_the_part.py", "planned\n")
+    _git(repo, "push", "-q", "origin", PART)
+    _git(repo, "checkout", "-q", "-b", execution)
+    _commit(repo, HIDDEN, "hidden\n")
+    intent = {"branch": PART, "parent_intent_id": "I-1-demo", "target_branch": PLAN_BRANCH, "scope": [OWN]}
+    _record_a_flow_start(repo, intent, PLAN_BRANCH)
+    return FlowContext(target_worktree=str(repo), plan_branch=PART, execution_branch=execution, intent_data=intent)
+
+
+@pytest.mark.parametrize(
+    ("listed", "named"),
+    [(PART, (HIDDEN,)), (PART.replace("P-4", "P-6"), (HIDDEN, "src/planned_with_the_part.py"))],
+    ids=["listed", "not listed"],
+)
+def test_only_a_part_its_parent_recorded_is_compared_with_its_own_plan_branch(
+    repo: Path, listed: str, named: tuple[str, ...]
+) -> None:
+    context = _context_of_a_part(repo)
+    _record_a_split(repo, listed)
+
+    readiness = stage5._check_stage5_readiness(context)
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, named)
+
+
+def test_a_real_split_flow_compares_parent_and_parts_with_their_published_plan_branches(
+    flow_repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = flow_repos
+    agents = NestedRoleAgents(tmp_path, origin, plans=[(9.0, SUB_INTENT_LIST), (2.0, "")])
+    bases: dict[str, tuple[str | None, str]] = {}
+
+    with decomposed_flow(origin, tmp_path) as reviews:
+
+        def observed(context: FlowContext, *args: Any, **kwargs: Any) -> StageResult:
+            plan, head = str(context.plan_branch), _head(host, str(context.execution_branch))
+            bases[plan] = (stage5._comparison_of(context, plan, head).plan_base, _head(origin, plan))
+            return reviews(context, *args, **kwargs)
+
+        monkeypatch.setattr("sandbox_executor.flow.pipeline.run_review_stage", observed)
+        PipelineEngine(_budget_context(host, agents, 5.0)).run()
+
+    assert len(bases) == 3
+    assert all(compared == published for compared, published in bases.values())
+
+
+Gap = Callable[[Path, pytest.MonkeyPatch], None]
+
+
+def _delete_on_origin(branch: str) -> Gap:
+    def gap(repo: Path, _monkeypatch: pytest.MonkeyPatch) -> None:
+        _git(repo.parent / "origin.git", "update-ref", "-d", f"refs/heads/{branch}")
+
+    return gap
+
+
+def _refuse_reads_of(branch: str) -> Gap:
+    def gap(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _fail_reads_matching(repo, monkeypatch, branch, REFUSED, 99)
+
+    return gap
+
+
+GAPS = {
+    "plan branch missing": (_delete_on_origin(PLAN_BRANCH), (HIDDEN,)),
+    "plan branch unreadable": (_refuse_reads_of(PLAN_BRANCH), (HIDDEN,)),
+    "target branch missing": (_delete_on_origin("main"), (HIDDEN, TAKEN)),
+    "target branch unreadable": (_refuse_reads_of("refs/heads/main"), (HIDDEN, TAKEN)),
+}
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["one flow", "split"])
+@pytest.mark.parametrize(("gap", "named"), GAPS.values(), ids=GAPS.keys())
+def test_one_gap_on_origin_does_not_bring_the_local_plan_branch_back(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gap: Gap,
+    named: tuple[str, ...],
+    split: bool,
+) -> None:
+    _plain_commit(repo)
+    _move_the_plan_to_the_head(repo)
+    if split:
+        _record_a_split(repo)
+    gap(repo, monkeypatch)
+
+    assert _named_files(repo) == (False, named)
+
+
+@pytest.mark.parametrize(
+    "gaps",
+    [
+        (_delete_on_origin("main"), _delete_on_origin(PLAN_BRANCH)),
+        (_delete_on_origin("main"), _refuse_reads_of(PLAN_BRANCH)),
+        (_delete_on_origin(PLAN_BRANCH), _refuse_reads_of("refs/heads/main")),
+    ],
+    ids=["both missing", "plan branch unreadable", "target branch unreadable"],
+)
+def test_an_origin_that_answers_without_any_base_stops_with_the_reason(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, gaps: tuple[Gap, ...]
+) -> None:
+    for gap in gaps:
+        gap(repo, monkeypatch)
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, ())
+    assert "origin gives neither a target branch nor a plan branch" in str(readiness.detail)
+
+
+def test_an_origin_that_cannot_be_read_at_all_leaves_the_local_plan_branch_and_says_so(repo: Path) -> None:
+    _plain_commit(repo)
+    _git(repo, "remote", "set-url", "origin", str(repo.parent / "gone.git"))
+    context, lines = _context(repo, scope=[OWN]), []
+    context.log = lines.append
+
+    readiness = stage5._check_stage5_readiness(context)
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (HIDDEN, TAKEN))
+    assert any("the local plan branch is the base" in line for line in lines)

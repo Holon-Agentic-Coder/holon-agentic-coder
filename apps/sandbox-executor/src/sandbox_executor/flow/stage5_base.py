@@ -144,7 +144,7 @@ def _comparison_without_target(
         return _local_comparison(context, plan_branch, head_ref, target_branch, [])
     published = next((read.tip for read in reads if read.tip), None)
     if not published or not plan_branch:
-        detail = "origin has no target branch and no plan branch that the changed files can be compared with"
+        detail = "origin gives neither a target branch nor a plan branch that the changed files can be compared with"
         raise HostRemoteError("comparison", plan_branch or target_branch, "origin", detail)
     context.log("Stage 5: the changed files are not compared with the target branch, but with origin's plan branch")
     return _Comparison(merge_bases=_common_commits(context.target_worktree, head_ref, published, plan_branch))

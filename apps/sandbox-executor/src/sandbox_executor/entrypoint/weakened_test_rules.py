@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import NamedTuple
 
-from sandbox_executor.entrypoint.contradicting_test_proof import (
+from sandbox_executor.entrypoint.check_set_up import (
     SetUp,
     WithoutArguments,
     called_names,

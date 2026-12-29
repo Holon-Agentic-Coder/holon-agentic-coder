@@ -5,7 +5,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 
 from sandbox_executor.entrypoint.base_snapshot import _merge_base
-from sandbox_executor.entrypoint.contradicting_test_proof import is_check, last_name, names_in
+from sandbox_executor.entrypoint.check_set_up import is_check, last_name, names_in
 from sandbox_executor.entrypoint.weakened_test_rules import (
     COLLECTION_NAMES,
     CONSTANT_RULE,

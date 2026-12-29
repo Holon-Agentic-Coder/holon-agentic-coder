@@ -283,13 +283,16 @@ collected file is named in the recommended targeted command of the turn or, in a
 most 100 files are collected. So a turn with no recommended command can run up to 100 test files named one by one, which
 in a small repository is the whole suite. A run without paths, `task test`, a test root, a directory and `-k` or `-m`
 without file names stay refused, and the agent runs a test file that the plan adds in a command of its own, also when it
-is the only test file of a nested package. The flow log names each stage's mode (`targeted` or `full`) and its source
-(`default`, `switch` or `checkpoint`). The execute, review and resolver test results record `test_mode` (`targeted` or
-`full`) and `test_seconds` in both modes; a review iteration ledger row carries the two fields only for a targeted
-iteration, so a row without them is a full-suite iteration. An empty selection or a passing targeted run without
-merge-request CI is recorded as "not measured": it is never a pass and never falls back to the full suite, and the
-review loop halts before approval; pass both `--full-execute-tests` and `--full-review-tests` when no pull request CI is
-available, because the unit step rule below applies as long as either stage is targeted. A review with
+is the only test file of a nested package. A targeted turn also refuses every test marked `stress`, because such a test
+starts the whole suite itself: the test fails even when its file is named on its own, and `-m "not stress"` deselects
+it. A pytest run that a test of a targeted turn starts as a child process does not load the guard, so a child that
+replaces `PYTHONPATH` runs as it does outside a turn. The flow log names each stage's mode (`targeted` or `full`) and
+its source (`default`, `switch` or `checkpoint`). The execute, review and resolver test results record `test_mode`
+(`targeted` or `full`) and `test_seconds` in both modes; a review iteration ledger row carries the two fields only for a
+targeted iteration, so a row without them is a full-suite iteration. An empty selection or a passing targeted run
+without merge-request CI is recorded as "not measured": it is never a pass and never falls back to the full suite, and
+the review loop halts before approval; pass both `--full-execute-tests` and `--full-review-tests` when no pull request
+CI is available, because the unit step rule below applies as long as either stage is targeted. A review with
 `--full-review-tests` never accepts a targeted Stage 3 result as its test evidence: it takes merge-request CI or runs
 the full suite itself. A resume keeps the mode recorded in the checkpoint (pre-change checkpoints without the fields
 stay in full mode) unless a switch overrides it.

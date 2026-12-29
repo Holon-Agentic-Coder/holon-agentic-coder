@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,7 @@ from sandbox_executor.entrypoint import conflict_resolver
 from sandbox_executor.entrypoint.conflict_resolver import TEMPLATE_PATH, ResolverInput
 from sandbox_executor.entrypoint.conflict_resolver_verify import targeted_verification_step
 from sandbox_executor.entrypoint.executor.prompt import ExecutionPromptInputs, build_execution_prompt
-from sandbox_executor.entrypoint.executor.targeted import TARGETED_VERIFICATION_STEP
+from sandbox_executor.entrypoint.executor.targeted import FULL_VERIFICATION_STEP, TARGETED_VERIFICATION_STEP
 from sandbox_executor.entrypoint.planner_test_mode import TARGETED_PLANNER_TEST_RULE, apply_planner_test_mode
 from sandbox_executor.entrypoint.targeted_test_mode import (
     OLDER_TEMPLATE_TARGETED_OVERRIDE_HEADER,
@@ -100,6 +101,25 @@ def test_older_executor_template_keeps_template_and_plan_text_and_gets_the_targe
     assert full.startswith(rendered_template)
     assert OLDER_TEMPLATE_TARGETED_OVERRIDE_HEADER not in full
     assert TARGETED_VERIFICATION_STEP not in full
+
+
+@pytest.mark.parametrize(
+    ("targeted_tests", "step"),
+    [(True, TARGETED_VERIFICATION_STEP), (False, FULL_VERIFICATION_STEP)],
+    ids=["targeted", "full"],
+)
+def test_the_verification_placeholder_inside_the_intent_is_never_expanded(
+    tmp_path: Path, targeted_tests: bool, step: str
+) -> None:
+    template = tmp_path / EXECUTOR_TEMPLATE_PATH
+    template.parent.mkdir(parents=True)
+    template.write_text("Verify: {test_verification_step}\n\nIntent: {intent_json}\n", encoding="utf-8")
+    intent = {"intent_id": "I-1", "goal": "Fill {test_verification_step} in the template."}
+    inputs = ExecutionPromptInputs({"plan_id": "P-1"}, "# Plan\n", intent, targeted_tests=targeted_tests)
+
+    prompt = build_execution_prompt(str(tmp_path), "I-1/P-1/_", inputs, "E-1")
+
+    assert prompt.startswith(f"Verify: {step}\n\nIntent: {json.dumps(intent, indent=2)}\n")
 
 
 def test_older_conflict_resolver_template_keeps_template_and_plan_text_and_gets_the_targeted_rule_appended(

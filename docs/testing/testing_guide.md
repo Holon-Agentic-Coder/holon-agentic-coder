@@ -102,7 +102,9 @@ test files passes only when every positional argument is a test file and either 
 collected file is named in the recommended targeted command of the turn or, in a turn with no recommended command, at
 most 100 files are collected. So a turn with no recommended command can run up to 100 test files named one by one, which
 in a small repository is the whole suite. A run without paths, `task test`, a test root, a directory and `-k` or `-m`
-without file names stay refused. Run a test file that a plan adds in a `uv run pytest <path>` command of its own.
+without file names stay refused. Run a test file that a plan adds in a `uv run pytest <path>` command of its own. The
+guard also fails every test marked `stress`, even when its file is named on its own, because such a test starts the
+whole suite itself; add `-m "not stress"` to deselect them.
 
 ---
 

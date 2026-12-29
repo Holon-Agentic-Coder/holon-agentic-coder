@@ -222,3 +222,39 @@ def test_targeted_mode_refuses_a_stress_test_before_its_fixtures_strip_the_guard
     assert result.returncode == pytest.ExitCode.TESTS_FAILED, result.stdout + result.stderr
     assert "refusing a test marked stress" in result.stdout
     assert not project.marker.exists()
+
+
+CHILD_PYTEST_TEST = """import os
+import subprocess
+import sys
+
+
+def test_starts_a_child_pytest_with_an_import_path_of_its_own(tmp_path):
+    (tmp_path / "test_child.py").write_text("def test_one():\\n    assert True\\n", encoding="utf-8")
+    child = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "test_child.py"],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert child.returncode == 0, child.stdout + child.stderr
+"""
+
+
+@pytest.mark.parametrize("workers", ["", "-n 2"], ids=["one-process", "xdist"])
+def test_a_child_pytest_that_replaces_the_import_path_runs_inside_a_targeted_turn(
+    project: ScratchProject, workers: str
+) -> None:
+    (project.tree / "tests" / "test_child_run.py").write_text(CHILD_PYTEST_TEST, encoding="utf-8")
+    env = targeted_turn_env(
+        str(project.tree), base=project.env, plugin_dir=project.env["PYTHONPATH"].split(os.pathsep)[0]
+    )
+    assert env is not None
+    targeted = replace(project, env=env)
+
+    result = targeted.run(f"pytest {workers} tests/test_child_run.py")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert targeted.run("pytest").returncode == pytest.ExitCode.USAGE_ERROR

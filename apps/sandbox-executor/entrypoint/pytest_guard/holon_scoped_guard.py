@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 
 GUARD_VARIABLE = "HOLON_SCOPED_TEST_GUARD"
+GUARD_PLUGIN = "holon_scoped_guard"
+PLUGINS_VARIABLE = "PYTEST_PLUGINS"
 TARGETED_MODE = "targeted"
 DEFAULT_TARGETED_COMMAND = "uv run pytest <paths>"
 STARTED = "start"
@@ -295,12 +297,26 @@ def pytest_configure(config: pytest.Config) -> None:
         config.pluginmanager.register(_XdistControllerGuard(config), "holon_scoped_guard_xdist")
 
 
+def _leave_guard_plugin_out_of_child_runs() -> None:
+    plugins = [name for name in os.environ.get(PLUGINS_VARIABLE, "").split(",") if name.strip()]
+    if GUARD_PLUGIN not in plugins:
+        return
+    if kept := [name for name in plugins if name != GUARD_PLUGIN]:
+        os.environ[PLUGINS_VARIABLE] = ",".join(kept)
+    else:
+        del os.environ[PLUGINS_VARIABLE]
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item: pytest.Item) -> None:
     # why: judged before any fixture, because a suite may strip the guard variable from the environment of its tests,
     # why: and the child run such a test starts would then be unguarded.
     targeted = _targeted_settings()
-    if targeted is None or item.get_closest_marker("stress") is None:
+    if targeted is None:
+        return
+    # why: a test may start a child pytest with a PYTHONPATH of its own, which could then not import this plugin.
+    _leave_guard_plugin_out_of_child_runs()
+    if item.get_closest_marker("stress") is None:
         return
     _, command, record = targeted
     if record is not None:

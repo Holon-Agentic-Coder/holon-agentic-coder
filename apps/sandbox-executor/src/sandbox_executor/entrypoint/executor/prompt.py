@@ -64,8 +64,9 @@ def build_execution_prompt(repo_dir: str, plan_branch: str, inputs: ExecutionPro
         "{intent_id}": str(intent_data.get("intent_id") or intent_data.get("branch") or "unknown"),
         "{exec_id}": exec_id,
         "{notes_path}": f"executions/{exec_id}.md",
-        "{intent_json}": intent_json,
+        # why: filled before the intent so placeholder-like text inside the intent is never expanded
         _VERIFICATION_STEP_PLACEHOLDER: verification_step,
+        "{intent_json}": intent_json,
     }
     for key, value in replacements.items():
         template = template.replace(key, value)

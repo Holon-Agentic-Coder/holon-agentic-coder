@@ -359,15 +359,20 @@ def test_the_classifier_imports_only_the_standard_library():
         assert imported == allowed
 
 
-REPEATED_FORMS = ["a", "9", "{", "{a}", '{"a":', "{'a':"]
+REPEATED_FORMS = [
+    *(("", form, "") for form in ("a", "9", "{", "{a}", '{"a":', "{'a':")),
+    pytest.param(("{", "'''{'a''' ", "}"), id="braces-in-triple-quoted-strings"),
+    pytest.param(("x error in", " ", "]:"), id="blanks-in-an-error-label"),
+]
 ANSWERS_ABOUT_ONE_LINE = [
     pytest.param(lambda line: limit_stop_of_turn(1, line, line, NOW), id="turn"),
     pytest.param(lambda line: limit_text_of_probe(1, line) is not None, id="probe"),
 ]
 
 
-def _line_of(form: str, length: int) -> str:
-    return form * (length // len(form)) + " quota exceeded"
+def _line_of(form: tuple[str, str, str], repeats: int) -> str:
+    opening, repeated, closing = form
+    return f"{opening}{repeated * repeats}{closing} quota exceeded"
 
 
 def _best_cpu_seconds_of_three(answer: Callable[[str], object], line: str) -> float:
@@ -382,10 +387,18 @@ def _best_cpu_seconds_of_three(answer: Callable[[str], object], line: str) -> fl
 @pytest.mark.parametrize("answer", ANSWERS_ABOUT_ONE_LINE)
 @pytest.mark.parametrize("form", REPEATED_FORMS)
 def test_the_run_time_grows_linearly_with_the_length_of_one_line_and_the_answer_stays_the_same(form, answer):
-    quarter, whole = _line_of(form, 250_000), _line_of(form, 1_000_000)
+    quarter, whole = (_line_of(form, length // len(form[1])) for length in (250_000, 1_000_000))
 
     assert _best_cpu_seconds_of_three(answer, whole) <= 8 * _best_cpu_seconds_of_three(answer, quarter)
-    assert answer(whole) == answer(quarter) == answer(form * 100 + " quota exceeded")
+    assert answer(whole) == answer(quarter) == answer(_line_of(form, 100))
+
+
+def test_a_payload_behind_many_braces_hidden_in_strings_is_still_read():
+    hidden_braces = "{" + "'''{'a''' " * 1_000 + "}"
+
+    assert limit_stop_of_turn(1, f'{hidden_braces} {{"error": "usage limit reached"}}', "", NOW) == LimitVerdict(
+        LimitScope.UNNAMED
+    )
 
 
 @pytest.mark.parametrize(

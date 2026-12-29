@@ -67,6 +67,8 @@ _BARE_NAME_START_RE = re.compile(r"\{\s*(?!(?:True|False|None|set)\b)[A-Za-z_]\w
 _BRACKET_STEPS = {"[": 1, "(": 1, "]": -1, ")": -1}
 # why: Python reads no literal with more open brackets than this, so only its less deep part can be a payload.
 _PYTHON_BRACKET_LIMIT = 200
+# why: each brace hidden in a triple-quoted string can start a reading that runs to the end of the line.
+_REREAD_LINE_LENGTHS = 20
 _CODE_BEFORE_PAYLOAD_RE = re.compile(
     r"(?:\b(?!\w*(?:error|err|exception|response|body|details?|cause)\s*[(=])\w+\s*[(=]|\breturn)\s*$", re.IGNORECASE
 )
@@ -188,7 +190,7 @@ def _decoded(text: str, *, as_json: bool) -> object | None:
 
 # why: each group is judged once by its own text with the groups inside it cut out, so a deep nest is not read again
 # why: for each of its braces; a group that is never closed leaves each group around it open too.
-def _read_brace_groups(line: str, start: int, groups: dict[int, _BraceGroup]) -> None:
+def _read_brace_groups(line: str, start: int, groups: dict[int, _BraceGroup]) -> int:
     opened = [groups.setdefault(start, _BraceGroup(start, start))]
     position = start + 1
     while opened and (token := _PAYLOAD_TOKEN_RE.search(line, position)):
@@ -200,23 +202,29 @@ def _read_brace_groups(line: str, start: int, groups: dict[int, _BraceGroup]) ->
             if mark == "}":
                 inner.close(line, position)
             if not inner.is_closed:
-                return
+                return position
             if opened:
                 opened[-1].take_in(line, inner)
             position = inner.read_until
         elif mark == "\\":
-            return
+            return position
         else:
             opened[-1].step_bracket(_BRACKET_STEPS.get(mark, 0))
+    return len(line) if opened else position
 
 
 def _unquoted_json_payload(line: str) -> tuple[dict[str, object], int, int] | None:
     groups: dict[int, _BraceGroup] = {}
-    searched_until = 0
+    searched_until = read_until = 0
+    rereads_left = _REREAD_LINE_LENGTHS * len(line)
     unquoted = strip_quoted_spans(line, keep_length=True)[: line.rfind("}") + 1]
     for brace in (match.start() for match in re.finditer(r"\{", unquoted)):
         if brace not in groups:
-            _read_brace_groups(line, brace, groups)
+            if brace < read_until and rereads_left <= 0:
+                continue
+            stopped_at = _read_brace_groups(line, brace, groups)
+            rereads_left -= max(0, min(stopped_at, read_until) - brace)
+            read_until = max(read_until, stopped_at)
         group = groups[brace]
         if not group.is_dict or brace < searched_until:
             continue

@@ -15,6 +15,7 @@ from sandbox_executor.out_of_touch_set_evidence import (
     excluded_intent_entries,
     exclusion_refusal,
     halt_reason,
+    is_test_file_path,
     named_paths,
     prior_expansion_paths,
     widened_plan_row,
@@ -560,3 +561,25 @@ def test_exclusion_refusal_passes_a_scope_entry_that_only_contains_a_reserved_fi
         exclusion_refusal("./lib/x.py", excluded)
         == "./lib/x.py matched the intent's reserved list; excluded by the intent"
     )
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("tests/test_a.py", True),
+        ("apps/one/tests/flow/a_test.py", True),
+        ("tests/conftest.py", False),
+        ("tests/helpers.py", False),
+        ("tests/latest.py", False),
+        ("tests/test_a.json", False),
+        ("src/test_a.py", False),
+        ("tests.py", False),
+        ("../tests/test_a.py", False),
+        ("/tests/test_a.py", False),
+        ("-x/tests/test_a.py", False),
+        ("tests/test_a.py\n", False),
+        ("tests/test_[a].py", False),
+    ],
+)
+def test_a_test_file_is_a_named_python_file_under_a_tests_directory(path: str, expected: bool) -> None:
+    assert is_test_file_path(path) is expected

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any, Literal
 
 from sandbox_executor.excluded_paths import (
@@ -24,6 +26,9 @@ from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, n
 
 CORRECTION_RECORDED_BY = "stage4-review-loop"
 REVIEW_WIDENING_STAGE = "review"
+CONTRADICTING_TEST_REASON = "test from main that passes on main and fails with the branch merged"
+CONTRADICTING_TEST_PROOF_FILE = os.path.join(".holon", "review", "contradicting-tests.json")
+CONTRADICTING_TEST_PROOF_VERSION = 1
 _MARKER_LINE_RE = OUT_OF_TOUCH_SET_MARKER_RE
 _TOKEN_SEPARATOR_RE = re.compile(r"[,;\s]+")
 _TOKEN_WRAPPERS = "`'\"()[]<>{}"
@@ -32,6 +37,7 @@ _LINE_SUFFIX_RE = re.compile(r":\d+(?:-\d+)?\Z")
 _DRIVE_PATH_RE = re.compile(r"\A[A-Za-z]:[\\/]")
 _GLOB_CHARACTERS = frozenset("*?[]{}")
 _ABSOLUTE_PREFIXES = ("/", "\\", "~")
+_PLAIN_REPOSITORY_PATH_RE = re.compile(r"\A[A-Za-z0-9_.][A-Za-z0-9_./-]*\Z")
 
 
 @dataclass(frozen=True)
@@ -64,6 +70,13 @@ def _is_repository_relative(token: str) -> bool:
     if any(char in _GLOB_CHARACTERS for char in token):
         return False
     return ".." not in token.replace("\\", "/").split("/")
+
+
+def is_test_file_path(path: str) -> bool:
+    pure = PurePosixPath(path)
+    if not _PLAIN_REPOSITORY_PATH_RE.match(path) or ".." in pure.parts or "tests" not in pure.parts[:-1]:
+        return False
+    return pure.suffix == ".py" and (pure.stem.startswith("test_") or pure.stem.endswith("_test"))
 
 
 def named_paths(evidence: str | None) -> tuple[tuple[str, ...], tuple[str, ...]]:

@@ -230,6 +230,15 @@ def test_failing_runs_of_two_commits_join_only_with_the_same_kind_and_base() -> 
     assert last_failed_tests(lambda base: base != "later") == FailedTests((A, B))
 
 
+def test_the_newest_failing_commit_is_the_one_named_and_a_repeated_failure_makes_it_the_newest() -> None:
+    _recorded(KIND_LOCAL, "c1", A, base="c1")
+    _recorded(KIND_LOCAL, "c2", B, base="c2")
+    assert last_failed_tests() == FailedTests((B,))
+
+    _recorded(KIND_LOCAL, "c1", A, base="c1")
+    assert last_failed_tests() == FailedTests((A,))
+
+
 def test_a_record_whose_base_is_no_longer_current_names_nothing() -> None:
     _recorded(KIND_LOCAL, "c1", A)
 

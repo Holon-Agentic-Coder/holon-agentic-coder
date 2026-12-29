@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import re
-import statistics
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -13,12 +12,13 @@ from typing import Any
 
 from sandbox_executor import agy_tool_arguments as _agy_args
 from sandbox_executor.agy_event_shapes import collect_agy_event_shapes
+from sandbox_executor.flow_observability_summary import NOT_MEASURED, TOKEN_FIELDS, _as_float, _as_int, _map
+from sandbox_executor.flow_observability_summary import summarise_flow_observability as summarise_flow_observability
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
 from sandbox_executor.turn_streams import TOOL_CALL_ROW, tool_call_fields, tool_fields
 
-NOT_MEASURED, DEFAULT_LOG_RELPATH = "not_measured", Path(".holon") / "observability" / "turns.jsonl"
+DEFAULT_LOG_RELPATH = Path(".holon") / "observability" / "turns.jsonl"
 TOOL_KINDS, TEST_SCOPES = ("read", "search", "edit", "shell", "test_run"), ("targeted", "full_suite")
-_BUCKETS = ("model_wait", "read", "search", "edit", "shell", "test_run", "idle")
 _READ_TOOLS = frozenset({"read", "read_file", "view_file", "cat", "head", "tail", "open_file"})
 _SEARCH_TOOLS = frozenset({"grep", "glob", "find", "search", "ripgrep", "rg", "list_dir", "grep_search"})
 _EDIT_TOOLS = frozenset({"edit", "write", "edit_file", "write_file", "apply_patch", "patch", "file_change"})
@@ -33,6 +33,8 @@ _TEST_CMD_RE = re.compile(
 )
 _TARGETED_RE = re.compile(r"(?:\btest_[\w./-]+\.py\b|::|\btests/[\w./-]+\.py\b|\s-k\s|\s--filter(?:=|\s)|\s-m\s)")
 _WAIT_KEYS = ("model_wait_seconds", "model_duration_seconds", "duration_api_ms", "api_duration_ms", "model_wait_ms")
+_TOKEN_USAGE_ATTRIBUTES = ("input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens")
+_MODEL_USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
 _TOOL_ROW = {"kind": list(TOOL_KINDS), **TOOL_CALL_ROW}
 _TEST_ROW = {"command": "str", "duration_seconds": "float|not_measured", "passed": "bool|not_measured"}
 TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
@@ -44,14 +46,14 @@ TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
         "runner": "Runner or not_measured",
         "model": "Model or not_measured",
         "model_wait_seconds": "float|not_measured",
-        "tokens_in": "int|not_measured",
-        "tokens_out": "int|not_measured",
+        **dict.fromkeys(TOKEN_FIELDS, "int|not_measured"),
         "tool_calls": [_TOOL_ROW],
         "edits": [{"path": "str|not_measured", "lines_changed": "int|not_measured"}],
         "test_runs": [{**_TEST_ROW, "scope": list(TEST_SCOPES)}],
         "idle_seconds": "float|not_measured",
         "wall_seconds": "Engine wall-clock seconds",
     },
+    "optional_fields": {"tokens_by_model": {"<model>": dict.fromkeys(TOKEN_FIELDS, "int|not_measured")}},
 }
 
 
@@ -69,18 +71,6 @@ def classify_tool_kind(tool_name: str, command: str = "") -> str:
 
 def classify_test_scope(command: str) -> str:
     return "targeted" if _TARGETED_RE.search(command) else "full_suite"
-
-
-def _map(val: Any) -> Mapping[str, Any]:
-    return val if isinstance(val, Mapping) else {}
-
-
-def _as_float(val: Any) -> float | None:
-    return float(val) if not isinstance(val, bool) and isinstance(val, (int, float)) and val >= 0 else None
-
-
-def _as_int(val: Any) -> int | None:
-    return val if not isinstance(val, bool) and isinstance(val, int) and val >= 0 else None
 
 
 def _duration(m: Mapping[str, Any]) -> float | None:
@@ -234,6 +224,24 @@ def _split_tool_items(items: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str
     return tool_calls, edits, test_runs
 
 
+def _token_counts(reported: Iterable[Any]) -> dict[str, int | str]:
+    counts = zip(TOKEN_FIELDS, map(_as_int, reported), strict=True)
+    return {field: NOT_MEASURED if count is None else count for field, count in counts}
+
+
+def _token_counts_by_reported_model(
+    events: Sequence[Mapping[str, Any]], row_model: str
+) -> dict[str, dict[str, int | str]]:
+    last_result = next((ev for ev in reversed(events) if ev.get("type") == "result"), {})
+    usages = {m: u for m, u in _map(last_result.get("modelUsage")).items() if isinstance(u, Mapping)}
+    # why: the row's counts cover the whole turn under the model named at its start; only a split says who used them.
+    split = {model: _token_counts(usage.get(key) for key in _MODEL_USAGE_KEYS) for model, usage in usages.items()}
+    if len(split) > 1:
+        return split
+    # why: a lone model without any count would hide the counts that the usage block of the result reports.
+    return {m: counts for m, counts in split.items() if m != row_model and set(counts.values()) != {NOT_MEASURED}}
+
+
 def build_turn_record(
     cfg: Any, result: Any, raw_stdout: str, started_utc: str, *, cmd: Sequence[str] | None = None
 ) -> dict[str, Any]:
@@ -243,15 +251,14 @@ def build_turn_record(
     wall, u = round(max(0.0, float(getattr(result, "elapsed_seconds", 0.0))), 6), getattr(result, "token_usage", None)
     ok = isinstance(model_wait, float) and all(isinstance(tc["duration_seconds"], float) for tc in tool_calls)
     tool_sum = sum(float(tc["duration_seconds"]) for tc in tool_calls) if ok else 0.0
-    in_tok, out_tok = _as_int(getattr(u, "input_tokens", None)), _as_int(getattr(u, "output_tokens", None))
     return {
         "timestamp_utc": started_utc,
         "stage": getattr(cfg, "stage", "turn") or "turn",
         "runner": runner,
         "model": model,
         "model_wait_seconds": model_wait,
-        "tokens_in": in_tok if in_tok is not None else NOT_MEASURED,
-        "tokens_out": out_tok if out_tok is not None else NOT_MEASURED,
+        **_token_counts(getattr(u, attribute, None) for attribute in _TOKEN_USAGE_ATTRIBUTES),
+        **({"tokens_by_model": split} if (split := _token_counts_by_reported_model(events, model)) else {}),
         "tool_calls": tool_calls,
         "edits": edits,
         "test_runs": test_runs,
@@ -279,65 +286,3 @@ def record_turn_observability(
 
 def read_observability_rows(log_path: str | Path) -> list[dict[str, Any]]:
     return _parse_jsonl(p.read_text(encoding="utf-8").splitlines()) if (p := Path(log_path)).is_file() else []
-
-
-def _collect_stage_samples(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, list[float]]:
-    samples: dict[str, list[float]] = {b: [] for b in _BUCKETS}
-    for row in stage_rows:
-        for b, key in (("model_wait", "model_wait_seconds"), ("idle", "idle_seconds")):
-            if (val := _as_float(row.get(key))) is not None:
-                samples[b].append(val)
-        for tc in row.get("tool_calls") or ():
-            m = _map(tc)
-            if (k := m.get("kind")) in samples and (d := _as_float(m.get("duration_seconds"))) is not None:
-                samples[str(k)].append(d)
-    return samples
-
-
-def _summarise_stage(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    wall = round(sum(v for r in stage_rows if (v := _as_float(r.get("wall_seconds"))) is not None), 6)
-    totals = {b: round(sum(vs), 6) for b, vs in _collect_stage_samples(stage_rows).items() if vs}
-    t_in = [v for r in stage_rows if (v := _as_int(r.get("tokens_in"))) is not None]
-    t_out = [v for r in stage_rows if (v := _as_int(r.get("tokens_out"))) is not None]
-    buckets: dict[str, Any] = {b: {"seconds": NOT_MEASURED, "percent": NOT_MEASURED} for b in _BUCKETS}
-    for b, secs in totals.items():
-        buckets[b] = {"seconds": secs, "percent": round(secs / wall * 100.0, 2) if wall > 0 else NOT_MEASURED}
-    return {
-        "turns": len(stage_rows),
-        "wall_seconds": wall,
-        "tokens_in": sum(t_in) if t_in else NOT_MEASURED,
-        "tokens_out": sum(t_out) if t_out else NOT_MEASURED,
-        "buckets": buckets,
-        "largest_bucket": max(totals, key=lambda k: totals[k]) if totals else NOT_MEASURED,
-    }
-
-
-def _cycle_signals(row: Mapping[str, Any]) -> tuple[float, bool, list[Mapping[str, Any]]]:
-    tool_kinds = [_map(tc).get("kind") for tc in (row.get("tool_calls") or ())]
-    test_runs = [tr for tr in (row.get("test_runs") or ()) if isinstance(tr, Mapping)]
-    return _as_float(row.get("wall_seconds")) or 0.0, bool(row.get("edits")) or "edit" in tool_kinds, test_runs
-
-
-def _summarise_cycles(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    durations, first_green, elapsed, c_wall, active, saw_edit = [], None, 0.0, 0.0, False, False
-    for row in rows:
-        wall, has_edit, trs = _cycle_signals(row)
-        elapsed += wall
-        active, c_wall, saw_edit = (True, wall, has_edit) if not active else (True, c_wall + wall, saw_edit or has_edit)
-        if saw_edit and trs:
-            durations.append(round(c_wall, 6))
-            active, c_wall, saw_edit = False, 0.0, False
-        if first_green is None and any(tr.get("passed") is True for tr in trs):
-            first_green = round(elapsed, 6)
-    return {
-        "cycle_count": len(durations),
-        "median_cycle_seconds": round(statistics.median(durations), 6) if durations else NOT_MEASURED,
-        "time_to_first_green_seconds": first_green if first_green is not None else NOT_MEASURED,
-    }
-
-
-def summarise_flow_observability(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    grouped: dict[str, list[Mapping[str, Any]]] = {}
-    for row in (row_list := list(rows)):
-        grouped.setdefault(str(row.get("stage") or "turn"), []).append(row)
-    return {"stages": {s: _summarise_stage(r) for s, r in grouped.items()}, "cycles": _summarise_cycles(row_list)}

@@ -57,6 +57,7 @@ from sandbox_executor.flow.review.streaming_consolidation import (
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
+from sandbox_executor.saved_fix_handover import handover_waits
 
 _FAILED_BUCKETS = ("fail", "cancel")
 
@@ -323,10 +324,10 @@ def _run_streaming_pass(rt: _LoopRuntime, state: _ReviewLoopState, actionable: S
         or not _is_commit(rt.repo_dir, current_sha)
     ):
         return False
-    if streaming_drops._use_single_resolver(rt.context, current_sha):
+    if (saved_fix := handover_waits(rt.repo_dir)) or streaming_drops._use_single_resolver(rt.context, current_sha):
         rt.context.log(
-            f"[Review Loop] Skipping streaming at iteration {state.iteration} after a no-code round; "
-            "running one resolver on the branch."
+            f"[Review Loop] Skipping streaming at iteration {state.iteration} "
+            f"{'for the saved fix' if saved_fix else 'after a no-code round'}; running one resolver on the branch."
         )
         return False
     # why: actionable alone would drop carried findings when carried_rows is recomputed against it below

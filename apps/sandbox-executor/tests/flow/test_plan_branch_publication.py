@@ -6,18 +6,19 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow import stage5
 from sandbox_executor.flow.context import FlowStage, StageResult
+from sandbox_executor.flow.host_flow_records import _split_record
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 
 from tests.flow.test_stage5_target_content import (
     EXECUTION_BRANCH,
     OWN,
+    PART,
     PLAN_BRANCH,
     TAKEN,
     _commit,
     _context,
     _git,
-    _publish_a_part,
     _tree_of_the_plan_after,
 )
 from tests.flow.test_stage5_target_content import repo as repo
@@ -68,14 +69,20 @@ def test_code_only_the_local_plan_branch_holds_is_not_published(repo: Path) -> N
     assert any(moved[:12] in line and HIDDEN in line for line in lines)
 
 
-@pytest.mark.parametrize("joined", [False, True], ids=["taken back", "joined"])
-def test_a_history_that_holds_the_code_is_not_published(repo: Path, joined: bool) -> None:
-    _publish_a_part(repo)
+@pytest.mark.parametrize("split", [False, True], ids=["one flow", "split"])
+@pytest.mark.parametrize(
+    "parents",
+    [(), ("HEAD",), (PLAN_BRANCH, "HEAD")],
+    ids=["at the change", "taken back", "joined"],
+)
+def test_a_history_that_holds_the_code_is_not_published(repo: Path, parents: tuple[str, ...], split: bool) -> None:
+    if split:
+        _split_record(str(repo), PLAN_BRANCH).write([PART])
     _git(repo, "checkout", "-q", "-B", EXECUTION_BRANCH, PLAN_BRANCH)
     _commit(repo, HIDDEN, "hidden\n")
     hidden = _git(repo, "rev-parse", "HEAD")
-    forged = _tree_of_the_plan_after(repo, *([PLAN_BRANCH] if joined else []), hidden)
-    _git(repo, "branch", "-f", PLAN_BRANCH, forged)
+    _git(repo, "branch", "-f", PLAN_BRANCH, _tree_of_the_plan_after(repo, *parents) if parents else hidden)
+    assert _git(repo, "merge-base", "--is-ancestor", hidden, PLAN_BRANCH) == ""
 
     assert _start_stage_3_again(repo) is None
 

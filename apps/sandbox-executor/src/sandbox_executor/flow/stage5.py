@@ -9,8 +9,16 @@ from sandbox_executor.calibration import LEDGER_EXECUTIONS_REL
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _execution_parent_plan_branch, _resolve_branch_ref
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
+from sandbox_executor.flow.host_flow_records import _HostRecordError
 from sandbox_executor.flow.host_remote import HostRemoteError
-from sandbox_executor.flow.stage5_base import _published_base, _run_unforged_git, _target_merge_bases
+from sandbox_executor.flow.stage5_base import (
+    _Comparison,
+    _comparison_of,
+    _held_by_target_branch,
+    _run_unforged_git,
+    _tree_entries,
+    _without_recorded_resolver_edits,
+)
 from sandbox_executor.flow.stage5_ledger import recorded_verdicts
 from sandbox_executor.flow.stages.calibrate_fastpath import _stage5_fastpath_eligibility
 from sandbox_executor.flow.stages.touch_set_guard import (
@@ -106,12 +114,6 @@ def _unforged_runner(repo_dir: str) -> GitRunner:
     return lambda args: _run_unforged_git(repo_dir, args).stdout
 
 
-def _tree_entries(repo_dir: str, ref: str, paths: list[str]) -> dict[str, str]:
-    args = ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", ref, "--", *paths]
-    listed = _run_unforged_git(repo_dir, args).stdout
-    return {path: entry for entry, _tab, path in (line.partition("\t") for line in listed.split("\0") if line)}
-
-
 def _held_by_target(repo_dir: str, bases: list[str], at_head: dict[str, str]) -> set[str]:
     if not at_head:
         return set()
@@ -130,9 +132,10 @@ def _net_paths(repo_dir: str, bases: list[str], head_ref: str) -> set[str]:
     return {path for base in bases for path in net_changed_paths(repo_dir, base, head_ref, git_runner=runner)}
 
 
-def _differing_from_target(context: FlowContext, paths: list[str], base_ref: str, head_ref: str) -> list[str]:
+def _differing_from_target(
+    context: FlowContext, paths: list[str], base_ref: str, bases: list[str], head_ref: str
+) -> list[str]:
     repo_dir = context.target_worktree
-    bases = _target_merge_bases(context, head_ref)
     if not bases:
         context.log("Stage 5: the changed files are not compared with the target branch")
         return paths
@@ -149,10 +152,15 @@ def _differing_from_target(context: FlowContext, paths: list[str], base_ref: str
     return sorted(kept - taken)
 
 
-def _local_base(context: FlowContext, plan_branch: str | None) -> str | None:
-    base_ref = _resolve_branch_ref(context.target_worktree, plan_branch, prefer_remote=False) if plan_branch else None
-    target_branch = str((context.intent_data or {}).get("target_branch") or "main")
-    return base_ref or _resolve_branch_ref(context.target_worktree, target_branch, prefer_remote=False)
+def _changed_files(context: FlowContext, comparison: _Comparison, head_ref: str) -> list[str]:
+    repo_dir, base_ref = context.target_worktree, comparison.plan_base
+    if base_ref is None:
+        differing = sorted(_net_paths(repo_dir, comparison.merge_bases, head_ref))
+        if held := _held_by_target_branch(repo_dir, comparison, differing, head_ref):
+            context.log(f"Stage 5: no change, the target branch holds the same: {', '.join(sorted(held))}")
+        return [path for path in differing if path not in held]
+    changed = changed_paths(repo_dir, base_ref, head_ref, git_runner=_unforged_runner(repo_dir))
+    return _differing_from_target(context, changed, base_ref, comparison.merge_bases, head_ref)
 
 
 def _stage5_diff_files(context: FlowContext) -> tuple[list[str], str | None, str | None]:
@@ -165,15 +173,15 @@ def _stage5_diff_files(context: FlowContext) -> tuple[list[str], str | None, str
         if context.plan_branch
         else _execution_parent_plan_branch(str(context.execution_branch or ""))
     )
+    if not exec_ref:
+        return [], None, "could not resolve exec_ref to inspect the PR diff"
     try:
-        published = _published_base(context, plan_branch, exec_ref) if exec_ref else None
-        base_ref = published or _local_base(context, plan_branch)
-        if not base_ref or not exec_ref:
-            missing = [name for name, ref in (("base_ref", base_ref), ("exec_ref", exec_ref)) if not ref]
-            return [], exec_ref, f"could not resolve {' and '.join(missing)} to inspect the PR diff"
-        changed = changed_paths(repo_dir, base_ref, exec_ref, git_runner=_unforged_runner(repo_dir))
-        return _differing_from_target(context, changed, base_ref, exec_ref), exec_ref, None
-    except HostRemoteError as exc:
+        comparison = _comparison_of(context, plan_branch, exec_ref)
+        if not comparison.plan_base and not comparison.merge_bases:
+            return [], exec_ref, "could not resolve base_ref to inspect the PR diff"
+        changed = _changed_files(context, comparison, exec_ref)
+        return _without_recorded_resolver_edits(context, comparison, changed, exec_ref), exec_ref, None
+    except (HostRemoteError, _HostRecordError) as exc:
         return [], exec_ref, str(exc)
 
 

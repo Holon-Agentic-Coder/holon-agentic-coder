@@ -429,6 +429,159 @@ class TestHeld:
         with store:
             title_of({"name": "a"})
 """
+HELD_IN_AN_OBJECT = """\
+import contextlib
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+import pytest
+
+from src.store import Row, Store, title_of
+from tests.cases import OtherCase
+
+OUTCOMES = [pytest.raises(KeyError)]
+KEY_OF = sorted([], key=lambda row: row["name"])
+
+
+@dataclass
+class Case:
+    given: dict
+    outcome: object
+
+
+class PlainCase:
+    def __init__(self, given, expected):
+        self.given = given
+        self.wanted = expected
+
+
+class Refusing:
+    @pytest.fixture
+    def inherited(self):
+        return pytest.raises(KeyError)
+
+
+@pytest.fixture(name="known_as")
+def _refusal():
+    return pytest.raises(KeyError)
+
+
+@pytest.mark.parametrize("case", [Case({}, pytest.raises(KeyError)), Case({"name": "a"}, contextlib.nullcontext())])
+def test_case_object(case):
+    with Store(case.given) as store:
+        first = store.first()
+    title_of(first)
+    with case.outcome:
+        title_of(case.given)
+
+
+@pytest.mark.parametrize("space", [SimpleNamespace(given={}, refused=pytest.raises(KeyError))])
+def test_name_space(space):
+    with space.refused:
+        title_of(space.given)
+
+
+@pytest.mark.parametrize("plain", [PlainCase({}, pytest.raises(KeyError))])
+def test_plain_case(plain):
+    with plain.wanted:
+        title_of(plain.given)
+
+
+@pytest.mark.parametrize("other", [OtherCase({}, pytest.raises(KeyError))])
+def test_imported_case(other):
+    with other.result:
+        title_of(other.given)
+
+
+@pytest.mark.parametrize(argnames=("given", "by_keyword"), argvalues=[({}, pytest.raises(KeyError))])
+def test_keywords(given, by_keyword):
+    with by_keyword:
+        title_of(given)
+
+
+def _within_positional(row, positional, /):
+    with positional:
+        title_of(row)
+
+
+def _within_default(row, defaulted=pytest.raises(KeyError)):
+    with defaulted:
+        title_of(row)
+
+
+def _within_keyword(row, *, keyword_only=pytest.raises(KeyError)):
+    with keyword_only:
+        title_of(row)
+
+
+def test_helpers():
+    _within_positional({}, pytest.raises(KeyError))
+    _within_default({})
+    _within_keyword({})
+
+
+def test_counted():
+    for number, counted in enumerate(OUTCOMES):
+        with counted:
+            title_of({})
+
+
+def test_named_fixture(known_as):
+    with known_as:
+        title_of({})
+
+
+class TestHeld(Refusing):
+    def setup_method(self):
+        self.held = pytest.raises(KeyError)
+        self.row = {"name": "a"}
+
+    def test_held(self):
+        with self.held:
+            title_of({})
+
+    def test_inherited(self, inherited):
+        with inherited:
+            title_of({})
+
+
+class TestSetUp:
+    def setup_method(self):
+        self.held = Store({"name": "a"})
+
+    def test_held(self):
+        with self.held:
+            row = Row("a")
+        title_of(row)
+
+
+def test_check_in_a_shared_name():
+    ctx = pytest.raises(KeyError)
+    with ctx:
+        title_of({})
+
+
+def test_set_up_in_a_shared_name():
+    ctx = Store({"name": "a"})
+    with ctx:
+        row = Row("b")
+    title_of(row)
+"""
+HELD_IN_AN_OBJECT_AS = [
+    *("case.outcome", "space.refused", "plain.wanted", "other.result", "by_keyword", "positional", "defaulted"),
+    *("keyword_only", "counted", "known_as", "self.held", "inherited", "ctx"),
+]
+REFUSED_BINDINGS_OF_A_HELD_CHECK = [
+    ("        with self.held:", "        self.held = contextlib.nullcontext()\n        with self.held:"),
+    ("    with case.outcome:", "    case.outcome = contextlib.nullcontext()\n    with case.outcome:"),
+    ("    with case.outcome:", "    case = Case(case.given, Store())\n    with case.outcome:"),
+]
+ACCEPTED_NEXT_TO_A_HELD_CHECK: dict[str, Repair] = {
+    "block-of-a-name-that-holds-a-check-elsewhere": ('row = Row("b")', 'row = {"title": "b"}'),
+    "block-of-an-attribute-that-holds-a-check-elsewhere": ('row = Row("a")', 'row = {"title": "a"}'),
+    "block-of-a-field-next-to-a-held-check": ("first = store.first()", "first = store.rows()[0]"),
+    "row-next-to-a-held-check": ('self.row = {"name": "a"}', 'self.row = {"title": "a"}'),
+}
 REPEATED = """\
 from src.store import title_of
 
@@ -450,6 +603,24 @@ def test_each():
     [_check_title(row, row["name"]) for row in rows]
     list(_check_title({"name": name}, name) for name in NAMES)
     {name: _check_title({"name": name}, name) for name in ("c", "d")}
+
+
+def test_named_generators():
+    checks = (_check_title({"name": name}, name) for name in NAMES)
+    list(checks)
+    looped = (_check_title({"name": name}, name) for name in NAMES)
+    for _ in looped:
+        pass
+    titles = (title_of({"name": name}) for name in NAMES)
+    print(list(titles))
+
+
+class TestGenerators:
+    def setup_method(self):
+        self.checks = (_check_title({"name": name}, name) for name in NAMES)
+
+    def test_checks(self):
+        list(self.checks)
 """
 HELD_IN_A_NAME = [
     *("outcome", "expectation", "Store(given), listed as error", "assigned", "ABSENT", "expect_error(KeyError)"),
@@ -481,6 +652,10 @@ REFUSED_IN_A_COMPREHENSION: dict[str, tuple[Repair, str]] = {
     "generator-never-consumed": ((_ONE_CHECK, f"({_ONE_CHECK} for _ in [1])"), CHECK_RULE),
     "generator-no-longer-consumed": (("    list(_check_title", "    (_check_title"), CHECK_RULE),
     "generator-consumed-in-part": (("    list(_check_title", "    any(_check_title"), CHECK_RULE),
+    "named-generator-no-longer-consumed": (("    list(checks)\n", ""), CHECK_RULE),
+    "named-generator-consumed-in-part": (("    list(checks)\n", "    any(checks)\n"), CHECK_RULE),
+    "named-generator-no-longer-looped-over": (("    for _ in looped:\n        pass\n", ""), CHECK_RULE),
+    "generator-attribute-no-longer-consumed": (("        list(self.checks)\n", "        pass\n"), CHECK_RULE),
     "filter-added": (("for row in rows]", "for row in rows if not row]"), CHECK_RULE),
     "rows-emptied": (('rows = [{"name": "a"}, {"name": "b"}]', "rows = []"), CONSTANT_RULE),
     "constant-rows-emptied": (('NAMES = ["a", "b"]', "NAMES = []"), CONSTANT_RULE),
@@ -495,6 +670,25 @@ def test_a_removed_check_that_a_name_holds_is_refused(held: str) -> None:
     repaired = _repaired((f"with {held}:", "with contextlib.nullcontext():"), HELD)
 
     assert CHECK_RULE in {found.rule for found in weakenings(ast.parse(HELD), ast.parse(repaired))}
+
+
+@pytest.mark.parametrize("held", HELD_IN_AN_OBJECT_AS)
+def test_a_removed_check_that_an_object_or_a_parameter_holds_is_refused(held: str) -> None:
+    repaired = _repaired((f"with {held}:", "with contextlib.nullcontext():"), HELD_IN_AN_OBJECT)
+
+    assert CHECK_RULE in {found.rule for found in weakenings(ast.parse(HELD_IN_AN_OBJECT), ast.parse(repaired))}
+
+
+@pytest.mark.parametrize("repair", REFUSED_BINDINGS_OF_A_HELD_CHECK)
+def test_a_held_check_that_is_bound_again_is_refused(repair: Repair) -> None:
+    found = weakenings(ast.parse(HELD_IN_AN_OBJECT), ast.parse(_repaired(repair, HELD_IN_AN_OBJECT)))
+
+    assert CONSTANT_RULE in {weakening.rule for weakening in found}
+
+
+@pytest.mark.parametrize("repair", ACCEPTED_NEXT_TO_A_HELD_CHECK.values(), ids=ACCEPTED_NEXT_TO_A_HELD_CHECK)
+def test_a_set_up_repair_of_a_name_that_holds_a_check_elsewhere_breaks_no_rule(repair: Repair) -> None:
+    assert weakenings(ast.parse(HELD_IN_AN_OBJECT), ast.parse(_repaired(repair, HELD_IN_AN_OBJECT))) == []
 
 
 @pytest.mark.parametrize(("repair", "rule"), REFUSED_OF_A_HELD_CHECK.values(), ids=REFUSED_OF_A_HELD_CHECK)
@@ -516,7 +710,13 @@ def test_a_check_that_a_comprehension_no_longer_runs_is_refused(repair: Repair, 
     assert rule in {weakening.rule for weakening in found}
 
 
-def test_changed_row_data_of_a_comprehension_breaks_no_rule() -> None:
-    repair = ('rows = [{"name": "a"}, {"name": "b"}]', 'rows = [{"title": "a"}, {"title": "b"}]')
-
+@pytest.mark.parametrize(
+    "repair",
+    [
+        ('rows = [{"name": "a"}, {"name": "b"}]', 'rows = [{"title": "a"}, {"title": "b"}]'),
+        ("    print(list(titles))\n", ""),
+    ],
+    ids=["row-data", "generator-without-a-check-no-longer-consumed"],
+)
+def test_a_set_up_repair_next_to_a_comprehension_breaks_no_rule(repair: Repair) -> None:
     assert weakenings(ast.parse(REPEATED), ast.parse(_repaired(repair, REPEATED))) == []

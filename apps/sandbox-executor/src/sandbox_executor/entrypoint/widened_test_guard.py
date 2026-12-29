@@ -5,7 +5,8 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 
 from sandbox_executor.entrypoint.base_snapshot import _merge_base
-from sandbox_executor.entrypoint.check_set_up import check_aliases, is_check, last_name, names_in, with_plain_checks
+from sandbox_executor.entrypoint.check_set_up import check_aliases, last_name, names_in
+from sandbox_executor.entrypoint.contradicting_test_proof import checking_helpers, with_plain_checks
 from sandbox_executor.entrypoint.weakened_test_rules import (
     COLLECTION_NAMES,
     CONSTANT_RULE,
@@ -161,6 +162,8 @@ class _Scopes:
         holder, _, name = read.name.rpartition(".")
         enclosing = (read.scope[:end] for end in range(len(read.scope), -1, -1))
         visible = (scope for scope in enclosing if scope in (read.scope, ()) or scope in self.function_scopes)
+        if holder and read.mode == Mode.EXPECTED:
+            yield read
         for owner in self._classes_from(holder, read.scope) if holder else visible:
             yield Read(owner, name, read.mode)
             if self._binds(owner, name.removesuffix("()")):
@@ -242,17 +245,6 @@ def _definition_counts(tree: ast.Module) -> Counter[str]:
             if name.startswith(("test", "Test")) or any(is_test_definition(node) for node in statements):
                 counts[f"{prefix}{name}"] += len(statements)
     return counts
-
-
-# why: imported helpers are not covered: set-up helpers assert too, so freezing their calls would refuse set-up repairs.
-def checking_helpers(tree: ast.Module) -> frozenset[str]:
-    functions = [node for node in ast.walk(tree) if isinstance(node, FUNCTIONS) and not is_test_definition(node)]
-    parts = [(function.name, list(ast.walk(function))) for function in functions]
-    calls = [(name, {last_name(part.func) for part in inner if isinstance(part, ast.Call)}) for name, inner in parts]
-    helpers = {name for name, inner in parts if any(map(is_check, inner))}
-    while callers := {name for name, called in calls if name not in helpers and called & helpers}:
-        helpers |= callers
-    return frozenset(helpers)
 
 
 def _compared_places(tree: ast.Module, helpers: frozenset[str]) -> Places:

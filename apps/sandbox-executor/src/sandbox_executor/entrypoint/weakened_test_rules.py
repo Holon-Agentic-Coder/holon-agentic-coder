@@ -9,6 +9,7 @@ from enum import StrEnum
 from typing import NamedTuple
 
 from sandbox_executor.entrypoint.check_set_up import (
+    BLOCK_CHECKS,
     SetUp,
     WithoutArguments,
     fixture_cases,
@@ -309,6 +310,8 @@ class _FactReader:
             self._note(Mode.CHECK, scope, [without_inputs(node, self.setups[scope])])
             loops = (inner.iter for inner in ast.walk(node) if isinstance(inner, ast.comprehension))
             self._note(Mode.LOOP, scope, sized(loops, self.functions))
+            if isinstance(node, ast.Call) and last_name(node.func) in BLOCK_CHECKS:
+                self._note(Mode.EXPECTED, scope, node.args[:1])
         elif isinstance(node, ast.Call) and last_name(node.func) in self.helpers:
             elided = WithoutArguments(self.setups[scope])
             given = [elided.visit(copy.deepcopy(part)) for part in _compared_parts(node, self.helpers)]

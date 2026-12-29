@@ -78,23 +78,28 @@ _CODE_NOUN = (
     r"|branch|class|line|statement|step|variable|constant|flag|argument|parameter|middleware|decorator|implementation"
     r"|feature|handler|functionality|config(?:uration)?|component|job|script|worker)"
 )
-_NOUN_FOLLOWS = rf"(?=\s+(?:{_MESSAGE_NOUN}|{_CODE_NOUN}\b|code|status))"
-# why: "and" also opens a clause about the stop, as in "and daily jobs are paused", so it joins only a complete limit.
+_NOUN_FOLLOWS = (
+    rf"(?=[\s_-]+(?!jobs\b)(?:{_MESSAGE_NOUN}|{_CODE_NOUN}|alert|block|code|condition|failure|handling|header|logic"
+    r"|metric|state|status|telemetry|warning)(?:e?s)?(?![^\W_]))"
+)
+# why: "and" also opens a clause about the stop, as in "and 450 steps were skipped", so a loose word needs a noun there.
 _FURTHER_LIMIT_WORDS = (
-    r"(?:ed|s|ing)?(?:(?:[\s_:-]+(?:too\s+many|requests?|quota|rate|usage|limit(?:s|ed)?|insufficient|exceeded|reached"
-    rf"|exhausted|hit|http\s+[45]\d\d|(?<!:\s)429{_NOUN_FOLLOWS})|(?:\s*/\s*|\s+(?:and|or|and/or)\s+)(?:(?:rate|usage"
-    r"|session|daily|weekly|spend(?:ing)?|billing(?:\s+hard)?)[\s_-]limits?|quota[\s_](?:exceeded|exhausted|limit)"
-    rf"|(?:quota|too\s+many\s+requests|[45](?:\d\d|xx)){_NOUN_FOLLOWS}|(?:http\s+|(?<=\d\d\d\sand\s)|(?<=\d\d\d\sor\s)"
-    r"|(?<=\d\d\d/))[45](?:\d\d|xx)(?!\s+(?:jobs|requests?)\b)))(?![^\W_]))*"
+    r"(?:ed|s|ing)?(?:(?:[\s_:-]+(?:too\s+many|requests?|quota|rate|usage|limit(?:s|ed)?|insufficient"
+    r"|exceeded|reached|exhausted|hit|http\s+[45]\d\d)|(?:\s*/\s*|\s+(?:and|or|and/or)\s+)(?:(?:rate|usage|request"
+    r"|session|daily|weekly|spend(?:ing)?|billing(?:\s+hard)?)[\s_-]limit(?:s|ed|ing)?|quota[\s_](?:exceeded|exhausted"
+    r"|limit)|insufficient[\s_-]quota|(?:quota|too\s+many\s+requests|exceeded|exhausted|hit|reached|rate|usage"
+    rf"|spend(?:ing)?|(?:session|daily|weekly)(?!\s+(?:job|metric|script|state|step|telemetry|worker))){_NOUN_FOLLOWS}"
+    r"|(?:http\s+|(?<=\d\d\d\sand\s)|(?<=\d\d\d\sor\s)|(?<=\d\d\d/))[45](?:\d\d|xx)(?!\s+(?:jobs|requests?)\b))"
+    r"|(?:[\s_:-]+|\s*/\s*|\s+(?:and|or|and/or)\s+)(?:http|429|50[1-4]|[45](?:xx|\d\d(?!\s+(?:case|class|component"
+    rf"|flow|function|job|line|method|module|scenario|script|statement|step|worker)e?s\b))){_NOUN_FOLLOWS})(?![^\W_]))*"
 )
 _DETERMINER = r"(?:an?|the|this|that|its|our)"
-_PLACE = (
-    r"\s+(?:(?:raised|returned|thrown)\s+by|at|during|each|every|for|from|in(?:side)?|of|on|per|through|to|via|with"
-    rf"(?:in|out)?)(?:\s+{_DETERMINER})?+(?:\s+(?!(?:ends|expires|lasts|please|resets|you)\b)[\w./:-]*\w"
-    rf"(?:\(\))?){{0,3}}?(?=\s)"
-)
 _ASIDE = r"\s*\((?:[^()\n]|\(\)){1,120}\)"
-_INSERTS = rf"(?:{_PLACE}|{_ASIDE}){{1,3}}?"
+_INSERTS = (
+    r"(?:\s+(?:(?:raised|returned|thrown)\s+by|at|during"
+    rf"|each|every|for|from|in(?:side)?|of|on|per|through|to|via|with(?:in|out)?)(?:\s+{_DETERMINER})?+(?:\s+(?!(?:ends"
+    rf"|expires|lasts|please|resets|you)\b)[\w./:-]*\w(?:\(\))?){{0,3}}?(?=\s)|{_ASIDE}){{1,3}}?"
+)
 _PASSIVE_LEAD = r"(?:\s+(?:be|been|being|not|never|always|also|still|now|often|[a-z]+ly)){0,3}\s+"
 _ADVERB = r"\s+(?:(?:never|always|still|also|now|often|sometimes|only|just|then|[a-z]+ly)\s+)?"
 _NEGATION = r"(?:n['\u2019]?t)?"
@@ -205,33 +210,28 @@ _IN_FORCE = (
     r"|enforced|extended(?:\s+to)?|imposed|valid|in\s+(?:effect|force|place))"
 )
 # why: a second clause behind "and" or "but" tells what our code did with the message.
-_NO_CLAUSE_ABOUT_OUR_CODE = (
-    r"(?!(?:[^.;:!?]|\.(?=\w))*?\b(?:but\s+(?!(?:can|may|please|re?try|should|will|you|your)\b)|and\s+(?:(?:are|has"
-    r"|have|is|never|not|then|was|we|were)\b|(?:(?:an?|its|our|the)\s+)?(?!(?:access|account|limit|quota|requests?)\b)["
-    rf"a-z]+\s+(?:is|was|[a-z]+(?:ed|(?<!s)s))\b|[a-z]+ed(?:{_END_OF_STATEMENT}|\s+(?:again|as|by|in|on|to|twice)\b))))"
-)
 _ARRIVAL_CONTINUATION = (
-    rf"{_NO_CLAUSE_ABOUT_OUR_CODE}(?:\s+[a-z]+ly)?(?:{_END_OF_STATEMENT}"
-    rf"|\s+(?:{_WHEN}|again\b|\d+\s+times\b|(?:after|and|at|because|but|by|due\s+to|for|from"
+    r"(?!(?:[^.;:!?]|\.(?=\w))*?\b(?:but\s+(?!(?:can|may|please|re?try|should|will|your?)\b)|and\s+(?:(?:are|has|have"
+    r"|is|never|not|then|was|we|were)\b|(?:(?:an?|its|our|the)\s+)?(?!(?:access|account|limit|quota|requests?)\b)[a-z]+"
+    rf"\s+[a-z]+(?:ed|(?<!s)s)\b|[a-z]+ed(?:{_END_OF_STATEMENT}|\s+(?:again|as|by|in|on|to|twice)\b))))(?:\s+[a-z]+ly)?"
+    rf"(?:{_END_OF_STATEMENT}|\s+(?:{_WHEN}|again\b|\d+\s+times\b|(?:after|and|at|because|but|by|due\s+to|for|from"
     r"|since|via|when|while|with)\s|(?:during|in|on)\s+(?:(?:the\s+(?:current|last|past|same)|this|your)\b|[a-z]+://)))"
 )
 _IN_FORCE_NOW = rf"{_IN_FORCE}(?:{_END_OF_STATEMENT}|\s+and\s+(?:will\s+)?(?:end|expire|reset)s?\b)"
-# why: behind an auxiliary these say when the limit ends or that it has struck, which a message states about itself.
-_STATED_COURSE = (
-    rf"(?:{_PRESENT_COURSE}\s+(?:{_END}|remain|stay|continue|persist|retr(?:y|ied|yable)|tried|allowed|attempted"
-    rf"|available|permitted|possible|resumed?|scheduled|start(?:ed)?)(?:\s+again)?|{_IN_FORCE})\s+{_WHEN}|(?:(?:will"
-    rf"|wo){_NEGATION}{_COURSE_ADVERBS}|{_PRESENT_COURSE}(?<=\sto))\s+{_END}{_RESET_CONTINUATION}|(?:is|are|was|were"
-    rf"|has|have|had){_COURSE_ADVERBS}\s+(?:occurred|received)\b{_ARRIVAL_CONTINUATION}|{_IN_FORCE_NOW}"
-)
 _STATED_CODE = (
     rf"(?:is|was)\s+\d{{3,}}\b(?!\s+lines)|(?:{_AUXILIARY}{_COURSE_ADVERBS}\s+(?:detected|encountered|included|occurred"
     rf"|raised|received|reported|returned|sent|set(?:\s+to\s+\d+)?)|appears|comes|occurs|persists|remains)"
     rf"{_ARRIVAL_CONTINUATION}|(?:applies\s+to|denotes|indicates|means|says|signals|stands\s+for)\s+"
     r"(?!(?:no|some)thing\b)\w"
 )
+# why: behind an auxiliary these say when the limit ends or that it has struck, which a message states about itself.
 _STATED_BY_A_MESSAGE = (
     rf"ends?\s+{_SOON_OR_WHEN}|[a-z]+\s+(?:(?:per|until)\b"
-    rf"|(?:at|in|on|after|for|within)\s+{_STATED_TIME}|{_NUMBER}\s*(?:{_PERIOD}|(?:[ap]\.?m|per)\b))|{_STATED_COURSE}"
+    rf"|(?:at|in|on|after|for|within)\s+{_STATED_TIME}|{_NUMBER}\s*(?:{_PERIOD}|(?:[ap]\.?m|per)\b))"
+    rf"|(?:{_PRESENT_COURSE}\s+(?:{_END}|remain|stay|continue|persist|retr(?:y|ied|yable)|tried|allowed|attempted"
+    rf"|available|permitted|possible|resumed?|scheduled|start(?:ed)?)(?:\s+again)?|{_IN_FORCE})\s+{_WHEN}|(?:(?:will"
+    rf"|wo){_NEGATION}{_COURSE_ADVERBS}|{_PRESENT_COURSE}(?<=\sto))\s+{_END}{_RESET_CONTINUATION}|(?:is|are|was|were"
+    rf"|has|have|had){_COURSE_ADVERBS}\s+(?:occurred|received)\b{_ARRIVAL_CONTINUATION}|{_IN_FORCE_NOW}"
 )
 # why: a block is the limit itself, so it can be removed or set, while a retry or a counter is removed from our code.
 _STATED_BY_A_BLOCK = (
@@ -244,7 +244,7 @@ _STATEMENT_OF_A_LIMIT_RES = {
     for noun, stated in (("code", _STATED_CODE), ("message", _STATED_BY_A_MESSAGE), ("block", _STATED_BY_A_BLOCK))
 }
 # why: behind a status number or the word error the code is the provider's own, so only a word about code decides there.
-_SINGULAR_CODE = r"(?<!429[\s_-])(?<!error[\s_-])(?<!response[\s_-])(?P<code>code)"
+_SINGULAR_CODE = r"(?<!\b[45]\d\d[\s_-])(?<!\d\d\d\sstatus\s)(?<!error[\s_-])(?<!response[\s_-])(?P<code>code)"
 # why: a bare participle such as "disabled" may state the limit, and so may "received" behind the noun for a message.
 _PAST = (
     r"(?:(?!(?:activated|applied|blocked|closed|denied|detected|disabled|encountered|enforced|exceeded|exhausted"
@@ -288,11 +288,13 @@ _SENT_BY_A_NAMED_SENDER = (
     rf"|an?\s+(?:factor|quarter|half)\b|a\s+third\b(?![\s-]+party)|a\s+few\s+{_PERIOD}"
     rf"|[a-z]+ing(?:{_END_OF_STATEMENT}|\s+(?:\d|{_FUNCTION_WORD}|(?:again|all|less|more|them|too|[a-z]+ly)\b)))\w"
 )
-# why: a sentence about a limit goes on with a noun for code and its verb, or names who sent the requests.
+# why: a sentence about a limit names our code or who sent the requests; a block on a client is the provider's own.
 _SENTENCE_ABOUT_A_LIMIT_RE = re.compile(
-    rf"(?i:{_FURTHER_LIMIT_WORDS}(?:(?:(?:{_ASIDE})?\s+|[_-]){_WORDS_BEFORE_A_NOUN}(?:(?:{_MESSAGE_NOUN}|block"
-    rf"|condition)s?(?:{_ASIDE})?(?=\s+{_BESIDE_OUR_CODE}){_INSERTS}{_ADVERB}{_IN_FORCE_NOW}|{_NOUN_AND_ITS_VERB}"
-    rf"|{_REPORTED_AND_ITS_VERB}|{_ANY_NOUN_AND_A_WORD_ABOUT_CODE})|{_SENT_BY_A_NAMED_SENDER}))"
+    rf"(?i:{_FURTHER_LIMIT_WORDS}(?:(?:(?:{_ASIDE})?\s+|[_-]){_WORDS_BEFORE_A_NOUN}(?:(?:(?:backoff|fallback)s?"
+    rf"(?:{_ASIDE})?(?=\s+(?:(?:for|of)\s+(?:[a-z]+\s+){{0,4}}?{_OUR_CODE}|{_BESIDE_OUR_CODE}))|(?:error|block"
+    rf"|condition)s?(?:{_ASIDE})?(?=\s+(?!on\b){_BESIDE_OUR_CODE})){_INSERTS}{_ADVERB}{_IN_FORCE_NOW}|(?:response|event"
+    rf"|exception|counter|retry|retries)s?(?:{_INSERTS})??{_ADVERB}{_IN_FORCE}{_END_OF_STATEMENT}(?!\W*{_STATED_RESET})"
+    rf"|{_NOUN_AND_ITS_VERB}|{_REPORTED_AND_ITS_VERB}|{_ANY_NOUN_AND_A_WORD_ABOUT_CODE})|{_SENT_BY_A_NAMED_SENDER}))"
 )
 
 
@@ -305,8 +307,7 @@ def _without_failed_work(label: re.Match[str]) -> str:
 
 
 def opens_like_a_provider_message(lead_in: str) -> bool:
-    opening = _APOSTROPHE_RE.sub("", _PARENTHESES_RE.sub(" ", lead_in))
-    words = re.findall(r"[a-z0-9]+", opening.lower())
+    words = re.findall(r"[a-z0-9]+", _APOSTROPHE_RE.sub("", _PARENTHESES_RE.sub(" ", lead_in)).lower())
     return all(map(_REPLY_LEAD_WORD_RE.fullmatch, words))
 
 

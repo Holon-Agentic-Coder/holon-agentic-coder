@@ -8,12 +8,14 @@ import re
 import stat
 import subprocess
 import tempfile
-from collections.abc import Collection, Generator, Iterable
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor.flow.host_remote import HostRemoteError
 from sandbox_executor.flow.target_sync_result import SyncResult
 from sandbox_executor.flow.trusted_widenings import (
     _DIR_MODE,
@@ -37,6 +39,8 @@ _UNREPLACED = ("--no-replace-objects", "-c", "advice.graftFileDeprecated=false",
 _STORED_HISTORY: dict[str, str] = {"GIT_GRAFT_FILE": os.devnull, "GIT_SHALLOW_FILE": os.devnull}
 _COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _COMMANDS_LISTING_CHANGES = ("diff", "diff-tree", "log")
+# why: the system limits the length of a command line, and a shallow file can list any number of commits
+_COMMITS_PER_COMMAND = 1000
 
 
 class _HostRecordError(RuntimeError):
@@ -154,35 +158,52 @@ def _stored_parents(worktree: str, commit: str) -> list[str]:
 def _shallow_commits(repo_dir: str) -> list[str]:
     located = run_git(["rev-parse", "--path-format=absolute", "--git-path", "shallow"], cwd=repo_dir, check=False)
     shallow_file = Path(located.stdout.strip())
-    if located.returncode != 0 or not shallow_file.is_file():
+    try:
+        listed = shallow_file.read_text(encoding="utf-8", errors="replace") if shallow_file.is_file() else ""
+    except OSError:
         return []
-    lines = shallow_file.read_text(encoding="utf-8", errors="replace").splitlines()
-    return [line for line in lines if _COMMIT_ID.fullmatch(line)]
+    return [line for line in listed.splitlines() if _COMMIT_ID.fullmatch(line)]
 
 
-def _existing_commits(repo_dir: str, commits: Collection[str]) -> dict[str, list[str]]:
-    args = [*_UNREPLACED, "rev-list", "--no-walk", "--ignore-missing", "--parents", *commits]
-    listed = run_git(args, cwd=repo_dir, check=False, env={**os.environ, **_STORED_HISTORY})
-    # why: a damaged object ends the listing early, and the commits after it must not count as absent
-    if listed.returncode != 0:
-        return {commit: [] for commit in commits}
-    return {commit: parents for commit, *parents in (line.split() for line in listed.stdout.splitlines())}
+def _existing_commits(repo_dir: str, commits: Iterable[str]) -> dict[str, list[str]]:
+    existing: dict[str, list[str]] = {}
+    for batch in batched(commits, _COMMITS_PER_COMMAND, strict=False):
+        args = [*_UNREPLACED, "rev-list", "--no-walk", "--ignore-missing", "--parents", *batch]
+        listed = run_git(args, cwd=repo_dir, check=False, env={**os.environ, **_STORED_HISTORY})
+        # why: a damaged object ends the listing early, and the commits after it must not count as absent
+        if listed.returncode != 0:
+            existing |= {commit: [] for commit in batch}
+        else:
+            existing |= {commit: parents for commit, *parents in map(str.split, listed.stdout.splitlines())}
+    return existing
+
+
+@dataclass(frozen=True)
+class _CutParents:
+    present: list[str]
+    absent: list[str]
+
+
+def _cut_commits(repo_dir: str) -> dict[str, _CutParents]:
+    stored = _existing_commits(repo_dir, _shallow_commits(repo_dir))
+    existing = _existing_commits(repo_dir, {parent for parents in stored.values() for parent in parents})
+    cuts = {
+        commit: _CutParents([p for p in parents if p in existing], [p for p in parents if p not in existing])
+        for commit, parents in stored.items()
+    }
+    return {commit: cut for commit, cut in cuts.items() if cut.absent}
 
 
 @contextmanager
 def _stored_history(repo_dir: str) -> Generator[dict[str, str]]:
-    shallow = _shallow_commits(repo_dir)
-    stored = _existing_commits(repo_dir, shallow) if shallow else {}
-    linked = {parent for parents in stored.values() for parent in parents}
-    absent = linked - _existing_commits(repo_dir, linked).keys() if linked else set()
-    cut = {commit: parents for commit, parents in stored.items() if absent.intersection(parents)}
-    if not cut:
+    cuts = _cut_commits(repo_dir)
+    if not cuts:
         yield _STORED_HISTORY
         return
     # why: git fails on the parents a shallow clone lacks, and a shallow entry would hide the present ones as well
     with tempfile.NamedTemporaryFile("w", encoding="utf-8") as grafts:
-        for commit, parents in cut.items():
-            print(commit, *(parent for parent in parents if parent not in absent), file=grafts)
+        for commit, cut in cuts.items():
+            print(commit, *cut.present, file=grafts)
         grafts.flush()
         yield {**_STORED_HISTORY, "GIT_GRAFT_FILE": grafts.name}
 
@@ -194,6 +215,41 @@ def _run_unforged_git(repo_dir: str, args: list[str], check: bool = True) -> sub
     with _stored_history(repo_dir) as history:
         unforged = {**os.environ, **history, "GIT_LITERAL_PATHSPECS": "1"}
         return run_git([*_UNREPLACED, command, *all_gitlinks, *rest], cwd=repo_dir, check=check, env=unforged)
+
+
+def _absent_parents(repo_dir: str, tips: list[str]) -> set[str]:
+    cuts = _cut_commits(repo_dir)
+    if not cuts:
+        return set()
+    walked = _run_unforged_git(repo_dir, ["rev-list", *tips, "--"], check=False)
+    reached = cuts.keys() & walked.stdout.split() if walked.returncode == 0 else cuts.keys()
+    return {parent for commit in reached for parent in cuts[commit].absent}
+
+
+def _fetch_from_origin(repo_dir: str, commits: Iterable[str]) -> str:
+    try:
+        for batch in batched(commits, _COMMITS_PER_COMMAND, strict=False):
+            fetched = run_git(["fetch", "--no-tags", "--", "origin", *batch], cwd=repo_dir, check=False, timeout=300)
+            if fetched.returncode != 0:
+                return (fetched.stderr or "").strip()
+    except TimeoutError as exc:
+        return str(exc)
+    return ""
+
+
+def _restore_cut_history(repo_dir: str, subject: str, tips: list[str]) -> None:
+    requested: set[str] = set()
+    failure = ""
+    # why: a shallow file and a deleted commit are agent-writable, and a cut can hide a change or forge a merge base
+    while absent := _absent_parents(repo_dir, tips):
+        if refused := sorted(absent & requested):
+            detail = (
+                f"the worktree lacks {len(refused)} commit(s) of the history, the first is {refused[0]}, and they "
+                f"cannot be fetched, so its changed files cannot be told: {failure or 'origin did not send them'}"
+            )
+            raise HostRemoteError("fetch", subject, "origin", detail)
+        failure = _fetch_from_origin(repo_dir, sorted(absent))
+        requested |= absent
 
 
 @contextmanager
@@ -248,6 +304,7 @@ def _common_base(scratch: str, merge_bases: list[str]) -> tuple[str, set[str]] |
 def _confirmed_conflicts(worktree: str, merge_commit: str, parents: list[str], resolved: set[str]) -> set[str]:
     if not resolved:
         return set()
+    _restore_cut_history(worktree, merge_commit, parents)
     # why: the index of the worktree is agent-writable, so an unmerged entry in it does not prove a conflict
     with _scratch_repository(worktree) as scratch:
         # why: attributes of the target branch can cause or hide a conflict, and git before 2.41 cannot read them here
@@ -272,6 +329,6 @@ def _record_resolved_merge(worktree: str, result: SyncResult) -> None:
         confirmed = _confirmed_conflicts(worktree, result.head_after, parents, resolved)
         if listed := sorted(confirmed | set(result.resolver_test_edits)):
             _merge_record(worktree, result.head_after).write(listed)
-    except (_HostRecordError, GitCommandError, OSError) as exc:
-        reason = str(exc) if isinstance(exc, _HostRecordError) else _cause(exc)
+    except (_HostRecordError, HostRemoteError, GitCommandError, OSError) as exc:
+        reason = str(exc) if isinstance(exc, (_HostRecordError, HostRemoteError)) else _cause(exc)
         _logger.warning("The files resolved in merge commit %s count as edits: %s", result.head_after, reason)

@@ -11,6 +11,7 @@ from sandbox_executor.flow.host_flow_records import (
     _HostRecordError,
     _merge_record,
     _renames_between,
+    _restore_cut_history,
     _run_unforged_git,
     _scratch_repository,
     _split_record,
@@ -168,20 +169,24 @@ def _comparison_without_target(
     return _Comparison(merge_bases=_common_commits(context.target_worktree, head_ref, published, plan_branch))
 
 
+def _restore_compared_history(repo_dir: str, branch: str, head_ref: str, reads: list[_OriginRead]) -> None:
+    if published := [read.tip for read in reads if read.tip]:
+        _restore_cut_history(repo_dir, branch, [head_ref, *published])
+
+
 def _comparison_by_records(
     context: FlowContext, plan_branch: str | None, head_ref: str, target_branch: str
 ) -> _Comparison:
     repo_dir = context.target_worktree
     has_parts = plan_branch is not None and _is_recorded_split_or_part(repo_dir, plan_branch, target_branch)
     target = _read_target(context, target_branch)
-    reads = [target]
-    if plan_branch and (has_parts or not target.tip):
-        plan = _read_plan(context, plan_branch)
-        reads.append(plan)
-        if has_parts and plan.tip:
-            _common_commits(repo_dir, head_ref, plan.tip, plan_branch)
-            merge_bases = _merge_bases(repo_dir, head_ref, target.tip) if target.tip else []
-            return _Comparison(plan.tip, merge_bases, target.tip)
+    plan = _read_plan(context, plan_branch) if plan_branch and (has_parts or not target.tip) else None
+    reads = [target, plan] if plan else [target]
+    _restore_compared_history(repo_dir, plan_branch or target_branch, head_ref, reads)
+    if plan_branch and has_parts and plan and plan.tip:
+        _common_commits(repo_dir, head_ref, plan.tip, plan_branch)
+        merge_bases = _merge_bases(repo_dir, head_ref, target.tip) if target.tip else []
+        return _Comparison(plan.tip, merge_bases, target.tip)
     if target.tip:
         merge_bases = _common_commits(repo_dir, head_ref, target.tip, target_branch)
         return _Comparison(None, merge_bases, target.tip)

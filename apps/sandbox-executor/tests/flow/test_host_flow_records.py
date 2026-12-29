@@ -27,6 +27,7 @@ from sandbox_executor.flow.host_flow_records import (
     _HostRecord,
     _HostRecordError,
     _merge_record,
+    _record_resolved_merge,
     _split_record,
     _stored_parents,
 )
@@ -42,13 +43,14 @@ from tests.flow.test_stage5_host_records import (
     HIDDEN,
     RESOLVED_TEST,
     _advance_target,
+    _merge_record_file,
     _move_head_to,
     _named_files,
     _no_start,
     _plain_commit,
     _sync_request,
 )
-from tests.flow.test_stage5_target_content import EXECUTION_BRANCH, OWN, PART, PLAN_BRANCH, _commit, _context
+from tests.flow.test_stage5_target_content import EXECUTION_BRANCH, OWN, PART, PLAN_BRANCH, TAKEN, _commit, _context
 from tests.flow.test_stage5_target_content import repo as repo
 from tests.flow.test_target_sync import (
     BASE_FILES,
@@ -601,3 +603,132 @@ def test_a_damaged_parent_does_not_let_a_shallow_file_hide_the_other_one(repo: P
     (repo / ".git" / "shallow").write_text(f"{head}\n")
 
     assert _stored_parents(str(repo), head) == [present, damaged]
+
+
+def _cut_off(repo: Path, absent: str, *children: str) -> None:
+    (repo / ".git" / "objects" / absent[:2] / absent[2:]).unlink()
+    (repo / ".git" / "shallow").write_text("".join(f"{child}\n" for child in children))
+
+
+def _recorded_merge_after_a_flow_commit(repo: Path) -> tuple[str, str]:
+    _advance_target(repo, **CONFLICTING)
+    _commit(repo, RESOLVED_TEST, "of the flow\n")
+    absent = _git(repo, "rev-parse", "HEAD")
+    merge_commit = sync_with_target(_sync_request(repo)).head_after
+    assert RESOLVED_TEST in (_merge_record(str(repo), merge_commit).read() or ())
+    return absent, merge_commit
+
+
+def _merge_of_an_older_target_after_a_flow_commit(repo: Path) -> tuple[str, str]:
+    _move_head_to(repo, "main", "main")
+    _commit(repo, OWN, "own\n")
+    absent = _git(repo, "rev-parse", "HEAD")
+    (repo / TAKEN).write_text("middle\n")
+    _git(repo, "add", "--", TAKEN)
+    _move_head_to(repo, _git(repo, "write-tree"), absent, "main~1")
+    return absent, _git(repo, "rev-parse", "HEAD")
+
+
+CUT_FLOWS = {
+    "a recorded merge": (_recorded_merge_after_a_flow_commit, RESOLVED_TEST),
+    "a merge of an older target": (_merge_of_an_older_target_after_a_flow_commit, TAKEN),
+}
+
+
+@pytest.mark.parametrize("published", [True, False], ids=["origin has the commit", "origin lacks the commit"])
+@pytest.mark.parametrize("flow", ["one flow", "split"])
+@pytest.mark.parametrize(("history", "named"), CUT_FLOWS.values(), ids=CUT_FLOWS.keys())
+def test_a_flow_commit_cut_off_by_a_shallow_file_hides_no_change(
+    repo: Path, history: Callable[[Path], tuple[str, str]], named: str, flow: str, published: bool
+) -> None:
+    absent, child = history(repo)
+    _git(repo, "push", "-q", "--force", "origin", f"{child}:refs/heads/{EXECUTION_BRANCH}")
+    if not published:
+        _git(repo.parent / "origin.git", "update-ref", "-d", f"refs/heads/{EXECUTION_BRANCH}")
+        (repo.parent / "origin.git" / "objects" / absent[:2] / absent[2:]).unlink()
+    _cut_off(repo, absent, child)
+    context = _context(repo, scope=[OWN])
+    if flow == "split":
+        _split_record(str(repo), PLAN_BRANCH).write([PART])
+
+    readiness = stage5._check_stage5_readiness(context)
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (named,) if published else ())
+    if not published:
+        assert absent in str(readiness.detail) and "cannot be fetched" in str(readiness.detail)
+
+
+def _flow_that_merged_the_child(repo: Path) -> tuple[str, str, list[str]]:
+    _git(repo, "checkout", "-q", "main")
+    older = _git(repo, "rev-parse", "HEAD")
+    _commit(repo, TAKEN, "middle\n")
+    absent = _git(repo, "rev-parse", "HEAD")
+    _move_head_to(repo, "HEAD", absent, "main~2")
+    child = _git(repo, "rev-parse", "HEAD")
+    _move_head_to(repo, "HEAD", older, child)
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _git(repo, "merge", "-q", "--no-ff", "--no-edit", child)
+    return absent, child, [child, older]
+
+
+def _flow_from_before_the_absent_commit(repo: Path) -> tuple[str, str, list[str]]:
+    _git(repo, "checkout", "-q", "main")
+    older = _git(repo, "rev-parse", "HEAD")
+    _commit(repo, TAKEN, "newer\n")
+    _git(repo, "branch", "-f", EXECUTION_BRANCH, "HEAD")
+    _commit(repo, "src/absent.py", "absent\n")
+    absent = _git(repo, "rev-parse", "HEAD")
+    _commit(repo, "src/child.py", "child\n")
+    child = _git(repo, "rev-parse", "HEAD")
+    _move_head_to(repo, "HEAD", older, child)
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    return absent, child, [older]
+
+
+@pytest.mark.parametrize(
+    "history",
+    [_flow_that_merged_the_child, _flow_from_before_the_absent_commit],
+    ids=["a second merge base", "only an older merge base"],
+)
+def test_a_target_commit_cut_off_by_a_shallow_file_makes_no_older_merge_base(
+    repo: Path, history: Callable[[Path], tuple[str, str, list[str]]]
+) -> None:
+    absent, child, cut_bases = history(repo)
+    _commit(repo, TAKEN, "new\n")
+    _git(repo, "push", "-q", "origin", "main")
+    _cut_off(repo, absent, child)
+    assert sorted(_git(repo, "merge-base", "--all", "HEAD", "main").split()) == sorted(cut_bases)
+
+    assert _named_files(repo) == (False, (TAKEN,))
+
+
+def test_a_history_that_stays_cut_confirms_no_resolved_file(repo: Path, caplog: pytest.LogCaptureFixture) -> None:
+    earlier_merge = _git(repo, "rev-parse", "HEAD")
+    _advance_target(repo, **CONFLICTING)
+    result = sync_with_target(_sync_request(repo))
+    _merge_record_file(repo, result.head_after).unlink()
+    absent = _git(repo, "rev-parse", "main~2")
+    _cut_off(repo, absent, earlier_merge, _git(repo, "rev-parse", "main~1"))
+    (repo.parent / "origin.git" / "objects" / absent[:2] / absent[2:]).unlink()
+
+    _record_resolved_merge(str(repo), result)
+
+    assert _merge_record(str(repo), result.head_after).read() is None
+    assert any(absent in line and "count as edits" in line for line in caplog.messages)
+
+
+def _unreadable(shallow: Path) -> None:
+    shallow.write_text("")
+    shallow.chmod(0)
+
+
+def _longer_than_a_command_line(shallow: Path) -> None:
+    shallow.write_text("".join(f"{number:040x}\n" for number in range(1, 60_000)))
+
+
+@pytest.mark.parametrize("listing", [_unreadable, _longer_than_a_command_line])
+def test_a_shallow_file_that_is_no_help_does_not_end_the_check(repo: Path, listing: Callable[[Path], None]) -> None:
+    _plain_commit(repo)
+    listing(repo / ".git" / "shallow")
+
+    assert _named_files(repo) == (False, (HIDDEN,))

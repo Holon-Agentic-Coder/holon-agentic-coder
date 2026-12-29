@@ -3,8 +3,12 @@ from __future__ import annotations
 import contextlib
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+import shlex
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, TypeGuard
+
+from sandbox_executor.redaction import is_secret_env_name
+from sandbox_executor.review_scoped_guard import judge_scoped_turn
 
 COMMAND_KEYS = ("command", "cmd", "CommandLine", "command_line")
 FILE_KEYS = ("path", "Path", "file_path", "target_file", "TargetFile", "AbsolutePath", "filename")
@@ -14,11 +18,18 @@ _NESTED_ENVELOPES = ("tool_info", "function", "tool_call", "call")
 _CONVERSATION_KEY = "conversation_id"
 _EMPTY_CONTAINER_TEXTS = frozenset({"", "{}", "[]", "null", '""'})
 QUOTED = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:(?!\\").)*\\")"""
+# why: a comment is a part of its own, because an apostrophe in it pairs with nothing; the brackets of an array hold a
+# why: value (`API_KEY=(...)`), so they do not end the command.
+_COMMAND_PART = re.compile(
+    r"""(?s)(?<![^\s;&|()])#[^\n]*|(?=[^\s#])(?:=\([^()]*\)|'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\n;&|()<>'"\\])+(?<!\s)"""
+)
 # why: a comment line is skipped, because a quote in it (`# 5" wide`) pairs with nothing in the commands after it.
 _QUOTE_TOKEN = rf"""(?<!\S)#[^\n]*\n|{QUOTED}|(\\?["'])|\\."""
 _PROSE_APOSTROPHE = r"""(?<![^\s"(])[A-Za-z]+'(?!\S*')[A-Za-z]*"""
 # why: an apostrophe in a word of prose (`don't`) can be text or an opening quote, so each word is read both ways.
 _QUOTE_READINGS = (re.compile(rf"(?s){_QUOTE_TOKEN}"), re.compile(rf"(?s){_PROSE_APOSTROPHE}|{_QUOTE_TOKEN}"))
+_VALUE_REST = re.compile(r"[^\s;&|]*")
+_KEY_NAME = re.compile(r"""(?<![\w-])([\w-]++)["']?(?=\s*[:=])""")
 _METADATA_KEYS = frozenset(
     {
         "event",
@@ -131,6 +142,31 @@ def closing_quote(words: Sequence[str], start: int, quote: str) -> tuple[int, re
             if closing := re.search(pattern, words[at]):
                 return at, closing
     return len(words), None
+
+
+# why: text joined to the closing quote is still the value; of a key name in it only the part that makes it a key is
+# why: kept, because without it the value of that key would be recorded and the rest can be the end of the first value.
+def text_after_value(rest: str) -> str:
+    joined = _VALUE_REST.match(rest)
+    end = joined.end() if joined else 0
+    keys = (match for match in _KEY_NAME.finditer(rest) if match.start() < end and is_secret_env_name(match[1]))
+    if (key := next(keys, None)) is None:
+        return rest[end:]
+    suffixes = (key[1][at:] for at in range(len(key[1]) - 1, -1, -1))
+    return f"{next(filter(is_secret_env_name, suffixes))}{rest[key.end() :]}"
+
+
+def scoped_judgement(command: str) -> tuple[str, ...]:
+    judged = judge_scoped_turn([command], ())
+    return (*filter(None, [judged.reason]), *judged.flags)
+
+
+def command_parts(text: str) -> Iterator[tuple[str, str, list[str]]]:
+    end = 0
+    for match in _COMMAND_PART.finditer(text):
+        yield text[end : match.start()], match[0], [] if match[0].startswith("#") else shlex.split(match[0])
+        end = match.end()
+    yield text[end:], "", []
 
 
 def call_commands(call: Mapping[str, Any]) -> list[str]:

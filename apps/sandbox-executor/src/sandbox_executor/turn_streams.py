@@ -8,13 +8,12 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
+from sandbox_executor import agy_tool_arguments as _agy_args
 from sandbox_executor.agy_stream_output import DecodedAgyOutput, decode_agy_output, stderr_with_agy_error
-from sandbox_executor.agy_tool_arguments import QUOTED, closing_quote, merged_tool_fields, opened_quotes
 from sandbox_executor.claude_json_output import decode_claude_json_output
 from sandbox_executor.redaction import (
     REDACTION_MARKER,
     _is_secret_flag,
-    is_secret_env_name,
     redact_command,
     redact_command_args,
     redact_text,
@@ -55,13 +54,12 @@ _PROBE_LENGTH = 4096
 _LINE_CONTINUATION = re.compile(r"\\\r?\n")
 _COMMAND_FLAG = re.compile(r"(?<![\w-])--?[\w-]+")
 # why: a quote before a space or an operator ends the enclosing `sh -c "..."`; it does not open more of the value.
-_FLAG_VALUE = rf"""(?=\S)(?:{QUOTED})?(?:(?!\\?["'][\s;&|)]){QUOTED}|\\.|\S)*"""
+_FLAG_VALUE = rf"""(?=\S)(?:{_agy_args.QUOTED})?(?:(?!\\?["'][\s;&|)]){_agy_args.QUOTED}|\\.|\S)*"""
 _AFTER_CLOSING_QUOTE = re.compile(r"[\s;&|)]")
 _JOINED_START = re.compile(r"[^\s=:;&|]+$")
 # why: the script of a shell is one whole argument, so it never starts inside a quote that an earlier word left open.
 _BEFORE_SCRIPT = re.compile(r"(?:^|[\s/])(?:ba|z)?sh -[A-Za-z]*c[A-Za-z]*$")
-_VALUE_REST = re.compile(r"[^\s;&|]*")
-_KEY_NAME = re.compile(r"""(?<![\w-])([\w-]++)["']?(?=\s*[:=])""")
+_EMPTY_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 
 
 def _json_event_kind(payload: Mapping[str, Any]) -> str:
@@ -100,11 +98,34 @@ def _stream_line_kind(line: str) -> str:
     return "text"
 
 
-# why: the values are masked before the shared sweep, which reads one word at a time and would keep the rest of a
-# why: quoted value; the search is not a shell parse, so an apostrophe in a comment cannot hide a later flag.
+# why: a mask over text can take a closing quote, an operator or a program with it and so hide a test run after it, so
+# why: such a text is masked again word by word, which keeps the quotes and the operators.
 def recorded_command(command: str | Sequence[str]) -> str:
     if not isinstance(command, str):
-        return _recorded_words(command)
+        return shlex.join(_masked_words(command))
+    text, masked = _LINE_CONTINUATION.sub("", command), _masked_text(command)
+    if _agy_args.scoped_judgement(text) == _agy_args.scoped_judgement(masked):
+        return masked
+    kept, last_word = "", ""
+    for between, part, words in _agy_args.command_parts(text):
+        # why: a text that is one word cannot be split further, so its first mask stands.
+        if words in ([], [text]):
+            kept += between + _masked_text(part)
+            continue
+        # why: a value may stand on the line after its flag or key, but a test run there is a command.
+        before = (
+            [last_word]
+            if last_word and between.strip(" \\\t\r\n") == "" and not _agy_args.scoped_judgement(part)
+            else []
+        )
+        kept += between + shlex.join(_masked_words([*before, *words])[len(before) :])
+        last_word = words[-1]
+    return kept
+
+
+# why: the values are masked before the shared sweep, which reads one word at a time and would keep the rest of a
+# why: quoted value; the search is not a shell parse, so an apostrophe in a comment cannot hide a later flag.
+def _masked_text(command: str) -> str:
     text = _LINE_CONTINUATION.sub("", command)
     if flags := {flag for flag in _COMMAND_FLAG.findall(text) if _is_secret_flag(flag)}:
         names = "|".join(map(re.escape, sorted(flags)))
@@ -119,19 +140,21 @@ def recorded_command(command: str | Sequence[str]) -> str:
 # why: the words are masked before they are quoted, because a mask over the joined text can take a closing quote with it
 # why: and the full-suite check cannot read what is left; each word is masked as text first, because the sweep across
 # why: the words would mask only the start of a value with an escaped space and leave its rest without the flag.
-def _recorded_words(words: Sequence[str]) -> str:
+def _masked_words(words: Sequence[str]) -> list[str]:
     whole = _mask_split_quotes(words)
     # why: the flag values are found before the text form strips a word, which would turn the value ` -x` into a flag.
     flag_swept = redact_command_args(whole)
     texts = [
-        swept if swept == REDACTION_MARKER else recorded_command(word)
+        swept if swept == REDACTION_MARKER or _is_secret_flag(word.partition("=")[0]) else recorded_command(word)
         for word, swept in zip(whole, flag_swept, strict=True)
     ]
     recorded: list[str] = []
-    for word in redact_command_args(texts):
-        before = " ".join(recorded[-2:])
-        recorded.append(REDACTION_MARKER if _holds_value_of(before, word) else word)
-    return shlex.join(recorded)
+    for earlier, word, swept in zip(["", *words], texts, redact_command_args(texts), strict=False):
+        # why: `NAME=` as a whole word is an empty value, so the word after it is the program and not the value.
+        before = "" if _EMPTY_ASSIGNMENT.fullmatch(earlier) else " ".join(recorded[-2:])
+        is_value = swept == REDACTION_MARKER or _holds_value_of(before, word)
+        recorded.append(REDACTION_MARKER if is_value else word)
+    return recorded
 
 
 # why: a quoted value can open in one word and close in a later one, and each word alone shows no complete value.
@@ -140,31 +163,19 @@ def _mask_split_quotes(words: Sequence[str]) -> list[str]:
     open_quotes: set[str] = set()
     for index in range(len(masked)):
         word, before = masked[index], " ".join(masked[max(0, index - 2) : index])
-        opened, open_quotes = opened_quotes(word, set() if _BEFORE_SCRIPT.search(before) else open_quotes)
+        opened, open_quotes = _agy_args.opened_quotes(word, set() if _BEFORE_SCRIPT.search(before) else open_quotes)
         for match, certain in opened:
-            end, closing = closing_quote(masked, index + 1, match[1])
+            end, closing = _agy_args.closing_quote(masked, index + 1, match[1])
             if closing is None:
                 continue
             value = " ".join([word[match.end() :], *masked[index + 1 : end], closing.string[: closing.start()]])
             if _opens_masked_value(f"{before} {word[: match.start()]}", match[1], value, certain):
                 masked[index] = f"{word[: match.start()]}{match[1]}{REDACTION_MARKER}{match[1]}"
                 masked[index + 1 : end + 1] = [REDACTION_MARKER] * (end - index)
-                masked[end] += _after_the_value(closing.string[closing.end() :])
+                masked[end] += _agy_args.text_after_value(closing.string[closing.end() :])
                 open_quotes = set()
                 break
     return masked
-
-
-# why: text joined to the closing quote is still the value; of a key name in it only the part that makes it a key is
-# why: kept, because without it the value of that key would be recorded and the rest can be the end of the first value.
-def _after_the_value(rest: str) -> str:
-    joined = _VALUE_REST.match(rest)
-    end = joined.end() if joined else 0
-    keys = (match for match in _KEY_NAME.finditer(rest) if match.start() < end and is_secret_env_name(match[1]))
-    if (key := next(keys, None)) is None:
-        return rest[end:]
-    suffixes = (key[1][at:] for at in range(len(key[1]) - 1, -1, -1))
-    return f"{next(filter(is_secret_env_name, suffixes))}{rest[key.end() :]}"
 
 
 # why: a short stand-in with the same line break is probed, because the masking rules differ only in that and the
@@ -176,11 +187,11 @@ def _opens_masked_value(head: str, quote: str, value: str, certain: bool) -> boo
     if not certain and (_AFTER_CLOSING_QUOTE.match(value) or {"'", '"'} & set(joined)):
         return False
     # why: a quote joined to a masked start (`API_KEY=a'b c'`) holds more of that value.
-    if joined and recorded_command(text).endswith(REDACTION_MARKER):
+    if joined and _masked_text(text).endswith(REDACTION_MARKER):
         return True
     gap = "\n" if "\n" in _LINE_CONTINUATION.sub("", value) else " "
     probe = f"{quote}X{gap}X{quote}"
-    return not recorded_command(f"{text}{probe}").endswith(f"X{quote}" if joined and not certain else probe)
+    return not _masked_text(f"{text}{probe}").endswith(f"X{quote}" if joined and not certain else probe)
 
 
 # why: a key can end one word and its value fill the next (`password:` then the value); the plain word also finds such a
@@ -194,7 +205,7 @@ def _holds_value_of(before: str, word: str) -> bool:
     )
 
 
-tool_fields = merged_tool_fields
+tool_fields = _agy_args.merged_tool_fields
 
 
 # why: a nameless event is kept nameless, so the scoped check treats it as a command tool and never as harmless;

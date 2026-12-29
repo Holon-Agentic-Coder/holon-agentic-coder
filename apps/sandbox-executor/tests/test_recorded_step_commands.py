@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import shlex
@@ -172,6 +173,69 @@ def test_a_complete_quoted_value_hides_no_command_after_it(quoted: str, later: s
         ((command,),) = _commands(_codex_run(command=[*before, *words]))
         assert run in command and value not in command
         assert (scoped_refusal(_codex_run(command=words)) is not None) is refused
+
+
+HIDING_STARTS = (
+    'grep -rn "Bearer {value}" src',
+    "curl -H 'Authorization: Bearer {value}' url",
+    'curl "https://host/?token={value}"',
+    "curl 'https://host/?a=1&token={value}' -o out",
+    'grep "--api-key {value}" src',
+    'sh -c "curl --token={value}"',
+    "echo 'Bearer \"{value}\"'",
+    'git commit -m "a Bearer {value}"',
+    "export API_KEY={value}",
+    "curl https://host/?token={value}",
+    'curl --token "{value}"',
+    "(curl --token {value})",
+    "# don't\ncurl -H 'Bearer {value}'",
+    "API_KEY=({value} b) x",
+    "deploy --auth-token \\ \n{value}",
+    "echo --password",
+    'grep "token=" "f"',
+)
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize("start", HIDING_STARTS)
+def test_a_masked_value_hides_no_test_run_after_it(start: str, listed: bool) -> None:
+    value = _random_text("value before a run")
+    for operator, run in itertools.product((" && ", "; ", ";", "\n", " || "), (FULL_SUITE, f'{FULL_SUITE} "x"')):
+        script = f"{start.replace('{value}', value)}{operator}{run}"
+        event = _codex_run(command=["bash", "-lc", script] if listed else script)
+        reason = scoped_refusal(event)
+        assert reason is not None and reason.startswith(f"{REFUSAL}: "), script
+        assert value not in str(_commands(event)), script
+
+
+def test_a_text_masked_word_by_word_keeps_its_quotes_and_operators() -> None:
+    value = _random_text("value in a rebuilt text")
+    script = f"curl -H 'Bearer {value}' url && {FULL_SUITE}; export API_KEY={value}; ls > out"
+    masked = f"curl -H 'Bearer {REDACTION_MARKER}' url && {FULL_SUITE}; export 'API_KEY={REDACTION_MARKER}'; ls > out"
+    assert _commands(_codex_run(command=script)) == [[masked]]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["env", "GH_TOKEN=", "uv", "run", "task", "test"],
+        ["env", "A=1", "GH_TOKEN=", *FULL_SUITE.split()],
+        ["make", "API_KEY=", "test"],
+        ["bash", "-lc", f"GH_TOKEN= {FULL_SUITE}"],
+        ["bash", "-lc", f"env GH_TOKEN= {FULL_SUITE}"],
+        f"GH_TOKEN= {FULL_SUITE}",
+    ],
+)
+def test_an_empty_assignment_never_claims_the_program_after_it(command: str | list[str]) -> None:
+    text = command if isinstance(command, str) else shlex.join(command)
+    assert _commands(_codex_run(command=command)) == [[text]]
+    reason = scoped_refusal(_codex_run(command=command))
+    assert reason is not None and reason.startswith(f"{REFUSAL}: ")
+
+
+def test_a_shell_after_an_empty_assignment_is_recorded_with_its_script() -> None:
+    words = ["env", "GH_TOKEN=", "bash", "-lc", FULL_SUITE]
+    assert _commands(_codex_run(command=words)) == [[f"env GH_TOKEN= bash -lc '{FULL_SUITE}'"]]
 
 
 def test_a_very_long_script_of_a_list_is_judged_and_recorded_like_its_text() -> None:

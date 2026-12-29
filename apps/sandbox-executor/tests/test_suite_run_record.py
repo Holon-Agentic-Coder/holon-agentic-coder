@@ -83,6 +83,8 @@ UNRECORDED_SITES = {
     "entrypoint/executor/self_check_skipped_cases.py::now_skipping": SELF_CHECK,
     "entrypoint/test_failure_classify.py::BaseSnapshot.__call__": "runs the base tree, whose failures halt no flow",
     "entrypoint/test_failure_classify.py::run_failing_ids": "wrapped by the recorded run_failing_ids",
+    "entrypoint/conflict_resolver.py::resolve": BUILDS_NO_RUN,
+    "entrypoint/executor/targeted.py::executor_turn_env": BUILDS_NO_RUN,
     "entrypoint/conflict_resolver_verify.py::targeted_verification_step": BUILDS_NO_RUN,
     "entrypoint/test_measurement.py::_selected_test_files": BUILDS_NO_RUN,
     "entrypoint/executor/prompt.py::_impacted_test_guidance": BUILDS_NO_RUN,

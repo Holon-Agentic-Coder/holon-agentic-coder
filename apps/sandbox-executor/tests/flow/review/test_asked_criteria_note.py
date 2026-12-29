@@ -40,6 +40,9 @@ from sandbox_executor.flow.review.split_acceptance import (
     evaluated_asked_record,
     met_note,
 )
+from sandbox_executor.flow.stages import review as review_stage
+from sandbox_executor.flow.stages import review_unasked_criteria
+from sandbox_executor.flow.stages.review_unasked_criteria import _name_criteria_the_review_does_not_judge
 
 from tests.flow.review import test_split_part_acceptance as split_part
 from tests.flow.review.test_acceptance_check import (
@@ -53,6 +56,8 @@ from tests.flow.review.test_acceptance_check import (
 )
 from tests.flow.review.test_acceptance_resume import _approved_context, _fake_github, _init_repo
 from tests.flow.review.test_split_part_acceptance import review
+from tests.flow.stages.test_review import _claude_quota_loop
+from tests.process_helpers import write_json_lines
 
 __all__ = ["review"]
 
@@ -501,3 +506,148 @@ def test_a_resumed_approved_head_states_the_count_behind_its_unmet_line(tmp_path
     (line,) = resumed.result_lines
     assert line.startswith(f"{UNMET_WORDS}: {RESUMED_ASKED} (") and line.endswith(f").{RESUMED_ONE_OF_TWO}")
     assert "handing them to the resolver" not in line
+
+
+EARLY_WORDS = "[Review Loop] Acceptance criteria: "
+HELD_AT_THE_GATE = (
+    "that no criterion of the intent matches are not judged by this review, "
+    "and the terminal gate will hold the pull request for them: "
+)
+NOT_MADE = f"{EARLY_WORDS}the comparison of the issue criteria with the intent was not made: "
+NOT_READ = f"linked issue #{ISSUE_NUMBER} could not be read"
+MATCHED_AND_UNMATCHED = (LISTED[0], LISTED[1], WITH_A_TRAILING_NOTE)
+
+
+def _early_lines(context: Any) -> list[str]:
+    return _lines_holding(context, "Acceptance criteria:")
+
+
+def _named_before_the_review(context: FlowContext, forge: RecordingForge) -> list[str]:
+    _name_criteria_the_review_does_not_judge(context, forge)
+    return _early_lines(context)
+
+
+def test_an_unticked_criterion_that_the_intent_does_not_match_is_named_with_the_note_about_the_gate(
+    tmp_path: Path,
+) -> None:
+    forge = RecordingForge(_issue_text(*MATCHED_AND_UNMATCHED))
+
+    lines = _named_before_the_review(_context(tmp_path), forge)
+
+    counted = f"1 unticked criteria of linked issue #{ISSUE_NUMBER} "
+    assert lines == [f"{EARLY_WORDS}{counted}{HELD_AT_THE_GATE}{WITH_A_TRAILING_NOTE}"]
+    assert forge.calls == [ISSUE_READ]
+
+
+def test_each_unmatched_criterion_is_named_once_in_the_order_of_the_issue(tmp_path: Path) -> None:
+    forge = RecordingForge(
+        _issue_text("Rewrite the scheduler", LISTED[0], WITH_A_TRAILING_NOTE), ["- [ ] Rewrite the scheduler"]
+    )
+
+    (line,) = _named_before_the_review(_context(tmp_path), forge)
+
+    assert line.startswith(f"{EARLY_WORDS}2 unticked criteria of linked issue #{ISSUE_NUMBER} ")
+    assert line.endswith(f"{HELD_AT_THE_GATE}Rewrite the scheduler; {WITH_A_TRAILING_NOTE}")
+
+
+NOT_NAMED_EARLY = {
+    "ticked-without-attestation": "- [x] Rewrite the scheduler",
+    "superseded": "~~Rewrite the scheduler~~ superseded by #12",
+    "sliced": "Rewrite the scheduler (slice: #11)",
+    "matched": LISTED[2],
+}
+
+
+@pytest.mark.parametrize("third", NOT_NAMED_EARLY.values(), ids=NOT_NAMED_EARLY.keys())
+def test_a_criterion_the_gate_does_not_hold_the_pull_request_for_is_not_named(tmp_path: Path, third: str) -> None:
+    forge = RecordingForge(_issue_text(LISTED[0], LISTED[1], third))
+
+    assert _named_before_the_review(_context(tmp_path), forge) == []
+    assert forge.calls == [ISSUE_READ]
+
+
+@pytest.mark.parametrize("criteria", [None, ()], ids=["no-list", "empty-list"])
+def test_an_intent_without_criteria_names_nothing_before_the_review(tmp_path: Path, criteria: Any) -> None:
+    forge = RecordingForge(_issue_text(*MATCHED_AND_UNMATCHED, "Rewrite the scheduler"))
+
+    assert _named_before_the_review(_context(tmp_path, criteria), forge) == []
+
+
+def test_a_dry_run_reads_no_issue_and_names_nothing(tmp_path: Path) -> None:
+    forge = RecordingForge(_issue_text(*MATCHED_AND_UNMATCHED))
+
+    assert _named_before_the_review(_context(tmp_path, dry_run=True), forge) == []
+    assert forge.calls == []
+
+
+def test_a_flow_without_a_linked_issue_reads_no_issue_and_names_nothing(tmp_path: Path) -> None:
+    forge, context = RecordingForge(_issue_text(*MATCHED_AND_UNMATCHED)), _context(tmp_path)
+    del context.intent_data["work_item"]
+
+    assert _named_before_the_review(context, forge) == []
+    assert forge.calls == []
+
+
+UNREADABLE_ISSUES = {
+    "failing-exit-code": ({"exit_code": 1}, f"{NOT_READ} (gh exit code 1)"),
+    "unavailable-forge": ({"available": False}, f"{NOT_READ}: the GitHub CLI is unavailable"),
+    "raised-error": ({"raised": OSError("the socket closed")}, f"{NOT_READ}: OSError"),
+}
+
+
+@pytest.mark.parametrize(("forge_state", "cause"), UNREADABLE_ISSUES.values(), ids=UNREADABLE_ISSUES.keys())
+def test_an_unreadable_issue_is_logged_as_a_comparison_that_was_not_made(
+    tmp_path: Path, forge_state: dict[str, Any], cause: str
+) -> None:
+    forge = RecordingForge(_issue_text(*MATCHED_AND_UNMATCHED), **forge_state)
+
+    assert _named_before_the_review(_context(tmp_path), forge) == [f"{NOT_MADE}{cause}; the review goes on."]
+
+
+@pytest.mark.parametrize("error", [OSError("the socket closed"), ValueError("an embedded null byte")])
+def test_an_error_the_read_does_not_answer_itself_is_logged_by_its_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def failing_read(*_args: Any, **_kwargs: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(review_unasked_criteria, "read_asked_issue_state", failing_read)
+
+    lines = _named_before_the_review(_context(tmp_path), RecordingForge())
+
+    assert lines == [f"{NOT_MADE}{type(error).__name__}; the review goes on."]
+
+
+@pytest.mark.parametrize("own_criteria", [None, split_part.CRITERIA[:1]], ids=["no-own-list", "own-list"])
+def test_a_part_of_a_split_flow_reads_no_issue_and_gets_no_line(tmp_path: Path, own_criteria: Any) -> None:
+    write_json_lines(tmp_path / split_part.LEDGER / "plans.jsonl", [split_part.PLAN_ROW])
+    forge = RecordingForge(_issue_text(*split_part.CRITERIA), available=False)
+    context = _context(tmp_path, own_criteria)
+    context.intent_data = {**split_part.CHILD_INTENT, **context.intent_data, "slug": split_part.CHILD_INTENT["slug"]}
+    context.intent_data["target_branch"] = split_part.PLAN_BRANCH
+
+    assert _named_before_the_review(context, forge) == []
+    assert (forge.calls, context.logs) == ([], [])
+
+
+def test_a_stage_that_steps_down_names_the_criteria_once_and_before_its_first_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    forge = RecordingForge(_issue_text(*MATCHED_AND_UNMATCHED))
+    context = _context(tmp_path, agent="claude-agent", model="claude-opus-5-5", token_reduce=False)
+    approved = {"consensus": {"approved": True}, "pr": None, "reviewers": []}
+    scripted, named_when_a_review_starts = [_claude_quota_loop(), approved], []
+
+    def review_loop(call_context: FlowContext, **_kwargs: Any) -> dict[str, Any]:
+        named_when_a_review_starts.append(len(_early_lines(call_context)))
+        return scripted.pop(0)
+
+    monkeypatch.setattr(review_stage, "GitHubAdapter", lambda *_a, **_kw: forge)
+    monkeypatch.setattr(review_stage, "_run_engine_review_loop", review_loop)
+    monkeypatch.setattr(review_stage, "hold_superseded_prs", lambda *_a, **_kw: None)
+
+    loop_res, step_downs = review_stage._review_loop_with_step_down(context)
+
+    assert (loop_res, len(step_downs), context.model) == (approved, 1, "claude-sonnet-4-6")
+    assert named_when_a_review_starts == [1, 1]
+    assert forge.calls == [ISSUE_READ]

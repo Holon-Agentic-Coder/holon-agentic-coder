@@ -29,10 +29,13 @@ Defined by `TURN_OBSERVABILITY_SCHEMA` in `sandbox_executor.flow_observability` 
 | `idle_seconds`       | `float \| "not_measured"`  | Residual in-turn idle time.            |
 | `wall_seconds`       | `float`                    | Engine wall-clock seconds for turn.    |
 
-A row holds one more key, `tokens_by_model`, only when the runner reports the usage of several models for the turn
-(`optional_fields` in the schema). It maps each model to its own `tokens_in`, `tokens_out`, `tokens_cached_read` and
-`tokens_cache_write`, each `int | "not_measured"`. The four counts of the row itself are then the counts of the whole
-turn.
+A row holds one more key, `tokens_by_model` (`optional_fields` in the schema), when the runner reports the usage of
+several models for the turn, or of exactly one model that is not the `model` of the row. A row whose `model` is
+`"not_measured"` holds the key for one reported model too. The key maps each reported model to its own `tokens_in`,
+`tokens_out`, `tokens_cached_read` and `tokens_cache_write`, each `int | "not_measured"`. The four counts of the row
+itself are then the counts of the whole turn. A row does not hold the key when the one reported model equals its
+`model`, or when that one model has no count at all. Model names are compared as they are written, so a turn started
+with an alias such as `opus` holds the key with the full name that the runner reports.
 
 ### Nested `turns.jsonl` Objects
 
@@ -159,9 +162,9 @@ Backward compatibility:
 ### Token Types per Stage and Model
 
 Each stage entry of `holon flow-timing --json` holds the key `tokens_by_model`. It maps each model that the turn rows of
-the stage name to `turns` and to one figure per token type: `tokens_in`, `tokens_out`, `tokens_cached_read` and
-`tokens_cache_write`. `--json` prints the keys of every object sorted, so the models come in order of name. The example
-shows these keys of one stage entry:
+the stage give counts to (the models in the row's `tokens_by_model`, else the row's `model`) to `turns` and to one
+figure per token type: `tokens_in`, `tokens_out`, `tokens_cached_read` and `tokens_cache_write`. `--json` prints the
+keys of every object sorted, so the models come in order of name. The example shows these keys of one stage entry:
 
 ```json
 {
@@ -209,18 +212,20 @@ How the figures are made:
   the stage. There is no stage total for the two cache types.
 - **No figure adds two token types.** Each count is recorded as the runner reports it. Some runners count cached input
   inside the input count and others report it apart, so the four figures are shown side by side and never added up.
-- **Turns that name no model.** Rows whose `model` is missing, empty or `"not_measured"` form one group under the key
-  `not_measured`. It shows `turns`, and its four figures are all `"not_measured"`, because the turns may come from
-  different models.
-- **Several models in one turn.** When the row holds `tokens_by_model`, each model of the turn takes its own counts and
-  the turn counts in `turns` of each of these models, so the `turns` of the models can add up to more than the `turns`
-  of the stage. A count that one model lacks reads `"not_measured"` for that model only. A row without `tokens_by_model`
-  gives its counts to the model that the row names.
+- **Turns that name no model.** Rows whose `model` is missing, empty or `"not_measured"` and that hold no
+  `tokens_by_model` form one group under the key `not_measured`. It shows `turns`, and its four figures are all
+  `"not_measured"`, because the turns may come from different models.
+- **Several models or one other model in a turn.** When the row holds `tokens_by_model`, each model in it takes its own
+  counts. The model named at the start of the turn gets no entry for that turn unless the runner reports it. The turn
+  counts in `turns` of each of these models, so the `turns` of the models can add up to more than the `turns` of the
+  stage. A count that one model lacks reads `"not_measured"` for that model only. A row without `tokens_by_model` gives
+  its counts to the model that the row names.
 - **Stage without a turn.** A stage that has overhead rows and no turn row has `"tokens_by_model": {}` and prints no
   model line.
 - **Old logs.** A row written before `tokens_cached_read` and `tokens_cache_write` existed stays readable: a missing
   count is read as `"not_measured"`. Old rows, new rows and logs that mix both are summarised with and without
-  `--overhead-log`. The schema version stays `1`; the two row fields and the key `tokens_by_model` are additive.
+  `--overhead-log`. A row written without `tokens_by_model` keeps its counts under the model it names. The schema
+  version stays `1`; the two row fields and the key `tokens_by_model` are additive.
 
 ## Ecosystem-Audit Consumption
 

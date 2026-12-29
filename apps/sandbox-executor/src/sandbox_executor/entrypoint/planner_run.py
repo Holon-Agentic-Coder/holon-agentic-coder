@@ -266,12 +266,13 @@ def commit_plan_and_ledger(
             _fail_plan_attempt(ctx.repo_dir, ctx.plan_md_rel, str(e))
         warning = f"Warning: {redact_agent_secrets(str(e))}; plan kept as written for the flow markdown repair."
         print(warning, file=sys.stderr)
-    plan_entry.update(_plan_decision_fields(plan_entry, ctx.plan_md_path, intent_data))
+    decision = _plan_decision_fields(plan_entry, ctx.plan_md_path, intent_data)
     criteria = intent_acceptance_criteria(intent_data)
-    if criteria and plan_entry.get("decomposition_decision") == DECISION_DECOMPOSED:
-        plan_entry["sub_intents"], owner_warnings = resolve_sub_intent_delivers(plan_entry["sub_intents"], criteria)
+    if criteria and decision.get("decomposition_decision") == DECISION_DECOMPOSED:
+        decision["sub_intents"], owner_warnings = resolve_sub_intent_delivers(decision["sub_intents"], criteria)
         for owner_warning in owner_warnings:
             print(f"Warning: {redact_agent_secrets(owner_warning)}", file=sys.stderr)
+    plan_entry.update(decision)
     # why: the row is written after the re-plan notice left the call chain, so the feedback is read as main reads it
     replan_feedback, _merge_notice = split_replan_feedback(read_replan_feedback(os.environ))
     try:

@@ -141,6 +141,19 @@ historic row without the field is decided by the same rule and, in a flow run, s
 planner's fields plus the decision, a fresh `created_at`, `ledger_revision + 1`, `decision_recorded_by: "flow"`); a
 direct `holon execute`, or a flow run whose back-fill write failed, decides it in the executor.
 
+Criterion owners (optional): an item of `sub_intents` may carry `delivers`, the list of the acceptance criteria of the
+intent, as full texts, that this part completes alone. Only the planner writes it, when it commits the plan row of a
+decomposed plan for an intent that lists `acceptance_criteria`: it resolves the numbers of the nested `Delivers:` bullet
+of the item against the numbered criteria of the planner prompt (`sandbox_executor/criterion_owners.py`), and the
+`description` of the item then shows the texts in place of the numbers. An item without a valid number has no
+`delivers`, and neither has an item of a historic row or of a row a flow run back-fills; the acceptance check asks such
+a part no criterion. A reader that does not know the field ignores it: `from_plan_row()` keeps a recorded value on the
+item and adds none, and `should_decompose` returns the `{slug, description, goal}` shape as before. The acceptance check
+of a part asks only the criteria of the card that the `delivers` of this part names and that of no other part names;
+every other criterion is judged on the pull request of the parent after every part is merged. A `delivers` value that is
+not a list of strings on any item switches the ownership off for the whole row: no part of that row is asked a
+criterion, and the flow does not stop.
+
 Shortened branch names (optional field, written only when a name was shortened to fit the 255-character ref limit; see
 `docs/git_flow.md` section 2.5.1): an intent row records `original_slug` (the unshortened slug; `slug` holds the one
 used). Plan and execution names carry only the runner's ticker and the model code (section 2.5.2), so new plan and

@@ -70,6 +70,8 @@ KIND_BACKGROUND = "background"
 KIND_RESOLVER_PRE_PUSH = "resolver pre-push"
 KIND_CONFLICT_RESOLVER = "conflict resolver"
 KIND_TRIAL = "trial"
+# why: a round ends with these two kinds of run, and only between them does a later run retire an earlier record.
+_ROUND_KINDS = frozenset({KIND_CONSOLIDATED, KIND_RESOLVER_PRE_PUSH})
 
 _declared_kind: ContextVar[str | None] = ContextVar("declared_suite_run_kind", default=None)
 
@@ -98,6 +100,8 @@ class SuiteRun:
     omitted: int = 0
     # why: a conflict is resolved on the branch being synced, which is checked out only while the sync runs.
     branch: str = ""
+    # why: resolver passes of one review iteration run beside each other, so only the iteration orders two of them.
+    iteration: int | None = None
 
 
 @dataclass(frozen=True)
@@ -106,11 +110,11 @@ class _KeptRun:
     # why: a failing run that did not name every test leaves the names incomplete, so only a full run can clear it.
     names_incomplete: bool = False
 
-    def ran_by(self, passing: SuiteRun) -> bool:
-        if passing.full_suite:
+    def ran_by(self, later: SuiteRun) -> bool:
+        if later.full_suite:
             return True
         return not self.names_incomplete and all(
-            any(test_id == selected or test_id.startswith(f"{selected}::") for selected in passing.selected_tests)
+            any(test_id == selected or test_id.startswith(f"{selected}::") for selected in later.selected_tests)
             for test_id in self.latest.failing_ids
         )
 
@@ -124,15 +128,50 @@ def _names_too_few(failing: SuiteRun) -> bool:
     return not failing.failing_ids or failing.omitted > 0
 
 
+def _is_no_later_iteration(run: SuiteRun, earlier: SuiteRun) -> bool:
+    return run.iteration is not None and earlier.iteration is not None and run.iteration <= earlier.iteration
+
+
+def _iteration_of_both(earlier: SuiteRun, run: SuiteRun) -> int | None:
+    if earlier.iteration is None or run.iteration is None:
+        return None
+    return max(earlier.iteration, run.iteration)
+
+
 def _kept_after(earlier: _KeptRun | None, run: SuiteRun) -> _KeptRun:
     if earlier is None or earlier.latest.passed:
         return _KeptRun(run, names_incomplete=not run.passed and _names_too_few(run))
     if run.passed:
-        return _KeptRun(run) if earlier.ran_by(run) else earlier
+        cleared = earlier.ran_by(run) and not _is_no_later_iteration(run, earlier.latest)
+        return _KeptRun(run) if cleared else earlier
     joined = dict.fromkeys((*earlier.latest.failing_ids, *run.failing_ids))
     names_incomplete = earlier.names_incomplete or _names_too_few(run)
     omitted = max(earlier.latest.omitted, run.omitted)
-    return _KeptRun(replace(run, failing_ids=tuple(joined), omitted=omitted), names_incomplete)
+    iteration = _iteration_of_both(earlier.latest, run)
+    return _KeptRun(replace(run, failing_ids=tuple(joined), omitted=omitted, iteration=iteration), names_incomplete)
+
+
+def _is_later_in_the_review(run: SuiteRun, earlier: SuiteRun) -> bool:
+    # why: all resolver passes of a round end before its consolidation, which no iteration number records.
+    if run.kind == KIND_CONSOLIDATED:
+        return True
+    if run.iteration is None:
+        return False
+    return earlier.kind == KIND_CONSOLIDATED or (earlier.iteration is not None and earlier.iteration < run.iteration)
+
+
+def _retires(run: SuiteRun, kept: _KeptRun) -> bool:
+    earlier = kept.latest
+    if earlier.passed or not {run.kind, earlier.kind} <= _ROUND_KINDS:
+        return False
+    names_the_tests_of_its_round = run.passed or not _names_too_few(run)
+    return names_the_tests_of_its_round and _is_later_in_the_review(run, earlier) and kept.ran_by(run)
+
+
+def _forget_records_of_other_trees_ran_by(run: SuiteRun, own_key: tuple[str, str]) -> None:
+    retired = [key for key, kept in _kept_runs.items() if key != own_key and _retires(run, kept)]
+    for key in retired:
+        del _kept_runs[key]
 
 
 def record_suite_run(run: SuiteRun) -> None:
@@ -144,6 +183,7 @@ def record_suite_run(run: SuiteRun) -> None:
             if kept is not earlier:
                 _kept_runs.pop(key, None)
                 _kept_runs[key] = kept
+            _forget_records_of_other_trees_ran_by(run, key)
     except (AttributeError, LookupError, RuntimeError, TypeError, ValueError) as exc:
         # why: a run must keep its result when its names cannot be recorded.
         logger.warning("The tests of a %s run could not be recorded: %s: %s", run.kind, type(exc).__name__, exc)

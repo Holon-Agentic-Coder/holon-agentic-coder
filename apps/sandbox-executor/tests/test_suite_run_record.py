@@ -15,12 +15,19 @@ from sandbox_executor.entrypoint.failed_test_names import run_failing_ids
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
 from sandbox_executor.entrypoint.test_failure_loop import measure_selection
 from sandbox_executor.last_test_run import (
+    KIND_BACKGROUND,
+    KIND_CONFLICT_RESOLVER,
+    KIND_CONSOLIDATED,
     KIND_LOCAL,
     KIND_RESOLVER_PRE_PUSH,
+    KIND_STAGE_3,
+    KIND_TRIAL,
     FailedTests,
+    SuiteRun,
     forget_test_runs,
     last_failed_tests,
     ran_tests,
+    record_suite_run,
     suite_run_kind,
 )
 
@@ -304,3 +311,200 @@ def test_a_rerun_keeps_its_result_when_its_names_cannot_be_recorded(two_checkout
     assert rerun.ran and not rerun.passed and rerun.failing_ids == (A,)
     assert f"The tests of a {KIND_LOCAL} run could not be recorded: ValueError: record" in caplog.text
     assert not ran_tests()
+
+
+ROUND_KINDS = (KIND_CONSOLIDATED, KIND_RESOLVER_PRE_PUSH)
+FILE_OF_A, FILE_OF_B = "tests/test_a.py", "tests/test_b.py"
+EARLIER_COMMIT, LATER_COMMIT = "1" * 40, "2" * 40
+
+
+def failing_run(kind: str, commit: str, *failed_ids: str, iteration: int | None = None, omitted: int = 0) -> SuiteRun:
+    return SuiteRun(kind, commit, commit, False, failed_ids, full_suite=True, omitted=omitted, iteration=iteration)
+
+
+def passing_run(
+    kind: str, commit: str, selected: tuple[str, ...] | None = None, iteration: int | None = None
+) -> SuiteRun:
+    return SuiteRun(
+        kind, commit, commit, True, selected_tests=selected or (), full_suite=selected is None, iteration=iteration
+    )
+
+
+def names_of_the_tree(commit: str) -> FailedTests | None:
+    return last_failed_tests(lambda base, _branch: base == commit)
+
+
+@pytest.mark.parametrize("later_kind", ROUND_KINDS)
+@pytest.mark.parametrize("earlier_kind", ROUND_KINDS)
+def test_a_passing_full_run_of_another_commit_removes_the_earlier_names(earlier_kind, later_kind) -> None:
+    record_suite_run(failing_run(earlier_kind, EARLIER_COMMIT, A, B, iteration=1))
+    record_suite_run(passing_run(later_kind, LATER_COMMIT, iteration=2))
+
+    assert last_failed_tests() is None
+
+
+@pytest.mark.parametrize("later_kind", ROUND_KINDS)
+@pytest.mark.parametrize(
+    ("failed_ids", "selected", "expected"),
+    [
+        ((A,), (FILE_OF_A,), None),
+        ((A, B), (FILE_OF_A, FILE_OF_B), None),
+        ((A,), (A,), None),
+        ((A,), (FILE_OF_B,), FailedTests((A,))),
+        ((A, B), (FILE_OF_A,), FailedTests((A, B))),
+        ((A,), (), FailedTests((A,))),
+    ],
+    ids=["its_file", "both_files", "its_test", "another_file", "one_of_two_files", "empty_selection"],
+)
+def test_a_passing_targeted_run_removes_only_a_record_whose_every_test_it_ran(
+    later_kind, failed_ids, selected, expected
+) -> None:
+    record_suite_run(failing_run(KIND_CONSOLIDATED, EARLIER_COMMIT, *failed_ids))
+    record_suite_run(passing_run(later_kind, LATER_COMMIT, selected, iteration=2))
+
+    assert last_failed_tests() == expected
+
+
+@pytest.mark.parametrize("later_kind", ROUND_KINDS)
+@pytest.mark.parametrize(
+    ("incomplete", "named"),
+    [
+        (failing_run(KIND_CONSOLIDATED, EARLIER_COMMIT), FailedTests(())),
+        (failing_run(KIND_CONSOLIDATED, EARLIER_COMMIT, A, omitted=3), FailedTests((A,), 3)),
+    ],
+    ids=["no_name", "names_left_out"],
+)
+def test_a_record_with_incomplete_names_goes_only_after_a_full_run(later_kind, incomplete, named) -> None:
+    record_suite_run(incomplete)
+
+    record_suite_run(passing_run(later_kind, LATER_COMMIT, (FILE_OF_A,), iteration=2))
+    assert last_failed_tests() == named
+
+    record_suite_run(passing_run(later_kind, "3" * 40, iteration=2))
+    assert last_failed_tests() is None
+
+
+@pytest.mark.parametrize("later_kind", ROUND_KINDS)
+@pytest.mark.parametrize("earlier_kind", ROUND_KINDS)
+def test_a_later_failing_run_with_complete_names_leaves_only_its_own_names(earlier_kind, later_kind) -> None:
+    record_suite_run(failing_run(earlier_kind, EARLIER_COMMIT, A, iteration=1))
+    record_suite_run(failing_run(later_kind, LATER_COMMIT, B, iteration=2))
+
+    assert names_of_the_tree(EARLIER_COMMIT) is None
+    assert last_failed_tests() == FailedTests((B,))
+
+
+@pytest.mark.parametrize("later_kind", ROUND_KINDS)
+@pytest.mark.parametrize("incomplete", [{}, {"omitted": 2}], ids=["no_name", "names_left_out"])
+def test_a_later_failing_run_with_incomplete_names_leaves_both_records(later_kind, incomplete) -> None:
+    later_ids = (B,) if incomplete else ()
+    record_suite_run(failing_run(KIND_CONSOLIDATED, EARLIER_COMMIT, A))
+    record_suite_run(failing_run(later_kind, LATER_COMMIT, *later_ids, iteration=2, **incomplete))
+
+    assert names_of_the_tree(EARLIER_COMMIT) == FailedTests((A,))
+    assert names_of_the_tree(LATER_COMMIT) == FailedTests(later_ids, incomplete.get("omitted", 0))
+
+
+def test_a_later_failing_targeted_run_keeps_a_record_of_which_it_ran_no_test() -> None:
+    record_suite_run(failing_run(KIND_CONSOLIDATED, EARLIER_COMMIT, A))
+    targeted = SuiteRun(KIND_CONSOLIDATED, LATER_COMMIT, LATER_COMMIT, False, (B,), selected_tests=(FILE_OF_B,))
+    record_suite_run(targeted)
+
+    assert names_of_the_tree(EARLIER_COMMIT) == FailedTests((A,))
+    assert names_of_the_tree(LATER_COMMIT) == FailedTests((B,))
+
+
+@pytest.mark.parametrize("passing_commit", [EARLIER_COMMIT, LATER_COMMIT], ids=["same_commit", "another_commit"])
+@pytest.mark.parametrize(
+    ("passing_iteration", "expected"),
+    [(1, FailedTests((A,))), (2, FailedTests((A,))), (3, None)],
+    ids=["lower", "equal", "higher"],
+)
+def test_only_a_resolver_pass_of_a_higher_iteration_removes_the_names_of_a_failing_pass(
+    passing_commit, passing_iteration, expected
+) -> None:
+    record_suite_run(failing_run(KIND_RESOLVER_PRE_PUSH, EARLIER_COMMIT, A, iteration=2))
+    record_suite_run(passing_run(KIND_RESOLVER_PRE_PUSH, passing_commit, iteration=passing_iteration))
+
+    assert last_failed_tests() == expected
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [
+        failing_run(KIND_RESOLVER_PRE_PUSH, EARLIER_COMMIT, A),
+        failing_run(KIND_RESOLVER_PRE_PUSH, EARLIER_COMMIT, A, iteration=1),
+        failing_run(KIND_CONSOLIDATED, EARLIER_COMMIT, A),
+    ],
+    ids=["pass_without_an_iteration", "pass_of_an_iteration", "consolidated"],
+)
+def test_a_resolver_run_without_an_iteration_removes_nothing_of_another_commit(failing) -> None:
+    record_suite_run(failing)
+    record_suite_run(passing_run(KIND_RESOLVER_PRE_PUSH, LATER_COMMIT))
+
+    assert last_failed_tests() == FailedTests((A,))
+
+
+@pytest.mark.parametrize("failing_iteration", [None, 1])
+def test_a_resolver_run_without_an_iteration_still_clears_its_own_commit(failing_iteration) -> None:
+    record_suite_run(failing_run(KIND_RESOLVER_PRE_PUSH, EARLIER_COMMIT, A, iteration=failing_iteration))
+    record_suite_run(passing_run(KIND_RESOLVER_PRE_PUSH, EARLIER_COMMIT))
+
+    assert last_failed_tests() is None
+
+
+def test_a_resolver_pass_with_an_iteration_keeps_a_failing_pass_whose_iteration_is_not_known() -> None:
+    record_suite_run(failing_run(KIND_RESOLVER_PRE_PUSH, EARLIER_COMMIT, A))
+    record_suite_run(passing_run(KIND_RESOLVER_PRE_PUSH, LATER_COMMIT, iteration=9))
+
+    assert last_failed_tests() == FailedTests((A,))
+
+
+@pytest.mark.parametrize("resolver_iteration", [None, 1, 9])
+def test_a_consolidated_run_removes_a_resolver_record_of_any_iteration(resolver_iteration) -> None:
+    record_suite_run(failing_run(KIND_RESOLVER_PRE_PUSH, EARLIER_COMMIT, A, iteration=resolver_iteration))
+    record_suite_run(passing_run(KIND_CONSOLIDATED, LATER_COMMIT))
+
+    assert last_failed_tests() is None
+
+
+@pytest.mark.parametrize(("joined_iteration", "expected"), [(2, None), (None, FailedTests((A, B)))])
+def test_a_failing_pass_that_joins_a_record_of_its_commit_leaves_it_the_iteration_of_both(
+    joined_iteration, expected
+) -> None:
+    record_suite_run(failing_run(KIND_RESOLVER_PRE_PUSH, EARLIER_COMMIT, A, iteration=1))
+    record_suite_run(failing_run(KIND_RESOLVER_PRE_PUSH, EARLIER_COMMIT, B, iteration=joined_iteration))
+    assert last_failed_tests() == FailedTests((A, B))
+
+    record_suite_run(passing_run(KIND_RESOLVER_PRE_PUSH, LATER_COMMIT, iteration=2))
+    assert last_failed_tests() == FailedTests((A, B))
+
+    record_suite_run(passing_run(KIND_RESOLVER_PRE_PUSH, "3" * 40, iteration=3))
+    assert last_failed_tests() == expected
+
+
+@pytest.mark.parametrize("round_kind", ROUND_KINDS)
+@pytest.mark.parametrize("other_kind", [KIND_LOCAL, KIND_STAGE_3, KIND_BACKGROUND, KIND_CONFLICT_RESOLVER, KIND_TRIAL])
+def test_a_run_of_the_two_kinds_and_a_record_of_another_kind_leave_each_other_alone(round_kind, other_kind) -> None:
+    record_suite_run(failing_run(other_kind, EARLIER_COMMIT, A, iteration=1))
+    record_suite_run(passing_run(round_kind, LATER_COMMIT, iteration=2))
+    assert names_of_the_tree(EARLIER_COMMIT) == (None if other_kind == KIND_TRIAL else FailedTests((A,)))
+
+    forget_test_runs()
+    record_suite_run(failing_run(round_kind, EARLIER_COMMIT, A, iteration=1))
+    record_suite_run(passing_run(other_kind, LATER_COMMIT, iteration=2))
+    assert names_of_the_tree(EARLIER_COMMIT) == FailedTests((A,))
+
+
+@pytest.mark.parametrize("later_kind", ROUND_KINDS)
+@pytest.mark.parametrize(
+    ("base", "branch"),
+    [(EARLIER_COMMIT, ""), ("4" * 40, ""), ("4" * 40, "branch-with-a-ledger-commit")],
+    ids=["same_head", "moved_head", "moved_head_of_a_named_branch"],
+)
+def test_the_branch_head_of_either_run_does_not_decide_what_a_later_run_removes(later_kind, base, branch) -> None:
+    record_suite_run(SuiteRun(KIND_CONSOLIDATED, EARLIER_COMMIT, EARLIER_COMMIT, False, (A,), full_suite=True))
+    later = SuiteRun(later_kind, LATER_COMMIT, base, True, full_suite=True, branch=branch, iteration=2)
+    record_suite_run(later)
+
+    assert last_failed_tests() is None

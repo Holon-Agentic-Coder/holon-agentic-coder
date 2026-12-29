@@ -31,6 +31,7 @@ SLUG = "resume-overlap-admission"
 TOUCH_SET = [{"path": "src/app.py"}]
 OVERLAP_DIFF = ["src/app.py"]
 REPO_NAMES = ("origin.git", "host")
+THIRD_PLAN = "I-400-fourth/P-401-aaaaaaaa-claude-agent-claude-opus-5-5/_"
 
 
 def checkpoint_of(host: Path, *, allow_overlap: bool) -> FlowContext:
@@ -144,8 +145,10 @@ def waiting_flow_and_rival(own_plan_host: Path, tmp_path: Path, blocked_before: 
     return WaitingFlowAndRival(**flows)
 
 
-def rate_limited_until_the_reset(clock: SleepHookClock) -> GhRunner:
-    return rate_limited_gh(FakeGitHubCli(clock.now, exhausted_until=dict(BOTH_QUOTAS_EXHAUSTED)), clock)
+def rate_limited_until_the_reset() -> tuple[SleepHookClock, GhRunner]:
+    clock = SleepHookClock()
+    cli = FakeGitHubCli(clock.now, exhausted_until=dict(BOTH_QUOTAS_EXHAUSTED))
+    return clock, rate_limited_gh(cli, clock)
 
 
 @pytest.mark.parametrize("rival_waits_too", [False, True], ids=["rival-decides-at-once", "rival-waits-too"])
@@ -154,12 +157,13 @@ def test_a_waiting_flow_is_admitted_and_a_rival_that_decided_during_its_wait_is_
     waiting_flow_and_rival: WaitingFlowAndRival, rival_waits_too: bool
 ):
     waiting, rival = waiting_flow_and_rival.waiting, waiting_flow_and_rival.rival
-    clock, rival_clock = SleepHookClock(), SleepHookClock()
-    rival_gh = rate_limited_until_the_reset(rival_clock) if rival_waits_too else MERGED
+    clock, gh = rate_limited_until_the_reset()
+    rival_clock, rate_limited_rival_gh = rate_limited_until_the_reset()
+    rival_gh = rate_limited_rival_gh if rival_waits_too else MERGED
     rival_decisions: list[AdmissionDecision] = []
     clock.during_sleep.append(lambda: rival_decisions.append(check_admission(rival, rival_gh)))
 
-    decision = check_admission(waiting, rate_limited_until_the_reset(clock))
+    decision = check_admission(waiting, gh)
 
     (rival_decision,) = rival_decisions
     assert len(clock.slept) == 1 and len(rival_clock.slept) == int(rival_waits_too)
@@ -175,10 +179,39 @@ def test_a_flow_still_defers_after_its_wait_to_an_older_waiter_it_did_not_refuse
     waiting_flow_and_rival: WaitingFlowAndRival,
 ):
     waiting, rival = waiting_flow_and_rival.waiting, waiting_flow_and_rival.rival
-    clock = SleepHookClock()
+    clock, gh = rate_limited_until_the_reset()
 
-    decision = check_admission(waiting, rate_limited_until_the_reset(clock))
+    decision = check_admission(waiting, gh)
 
     assert len(clock.slept) == 1
     assert not decision.admitted and [entry.plan_branch for entry in decision.blocked_by] == [OTHER_PLAN]
     assert check_admission(rival, MERGED).admitted
+
+
+def test_a_waiting_flow_is_admitted_when_the_rival_it_refused_is_all_that_blocks_an_older_waiter(
+    own_plan_host: Path, tmp_path: Path
+):
+    make_plan_branch(own_plan_host, OTHER_PLAN, [{"path": "src/"}])
+    make_plan_branch(own_plan_host, THIRD_PLAN, TOUCH_SET)
+    _git(own_plan_host, "push", "-q", "origin", OTHER_PLAN, THIRD_PLAN)
+
+    def live_flow(worktree: Path, plan_branch: str, slug: str) -> FlowContext:
+        if worktree != own_plan_host:
+            _git(own_plan_host, "worktree", "add", "-q", "--detach", str(worktree), "main")
+        assert acquire_flow_run_lock(str(worktree), slug, f"live-{slug}") is not None
+        return _saved_stage3_flow(worktree, plan_branch, slug)
+
+    rival = live_flow(tmp_path / "rival", OTHER_PLAN, "rival")
+    third = live_flow(tmp_path / "third", THIRD_PLAN, "third")
+    assert [entry.plan_branch for entry in check_admission(third, MERGED).blocked_by] == [OTHER_PLAN]
+    waiting = live_flow(own_plan_host, OWN_PLAN, "waiting")
+    clock, gh = rate_limited_until_the_reset()
+    rival_decisions: list[AdmissionDecision] = []
+    clock.during_sleep.append(lambda: rival_decisions.append(check_admission(rival, MERGED)))
+
+    decision = check_admission(waiting, gh)
+
+    assert len(clock.slept) == 1
+    assert [[entry.plan_branch for entry in refused.blocked_by] for refused in rival_decisions] == [[OWN_PLAN]]
+    assert decision.admitted and not decision.overridden
+    assert not check_admission(third, MERGED).admitted and not check_admission(rival, MERGED).admitted

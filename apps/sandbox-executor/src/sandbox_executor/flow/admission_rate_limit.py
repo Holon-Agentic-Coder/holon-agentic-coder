@@ -44,7 +44,7 @@ def _ordered_among_waiters_since(context: FlowContext, first_decision_at: str) -
 
 
 def _decide_after_a_wait(context: FlowContext, decide_in_order: Callable[[], AdmissionDecision]) -> AdmissionDecision:
-    # why: only a flow without a record is in flight to others while it waits, so only it refuses them
+    # why: a blocked flow is not in flight to others and an admitted flow never defers, so neither passes a waiter over
     if AdmissionRecord.from_dict(context.admission) is not None:
         return decide_in_order()
     # why: a flow it refused keeps its older blocked_since, so deferring to that flow would admit neither

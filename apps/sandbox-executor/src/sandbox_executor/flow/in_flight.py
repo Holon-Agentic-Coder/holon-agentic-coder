@@ -318,12 +318,15 @@ def passing_over_waiters_refused_by(plan_branch: str) -> Generator[None]:
 
 def local_blocked_waiters(repo_dir: str, checkpoints: list[WorktreeCheckpoint]) -> list[BlockedWaiter]:
     refused_by = _PLAN_BRANCH_PASSING_OVER_ITS_REFUSALS.get()
-    return [
-        BlockedWaiter(c.plan_branch, c.worktree, read_plan_touch_set(repo_dir, c.plan_branch), c.record)
-        for c in checkpoints
-        if c.record is not None and c.record.blocked
-        if refused_by is None or refused_by not in {entry.plan_branch for entry in c.record.blocked_by}
-    ]
+    waiters: list[BlockedWaiter] = []
+    for c in checkpoints:
+        if c.record is None or not c.record.blocked:
+            continue
+        passed_over = refused_by is not None and refused_by in {entry.plan_branch for entry in c.record.blocked_by}
+        # why: a waiter passed over still blocks the waiters it refused, so it stays listed but is never deferred to
+        declared = None if passed_over else read_plan_touch_set(repo_dir, c.plan_branch)
+        waiters.append(BlockedWaiter(c.plan_branch, c.worktree, declared, c.record))
+    return waiters
 
 
 def discover_in_flight_flows(

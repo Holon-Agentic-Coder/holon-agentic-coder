@@ -74,6 +74,42 @@ def test_an_intent_without_scope_or_root_scope_still_halts_for_no_scope() -> Non
     assert decision.reason == NO_SCOPE_REFUSAL
 
 
+PROVEN = "apps/y/tests/test_a.py"
+
+
+def _decide_proven(intent: dict[str, Any], *paths: str, prior: frozenset[str] = frozenset()) -> WidenDecision:
+    request = OutOfTouchSetRequest(paths, ("F1",), tuple((path, "F1") for path in paths), ())
+    return review_widen_decision(intent, request, EFFECTIVE, prior, frozenset({PROVEN}))
+
+
+def test_a_sub_intent_widens_to_a_proven_test_outside_the_root_scope() -> None:
+    decision = _decide_proven(SUB_INTENT, PROVEN, "apps/x/b.py")
+
+    assert (decision.action, decision.paths_to_add) == ("widen", (PROVEN, "apps/x/b.py"))
+    assert decision.proven_paths == (PROVEN,)
+
+
+def test_a_proven_test_does_not_open_the_root_scope_for_another_file() -> None:
+    decision = _decide_proven(SUB_INTENT, PROVEN, "apps/y/other.py")
+
+    assert decision.action == "halt"
+    assert "apps/y/other.py lie outside the root scope" in decision.reason and PROVEN not in decision.reason
+
+
+@pytest.mark.parametrize("scope", [["apps/x/a.py"], ["apps/x/a.py", PROVEN]], ids=["unnamed", "named-in-the-scope"])
+def test_an_excluded_proven_test_is_refused(scope: list[str]) -> None:
+    decision = _decide_proven({"scope": scope, "reserved": [PROVEN]}, PROVEN)
+
+    assert (decision.action, decision.proven_paths) == ("halt", ())
+    assert "excluded by the intent" in decision.reason
+
+
+def test_a_proven_test_is_added_only_once() -> None:
+    decision = _decide_proven(SUB_INTENT, PROVEN, prior=frozenset({PROVEN}))
+
+    assert (decision.action, decision.reason) == ("halt", f"widening already tried for {PROVEN}")
+
+
 @pytest.fixture
 def work(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     _, worktree = flow_worktree_copy(tmp_path_factory, tmp_path)

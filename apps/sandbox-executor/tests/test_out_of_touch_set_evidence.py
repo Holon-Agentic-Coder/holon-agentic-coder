@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from sandbox_executor.calibration_predicted import select_metrics_row, select_plans_row
 from sandbox_executor.out_of_touch_set_evidence import (
+    CONTRADICTING_TEST_REASON,
     CORRECTION_RECORDED_BY,
     ExcludedEntry,
     OutOfTouchSetRequest,
@@ -264,6 +265,20 @@ def test_widened_plan_row_records_one_review_scope_widening_entry_per_widened_pa
     assert {entry["stage"] for entry in row["scope_widening"]} == {"review"}
     assert [entry["reason"] for entry in row["scope_widening"]] == [entry["reason"] for entry in row["scope_expansion"]]
     assert all("R1-F1" in entry["reason"] for entry in row["scope_widening"])
+
+
+def test_widened_plan_row_names_the_proof_as_reason_only_for_a_proven_path() -> None:
+    latest: dict[str, Any] = {"plan_id": "P-1", "ledger_revision": 1, "touch_set": [{"path": "allowed.py"}]}
+    added = ("tests/test_a.py", "docs/guide.md")
+    decision = WidenDecision("widen", added, "ok", proven_paths=("tests/test_a.py",))
+    row = widened_plan_row([latest], None, decision, TEST_FILE_AND_GUIDE_REQUEST, "now")
+    assert row is not None
+    expected = [
+        {"path": "tests/test_a.py", "reason": f"finding R1-F1: {CONTRADICTING_TEST_REASON}"},
+        {"path": "docs/guide.md", "reason": "finding R1-F1: requires out-of-touch-set edit"},
+    ]
+    assert row["scope_expansion"] == expected
+    assert row["scope_widening"] == [{**entry, "stage": "review"} for entry in expected]
 
 
 def test_widened_plan_row_keeps_the_scope_widening_entries_of_an_earlier_correction_row() -> None:

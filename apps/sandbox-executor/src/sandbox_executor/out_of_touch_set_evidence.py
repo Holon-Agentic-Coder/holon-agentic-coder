@@ -53,6 +53,7 @@ class WidenDecision:
     action: Literal["widen", "halt"]
     paths_to_add: tuple[str, ...]
     reason: str
+    proven_paths: tuple[str, ...] = ()
 
 
 def _bare_token(token: str) -> str:
@@ -205,8 +206,10 @@ def widened_plan_row(
     reasons = dict(request.reasons)
     prior_expansions = latest.get("scope_expansion")
     prior_widening = latest.get("scope_widening")
+    asked_for = OUT_OF_TOUCH_SET_MARKER.rstrip(":")
+    causes = dict.fromkeys(decision.proven_paths, CONTRADICTING_TEST_REASON)
     widened = [
-        {"path": path, "reason": f"finding {reasons.get(path, '')}: {OUT_OF_TOUCH_SET_MARKER.rstrip(':')}"}
+        {"path": path, "reason": f"finding {reasons.get(path, '')}: {causes.get(path, asked_for)}"}
         for path in decision.paths_to_add
     ]
     return {

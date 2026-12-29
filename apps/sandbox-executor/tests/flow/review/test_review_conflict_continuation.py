@@ -19,7 +19,7 @@ from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_v
 from tests.flow.helpers import _git
 from tests.flow.review.test_conflict_halt import ConflictResolver, ReviewRun, history, install_resolver
 from tests.flow.sync_boundary_repos import APP, FLOW_CODE, LEDGER, ledger_conflict
-from tests.ledger_conflict_repos import commit_on
+from tests.ledger_conflict_repos import FLOW_BRANCH, commit_on
 from tests.review_fakes import FakeEnsemble, objecting_reviewer, with_clean_peers
 from tests.review_loop_stubs import _rows, ledger_rows
 from tests.test_review_ci_wait import FakeTime
@@ -181,6 +181,27 @@ def test_without_an_iteration_left_the_run_halts_naming_the_merged_head_and_the_
         "spent; a resume with --from-stage review and a higher --max-review-iterations reviews that head"
     )
     assert len(race.reviewed_heads()) == 1 and race.run.posts() == []
+
+
+def test_a_resume_after_the_budget_halt_reviews_a_merged_head_that_differs_only_in_a_knowledge_file(
+    race: GateRace,
+) -> None:
+    notes = "holon-knowledge/notes.md"
+
+    def keep_both_notes(worktree: Path) -> None:
+        (worktree / notes).write_text("own and target\n", encoding="utf-8")
+
+    race.run.resolver.edit = keep_both_notes
+    commit_on(race.run.repos.work, FLOW_BRANCH, {notes: "own\n"}, "own notes")
+    race.during_reviews = [race.land(notes, "target\n", "docs (#41)")]
+    halted = race.loop(max_iterations=1)
+
+    race.reviews = [None, objecting_reviewer(1)]
+    resumed = race.loop(max_iterations=1)
+
+    assert "review budget of 1 iteration(s) is spent" in halted["error"] and len(race.reviewed_heads()) == 2
+    assert _git(race.run.repos.work, "show", f"{race.reviewed_heads()[1]}:{notes}") == "own and target"
+    assert resumed["approved"] is False and race.approvals() == []
 
 
 def test_a_pull_request_merged_meanwhile_ends_the_run_as_merged(race: GateRace) -> None:

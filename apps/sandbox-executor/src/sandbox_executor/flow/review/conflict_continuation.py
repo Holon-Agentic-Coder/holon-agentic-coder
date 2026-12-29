@@ -13,7 +13,7 @@ from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.review_finding_outcomes import undisposed_findings
 
 
-def _leave_the_approved_head(rt: _LoopRuntime, state: _ReviewLoopState, merged_head: str) -> None:
+def _leave_the_approved_head(state: _ReviewLoopState, merged_head: str) -> None:
     state.ensemble_verdict, state.blockers, state.ci_wait, state.is_dirty = None, [], None, False
     # why: the answers are recorded by now; a row that waits for a dropped answer would block the next approval
     state.carried_rows = undisposed_findings(state.carried_rows, state.all_dispositions)
@@ -21,10 +21,6 @@ def _leave_the_approved_head(rt: _LoopRuntime, state: _ReviewLoopState, merged_h
     clear_unmet_on_new_head(state)
     if state.resolved_target is not None:
         state.resolved_target = dataclasses.replace(state.resolved_target, head_sha=merged_head)
-    # why: a merge that kept the own change has an equal fingerprint, and an approved gate would skip the reviewers
-    record_diff_gate(
-        rt.context, DiffGate(False, merged_head, base_branch=state.effective_base_branch, iteration=state.iteration)
-    )
 
 
 def _continue_on_merged_head(
@@ -38,6 +34,10 @@ def _continue_on_merged_head(
     if not gate.get("merged"):
         return post_error, None
     merged_head, merged = str(gate["merged_head"]), f"target branch '{state.effective_base_branch}' merged"
+    # why: an approved gate would skip the reviewers when the fingerprint is equal, here and in a resume after a halt
+    record_diff_gate(
+        rt.context, DiffGate(False, merged_head, base_branch=state.effective_base_branch, iteration=state.iteration)
+    )
     if not _can_continue_review_loop(rt.counted_passes, state):
         spent = (
             f"conflict gate: {merged} at {merged_head[:8]}, but the review budget of {state.budget} iteration(s) is "
@@ -45,7 +45,7 @@ def _continue_on_merged_head(
         )
         return spent, None
     rt.context.log(f"[Review Loop] Conflict gate: {merged}; the review continues at {merged_head[:8]}.")
-    _leave_the_approved_head(rt, state, merged_head)
+    _leave_the_approved_head(state, merged_head)
     if (merged_exit := _run_iteration_loop(rt, state)) is not None:
         iteration, passes, pr_number = merged_exit
         return None, _merged_pr_result(rt.review_target, iteration, state.last_label, pr_number, passes=passes)

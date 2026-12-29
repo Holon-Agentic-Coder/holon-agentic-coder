@@ -610,9 +610,8 @@ def test_host_pushes_a_branch_its_record_proves_right_and_removes_the_record(
         "both parents": checked_git(repo, "rev-parse", "HEAD"),
     }[state]
     assert checked_git(repo, "rev-parse", "HEAD") == expected
-    assert checked_git(repo, *PARENTS, "HEAD").split()[1:] == (
-        [record.head, record.merged_tip] if state == "both parents" else checked_git(repo, *PARENTS, "HEAD").split()[1:]
-    )
+    if state == "both parents":
+        assert checked_git(repo, *PARENTS, "HEAD").split()[1:] == [record.head, record.merged_tip]
     assert push_refusal(str(repo), "behind", "HEAD") is None
     assert refs_under(repo, "refs/holon/") == {}
     assert push_refusal(str(repo), "behind", "HEAD") is None
@@ -807,8 +806,8 @@ def test_host_pushes_a_right_merge_but_no_later_commit_while_the_record_cannot_b
     record = record_merge(git, "target")
     checked_git(repo, "merge", "-q", "--no-ff", "--no-edit", "target")
     merged = checked_git(repo, "rev-parse", "HEAD")
-    lock = repo / ".git" / "packed-refs.lock"
-    lock.touch()
+    checked_git(repo, "config", "core.packedRefsTimeout", "0")
+    (repo / ".git" / "packed-refs.lock").touch()
     with pytest.raises(MergeGuardError, match="cannot be removed"):
         settle_leftover_merge(git)
     assert push_refusal(str(repo), "work", merged) is None

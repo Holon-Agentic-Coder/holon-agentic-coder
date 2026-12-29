@@ -89,9 +89,9 @@ def _push_subject(source: str, branch: str, remote: str) -> str:
     return f"host push of {shown} to '{branch}' through '{remote}'"
 
 
-def _refuse_unproven_merge(repo_dir: str, source: str, branch: str, remote: str) -> None:
+def _refuse_unproven_merge(repo_dir: str, source: str, branch: str, remote: str, commit_follows: bool = False) -> None:
     # why: only a plain branch name becomes part of a ref name, and no merge record exists under any other name
-    refusal = push_refusal(repo_dir, branch, source) if _is_branch_name(branch) else None
+    refusal = push_refusal(repo_dir, branch, source, commit_follows) if _is_branch_name(branch) else None
     if refusal:
         raise HostRemoteError("push", branch, remote, f"refusing to push: {refusal}")
 
@@ -266,7 +266,7 @@ def _origin_branch_tip(repo_dir: str, branch: str, log: Callable[[str], None] | 
 def _refuse_agent_plan_ledger_edit(
     repo_dir: str, source: str, branch: str, log: Callable[[str], None] | None = None
 ) -> None:
-    _refuse_unproven_merge(repo_dir, source, branch, DEFAULT_REMOTE)
+    _refuse_unproven_merge(repo_dir, source, branch, DEFAULT_REMOTE, commit_follows=True)
     tips = _origin_published_tips(repo_dir, branch, log or logger.warning)
     refusal = unpublished_plan_ledger_refusal(repo_dir, source, tips)
     if refusal:

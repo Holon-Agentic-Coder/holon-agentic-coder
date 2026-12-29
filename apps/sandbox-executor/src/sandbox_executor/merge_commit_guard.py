@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import functools
 import logging
 import os
@@ -309,7 +308,7 @@ def _put_back(git: GitCommand, record: MergeRecord, moved_head: str) -> None:
         ) from last_attempt
 
 
-def push_refusal(repo_dir: str, branch: str, source: str) -> str | None:
+def push_refusal(repo_dir: str, branch: str, source: str, commit_follows: bool = False) -> str | None:
     git = functools.partial(run_git, cwd=repo_dir, check=False)
     # why: a directory that is no repository holds no record
     if not os.path.isdir(repo_dir) or git(["rev-parse", "--git-dir"]).returncode != 0:
@@ -326,9 +325,12 @@ def push_refusal(repo_dir: str, branch: str, source: str) -> str | None:
     if judged in (record.head, record.merged_tip) or (
         judged is not None and _is_merge_of(git, judged, record.head, record.merged_tip)
     ):
-        # why: the tip is proven right, so a record that cannot be removed refuses only a push of later commits
-        with contextlib.suppress(_RecordNotRemoved):
-            _remove_record(git, record)
+        proven = MergeEnding(True, False, f"Branch '{branch}' is proven right at {judged}.")
+        try:
+            _without_record(git, record, proven)
+        except MergeGuardError as kept_record:
+            # why: the proven tip may be pushed, but the next merge step would take a commit built on it off the branch
+            return str(kept_record) if commit_follows else None
         return None
     return (
         f"branch '{branch}' is on {judged or 'an unreadable commit'}, which its last merge does not prove right: the "

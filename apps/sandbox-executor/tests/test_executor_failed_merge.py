@@ -11,6 +11,9 @@ import pytest
 from sandbox_executor import git_object_retry, merge_commit_guard
 from sandbox_executor.entrypoint.executor import seams, sync_and_reconcile_pre_push
 from sandbox_executor.entrypoint.sync_conflict import sync_conflict_paths
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.execution_publish import publish_with_first_row
+from sandbox_executor.flow.host_remote import push_commit
 from sandbox_executor.git import run_git
 from sandbox_executor.git_object_retry import WaitBudget
 from sandbox_executor.merge_commit_guard import (
@@ -301,6 +304,37 @@ def test_code_conflict_fails_as_before_and_the_branch_holds_only_the_commits_of_
     assert checked_git(work, "rev-list", "--merges", "HEAD") == ""
     assert refs_under(work, "refs/holon/") == {}
     assert push_refusal(str(work), BRANCH, f"refs/heads/{BRANCH}") is None
+
+
+def test_host_commits_no_first_row_on_a_right_merge_whose_record_cannot_be_removed_but_pushes_the_merge(
+    work: Path, runner: SpyGit
+) -> None:
+    head, tip = _diverge_cleanly(work)
+    checked_git(work, "config", "core.packedRefsTimeout", "0")
+    lock = work / ".git" / "packed-refs.lock"
+    lock.touch()
+    with pytest.raises(MergeGuardError, match="cannot be removed"):
+        sync_and_reconcile_pre_push(str(work))
+    merged = checked_git(work, "rev-parse", "HEAD")
+    assert checked_git(work, *PARENTS, merged).split()[1:] == [head, tip]
+    record_refs = refs_under(work, RECORD_REFS)
+    origin_before = checked_git(work, "ls-remote", "origin")
+    rows_built: list[dict[str, str]] = []
+
+    refusal = publish_with_first_row(
+        FlowContext(target_worktree=str(work)), BRANCH, lambda: rows_built.append({}) or {}
+    )
+
+    assert refusal is not None and "refusing to push: " in refusal and "cannot be removed" in refusal
+    assert f"'{BRANCH}' is proven right at {merged}" in refusal and f"{RECORDED_HEAD_REF_PREFIX}{BRANCH}" in refusal
+    assert rows_built == [] and checked_git(work, "ls-remote", "origin") == origin_before
+    assert checked_git(work, "rev-parse", BRANCH) == merged
+    push_commit(str(work), f"refs/heads/{BRANCH}", BRANCH)
+    assert checked_git(work, "ls-remote", "origin", f"refs/heads/{BRANCH}").split()[0] == merged
+    assert len(record_refs) == 2 and refs_under(work, RECORD_REFS) == record_refs
+    lock.unlink()
+    assert push_refusal(str(work), BRANCH, merged, commit_follows=True) is None
+    assert refs_under(work, "refs/holon/") == {}
 
 
 def test_merge_that_never_begins_once_is_run_again_and_lands(

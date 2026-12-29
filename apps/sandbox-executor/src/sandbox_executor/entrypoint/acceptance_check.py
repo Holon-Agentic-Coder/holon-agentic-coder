@@ -108,9 +108,10 @@ def acceptance_prompt(request: AcceptanceRequest, reply_path: Path) -> str:
             ),
             (
                 "In 'not_asked_names' list every file, path, pattern or module name that the criterion only mentions: "
-                "a trigger, something to read, run or download, a module, or a file name pattern. Copy each name as "
-                "written in the criterion. Never list a name that the criterion asks to add, change, rename or "
-                "delete. Leave the list empty when unsure."
+                "a trigger, something to read, run or download, a module, or a file name pattern. A file that a "
+                "command writes when it runs, such as a log, also belongs in the list. Copy each name as written in "
+                "the criterion. Never list a name that the criterion asks to add, change, rename or delete. Leave the "
+                "list empty when unsure."
             ),
         ]
     )

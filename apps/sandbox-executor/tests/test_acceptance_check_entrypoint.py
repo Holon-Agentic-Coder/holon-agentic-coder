@@ -296,6 +296,7 @@ def test_prompt_explains_which_names_the_judge_lists_as_not_asked(tmp_path: Path
 
     assert '"not_asked_names": [' in prompt
     assert "that the criterion only mentions: a trigger, something to read, run or download" in prompt
+    assert "A file that a command writes when it runs, such as a log, also belongs in the list." in prompt
     assert "Copy each name as written in the criterion." in prompt
     assert "Never list a name that the criterion asks to add, change, rename or delete." in prompt
     assert "Leave the list empty when unsure." in prompt

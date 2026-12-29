@@ -124,6 +124,12 @@ def recorded_merge(git: GitCommand) -> MergeRecord | None:
     return _stored_record(git, branch) if branch else None
 
 
+def settle_leftover_merge(git: GitCommand) -> None:
+    leftover = recorded_merge(git)
+    if leftover is not None:
+        verify_merge_commit(git, leftover)
+
+
 def record_merge(git: GitCommand, merged_tip: str) -> MergeRecord:
     branch = _answer(git, _CHECKED_OUT_BRANCH)
     if branch is None or _answer(git, _HEAD) is None:

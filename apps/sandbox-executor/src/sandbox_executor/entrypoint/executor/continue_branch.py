@@ -92,10 +92,7 @@ def start_continued_branch(
     print(f"Continuing the existing execution branch '{branch}' after an intent amendment.")
     merge_error = merge(plan_tip) if plan_tip else None
     if merge_error:
-        _refuse(
-            f"the revised plan does not merge into the existing execution branch '{branch}': {merge_error} "
-            "The merge was aborted and the branch is unchanged."
-        )
+        _refuse(f"the revised plan does not merge into the existing execution branch '{branch}': {merge_error}")
     # why: the amended run is measured from the tip it starts on, so the work of the earlier run is not counted as its
     return _stdout(repo, ["rev-parse", "HEAD"]) or plan_tip
 

@@ -49,7 +49,7 @@ def _acceptance_section_lines(notes_text: str) -> Iterator[tuple[int, str]]:
 
 
 def evaluate_acceptance_notes(
-    acceptance_criteria: Sequence[str], notes_text: str, notes_path: str
+    acceptance_criteria: Sequence[str], notes_text: str, notes_path: str | None = None
 ) -> AcceptanceGateResult:
     if not any(str(text).strip() for text in acceptance_criteria):
         return AcceptanceGateResult(passed=True, blockers=(), checked_criteria=0, notes_path=notes_path)
@@ -59,7 +59,8 @@ def evaluate_acceptance_notes(
         checked += bool(_CHECKED_BOX.match(line))
         if item := _UNCHECKED_BOX.match(line):
             text = item.group(1).strip() or "unnamed item"
-            blockers.append(f"{notes_path}:{number}: unchecked acceptance checklist item: {text}")
+            location = f"{notes_path}:{number}: " if notes_path else ""
+            blockers.append(f"{location}unchecked acceptance checklist item: {text}")
     return AcceptanceGateResult(not blockers, tuple(blockers), checked, notes_path)
 
 

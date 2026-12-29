@@ -109,6 +109,18 @@ def test_unchecked_acceptance_checklist_items_become_blockers():
     assert result.notes_path == NOTES_REL
 
 
+def test_open_boxes_block_without_a_location_when_no_notes_path_is_given():
+    notes = "## Acceptance Criteria\n\n- [x] tests pass\n- [ ] lint clean\n- [ ] docs updated\n"
+    result = evaluate_acceptance_notes(CRITERIA, notes)
+
+    assert result.passed is False
+    assert result.blockers == (
+        "unchecked acceptance checklist item: lint clean",
+        "unchecked acceptance checklist item: docs updated",
+    )
+    assert result.checked_criteria == 1 and result.notes_path is None
+
+
 def test_an_open_box_outside_the_acceptance_section_does_not_block():
     notes = "## Acceptance Criteria\n\n- [x] tests pass\n\n## Follow-ups\n\n- [ ] rename the helper\n"
     result = evaluate_acceptance_notes(CRITERIA, notes, NOTES_REL)
@@ -144,6 +156,19 @@ def test_empty_criteria_and_missing_intent_key_pass(tmp_path):
     )
     assert evaluate_acceptance_notes(["  ", ""], NOTES_WITH_AN_OPEN_BOX, NOTES_REL).passed is True
     assert acceptance_gate_blockers(_ctx(tmp_path, execution_branch=BRANCH), str(tmp_path)) == ()
+
+
+def test_unrelated_failed_prose_and_zero_failures_produce_no_blockers():
+    notes = "## Notes\n\nThe build machine failed overnight.\n\ncoverage checks: 0 failed\n"
+    result = evaluate_acceptance_notes(["Documentation is complete"], notes)
+
+    assert result.passed is True and result.blockers == ()
+
+
+def test_zero_failure_counts_still_never_block():
+    result = evaluate_acceptance_notes(CRITERIA, "# Tests Run\n\n0 tests failed.\n\nTests failed: 0\n")
+
+    assert result.passed is True and result.blockers == ()
 
 
 @pytest.mark.parametrize("section", ["## Steps Executed", "## Acceptance Criteria"])

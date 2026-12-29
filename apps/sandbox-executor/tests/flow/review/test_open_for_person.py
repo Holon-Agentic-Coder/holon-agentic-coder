@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY, NOT_SHOWN_BY_DIFF, unmet_in_record
 from sandbox_executor.flow.review.acceptance_check import unmet_findings
-from sandbox_executor.flow.review.acceptance_verdict import is_ci_passing_criterion
+from sandbox_executor.flow.review.acceptance_verdict import decide_not_shown_verdict, is_ci_passing_criterion
 from sandbox_executor.flow.review.open_for_person import _code_can_meet, _unmet_words
 
 from tests.flow.review.test_acceptance_check import (
@@ -133,6 +133,7 @@ def test_a_check_without_a_reply_still_halts(tmp_path: Any) -> None:
 @pytest.mark.parametrize(
     ("criterion", "decided_by_ci"),
     [
+        ("CI on the pull request passes uv run pytest", True),
         ("CI on the pull request passes `uv run task test`", True),
         ("CI on the pull request passes `uv run pytest`.", True),
         ("CI on this PR passes uv run pytest", True),
@@ -150,6 +151,8 @@ def test_ci_decides_a_command_the_pull_request_passes_and_nothing_beyond_it(
     criterion: str, decided_by_ci: bool
 ) -> None:
     assert is_ci_passing_criterion(criterion) is decided_by_ci
+    assert decide_not_shown_verdict(criterion, "needs runtime", ci_green=True)[0] is decided_by_ci
+    assert decide_not_shown_verdict(criterion, "needs runtime", ci_green=False)[0] is False
 
 
 @pytest.mark.parametrize(

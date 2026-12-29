@@ -46,6 +46,7 @@ PENDING_CHECK = {**PASSING_CHECK, "bucket": "pending", "state": "IN_PROGRESS"}
 EVERY_CRITERION_MET = "every asked criterion is met at"
 STANDALONE = "running standalone acceptance check without dispatching reviewers"
 HOLD = "halted before approval"
+NAMED_AT_THE_END = "[Flow Engine] Approved with 1 left open for a person: "
 
 
 class PersonReview:
@@ -135,6 +136,9 @@ class PersonReview:
     def lines(self, text: str) -> list[str]:
         return [line for line in self._context()["logs"] if text in line]
 
+    def named_on_the_pull_request(self) -> list[str]:
+        return [comment["body"] for comment in self.hosting.comments if "**Open for a person**" in comment["body"]]
+
     def held(self) -> list[str]:
         return [comment["body"] for comment in self.hosting.comments if HOLD in comment["body"]]
 
@@ -151,6 +155,9 @@ def assert_approved_and_left_open(person: PersonReview, exit_code: int, criterio
     (named,) = person.lines("left open for a person")
     assert f"1 left open for a person: {criterion} ({OPEN_REASON})" in named
     assert person.lines(EVERY_CRITERION_MET) == []
+    (comment,) = person.named_on_the_pull_request()
+    assert f"- {criterion}: {OPEN_REASON}; to be confirmed by a person on #{WORK_ITEM}\n" in comment
+    assert "Closes" not in comment and CODE not in comment
 
 
 @pytest.mark.parametrize(
@@ -186,6 +193,7 @@ def test_green_ci_meets_a_command_that_ci_on_the_pull_request_passes(person: Per
     assert (exit_code, person.status, person.calibrated) == (0, "approved", [True])
     assert (person.agents.reviews, person.agents.handed, person.held()) == (1, [], [])
     assert person.record[EVALUATED_UNMET_KEY] == []
+    assert person.named_on_the_pull_request() == []
     assert len(person.lines(EVERY_CRITERION_MET)) == 1
 
 
@@ -214,20 +222,25 @@ def test_ci_that_is_not_green_never_meets_the_criterion(
 
 @pytest.mark.parametrize("record_kept", [True, False], ids=["stored-record", "no-record"])
 def test_a_resumed_approved_head_goes_on_to_stage_5_with_the_criterion_still_open(
-    person: PersonReview, record_kept: bool
+    person: PersonReview, caplog: pytest.LogCaptureFixture, record_kept: bool
 ) -> None:
     person.ask({CODE: SHOWN, LIVE_RUN: NOT_IN_THE_DIFF})
     assert_approved_and_left_open(person, person.run(), LIVE_RUN)
     if not record_kept:
         person.forget_the_record()
+    caplog.clear()
 
-    exit_code = person.run()
+    with caplog.at_level("INFO", logger="sandbox_executor.flow.context"):
+        exit_code = person.run()
 
     assert (exit_code, person.status, person.calibrated) == (0, "approved", [True, True])
     assert (person.agents.reviews, person.agents.handed, person.held()) == (0, [], [])
     assert person.record[EVALUATED_UNMET_KEY] == [{"criterion": LIVE_RUN, "reason": OPEN_REASON}]
     assert (person.judged, len(person.lines(STANDALONE))) == ((1, 0) if record_kept else (2, 1))
     assert len(person.lines(f"1 left open for a person: {LIVE_RUN}")) == (1 if record_kept else 2)
+    (named_by_the_resume,) = [line for line in caplog.messages if NAMED_AT_THE_END in line]
+    assert f"{LIVE_RUN} ({OPEN_REASON})" in named_by_the_resume
+    assert len(person.named_on_the_pull_request()) == 1
     assert person.lines(EVERY_CRITERION_MET) == []
 
 

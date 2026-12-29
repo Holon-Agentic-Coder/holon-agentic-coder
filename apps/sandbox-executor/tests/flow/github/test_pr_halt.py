@@ -690,18 +690,56 @@ def _approved_with_unmet(*unmet: tuple[str, str], evaluated: bool = True) -> Flo
     return context
 
 
+def _comments_of(run: RecordingRun) -> list[str]:
+    return [argv[argv.index("--body") + 1] for argv, _ in run.calls if argv[:3] == ["gh", "pr", "comment"]]
+
+
 def _posted_comment(context: FlowContext) -> str:
     run = RecordingRun((0, _pr_view_json(is_draft=True), ""))
     hold_halted_pr(context, github=_adapter(run))
-    [body] = [argv[argv.index("--body") + 1] for argv, _ in run.calls if argv[:3] == ["gh", "pr", "comment"]]
+    [body] = _comments_of(run)
     return body
 
 
 def test_criteria_that_only_wait_for_a_person_do_not_hold_an_approved_pull_request() -> None:
     context = _approved_with_unmet(OPEN_FOR_A_PERSON)
 
-    assert is_flow_approved(context) is True
-    assert "halted before approval" not in _posted_comment(context)
+    view = (0, _pr_view_json(is_draft=True), "")
+    run = RecordingRun(view, (0, "", ""), view, (0, "", ""))
+
+    outcome = hold_halted_pr(context, github=_adapter(run))
+
+    assert is_flow_approved(context) is True and outcome["ok"] is True
+    cleared, named = _comments_of(run)
+    assert "halted before approval" not in f"{cleared}{named}"
+    criterion, reason = OPEN_FOR_A_PERSON
+    assert f"- {criterion}: {reason}; to be confirmed by a person on #7\n" in named
+    assert APPROVED_HEAD in named
+    assert any(f"1 left open for a person: {criterion} ({reason})" in line for line in context.logs)
+
+    commented = (0, _pr_view_json(is_draft=False, comments=[{"body": cleared}, {"body": named}]), "")
+    again = RecordingRun(commented, commented)
+    hold_halted_pr(context, github=_adapter(again))
+    assert _comments_of(again) == []
+
+
+def test_a_superseded_pull_request_is_not_told_which_criteria_are_left_open() -> None:
+    superseded = [{"body": superseded_marker(200)}]
+    run = RecordingRun((0, _pr_view_json(is_draft=True, comments=superseded), ""))
+
+    hold_halted_pr(_approved_with_unmet(OPEN_FOR_A_PERSON), github=_adapter(run))
+
+    assert len(run.calls) == 1
+
+
+def test_a_failed_comment_on_the_criteria_left_open_is_logged_and_does_not_fail_the_flow() -> None:
+    context = _approved_with_unmet(OPEN_FOR_A_PERSON)
+    view = (0, _pr_view_json(is_draft=True), "")
+
+    outcome = hold_halted_pr(context, github=_adapter(RecordingRun(view, (0, "", ""), view, (1, "", "no access"))))
+
+    assert outcome["ok"] is True
+    assert any("WARNING: Failed to name the criteria left open" in line for line in context.logs)
 
 
 @pytest.mark.parametrize(

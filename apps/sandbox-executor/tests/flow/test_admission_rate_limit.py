@@ -63,13 +63,9 @@ def own_plan(flow_repos) -> Path:
 
 
 @pytest.fixture
-def clock() -> SleepHookClock:
-    return SleepHookClock()
-
-
-@pytest.fixture
-def exhausted_cli(clock: SleepHookClock) -> FakeGitHubCli:
-    return FakeGitHubCli(clock.now, exhausted_until=dict(BOTH_QUOTAS_EXHAUSTED))
+def clock_and_cli() -> tuple[SleepHookClock, FakeGitHubCli]:
+    clock = SleepHookClock()
+    return clock, FakeGitHubCli(clock.now, exhausted_until=dict(BOTH_QUOTAS_EXHAUSTED))
 
 
 @pytest.fixture
@@ -104,12 +100,13 @@ class RefusedRead:
     admitted_after_the_wait: bool
 
 
-def test_the_wait_runs_with_the_lock_released_and_the_flow_is_then_admitted(own_plan, clock, exhausted_cli):
+def test_the_wait_runs_with_the_lock_released_and_the_flow_is_then_admitted(own_plan, clock_and_cli):
+    clock, cli = clock_and_cli
     lock_could_be_taken: list[bool] = []
     clock.during_sleep.append(lambda: lock_could_be_taken.append(admission_lock_can_be_taken(own_plan)))
     context = own_context(target_worktree=str(own_plan))
 
-    decision = check_admission(context, rate_limited_gh(exhausted_cli, clock), no_worktrees)
+    decision = check_admission(context, rate_limited_gh(cli, clock), no_worktrees)
 
     assert decision.admitted and not decision.overridden
     assert lock_could_be_taken == [True]
@@ -118,14 +115,13 @@ def test_the_wait_runs_with_the_lock_released_and_the_flow_is_then_admitted(own_
     assert any("the admission lock is released for a wait of 602 s" in line for line in context.logs)
 
 
-def test_the_decision_after_a_wait_is_made_again_from_fresh_reads(own_plan, clock, exhausted_cli):
+def test_the_decision_after_a_wait_is_made_again_from_fresh_reads(own_plan, clock_and_cli):
+    clock, cli = clock_and_cli
     recorded_when_the_sleep_starts: list[dict | None] = []
     clock.during_sleep.append(lambda: recorded_when_the_sleep_starts.append(_default_checkpoint_admission(own_plan)))
-    clock.during_sleep.append(lambda: exhausted_cli.pull_requests.append(OVERLAPPING_PULL_REQUEST))
+    clock.during_sleep.append(lambda: cli.pull_requests.append(OVERLAPPING_PULL_REQUEST))
 
-    decision = check_admission(
-        own_context(target_worktree=str(own_plan)), rate_limited_gh(exhausted_cli, clock), no_worktrees
-    )
+    decision = check_admission(own_context(target_worktree=str(own_plan)), rate_limited_gh(cli, clock), no_worktrees)
 
     assert not decision.admitted and decision.refusal_kind is None
     assert [(entry.number, entry.files) for entry in decision.blocked_by] == [(7, ("src/app.py",))]
@@ -135,13 +131,14 @@ def test_the_decision_after_a_wait_is_made_again_from_fresh_reads(own_plan, cloc
     assert [entry["number"] for entry in recorded["blocked_by"]] == [7]
 
 
-def test_an_admission_waits_at_most_twice_and_then_refuses_as_retryable(own_plan, clock, exhausted_cli, monkeypatch):
-    exhausted_cli.quota_never_returns = True
+def test_an_admission_waits_at_most_twice_and_then_refuses_as_retryable(own_plan, clock_and_cli, monkeypatch):
+    clock, cli = clock_and_cli
+    cli.quota_never_returns = True
 
-    _context, result = run_stage_admission(monkeypatch, own_plan, rate_limited_gh(exhausted_cli, clock))
+    _context, result = run_stage_admission(monkeypatch, own_plan, rate_limited_gh(cli, clock))
 
     assert len(clock.slept) == MAX_RATE_LIMIT_WAITS_PER_ADMISSION == 2
-    assert exhausted_cli.decisions == 3
+    assert cli.decisions == 3
     assert result is not None
     assert result.payload["admission_refusal_kind"] == RATE_LIMIT_REFUSAL_KIND
     assert result.payload["retryable"] is True
@@ -151,12 +148,11 @@ def test_an_admission_waits_at_most_twice_and_then_refuses_as_retryable(own_plan
     assert "lock holder" not in message and "--allow-overlap" in message
 
 
-def test_the_refusal_message_of_a_rate_limit_names_no_lock_holder(own_plan, clock, exhausted_cli):
-    exhausted_cli.quota_never_returns = True
+def test_the_refusal_message_of_a_rate_limit_names_no_lock_holder(own_plan, clock_and_cli):
+    clock, cli = clock_and_cli
+    cli.quota_never_returns = True
 
-    decision = check_admission(
-        own_context(target_worktree=str(own_plan)), rate_limited_gh(exhausted_cli, clock), no_worktrees
-    )
+    decision = check_admission(own_context(target_worktree=str(own_plan)), rate_limited_gh(cli, clock), no_worktrees)
 
     message = format_refusal(decision)
     assert not decision.admitted and not decision.overridden
@@ -174,13 +170,14 @@ def test_the_refusal_message_of_a_rate_limit_names_no_lock_holder(own_plan, cloc
     ids=["unreadable-reset", "reset-beyond-the-wait-bound", "stopped-wait"],
 )
 def test_a_refused_read_no_wait_can_answer_is_a_retryable_refusal_without_a_sleep(
-    no_wait: NoWaitCase, own_plan, clock, exhausted_cli
+    no_wait: NoWaitCase, own_plan, clock_and_cli
 ):
-    exhausted_cli.reset_headers_hidden = no_wait.reset_headers_hidden
+    clock, cli = clock_and_cli
+    cli.reset_headers_hidden = no_wait.reset_headers_hidden
 
     with no_wait.surrounding_scope():
         decision = check_admission(
-            own_context(target_worktree=str(own_plan)), rate_limited_gh(exhausted_cli, clock), no_worktrees
+            own_context(target_worktree=str(own_plan)), rate_limited_gh(cli, clock), no_worktrees
         )
 
     assert clock.slept == []
@@ -192,26 +189,28 @@ def test_a_refused_read_no_wait_can_answer_is_a_retryable_refusal_without_a_slee
 
 
 def test_a_stopped_wait_under_allow_overlap_is_an_override_recorded_under_the_hold_of_a_second_decision(
-    own_plan, clock, exhausted_cli, lock_could_be_taken_at_each_save
+    own_plan, clock_and_cli, lock_could_be_taken_at_each_save
 ):
+    clock, cli = clock_and_cli
     context = own_context(target_worktree=str(own_plan), allow_overlap=True)
 
     with _stopped_watcher():
-        decision = check_admission(context, rate_limited_gh(exhausted_cli, clock), no_worktrees)
+        decision = check_admission(context, rate_limited_gh(cli, clock), no_worktrees)
 
     assert decision.admitted and decision.overridden
-    assert clock.slept == [] and exhausted_cli.decisions == 2
+    assert clock.slept == [] and cli.decisions == 2
     assert lock_could_be_taken_at_each_save == [False]
     recorded = {"state": "admitted", "override": True, "override_conflicts": []}
     assert _default_checkpoint_admission(own_plan) == recorded
 
 
-def test_a_wait_outside_the_lock_is_credited_to_the_stage_timer(own_plan, clock, exhausted_cli):
+def test_a_wait_outside_the_lock_is_credited_to_the_stage_timer(own_plan, clock_and_cli):
+    clock, cli = clock_and_cli
     stage_timer = StageTimer("execute", 7200.0, clock=clock.now)
 
     with rate_limit_wait_bound(lambda: PRIMARY_QUOTA_WINDOW_SECONDS, credit_timer=stage_timer):
         decision = check_admission(
-            own_context(target_worktree=str(own_plan)), rate_limited_gh(exhausted_cli, clock), no_worktrees
+            own_context(target_worktree=str(own_plan)), rate_limited_gh(cli, clock), no_worktrees
         )
 
     assert decision.admitted
@@ -220,8 +219,9 @@ def test_a_wait_outside_the_lock_is_credited_to_the_stage_timer(own_plan, clock,
     assert stage_timer.elapsed() == 0.0
 
 
-def test_the_lock_alone_defers_the_wait_and_the_same_call_after_the_hold_sleeps(own_plan, clock, exhausted_cli):
-    gh = rate_limited_gh(exhausted_cli, clock)
+def test_the_lock_alone_defers_the_wait_and_the_same_call_after_the_hold_sleeps(own_plan, clock_and_cli):
+    clock, cli = clock_and_cli
+    gh = rate_limited_gh(cli, clock)
 
     with admission_lock(str(own_plan)):
         refused_under_the_hold = gh(OPEN_PULL_REQUESTS_READ, str(own_plan))
@@ -239,14 +239,13 @@ def test_the_lock_alone_defers_the_wait_and_the_same_call_after_the_hold_sleeps(
 
 
 def test_a_decision_is_recorded_under_the_hold_that_made_it_and_a_wait_records_nothing(
-    own_plan, clock, exhausted_cli, lock_could_be_taken_at_each_save
+    own_plan, clock_and_cli, lock_could_be_taken_at_each_save
 ):
+    clock, cli = clock_and_cli
     saves_when_the_sleep_starts: list[int] = []
     clock.during_sleep.append(lambda: saves_when_the_sleep_starts.append(len(lock_could_be_taken_at_each_save)))
 
-    decision = check_admission(
-        own_context(target_worktree=str(own_plan)), rate_limited_gh(exhausted_cli, clock), no_worktrees
-    )
+    decision = check_admission(own_context(target_worktree=str(own_plan)), rate_limited_gh(cli, clock), no_worktrees)
 
     assert decision.admitted
     assert saves_when_the_sleep_starts == [0]
@@ -254,9 +253,8 @@ def test_a_decision_is_recorded_under_the_hold_that_made_it_and_a_wait_records_n
     assert _default_checkpoint_admission(own_plan) == {"state": "admitted"}
 
 
-def test_a_blocked_flow_that_waits_for_a_rate_limit_has_one_overlap_wait_from_its_first_refusal(
-    own_plan, clock, monkeypatch
-):
+def test_a_blocked_flow_that_waits_for_a_rate_limit_has_one_overlap_wait_from_its_first_refusal(own_plan, monkeypatch):
+    clock = SleepHookClock()
     monkeypatch.setattr(admission, "utc_now_z", lambda: ADMITTED_AT if clock.slept else BLOCKED_AT)
     cli = FakeGitHubCli(clock.now, [OVERLAPPING_PULL_REQUEST])
     gh = rate_limited_gh(cli, clock)
@@ -295,7 +293,8 @@ def test_a_blocked_flow_that_waits_for_a_rate_limit_has_one_overlap_wait_from_it
     ],
     ids=["open-pull-requests", "changed-files", "pull-request-of-a-branch"],
 )
-def test_whichever_read_is_refused_the_sleep_runs_with_the_lock_free(refused: RefusedRead, own_plan, tmp_path, clock):
+def test_whichever_read_is_refused_the_sleep_runs_with_the_lock_free(refused: RefusedRead, own_plan, tmp_path):
+    clock = SleepHookClock()
     other_worktree = local_flow_at_execute(own_plan, tmp_path, execution_branch=OTHER_HEAD)
     publish(own_plan, OTHER_PLAN, OTHER_HEAD)
     assert acquire_flow_run_lock(str(other_worktree), "other", "live-other") is not None

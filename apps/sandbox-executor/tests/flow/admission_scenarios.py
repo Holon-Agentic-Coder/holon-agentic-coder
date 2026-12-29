@@ -79,14 +79,15 @@ class RemotePullRequest:
     state: str = PULL_REQUEST_OPEN
 
     def patch(self) -> str:
-        return "".join(self._file_patch(name) for name in self.files)
-
-    def _file_patch(self, name: str) -> str:
-        previous = self.previous_names.get(name)
-        if previous is None:
-            return patch_of([name])
-        renamed = f"diff --git a/{previous} b/{name}\nrename from {previous}\nrename to {name}\n"
-        return f"{renamed}--- a/{previous}\n+++ b/{name}\n{_HUNK}"
+        file_patches: list[str] = []
+        for name in self.files:
+            previous = self.previous_names.get(name)
+            if previous is None:
+                file_patches.append(patch_of([name]))
+                continue
+            renamed = f"diff --git a/{previous} b/{name}\nrename from {previous}\nrename to {name}\n"
+            file_patches.append(f"{renamed}--- a/{previous}\n+++ b/{name}\n{_HUNK}")
+        return "".join(file_patches)
 
     def rest_row(self) -> dict[str, Any]:
         return {
@@ -141,6 +142,10 @@ class FakeGitHubCli:
     def rest_reads(self) -> list[str]:
         return [args[-1] for args in self.calls if args[0] == "api" and args[1] != "--include"]
 
+    @property
+    def _by_number(self) -> dict[int, RemotePullRequest]:
+        return {pull_request.number: pull_request for pull_request in self.pull_requests}
+
     def _reset_of(self, resource: str) -> int | None:
         reset = self.exhausted_until.get(resource)
         if reset is None:
@@ -157,14 +162,11 @@ class FakeGitHubCli:
             return quota_headers(4999, int(self.now()) + _QUOTA_WINDOW_SECONDS, resource)
         return quota_headers(0, reset, resource)
 
-    def _numbered(self, number: int) -> RemotePullRequest:
-        return next(pull_request for pull_request in self.pull_requests if pull_request.number == number)
-
     def _graphql_answer(self, args: list[str]) -> subprocess.CompletedProcess[str]:
         if self._reset_of(GRAPHQL_RESOURCE) is not None:
             return gh_answer(1, stdout="", stderr=GRAPHQL_REFUSAL)
         if args[:2] == ["pr", "diff"]:
-            return gh_answer(0, stdout=self._numbered(int(args[2])).patch(), stderr="")
+            return gh_answer(0, stdout=self._by_number[int(args[2])].patch(), stderr="")
         if "--head" in args:
             head = args[args.index("--head") + 1]
             rows = [
@@ -180,25 +182,25 @@ class FakeGitHubCli:
         ]
         return gh_answer(0, stdout=json.dumps(rows), stderr="")
 
-    def _pages(self, rows: list[dict[str, Any]]) -> str:
-        return json.dumps([rows[start : start + self.page_size] for start in range(0, len(rows), self.page_size)])
-
     def _rest_answer(self, endpoint: str) -> subprocess.CompletedProcess[str]:
         if self._reset_of(REST_RESOURCE) is not None:
             return gh_answer(1, stdout="", stderr=REST_REFUSAL)
         url = urlsplit(endpoint)
         query = parse_qs(url.query)
-        if url.path.endswith("/files"):
-            number = int(url.path.split("/")[-2])
-            return gh_answer(0, stdout=self._pages(self._numbered(number).rest_files()), stderr="")
         if "head" in query:
             head = query["head"][0].removeprefix("{owner}:")
             rows = [pull_request.rest_row() for pull_request in self.pull_requests if pull_request.head == head]
             return gh_answer(0, stdout=json.dumps(rows), stderr="")
-        open_rows = [
-            pull_request.rest_row() for pull_request in self.pull_requests if pull_request.state == PULL_REQUEST_OPEN
-        ]
-        return gh_answer(0, stdout=self._pages(open_rows), stderr="")
+        if url.path.endswith("/files"):
+            rows = self._by_number[int(url.path.split("/")[-2])].rest_files()
+        else:
+            rows = [
+                pull_request.rest_row()
+                for pull_request in self.pull_requests
+                if pull_request.state == PULL_REQUEST_OPEN
+            ]
+        pages = [rows[start : start + self.page_size] for start in range(0, len(rows), self.page_size)]
+        return gh_answer(0, stdout=json.dumps(pages), stderr="")
 
 
 def rate_limited_gh(cli: FakeGitHubCli, clock: WallClock) -> GhRunner:

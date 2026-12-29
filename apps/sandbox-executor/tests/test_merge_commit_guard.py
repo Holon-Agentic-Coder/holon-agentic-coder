@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor import git_object_retry, merge_commit_guard
 from sandbox_executor.flow import parent_branch_refresh
+from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.stages import codemod_continuation
 from sandbox_executor.git import run_git
 from sandbox_executor.git_object_retry import WaitBudget
@@ -461,6 +462,20 @@ def test_merge_that_never_begins_once_is_run_again(repo: Path, git: SpyGit, monk
     assert git.ran("commit") == []
 
 
+def test_file_changed_during_the_wait_is_not_taken_for_a_part_way_merge(
+    repo: Path, git: SpyGit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (repo / "target.txt").write_text("not tracked\n", encoding="utf-8")
+
+    def write_another_file(seconds: float) -> None:
+        (repo / f"written-in-wait-{seconds:.0f}.txt").write_text("not of the merge\n", encoding="utf-8")
+
+    monkeypatch.setattr(merge_commit_guard, "wait_between_attempts", write_another_file)
+    start = start_merge(git, record_merge(git, "target"), MERGE_TARGET)
+    assert git.exit_codes_of("merge") == [2, 2, 2]
+    assert "would be overwritten by merge" in start.git_text and "part-way" not in start.git_text
+
+
 def test_merge_that_never_begins_is_tried_three_times_and_never_reaches_the_commit(
     repo: Path, git: SpyGit, waits: list[float], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -732,15 +747,16 @@ def test_codemod_plan_merge_puts_a_wrong_branch_back_when_it_already_holds_the_p
     assert f"was put back from {wrong} to {merged}" in caplog.text
 
 
-def test_plan_branch_refresh_ends_without_a_merge_when_the_settled_branch_holds_the_tip_of_origin(repo: Path) -> None:
-    git = SpyGit(repo)
+def test_plan_branch_refresh_logs_no_merge_when_the_settled_branch_holds_the_tip_of_origin(repo: Path) -> None:
     checked_git(repo, "merge", "-q", "--no-ff", "--no-edit", "target")
-    merged = record_merge(git, "main").head
+    merged, tip = record_merge(SpyGit(repo), "main").head, checked_git(repo, "rev-parse", "target")
     stray = write_stray_commit(repo)
-    origin_tip = checked_git(repo, "rev-parse", "target")
-    assert parent_branch_refresh._merge_remote_tip(str(repo), "work", origin_tip) is None
+    context = FlowContext(target_worktree=str(repo), intent_data={}, token_reduce=False)
+    assert parent_branch_refresh._merge_diverged_remote(context, "work", tip) is None
     assert checked_git(repo, "rev-parse", "HEAD") == merged
     assert refs_under(repo, "refs/holon/") == {f"{STRAY_COMMIT_REF_PREFIX}{stray}": stray}
+    (line,) = context.logs
+    assert "already holds origin/work" in line and "no merge was made" in line
 
 
 def test_open_merge_of_another_commit_starts_no_merge_and_stays_open(repo: Path, git: SpyGit) -> None:
@@ -765,17 +781,54 @@ def test_first_deletion_of_the_record_that_fails_once_is_run_again(repo: Path, g
     assert refs_under(repo, "refs/holon/") == {}
 
 
-def test_record_whose_deletion_always_fails_stays_complete_and_a_right_merge_is_pushed(repo: Path, git: SpyGit) -> None:
+def test_record_whose_deletion_always_fails_ends_the_step_and_a_right_merge_is_pushed(
+    repo: Path, git: SpyGit, waits: list[float]
+) -> None:
     record = record_merge(git, "target")
     start_merge(git, record, MERGE_TARGET)
     assert git(CONCLUDE).returncode == 0
-    git.answers.append(answer_for(["update-ref", "-d"], 1, stderr="fatal: cannot lock ref"))
-    assert verify_merge_commit(git, record).landed
-    assert recorded_merge(git) == record
+    merged = checked_git(repo, "rev-parse", "HEAD")
+    git.answers.append(answer_for(["update-ref", "-d"], 1, stderr=f"fatal: cannot lock ref {PLANTED_SECRET}"))
+    with pytest.raises(MergeGuardError, match="cannot be removed") as raised:
+        verify_merge_commit(git, record)
+    assert f"holds the merge of {record.merged_tip} at {merged}" in str(raised.value)
+    assert "cannot lock ref" in str(raised.value) and PLANTED_SECRET not in str(raised.value)
+    assert len(git.ran("update-ref", "-d")) == 3 and waits == [5.0, 15.0]
+    assert recorded_merge(git) == record and checked_git(repo, "rev-parse", "HEAD") == merged
     with pytest.raises(MergeGuardError, match="cannot be removed"):
         record_merge(git, "main")
-    assert push_refusal(str(repo), "work", checked_git(repo, "rev-parse", "HEAD")) is None
+    assert push_refusal(str(repo), "work", merged) is None
     assert refs_under(repo, "refs/holon/") == {}
+
+
+def test_host_pushes_a_right_merge_but_no_later_commit_while_the_record_cannot_be_removed(
+    repo: Path, git: SpyGit
+) -> None:
+    record = record_merge(git, "target")
+    checked_git(repo, "merge", "-q", "--no-ff", "--no-edit", "target")
+    merged = checked_git(repo, "rev-parse", "HEAD")
+    lock = repo / ".git" / "packed-refs.lock"
+    lock.touch()
+    with pytest.raises(MergeGuardError, match="cannot be removed"):
+        settle_leftover_merge(git)
+    assert push_refusal(str(repo), "work", merged) is None
+    assert recorded_merge(git) == record
+    later = commit_file(repo, "later.txt", "built on the kept record\n")
+    assert later in (push_refusal(str(repo), "work", later) or "")
+    with pytest.raises(MergeGuardError, match="cannot be removed") as raised:
+        settle_leftover_merge(git)
+    assert f"was put back from {later} to {record.head}" in str(raised.value)
+    assert refs_under(repo, STRAY_COMMIT_REF_PREFIX) == {f"{STRAY_COMMIT_REF_PREFIX}{later}": later}
+
+
+def test_tip_ref_left_without_its_head_ref_is_no_record_and_the_merge_counts_as_landed(repo: Path, git: SpyGit) -> None:
+    record = record_merge(git, "target")
+    start_merge(git, record, MERGE_TARGET)
+    assert git(CONCLUDE).returncode == 0
+    git.answers.append(answer_for(["update-ref", "-d", f"{MERGED_TIP_REF_PREFIX}work"], 1, stderr="fatal: locked"))
+    assert verify_merge_commit(git, record).landed
+    assert recorded_merge(git) is None
+    assert refs_under(repo, "refs/holon/") == {f"{MERGED_TIP_REF_PREFIX}work": record.merged_tip}
 
 
 def test_leftover_record_that_cannot_be_settled_starts_no_merge(repo: Path, git: SpyGit) -> None:

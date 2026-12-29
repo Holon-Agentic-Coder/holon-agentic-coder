@@ -364,6 +364,19 @@ def test_reset_that_fails_on_every_attempt_raises_keeps_the_record_and_the_host_
     assert refusal is not None and stray in refusal and head in refusal
 
 
+def test_right_merge_whose_record_cannot_be_removed_is_no_success_and_keeps_the_merge(
+    work: Path, runner: SpyGit, waits: list[float]
+) -> None:
+    head, tip = _diverge_cleanly(work)
+    runner.answers.insert(0, answer_for(["update-ref", "-d"], 1, stderr="fatal: cannot lock ref"))
+
+    with pytest.raises(MergeGuardError, match="cannot be removed"):
+        sync_and_reconcile_pre_push(str(work))
+
+    assert waits == [5.0, 15.0] and refs_under(work, RECORD_REFS) == _stored_record(BRANCH, head, tip)
+    assert checked_git(work, *PARENTS, "HEAD").split()[1:] == [head, tip]
+
+
 def test_head_that_cannot_be_read_after_the_failed_commit_raises_and_keeps_the_record(
     work: Path, runner: SpyGit
 ) -> None:

@@ -113,10 +113,22 @@ def _remove_record(git: GitCommand, record: MergeRecord) -> None:
             if removed.returncode != 0:
                 logger.warning("the merge record %s%s was not removed: %s", prefix, record.branch, _git_text(removed))
                 # why: a head ref without its tip ref would judge a right merge wrong, so both refs stay
-                raise _RecordNotRemoved
+                raise _RecordNotRemoved(_git_text(removed))
 
-    with contextlib.suppress(_RecordNotRemoved):
-        BoundedRetry((_RecordNotRemoved,), lambda _error, _failed: None, wait_between_attempts).run(attempt)
+    BoundedRetry((_RecordNotRemoved,), lambda _error, _failed: None, wait_between_attempts).run(attempt)
+
+
+def _without_record(git: GitCommand, record: MergeRecord, ending: MergeEnding) -> MergeEnding:
+    try:
+        _remove_record(git, record)
+    except _RecordNotRemoved as last_attempt:
+        # why: the next merge step would judge every later commit against this merge and take it off the branch
+        if _stored_record(git, record.branch) is not None:
+            raise MergeGuardError(
+                f"{ending.message} The merge record {RECORDED_HEAD_REF_PREFIX}{record.branch} cannot be removed, "
+                f"so no further step may build on branch '{record.branch}': {last_attempt}"
+            ) from last_attempt
+    return ending
 
 
 def _readable_head(git: GitCommand, record: MergeRecord) -> str:
@@ -139,12 +151,6 @@ def _settle(git: GitCommand, leftover: MergeRecord) -> None:
     ending = verify_merge_commit(git, leftover)
     if not ending.landed:
         logger.warning("the merge record left on branch '%s' was settled: %s", leftover.branch, ending.message)
-    # why: a record that outlives its merge would judge the commits of the next steps against the wrong merge
-    if _stored_record(git, leftover.branch) is not None:
-        raise MergeGuardError(
-            f"the settled merge record {RECORDED_HEAD_REF_PREFIX}{leftover.branch} cannot be removed, "
-            f"so no further step was started on branch '{leftover.branch}'"
-        )
 
 
 def settle_leftover_merge(git: GitCommand) -> None:
@@ -205,9 +211,8 @@ def _left_behind(before: set[str] | None, after: set[str] | None) -> str | None:
 
 
 def start_merge(git: GitCommand, record: MergeRecord, merge_args: Sequence[str]) -> MergeStart:
-    states_before = _file_states(git)
-
     def attempt(number: int) -> MergeStart:
+        states_before = _file_states(git)
         merge = git(list(merge_args))
         start = MergeStart(merge.returncode, _git_text(merge), _answer(git, _MERGE_HEAD) is not None)
         if merge.returncode == 0:
@@ -247,8 +252,8 @@ def merge_parents_error(git: GitCommand, first_parent: str, second_parent: str) 
 def verify_merge_commit(git: GitCommand, record: MergeRecord) -> MergeEnding:
     head = _readable_head(git, record)
     if head == record.merged_tip or _is_merge_of(git, head, record.head, record.merged_tip):
-        _remove_record(git, record)
-        return MergeEnding(True, False, f"branch '{record.branch}' holds the merge of {record.merged_tip} at {head}")
+        landed = f"Branch '{record.branch}' holds the merge of {record.merged_tip} at {head}."
+        return _without_record(git, record, MergeEnding(True, False, landed))
     return end_failed_merge(git, record)
 
 
@@ -259,15 +264,13 @@ def end_failed_merge(git: GitCommand, record: MergeRecord) -> MergeEnding:
     is_still_open = abort.returncode != 0 and _answer(git, _MERGE_HEAD) is not None
     if head != record.head or is_still_open:
         _put_back(git, record, head)
-    _remove_record(git, record)
-    if head == record.head:
-        return MergeEnding(False, True, f"The merge was ended and branch '{record.branch}' is unchanged at {head}.")
-    return MergeEnding(
-        False,
-        False,
-        f"Branch '{record.branch}' was put back from {head} to {record.head}; "
-        f"the stray commit is kept under {STRAY_COMMIT_REF_PREFIX}{head}.",
-    )
+    message = f"The merge was ended and branch '{record.branch}' is unchanged at {head}."
+    if head != record.head:
+        message = (
+            f"Branch '{record.branch}' was put back from {head} to {record.head}; "
+            f"the stray commit is kept under {STRAY_COMMIT_REF_PREFIX}{head}."
+        )
+    return _without_record(git, record, MergeEnding(False, head == record.head, message))
 
 
 def _is_back(git: GitCommand, record: MergeRecord) -> bool:
@@ -323,7 +326,9 @@ def push_refusal(repo_dir: str, branch: str, source: str) -> str | None:
     if judged in (record.head, record.merged_tip) or (
         judged is not None and _is_merge_of(git, judged, record.head, record.merged_tip)
     ):
-        _remove_record(git, record)
+        # why: the tip is proven right, so a record that cannot be removed refuses only a push of later commits
+        with contextlib.suppress(_RecordNotRemoved):
+            _remove_record(git, record)
         return None
     return (
         f"branch '{branch}' is on {judged or 'an unreadable commit'}, which its last merge does not prove right: the "

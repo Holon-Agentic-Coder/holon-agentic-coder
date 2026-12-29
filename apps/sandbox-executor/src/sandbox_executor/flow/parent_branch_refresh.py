@@ -66,14 +66,19 @@ def _commit_error(worktree: str, branch: str, message: str) -> str | None:
     return f"merge commit of origin/{branch} into plan branch '{branch}' failed and was aborted: {detail}"
 
 
+def _is_held_once_settled(worktree: str, remote_sha: str) -> tuple[bool, str | None]:
+    git = functools.partial(run_git, cwd=worktree, check=False)
+    try:
+        settle_leftover_merge(git)
+    except MergeGuardError as exc:
+        return False, str(exc)
+    return git(["merge-base", "--is-ancestor", remote_sha, "HEAD"]).returncode == 0, None
+
+
 def _merge_remote_tip(worktree: str, branch: str, remote_sha: str) -> str | None:
     message = f"sync: take in origin/{branch} at {remote_sha[:_SHORT_SHA]}"
     git = functools.partial(run_git, cwd=worktree, check=False)
     try:
-        settle_leftover_merge(git)
-        # why: a branch that was put back may hold the origin tip already, and then there is no merge to start
-        if git(["merge-base", "--is-ancestor", remote_sha, "HEAD"]).returncode == 0:
-            return None
         record = record_merge(git, remote_sha)
         # why: a merge commit keeps unpushed local commits such as ledger rows, which a rebase or reset would drop
         start = start_merge(git, record, ["merge", "--no-ff", "--no-commit", "-m", message, remote_sha])
@@ -107,11 +112,17 @@ def _merge_diverged_remote(context: FlowContext, branch: str, remote_sha: str) -
     if checkout_error is not None:
         return f"could not check out plan branch '{branch}' to take in origin/{branch}: {checkout_error}"
     try:
-        error = _merge_remote_tip(worktree, branch, remote_sha)
+        # why: a branch that was put back may hold the origin tip already, and then there is no merge to start
+        is_held, error = _is_held_once_settled(worktree, remote_sha)
+        if error is None and not is_held:
+            error = _merge_remote_tip(worktree, branch, remote_sha)
     finally:
         _restore_checked_out_branch(worktree, prev, detached, branch)
-    if error is None:
-        context.log(f"[Target Sync] merged origin/{branch} at {remote_sha[:_SHORT_SHA]} into plan branch '{branch}'")
+    origin_tip = f"origin/{branch} at {remote_sha[:_SHORT_SHA]}"
+    if is_held:
+        context.log(f"[Target Sync] settled plan branch '{branch}' already holds {origin_tip}; no merge was made")
+    elif error is None:
+        context.log(f"[Target Sync] merged {origin_tip} into plan branch '{branch}'")
     return error
 
 

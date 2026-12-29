@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -11,12 +12,13 @@ import pytest
 from sandbox_executor.cli import main
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.run_lock import release_flow_run_lock
-from sandbox_executor.flow.stages.flow_start_record import _record_dir_path
+from sandbox_executor.flow.stages.flow_start_record import _checkpoint_key, _record_dir_path, _record_file
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_SENTENCE
 
 from tests.flow.decomposition_fakes import NestedRoleAgents
 from tests.flow.helpers import SUB_INTENT_LIST, FakeRoleAgents, _git, build_flow_repos, guarded_flow_run
+from tests.flow.test_flow_start_record import UNREADABLE_RECORDS
 
 SLUG = "recorded"
 FIRST_PART = "add-the-parser"
@@ -24,6 +26,7 @@ GOAL = f"Change the application. {SELF_EXPLAINING_SENTENCE}"
 INTENT = {**default_assumptions_fields(), "slug": SLUG, "goal": GOAL, "labels": ["flow"]}
 REFS = ("for-each-ref", "--format=%(refname) %(objectname)")
 RUNNER = {"HOLON_AGENT": "claude-agent", "HOLON_MODEL": "claude-opus-5-5"}
+HALT = "Pipeline halted due to failure in stage"
 
 
 class Ended(NamedTuple):
@@ -38,7 +41,7 @@ class CommandFlow:
         self.host, self.origin, self.intent_file = root / "host", root / "origin.git", root / "intent.json"
         _git(self.host, "push", "-q", "origin", "main:release")
         (root / "home").mkdir()
-        monkeypatch.setenv("HOME", str(root / "home"))
+        self.home_outside_the_repository()
         for name, value in RUNNER.items():
             monkeypatch.setenv(name, value)
         monkeypatch.chdir(self.host)
@@ -47,6 +50,12 @@ class CommandFlow:
         monkeypatch.setattr("sandbox_executor.cli.preflight_gate", lambda *probe, **options: None)
         self.agents: FakeRoleAgents = FakeRoleAgents(root, self.origin, planner_writes_plan=False)
         self.played_by(self.agents)
+
+    def home_outside_the_repository(self) -> None:
+        self.monkeypatch.setenv("HOME", str(self.root / "home"))
+
+    def home_inside_the_worktree(self) -> None:
+        self.monkeypatch.setenv("HOME", str(self.root / f"flow-{SLUG}" / "home"))
 
     @property
     def checkpoint(self) -> Path:
@@ -86,6 +95,21 @@ class CommandFlow:
     def part_checkpoint(self) -> Path:
         (part,) = [saved for saved in self.checkpoint.parent.glob("checkpoint-*.json") if saved != self.checkpoint]
         return part
+
+    def roles(self) -> list[str]:
+        return [call["role"] for call in self.agents.calls]
+
+    def flow_branches(self) -> list[str]:
+        refs = (*_git(self.host, *REFS).splitlines(), *_git(self.origin, *REFS).splitlines())
+        return [ref for ref in refs if f"-{SLUG}/" in ref]
+
+    def saved_targets(self) -> list[str]:
+        checkpoints = self.checkpoint.parent.glob("checkpoint-*.json")
+        return sorted(saved_intent(saved)["target_branch"] for saved in checkpoints)
+
+    def recorded_targets(self) -> list[str]:
+        records = Path(_record_dir_path()).glob("*.json")
+        return sorted(json.loads(record.read_text(encoding="utf-8"))["target_branch"] for record in records)
 
     def written(self, *other_files: Path) -> dict[str, Any]:
         ledgers = (self.worktree / "holon-knowledge" / "ledger").glob("*.jsonl")
@@ -215,3 +239,208 @@ def test_a_checkpoint_that_names_another_target_branch_is_refused_before_anythin
     assert named in refused.output
     assert f"'{tampered.recorded_target}' the host recorded at the flow start in {_record_dir_path()}" in refused.output
     assert flow.written(tampered.checkpoint) == written_before
+
+
+def halts(ended: Ended) -> list[str]:
+    return [line.partition(HALT)[2] for line in ended.output.splitlines() if HALT in line]
+
+
+class Unchanged(NamedTuple):
+    first_start: Ended
+    second_command: tuple[str, ...]
+    targets: list[str]
+
+
+def _resume_of(flow: CommandFlow, **intent_fields: Any) -> Unchanged:
+    first_start = flow.start(**intent_fields)
+    return Unchanged(first_start, ("--checkpoint", str(flow.checkpoint)), [intent_fields.get("target_branch", "main")])
+
+
+def _resume_with_an_amended_intent(flow: CommandFlow) -> Unchanged:
+    first_start = flow.start()
+    amended = flow.write_intent(goal=f"{GOAL} Twice.", target_branch="main")
+    return Unchanged(first_start, (amended, "--amend-intent", "--checkpoint", str(flow.checkpoint)), ["main"])
+
+
+def _resume_of_a_parent_whose_part_has_its_own_record(flow: CommandFlow) -> Unchanged:
+    flow.split_at_the_first_part()
+    first_start = flow.start(entropy_budget=5.0)
+    plan_branch = json.loads(flow.checkpoint.read_text(encoding="utf-8"))["context"]["plan_branch"]
+    return Unchanged(first_start, ("--checkpoint", str(flow.checkpoint)), sorted([plan_branch, "main"]))
+
+
+UNCHANGED_RESUMES: dict[str, Callable[[CommandFlow], Unchanged]] = {
+    "target main": lambda flow: _resume_of(flow, target_branch="main"),
+    "another target branch": lambda flow: _resume_of(flow, target_branch="release"),
+    "no target branch named": _resume_of,
+    "amended intent": _resume_with_an_amended_intent,
+    "parent whose part has its own record": _resume_of_a_parent_whose_part_has_its_own_record,
+}
+
+
+@pytest.mark.parametrize("unchanged_resume", list(UNCHANGED_RESUMES.values()), ids=list(UNCHANGED_RESUMES))
+def test_a_resume_with_an_unchanged_checkpoint_starts_the_next_role_and_ends_as_the_first_start_did(
+    flow: CommandFlow, unchanged_resume: Callable[[CommandFlow], Unchanged]
+) -> None:
+    unchanged = unchanged_resume(flow)
+    roles_of_the_first_start = flow.roles()
+    assert flow.saved_targets() == flow.recorded_targets() == unchanged.targets
+
+    resumed = flow.run(*unchanged.second_command)
+
+    assert flow.roles() == [*roles_of_the_first_start, "planner"]
+    assert (resumed.exit_code, halts(resumed)) == (unchanged.first_start.exit_code, halts(unchanged.first_start))
+    assert halts(resumed) != []
+    assert flow.saved_targets() == flow.recorded_targets() == unchanged.targets
+
+
+@pytest.mark.parametrize("resumed_at", [(), ("--from-stage", "intent")], ids=["saved stage", "stage 1"])
+def test_a_flow_without_a_record_is_resumed_and_gets_no_record(flow: CommandFlow, resumed_at: tuple[str, ...]) -> None:
+    first_start = flow.start()
+    shutil.rmtree(_record_dir_path())
+
+    resumed = flow.resume(*resumed_at)
+
+    assert flow.roles() == ["intent-creator", "planner", "planner"]
+    assert (resumed.exit_code, halts(resumed)) == (first_start.exit_code, halts(first_start))
+    assert not Path(_record_dir_path()).exists()
+
+
+def test_a_second_fresh_start_with_another_target_branch_replaces_the_record_and_its_resume_goes_on(
+    flow: CommandFlow,
+) -> None:
+    _git(flow.host, "push", "-q", "origin", "main:staging")
+    flow.start(target_branch="release")
+    assert flow.recorded_targets() == ["release"]
+
+    second_start = flow.start(target_branch="staging")
+
+    assert flow.saved_targets() == flow.recorded_targets() == ["staging"]
+    roles_of_both_starts = flow.roles()
+    resumed = flow.resume()
+    assert flow.roles() == [*roles_of_both_starts, "planner"]
+    assert (resumed.exit_code, halts(resumed)) == (second_start.exit_code, halts(second_start))
+    assert flow.recorded_targets() == ["staging"]
+
+
+def edit_saved_plan_branch(checkpoint: Path, plan_branch: str) -> None:
+    saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+    saved["context"]["plan_branch"] = plan_branch
+    for stage in ("plan", "execute"):
+        saved["context"]["stage_results"][stage]["payload"]["plan_branch"] = plan_branch
+    checkpoint.write_text(json.dumps(saved), encoding="utf-8")
+
+
+def test_a_parent_whose_saved_plan_branch_was_changed_passes_the_guard_and_stops_at_the_resume_of_its_part(
+    flow: CommandFlow,
+) -> None:
+    flow.split_at_the_first_part()
+    flow.start(entropy_budget=5.0)
+    part = flow.part_checkpoint()
+    plan_branch = saved_intent(part)["target_branch"]
+    another_plan_branch = plan_branch.replace("/P-1", "/P-2", 1)
+    _git(flow.host, "push", "-q", "origin", f"refs/remotes/origin/{plan_branch}:refs/heads/{another_plan_branch}")
+    edit_saved_plan_branch(flow.checkpoint, another_plan_branch)
+    roles_of_the_first_start = flow.roles()
+
+    stopped = flow.resume()
+
+    assert stopped.exit_code == 1
+    assert "Entering stage: EXECUTE" in stopped.output
+    named = f"'{FIRST_PART}' could not be resumed: the target branch '{another_plan_branch}' of the checkpoint {part}"
+    assert f"{named} differs from the target branch '{plan_branch}' the host recorded" in stopped.output
+    assert flow.roles() == roles_of_the_first_start
+    assert saved_intent(flow.checkpoint)["target_branch"] == "main"
+    assert saved_intent(part)["target_branch"] == plan_branch
+
+
+@pytest.mark.parametrize("damage", ["list instead of object", "group-readable file", "number as target branch"])
+def test_a_record_that_cannot_be_read_refuses_the_resume_before_anything_is_written(
+    flow: CommandFlow, damage: str
+) -> None:
+    flow.start()
+    (record_file,) = Path(_record_dir_path()).glob("*.json")
+    UNREADABLE_RECORDS[damage](record_file)
+    written_before = flow.written()
+
+    refused = flow.resume()
+
+    assert refused.exit_code == 1
+    assert f"the record of the flow start {record_file} cannot be read: " in refused.output
+    assert flow.written() == written_before
+
+
+def test_a_dry_run_on_a_fresh_repository_writes_no_record(flow: CommandFlow) -> None:
+    dry_run = flow.run(flow.write_intent(), "--dry-run")
+
+    assert "Exited stage: INTENT (status=success)" in dry_run.output
+    assert not Path(_record_dir_path()).exists()
+    assert flow.roles() == []
+
+
+def _file_in_place_of_the_record_directory(flow: CommandFlow) -> None:
+    record_dir = Path(_record_dir_path())
+    record_dir.parent.mkdir(parents=True, mode=0o700)
+    record_dir.write_text("no directory", encoding="utf-8")
+
+
+def _record_directory_free_again(flow: CommandFlow) -> None:
+    Path(_record_dir_path()).unlink()
+
+
+class Cause(NamedTuple):
+    begins: Callable[[CommandFlow], None]
+    ends: Callable[[CommandFlow], None]
+
+
+UNWRITABLE_RECORDS = {
+    "regular file in place of the record directory": Cause(
+        _file_in_place_of_the_record_directory, _record_directory_free_again
+    ),
+    "home inside the worktree": Cause(CommandFlow.home_inside_the_worktree, CommandFlow.home_outside_the_repository),
+}
+
+
+@pytest.mark.parametrize("cause", list(UNWRITABLE_RECORDS.values()), ids=list(UNWRITABLE_RECORDS))
+def test_a_first_start_that_cannot_write_its_record_stops_before_any_branch_and_its_resume_writes_it_later(
+    flow: CommandFlow, cause: Cause
+) -> None:
+    cause.begins(flow)
+    record_named = f"the record of the flow start {_record_dir_path()}{os.sep}"
+
+    stopped = flow.start()
+
+    assert stopped.exit_code == 1
+    assert record_named in stopped.output
+    assert "cannot be written: " in stopped.output
+    assert (flow.flow_branches(), flow.roles()) == ([], [])
+
+    stopped_again = flow.resume()
+
+    assert stopped_again.exit_code == 1
+    assert record_named in stopped_again.output
+    assert (flow.flow_branches(), flow.roles()) == ([], [])
+
+    cause.ends(flow)
+    resumed = flow.resume()
+
+    assert flow.roles() == ["intent-creator", "planner"]
+    assert flow.saved_targets() == flow.recorded_targets() == ["main"]
+    assert flow.flow_branches() != []
+    assert halts(resumed) == [" 'plan'."]
+
+
+def test_a_part_whose_record_cannot_be_written_stops_its_parent_naming_the_record_file(flow: CommandFlow) -> None:
+    flow.split_at_the_first_part()
+    # why: the parent writes its own record before its first role runs, so only the part meets the cause
+    flow.agents.during_dispatch = lambda role, role_args: flow.home_inside_the_worktree()
+
+    stopped = flow.start(entropy_budget=5.0)
+
+    part_record = _record_file(_checkpoint_key(str(flow.part_checkpoint())))
+    assert stopped.exit_code == 1
+    failed_part = f"sub-intent 1/2 '{FIRST_PART}' failed at stage 'intent': Intent stage failed"
+    assert f"{failed_part}: the record of the flow start {part_record} cannot be written: " in stopped.output
+    assert flow.roles() == ["intent-creator", "planner", "executor"]
+    flow.home_outside_the_repository()
+    assert flow.recorded_targets() == ["main"]

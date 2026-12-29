@@ -9,6 +9,7 @@ from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.admission import AdmissionDecision, check_admission, format_refusal
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
+from sandbox_executor.flow.run_lock import acquire_flow_run_lock, release_flow_run_lock
 from sandbox_executor.flow.stages.children import _child_context
 
 from tests.flow.admission_scenarios import (
@@ -19,7 +20,8 @@ from tests.flow.admission_scenarios import (
     SleepHookClock,
     rate_limited_gh,
 )
-from tests.flow.helpers import OTHER_HEAD, FakeGh, _git, make_plan_branch, no_worktrees
+from tests.flow.helpers import OTHER_HEAD, OTHER_PLAN, FakeGh, _git, make_plan_branch, no_worktrees
+from tests.flow.test_admission_order import _saved_stage3_flow
 from tests.flow_repo_templates import derived_template, replace_with_copy, template_name
 
 OWN_INTENT_BRANCH = "I-100-own/_"
@@ -51,6 +53,12 @@ def decide_after_a_resume(host: Path, *, allow_overlap_passed: bool) -> Admissio
     resumed = resumed_context(host, allow_overlap_passed=allow_overlap_passed)
     overlapping = FakeGh([OTHER_PULL_REQUEST], {7: OVERLAP_DIFF})
     return check_admission(resumed, overlapping, no_worktrees)
+
+
+@pytest.fixture(autouse=True)
+def _release_run_locks():
+    yield
+    release_flow_run_lock()
 
 
 @pytest.fixture
@@ -103,3 +111,28 @@ def test_a_read_still_refused_after_two_rate_limit_waits_is_admitted_as_a_record
     assert resumed.admission == {"state": "admitted", "override": True, "override_conflicts": []}
     saved = load_checkpoint(get_default_checkpoint_path(str(own_plan_host), SLUG)).context
     assert saved.admission == resumed.admission
+
+
+def test_a_waiting_flow_is_admitted_after_a_rival_decided_during_its_wait_and_was_blocked_by_it(
+    own_plan_host: Path, tmp_path: Path
+):
+    rival_worktree = tmp_path / "rival"
+    make_plan_branch(own_plan_host, OTHER_PLAN, [{"path": "src/"}])
+    _git(own_plan_host, "push", "-q", "origin", OTHER_PLAN)
+    _git(own_plan_host, "worktree", "add", "-q", "--detach", str(rival_worktree), "main")
+    waiting = _saved_stage3_flow(own_plan_host, OWN_PLAN, "waiting")
+    rival = _saved_stage3_flow(rival_worktree, OTHER_PLAN, "rival")
+    for flow in (waiting, rival):
+        assert acquire_flow_run_lock(flow.target_worktree, flow.flow_slug, f"live-{flow.flow_slug}") is not None
+    clock = SleepHookClock()
+    cli = FakeGitHubCli(clock.now, exhausted_until=dict(BOTH_QUOTAS_EXHAUSTED))
+    rival_decisions: list[AdmissionDecision] = []
+    clock.during_sleep.append(lambda: rival_decisions.append(check_admission(rival, FakeGh([], {}))))
+
+    decision = check_admission(waiting, rate_limited_gh(cli, clock))
+
+    (rival_decision,) = rival_decisions
+    assert not rival_decision.admitted
+    assert [entry.plan_branch for entry in rival_decision.blocked_by] == [OWN_PLAN]
+    assert decision.admitted and not decision.overridden
+    assert waiting.admission == {"state": "admitted"}

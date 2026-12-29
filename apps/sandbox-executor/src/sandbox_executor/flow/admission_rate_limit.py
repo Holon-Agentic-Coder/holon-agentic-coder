@@ -2,19 +2,22 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 
 from sandbox_executor.flow.admission_decision import AdmissionDecision
 from sandbox_executor.flow.admission_lock import AdmissionLockError
+from sandbox_executor.flow.admission_state import AdmissionRecord, blocked_record
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.github_rate_limit_scope import deferred_refusals_of_scope, stopped_while_waiting
+from sandbox_executor.ledger.order import utc_now_z
 
 MAX_RATE_LIMIT_WAITS_PER_ADMISSION = 2
 RATE_LIMIT_REFUSAL_KIND = "github_rate_limit"
 _UNNAMED_REFUSED_READ = "a GitHub read was refused by a rate limit"
 
 AdmissionLockHold = Callable[[], contextlib.AbstractContextManager[str]]
-AdmissionDecider = Callable[[], AdmissionDecision]
+AdmissionDecider = Callable[[FlowContext], AdmissionDecision]
 AdmissionRecorder = Callable[[AdmissionDecision], AdmissionDecision]
 
 
@@ -31,10 +34,18 @@ def _rate_limit_refusal(unanswered_read: str | None, why_no_wait_is_made: str) -
     return AdmissionDecision(False, reason=reason, refusal_kind=RATE_LIMIT_REFUSAL_KIND)
 
 
+def _ordered_among_waiters_since(context: FlowContext, first_decision_at: str) -> FlowContext:
+    previous = AdmissionRecord.from_dict(context.admission)
+    if previous is not None and not previous.blocked:
+        return context
+    # why: a flow refused because of this one during the wait would otherwise count as older, and neither is admitted
+    return replace(context, admission=blocked_record(previous, (), first_decision_at).to_dict())
+
+
 def _decide_under_one_hold(
     context: FlowContext,
     hold_admission_lock: AdmissionLockHold,
-    decide: AdmissionDecider,
+    decide: Callable[[], AdmissionDecision],
     record: AdmissionRecorder,
     waits_left: int,
 ) -> AdmissionDecision | _WaitOutsideTheLock:
@@ -61,9 +72,10 @@ def admit_with_rate_limit_waits_outside_the_lock(
     record: AdmissionRecorder,
 ) -> AdmissionDecision:
     waits_left = MAX_RATE_LIMIT_WAITS_PER_ADMISSION
+    decide_in_order = partial(decide, _ordered_among_waiters_since(context, utc_now_z()))
     while True:
         try:
-            outcome = _decide_under_one_hold(context, hold_admission_lock, decide, record, waits_left)
+            outcome = _decide_under_one_hold(context, hold_admission_lock, decide_in_order, record, waits_left)
         # why: even under --allow-overlap an admission must be recorded under the lock, or discovery could miss it
         except AdmissionLockError as exc:
             lock_failure = f"the admission lock could not be taken: {exc}"

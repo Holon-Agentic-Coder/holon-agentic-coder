@@ -92,7 +92,7 @@ def check_admission(
     return admit_with_rate_limit_waits_outside_the_lock(
         context,
         lambda: admission_lock(context.target_worktree, run_git, report=context.log),
-        lambda: decide_admission(context, run_gh, run_git, process_commands),
+        lambda ordered_context: decide_admission(ordered_context, run_gh, run_git, process_commands),
         lambda decision: record_admission(context, decision),
     )
 

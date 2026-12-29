@@ -161,7 +161,7 @@ def readmit_widened_touch_set(context: FlowContext, widened: TouchSet) -> Admiss
     return admit_with_rate_limit_waits_outside_the_lock(
         context,
         lambda: admission_lock(context.target_worktree, None, report=context.log),
-        lambda: decide_admission(context, None, None, None, own=widened),
+        lambda ordered_context: decide_admission(ordered_context, None, None, None, own=widened),
         lambda decision: record_admission(context, decision),
     )
 

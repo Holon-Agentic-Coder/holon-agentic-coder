@@ -37,6 +37,7 @@ from tests.flow.admission_scenarios import (
 )
 from tests.flow.helpers import OTHER_HEAD, OTHER_PLAN, _git, make_plan_branch, no_worktrees
 from tests.flow.test_admission import _default_checkpoint_admission, _flow_at_stage_3
+from tests.flow.test_admission_order import _saved_stage3_flow
 from tests.flow.test_admission_remote_in_flight import local_flow_at_execute, publish
 from tests.test_github_rate_limit_wait import EXPECTED_WAIT_SECONDS
 
@@ -314,7 +315,8 @@ def test_whichever_read_is_refused_the_sleep_runs_with_the_lock_free(refused: Re
     assert cli.decisions == 2
 
 
-def test_two_flows_that_waited_for_the_same_reset_are_never_both_admitted(flow_repos, tmp_path):
+@pytest.mark.parametrize("flow_at_stage_3", [_flow_at_stage_3, _saved_stage3_flow], ids=["unsaved", "saved"])
+def test_two_flows_that_waited_for_the_same_reset_are_never_both_admitted(flow_at_stage_3, flow_repos, tmp_path):
     host, _origin = flow_repos
     worktrees = {OWN_PLAN: host, OTHER_PLAN: tmp_path / "second"}
     for plan_branch in worktrees:
@@ -335,10 +337,9 @@ def test_two_flows_that_waited_for_the_same_reset_are_never_both_admitted(flow_r
     threads = []
     for number, (plan_branch, worktree) in enumerate(worktrees.items()):
         assert acquire_flow_run_lock(str(worktree), f"flow-{number}", f"live-{number}") is not None
-        context = _flow_at_stage_3(worktree, plan_branch, f"flow-{number}")
+        context = flow_at_stage_3(worktree, plan_branch, f"flow-{number}")
         threads.append(threading.Thread(target=admit, args=(context, clocks[plan_branch])))
-    for thread in threads:
-        thread.start()
+        threads[-1].start()
     for thread in threads:
         thread.join(timeout=2 * BARRIER_TIMEOUT_SECONDS)
 

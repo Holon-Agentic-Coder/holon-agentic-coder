@@ -13,6 +13,7 @@ from sandbox_executor.git_object_retry import is_unreadable_object_text
 from sandbox_executor.ledger.fragments import select_ledger_commit_paths
 
 _PARTIAL_DIR_NAME = "holon-resolver-partial"
+_SAVED_FIX_KEY = "saved_resolver_fix"
 
 
 class _PartialEditsError(Exception):
@@ -141,6 +142,16 @@ def _worktree_edits_note(repo: str, reason: Exception) -> str:
     return f"could not write partial resolver edits patch ({reason}); edits are still in the worktree at {repo}"
 
 
+def _saved_fix_record(context: FlowContext) -> str:
+    recorded = context.review_state.get(_SAVED_FIX_KEY)
+    return recorded if isinstance(recorded, str) else ""
+
+
+def _forget_saved_fix(context: FlowContext) -> None:
+    if _SAVED_FIX_KEY in context.review_state:
+        del context.review_state[_SAVED_FIX_KEY]
+
+
 def _preserve_partial_resolver_edits(context: FlowContext, iteration: int, outcome: ResolverOutcome) -> ResolverOutcome:
     if not outcome.error:
         return outcome
@@ -170,6 +181,7 @@ def _preserve_partial_resolver_edits(context: FlowContext, iteration: int, outco
             ),
         )
     else:
+        context.review_state[_SAVED_FIX_KEY] = saved.patch_path
         context.log(
             f"[Review Loop] Saved partial resolver edits to {len(paths)} file(s) at {saved.patch_path}; "
             "restored them to HEAD."

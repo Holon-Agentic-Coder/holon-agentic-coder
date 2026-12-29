@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -207,6 +208,63 @@ def test_an_unwritable_patch_directory_leaves_the_worktree_as_it_was(work):
     assert any("Could not save partial resolver edits" in line for line in context.logs)
 
 
+def test_a_saved_patch_is_recorded_in_the_review_state(work):
+    _edit_like_a_resolver(work)
+
+    _, context = _preserve(work, FAILED_OUTCOME)
+
+    [patch] = _patches(work)
+    assert context.review_state == {"saved_resolver_fix": str(patch)}
+    assert resolver_partial_edits._saved_fix_record(context) == str(patch)
+
+
+def test_a_second_failure_replaces_the_record_and_keeps_the_older_patch(work):
+    context = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET)
+    (work / "src" / "app.py").write_text("x = 7\n", encoding="utf-8")
+    resolver_partial_edits._preserve_partial_resolver_edits(context, 3, FAILED_OUTCOME)
+    [older] = _patches(work)
+    (work / "src" / "app.py").write_text("x = 8\n", encoding="utf-8")
+
+    resolver_partial_edits._preserve_partial_resolver_edits(context, 4, FAILED_OUTCOME)
+
+    [newer] = [patch for patch in _patches(work) if patch != older]
+    assert newer.name.startswith("iter-4-")
+    assert resolver_partial_edits._saved_fix_record(context) == str(newer)
+    assert older.is_file() and "x = 7" in older.read_text(encoding="utf-8")
+
+
+def test_a_pass_without_a_saved_patch_records_nothing(work):
+    (work / "src" / "app.py").write_text("x = 5\n", encoding="utf-8")
+    _, succeeded = _preserve(work, ResolverOutcome(head_sha="", pushed=True))
+    _git(work, "checkout", "-q", "--", "src/app.py")
+    _, clean_failure = _preserve(work, FAILED_OUTCOME)
+
+    assert succeeded.review_state == {} and clean_failure.review_state == {}
+    assert resolver_partial_edits._saved_fix_record(clean_failure) == ""
+
+
+def test_the_record_survives_the_checkpoint_form_of_the_context(work):
+    _edit_like_a_resolver(work)
+    _, context = _preserve(work, FAILED_OUTCOME)
+    [patch] = _patches(work)
+
+    resumed = FlowContext.from_dict(json.loads(json.dumps(context.to_dict())))
+
+    assert resolver_partial_edits._saved_fix_record(resumed) == str(patch)
+    resolver_partial_edits._forget_saved_fix(resumed)
+    assert resolver_partial_edits._saved_fix_record(resumed) == ""
+    assert "saved_resolver_fix" not in resumed.review_state
+    resolver_partial_edits._forget_saved_fix(resumed)
+    assert patch.is_file()
+
+
+def test_a_record_of_another_type_reads_as_no_record(work):
+    context = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET)
+    context.review_state["saved_resolver_fix"] = ["not", "a", "path"]
+
+    assert resolver_partial_edits._saved_fix_record(context) == ""
+
+
 def _fake_resolver_pass(work: Path, head: str, error: str = FAILURE) -> Any:
     def _pass(*_args: Any) -> ResolverOutcome:
         _edit_like_a_resolver(work)
@@ -283,11 +341,12 @@ def test_a_failed_carried_resolver_pass_saves_the_patch(work, monkeypatch):
 
 
 def test_a_dry_run_loop_pass_keeps_the_edits_in_place(work, monkeypatch):
-    state, _ = _drive_resolver_step(work, monkeypatch, dry_run=True)
+    state, context = _drive_resolver_step(work, monkeypatch, dry_run=True)
 
     assert state.resolver_error == FAILURE
     assert (work / BINARY).read_bytes() == b"\x80\x00changed\xfe\xff"
     assert _patches(work) == []
+    assert "saved_resolver_fix" not in context.review_state
 
 
 def test_a_dry_run_carried_pass_keeps_the_edits_in_place(work, monkeypatch):
@@ -298,3 +357,4 @@ def test_a_dry_run_carried_pass_keeps_the_edits_in_place(work, monkeypatch):
     assert outcome.error == FAILURE
     assert (work / BINARY).read_bytes() == b"\x80\x00changed\xfe\xff"
     assert _patches(work) == []
+    assert "saved_resolver_fix" not in run.context.review_state

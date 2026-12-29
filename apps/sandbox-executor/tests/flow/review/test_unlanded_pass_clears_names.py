@@ -59,6 +59,7 @@ FILES = {
 BREAKS_ONE, BREAKS_TWO, BREAKS_BOTH = {"one.py": BROKEN}, {"two.py": BROKEN}, {"one.py": BROKEN, "two.py": BROKEN}
 FIXES_ONE, FIXES_TWO, FIXES_UNTESTED = {"one.py": FIXED}, {"two.py": FIXED}, {"untested.py": FIXED}
 LEDGER_FILE = "holon-knowledge/notes.md"
+BRANCH_REF = f"refs/heads/{_STREAM_BRANCH}"
 FULL_SUITE_COMMAND = ["uv", "run", "task", "test"]
 LINT_COMMAND = ["uv", "run", "task", "lint"]
 QUIET_CI = {"source": "github_cli", "total": 0, "passed": 0, "failed": 0, "pending": 0, "checks": []}
@@ -106,21 +107,14 @@ class Review:
             targeted_review_tests=mode == TARGETED,
         )
 
-    def branch_head(self) -> str:
-        return checked_git(self.repo, "rev-parse", f"refs/heads/{_STREAM_BRANCH}")
-
     def target(self) -> ReviewTarget:
-        return ReviewTarget(
-            raw=_STREAM_BRANCH, head_branch=_STREAM_BRANCH, head_sha=self.branch_head(), base_branch="main"
-        )
+        head = checked_git(self.repo, "rev-parse", BRANCH_REF)
+        return ReviewTarget(raw=_STREAM_BRANCH, head_branch=_STREAM_BRANCH, head_sha=head, base_branch="main")
 
     def resolver_tree(self) -> Path:
         tree = self.root / f"resolver-{next(self.numbers)}"
         checked_git(self.repo, "worktree", "add", "-q", "--detach", str(tree), _STREAM_BRANCH)
         return tree
-
-    def commit_off_the_branch(self, edits: Mapping[str, str]) -> str:
-        return _commit(self.resolver_tree(), edits, "resolver fix")
 
     def ledger_commit(self) -> str:
         notes = self.repo / LEDGER_FILE
@@ -132,14 +126,14 @@ class Review:
         checked_git(self.root, "init", "-q", "--bare", str(origin))
         checked_git(self.repo, "remote", "add", "origin", str(origin))
         checked_git(self.repo, "push", "-q", "origin", _STREAM_BRANCH)
-        head = self.branch_head()
+        head = checked_git(self.repo, "rev-parse", BRANCH_REF)
         moved = checked_git(
             origin, "commit-tree", f"{head}^{{tree}}", "-p", head, "-m", "moved", env=_review_git_env(os.environ)
         )
-        checked_git(origin, "update-ref", f"refs/heads/{_STREAM_BRANCH}", moved)
+        checked_git(origin, "update-ref", BRANCH_REF, moved)
 
 
-def _commit(tree: Path, edits: Mapping[str, str], message: str) -> str:
+def _commit(tree: Path, edits: Mapping[str, str], message: str = "resolver fix") -> str:
     for rel, content in edits.items():
         path = tree / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -238,7 +232,7 @@ def _fail_on_test_one(review: Review, earlier: str, mode: str) -> None:
     if earlier == CONSOLIDATED:
         _run_round(review, 1, mode, BREAKS_ONE)
     else:
-        _dispatch(review, 1, _failing_result(review.commit_off_the_branch(BREAKS_ONE), ONE_ID))
+        _dispatch(review, 1, _failing_result(_commit(review.resolver_tree(), BREAKS_ONE), ONE_ID))
     assert_names_logged_and_saved(_halt(review), FlowStage.REVIEW, (ONE_ID,))
 
 
@@ -267,9 +261,9 @@ def _assert_the_remote_refused_the_push(review: Review, outcome: ResolverOutcome
 
 @pytest.mark.parametrize("mode", [FULL, TARGETED])
 def test_a_passing_round_whose_fix_git_refused_clears_the_names_of_the_round_before(review: Review, mode: str) -> None:
-    first_base = review.branch_head()
+    first_base = checked_git(review.repo, "rev-parse", BRANCH_REF)
     failing, _coordinator = _run_round(review, 1, mode, BREAKS_ONE)
-    assert failing.pushed is False and review.branch_head() == first_base
+    assert failing.pushed is False and checked_git(review.repo, "rev-parse", BRANCH_REF) == first_base
     assert_names_logged_and_saved(_halt(review), FlowStage.REVIEW, (ONE_ID,))
 
     passing, coordinator = _run_round(review, 2, mode, FIXES_ONE, ledger_commit=DURING_TESTS)
@@ -282,14 +276,14 @@ def test_a_passing_round_whose_fix_git_refused_clears_the_names_of_the_round_bef
 def test_a_ledger_commit_between_the_rounds_leaves_the_later_passing_round_clearing_the_names(
     review: Review, mode: str
 ) -> None:
-    first_base = review.branch_head()
+    first_base = checked_git(review.repo, "rev-parse", BRANCH_REF)
     _run_round(review, 1, mode, BREAKS_ONE)
     second_base = review.ledger_commit()
     assert_names_logged_and_saved(_halt(review), FlowStage.REVIEW, (ONE_ID,))
 
     passing, coordinator = _run_round(review, 2, mode, FIXES_ONE, ledger_commit=DURING_TESTS)
 
-    assert second_base != first_base and review.branch_head() != second_base
+    assert second_base != first_base and checked_git(review.repo, "rev-parse", BRANCH_REF) != second_base
     _assert_git_refused_the_fix(review, passing, coordinator, first_base)
     _assert_no_test_named(_halt(review))
 
@@ -302,7 +296,7 @@ def test_a_passing_resolver_pass_whose_push_the_remote_refused_clears_the_earlie
     _fail_on_test_one(review, earlier, mode)
     review.move_the_remote_branch()
 
-    outcome = _dispatch(review, 2, _passing_result(review.commit_off_the_branch(FIXES_ONE), mode))
+    outcome = _dispatch(review, 2, _passing_result(_commit(review.resolver_tree(), FIXES_ONE), mode))
 
     _assert_the_remote_refused_the_push(review, outcome)
     _assert_no_test_named(_halt(review))
@@ -324,7 +318,7 @@ def test_a_refused_passing_pass_leaves_one_recorded_run_one_log_line_and_no_fail
     )
 
     with _recording_test_runs(rt, 2):
-        outcome = _dispatch(review, 2, _passing_result(review.commit_off_the_branch(FIXES_ONE), FULL), context)
+        outcome = _dispatch(review, 2, _passing_result(_commit(review.resolver_tree(), FIXES_ONE), FULL), context)
 
     _assert_the_remote_refused_the_push(review, outcome)
     assert _recorded_runs(rt) == [("resolver_pre_push", FULL, 90.5, 2)]
@@ -379,7 +373,7 @@ def test_a_last_round_that_fails_on_another_test_names_only_its_own_test(review:
 def test_a_passing_targeted_round_that_did_not_run_every_named_test_leaves_the_names_whole(
     review: Review, first_mode: str, breaking: Mapping[str, str], fixing: Mapping[str, str], named: tuple[str, ...]
 ) -> None:
-    first_base = review.branch_head()
+    first_base = checked_git(review.repo, "rev-parse", BRANCH_REF)
     _run_round(review, 1, first_mode, breaking)
     assert_names_logged_and_saved(_halt(review), FlowStage.REVIEW, named)
 
@@ -392,7 +386,7 @@ def test_a_passing_targeted_round_that_did_not_run_every_named_test_leaves_the_n
 
 
 def test_a_targeted_round_that_selected_no_test_clears_nothing(review: Review) -> None:
-    first_base = review.branch_head()
+    first_base = checked_git(review.repo, "rev-parse", BRANCH_REF)
     _fail_on_test_one(review, CONSOLIDATED, TARGETED)
     commands_of_the_first_round = list(review.tests.test_commands)
 
@@ -408,8 +402,8 @@ def test_a_passing_pass_beside_a_failing_pass_of_its_iteration_clears_nothing(
     review: Review, same_commit: bool
 ) -> None:
     review.move_the_remote_branch()
-    rejected = review.commit_off_the_branch(BREAKS_ONE)
-    passed = rejected if same_commit else review.commit_off_the_branch(FIXES_ONE)
+    rejected = _commit(review.resolver_tree(), BREAKS_ONE)
+    passed = rejected if same_commit else _commit(review.resolver_tree(), FIXES_ONE)
     _dispatch(review, 1, _failing_result(rejected, ONE_ID))
 
     outcome = _dispatch(review, 1, _passing_result(passed, FULL))
@@ -435,7 +429,7 @@ def test_a_passing_pass_that_does_not_report_the_tests_it_ran_clears_nothing(
     _fail_on_test_one(review, RESOLVER, mode)
     review.move_the_remote_branch()
 
-    outcome = _dispatch(review, 2, _passing_result(review.commit_off_the_branch(FIXES_ONE), mode, **reported))
+    outcome = _dispatch(review, 2, _passing_result(_commit(review.resolver_tree(), FIXES_ONE), mode, **reported))
 
     _assert_the_remote_refused_the_push(review, outcome)
     assert_names_logged_and_saved(_halt(review), FlowStage.REVIEW, (ONE_ID,))
@@ -444,7 +438,7 @@ def test_a_passing_pass_that_does_not_report_the_tests_it_ran_clears_nothing(
 def test_a_targeted_pass_as_the_only_run_of_the_stage_leaves_the_stage_3_names(review: Review) -> None:
     review.move_the_remote_branch()
 
-    outcome = _dispatch(review, 1, _passing_result(review.commit_off_the_branch(FIXES_ONE), TARGETED))
+    outcome = _dispatch(review, 1, _passing_result(_commit(review.resolver_tree(), FIXES_ONE), TARGETED))
 
     _assert_the_remote_refused_the_push(review, outcome)
     recorded = _halt(review, _review_halt_carrying_stage_3_names())

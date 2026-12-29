@@ -160,13 +160,18 @@ def _is_later_in_the_review(run: SuiteRun, earlier: SuiteRun) -> bool:
     return earlier.kind == KIND_CONSOLIDATED or (earlier.iteration is not None and earlier.iteration < run.iteration)
 
 
+def _names_a_test(test_id: str) -> bool:
+    # why: pytest names a file or class alone when it could not collect it, and a run interrupted there starts no test.
+    without_parameters = test_id.partition("[")[0]
+    _collector, separator, name = without_parameters.rpartition("::")
+    return bool(separator) and name.startswith("test")
+
+
 def _retires(run: SuiteRun, kept: _KeptRun) -> bool:
     earlier = kept.latest
     if earlier.passed or not {run.kind, earlier.kind} <= _ROUND_KINDS:
         return False
-    # why: pytest names a file alone when it could not collect it, and a run interrupted there starts no test.
-    names_a_file_alone = any("::" not in test_id for test_id in run.failing_ids)
-    names_the_tests_of_its_round = run.passed or not (_names_too_few(run) or names_a_file_alone)
+    names_the_tests_of_its_round = run.passed or (not _names_too_few(run) and all(map(_names_a_test, run.failing_ids)))
     return names_the_tests_of_its_round and _is_later_in_the_review(run, earlier) and kept.ran_by(run)
 
 

@@ -448,10 +448,7 @@ def test_a_pass_that_ran_no_test_records_nothing(data: dict) -> None:
 OTHER_HEAD = "b" * 40
 FILE_OF_ALPHA, FILE_OF_BETA = "tests/test_a.py", "tests/test_b.py"
 RAN_EVERYTHING = {RAN_FULL_SUITE_KEY: True}
-
-
-def _failing_pass(iteration: object = 1, failed_test: str = ALPHA) -> dict:
-    return _container_result(tests_passed=False, failed_tests=[failed_test], iteration=iteration)
+FAILING_PASS = _container_result(tests_passed=False, failed_tests=[ALPHA], iteration=1)
 
 
 def _passing_pass(*test_runs: object, mode: str = "full", **reported) -> dict:
@@ -477,7 +474,7 @@ def _pass_built_by_the_container(repo: Path, iteration: int, mode: str, entry: d
 def test_a_pass_built_by_the_container_removes_only_the_names_of_a_lower_iteration(
     tmp_path: Path, failing_head: str, passing_iteration: int, expected: FailedTests | None
 ) -> None:
-    read_container_resolver_result({**_failing_pass(iteration=2), "head_sha": failing_head}, 1, HEAD)
+    read_container_resolver_result({**FAILING_PASS, "iteration": 2, "head_sha": failing_head}, 1, HEAD)
     passing = _pass_built_by_the_container(tmp_path, passing_iteration, "full", RAN_EVERYTHING)
 
     read_container_resolver_result(passing, 0, HEAD)
@@ -495,7 +492,7 @@ def test_a_pass_built_by_the_container_removes_only_the_names_of_a_lower_iterati
 def test_a_pass_of_selected_files_removes_the_names_only_when_its_files_hold_the_failed_test(
     tmp_path: Path, mode: str, ran_files: list[str], expected: FailedTests | None
 ) -> None:
-    read_container_resolver_result(_failing_pass(), 1, HEAD)
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
     passing = _pass_built_by_the_container(tmp_path, 2, mode, {RAN_TEST_FILES_KEY: ran_files})
 
     read_container_resolver_result(passing, 0, HEAD)
@@ -504,8 +501,8 @@ def test_a_pass_of_selected_files_removes_the_names_only_when_its_files_hold_the
 
 
 def test_a_targeted_pass_keeps_a_record_of_two_files_of_which_it_ran_one() -> None:
-    read_container_resolver_result(_failing_pass(), 1, HEAD)
-    read_container_resolver_result(_failing_pass(failed_test=BETA), 1, HEAD)
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
+    read_container_resolver_result({**FAILING_PASS, "failed_tests": [BETA]}, 1, HEAD)
 
     read_container_resolver_result(
         _passing_pass({RAN_TEST_FILES_KEY: [FILE_OF_ALPHA]}, mode="targeted", iteration=2), 0, HEAD
@@ -516,7 +513,7 @@ def test_a_targeted_pass_keeps_a_record_of_two_files_of_which_it_ran_one() -> No
 
 @pytest.mark.parametrize("mode", ["targeted", "full"])
 def test_a_passing_pass_without_the_entry_removes_nothing(mode: str) -> None:
-    read_container_resolver_result(_failing_pass(), 1, HEAD)
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
     served_by_an_older_image = _passing_pass(mode=mode, iteration=2)
     del served_by_an_older_image[TEST_RUNS_KEY]
 
@@ -562,7 +559,7 @@ def test_a_passing_pass_without_the_entry_removes_nothing(mode: str) -> None:
     ],
 )
 def test_an_entry_with_wrong_types_is_ignored(test_runs: object) -> None:
-    read_container_resolver_result(_failing_pass(), 1, HEAD)
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
     passing = {**_passing_pass(iteration=2), TEST_RUNS_KEY: test_runs}
 
     parsed = read_container_resolver_result(passing, 0, HEAD)
@@ -572,13 +569,13 @@ def test_an_entry_with_wrong_types_is_ignored(test_runs: object) -> None:
 
 
 def test_the_entry_of_a_result_that_failed_or_measured_no_test_is_not_used() -> None:
-    read_container_resolver_result(_failing_pass(), 1, HEAD)
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
 
     read_container_resolver_result(_passing_pass(RAN_EVERYTHING, iteration=2, tests_passed=False), 1, HEAD)
     assert last_failed_tests() == FailedTests((ALPHA,))
 
     forget_test_runs()
-    read_container_resolver_result(_failing_pass(), 1, HEAD)
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
     for unmeasured in ({"test_seconds": None}, {"test_run_error": "no tests", "test_seconds": 0.0}):
         read_container_resolver_result(
             _passing_pass(RAN_EVERYTHING, iteration=2, mode="targeted", **unmeasured), 0, HEAD
@@ -590,7 +587,7 @@ def test_the_entry_of_a_result_that_failed_or_measured_no_test_is_not_used() -> 
 def test_a_result_whose_iteration_is_no_whole_number_is_read_as_before_and_removes_nothing_of_another_commit(
     iteration: object,
 ) -> None:
-    read_container_resolver_result(_failing_pass(), 1, HEAD)
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
     passing = _passing_pass(RAN_EVERYTHING)
     with_iteration = passing if iteration is None else {**passing, "iteration": iteration}
 
@@ -598,14 +595,14 @@ def test_a_result_whose_iteration_is_no_whole_number_is_read_as_before_and_remov
 
     assert parsed == read_container_resolver_result({**passing, "iteration": 2}, 0, "c" * 40)
     forget_test_runs()
-    read_container_resolver_result(_failing_pass(), 1, HEAD)
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
     read_container_resolver_result(with_iteration, 0, HEAD)
     assert last_failed_tests() == FailedTests((ALPHA,))
 
 
 @pytest.mark.parametrize("iteration", [None, "1", True, 1.0], ids=["missing", "text", "bool", "float"])
 def test_a_failing_pass_whose_iteration_is_no_whole_number_is_kept_by_a_later_pass(iteration: object) -> None:
-    read_container_resolver_result(_failing_pass(iteration), 1, HEAD)
+    read_container_resolver_result({**FAILING_PASS, "iteration": iteration}, 1, HEAD)
 
     read_container_resolver_result(_passing_pass(RAN_EVERYTHING, iteration=2), 0, HEAD)
 
@@ -613,9 +610,10 @@ def test_a_failing_pass_whose_iteration_is_no_whole_number_is_kept_by_a_later_pa
 
 
 def test_a_failing_pass_of_a_later_iteration_removes_nothing() -> None:
-    read_container_resolver_result(_failing_pass(), 1, HEAD)
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
 
-    read_container_resolver_result({**_failing_pass(2, BETA), "head_sha": OTHER_HEAD}, 1, HEAD)
+    later = {**FAILING_PASS, "iteration": 2, "failed_tests": [BETA], "head_sha": OTHER_HEAD}
+    read_container_resolver_result(later, 1, HEAD)
 
     assert last_failed_tests() == FailedTests((ALPHA, BETA))
 

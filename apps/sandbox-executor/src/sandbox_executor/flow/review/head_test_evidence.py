@@ -6,7 +6,12 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement, checkout_identity, record_finished_run
+from sandbox_executor.entrypoint.test_measurement import (
+    TestMeasurement,
+    checkout_identity,
+    is_doc_or_record_only,
+    record_finished_run,
+)
 from sandbox_executor.flow.review.local_test_excerpt import _pre_existing_detail
 from sandbox_executor.flow.test_evidence import _recorded_failed_names
 from sandbox_executor.last_test_run import KIND_STAGE_3, SuiteRun, record_suite_run
@@ -18,6 +23,7 @@ TEST_SOURCE_REVIEW_LOCAL = "review_local"
 TEST_SOURCE_RESOLVER_EVIDENCE = "resolver_evidence"
 TEST_SOURCE_CI = "ci"
 _CI_WAIT_EXHAUSTED_KEY = "ci_wait_exhausted"
+_paths_needing_a_test = is_doc_or_record_only
 
 
 @dataclass(frozen=True)

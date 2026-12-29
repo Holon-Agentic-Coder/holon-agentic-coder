@@ -16,6 +16,7 @@ from sandbox_executor.flow.github.merge import (
     view_pr,
 )
 from sandbox_executor.flow.review import local_tests
+from sandbox_executor.flow.review.head_test_evidence import _paths_needing_a_test
 from sandbox_executor.flow.review.streaming_consolidation import _create_worktree, _remove_worktree
 from sandbox_executor.flow.stages.stage_test_record import (
     _ParentSyncRetest,
@@ -24,10 +25,21 @@ from sandbox_executor.flow.stages.stage_test_record import (
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.last_test_run import FAILED_TESTS_KEY as _FAILED_TESTS_KEY
-from sandbox_executor.last_test_run import NO_FAILED_TEST_NAMED, FailedTests, forget_test_runs, last_failed_tests
+from sandbox_executor.last_test_run import KIND_PARENT_SYNC as _KIND_PARENT_SYNC
+from sandbox_executor.last_test_run import (
+    NO_FAILED_TEST_NAMED,
+    FailedTests,
+    SuiteRun,
+    bounded_failed_tests,
+    forget_test_runs,
+    last_failed_tests,
+    record_suite_run,
+    suite_run_kind,
+)
 from sandbox_executor.redaction import redact_agent_secrets
 
 _PARENT_SYNC_KEY = "parent_sync"
+_NOT_MEASURED_KEY = "parent_sync_not_measured"
 _FULL, _TARGETED = "full", "targeted"
 _SOURCE_FULL, _SOURCE_TARGETED = "parent_sync_full", "parent_sync_targeted"
 _MATCH_HEAD_FLAG = "--match-head-commit"
@@ -60,19 +72,35 @@ class _ParentSyncGate:
     gh: GhRunner
 
 
+@dataclass(frozen=True)
+class _RetestOutcome:
+    mode: str
+    attempts: list[_RetestAttempt]
+    failure: str | None = None
+    failed: FailedTests | None = None
+    not_measured: str | None = None
+
+
+@dataclass(frozen=True)
+class _SyncedChild:
+    head: str
+    parent_tip: str
+    outcome: _RetestOutcome
+
+
 def _merge_head_named_by(args: list[str]) -> str:
     after_flag = args[args.index(_MATCH_HEAD_FLAG) + 1 :] if _MATCH_HEAD_FLAG in args else []
     return after_flag[0] if after_flag else ""
 
 
-def _only_tested_head(gh: GhRunner, tested_head: str | None) -> GhRunner:
+def _only_tested_head(gh: GhRunner, tested_head: str | None, verdict: str = "passed") -> GhRunner:
     def merging_only_the_tested_head(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
         if args[:2] != ["pr", "merge"]:
             return gh(args, cwd)
         named_head = _merge_head_named_by(args)
         if tested_head and named_head == tested_head:
             return gh(args, cwd)
-        tested = f"passed on '{tested_head}'" if tested_head else "passed on no head of this pull request"
+        tested = f"{verdict} on '{tested_head}'" if tested_head else "passed on no head of this pull request"
         refusal = f"refusing to merge head '{named_head}': the re-test after the parent sync {tested}"
         return subprocess.CompletedProcess(["gh", *args[:3]], 1, "", refusal)
 
@@ -95,7 +123,7 @@ def _recorded_pass_covers(entry: dict[str, Any], synced_head: str, required_mode
     return recorded.get("mode") in (_FULL, required_mode)
 
 
-def _test_request(context: FlowContext, parent_tip: str, synced_head: str) -> _TestRequest:
+def _test_request(context: FlowContext, parent_tip: str, synced_head: str) -> _TestRequest | None:
     if not context.targeted_review_tests:
         return {}
     diff = run_git(
@@ -104,7 +132,7 @@ def _test_request(context: FlowContext, parent_tip: str, synced_head: str) -> _T
         check=False,
     )
     if diff.returncode != 0:
-        return {}
+        return None
     # why: only the plain pair crosses to the measurement seam, where the one selection rule lives.
     return {_TARGETED: (sorted(path for path in diff.stdout.split("\0") if path), [])}
 
@@ -117,22 +145,17 @@ def _attempt(mode: str, measurement: _Measurement) -> _RetestAttempt:
 
 def _measured_in_detached_worktree(
     repo_dir: str, synced_head: str, request: _TestRequest, attempts: list[_RetestAttempt], running: list[str]
-) -> tuple[str, _Measurement]:
+) -> _Measurement:
+    mode = _TARGETED if request else _FULL
     with tempfile.TemporaryDirectory(prefix="holon-child-retest-", ignore_cleanup_errors=True) as root:
         worktree = _create_worktree(repo_dir, synced_head, root, "child-retest")
         try:
             run_tests = run_synced_head_tests or local_tests.run_measurement
-            running.append(_TARGETED if request else _FULL)
-            measurement = run_tests(worktree, **request)
+            running.append(mode)
+            with suite_run_kind(_KIND_PARENT_SYNC):
+                measurement = run_tests(worktree, **request)
             attempts.append(_attempt(running.pop(), measurement))
-            selected_no_test = measurement.run_error and measurement.rate is None and measurement.exit_code == 0
-            if not (request and selected_no_test):
-                return (_TARGETED if request else _FULL), measurement
-            # why: a selection that names no test measures nothing on the synced head, so the full suite decides.
-            running.append(_FULL)
-            measurement = run_tests(worktree)
-            attempts.append(_attempt(running.pop(), measurement))
-            return _FULL, measurement
+            return measurement
         finally:
             _remove_worktree(repo_dir, worktree)
 
@@ -141,48 +164,97 @@ def _naming_failed_tests(failure: str, failed: FailedTests) -> str:
     return f"{failure}; {failed.log_text()}" if failed.names else failure
 
 
-def _retest(
-    repo_dir: str, synced_head: str, request: _TestRequest
-) -> tuple[str, str | None, list[_RetestAttempt], FailedTests]:
+def _measured_nothing(synced_head: str, request: _TestRequest | None, attempts: list[_RetestAttempt]) -> _RetestOutcome:
+    record_suite_run(SuiteRun(_KIND_PARENT_SYNC, synced_head, synced_head, False, not_measured=True))
+    head, changed = synced_head[:12], request[_TARGETED][0] if request else []
+    if changed and not (untested := _paths_needing_a_test(changed)):
+        note = f"not measured on the synced head {head}: only documentation or record files changed"
+        return _RetestOutcome(_TARGETED, attempts, not_measured=note)
+    if changed:
+        shown = bounded_failed_tests(untested)
+        more = f" (+{shown.omitted} more)" if shown.omitted else ""
+        reason = f"no test was selected for the changed files {', '.join(shown.names)}{more}"
+    else:
+        reason = "no changed file between the parent tip and this head could be read"
+    note = f"not measured on the synced head {head}: {reason}"
+    return _RetestOutcome(_TARGETED, attempts, failure=f"the tests were {note}", not_measured=note)
+
+
+def _retest(repo_dir: str, synced_head: str, request: _TestRequest | None) -> _RetestOutcome:
+    # why: the measurement seam records the names of its own run, so a record left by an earlier run must not count.
+    forget_test_runs()
+    if request is None:
+        unread = _RetestAttempt(_SOURCE_TARGETED, _TARGETED, 0.0, "tests not measured: the changed files are unknown")
+        return _measured_nothing(synced_head, request, [unread])
     head, mode = synced_head[:12], _TARGETED if request else _FULL
     attempts: list[_RetestAttempt] = []
     running: list[str] = []
-    # why: the measurement seam records the names of its own run, so a record left by an earlier run must not count.
-    forget_test_runs()
     try:
-        mode, measurement = _measured_in_detached_worktree(repo_dir, synced_head, request, attempts, running)
+        measurement = _measured_in_detached_worktree(repo_dir, synced_head, request, attempts, running)
     except _UNRUNNABLE as exc:
         failure = f"the tests could not run on the synced head {head}: {type(exc).__name__}: {exc}"
-        # why: a raise outside a test process (worktree cleanup after the runs) adds no attempt of its own.
-        mode = running[-1] if running else (attempts[-1].mode if attempts else mode)
+        # why: a raise outside a test process (worktree cleanup after the run) adds no attempt of its own.
         if running or not attempts:
             # why: no process reported seconds, and a wall clock here would count the wait for a test slot.
             source = _SOURCE_FULL if mode == _FULL else _SOURCE_TARGETED
             attempts.append(_RetestAttempt(source, mode, 0.0, failure))
-        return mode, failure, attempts, NO_FAILED_TEST_NAMED
+        return _RetestOutcome(mode, attempts, failure, NO_FAILED_TEST_NAMED)
+    if request and measurement.run_error and measurement.rate is None and measurement.exit_code == 0:
+        return _measured_nothing(synced_head, request, attempts)
     failed = last_failed_tests() or NO_FAILED_TEST_NAMED
     if measurement.run_error:
         failure = f"the tests could not run on the synced head {head}: {measurement.run_error}"
-        return mode, _naming_failed_tests(failure, failed), attempts, failed
-    if measurement.exit_code != 0 or measurement.rate != 1.0:
+    elif measurement.exit_code != 0 or measurement.rate != 1.0:
         outcome = f"exit code {measurement.exit_code}, pass rate {measurement.rate}"
-        return (
-            mode,
-            _naming_failed_tests(f"the tests failed on the synced head {head} ({outcome})", failed),
-            attempts,
-            failed,
-        )
-    return mode, None, attempts, NO_FAILED_TEST_NAMED
+        failure = f"the tests failed on the synced head {head} ({outcome})"
+    else:
+        return _RetestOutcome(mode, attempts)
+    return _RetestOutcome(mode, attempts, _naming_failed_tests(failure, failed), failed)
+
+
+def _drop_retest_records(entry: dict[str, Any]) -> None:
+    for key in (_PARENT_SYNC_KEY, _FAILED_TESTS_KEY, _NOT_MEASURED_KEY):
+        entry.pop(key, None)
 
 
 def _blocked(entry: dict[str, Any], plan_branch: str, gh: GhRunner, detail: str) -> _ParentSyncGate:
     reason = redact_agent_secrets(detail)
-    entry.pop(_PARENT_SYNC_KEY, None)
-    entry.pop(_FAILED_TESTS_KEY, None)
+    _drop_retest_records(entry)
     # why: stay review_done so a resume retries the sync, the re-test and the guarded merge, not the child's stages.
     entry["merge_error"] = reason
     error = f"could not be merged into '{plan_branch}' (PR #{entry['pr_number']}): {reason}"
     return _ParentSyncGate(error, _only_tested_head(gh, None))
+
+
+def _log_retest(context: FlowContext, payload: dict[str, Any], slug: str, child: _SyncedChild) -> None:
+    outcome = child.outcome
+    # why: a ledger row says blocked or success only, and a re-test that measured nothing must not read as a pass.
+    row_payload = {} if outcome.not_measured and not outcome.failure else payload
+    retest = _ParentSyncRetest(slug, child.head, outcome.attempts, outcome.failure)
+    _record_parent_sync_retest(context, row_payload, retest)
+    if outcome.not_measured:
+        context.log(f"Stage 3: sub-intent '{slug}' {redact_agent_secrets(outcome.not_measured)}.")
+
+
+def _gate_after_retest(
+    context: FlowContext, payload: dict[str, Any], entry: dict[str, Any], gh: GhRunner, child: _SyncedChild
+) -> _ParentSyncGate:
+    outcome = child.outcome
+    _log_retest(context, payload, str(entry.get("slug")), child)
+    if outcome.failure:
+        gate = _blocked(entry, str(payload["plan_branch"]), gh, outcome.failure)
+    else:
+        _drop_retest_records(entry)
+        entry.pop("merge_error", None)
+        verdict = "found nothing to measure" if outcome.not_measured else "passed"
+        gate = _ParentSyncGate(None, _only_tested_head(gh, child.head, verdict))
+    if outcome.not_measured:
+        entry[_NOT_MEASURED_KEY] = redact_agent_secrets(outcome.not_measured)
+    elif outcome.failed is not None:
+        entry[_FAILED_TESTS_KEY] = outcome.failed.record()
+    else:
+        entry[_PARENT_SYNC_KEY] = {"head": child.head, "parent_tip": child.parent_tip, "mode": outcome.mode}
+    return gate
 
 
 def _sync_and_retest_child(context: FlowContext, payload: dict[str, Any], entry: dict[str, Any]) -> _ParentSyncGate:
@@ -202,16 +274,6 @@ def _sync_and_retest_child(context: FlowContext, payload: dict[str, Any], entry:
         return _blocked(entry, plan_branch, gh, f"bringing '{plan_branch}' into the child failed: {synced.reason}")
     synced_head, parent_tip = synced.target_sha, str(synced.source_sha or "")
     if not _recorded_pass_covers(entry, synced_head, _TARGETED if context.targeted_review_tests else _FULL):
-        mode, failure, attempts, failed = _retest(
-            repo_dir, synced_head, _test_request(context, parent_tip, synced_head)
-        )
-        retest = _ParentSyncRetest(str(entry.get("slug")), synced_head, attempts, failure)
-        _record_parent_sync_retest(context, payload, retest)
-        if failure:
-            gate = _blocked(entry, plan_branch, gh, failure)
-            entry[_FAILED_TESTS_KEY] = failed.record()
-            return gate
-        entry[_PARENT_SYNC_KEY] = {"head": synced_head, "parent_tip": parent_tip, "mode": mode}
-        entry.pop("merge_error", None)
-        entry.pop(_FAILED_TESTS_KEY, None)
+        outcome = _retest(repo_dir, synced_head, _test_request(context, parent_tip, synced_head))
+        return _gate_after_retest(context, payload, entry, gh, _SyncedChild(synced_head, parent_tip, outcome))
     return _ParentSyncGate(None, _only_tested_head(gh, synced_head))

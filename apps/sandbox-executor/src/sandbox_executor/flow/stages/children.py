@@ -26,7 +26,7 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _fetch_refspecs_error
 from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
-from sandbox_executor.flow.stages.child_parent_sync import _FAILED_TESTS_KEY, _sync_and_retest_child
+from sandbox_executor.flow.stages.child_parent_sync import _FAILED_TESTS_KEY, _NOT_MEASURED_KEY, _sync_and_retest_child
 from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
 from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.flow.stages.integration import integrate_children
@@ -314,16 +314,18 @@ def run_children(
         return _stage_failure(context, FlowStage.EXECUTE, start_time, redact_agent_secrets(error), **payload)
 
 
-def _without_failed_tests(record: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in record.items() if key != _FAILED_TESTS_KEY}
+def _without_test_outcome(record: dict[str, Any]) -> dict[str, Any]:
+    # why: a merged child is not measured again, so its note stays the only record that no test ran on its head.
+    stale = {_FAILED_TESTS_KEY} if record.get("status") == MERGED else {_FAILED_TESTS_KEY, _NOT_MEASURED_KEY}
+    return {key: value for key, value in record.items() if key not in stale}
 
 
 def resume_children(
     context: FlowContext, previous: StageResult, *, run_child: ChildPipelineRunner | None = None
 ) -> StageResult:
     start_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    payload = _without_failed_tests(previous.payload)
-    payload[PROGRESS_KEY] = [_without_failed_tests(entry) for entry in previous.payload[PROGRESS_KEY]]
+    payload = _without_test_outcome(previous.payload)
+    payload[PROGRESS_KEY] = [_without_test_outcome(entry) for entry in previous.payload[PROGRESS_KEY]]
     payload["children"] = [dict(c) for c in payload.get("children") or [] if isinstance(c, dict)]
     _install_progress(context, start_time, payload)
     context.log("Stage 3 resume: the plan was already decomposed; continuing its children, not the parent executor.")

@@ -714,9 +714,11 @@ def test_a_child_promoted_to_merged_on_resume_is_summarised_as_merged():
     ]
 
 
-def test_a_resume_installs_its_progress_without_the_failed_tests_of_the_earlier_halt():
+@pytest.mark.parametrize(("status", "keeps_the_note"), [("review_done", False), ("merged", True)])
+def test_a_resume_installs_its_progress_without_the_test_outcome_of_the_earlier_halt(status, keeps_the_note):
     stale = {"names": ["tests/test_a.py::test_stale"], "omitted": 0}
-    entry = {"index": 1, "slug": "first", "intent_branch": "I-1-parent--first/_", "failed_tests": stale}
+    entry = {"index": 1, "slug": "first", "status": status, "intent_branch": "I-1-parent--first/_"}
+    entry.update(failed_tests=stale, parent_sync_not_measured="not measured")
     payload = {"decomposed": True, "plan_branch": "P/_", "children_progress": [entry], "failed_tests": stale}
     context = FlowContext(token_reduce=False, intent_data={"slug": "parent"})
     seen: list[dict[str, Any]] = []
@@ -726,6 +728,7 @@ def test_a_resume_installs_its_progress_without_the_failed_tests_of_the_earlier_
         resume_children(context, StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload=payload))
 
     assert "failed_tests" not in seen[0] and "failed_tests" not in seen[0]["children_progress"][0]
+    assert ("parent_sync_not_measured" in seen[0]["children_progress"][0]) is keeps_the_note
     assert payload["failed_tests"] == entry["failed_tests"] == stale
 
 

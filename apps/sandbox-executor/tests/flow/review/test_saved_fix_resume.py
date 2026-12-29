@@ -231,6 +231,7 @@ CHECK_RESULTS: dict[str, tuple[int, dict[str, Any] | None]] = {
         },
     ),
     "could-not-run": (127, None),
+    "stopped-after-commit": (0, {}),
 }
 
 
@@ -258,6 +259,8 @@ class _FixCheck:
         if exit_code == 0:
             checked_git(self.repo, "add", "-A")
             checked_git(self.repo, "commit", "-q", "-m", "fix(review): saved fix", env=_review_git_env(os.environ))
+        if self.verdict == "stopped-after-commit":
+            raise KeyboardInterrupt
         head = checked_git(self.repo, *HEAD)
         written = {"resolver": True, "dispositions": [], "head_sha": head, **fields}
         result_file.write_text(json.dumps(written), encoding="utf-8")
@@ -652,6 +655,27 @@ def test_a_check_that_is_stopped_restores_the_worktree_and_keeps_the_record(run:
     assert checked_git(run.repo, *STATUS) == "" and checked_git(run.repo, *HEAD) == run.base
     assert run.events == ["check"]
     assert run.context.review_state[RECORD_KEY] == str(patch) and run.leftovers() == []
+
+
+def test_a_check_that_is_stopped_after_its_commit_keeps_the_committed_files_and_uses_up_the_record(
+    run: _Resume,
+) -> None:
+    patch = run.save_fix({**ALPHA_FIX, "pkg/new.py": "NEW = 1\n"})
+    run.check.verdict = "stopped-after-commit"
+
+    with pytest.raises(KeyboardInterrupt):
+        _try_saved_fix_then_carried_pass(run.rt, run.state)
+    committed = checked_git(run.repo, *HEAD)
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
+
+    assert run.events == ["check", f"carried:{run.base}"]
+    assert checked_git(run.repo, *HEAD) == committed != run.base
+    assert checked_git(run.remote, *REMOTE_HEAD) == run.base
+    assert checked_git(run.repo, *STATUS) == ""
+    assert (run.repo / "pkg/new.py").read_text(encoding="utf-8") == "NEW = 1\n"
+    assert RECORD_KEY not in run.context.review_state and handover_waits(str(run.repo)) is False
+    assert patch.is_file() and run.leftovers() == []
+    assert any(f"is committed as {committed[:12]} but not pushed" in line for line in run.fix_logs())
 
 
 def _assert_fix_waits(run: _Resume, patch: Path) -> None:

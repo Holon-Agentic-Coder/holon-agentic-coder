@@ -160,6 +160,20 @@ def _run_container_check(context: FlowContext, fix: _AppliedFix) -> ContainerRes
     return read_container_resolver_result(result, exit_code, fix.head_before)
 
 
+def _leave_stopped_check(context: FlowContext, fix: _AppliedFix) -> None:
+    local_head = _verified_rev(context.repo_dir, "HEAD")
+    if local_head == fix.head_before:
+        # why: the record is kept here, so the next resume must find these paths as the head has them
+        _restored(context, fix.edits)
+        return
+    # why: the head now holds the files which the fix adds, so a restore would delete committed files
+    context.log(
+        f"{_LOG} at {fix.patch_path} is committed as {local_head[:12]} but not pushed: the check was stopped. "
+        f"The commit stays in the local branch. {_KEPT_NOTE}."
+    )
+    _use_up_saved_fix(context)
+
+
 def _checked_outcome(rt: _LoopRuntime, fix: _AppliedFix) -> ResolverOutcome:
     context, iteration = rt.context, fix.iteration
     check_ended = False
@@ -169,9 +183,8 @@ def _checked_outcome(rt: _LoopRuntime, fix: _AppliedFix) -> ResolverOutcome:
             _note_reported_test_runs(context, _SOURCE_RESOLVER_PRE_PUSH, parsed.test_run, iteration)
         check_ended = True
     finally:
-        # why: a check stopped half way keeps the record, so the next resume must find these paths as the head has them
         if not check_ended:
-            _restored(context, fix.edits)
+            _leave_stopped_check(context, fix)
     _use_up_saved_fix(context)
     # why: a check without a commit reports the local head, which is ahead of the remote by unpushed ledger commits
     committed_head = "" if parsed.head_sha == fix.head_before else parsed.head_sha

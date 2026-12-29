@@ -40,6 +40,7 @@ from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from
 from sandbox_executor.flow.issue_criteria import asked_criteria, collect_issue_boxes, intent_criteria
 from sandbox_executor.flow.review.acceptance_check import record_head_covers
 from sandbox_executor.flow.review.acceptance_gate_rules import NO_RECORD_REASON as NO_RECORD_REASON
+from sandbox_executor.flow.review.split_acceptance import SPLIT_PART_KEY
 
 ACCEPTANCE_CHECK_RECORD_MISSING = "acceptance_check_record_missing"
 ACCEPTANCE_CRITERIA_NOT_PARSED = "acceptance_criteria_not_parsed"
@@ -73,12 +74,23 @@ def _not_covering_cause(head_sha: str) -> str:
     return f"the acceptance check record does not cover head `{head_sha}` or the issue criteria changed after the check"
 
 
+# why: the root is asked every criterion later, and a card ticked for a part would make the root skip those criteria
+def _record_of_a_part_cause(part: str) -> str:
+    return (
+        f"the acceptance check record is the one of split part '{part}', which answers no terminal gate: the pull "
+        "request of the parent is asked every criterion after every part is merged"
+    )
+
+
 def recorded_verdicts(context: FlowContext, repo_dir: str, head_sha: str, asked: Sequence[str]) -> RecordedVerdicts:
     if not asked:
         return RecordedVerdicts()
     record = review_acceptance_record(context)
     if not isinstance(record, dict):
         return RecordedVerdicts(missing_cause=_NO_RECORD_CAUSE)
+    part = record.get(SPLIT_PART_KEY)
+    if isinstance(part, str) and part:
+        return RecordedVerdicts(missing_cause=_record_of_a_part_cause(part))
     covers = record_head_covers(context, repo_dir)
     if not acceptance_record_reusable(record, asked, head_sha, covers):
         return RecordedVerdicts(missing_cause=_not_covering_cause(head_sha))

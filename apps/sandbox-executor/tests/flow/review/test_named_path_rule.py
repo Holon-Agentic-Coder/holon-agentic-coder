@@ -90,6 +90,8 @@ def _judged(
         ".github/workflows/release.yml",
         "./scripts/release.sh",
         "src/pkg/",
+        "src/pkg",
+        ".github/workflows",
         "pkg/runner.py",
         "release.yml",
         "pkg.runner",

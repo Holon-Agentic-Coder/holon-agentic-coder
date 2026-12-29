@@ -88,7 +88,7 @@ def _fits_tracked_file(name: str, facts: _HeadFacts) -> bool:
     tracked = list(facts.tracked_paths_at_head())
     if _is_pattern(name):
         return glob_matches_changed(name, tracked)
-    return any(path_matches_changed(file, tracked) for file in (name, *_module_files(name)))
+    return any(path_matches_changed(file, tracked) for file in (name, f"{name}/", *_module_files(name)))
 
 
 def _is_lifted_without_the_diff(name: str, verdict: CriterionVerdict | None, facts: _HeadFacts) -> bool:

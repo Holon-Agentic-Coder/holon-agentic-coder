@@ -39,7 +39,6 @@ from sandbox_executor.flow.review.loop_iteration import (
     _is_merged_pr_payload,
     _prepare_target_and_pr,
     _probe_closed_merge,
-    _run_carried_pre_pass,
     _run_iteration_loop,
 )
 from sandbox_executor.flow.review.loop_runtime import _build_ci_seams, _LoopRuntime, _merged_pr_result
@@ -50,6 +49,7 @@ from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review.resolver import DispositionRecorder
 from sandbox_executor.flow.review.reviewer_concurrency import resolve_reviewer_concurrency
+from sandbox_executor.flow.review.saved_fix_resume import _try_saved_fix_then_carried_pass
 from sandbox_executor.flow.review.split_carried_criteria import drop_carried_criteria_of_a_part
 from sandbox_executor.flow.review.stall_guard import _stall_retry_refusal
 from sandbox_executor.flow.review.verdict import _loop_status as _loop_status
@@ -271,7 +271,7 @@ def run_review_loop(  # noqa: PLR0913
         return standalone
     acceptance_check.drop_stale_unmet(state)
     drop_carried_criteria_of_a_part(rt, state)
-    _run_carried_pre_pass(rt, state)
+    _try_saved_fix_then_carried_pass(rt, state)
     if (merged_exit := _run_iteration_loop(rt, state)) is not None:
         iteration, passes, pr_number = merged_exit
         return _merged_pr_result(rt.review_target, iteration, state.last_label, pr_number, passes=passes)

@@ -1,4 +1,6 @@
+import contextlib
 import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -7,10 +9,11 @@ from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageR
 from sandbox_executor.flow.admission_state import AdmissionRecord, BlockedBy, admitted_record, blocked_record
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.ledger import read_merged_rows
 
 
 class TestFlowResumptionAndErrorHandling:
-    def test_pipeline_engine_sequential_run(self, tmp_path, monkeypatch):
+    def test_pipeline_engine_sequential_run(self, tmp_path, monkeypatch, real_checkout_ledgers):
         ledger_dir = tmp_path / "holon-knowledge" / "ledger"
         ledger_dir.mkdir(parents=True)
 
@@ -39,6 +42,12 @@ class TestFlowResumptionAndErrorHandling:
         assert results["review"].status == StageStatus.HALTED_FOR_HUMAN
         assert "calibrate" in results
         assert results["calibrate"].status == StageStatus.SUCCESS
+        with contextlib.closing(sqlite3.connect(tmp_path / "holon-knowledge/.index/action_index.db")) as index:
+            indexed = {record_id for (record_id,) in index.execute("SELECT record_id FROM action_records")}
+        for ledger, id_key in (("intents.jsonl", "branch"), ("plans.jsonl", "plan_id")):
+            rows = read_merged_rows(str(real_checkout_ledgers / ledger))
+            assert len(rows) > 100
+            assert {row[id_key] for row in rows if row.get(id_key)} <= indexed, ledger
 
     def test_pipeline_resumption_from_stage(self, tmp_path, monkeypatch):
         ctx = FlowContext(

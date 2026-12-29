@@ -8,6 +8,8 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 # why: the host's input payload never carries this key, so its absence means the resolver wrote no result.
 RESOLVER_RESULT_MARKER = "resolver"
+# why: the container opens its error with this text when it refuses the workspace, so no resolver has started.
+PREPARATION_FAILED = "Review preparation failed"
 # why: half the 2,000-character error context bound, so a short error plus its tail survives the halt reason intact.
 OUTPUT_TAIL_MAX_CHARS = 1000
 # why: only these keys of the resolver's test record cross to the host, which validates each value before use.

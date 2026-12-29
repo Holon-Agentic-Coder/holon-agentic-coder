@@ -490,7 +490,7 @@ def test_before_push_is_not_called_when_no_push_follows(tmp_path: Path, dispatch
 
 
 def test_failed_host_push_names_the_operation_branch_and_remote_without_credentials(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, host_push_waits: list[float]
 ) -> None:
     secret_url = "https://x-access-token:SECRET@github.com/acme/widgets.git"
     stderr = f"fatal: unable to access '{secret_url}/': The requested URL returned error: 403"
@@ -513,6 +513,7 @@ def test_failed_host_push_names_the_operation_branch_and_remote_without_credenti
     assert outcome.error is not None
     assert outcome.error.startswith("Resolver push failed: host push of 'feature' through remote 'origin' failed: ")
     assert "SECRET" not in outcome.error
+    assert host_push_waits == [1.0, 2.0]
 
 
 @pytest.mark.parametrize("reason", [None, "", "unspecified"])

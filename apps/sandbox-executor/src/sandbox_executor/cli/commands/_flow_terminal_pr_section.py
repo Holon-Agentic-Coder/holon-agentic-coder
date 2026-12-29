@@ -3,8 +3,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_terminal_evidence import ATTESTED_REASON, UNVERIFIED_REASONS
+from sandbox_executor.flow.criterion_evidence import DELIVERY_PREFIX
 from sandbox_executor.flow.issue_criteria import CHECKBOX_RE, FENCE_RE, split_slice_annotation
+from sandbox_executor.flow.review.acceptance_gate_rules import ATTESTED_REASON, UNVERIFIED_REASONS
 from sandbox_executor.flow.review.acceptance_verdict import OPEN_FOR_PERSON_REASON
 
 PULL_REQUEST_HEADING = "## Pull request"
@@ -41,14 +42,21 @@ def _criterion_wording(box: dict[str, Any]) -> tuple[str, str | None]:
     return _LEADING_CHECKBOX_TOKEN_RE.sub("", criterion).removesuffix("."), slice_target
 
 
-def _unmet_criterion_item(box: dict[str, Any], issue_number: int) -> str:
-    wording, slice_target = _criterion_wording(box)
-    reason = str(box["reason"])
-    if reason.startswith(OPEN_FOR_PERSON_REASON):
-        return f"- {wording}: {reason}"
+def delivery_note(box: dict[str, Any], issue_number: int) -> str:
+    if str(box["reason"]).startswith(OPEN_FOR_PERSON_REASON):
+        return f"; to be confirmed by a person on #{issue_number}"
+    _criterion, slice_target = split_slice_annotation(str(box["text"]))
     named_slice = f"{slice_target} (as named by the criterion; that card is not checked to exist)"
-    delivery = named_slice if slice_target else f"a follow-up slice of #{issue_number}"
-    return f"- {wording}: this pull request cannot meet it ({reason}); to be delivered in {delivery}"
+    return f"{DELIVERY_PREFIX}{named_slice if slice_target else f'a follow-up slice of #{issue_number}'}"
+
+
+def _unmet_criterion_item(box: dict[str, Any], issue_number: int) -> str:
+    wording, _slice_target = _criterion_wording(box)
+    reason = str(box["reason"])
+    delivery = delivery_note(box, issue_number)
+    if reason.startswith(OPEN_FOR_PERSON_REASON):
+        return f"- {wording}: {reason}{delivery}"
+    return f"- {wording}: this pull request cannot meet it ({reason}){delivery}"
 
 
 def _unverified_criterion_item(box: dict[str, Any]) -> str:

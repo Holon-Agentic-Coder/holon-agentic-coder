@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any, NotRequired, Required, TypedDict, Unpack
 
 from sandbox_executor.calibration_format import repository_prettier_failure
+from sandbox_executor.entrypoint.review_loop_commit_partial import isolate_partial_file_edits
 from sandbox_executor.entrypoint.review_loop_commit_status import (
     RunCmd,
     check_worktree_has_changes,
@@ -278,6 +279,13 @@ def _commit_resolution(
     opts = options or CommitOptions()
     pre_resolver_head: str | None = kwargs.get("pre_resolver_head", opts.pre_resolver_head)
     touch_set = kwargs.get("touch_set", opts.touch_set)
+    if not opts.dry_run:
+        dispositions, can_commit, partial_err = isolate_partial_file_edits(
+            repo_dir, pre_resolver_head, dispositions, cb.run_cmd
+        )
+        if not can_commit:
+            initial_head = _reset_to_pre_resolver_head(repo_dir, pre_resolver_head, callbacks=cb)
+            return dispositions, initial_head, False, False, partial_err
     initial_head = _reset_to_pre_resolver_head(repo_dir, pre_resolver_head, callbacks=cb)
     if opts.dry_run:
         return dispositions, initial_head, False, False, None

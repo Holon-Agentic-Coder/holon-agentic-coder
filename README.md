@@ -884,7 +884,7 @@ flowchart TD
     H1 -- "No" --> F1["FAILED (Review Rejection)"]
     C2 -- "--skip-calibrate" --> S_SKIP["Stage 5: SKIPPED"]
     C2 -- "default" --> S5["Stage 5: Post-Execution Calibration (/calibrated branch)"]
-    S5 --> APPROVED["APPROVED (Ready for Maintainer Merge)"]
+    S5 --> APPROVED["APPROVED (independent acceptance check still open)"]
     S_SKIP --> APPROVED
     APPROVED --> DONE["Human Maintainer Merges PR"]
 ```

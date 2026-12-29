@@ -1,0 +1,32 @@
+{
+  "kb_id": "KB-failure-3f55a8b2302bf1de",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "failure_signature",
+    "introduced"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Repeated test failure 3f55a8b2302bf1de",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "failure_signature": "3f55a8b2302bf1de",
+    "failing_test_ids": [
+      "apps/sandbox-executor/tests/test_preflight_cooldown.py::test_preflight_gate_exempts_host_local_pi_from_active_cooldown"
+    ],
+    "classification": "introduced",
+    "stages": [
+      "stage_4"
+    ],
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/test_preflight_cooldown.py::test_preflight_gate_exempts_host_local_pi_from_active_cooldown\n________ test_preflight_gate_exempts_host_local_pi_from_active_cooldown ________\n[gw13] darwin -- Python 3.13.18 /Users/thomashan/git/holon-agentic-coder-ref-metadata/apps/holon-agentic-coder/flow-hac-pass-at-1-held-out-suite/.venv/bin/python\nisolated_cooldown_home = PosixPath('/private/var/folders/cj/h9xy1snn5750r2msx4v0ddd80000gn/T/pytest-of-thomashan/pytest-560/popen-gw13/test_preflight_gate_exempts_ho0')\nmonkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x123"
+    ]
+  }
+}

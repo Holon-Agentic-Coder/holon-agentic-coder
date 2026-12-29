@@ -1,0 +1,33 @@
+{
+  "kb_id": "KB-failure-d29e41412a1d29ca",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "failure_signature",
+    "flaky"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Repeated test failure d29e41412a1d29ca",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "failure_signature": "d29e41412a1d29ca",
+    "failing_test_ids": [
+      "apps/sandbox-executor/tests/flow/test_process_reaper.py::test_a_halted_run_leaves_no_child_and_stops_its_container[sigterm]"
+    ],
+    "classification": "flaky",
+    "stages": [
+      "stage_3",
+      "stage_4"
+    ],
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/flow/test_process_reaper.py::test_a_halted_run_leaves_no_child_and_stops_its_container[sigterm]\n______ test_a_halted_run_leaves_no_child_and_stops_its_container[sigterm] ______\n[gw4] darwin -- Python 3.13.18 /Users/thomashan/git/holon-agentic-coder-ref-metadata/apps/holon-agentic-coder/flow-hac-image-source-commit-label/.venv/bin/python\nrepo = PosixPath('/private/var/folders/cj/h9xy1snn5750r2msx4v0ddd80000gn/T/pytest-of-thomashan/pytest-530/popen-gw4/test_a_halted_run_leaves_no_ch0/repo')\nmode = 'signal', halt = <function _send.<locals>.<lambda> at 0x121c7b9c"
+    ]
+  }
+}

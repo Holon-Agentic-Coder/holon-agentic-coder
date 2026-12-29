@@ -1,0 +1,32 @@
+{
+  "kb_id": "KB-failure-39afb3f72f1c7852",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "failure_signature",
+    "flaky"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Repeated test failure 39afb3f72f1c7852",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "failure_signature": "39afb3f72f1c7852",
+    "failing_test_ids": [
+      "apps/sandbox-executor/tests/test_ledger_lock.py::test_ledger_lock_clamps_backoff_sleep_to_timeout_deadline"
+    ],
+    "classification": "flaky",
+    "stages": [
+      "stage_4"
+    ],
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/test_ledger_lock.py::test_ledger_lock_clamps_backoff_sleep_to_timeout_deadline\n__________ test_ledger_lock_clamps_backoff_sleep_to_timeout_deadline ___________\n[gw14] linux -- Python 3.13.14 /home/holon/.cache/holon-venv/bin/python\ntmp_path = PosixPath('/tmp/pytest-of-holon/pytest-3/popen-gw14/test_ledger_lock_clamps_backof0')\n    def test_ledger_lock_clamps_backoff_sleep_to_timeout_deadline(tmp_path: Path) -> None:\n        ledger_file = str(tmp_path / \"test.jsonl\")\n        started = time.monotonic()\n        with (\n            LedgerLock(ledger_file),\n       "
+    ]
+  }
+}

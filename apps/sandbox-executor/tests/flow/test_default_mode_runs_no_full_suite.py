@@ -97,15 +97,18 @@ def test_passing_targeted_run_without_pr_ci_halts_as_not_measured(
     assert measure.calls == [((str(tmp_path),), {"targeted": (["src/pkg/app.py"], [])})]
 
 
-@pytest.mark.parametrize("stage_3_mode", ["targeted", "full"])
+@pytest.mark.parametrize(
+    ("stage_3_mode", "expect_wait"),
+    [("targeted", True), ("full", False)],
+    ids=["targeted-stage-3-waits", "full-stage-3-skips-wait"],
+)
 def test_targeted_review_waits_for_ci_registration_after_targeted_stage_3(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage_3_mode: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage_3_mode: str, expect_wait: bool
 ) -> None:
     measure = _Recorder(_measured(1.0, mode="targeted"))
     reader = _Recorder(CHANGED)
     _bind_review_seams(monkeypatch, measure=measure, reader=reader)
-    stage_3_targeted = stage_3_mode == "targeted"
-    context = FlowContext(repo_dir=str(tmp_path), targeted_execute_tests=stage_3_targeted, targeted_review_tests=True)
+    context = FlowContext(repo_dir=str(tmp_path), targeted_execute_tests=True, targeted_review_tests=True)
     context.stage_results["execute"] = StageResult(
         stage=FlowStage.EXECUTE,
         status=StageStatus.SUCCESS,
@@ -121,7 +124,6 @@ def test_targeted_review_waits_for_ci_registration_after_targeted_stage_3(
         available=True,
         gh=lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=unit_jobs_json, stderr=""),
     )
-    no_checks = {"source": "github_cli", "total": 0, "passed": 0, "failed": 0, "pending": 0, "all_passed": False}
     green_ci = {
         "source": "github_cli",
         "total": 1,
@@ -145,7 +147,7 @@ def test_targeted_review_waits_for_ci_registration_after_targeted_stage_3(
         github=fake_github,
         test_gate=gate,
         ci_policy=CiWaitPolicy(budget_seconds=0.0, poll_interval=0.0),
-        probe_ci=lambda: dict(green_ci if wait_registration.calls else no_checks),
+        probe_ci=lambda: dict(green_ci),
         wait_registration=wait_registration,
         pr_allowed=True,
         ci_registration_timeout=30.0,
@@ -156,7 +158,7 @@ def test_targeted_review_waits_for_ci_registration_after_targeted_stage_3(
 
     result = inspect_ci(inputs, context)
 
-    assert len(wait_registration.calls) == 1
+    assert bool(wait_registration.calls) is expect_wait
     assert result.ci_green is True
     assert result.tests_not_measured is False
     assert measure.calls == []

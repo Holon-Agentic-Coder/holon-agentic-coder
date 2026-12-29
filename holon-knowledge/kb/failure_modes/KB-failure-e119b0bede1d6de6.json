@@ -1,0 +1,35 @@
+{
+  "kb_id": "KB-failure-e119b0bede1d6de6",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "failure_signature",
+    "pre-existing"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Repeated test failure e119b0bede1d6de6",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "failure_signature": "e119b0bede1d6de6",
+    "failing_test_ids": [
+      "apps/sandbox-executor/tests/flow/stages/test_plan_scope_guard.py::test_pipeline_fails_at_stage2_before_stage3_admission_on_unrecorded_out_of_scope_touch_set",
+      "apps/sandbox-executor/tests/flow/stages/test_plan_scope_guard.py::test_run_plan_stage_fails_when_plan_row_touch_set_exceeds_intent_scope",
+      "apps/sandbox-executor/tests/flow/stages/test_plan_scope_guard.py::test_run_plan_stage_passes_with_in_scope_provenance_and_recorded_expansion",
+      "apps/sandbox-executor/tests/test_import_cycle_ratchet.py::test_sandbox_executor_package_import_cycle_ratchet"
+    ],
+    "classification": "pre-existing",
+    "stages": [
+      "stage_4"
+    ],
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/flow/stages/test_plan_scope_guard.py::test_pipeline_fails_at_stage2_before_stage3_admission_on_unrecorded_out_of_scope_touch_set"
+    ]
+  }
+}

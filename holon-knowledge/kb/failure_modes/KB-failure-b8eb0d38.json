@@ -1,0 +1,21 @@
+{
+  "kb_id": "KB-failure-b8eb0d38",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "code",
+    "veto"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Failure mode in I-1796909435-hac-model-registry-current/P-1796909489-CLA-CO5.5/E-1796909760-CLA-CO5.5/_",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "ci_failure_routing for I-1796909435-hac-model-registry-current/P-1796909489-CLA-CO5.5/E-1796909760-CLA-CO5.5/_: noise_cancelled on 613b8c1fb1d6af6197cc70bf639618fb0ab7be86 -> rerun",
+    "symptoms": []
+  }
+}

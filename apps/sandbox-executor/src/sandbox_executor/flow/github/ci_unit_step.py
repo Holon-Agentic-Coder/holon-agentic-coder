@@ -24,6 +24,9 @@ from sandbox_executor.plan_paths import PLAN_SEGMENT, bare_branch
 _UNIT_JOB_NAME = "unit (ubuntu-latest)"
 _UNIT_STEP_NAME = "Run unit tests"
 _MAX_BOOKKEEPING_ANCESTORS = 20
+_UNIT_STEP_UNMEASURED_KEY = "unit_step_unmeasured"
+
+
 _UNIT_JOB_NAME_PREFIX = "unit"
 _INTENT_SEGMENT_PREFIX = "I-"
 _CHILD_WITHOUT_UNIT_JOB_NOTE = (
@@ -210,6 +213,7 @@ def _earlier_head_unit_step_passed(repo_dir: str, head_sha: str, github: Any) ->
 def _mark_unmeasured(ci_status: dict[str, Any], reason: str) -> tuple[bool, str]:
     ci_status["measured"] = False
     ci_status["all_passed"] = False
+    ci_status[_UNIT_STEP_UNMEASURED_KEY] = True
     ci_status["unknown_reason"] = reason
     return False, reason
 

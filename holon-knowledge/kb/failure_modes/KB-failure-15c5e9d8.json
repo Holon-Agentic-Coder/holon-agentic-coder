@@ -1,0 +1,21 @@
+{
+  "kb_id": "KB-failure-15c5e9d8",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "general",
+    "veto"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Failure mode in I-1797236428-hac-stage3-codemod-fast-path/P-1797236469-PIA-Q3AOM/_",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "Review Loop halted without consensus after 2 iteration(s): not approved: reviewer 1 final verdict CHANGES_REQUESTED, reviewer 2 final verdict FAILED, reviewer 3 final verdict CHANGES_REQUESTED, reviewer 3 Engineering role CHANGES; final verdicts: Reviewer 1 CHANGES_REQUESTED (0/0/1); Reviewer 2 FAILED (0/0/0); Reviewer 3 CHANGES_REQUESTED (0/1/0); Reviewer 3 Engineering role CHANGES",
+    "symptoms": []
+  }
+}

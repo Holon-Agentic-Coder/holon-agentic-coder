@@ -1,0 +1,23 @@
+{
+  "kb_id": "KB-failure-04014a9d",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "veto"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Failure mode in stage_3",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/test_self_doc_modules.py::test_governed_module_has_no_disallowed_comments[claude_keychain.py]\n_____ test_governed_module_has_no_disallowed_comments[claude_keychain.py] ______\n[gw15] linux -- Python 3.13.14 /home/holon/.cache/holon-venv/bin/python\nrelative_path = 'claude_keychain.py'\n    @pytest.mark.parametrize(\"relative_path\", GOVERNED_MODULES)\n    def test_governed_module_has_no_disallowed_comments(relative_path: str) -> None:\n        findings = find_disallowed_comments(_read_module(relative_path))\n>       assert findings == [], f\"{relative_path} contains n"
+    ]
+  }
+}

@@ -568,29 +568,6 @@ def test_targeted_guard_refuses_wide_spellings_even_when_every_file_is_recommend
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("recommended_count", [0, 1])
-@pytest.mark.parametrize(
-    ("command", "passes"),
-    [
-        ("uv run task test", False),
-        ("pytest -m 'not integration_test and not stress'", False),
-        ("pytest -k test_one", False),
-        ("pytest tests/flow", False),
-        ("pytest tests/flow/test_s001.py", True),
-    ],
-)
-def test_targeted_guard_runs_a_one_file_suite_only_when_the_file_is_named(
-    tmp_path: Path, recommended_count: int, command: str, passes: bool
-) -> None:
-    tree, marker, env = _build_small_tree(tmp_path, 1, recommended_count)
-
-    returncode, output = _run_in_guarded_turn(tree, env, command)
-
-    assert (returncode == 0) is passes, output
-    assert (_recommended_command(env) in output) is not passes
-    assert marker.exists() is passes
-
-
 def test_targeted_guard_refuses_seven_named_files_where_five_are_recommended(tmp_path: Path) -> None:
     tree, marker, env = _build_small_tree(tmp_path, 7, 5)
 

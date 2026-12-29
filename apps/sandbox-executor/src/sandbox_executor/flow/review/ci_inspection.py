@@ -10,7 +10,6 @@ from sandbox_executor.flow.github.ci import _ci_green, resolve_ci_registration_t
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, parse_run_id
 from sandbox_executor.flow.github.ci_unit_step import (
     _await_child_unit_job,
-    _child_head_lacks_unit_job,
     _lists_unit_check,
     _unit_job_required_after_wait,
     _unit_job_rule,
@@ -24,9 +23,10 @@ from sandbox_executor.flow.review.ci_evidence import (
     _mark_local_tests_unmeasured,
 )
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
-from sandbox_executor.flow.review.ci_wait_exclusion import _excluded_iteration_ci_wait
 from sandbox_executor.flow.review.delta_review import current_decision
 from sandbox_executor.flow.telemetry import record_step_timing
+from sandbox_executor.flow.test_evidence import _recorded_test_mode
+from sandbox_executor.flow.test_evidence import recorded_test_pass_rate as _recorded_test_pass_rate
 from sandbox_executor.review_accounting import count_accounting
 
 
@@ -185,9 +185,6 @@ def _require_unit_job(ci_status: dict[str, Any], context: FlowContext, local_unm
 def _after_child_unit_job_wait(
     inputs: CiInspectionInputs, context: FlowContext, ci_status: dict[str, Any]
 ) -> tuple[dict[str, Any], bool]:
-    rule = _unit_job_rule(context)
-    if not _child_head_lacks_unit_job(rule, ci_status):
-        return ci_status, False
     wait = _UnitJobWait(
         probe=inputs.probe_ci,
         clock=inputs.clock,
@@ -195,8 +192,7 @@ def _after_child_unit_job_wait(
         timeout_seconds=resolve_ci_registration_timeout(inputs.ci_registration_timeout),
         poll_seconds=inputs.ci_poll_interval,
     )
-    with _excluded_iteration_ci_wait(inputs.iteration_timer, inputs.clock):
-        return _await_child_unit_job(rule, ci_status, wait)
+    return _await_child_unit_job(_unit_job_rule(context), ci_status, wait)
 
 
 def _post_review_gate(
@@ -272,9 +268,22 @@ def _record_ci_wait_timing(context: FlowContext, waited: CiWaitResult) -> None:
     )
 
 
+def _stage_3_ran_full_suite(context: FlowContext) -> bool:
+    exec_result = context.stage_results.get("execute")
+    payload = (exec_result.payload if exec_result else None) or {}
+    if not isinstance(payload, dict):
+        return False
+    return (
+        _recorded_test_pass_rate(payload.get("test_pass_rate")) is not None
+        and _recorded_test_mode(payload.get("test_mode")) != "targeted"
+    )
+
+
 def _await_ci_registration(inputs: CiInspectionInputs, context: FlowContext) -> None:
-    # why: no Stage 3 run, targeted or full, stands in for the unit job, so a head that needs it waits for its checks.
-    needs_registration = inputs.test_gate.needs_ci_registration() or _unit_job_rule(context).required
+    # why: in targeted review, a targeted Stage 3 pass does not substitute for PR CI, so wait for checks to register.
+    needs_registration = inputs.test_gate.needs_ci_registration() or (
+        context.targeted_review_tests and not _stage_3_ran_full_suite(context)
+    )
     if not (inputs.pr_allowed and needs_registration and inputs.github.available):
         return
     timer = inputs.iteration_timer

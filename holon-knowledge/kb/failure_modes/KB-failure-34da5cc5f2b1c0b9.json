@@ -1,0 +1,33 @@
+{
+  "kb_id": "KB-failure-34da5cc5f2b1c0b9",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "failure_signature",
+    "flaky"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Repeated test failure 34da5cc5f2b1c0b9",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "failure_signature": "34da5cc5f2b1c0b9",
+    "failing_test_ids": [
+      "apps/sandbox-executor/tests/test_ledger_lock.py::test_concurrent_thread_appends_do_not_interleave"
+    ],
+    "classification": "flaky",
+    "stages": [
+      "stage_3",
+      "stage_4"
+    ],
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/test_ledger_lock.py::test_concurrent_thread_appends_do_not_interleave\n_______________ test_concurrent_thread_appends_do_not_interleave _______________\n[gw12] linux -- Python 3.13.14 /home/holon/.cache/holon-venv/bin/python\nself = <sandbox_executor.ledger.lock.LedgerLock object at 0xffff9c540050>\nfd = 16\n    def _acquire_exclusive_lock(self, fd: int) -> None:\n        deadline = time.monotonic() + self.timeout\n        last_size = _file_size(fd)\n        delay = self.initial_delay\n        while True:\n            try:\n>               fcntl.flock(fd, fcntl.LOCK_EX "
+    ]
+  }
+}

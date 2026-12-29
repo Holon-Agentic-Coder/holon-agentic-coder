@@ -111,15 +111,7 @@ def test_a_name_that_fits_a_tracked_file_is_lifted_only_when_the_judge_lists_it(
     assert _judged((repo_dir, head), name, not_asked_names=None) == left_open
 
 
-@pytest.mark.parametrize(
-    ("pattern", "named_when_unlisted"),
-    [
-        ("*_test.py", "_test.py"),
-        ("**/runner_t?st.py", "st.py"),
-        ("pkg/*_test.py", "pkg/*_test.py"),
-        ("src/*/runner_test.py", "src/*/runner_test.py"),
-    ],
-)
+@pytest.mark.parametrize("pattern", ["*_test.py", "**/runner_t?st.py", "pkg/*_test.py", "src/*/runner_test.py"])
 @pytest.mark.parametrize(
     "sentence",
     [
@@ -134,14 +126,42 @@ def test_a_name_that_fits_a_tracked_file_is_lifted_only_when_the_judge_lists_it(
     ],
 )
 def test_the_tail_of_a_listed_unquoted_pattern_is_no_name_of_its_own(
-    rule_repo: tuple[str, str, str], pattern: str, named_when_unlisted: str, sentence: str
+    rule_repo: tuple[str, str, str], pattern: str, sentence: str
 ) -> None:
     repo_dir, _without_rules, head = rule_repo
     judged = partial(_judged, (repo_dir, head), pattern, criterion=sentence.format(pattern))
 
     assert judged("*.sh", pattern) == MET_VERDICT
     assert judged("*.sh", f"`{pattern}`") == MET_VERDICT
-    assert judged("*.sh") == (False, f"open for a person: {named_when_unlisted}")
+    assert judged("*.sh") == (False, f"open for a person: {pattern}")
+
+
+@pytest.mark.parametrize("unlisted", [{}, {"not_asked_names": None}], ids=["record_with_a_list", "saved_record"])
+@pytest.mark.parametrize(
+    ("pattern", "tail"), [("*_test.py", "_test.py"), ("pkg/*_test.py", "_test.py"), ("**/runner_t?st.py", "st.py")]
+)
+def test_the_tail_of_an_unlisted_unquoted_pattern_is_required_beside_the_pattern(
+    rule_repo: tuple[str, str, str], pattern: str, tail: str, unlisted: dict[str, Any]
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+    judged = partial(_judged, (repo_dir, head), pattern, criterion=f"Every {pattern} file is sorted", **unlisted)
+
+    fits_the_pattern = partial(judged, changed=(CHANGED, "src/pkg/runner_test.py"))
+
+    assert judged() == (False, f"open for a person: {pattern}")
+    assert fits_the_pattern() == (False, f"open for a person: {tail}")
+    assert fits_the_pattern(criterion=f"Sort {pattern} and _{pattern}_") == (False, f"open for a person: {tail}")
+
+
+@pytest.mark.parametrize("pattern", ["*_spec.py", "**/absent_t?st.py", "docs/*_test.py"])
+def test_a_listed_unquoted_pattern_that_fits_no_tracked_file_is_named_as_a_whole(
+    rule_repo: tuple[str, str, str], pattern: str
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+
+    judged = _judged((repo_dir, head), pattern, pattern, criterion=f"Every {pattern} file is sorted")
+
+    assert judged == (False, f"open for a person: {pattern}")
 
 
 @pytest.mark.parametrize(

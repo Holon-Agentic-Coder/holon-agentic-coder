@@ -80,9 +80,13 @@ def _module_files(name: str) -> tuple[str, ...]:
     return f"{module}.py", f"{module}/__init__.py"
 
 
+def _is_pattern(name: str) -> bool:
+    return "*" in name or "?" in name
+
+
 def _fits_tracked_file(name: str, facts: _HeadFacts) -> bool:
     tracked = list(facts.tracked_paths_at_head())
-    if "*" in name or "?" in name:
+    if _is_pattern(name):
         return glob_matches_changed(name, tracked)
     return any(path_matches_changed(file, tracked) for file in (name, *_module_files(name)))
 
@@ -93,8 +97,7 @@ def _is_lifted_without_the_diff(name: str, verdict: CriterionVerdict | None, fac
         return False
     if _fits_tracked_file(plain, facts):
         return plain in {listed.replace("`", "").removeprefix("./") for listed in verdict.not_asked_names}
-    is_pattern = "*" in plain or "?" in plain
-    return not is_pattern and not facts.path_exists_at_head(plain) and facts.ignored_at_head(plain)
+    return not _is_pattern(plain) and not facts.path_exists_at_head(plain) and facts.ignored_at_head(plain)
 
 
 def _is_lifted_by_run_only_path(name: str, verdict: CriterionVerdict | None, facts: _HeadFacts) -> bool:
@@ -123,23 +126,17 @@ def _check_dotted_names(dotted_names: Sequence[str], verdict: CriterionVerdict |
 
 
 def _check_named_paths(
-    paths: Sequence[str],
-    globs: Sequence[str],
-    dotted_names: Sequence[str],
-    verdict: CriterionVerdict | None,
-    facts: _HeadFacts,
+    names: Sequence[str], dotted_names: Sequence[str], verdict: CriterionVerdict | None, facts: _HeadFacts
 ) -> _PathCheck:
     in_diff = list(facts.paths_in_diff)
-    for path in paths:
+    for name in names:
+        matches_changed = glob_matches_changed if _is_pattern(name) else path_matches_changed
         if not (
-            path_matches_changed(path, in_diff)
-            or _is_lifted_by_run_only_path(path, verdict, facts)
-            or _is_lifted_without_the_diff(path, verdict, facts)
+            matches_changed(name, in_diff)
+            or (not _is_pattern(name) and _is_lifted_by_run_only_path(name, verdict, facts))
+            or _is_lifted_without_the_diff(name, verdict, facts)
         ):
-            return _PathCheck(unmet=path)
-    for glob in globs:
-        if not (glob_matches_changed(glob, in_diff) or _is_lifted_without_the_diff(glob, verdict, facts)):
-            return _PathCheck(unmet=glob)
+            return _PathCheck(unmet=name)
     return _check_dotted_names(dotted_names, verdict, facts)
 
 

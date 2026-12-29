@@ -90,6 +90,7 @@ class NamedPaths:
     paths: tuple[str, ...]
     globs: tuple[str, ...]
     dotted_names: tuple[str, ...] = ()
+    pattern_tails: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def _cleaned_path_token(token: str) -> str:
@@ -109,16 +110,6 @@ def _named_tokens(raw_tokens: Iterable[str], path_re: re.Pattern[str]) -> list[s
     cleaned_tokens = (_cleaned_path_token(raw) for raw in raw_tokens)
     path_res = (path_re, _SLASHED_FILE_PATH_RE)
     return [tok for tok in cleaned_tokens if tok and (_is_glob(tok) or any(r.fullmatch(tok) for r in path_res))]
-
-
-def _words_that_are_no_pattern(words: Iterable[str], is_lifted_pattern: Callable[[str], bool]) -> list[str]:
-    kept: list[str] = []
-    for word in words:
-        token = _cleaned_path_token(word)
-        # why: a leading asterisk the judge does not list can be emphasis before a file name the criterion asks for
-        if not _is_glob(token) or (token.startswith("*") and not is_lifted_pattern(token)):
-            kept.append(word)
-    return kept
 
 
 def _target_branch_file_paths(text: str) -> list[str]:
@@ -157,8 +148,12 @@ def _extract_path_tokens(text: str, is_lifted_pattern: Callable[[str], bool] = l
     named = _named_tokens(backticked, _NAMED_BACKTICK_PATH_RE)
     named.extend(_named_tokens(unquoted_words, _FILE_PATH_RE))
     named.extend(tok for raw in backticked if (tok := raw.strip().rstrip(".")) and _BACKTICK_PATH_RE.fullmatch(tok))
-    plain_words = _words_that_are_no_pattern(unquoted_words, is_lifted_pattern)
-    named.extend(_target_branch_file_paths(" ".join(plain_words)))
+    pattern_of = {word: tok for word in unquoted_words if _is_glob(tok := _cleaned_path_token(word))}
+    named.extend(_target_branch_file_paths(" ".join(word for word in unquoted_words if word not in pattern_of)))
+    # why: an asterisk the judge does not list can be emphasis before a file name the criterion asks for
+    unlisted = [tok for tok in dict.fromkeys(pattern_of.values()) if not is_lifted_pattern(tok)]
+    words_of = {tok: " ".join(word for word, pattern in pattern_of.items() if pattern == tok) for tok in unlisted}
+    tails = {tok: tuple(_target_branch_file_paths(words)) for tok, words in words_of.items()}
     globs = tuple(tok for tok in dict.fromkeys(named) if _is_glob(tok))
     paths = tuple(tok for tok in dict.fromkeys(named) if tok not in globs)
     dotted = (
@@ -166,7 +161,7 @@ def _extract_path_tokens(text: str, is_lifted_pattern: Callable[[str], bool] = l
         for raw in (*backticked, *unquoted_words)
         if _is_dotted_candidate(raw, tok := _cleaned_path_token(raw), paths)
     )
-    return NamedPaths(paths=paths, globs=globs, dotted_names=tuple(dict.fromkeys(dotted)))
+    return NamedPaths(paths=paths, globs=globs, dotted_names=tuple(dict.fromkeys(dotted)), pattern_tails=tails)
 
 
 def _verdict_without_diff(text: str, ticked: bool, evidence: PullRequestEvidence) -> tuple[bool, str] | None:
@@ -205,7 +200,8 @@ def _head_facts(evidence: PullRequestEvidence) -> _HeadFacts:
 def _name_holding_back(text: str, verdict: CriterionVerdict | None, evidence: PullRequestEvidence) -> _PathCheck:
     facts = _head_facts(evidence)
     named = _extract_path_tokens(text, partial(_is_lifted_without_the_diff, verdict=verdict, facts=facts))
-    return _check_named_paths(named.paths, named.globs, named.dotted_names, verdict, facts)
+    patterns_and_tails = (name for glob in named.globs for name in (glob, *named.pattern_tails.get(glob, ())))
+    return _check_named_paths((*named.paths, *patterns_and_tails), named.dotted_names, verdict, facts)
 
 
 def _unjudged_criterion(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:

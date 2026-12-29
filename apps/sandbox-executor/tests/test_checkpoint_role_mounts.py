@@ -16,7 +16,7 @@ from sandbox_executor.agent_runner import (
     REVIEW_LOOP_ROLE,
 )
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
-from sandbox_executor.flow.trusted_widenings import _TRUSTED_STATE_DIR
+from sandbox_executor.flow.stages.flow_start_record import _record_dir_path
 from sandbox_executor.launcher.role_dispatch import dispatch_role_agent
 
 from tests.test_host_worktree_sandbox import _host_writable, create_flow_worktree, prepare_sandbox_repo
@@ -114,7 +114,7 @@ def test_a_role_container_can_write_its_flow_checkpoint_and_reaches_no_host_reco
 ) -> None:
     checkpoint = get_default_checkpoint_path(str(flow_worktree), FLOW_SLUG)
     common_git_config = flow_worktree.parent / "repo" / ".git" / "config"
-    record_dir = os.path.realpath(os.path.expanduser(_TRUSTED_STATE_DIR))
+    record_dir = os.path.realpath(_record_dir_path())
 
     mount_args = _host_mount_args(_role_docker_run(role, flow_worktree, tmp_path))
 

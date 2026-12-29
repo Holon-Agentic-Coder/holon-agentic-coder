@@ -125,6 +125,11 @@ skipped every shard. A failed, cancelled, timed-out or skipped shard fails the r
 A roll-up job asks no bookkeeping gate, has no `Full run completed` step and has no timing gate. The flow counts a red
 shard and its red roll-up as one failing check, so one cause is handed over once.
 
+The timing gates are in the shard jobs, one each. For the automatic timing rerun of Stage 5 (see `docs/git_flow.md`), a
+red roll-up counts as a timing-gate failure only when every shard of its matrix is reported, and each shard ended
+successfully or failed only in its timing gate. A shard that is missing, still running, cancelled or failed in any other
+step means no rerun.
+
 ## Bookkeeping-Only Push Gate
 
 The flow pushes plan files, execution reports and ledger rows to a pull request several times. Such a push cannot change

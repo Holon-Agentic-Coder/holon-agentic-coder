@@ -681,16 +681,10 @@ attempt), and `reason` when a rerun could not be dispatched. Consensus is withdr
 fails.
 
 The rule applies to every check whose failed steps are all timing-gate steps: a step whose name starts with
-`CI Timing Gate` or a step named exactly `Timing gate`. That covers the `unit-shard` jobs on `ubuntu-latest` and both
-macOS unit shards (`CI Timing Gate (compare with main)`), the `Workspace survival shard` and build-images jobs
-(`Timing gate`), and the hygiene, integration, make, docker-build, CI durations and promote-ledger jobs
-(`CI Timing Gate (Check ...)`).
-
-The required checks `unit (ubuntu-latest)` and `Workspace survival (ubuntu-latest)` are roll-up jobs without a timing
-gate of their own; the three `unit-shard` and the three `Workspace survival shard` jobs behind them have one each. A red
-roll-up counts as a timing-gate failure only when every shard of its matrix is reported, and each shard ended
-successfully or failed only in its timing gate. A shard that is missing, still running, cancelled or failed in any other
-step means no rerun.
+`CI Timing Gate` or a step named exactly `Timing gate`. That covers the ubuntu `unit-shard` jobs and both macOS unit
+shards (`CI Timing Gate (compare with main)`), the `Workspace survival shard` and build-images jobs (`Timing gate`), and
+the hygiene, integration, make, docker-build, CI durations and promote-ledger jobs (`CI Timing Gate (Check ...)`). For a
+red roll-up check of the ubuntu shards, see "The roll-up" in `.github/workflows/README.md`.
 
 Stage 5 then re-verifies the head it published and records `ci_verdict` in the stage result, with the approved head, the
 final head and whether the head moved:

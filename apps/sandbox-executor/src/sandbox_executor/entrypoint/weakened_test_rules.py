@@ -86,18 +86,18 @@ def _is_check(node: ast.AST) -> bool:
     return called in _CHECK_CALLS or called.lstrip("_").startswith("assert")
 
 
-def _is_test_function(node: ast.AST) -> bool:
-    return isinstance(node, _FUNCTIONS) and node.name.startswith("test")
-
-
-def _is_test_class(node: ast.AST) -> bool:
+def _is_test_definition(node: ast.AST) -> bool:
+    if isinstance(node, _FUNCTIONS):
+        return node.name.startswith("test")
     if not isinstance(node, ast.ClassDef):
         return False
-    return node.name.startswith("Test") or any(_is_test_function(child) for child in node.body)
+    methods = [child for child in node.body if isinstance(child, _FUNCTIONS)]
+    return node.name.startswith("Test") or any(_is_test_definition(method) for method in methods)
 
 
 def _callee(node: ast.AST) -> str:
-    return ast.unparse(node.func if isinstance(node, ast.Call) else node)
+    called = node.func if isinstance(node, ast.Call) else node
+    return ast.unparse(called)
 
 
 def _heading(node: ast.AST) -> str:
@@ -167,7 +167,7 @@ class _FactReader:
 
     def _read_definition(self, node: Definition, scope: tuple[str, ...], flow: tuple[str, ...]) -> None:
         test = ".".join((*scope, node.name))
-        if _is_test_function(node) or _is_test_class(node):
+        if _is_test_definition(node):
             self.facts.kept[Weakening(test, STRUCTURE_RULE, " ".join([_signature(node), *flow]))] += 1
             cases = [ast.unparse(decorator) for decorator in node.decorator_list if _keeps_cases(decorator)]
             for case in cases:
@@ -200,7 +200,7 @@ class _FactReader:
 
 
 def _checking_helpers(tree: ast.Module) -> frozenset[str]:
-    functions = [node for node in ast.walk(tree) if isinstance(node, _FUNCTIONS) and not _is_test_function(node)]
+    functions = [node for node in ast.walk(tree) if isinstance(node, _FUNCTIONS) and not _is_test_definition(node)]
     return frozenset(node.name for node in functions if any(_is_check(inner) for inner in ast.walk(node)))
 
 
@@ -258,7 +258,7 @@ def _nodes_that_decide(tree: ast.Module) -> Iterator[ast.AST]:
         yield from _enclosing_conditions(node)
         if _is_check(node) or _sets_collection(node):
             yield node
-        elif isinstance(node, _DEFINITIONS) and (_is_test_function(node) or _is_test_class(node)):
+        elif isinstance(node, _DEFINITIONS) and _is_test_definition(node):
             yield from (decorator for decorator in node.decorator_list if _keeps_cases(decorator))
 
 
@@ -286,7 +286,7 @@ def _statement_facts(by_name: dict[str, list[ast.stmt]], names: Iterable[str]) -
 def _test_scopes(tree: ast.Module) -> Iterator[tuple[str, Sequence[ast.stmt]]]:
     yield "", tree.body
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and _is_test_class(node):
+        if isinstance(node, ast.ClassDef) and _is_test_definition(node):
             yield f"{node.name}.", node.body
 
 
@@ -294,7 +294,7 @@ def _definition_counts(tree: ast.Module) -> Counter[str]:
     counts: Counter[str] = Counter()
     for prefix, body in _test_scopes(tree):
         for name, statements in _statements_by_name(body).items():
-            if name.startswith(("test", "Test")) or any(_is_test_class(node) for node in statements):
+            if name.startswith(("test", "Test")) or any(_is_test_definition(node) for node in statements):
                 counts[f"{prefix}{name}"] += len(statements)
     return counts
 

@@ -217,6 +217,15 @@ def _run_resolver_with_step_down(
         return attempt, park, step_downs
 
 
+def _measure_contradicting_tests(
+    args: argparse.Namespace, repo_dir: str, result: _ResolverRunOutcome, failed_tests: tuple[str, ...]
+) -> None:
+    findings_file = getattr(args, "findings_file", None) or getattr(args, "result_file", None)
+    if findings_file and not getattr(args, "dry_run", False):
+        touch_set = _load_resolver_touch_set(findings_file)
+        record_contradicting_tests(repo_dir, args.iteration, touch_set, result.dispositions, failed_tests)
+
+
 def _build_resolver_outcome(
     args: argparse.Namespace,
     head_branch: str,
@@ -229,9 +238,7 @@ def _build_resolver_outcome(
         load_rejected_attempt(repo_dir, args.iteration) if findings and not result.tests_ok and result.lint_ok else None
     )
     failed_tests = rejected.failed_tests if rejected else ()
-    if not getattr(args, "dry_run", False):
-        touch_set = _load_resolver_touch_set(args.findings_file or args.result_file)
-        record_contradicting_tests(repo_dir, args.iteration, touch_set, result.dispositions, failed_tests)
+    _measure_contradicting_tests(args, repo_dir, result, failed_tests)
     payload: dict[str, Any] = {
         RESOLVER_RESULT_MARKER: True,
         "target": args.target,

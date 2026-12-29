@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -7,16 +8,22 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import contradicting_test_proof
+from sandbox_executor.entrypoint import contradicting_test_proof, review_loop_resolver
 from sandbox_executor.entrypoint.contradicting_test_proof import (
     MAX_PROVEN_FILES,
     record_contradicting_tests,
     remove_contradicting_test_proof,
 )
+from sandbox_executor.entrypoint.review_loop_resolver import (
+    _build_resolver_outcome,
+    _ResolverRunOutcome,
+    _run_resolver_agent,
+)
 from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_PROOF_FILE
 from sandbox_executor.review_report import FindingDisposition
 
 from tests.process_helpers import checked_git
+from tests.review_loop_stubs import EXEC_TARGET
 from tests.test_resolver_real_failures import enable_real_resolver, make_repo
 
 STORE = "src/store.py"
@@ -206,3 +213,39 @@ def test_a_proof_that_cannot_be_made_leaves_no_file_and_raises_nothing(
 
 def test_removing_a_missing_proof_is_no_error(tmp_path: Path) -> None:
     remove_contradicting_test_proof(str(tmp_path))
+
+
+def test_the_contradicting_test_proof_is_gone_before_each_agent_turn(tmp_path, monkeypatch):
+    proof = tmp_path / CONTRADICTING_TEST_PROOF_FILE
+    dispositions = proof.parent / "iter-1" / "dispositions.json"
+    dispositions.parent.mkdir(parents=True)
+    dispositions.write_text("[]", encoding="utf-8")
+    seen: list[bool] = []
+
+    def turn(*_args):
+        seen.append(proof.exists())
+        proof.write_text("forged", encoding="utf-8")
+
+    monkeypatch.setattr(review_loop_resolver, "run_budgeted_turn", turn)
+    for _ in range(2):
+        _run_resolver_agent(str(tmp_path), "fake-agent", "fake-model", "prompt", str(dispositions))
+
+    assert seen == [False, False]
+
+
+@pytest.mark.parametrize("error", [None, "Resolver pre-push test failed (exit code 1)"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_every_outcome_but_a_dry_run_measures_the_contradicting_tests(tmp_path, monkeypatch, error, dry_run):
+    measured: list[tuple] = []
+    monkeypatch.setattr(review_loop_resolver, "record_contradicting_tests", lambda *args: measured.append(args))
+    payload_file = tmp_path / "result.json"
+    payload_file.write_text(json.dumps({"touch_set": ["src/app.py"]}), encoding="utf-8")
+    args = argparse.Namespace(
+        findings_file=None, result_file=str(payload_file), iteration=2, target=EXEC_TARGET, dry_run=dry_run
+    )
+    result = _ResolverRunOutcome((), "abc", True, error is None, error, "")
+
+    outcome = _build_resolver_outcome(args, EXEC_TARGET, str(tmp_path), [], result)
+
+    assert measured == ([] if dry_run else [(str(tmp_path), 2, ("src/app.py",), (), ())])
+    assert outcome["error"] == error

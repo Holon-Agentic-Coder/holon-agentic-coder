@@ -8,7 +8,7 @@ import subprocess
 from collections.abc import Iterable, Sequence
 
 from sandbox_executor.entrypoint.base_snapshot import RerunResult
-from sandbox_executor.entrypoint.review_loop_commit_status import worktree_changed_paths_or_error
+from sandbox_executor.entrypoint.review_loop_commit_status import parse_porcelain_z_paths
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     _merge_base,
@@ -37,17 +37,13 @@ def remove_contradicting_test_proof(repo_dir: str) -> None:
         os.remove(os.path.join(repo_dir, CONTRADICTING_TEST_PROOF_FILE))
 
 
-def _status_git(command: list[str], *, cwd: str, check: bool) -> subprocess.CompletedProcess[str]:
-    return run_git(command[1:], cwd=cwd, check=check)
-
-
 def _named_files(
     repo_dir: str, touch_set: TouchSet, dispositions: Iterable[FindingDisposition], failed_tests: Iterable[str]
 ) -> list[str]:
     request = collect_requests(dispositions)
-    changed, _status_error = worktree_changed_paths_or_error(repo_dir, ("--", "."), _status_git)
+    status = run_git(["status", "--porcelain", "-z", "--untracked-files=all"], cwd=repo_dir, check=False)
     named = [*(file_of_test_node(test) or "" for test in failed_tests), *(request.paths if request else ())]
-    refused = out_of_set_files(touch_set, [*named, *(changed or ())])
+    refused = out_of_set_files(touch_set, [*named, *parse_porcelain_z_paths(status.stdout or "")])
     return [path for path in dict.fromkeys(refused) if is_test_file_path(path)]
 
 

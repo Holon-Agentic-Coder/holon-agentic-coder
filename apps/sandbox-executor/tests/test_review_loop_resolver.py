@@ -11,7 +11,6 @@ from sandbox_executor.entrypoint import review_loop_resolver
 from sandbox_executor.entrypoint.review_loop import _run_resolver_mode
 from sandbox_executor.entrypoint.review_loop_resolver import _run_resolver_agent
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
-from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_PROOF_FILE
 from sandbox_executor.turns import TurnResult
 
 from tests.flow.github.fake_github import checks_for
@@ -896,39 +895,3 @@ def test_review_approved_with_failed_ci_dispatches_resolver_with_finding_ci(tmp_
     assert "linters" in finding_ci.recommendation and "tests" in finding_ci.recommendation
     assert "commit" in finding_ci.recommendation
     assert "FIND-CI-001" in res["findings"]
-
-
-def test_the_contradicting_test_proof_is_gone_before_each_agent_turn(tmp_path, monkeypatch):
-    proof = tmp_path / CONTRADICTING_TEST_PROOF_FILE
-    dispositions = proof.parent / "iter-1" / "dispositions.json"
-    dispositions.parent.mkdir(parents=True)
-    dispositions.write_text("[]", encoding="utf-8")
-    seen: list[bool] = []
-
-    def turn(*_args):
-        seen.append(proof.exists())
-        proof.write_text("forged", encoding="utf-8")
-
-    monkeypatch.setattr(review_loop_resolver, "run_budgeted_turn", turn)
-    for _ in range(2):
-        _run_resolver_agent(str(tmp_path), "fake-agent", "fake-model", "prompt", str(dispositions))
-
-    assert seen == [False, False]
-
-
-@pytest.mark.parametrize("error", [None, "Resolver pre-push test failed (exit code 1)"])
-@pytest.mark.parametrize("dry_run", [False, True])
-def test_every_outcome_but_a_dry_run_measures_the_contradicting_tests(tmp_path, monkeypatch, error, dry_run):
-    measured: list[tuple] = []
-    monkeypatch.setattr(review_loop_resolver, "record_contradicting_tests", lambda *args: measured.append(args))
-    payload_file = tmp_path / "result.json"
-    payload_file.write_text(json.dumps({"touch_set": ["src/app.py"]}), encoding="utf-8")
-    args = argparse.Namespace(
-        findings_file=None, result_file=str(payload_file), iteration=2, target=EXEC_TARGET, dry_run=dry_run
-    )
-    result = review_loop_resolver._ResolverRunOutcome((), "abc", True, error is None, error, "")
-
-    outcome = review_loop_resolver._build_resolver_outcome(args, EXEC_TARGET, str(tmp_path), [], result)
-
-    assert measured == ([] if dry_run else [(str(tmp_path), 2, ("src/app.py",), (), ())])
-    assert outcome["error"] == error

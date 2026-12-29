@@ -60,7 +60,8 @@ def _round_widenings(context: FlowContext, iteration: int) -> int:
 
 
 def _count_round_widening(context: FlowContext, iteration: int) -> None:
-    setattr(context, _ROUND_WIDENINGS_ATTR, (iteration, _round_widenings(context, iteration) + 1))
+    counted = _round_widenings(context, iteration) + 1
+    setattr(context, _ROUND_WIDENINGS_ATTR, (iteration, counted))
 
 
 def _read_proof(repo_dir: str) -> dict[str, Any]:

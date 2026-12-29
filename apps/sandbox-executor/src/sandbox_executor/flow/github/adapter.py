@@ -5,6 +5,7 @@ import logging
 import re
 import shutil
 import subprocess
+from dataclasses import replace
 from typing import Any, Protocol, TypedDict, Unpack
 
 from sandbox_executor.event_hub_error_match import reraise_unless_event_hub_error
@@ -16,6 +17,7 @@ from sandbox_executor.flow.github.adapter_runner import (
     gh_env,
     spawn_gh,
 )
+from sandbox_executor.flow.github.ci_shard_fold import _fold_shard_checks
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.merge_message import MergeMessage, merge_message_refusal
 from sandbox_executor.flow.github.rest_client import RestClient, RestClientError
@@ -96,6 +98,14 @@ def parse_gh_json(stdout: str | None) -> Any:
         return None
 
 
+def _with_folded_shards(result: GhResult) -> GhResult:
+    checks = parse_gh_json(result.stdout)
+    if not isinstance(checks, list) or not all(isinstance(check, dict) for check in checks):
+        return result
+    folded = _fold_shard_checks(checks)
+    return result if folded == checks else replace(result, stdout=json.dumps(folded))
+
+
 def _build_pr_edit_args(branch: str, title: str, body: str) -> list[str]:
     return ["pr", "edit", branch, *(["--title", title] if title else []), *(["--body", body] if body else [])]
 
@@ -159,7 +169,11 @@ class GitHubAdapter(GitForge):
     def gh_result(self, args: list[str], timeout: float = PR_TIMEOUT_SECONDS) -> GhResult:
         if not self.available:
             return GhResult(False, _MISSING_GH_EXIT_CODE, "", GH_MISSING, error=GH_MISSING)
-        return spawn_gh(self._runner(), args, self.repo_dir, timeout, gh_env(self.proxy_env))
+        return self._spawn(args, self.repo_dir, timeout)
+
+    def _spawn(self, args: list[str], cwd: str, timeout: float) -> GhResult:
+        result = spawn_gh(self._runner(), args, cwd, timeout, gh_env(self.proxy_env))
+        return _with_folded_shards(result) if args[:2] == ["pr", "checks"] else result
 
     def _pr_view_from_event_hub(self, branch: str) -> GhResult | None:
         if self._event_client is None:
@@ -227,8 +241,7 @@ class GitHubAdapter(GitForge):
     def gh(
         self, args: list[str], cwd: str | None = None, *, timeout: float = MERGE_TIMEOUT_SECONDS
     ) -> subprocess.CompletedProcess[str]:
-        env = gh_env(self.proxy_env)
-        result = spawn_gh(self._runner(), args, cwd or self.repo_dir, timeout, env)
+        result = self._spawn(args, cwd or self.repo_dir, timeout)
         return subprocess.CompletedProcess(["gh", *args], result.returncode, result.stdout, result.stderr)
 
     def _pr_head_sha_from_clients(self, pr_number: int) -> str | None:

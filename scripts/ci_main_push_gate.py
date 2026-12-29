@@ -24,9 +24,12 @@ from scripts.ci_bookkeeping_chain import (
     classify_job,
     find_real_success,
     match_job,
+    match_rollup_job,
 )
+from scripts.ci_bookkeeping_gate_job import ROLLUP_TO_SHARD_JOB, has_shard_jobs, required_shard_labels
 from scripts.ci_main_push_superseded import superseded_check
 from scripts.ci_merge_push_gate import GateRules
+from scripts.ci_timing_shards import UBUNTU_SHARDS
 
 MAIN_REF = "refs/heads/main"
 MAIN_BRANCH = "main"
@@ -116,14 +119,17 @@ def _ran_for(run: RunRef, pull: PullRef) -> bool:
     return any(number == pull.number and base in ("", MAIN_BRANCH) for number, base in run.pull_requests)
 
 
-def _head_job(context: GateContext, client: GateClient, pull: PullRef) -> tuple[int, dict[str, object] | None]:
+def _head_job(
+    context: GateContext, client: GateClient, pull: PullRef
+) -> tuple[int, dict[str, object] | None, list[dict[str, object]]]:
     for run in list_head_runs(client, context.workflow_file, pull.head_sha)[:MAX_HEAD_RUNS]:
         if not _ran_for(run, pull):
             continue
-        job = match_job(list_jobs(client, run.run_id), context.job_name, context.os_name)
+        run_jobs = list_jobs(client, run.run_id)
+        job = match_job(run_jobs, context.job_name, context.os_name)
         if job is not None:
-            return run.run_number, job
-    return 0, None
+            return run.run_number, job, run_jobs
+    return 0, None, []
 
 
 def _skip_check(context: GateContext, client: GateClient, pull: PullRef, run_number: int, rules: GateRules) -> str:
@@ -141,38 +147,122 @@ def _skip_check(context: GateContext, client: GateClient, pull: PullRef, run_num
     return f"{blocked.rule} {blocked.detail} since {chain.real_sha[:12]}" if blocked else ""
 
 
+def _shards_incomplete(context: GateContext, run_jobs: list[dict[str, object]]) -> bool:
+    labels = required_shard_labels(context.job_name, context.os_name)
+    if labels is None:
+        return False
+    matched = [match_job(run_jobs, context.job_name, label) for label in labels]
+    matched.append(match_rollup_job(run_jobs, context.job_name))
+    return any(entry is not None and entry.get("status") != "completed" for entry in matched)
+
+
 def _settled_head_job(
     context: GateContext, client: GateClient, pull: PullRef, sleep: Sleep
-) -> tuple[int, dict[str, object] | None, int]:
-    run_number, job = _head_job(context, client, pull)
+) -> tuple[int, dict[str, object] | None, list[dict[str, object]], int]:
+    run_number, job, run_jobs = _head_job(context, client, pull)
     waited = 0
-    while job is not None and job.get("status") != "completed" and waited < HEAD_JOB_WAIT_SECONDS:
+    while (
+        job is not None
+        and (job.get("status") != "completed" or _shards_incomplete(context, run_jobs))
+        and waited < HEAD_JOB_WAIT_SECONDS
+    ):
         sleep(HEAD_JOB_POLL_SECONDS)
         waited += HEAD_JOB_POLL_SECONDS
-        run_number, job = _head_job(context, client, pull)
-    return run_number, job, waited
+        run_number, job, run_jobs = _head_job(context, client, pull)
+    return run_number, job, run_jobs, waited
+
+
+def _classify_shard_kinds(resolved: list[dict[str, object]], where: str) -> str | Decision:
+    kinds = [classify_job(entry) for entry in resolved]
+    if all(kind == REAL_SUCCESS for kind in kinds):
+        return REAL_SUCCESS
+    if all(kind == GATE_SKIPPED for kind in kinds):
+        return GATE_SKIPPED
+    if UNVERIFIED in kinds:
+        return Decision(False, RULE_HEAD_JOB_UNVERIFIED, f"unverified shard in {where}")
+    failed = next((entry for entry in resolved if classify_job(entry) not in (REAL_SUCCESS, GATE_SKIPPED)), None)
+    if failed is not None:
+        return Decision(False, RULE_HEAD_JOB_NOT_SUCCESSFUL, f"{failed.get('conclusion') or 'unknown'} in {where}")
+    return Decision(False, RULE_HEAD_SKIP_UNPROVEN, f"mixed skipped and executed shards in {where}")
+
+
+def _rollup_check(run_jobs: list[dict[str, object]], shard_job_name: str, where: str, waited: int) -> Decision | None:
+    rollup = match_rollup_job(run_jobs, shard_job_name)
+    if rollup is None:
+        return Decision(False, RULE_HEAD_JOB_MISSING, f"no single roll-up job in {where}")
+    if rollup.get("status") != "completed":
+        status = rollup.get("status") or "unknown"
+        return Decision(False, RULE_HEAD_JOB_NOT_FINISHED, f"{status} roll-up in {where} after {waited} s")
+    if rollup.get("conclusion") != "success":
+        return Decision(
+            False, RULE_HEAD_JOB_NOT_SUCCESSFUL, f"{rollup.get('conclusion') or 'unknown'} roll-up in {where}"
+        )
+    return None
+
+
+def _sharded_head_kind(
+    run_jobs: list[dict[str, object]],
+    shard_job_name: str,
+    labels: tuple[str, ...],
+    where: str,
+    waited: int,
+) -> str | Decision:
+    matched = [match_job(run_jobs, shard_job_name, label) for label in labels]
+    if not labels or any(entry is None for entry in matched):
+        return Decision(False, RULE_HEAD_JOB_MISSING, f"missing shard job in {where}")
+    resolved = [entry for entry in matched if entry is not None]
+    unfinished = next((entry for entry in resolved if entry.get("status") != "completed"), None)
+    if unfinished is not None:
+        status = unfinished.get("status") or "unknown"
+        return Decision(False, RULE_HEAD_JOB_NOT_FINISHED, f"{status} in {where} after {waited} s")
+    kind = _classify_shard_kinds(resolved, where)
+    blocked = _rollup_check(run_jobs, shard_job_name, where, waited) if kind == REAL_SUCCESS else None
+    return blocked or kind
+
+
+def _resolve_head_kind(
+    context: GateContext,
+    job: dict[str, object],
+    run_jobs: list[dict[str, object]],
+    where: str,
+    waited: int,
+) -> str | Decision:
+    labels = required_shard_labels(context.job_name, context.os_name)
+    if labels is not None:
+        return _sharded_head_kind(run_jobs, context.job_name, labels, where, waited)
+    rollup_shard = ROLLUP_TO_SHARD_JOB.get((context.job_name, context.os_name))
+    if rollup_shard is not None and has_shard_jobs(run_jobs, rollup_shard):
+        shard_labels = tuple(f"shard {index} of {UBUNTU_SHARDS}" for index in range(1, UBUNTU_SHARDS + 1))
+        evaluated = _sharded_head_kind(run_jobs, rollup_shard, shard_labels, where, waited)
+        if evaluated == GATE_SKIPPED:
+            return Decision(False, RULE_HEAD_SKIP_UNPROVEN, f"shards were skipped in {where}")
+        return evaluated
+    kind = classify_job(job)
+    if kind == UNVERIFIED:
+        return Decision(False, RULE_HEAD_JOB_UNVERIFIED, f"no '{FULL_RUN_STEP}' step in {where}")
+    if kind not in (REAL_SUCCESS, GATE_SKIPPED):
+        return Decision(False, RULE_HEAD_JOB_NOT_SUCCESSFUL, f"{job.get('conclusion') or 'unknown'} in {where}")
+    return kind
 
 
 def _head_job_check(
     context: GateContext, client: GateClient, pull: PullRef, rules: GateRules, sleep: Sleep
 ) -> Decision:
-    run_number, job, waited = _settled_head_job(context, client, pull, sleep)
+    run_number, job, run_jobs, waited = _settled_head_job(context, client, pull, sleep)
     if job is None:
         return Decision(False, RULE_HEAD_JOB_MISSING, f"no single matching job on {pull.head_sha[:12]}")
     where = f"run {run_number}"
     if job.get("status") != "completed":
         status = job.get("status") or "unknown"
         return Decision(False, RULE_HEAD_JOB_NOT_FINISHED, f"{status} in {where} after {waited} s")
-    kind = classify_job(job)
-    if kind == UNVERIFIED:
-        return Decision(False, RULE_HEAD_JOB_UNVERIFIED, f"no '{FULL_RUN_STEP}' step in {where}")
-    if kind not in (REAL_SUCCESS, GATE_SKIPPED):
-        return Decision(False, RULE_HEAD_JOB_NOT_SUCCESSFUL, f"{job.get('conclusion') or 'unknown'} in {where}")
-    unproven = _skip_check(context, client, pull, run_number, rules) if kind == GATE_SKIPPED else ""
+    resolved = _resolve_head_kind(context, job, run_jobs, where, waited)
+    if isinstance(resolved, Decision):
+        return resolved
+    unproven = _skip_check(context, client, pull, run_number, rules) if resolved == GATE_SKIPPED else ""
     if unproven:
         # why: a merge-push skip proves the two parents, not the merged tree, so it never proves a push to main.
         return Decision(False, RULE_HEAD_SKIP_UNPROVEN, f"gate-skipped head in {where}: {unproven}")
-    proof = "real success" if kind == REAL_SUCCESS else "gate-skipped"
+    proof = "real success" if resolved == REAL_SUCCESS else "gate-skipped"
     after_wait = f" after {waited} s" if waited else ""
     return Decision(True, RULE_TESTED_TREE, f"#{pull.number} head {pull.head_sha[:12]} {where} {proof}{after_wait}")
 

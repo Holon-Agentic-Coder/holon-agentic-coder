@@ -680,6 +680,15 @@ review restart's bookkeeping-only check reads the same listing. The record `fina
 attempt), and `reason` when a rerun could not be dispatched. Consensus is withdrawn only when the last attempt still
 fails.
 
+A job that GitHub cancelled at its time limit while a step named `Checkout repository...` was still running never ran
+its check, so Stage 5 reruns that run as well before it judges the head: when every failing check is such a job, also
+when code changed after the approval and when other checks are still pending, and within the same limit of three reruns.
+The time limit is read from the job's annotation ("The job has exceeded the maximum execution time of ..."). A failed
+step, a limit reached after the checkout, a job cancelled for another reason, unreadable steps or annotations, or any
+other failing check means no such rerun. GitHub refuses to rerun a run whose other jobs still run, so Stage 5 first
+waits for that run to end. The record `final_head_ci.checkout_rerun` has the same fields as `timing_rerun`, and the log
+and the report name this rerun separately from a timing-gate rerun.
+
 The rule applies to every check whose failed steps are all timing-gate steps: a step whose name starts with
 `CI Timing Gate` or a step named exactly `Timing gate`. That covers the ubuntu `unit-shard` jobs and both macOS unit
 shards (`CI Timing Gate (compare with main)`), the `Workspace survival shard` and build-images jobs (`Timing gate`), and

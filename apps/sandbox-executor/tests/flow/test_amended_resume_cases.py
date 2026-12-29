@@ -13,6 +13,7 @@ from sandbox_executor.cli.commands._flow_amend import _user_authored_fields, app
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_execute_stage, run_plan_stage
+from sandbox_executor.flow.admission_decision import AdmissionDecision
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.github.pr_halt import is_flow_approved
 from sandbox_executor.flow.pipeline_replan import _ReplanMixin
@@ -146,7 +147,12 @@ def planned(stage_start: Callable[..., StageStart], tmp_path: Path) -> AmendedFl
 
 
 @pytest.fixture
-def executed(stage_start: Callable[..., StageStart], tmp_path: Path) -> AmendedFlow:
+def executed(stage_start: Callable[..., StageStart], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AmendedFlow:
+    # why: the repositories of this fixture have no GitHub, which the admission of an amended scope would ask
+    monkeypatch.setattr(
+        "sandbox_executor.cli.commands._flow_amend_widening.decide_admission",
+        lambda *_args, **_kw: AdmissionDecision(True),
+    )
     flow = amended_flow_from(stage_start("execute"), tmp_path)
     assert flow.execution_branches(flow.origin) == {flow.context.execution_branch}
     return flow

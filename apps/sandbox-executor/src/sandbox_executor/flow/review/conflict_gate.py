@@ -12,6 +12,7 @@ from sandbox_executor.flow.git_refs import LEDGER_DIR_PREFIX
 from sandbox_executor.flow.github.pr import format_review_git_trailers
 from sandbox_executor.flow.review import sync_points as _sp
 from sandbox_executor.flow.review.approval_carry_over import carry_approval_over, record_stage5_carry_over
+from sandbox_executor.flow.review.conflict_halt import _conflict_halt_reason
 from sandbox_executor.flow.review.conflict_merge import _MergeOutcome
 from sandbox_executor.flow.review.ledger_commit import (
     _can_batch_branch_push,
@@ -133,7 +134,7 @@ def _gate_conflicting_head(
     if result.status in ("unchanged", "deferred"):
         reason = f"target sync {result.status} without resolving conflicts with {target_branch}"
     else:
-        reason = _sp.format_conflict_block_reason(result, target_branch)
+        reason = _conflict_halt_reason(context.target_worktree, result, branch, target_branch)
     context.log(f"[Review Loop] Conflict gate on '{branch}': {reason}.")
     return _ConflictGateResult(True, False, False, reason, "")
 

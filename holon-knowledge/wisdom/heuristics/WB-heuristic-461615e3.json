@@ -1,0 +1,21 @@
+{
+  "wb_id": "WB-heuristic-461615e3",
+  "wb_type": "heuristic",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "scope": "global",
+  "status": "active",
+  "ascension_evidence": {
+    "project_count": 1,
+    "provenance": [
+      {
+        "kb_id": "KB-pattern-461615e3"
+      }
+    ]
+  },
+  "human_approved": false,
+  "payload": {
+    "name": "Universal heuristic: I-1798291822-hac-split-ci-test-jobs/P-1798298088-ANA-G4N/P-1798298477-ANA-G4N/E-1798298885-ANA-G4N/_",
+    "advisory": "Advisory: historical executions matching this context pattern succeeded consistently. Consider evaluating proven approach: 'Review Loop iteration 2 test run (resolver_pre_push)'. Execution counts live in the action index and ledgers."
+  }
+}

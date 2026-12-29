@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from sandbox_executor.flow.review import local_tests
-from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
+from sandbox_executor.flow.review.consolidated_verification import (
+    _ConsolidatedTreeVerdict,
+    _first_failure_message,
+    _is_full_suite_verdict,
+    _merged_single_verdict,
+)
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.streaming_buildup import (
     _build_up_patches,
@@ -27,11 +32,14 @@ from sandbox_executor.flow.review.streaming_landing import (
     _failing_ids_incomplete,
     _has_unreadable_test_failure,
     _is_lint_verdict,
+    _JoinedRunsVerdict,
     _measure_lint_and_targeted,
+    _refuse_unmeasured_landing,
     _restore_clean_snapshot,
     _verdict_lint_failed,
 )
 from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
+from sandbox_executor.flow.review.targeted_local_tests import _measured_fix
 from sandbox_executor.git import run_git
 
 if TYPE_CHECKING:
@@ -69,29 +77,14 @@ def _single_patch_verifier(context: FlowContext, issues: Sequence[Any]) -> _Sing
         issue = by_key.get(key)
         named = sorted({row.path for row in (issue.findings if issue else ()) if row.path})
         changed = sorted(local_tests.changed_paths_since_merge_base(worktree, target_branch) or ())
+        select = local_tests.select_targeted_tests
         # why: single-patch fallback always runs lint and targeted affected tests, never the complete suite.
         return _measure_lint_and_targeted(
-            lambda tree: local_tests.run_measurement(tree, targeted=(changed, named)),
+            lambda tree: _measured_fix(local_tests.run_measurement, select, tree, changed, named),
             worktree,
         )
 
     return verify_one
-
-
-def _merged_single_verdict(verdicts: Sequence[_ConsolidatedTreeVerdict]) -> _ConsolidatedTreeVerdict:
-    last = verdicts[-1]
-    measured = any(v.tests_measured for v in verdicts)
-    seconds = [v.test_seconds for v in verdicts if v.test_seconds is not None]
-    mode = next((v.test_mode for v in reversed(verdicts) if v.test_mode), last.test_mode)
-    return _ConsolidatedTreeVerdict(
-        True, True, tests_measured=measured, test_mode=mode, test_seconds=sum(seconds) if seconds else None
-    )
-
-
-def _first_failure_message(ctx: _SingleTryContext, fallback: str | None) -> str:
-    if ctx.initial_verdict is not None:
-        return f"{ctx.initial_verdict.step} failed on the consolidated tree: {ctx.initial_verdict.output_tail}"
-    return fallback or "all single-patch tries failed verification"
 
 
 def _base_tree_baseline(
@@ -104,7 +97,7 @@ def _base_tree_baseline(
     if ctx.combined_verify is None:
         return _BaseBaseline(snapshot=base_snapshot, fixed_files=fixed_files), None
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
-    # why: a round over the test file cap keeps only its named tests, while each single try selects its own again.
+    # why: a round whose fixes together are over the test file cap selects nothing, while each single try may select.
     files = {*fixed_files, *_single_try_files(ctx.worktree, applied_patches, ctx.combined_verify)}
     if files:
         outside = sorted(tid for tid in round_failed_ids if tid.split("::", 1)[0] not in files)
@@ -234,12 +227,6 @@ def _verify_and_isolate_combined(
     return _finalize_accepted_commit(ctx, surviving, surv_snap, drops, surv_verdict)
 
 
-def _is_full_suite_verdict(verdict: _ConsolidatedTreeVerdict | None) -> bool:
-    if verdict is None:
-        return False
-    return verdict.test_mode == "full" or "task test" in (verdict.step or "")
-
-
 def _complete_run_failures_unknown(verdict: _ConsolidatedTreeVerdict) -> bool:
     if not _is_full_suite_verdict(verdict) or verdict.tests_passed:
         return False
@@ -295,6 +282,20 @@ def _drop_all_after_first_run(
     return ctx.expected, (), drops, f"{lead}{_first_failure_message(ctx, None)}", None
 
 
+def _build_up_measured_patches(
+    ctx: _SingleTryContext,
+    applied_patches: Sequence[tuple[str, str]],
+    base_snapshot: str,
+    fixed_files: tuple[str, ...],
+    failed_ids: Collection[str],
+) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
+    landed = _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files, failed_ids)
+    patches = [patch for patch in applied_patches if patch[0] in landed[1]]
+    own = _single_try_files(ctx.worktree, patches, ctx.combined_verify)
+    # why: the fixed files also hold tests that only a dropped patch selects, and those measure nothing that landed.
+    return _refuse_unmeasured_landing(ctx, landed, not own.isdisjoint(fixed_files), _first_failure_message(ctx, None))
+
+
 def _handle_initial_verdict(
     ctx: _SingleTryContext,
     applied_patches: Sequence[tuple[str, str]],
@@ -307,7 +308,7 @@ def _handle_initial_verdict(
     if _complete_run_failures_unknown(initial):
         return _drop_all_after_first_run(ctx, applied_patches, initial, _COMPLETE_RUN_UNKNOWN_REASON)
     if fixed_files and _failing_ids_incomplete(initial):
-        return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files, _failed_test_ids(initial))
+        return _build_up_measured_patches(ctx, applied_patches, base_snapshot, fixed_files, _failed_test_ids(initial))
     if ctx.combined_verify is not None and _has_unreadable_test_failure(initial):
         return _drop_all_after_first_run(ctx, applied_patches, initial)
     return None
@@ -329,7 +330,7 @@ def _try_patches_singly(
     round_failed_ids = set(_failed_test_ids(ctx.initial_verdict)) if ctx.initial_verdict is not None else set()
     baseline, base_verdict = _base_tree_baseline(ctx, applied_patches, base_snapshot, round_failed_ids, fixed_files)
     if base_verdict is not None and _failing_ids_incomplete(base_verdict) and baseline.fixed_files:
-        return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files, round_failed_ids)
+        return _build_up_measured_patches(ctx, applied_patches, base_snapshot, fixed_files, round_failed_ids)
     accepted, accepted_verdicts, drops, last_failure = _run_single_tries_loop(
         ctx, applied_patches, base_snapshot, baseline, round_failed_ids
     )
@@ -337,4 +338,12 @@ def _try_patches_singly(
         return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
     if ctx.combined_verify is None:
         return _finalize_without_combined(ctx, accepted, accepted_verdicts, drops, last_failure)
-    return _verify_and_isolate_combined(ctx, accepted, drops, baseline, round_failed_ids)
+    landed = _verify_and_isolate_combined(ctx, accepted, drops, baseline, round_failed_ids)
+    # why: the combined run also selects the tests of dropped patches, so only the single tries tell what was measured.
+    tried = zip(accepted, accepted_verdicts, strict=True)
+    measured = any(verdict.tests_measured for (key, _), verdict in tried if key in landed[1])
+    if measured and isinstance(landed[4], _JoinedRunsVerdict):
+        own = _single_try_files(ctx.worktree, [p for p in accepted if p[0] in landed[1]], ctx.combined_verify)
+        # why: here only earlier failures ran again, and those of a dropped patch measure nothing that landed.
+        measured = not own.isdisjoint(tid.split("::", 1)[0] for tid in round_failed_ids)
+    return _refuse_unmeasured_landing(ctx, landed, measured, _first_failure_message(ctx, None))

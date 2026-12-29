@@ -469,22 +469,39 @@ exec "{shutil.which("git")}" "$@"
     monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
 
 
+@pytest.mark.parametrize("sync", SYNCS.values(), ids=SYNCS.keys())
 def test_a_git_without_the_attribute_source_option_still_records_the_resolved_files(
-    conflicted: SyncRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    sync: Callable[[SyncRequest], SyncResult],
+    conflicted: SyncRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _fail_git_matching(tmp_path, monkeypatch, "*--attr-source=*")
 
-    result = sync_with_target(conflicted)
+    result = sync(conflicted)
 
     assert _merge_record(conflicted.worktree, result.head_after).read() == ("src/app.py", "tests/test_app.py")
 
 
+@pytest.mark.parametrize(
+    ("sync", "failing"),
+    [
+        (sync_with_target, "*merge-tree*--no-messages*"),
+        (_adopted, "*merge-tree*--no-messages*"),
+        (_adopted, "*worktree*add*"),
+    ],
+    ids=["synced", "adopted", "adopted without attributes"],
+)
 def test_a_failed_automatic_merge_is_logged_as_such_and_not_as_a_missing_conflict(
-    conflicted: SyncRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    sync: Callable[[SyncRequest], SyncResult],
+    failing: str,
+    conflicted: SyncRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    _fail_git_matching(tmp_path, monkeypatch, "*merge-tree*--no-messages*")
+    _fail_git_matching(Path(conflicted.worktree).parent, monkeypatch, failing)
 
-    result = sync_with_target(conflicted)
+    result = sync(conflicted)
 
     assert _merge_record(conflicted.worktree, result.head_after).read() == ("tests/test_app.py",)
     (logged,) = [record.getMessage() for record in caplog.records if record.name.endswith("host_flow_records")]
@@ -741,10 +758,13 @@ def test_a_shallow_file_longer_than_a_command_line_hides_no_parent(repo: Path) -
 @pytest.mark.parametrize(
     "staged", [(OWN,), (RESOLVED_TEST,), (OWN, RESOLVED_TEST)], ids=["own file", "other file", "every file"]
 )
+@pytest.mark.parametrize("older_git", [False, True], ids=["current git", "git without the attribute source option"])
 def test_a_conflict_staged_before_the_interruption_is_recorded_by_the_adoption(
-    repo: Path, staged: tuple[str, ...]
+    repo: Path, staged: tuple[str, ...], older_git: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _advance_target(repo, **CONFLICTING)
+    if older_git:
+        _fail_git_matching(repo.parent, monkeypatch, "*--attr-source=*")
+    _advance_target(repo, **CONFLICTING, **{".gitattributes": "docs/* merge=union\n"})
     sync_with_target(_sync_request(repo))
     _advance_target(repo, **{OWN: "of main again\n", RESOLVED_TEST: "of main again\n"})
     _interrupted_merge(repo, "origin/main")
@@ -785,17 +805,14 @@ UNION, NOT_MERGEABLE = f"{RESOLVED_TEST} merge=union\n", f"{RESOLVED_TEST} -merg
 SAME_LINE, OTHER_LINE = ("".join(["of main again\n", *APP_LINES[1:]]), "".join([*APP_LINES[:-1], "of main again\n"]))
 
 
+@pytest.mark.parametrize("forged", [False, True], ids=["staged", "with a forged unmerged entry"])
 @pytest.mark.parametrize(
-    ("attributes", "of_the_flow", "of_the_target", "unmerged"),
-    [
-        (UNION, False, SAME_LINE, [OWN]),
-        (UNION, True, SAME_LINE, [OWN]),
-        (NOT_MERGEABLE, True, OTHER_LINE, [OWN, RESOLVED_TEST]),
-    ],
+    ("attributes", "of_the_flow", "of_the_target"),
+    [(UNION, False, SAME_LINE), (UNION, True, SAME_LINE), (NOT_MERGEABLE, True, OTHER_LINE)],
     ids=["union of the target", "union of the flow", "conflict forged by the flow"],
 )
-def test_an_edit_staged_to_a_file_that_merges_without_a_conflict_is_named(
-    repo: Path, attributes: str, of_the_flow: bool, of_the_target: str, unmerged: list[str]
+def test_an_edit_to_a_file_that_merges_without_a_conflict_is_named(
+    repo: Path, attributes: str, of_the_flow: bool, of_the_target: str, forged: bool
 ) -> None:
     def resolve_the_first_line(worktree: str, code_paths: list[str], _probe: TargetProbe) -> CodeResolution:
         for path in (*code_paths, RESOLVED_TEST):
@@ -810,13 +827,18 @@ def test_an_edit_staged_to_a_file_that_merges_without_a_conflict_is_named(
         _commit(repo, ".gitattributes", attributes)
     _advance_target(repo, **{OWN: "of main again\n", RESOLVED_TEST: of_the_target})
     _interrupted_merge(repo, "origin/main")
+    unmerged = [OWN] if attributes == UNION else [OWN, RESOLVED_TEST]
     assert _git(repo, "diff", "--name-only", "--diff-filter=U").split() == unmerged
     (repo / RESOLVED_TEST).write_text("edited\n")
     _git(repo, "add", "--", RESOLVED_TEST)
+    if forged:
+        _git(repo, "rm", "-q", "--cached", "--", RESOLVED_TEST)
+        _forge_an_unmerged_entry(repo, RESOLVED_TEST)
 
     adoption = adopt_merge_in_progress(replace(_sync_request(repo), code_resolver=RecordingResolver(resolve=True)))
 
     assert adoption is not None and adoption.result is not None and adoption.result.status == "merged"
+    assert forged == (RESOLVED_TEST in {path for path, _conflict_class, _tier in adoption.result.resolutions})
     assert _merge_record(str(repo), adoption.result.head_after).read() == (OWN,)
     readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN, ".gitattributes"]))
     assert (readiness.ready, readiness.out_of_scope_files) == (False, (RESOLVED_TEST,))

@@ -41,6 +41,7 @@ _COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _COMMANDS_LISTING_CHANGES = ("diff", "diff-tree", "log")
 # why: the system limits the length of a command line, and a shallow file can list any number of commits
 _COMMITS_PER_COMMAND = 1000
+_SPARSE = ("-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", "-c", "core.hooksPath=/dev/null")
 
 
 class _HostRecordError(RuntimeError):
@@ -257,19 +258,24 @@ def _scratch_repository(repo_dir: str) -> Generator[str]:
     # why: merge drivers and attributes of the repository are agent-writable and could forge an automatic merge
     with tempfile.TemporaryDirectory() as scratch:
         run_git(["init", "-q", "--bare", "--template=", scratch], cwd=repo_dir)
-        alternates = Path(scratch, "objects", "info", "alternates")
-        alternates.parent.mkdir(exist_ok=True)
-        alternates.write_text(f"{objects}\n", encoding="utf-8")
         Path(scratch, "shallow").write_text("".join(f"{commit}\n" for commit in _shallow_commits(repo_dir)))
+        for name, content in (("objects/info/alternates", objects), ("info/sparse-checkout", ".gitattributes")):
+            Path(scratch, name).parent.mkdir(exist_ok=True)
+            Path(scratch, name).write_text(f"{content}\n", encoding="utf-8")
         yield scratch
 
 
 def _automatic_merge(
-    scratch: str, parents: list[str], attributes_of: str | None = None, settings: Iterable[str] = ()
+    scratch: str, parents: list[str], attributes_of: str | None = None, config: Iterable[str] = ()
 ) -> tuple[str, set[str]] | None:
-    attributes = [f"--attr-source={attributes_of}"] if attributes_of else []
-    merging = [*settings, *attributes, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", *parents]
-    merged = _run_unforged_git(scratch, merging, check=False)
+    merging_in = tempfile.mkdtemp(dir=scratch) if attributes_of else scratch
+    if attributes_of:
+        # why: git before 2.41 takes the attributes of a commit from a work tree only
+        adding = [*_SPARSE, "worktree", "add", "-q", "--detach", merging_in, attributes_of]
+        if _run_unforged_git(scratch, adding, check=False).returncode != 0:
+            return None
+    merging = [*config, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", *parents]
+    merged = _run_unforged_git(merging_in, merging, check=False)
     # why: merge-tree exits 1 for a merge with conflicts, and any other failure leaves no tree
     if merged.returncode not in (0, 1):
         return None
@@ -289,8 +295,7 @@ def _common_base(scratch: str, merge_bases: list[str]) -> tuple[str, set[str]] |
     conflicted: set[str] = set()
     for base in others:
         # why: git follows no directory renames when it merges merge bases
-        merged = _automatic_merge(scratch, [common, base], settings=["-c", "merge.directoryRenames=false"])
-        if merged is None:
+        if (merged := _automatic_merge(scratch, [common, base], config=["-c", "merge.directoryRenames=false"])) is None:
             return None
         tree, in_conflict = merged
         conflicted |= in_conflict | {new for old, new in _renames_between(scratch, common, tree) if old in conflicted}
@@ -304,33 +309,28 @@ def _log_unrecorded(merge_commit: str, exc: Exception) -> None:
     _logger.warning("The files resolved in merge commit %s count as edits: %s", merge_commit, reason)
 
 
-def _conflicts_left_by_git(scratch: str, parents: list[str]) -> set[str]:
-    bases = _run_unforged_git(scratch, ["merge-base", "--all", *parents], check=False).stdout.split()
-    # why: git merges with the attributes of the first parent, but the flow could forge a conflict with its own ones
-    merges = [_automatic_merge(scratch, parents, attributes_of) for attributes_of in (parents[0], *bases)]
-    return set.intersection(*(merged[1] if merged else set() for merged in merges))
-
-
 def _confirmed_conflicts(worktree: str, result: SyncResult, parents: list[str], adopted: bool) -> set[str]:
     merge_commit, resolved = result.head_after, {path for path, _conflict_class, _tier in result.resolutions}
     try:
         _restore_cut_history(worktree, merge_commit, parents)
         # why: the index of the worktree is agent-writable, so an unmerged entry in it does not prove a conflict
         with _scratch_repository(worktree) as scratch:
-            # why: attributes of the target can cause or hide a conflict, and git before 2.41 cannot read them here
-            attempts = [_automatic_merge(scratch, parents, attributes_of) for attributes_of in (None, parents[1])]
-            # why: a conflict staged before the interruption is no longer unmerged, so no resolution names it
-            staged_before = _conflicts_left_by_git(scratch, parents) if adopted else set()
+            bases = _run_unforged_git(scratch, ["merge-base", "--all", *parents]).stdout.split()
+            # why: git takes the attributes of the first parent, but the flow could forge a conflict with its own ones
+            sources = [parents[0], *bases] if adopted else [None, parents[1]]
+            merges = [_automatic_merge(scratch, parents, attributes_of) for attributes_of in sources]
     except (HostRemoteError, GitCommandError, OSError) as exc:
         _log_unrecorded(merge_commit, exc)
         return set()
-    merges = [merged for merged in attempts if merged]
-    conflicts = set().union(*(conflicted for _tree, conflicted in merges))
-    if (unconfirmed := sorted(resolved - conflicts)) or not merges:
-        cause = f"an automatic merge of its parents {'shows no conflict in them' if merges else 'gave no result'}"
+    told = all(merges) if adopted else any(merges)
+    found = [merged[1] if merged else set() for merged in merges]
+    conflicts = set.intersection(*found) if adopted else set.union(*found)
+    if (unconfirmed := sorted(resolved - conflicts)) or not told:
+        cause = f"an automatic merge of its parents {'shows no conflict in them' if told else 'gave no result'}"
         named = ", ".join(unconfirmed) or "The files resolved"
         _logger.warning("%s in merge commit %s count as edits: %s", named, merge_commit, cause)
-    return resolved & conflicts | staged_before
+    # why: a conflict staged before the interruption is no longer unmerged, so no resolution names it
+    return conflicts if adopted else resolved & conflicts
 
 
 def _record_resolved_merge(worktree: str, result: SyncResult, adopted: bool = False) -> None:

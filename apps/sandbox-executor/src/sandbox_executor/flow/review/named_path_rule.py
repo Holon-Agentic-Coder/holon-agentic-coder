@@ -84,19 +84,27 @@ def _is_pattern(name: str) -> bool:
     return "*" in name or "?" in name
 
 
+def _is_bare_file_name(name: str) -> bool:
+    return not name.endswith("/") and len(PurePosixPath(name).parts) == 1
+
+
 def _fits_tracked_file(name: str, facts: _HeadFacts) -> bool:
     tracked = list(facts.tracked_paths_at_head())
     if _is_pattern(name):
         return glob_matches_changed(name, tracked)
-    return any(path_matches_changed(file, tracked) for file in (name, f"{name}/", *_module_files(name)))
+    if _is_bare_file_name(name):
+        return name in tracked or any(path_matches_changed(file, tracked) for file in _module_files(name))
+    return any(path_matches_changed(path, tracked) for path in (name, f"{name}/"))
 
 
 def _is_lifted_without_the_diff(name: str, verdict: CriterionVerdict | None, facts: _HeadFacts) -> bool:
     plain = name.removeprefix("./")
     if verdict is None or verdict.not_asked_names is None or not is_plain_repository_path(plain):
         return False
+    if plain not in {listed.replace("`", "").removeprefix("./") for listed in verdict.not_asked_names}:
+        return False
     if _fits_tracked_file(plain, facts):
-        return plain in {listed.replace("`", "").removeprefix("./") for listed in verdict.not_asked_names}
+        return True
     return not _is_pattern(plain) and not facts.path_exists_at_head(plain) and facts.ignored_at_head(plain)
 
 

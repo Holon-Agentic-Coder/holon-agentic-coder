@@ -25,6 +25,7 @@ TURNS = ".holon/observability/turns.jsonl"
 MET_VERDICT = (True, RECORDED_MET_REASON)
 TRACKED_FILES = {
     CHANGED: "VALUE = 1\n",
+    "tasks.toml": "",
     ".github/workflows/release.yml": "on: push\n",
     "scripts/release.sh": "exit 0\n",
     "src/pkg/__init__.py": "",
@@ -93,7 +94,8 @@ def _judged(
         "src/pkg",
         ".github/workflows",
         "pkg/runner.py",
-        "release.yml",
+        "tasks.toml",
+        "./tasks.toml",
         "pkg.runner",
         "src.pkg",
         "src/pkg/*.py",
@@ -207,6 +209,10 @@ def test_a_listed_pattern_that_fits_no_tracked_file_does_not_settle_the_name_aft
     [
         "src/absent.py",
         "install.sh",
+        "release.yml",
+        "runner.py",
+        "./runner.py",
+        "././runner.py",
         "10.0.0.0/8",
         "pkg.absent",
         "cache.json",
@@ -237,14 +243,15 @@ def test_a_criterion_nobody_judged_still_names_the_file_missing_from_the_diff() 
 
 
 @pytest.mark.parametrize("run_only", [(), (TURNS,)], ids=["named", "named_and_run_only"])
-def test_a_name_the_ignore_rules_exclude_needs_no_listing_but_a_record_that_could_list_it(
+def test_a_name_the_ignore_rules_exclude_is_lifted_only_when_the_judge_lists_it(
     rule_repo: tuple[str, str, str], run_only: tuple[str, ...]
 ) -> None:
     repo_dir, without_rules, head = rule_repo
-    judged = partial(_judged, name=TURNS, run_only_paths=run_only)
+    judged = partial(_judged, name=TURNS, run_only_paths=run_only, not_asked_names=(TURNS,))
     left_open = (False, f"open for a person: {TURNS}")
 
     assert judged((repo_dir, head)) == MET_VERDICT
+    assert judged((repo_dir, head), not_asked_names=()) == left_open
     assert judged((repo_dir, without_rules)) == left_open
     assert judged((repo_dir, head), not_asked_names=None) == left_open
     assert judged((repo_dir, head), evidence=()) == (False, EMPTY_EVIDENCE_REASON)

@@ -51,6 +51,14 @@ from sandbox_executor.flow.github.ci_head_checks import (
 )
 from sandbox_executor.flow.github.ci_policy import code_scanning_workflow_for, core_ci_registered, summarise_ci_checks
 from sandbox_executor.flow.github.ci_timing_rerun import _retry_timing_noise
+from sandbox_executor.flow.github.ci_unit_step import (
+    _await_child_unit_job,
+    _await_unit_rollup,
+    _unit_job_required_after_wait,
+    _unit_job_rule,
+    _UnitJobWait,
+    _verify_unit_test_step,
+)
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, wait_for_pending_ci
 from sandbox_executor.flow.github.ci_wait_timing import _gh_timing_lookup
 from sandbox_executor.knowledge import CredentialRedactor
@@ -208,9 +216,13 @@ def classify_final_head(
         pending = ", ".join((wait_record or {}).get("pending_checks") or [])
         reason = f"CI checks were still pending when the wait budget ran out: {pending}".rstrip(": ")
         return final_head_record("unknown", reason, ci_wait=wait_record)
+    if ci_status.get("measured") is False:
+        reason = ci_status.get("unknown_reason") or "CI unit test step was not measured."
+        return final_head_record("unknown", reason, ci_wait=wait_record)
     if ci_status.get("all_passed") is True:
         return final_head_record("success", ci_wait=wait_record)
-    return final_head_record("unknown", "CI reported no checks.", ci_wait=wait_record)
+    reason = ci_status.get("unknown_reason") or "CI reported no checks."
+    return final_head_record("unknown", reason, ci_wait=wait_record)
 
 
 def _branch_status(check: _FinalHeadCheck, probe: Probe, policy: CiWaitPolicy) -> dict[str, Any]:
@@ -257,13 +269,9 @@ def _default_policy(check: _FinalHeadCheck) -> CiWaitPolicy:
     return CiWaitPolicy(budget, check_timing=check_timing, queued_allowance_seconds=budget)
 
 
-def _settled_status(check: _FinalHeadCheck) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    policy = check.seams.policy or _default_policy(check)
-    probe, lagged = _select_probe(check)
-    if lagged is None:
-        ci_status = _branch_status(check, probe, policy)
-    else:
-        probe, ci_status = _lagged_status(check, probe, policy)
+def _pending_settled(
+    check: _FinalHeadCheck, probe: Probe, ci_status: dict[str, Any], policy: CiWaitPolicy
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     if not core_ci_registered(ci_status) or ci_status.get("pending", 0) <= 0:
         return ci_status, None
     ci_status, waited = wait_for_pending_ci(
@@ -272,8 +280,31 @@ def _settled_status(check: _FinalHeadCheck) -> tuple[dict[str, Any], dict[str, A
     return ci_status, waited.as_record()
 
 
+def _settled_status(check: _FinalHeadCheck) -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
+    policy = check.seams.policy or _default_policy(check)
+    probe, lagged = _select_probe(check)
+    if lagged is None:
+        ci_status = _branch_status(check, probe, policy)
+    else:
+        probe, ci_status = _lagged_status(check, probe, policy)
+    timeout = resolve_ci_registration_timeout(check.seams.registration_timeout)
+    unit_job_wait = _UnitJobWait(probe, policy.clock, policy.sleep, timeout, CI_REGISTRATION_POLL_SECONDS)
+    rule = _unit_job_rule(check.context)
+    ci_status, exempt = _await_child_unit_job(rule, ci_status, unit_job_wait)
+    settled, wait_record = _pending_settled(check, probe, ci_status, policy)
+    with_rollup = _await_unit_rollup(rule, settled, unit_job_wait)
+    if with_rollup is settled:
+        return settled, wait_record, exempt
+    settled, rollup_record = _pending_settled(check, probe, with_rollup, policy)
+    return settled, rollup_record or wait_record, exempt
+
+
 def _classify_settled(check: _FinalHeadCheck) -> tuple[dict[str, Any], dict[str, Any]]:
-    ci_status, wait_record = _settled_status(check)
+    ci_status, wait_record, exempt = _settled_status(check)
+    if ci_status.get("source") == "github_cli" and ci_status.get("failed", 0) == 0 and ci_status.get("pending", 0) == 0:
+        head_sha = (check.seams.pushed_head or _git_gh_head(check)[0])() if check.seams.probe is None else None
+        required = _unit_job_required_after_wait(_unit_job_rule(check.context), ci_status, exempt)
+        _verify_unit_test_step(ci_status, check.repo_dir, head_sha, check.github, require_unit_job=required)
     lookup = check.seams.detail_lookup or gh_detail_lookup(check.repo_dir, check.seams.proxy_env)
     return classify_final_head(ci_status, wait_record, lookup), ci_status
 

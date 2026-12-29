@@ -22,6 +22,7 @@ from sandbox_executor.flow.review.budget_window import (
     _is_budget_exhausted,
 )
 from sandbox_executor.flow.review.carried_findings import merge_findings
+from sandbox_executor.flow.review.conflict_continuation import _continue_on_merged_head
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ids import build_review_id
 from sandbox_executor.flow.review.iteration_history import collect_iteration_history
@@ -264,11 +265,7 @@ def _log_exhausted_budget(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
 def _terminal_consensus_status(rt: _LoopRuntime, state: _ReviewLoopState) -> str:
     not_measured = state.tests_not_measured or (rt.effective_dry_run and state.passes > 0 and not state.finding_ids)
     return _loop_status(
-        state.consensus_reached,
-        state.ensemble_verdict,
-        state.halted_before_loop,
-        state.is_dirty,
-        not_measured,
+        state.consensus_reached, state.ensemble_verdict, state.halted_before_loop, state.is_dirty, not_measured
     )
 
 
@@ -314,6 +311,9 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
     posting_res, post_error, post_withheld_reason, consensus_status, approval_score = _post_terminal_consensus(
         rt, state, consensus_data, consensus_status
     )
+    post_error, continued = _continue_on_merged_head(rt, state, posting_res, post_error, _finalize_loop)
+    if continued is not None:
+        return continued
     calibration_freshness = review_calibration_freshness(rt.context, str(state.pr_res.get("pr_number") or "") or None)
     halt_reasons = loop_state._build_halt_reasons(state, post_error, consensus_status)
     halt_reasons.extend(acceptance_check.acceptance_halt_reasons(state))

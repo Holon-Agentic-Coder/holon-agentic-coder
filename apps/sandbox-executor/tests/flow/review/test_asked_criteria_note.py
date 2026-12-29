@@ -140,8 +140,10 @@ def test_a_sliced_criterion_is_named_with_its_slice_card() -> None:
     assert _named(_unasked_criteria(boxes, LISTED, ())) == [(f"{LISTED[1]} (slice: #11)", _SLICE_CARD_REASON)]
 
 
-def test_a_superseded_criterion_is_neither_named_nor_asked() -> None:
-    boxes = [_box(LISTED[0]), _box(f"~~{LISTED[1]}~~ superseded by #12")]
+@pytest.mark.parametrize("annotation", ["", " (slice: #11)"], ids=["plain", "with-a-slice-annotation"])
+def test_a_superseded_criterion_is_neither_named_nor_asked(annotation: str) -> None:
+    boxes = [_box(LISTED[0]), _box(f"~~{LISTED[1]}~~ superseded by #12{annotation}")]
+    assert is_superseded(boxes[1]["text"])
 
     assert _unasked_criteria(boxes, LISTED, ()) == ()
     assert asked_criteria(boxes, LISTED, ()) == boxes[:1]
@@ -176,6 +178,14 @@ def test_a_criterion_in_the_body_and_in_a_comment_is_named_once() -> None:
     (unasked,) = _unasked_criteria(boxes, LISTED, ())
 
     assert (unasked["text"], unasked["checked"]) == ("Rewrite the `scheduler`.", False)
+
+
+@pytest.mark.parametrize("sliced_at", [0, 1], ids=["sliced-box-first", "sliced-box-last"])
+def test_an_unticked_box_the_intent_does_not_match_stands_for_its_wording_before_a_sliced_one(sliced_at: int) -> None:
+    boxes = [_box("Rewrite the scheduler")]
+    boxes.insert(sliced_at, _box("Rewrite the scheduler (slice: #11)"))
+
+    assert _named(_unasked_criteria(boxes, LISTED, ())) == [("Rewrite the scheduler", _NO_INTENT_MATCH_REASON)]
 
 
 def test_a_wording_asked_through_one_box_is_not_named_through_another() -> None:
@@ -269,6 +279,16 @@ def test_the_met_line_states_two_of_three_and_names_the_third_behind_the_words_o
 
 def test_the_met_line_states_three_of_three_without_a_list() -> None:
     assert _met_line(_counted(LISTED), HEAD) == f"{MET_WORDS} {HEAD}. Asked 3 of 3 criteria of the linked issue."
+
+
+def test_a_superseded_criterion_that_carries_a_slice_annotation_is_left_out_of_the_total(tmp_path: Path) -> None:
+    forge = RecordingForge(_issue_text(LISTED[0], f"~~{LISTED[1]}~~ superseded by #12 (slice: #11)"))
+
+    state = read_asked_issue_state(_context(tmp_path), forge)
+
+    assert isinstance(state, AskedIssueState)
+    record = _counted_record(_judged(state.criteria), state, HEAD, ())
+    assert _met_line(record, HEAD) == f"{MET_WORDS} {HEAD}. Asked 1 of 1 criteria of the linked issue."
 
 
 def test_criteria_that_differ_only_in_their_marks_are_counted_once() -> None:
@@ -548,6 +568,14 @@ def test_each_unmatched_criterion_is_named_once_in_the_order_of_the_issue(tmp_pa
 
     assert line.startswith(f"{EARLY_WORDS}2 unticked criteria of linked issue #{ISSUE_NUMBER} ")
     assert line.endswith(f"{HELD_AT_THE_GATE}Rewrite the scheduler; {WITH_A_TRAILING_NOTE}")
+
+
+def test_an_unmatched_criterion_listed_behind_a_sliced_box_of_its_wording_is_named(tmp_path: Path) -> None:
+    forge = RecordingForge(_issue_text("Rewrite the scheduler (slice: #11)", "Rewrite the scheduler", LISTED[0]))
+
+    (line,) = _named_before_the_review(_context(tmp_path), forge)
+
+    assert line.endswith(f"{HELD_AT_THE_GATE}Rewrite the scheduler")
 
 
 NOT_NAMED_EARLY = {

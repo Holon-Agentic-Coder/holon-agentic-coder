@@ -12,6 +12,7 @@ from sandbox_executor.entrypoint.executor_test_run import (
     _report_measurement,
     _run_failure_loop,
     default_failure_loop,
+    failed_names_fields,
     loop_fields,
     measurement_fields,
 )
@@ -25,6 +26,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner, changed_paths_since_merge_base
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.entrypoint.test_run_entries import mode_and_seconds, printed_test_runs
+from sandbox_executor.last_test_run import KIND_STAGE_3, suite_run_kind
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,7 @@ def _measured_selection(repo_dir: str, selection: Sequence[str]) -> tuple[TestMe
     return measurement, summary_runner.last_output or measurement.output_excerpt
 
 
+@suite_run_kind(KIND_STAGE_3)
 def measure_targeted_executor_tests(
     repo_dir: str,
     repo: Any,
@@ -82,4 +85,4 @@ def measure_targeted_executor_tests(
     measurement = outcome.measurement if outcome is not None else first[0]
     _report_measurement(measurement, started)
     extra = {**loop_fields(outcome, marked), **printed_test_runs(outcome.test_runs)} if outcome is not None else {}
-    return {**measurement_fields(measurement), **extra}
+    return {**measurement_fields(measurement), **extra, **failed_names_fields(measurement, first, outcome)}

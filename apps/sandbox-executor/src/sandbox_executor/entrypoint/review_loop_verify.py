@@ -41,9 +41,12 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
 )
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult, rerun_result
 from sandbox_executor.entrypoint.test_failure_loop import measure_selection
+from sandbox_executor.entrypoint.test_measurement import checkout_identity, record_finished_run
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, frozen_env
 from sandbox_executor.env_resolve import env_value, is_truthy
+from sandbox_executor.last_test_run import KIND_RESOLVER_PRE_PUSH, suite_run_kind
+from sandbox_executor.resolver_result import RAN_FULL_SUITE_KEY, RAN_TEST_FILES_KEY
 from sandbox_executor.test_slots import full_suite_slot
 
 logger = logging.getLogger("holon.entrypoint.review_loop")
@@ -63,6 +66,11 @@ class _PrePushTests:
     mode: str = TEST_MODE_FULL
     rerun: dict[str, Any] = dataclasses.field(default_factory=dict)
     empty_run_passes: bool = False
+
+    @property
+    def selected_tests(self) -> tuple[str, ...] | None:
+        # why: every other command names its test files as arguments, and no option can match a test name.
+        return None if self.command == FULL_SUITE_COMMAND else self.command
 
 
 def _verify_before_push(
@@ -119,6 +127,24 @@ def _targeted_not_measured(tests: ReviewTestRun, seconds: float = 0.0) -> tuple[
     return True, True, None
 
 
+def _ran_tests_entries(planned: _PrePushTests) -> list[dict[str, Any]]:
+    if planned.selected_tests is None:
+        return [{RAN_FULL_SUITE_KEY: True}]
+    # why: the host clears a name only by the file of its test, and an option of the command names no file.
+    files = [argument for argument in planned.command if ".py" in argument and not argument.startswith("-")]
+    return [{RAN_TEST_FILES_KEY: files}] if files else []
+
+
+def _record_pre_push_run(repo_dir: str, planned: _PrePushTests, request: RecordRequest, run: RerunResult) -> None:
+    part_of_the_selection = bool(request.only or request.left_out)
+    measured_nothing = run.exit_code == PYTEST_NO_TESTS_COLLECTED_EXIT
+    # why: a pass that left tests out did not run every test of the selection, so it must not clear their names.
+    if (measured_nothing and (planned.empty_run_passes or part_of_the_selection)) or (run.passed and request.left_out):
+        return
+    selected = request.only or planned.selected_tests
+    record_finished_run(checkout_identity(repo_dir), run.passed, run.output, selected, run.records)
+
+
 def _run_recorded(
     repo_dir: str, run_cmd: RunCmd, planned: _PrePushTests, request: RecordRequest
 ) -> tuple[subprocess.CompletedProcess[str], RerunResult]:
@@ -127,9 +153,12 @@ def _run_recorded(
         result, records = run_command_with_records(
             lambda env: run_cmd(list(planned.command), cwd=repo_dir, env=env, check=False), planned.env, request
         )
-        return result, rerun_result(result, time.monotonic() - started, repo_dir, records)
+        run = rerun_result(result, time.monotonic() - started, repo_dir, records)
+    _record_pre_push_run(repo_dir, planned, request, run)
+    return result, run
 
 
+@suite_run_kind(KIND_RESOLVER_PRE_PUSH)
 def _run_pre_push_tests(
     repo_dir: str, iteration: int | None, run_cmd: RunCmd, planned: _PrePushTests, tests: ReviewTestRun
 ) -> tuple[bool, bool, str | None]:
@@ -146,8 +175,10 @@ def _run_pre_push_tests(
         return True, False, f"{error}\n{verdict.note}" if verdict.note else error
     if verdict is not None:
         logger.info("Resolver pre-push test failure cleared: %s", verdict.note)
+        record_finished_run(checkout_identity(repo_dir), True, "", planned.selected_tests)
     clear_full_output(repo_dir, "test")
     clear_rejected_attempts(repo_dir)
+    RESOLVER_PRE_PUSH_RUNS.extend(_ran_tests_entries(planned))
     return True, True, None
 
 

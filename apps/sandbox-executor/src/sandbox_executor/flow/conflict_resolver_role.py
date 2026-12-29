@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -33,7 +34,11 @@ from sandbox_executor.flow.review.test_run_record import (
     _StartedTestRun,
 )
 from sandbox_executor.flow.target_probe import TargetProbe
+from sandbox_executor.flow.target_sync_branch import _checked_out_branch
 from sandbox_executor.flow.target_sync_result import CodeResolution
+from sandbox_executor.flow.test_evidence import _int
+from sandbox_executor.last_test_run import KIND_CONFLICT_RESOLVER as _KIND_CONFLICT_RESOLVER
+from sandbox_executor.last_test_run import SuiteRun, record_suite_run
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG, module_budget_change_authorised
 from sandbox_executor.plan_ledger_agent_edit import (
     PLAN_LEDGER_AGENT_EDIT,
@@ -79,6 +84,19 @@ def _read_verdict(path: str, exit_code: int) -> dict[str, Any]:
     if exit_code != 0 or not isinstance(data, dict) or data.get("verdict") not in _VERDICTS:
         return {"verdict": "agent_failed", "reason": f"the container left no verdict (exit code {exit_code})"}
     return data
+
+
+def _record_verdict_tests(verdict: Mapping[str, Any], head_sha: str, branch: str = "") -> None:
+    failed = verdict.get("verdict") == "tests_failed"
+    if not failed and verdict.get("test_exit") != 0:
+        return
+    reported = verdict.get("failing_tests")
+    failing_ids = tuple(test for test in reported if isinstance(test, str)) if isinstance(reported, list) else ()
+    # why: only the names cross from the container, so a targeted pass cannot say that it ran an earlier failed test.
+    full_suite = verdict.get("test_mode") == "full"
+    run = SuiteRun(_KIND_CONFLICT_RESOLVER, head_sha, head_sha, not failed, failing_ids, full_suite=full_suite)
+    omitted = _int(verdict.get("failing_tests_omitted"), 0) or 0
+    record_suite_run(replace(run, omitted=omitted, branch=branch))
 
 
 def _describe(verdict: dict[str, Any], reason: str = "") -> str:
@@ -165,6 +183,7 @@ class _ConflictCodeResolver:
 
     def _attempt(self, attempt: _Try, limits: _SyncLimitState | None = None) -> tuple[CodeResolution, bool]:
         verdict = self._dispatch(attempt)
+        _record_verdict_tests(verdict, attempt.probe.head_sha, _checked_out_branch(attempt.worktree))
         run = _started_test_run(_SOURCE_CONFLICT_VERIFICATION, verdict)
         _note_test_run(self.context, run)
         if run is not None:

@@ -26,8 +26,14 @@ from pathlib import Path
 
 state = Path(__file__).parent.parent / "docker-state"
 arguments = sys.argv[1:]
+call = {{
+    "arguments": arguments,
+    "directory": os.getcwd(),
+    "commit": os.environ.get("SOURCE_COMMIT"),
+    "bake_file_found": Path("apps/sandbox-executor/docker-bake.hcl").is_file(),
+}}
 with (state / "calls").open("a", encoding="utf-8") as calls:
-    calls.write(json.dumps(arguments) + "\\n")
+    calls.write(json.dumps(call) + "\\n")
 
 
 def labels_file(image):
@@ -58,35 +64,55 @@ elif arguments[:2] == ["image", "inspect"]:
 
 
 @dataclass(frozen=True)
+class DockerCall:
+    arguments: list[str]
+    directory: str
+    commit: str | None
+    bake_file_found: bool
+
+
+@dataclass(frozen=True)
 class StandInDocker:
     state: Path
+
+    @property
+    def bin_dir(self) -> Path:
+        return self.state.parent / "bin"
 
     @property
     def call_log(self) -> Path:
         return self.state / "calls"
 
-    def calls(self) -> list[list[str]]:
+    def calls(self) -> list[DockerCall]:
         if not self.call_log.exists():
             return []
-        return [json.loads(line) for line in self.call_log.read_text(encoding="utf-8").splitlines()]
+        return [DockerCall(**json.loads(line)) for line in self.call_log.read_text(encoding="utf-8").splitlines()]
+
+    def bake_calls(self) -> list[DockerCall]:
+        return [call for call in self.calls() if call.arguments[:2] == ["buildx", "bake"]]
 
     def baked_targets(self) -> list[str]:
-        return [arguments[-1] for arguments in self.calls() if arguments[:2] == ["buildx", "bake"]]
+        return [call.arguments[-1] for call in self.bake_calls()]
 
     def labels_of(self, target: str) -> Path:
         return self.state / f"holon_{target}.json"
 
 
-@pytest.fixture
-def docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> StandInDocker:
-    bin_dir, state = tmp_path / "bin", tmp_path / "docker-state"
-    bin_dir.mkdir()
-    state.mkdir()
-    script = bin_dir / "docker"
+def install_stand_in_docker(root: Path) -> StandInDocker:
+    docker = StandInDocker(state=root / "docker-state")
+    docker.state.mkdir()
+    script = docker.bin_dir / "docker"
+    script.parent.mkdir()
     script.write_text(STAND_IN_DOCKER, encoding="utf-8")
     script.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    return StandInDocker(state)
+    return docker
+
+
+@pytest.fixture
+def docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> StandInDocker:
+    installed = install_stand_in_docker(tmp_path)
+    monkeypatch.setenv("PATH", f"{installed.bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return installed
 
 
 @pytest.fixture(autouse=True)

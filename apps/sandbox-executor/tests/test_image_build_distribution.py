@@ -14,6 +14,7 @@ import pytest
 from sandbox_executor.image_build_commit import IMAGE_BUILD_COMMIT_STAMP, UNKNOWN_SOURCE_COMMIT
 from sandbox_executor.image_build_context import assemble_image_build_context
 
+from tests.cli.test_setup_cli import RUNNER, RUNNER_TARGETS, StandInDocker, install_stand_in_docker
 from tests.test_image_build_context import (
     REAL_APP_DIR,
     UNTRACKED,
@@ -54,6 +55,15 @@ import sandbox_executor.image_build_context as image_build_context
 assert Path(image_build_context.__file__).resolve().is_relative_to(Path(site_dir).resolve())
 context = image_build_context.assemble_image_build_context(Path(destination))
 print(json.dumps({"directory": str(context.directory), "digest": context.digest, "commit": context.source_commit}))
+"""
+SETUP_PROGRAM = """
+import sys
+from pathlib import Path
+site_dir, runner = sys.argv[1:3]
+sys.path.insert(0, site_dir)
+from sandbox_executor.cli.main import main
+assert Path(sys.modules[main.__module__].__file__).resolve().is_relative_to(Path(site_dir).resolve())
+main(["setup", "--agent", runner])
 """
 
 
@@ -239,3 +249,40 @@ def test_editable_wheel_holds_no_stamp_and_no_input_copies(git_project: Path, tm
     assert WHEEL_STAMP not in members
     assert not set(PACKAGED_INPUTS) & members
     assert any(member.endswith(".pth") for member in members)
+
+
+def _run_installed_setup(site_dir: Path, work_dir: Path, docker: StandInDocker) -> subprocess.CompletedProcess[str]:
+    home, system_temp = work_dir / "home", work_dir / "system-temp"
+    for directory in (home, system_temp):
+        directory.mkdir(exist_ok=True)
+    return subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", SETUP_PROGRAM, str(site_dir), RUNNER],
+        cwd=work_dir,
+        env={"PATH": str(docker.bin_dir), "HOME": str(home), "TMPDIR": str(system_temp)},
+        check=False,
+        timeout=BUILD_TIMEOUT_SECONDS,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_installed_setup_builds_the_images_of_the_runner_without_a_clone(
+    git_artifacts: GitArtifacts, git_installed: InstalledContext, head_commit: str, tmp_path: Path
+) -> None:
+    site_dir = _install(git_artifacts.wheel_from_sdist, tmp_path / "site")
+    docker = install_stand_in_docker(tmp_path)
+
+    first = _run_installed_setup(site_dir, tmp_path, docker)
+    assert first.returncode == 0, first.stdout + first.stderr
+    calls = docker.bake_calls()
+    assert docker.baked_targets() == RUNNER_TARGETS
+    assert {call.commit for call in calls} == {head_commit}
+    digest_label = f"*.labels.org.holon.build-context-digest={git_installed.digest}"
+    assert all(digest_label in call.arguments for call in calls)
+    assert all(call.bake_file_found and not Path(call.directory).exists() for call in calls)
+
+    docker.call_log.unlink()
+    second = _run_installed_setup(site_dir, tmp_path, docker)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert docker.bake_calls() == []
+    assert "up to date" in second.stdout

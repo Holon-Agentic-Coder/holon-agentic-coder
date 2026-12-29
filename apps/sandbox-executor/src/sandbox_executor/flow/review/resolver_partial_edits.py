@@ -152,6 +152,13 @@ def _forget_saved_fix(context: FlowContext) -> None:
         del context.review_state[_SAVED_FIX_KEY]
 
 
+def _record_saved_fix(context: FlowContext, patch_path: str) -> None:
+    # why: a caller whose context has no review state still gets its edits saved and its outcome back.
+    review_state = getattr(context, "review_state", None)
+    if isinstance(review_state, dict):
+        review_state[_SAVED_FIX_KEY] = patch_path
+
+
 def _preserve_partial_resolver_edits(context: FlowContext, iteration: int, outcome: ResolverOutcome) -> ResolverOutcome:
     if not outcome.error:
         return outcome
@@ -181,7 +188,7 @@ def _preserve_partial_resolver_edits(context: FlowContext, iteration: int, outco
             ),
         )
     else:
-        context.review_state[_SAVED_FIX_KEY] = saved.patch_path
+        _record_saved_fix(context, saved.patch_path)
         context.log(
             f"[Review Loop] Saved partial resolver edits to {len(paths)} file(s) at {saved.patch_path}; "
             "restored them to HEAD."

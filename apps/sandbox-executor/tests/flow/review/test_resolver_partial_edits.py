@@ -265,6 +265,19 @@ def test_a_record_of_another_type_reads_as_no_record(work):
     assert resolver_partial_edits._saved_fix_record(context) == ""
 
 
+def test_a_context_without_a_review_state_still_gets_its_patch_saved(work):
+    _edit_like_a_resolver(work)
+    logs: list[str] = []
+    bare: Any = SimpleNamespace(repo_dir=str(work), log=logs.append)
+
+    outcome = resolver_partial_edits._preserve_partial_resolver_edits(bare, 3, FAILED_OUTCOME)
+
+    [patch] = _patches(work)
+    assert outcome.error is not None and str(patch) in outcome.error
+    assert _git(work, "status", "--porcelain", "--untracked-files=all") == ""
+    assert not hasattr(bare, "review_state")
+
+
 def _fake_resolver_pass(work: Path, head: str, error: str = FAILURE) -> Any:
     def _pass(*_args: Any) -> ResolverOutcome:
         _edit_like_a_resolver(work)

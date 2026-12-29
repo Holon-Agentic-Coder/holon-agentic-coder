@@ -86,7 +86,8 @@ def ask_for_criteria(review: ResumedReview) -> None:
 
 
 def saved_review_state(review: ResumedReview) -> dict[str, Any]:
-    return json.loads(review.flow.repo.checkpoint.read_bytes())["context"]["review_state"]
+    saved = json.loads(review.flow.repo.checkpoint.read_bytes())
+    return saved["context"]["review_state"]
 
 
 @pytest.mark.parametrize(

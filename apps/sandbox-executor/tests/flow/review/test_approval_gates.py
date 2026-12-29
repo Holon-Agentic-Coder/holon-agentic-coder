@@ -5,9 +5,11 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from sandbox_executor.entrypoint.executor_test_run import measurement_fields
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.github.ci_policy import local_tests_ci_status, summarise_ci_checks
 from sandbox_executor.flow.review import approval_gates, local_tests, records
 from sandbox_executor.flow.review.approval_coverage import CHANGED, SAME_FINGERPRINT, ApprovalCoverage
 from sandbox_executor.flow.review.approval_gates import (
@@ -33,12 +35,16 @@ from sandbox_executor.flow.review.approval_gates import (
 )
 from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
-from sandbox_executor.flow.review.recorded_test_blockers import RecordedTestRun, recorded_test_run
+from sandbox_executor.flow.review.recorded_test_blockers import (
+    RecordedTestRun,
+    recorded_run_location,
+    recorded_test_run,
+)
 from sandbox_executor.flow.review.verdict import _finding_outcome_blockers
 from sandbox_executor.plan_ev_calibration import EXECUTIONS_LEDGER_REL
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerVerdict
 
-from tests.flow.helpers import DEFERRED_EXECUTION_BRANCH, _append_jsonl, deferred_stage_3_row, unreduced_agent_context
+from tests.flow.helpers import DEFERRED_EXECUTION_BRANCH, _append_jsonl, _git, unreduced_agent_context
 from tests.review_fakes import clean_reviewer, objecting_reviewer
 
 HEAD = "a" * 40
@@ -334,10 +340,7 @@ def test_an_open_box_still_blocks_a_green_head(tmp_path, monkeypatch):
 
 FRAGMENT_REL = "holon-knowledge/ledger/pending/executions/I-1-x.jsonl"
 GATE_PREFIX = "[Review Loop] Acceptance gate blocker: "
-NO_ROW_LINE = (
-    f"[Review Loop] Recorded test run of {HEAD[:9]} failed, but no row of the executions ledger records it; "
-    "the CI state decides."
-)
+NO_ROW = ", but no row of the executions ledger records it"
 GREEN_COUNTS = {"test_pass_rate": 1.0, "tests_passed": 10, "tests_failed": 0, "tests_errored": 0, "test_exit_code": 0}
 RED_COUNTS = {"test_pass_rate": 0.8, "tests_passed": 8, "tests_failed": 2, "tests_errored": 0, "test_exit_code": 1}
 KNOWN_FAILURES = {
@@ -345,7 +348,18 @@ KNOWN_FAILURES = {
     "test_failure_classification": "pre-existing",
     "test_pre_existing_failures": ["tests/test_a.py::test_one", "tests/test_a.py::test_two"],
 }
-RED_STAGE_3_ROW = deferred_stage_3_row(HEAD, **RED_COUNTS, test_measurement=None)
+FAILING_RUN = TestMeasurement(0.8, 8, 2, 0, 1, None, "")
+RED_STAGE_3_ROW = {
+    "entry_type": "summary",
+    "execution_id": "E-3-a-b",
+    "status": "success",
+    **measurement_fields(FAILING_RUN),
+    "test_failure_rows": ["ACT-1"],
+}
+STAGE_3_RUN_ROW = {"event_type": "test_run", "execution_id": "E-3-a-b", "stage": "stage_3", "head_sha": OTHER}
+PENDING_CHECK = {"name": "unit", "bucket": "pending", "state": "IN_PROGRESS"}
+FAILED_CHECK = {"name": "docs", "bucket": "fail", "state": "FAILURE"}
+RED_EXIT_ONLY = {**GREEN_COUNTS, "test_exit_code": 1}
 LOCAL_RUN_ROW = {"action_id": "ACT-1", "event_type": "test_run", "execution_id": "E-3-a-b", "head_sha": OTHER}
 
 
@@ -354,20 +368,17 @@ def asked_context(tmp_path, **changes):
     return unreduced_agent_context(repo_dir=str(tmp_path), **{**asked, **changes})
 
 
-def run_facts(ctx, monkeypatch, stage_3=None, rerun_status="blocked"):
-    failing = TestMeasurement(0.8, 8, 2, 0, 1, None, "")
-    judged = failing if rerun_status == "blocked" else TestMeasurement(1.0, 10, 0, 0, 0, None, "")
+def run_facts(ctx, monkeypatch, stage_3=None, rerun_status="blocked", checks=()):
+    judged = FAILING_RUN if rerun_status == "blocked" else TestMeasurement(1.0, 10, 0, 0, 0, None, "")
     outcome = LoopOutcome(rerun_status, judged, "introduced", [{"action_id": "ACT-1"}])
     monkeypatch.setattr(local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=HEAD))
-    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: failing)
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: FAILING_RUN)
     monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_a: SimpleNamespace(run=lambda *_run: outcome))
     if stage_3 is not None:
         payload = {"head_sha": HEAD, **stage_3}
         ctx.stage_results["execute"] = StageResult(FlowStage.EXECUTE, StageStatus.SUCCESS, payload=payload)
-    passing_check = {"name": "local_tests", "bucket": "pass", "state": "SUCCESS"}
-    ci_status = {"source": "local_tests", "passed": 1, "failed": 0, "pending": 0, "all_passed": True}
-    ci_status["checks"] = [passing_check]
-    rate, failed = local_tests._ReviewTestGate(ctx, ctx.repo_dir).evidence(ci_status)
+    ci_status = summarise_ci_checks(list(checks)) if checks else local_tests_ci_status()
+    rate, failed = local_tests._ReviewTestGate(ctx, ctx.repo_dir, lambda _target: HEAD).evidence(ci_status)
     apply_local_test_evidence(ci_status, failed, rate, dry_run=False, unmeasured_blocks=True)
     return {"ci_green": gate_ci_flags(ci_status, failed)[0], "ci_status": ci_status}
 
@@ -405,6 +416,31 @@ def test_the_recorded_run_of_the_test_gate_decides_the_saved_approval(
     assert pipeline_gate_of(ctx).state == (RED if failed else GREEN)
 
 
+@pytest.mark.parametrize("checks", [(PENDING_CHECK,), (FAILED_CHECK,), (PENDING_CHECK, FAILED_CHECK)])
+@pytest.mark.parametrize(
+    ("run", "blocks"),
+    [
+        pytest.param((RED_COUNTS, "blocked"), True, id="red-stage-3"),
+        pytest.param((RED_EXIT_ONLY, "blocked"), True, id="red-by-its-exit-code-alone"),
+        pytest.param((None, "blocked"), True, id="red-local-run"),
+        pytest.param((GREEN_COUNTS, "blocked"), False, id="green"),
+        pytest.param((KNOWN_FAILURES, "blocked"), False, id="only-known-failures"),
+        pytest.param((None, "flaky_passed"), False, id="flaky-then-passed"),
+    ],
+)
+def test_the_recorded_run_decides_beside_pending_and_failed_checks(tmp_path, monkeypatch, checks, run, blocks):
+    ctx = asked_context(tmp_path)
+    source, row = ("review_local", LOCAL_RUN_ROW) if run[0] is None else ("stage_3", RED_STAGE_3_ROW)
+    _append_jsonl(tmp_path / EXECUTIONS_LEDGER_REL, row)
+    facts = run_facts(ctx, monkeypatch, *run, checks)
+    _record_gates(ctx, _three_clean(), **facts)
+
+    blocker = f"{EXECUTIONS_LEDGER_REL}:1: recorded test run of {HEAD[:9]} failed ({source})"
+    assert facts["ci_status"]["test_source"] == source
+    assert _gate_blockers(ctx) == ([blocker] if blocks else [])
+    assert diff_gate_of(ctx).approved is not blocks
+
+
 def _status(all_passed, *, tests_failed=False, **fields):
     evidence = {"test_source": "ci_head", "test_head_sha": HEAD}
     ci_status = {"source": "github_cli", "all_passed": all_passed, "failed": 0, "pending": 0, **evidence, **fields}
@@ -426,6 +462,16 @@ NO_EVIDENCE = {"test_source": None, "test_head_sha": None}
             _status(False, failed=1, checks=[{"bucket": "fail"}, "x"]), "unmeasured", id="red-by-other-checks"
         ),
         pytest.param(_status(False, pending=1), "unmeasured", id="pending"),
+        pytest.param(
+            _status(False, failed=1, test_source="review_local", local_test_excerpt="exit code 3"),
+            "failed",
+            id="excerpt-of-a-failed-local-run",
+        ),
+        pytest.param(
+            _status(False, failed=1, test_source="resolver_evidence", test_counts={"failed": 2}),
+            "unmeasured",
+            id="earlier-counts-beside-resolver-evidence",
+        ),
     ],
 )
 def test_only_a_stated_test_verdict_reads_as_passed_or_failed(tmp_path, facts, state):
@@ -439,7 +485,8 @@ def test_only_a_stated_test_verdict_reads_as_passed_or_failed(tmp_path, facts, s
 
 
 def _ledger_text(*lines):
-    return "".join(f"{line if isinstance(line, str) else json.dumps(line, ensure_ascii=False)}\n" for line in lines)
+    texts = [line if isinstance(line, str) else json.dumps(line, ensure_ascii=False) for line in lines]
+    return "\n".join([*texts, ""])
 
 
 PASSED_RERUN_ROW = {**RED_STAGE_3_ROW, "test_outcome": "passed_with_flaky"}
@@ -455,16 +502,28 @@ PASSED_RERUN_ROW = {**RED_STAGE_3_ROW, "test_outcome": "passed_with_flaky"}
             id="every-physical-line-counts",
         ),
         pytest.param(
-            {EXECUTIONS_LEDGER_REL: _ledger_text({**RED_STAGE_3_ROW, "test_measurement": "background"}, {})},
-            f"{EXECUTIONS_LEDGER_REL}:1",
-            id="background-run",
+            {EXECUTIONS_LEDGER_REL: _ledger_text(STAGE_3_RUN_ROW, RED_STAGE_3_ROW, RED_STAGE_3_ROW, {})},
+            f"{EXECUTIONS_LEDGER_REL}:3",
+            id="latest-red-row",
         ),
         pytest.param(
-            {EXECUTIONS_LEDGER_REL: _ledger_text({**LOCAL_RUN_ROW, "head_sha": HEAD}, PASSED_RERUN_ROW)},
+            {EXECUTIONS_LEDGER_REL: _ledger_text(STAGE_3_RUN_ROW)},
+            f"{EXECUTIONS_LEDGER_REL}:1",
+            id="test-run-row-of-an-earlier-commit",
+        ),
+        pytest.param(
+            {
+                EXECUTIONS_LEDGER_REL: _ledger_text(
+                    RED_STAGE_3_ROW,
+                    PASSED_RERUN_ROW,
+                    {**RED_STAGE_3_ROW, **GREEN_COUNTS},
+                    {**STAGE_3_RUN_ROW, "outcome": "success"},
+                )
+            },
             f"{EXECUTIONS_LEDGER_REL}:1",
             id="a-passed-row-is-never-named",
         ),
-        pytest.param({EXECUTIONS_LEDGER_REL: _ledger_text(LOCAL_RUN_ROW)}, None, id="only-another-head"),
+        pytest.param({EXECUTIONS_LEDGER_REL: _ledger_text(LOCAL_RUN_ROW)}, None, id="only-a-run-of-the-review"),
         pytest.param(
             {EXECUTIONS_LEDGER_REL: _ledger_text({**RED_STAGE_3_ROW, "execution_id": "E-9-c-d"})},
             None,
@@ -474,18 +533,43 @@ PASSED_RERUN_ROW = {**RED_STAGE_3_ROW, "test_outcome": "passed_with_flaky"}
         pytest.param({f"{EXECUTIONS_LEDGER_REL}/x": ""}, None, id="unreadable-ledger"),
     ],
 )
-def test_a_failed_run_blocks_only_with_the_ledger_row_that_records_it(tmp_path, monkeypatch, files, location):
+def test_a_failed_stage_3_run_blocks_and_names_the_ledger_row_that_records_it(tmp_path, monkeypatch, files, location):
     for rel, text in files.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(text, encoding="utf-8")
     ctx = asked_context(tmp_path)
     _record_gates(ctx, _three_clean(), **run_facts(ctx, monkeypatch, RED_COUNTS))
 
-    expected = [f"{location}: recorded test run of {HEAD[:9]} failed (stage_3)"] if location else []
-    assert _gate_blockers(ctx) == expected
-    assert diff_gate_of(ctx).approved is (location is None)
-    assert any(NO_ROW_LINE in line for line in ctx.logs) is (location is None)
+    named = f"{location or f'{EXECUTIONS_LEDGER_REL}:1'}: recorded test run of {HEAD[:9]} failed (stage_3)"
+    assert _gate_blockers(ctx) == [named if location else f"{named}{NO_ROW}"]
+    assert diff_gate_of(ctx).approved is False
     assert pipeline_gate_of(ctx).state == RED
+
+
+@pytest.mark.parametrize(
+    "row", [LOCAL_RUN_ROW, {**RED_STAGE_3_ROW, "test_measurement": "background"}], ids=["local", "background"]
+)
+def test_a_review_run_is_found_from_a_later_head_only_while_the_code_is_the_same(tmp_path, row):
+    ctx = asked_context(tmp_path)
+    ledger = tmp_path / EXECUTIONS_LEDGER_REL
+    _git(tmp_path, "init", "-q")
+
+    def commit(message):
+        _git(tmp_path, "add", "-A")
+        _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message)
+        return _git(tmp_path, "rev-parse", "HEAD")
+
+    tested = commit("tested")
+    _append_jsonl(ledger, {**row, "head_sha": tested})
+    _append_jsonl(ledger, {**LOCAL_RUN_ROW, "head_sha": tested, "outcome": "success"})
+    ledger_only = commit("ledger")
+    (tmp_path / "code.py").write_text("x = 1\n", encoding="utf-8")
+    code_change = commit("code")
+
+    status = {"test_source": "review_local"}
+    assert recorded_run_location(ctx, tested, status) == (EXECUTIONS_LEDGER_REL, 1)
+    assert recorded_run_location(ctx, ledger_only, status) == (EXECUTIONS_LEDGER_REL, 1)
+    assert recorded_run_location(ctx, code_change, status) is None
 
 
 def test_a_red_recorded_run_plays_no_part_without_acceptance_criteria(tmp_path, monkeypatch):
@@ -494,4 +578,4 @@ def test_a_red_recorded_run_plays_no_part_without_acceptance_criteria(tmp_path, 
     _record_gates(ctx, _three_clean(), **run_facts(ctx, monkeypatch, RED_COUNTS))
 
     assert diff_gate_of(ctx).approved is True
-    assert not any("Recorded test run" in line or GATE_PREFIX in line for line in ctx.logs)
+    assert not any(GATE_PREFIX in line for line in ctx.logs)

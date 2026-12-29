@@ -8,16 +8,22 @@ from pathlib import Path
 from typing import Any, Literal
 
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.github.ci_wait import is_pending_only
 from sandbox_executor.flow.review.acceptance_gate import _acceptance_criteria_of
+from sandbox_executor.flow.review.background_code_state import same_code_state
 from sandbox_executor.flow.review.background_verdict import _PASSED_WITH_FLAKY
+from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_REVIEW_LOCAL, TEST_SOURCE_STAGE_3
+from sandbox_executor.flow.review.local_test_excerpt import _LOCAL_TEST_EXCERPT_KEY
+from sandbox_executor.flow.test_evidence import _effective_exit_code
 from sandbox_executor.ledger.fragments import iter_fragment_files
 from sandbox_executor.plan_ev_calibration import EXECUTIONS_LEDGER_REL
 from sandbox_executor.ref_names import execution_id_of
 
 _LOCAL_TESTS_CHECK = "local_tests"
 _TEST_RUN_EVENT = "test_run"
-_BACKGROUND_RUN = "background"
-_SUMMARY_RUN_KEYS = frozenset({"test_source", "tests_failed"})
+_PASSED_RUN_OUTCOME = "success"
+_ROW_FAILURE_KEYS = ("test_exit_code", "tests_failed", "tests_errored")
+_MEASURED_SOURCES = frozenset({TEST_SOURCE_STAGE_3, TEST_SOURCE_REVIEW_LOCAL})
 
 
 @dataclass(frozen=True)
@@ -27,18 +33,35 @@ class RecordedTestRun:
     head: str
 
 
-def _local_test_check_failed(ci_status: Mapping[str, Any]) -> bool:
+def _status_states_a_failure(ci_green: bool | None, ci_status: Mapping[str, Any]) -> bool:
+    # why: the CI rule turns a status without a failed check red only for the flow's own test verdict.
+    if ci_green is False and (ci_status.get("all_passed") is True or is_pending_only(dict(ci_status))):
+        return True
     checks = [check for check in ci_status.get("checks") or [] if isinstance(check, Mapping)]
     return any(check.get("name") == _LOCAL_TESTS_CHECK and check.get("bucket") == "fail" for check in checks)
 
 
-def recorded_test_run(head: str, ci_green: bool | None, ci_status: Mapping[str, Any]) -> RecordedTestRun:
+def _evidence_states_a_failure(source: str, ci_status: Mapping[str, Any], stage_3_exit_code: int) -> bool:
+    # why: the other sources take the head as passed, and counts they carry belong to an earlier local run.
+    if source not in _MEASURED_SOURCES or ci_status.get("pre_existing_test_failures"):
+        return False
+    if source == TEST_SOURCE_STAGE_3 and stage_3_exit_code != 0:
+        return True
+    counts = ci_status.get("test_counts")
+    failures = isinstance(counts, Mapping) and bool(counts.get("failed") or counts.get("errored"))
+    # why: the test gate attaches an excerpt only to a failed run, also when that run counted no failed test.
+    return failures or bool(ci_status.get(_LOCAL_TEST_EXCERPT_KEY))
+
+
+def recorded_test_run(
+    head: str, ci_green: bool | None, ci_status: Mapping[str, Any], stage_3_exit_code: int = 0
+) -> RecordedTestRun:
     source = str(ci_status.get("test_source") or "")
     if not source or not head or ci_status.get("test_head_sha") != head:
         return RecordedTestRun("unmeasured", source, head)
-    # why: the CI rule turns a status whose checks all passed red only for the flow's own test verdict.
-    red_by_test_verdict = ci_green is False and ci_status.get("all_passed") is True
-    if red_by_test_verdict or _local_test_check_failed(ci_status):
+    if _status_states_a_failure(ci_green, ci_status) or _evidence_states_a_failure(
+        source, ci_status, stage_3_exit_code
+    ):
         return RecordedTestRun("failed", source, head)
     return RecordedTestRun("passed" if ci_green is True else "unmeasured", source, head)
 
@@ -68,12 +91,18 @@ def _numbered_ledger_rows(worktree: str) -> Iterator[tuple[str, int, dict[str, A
 
 
 def _records_a_failed_run(row: Mapping[str, Any]) -> bool:
-    if row.get("event_type") == _TEST_RUN_EVENT:
-        return True
-    if row.get("test_measurement") != _BACKGROUND_RUN and not row.keys() >= _SUMMARY_RUN_KEYS:
-        return False
     # why: a blocker must never name the row of a run that passed as the record of the failed run.
-    return row.get("test_exit_code") != 0 and row.get("test_outcome") != _PASSED_WITH_FLAKY
+    if row.get("event_type") == _TEST_RUN_EVENT:
+        return row.get("outcome") != _PASSED_RUN_OUTCOME
+    return row.get("test_outcome") != _PASSED_WITH_FLAKY and any(row.get(key) for key in _ROW_FAILURE_KEYS)
+
+
+def _records_the_judged_run(row: Mapping[str, Any], worktree: str, head: str, source: str) -> bool:
+    if source == TEST_SOURCE_STAGE_3:
+        # why: Stage 3 writes its rows before the commit that holds them, so no Stage 3 row names the judged head.
+        return TEST_SOURCE_STAGE_3 in (row.get("test_source"), row.get("stage"))
+    # why: the test gate carries a result to a later head that changed only bookkeeping files.
+    return same_code_state(worktree, str(row.get("head_sha") or ""), head)
 
 
 def _failure_row_ids(ci_status: Mapping[str, Any]) -> list[str]:
@@ -83,17 +112,25 @@ def _failure_row_ids(ci_status: Mapping[str, Any]) -> list[str]:
 
 
 def recorded_run_location(context: FlowContext, head: str, ci_status: Mapping[str, Any]) -> tuple[str, int] | None:
+    worktree, source = context.target_worktree, str(ci_status.get("test_source") or "")
     failure_row_ids = _failure_row_ids(ci_status)
     execution_id = execution_id_of(context.execution_branch or "")
     listed: tuple[str, int] | None = None
-    of_this_head: tuple[str, int] | None = None
-    for ledger_rel, number, row in _numbered_ledger_rows(context.target_worktree):
+    of_this_run: tuple[str, int] | None = None
+    for ledger_rel, number, row in _numbered_ledger_rows(worktree):
+        if not _records_a_failed_run(row):
+            continue
         if row.get("action_id") in failure_row_ids:
             listed = (ledger_rel, number)
         own_row = bool(execution_id) and row.get("execution_id") == execution_id
-        if own_row and row.get("head_sha") == head and _records_a_failed_run(row):
-            of_this_head = (ledger_rel, number)
-    return listed or of_this_head
+        if own_row and _records_the_judged_run(row, worktree, head, source):
+            of_this_run = (ledger_rel, number)
+    return listed or of_this_run
+
+
+def _stage_3_exit_code(context: FlowContext) -> int:
+    execute = context.stage_results.get("execute")
+    return _effective_exit_code(execute.payload) if execute and execute.payload else 0
 
 
 def recorded_test_blockers(
@@ -101,15 +138,13 @@ def recorded_test_blockers(
 ) -> tuple[str, ...]:
     if not _acceptance_criteria_of(context):
         return ()
-    run = recorded_test_run(head, ci_green, ci_status)
+    run = recorded_test_run(head, ci_green, ci_status, _stage_3_exit_code(context))
     if run.state != "failed":
         return ()
+    failed = f"recorded test run of {head[:9]} failed ({run.test_source})"
     location = recorded_run_location(context, head, ci_status)
     if location is None:
-        context.log(
-            f"[Review Loop] Recorded test run of {head[:9]} failed, but no row of the executions ledger records it; "
-            "the CI state decides."
-        )
-        return ()
+        # why: a red run blocks also without its row, so the blocker names the ledger in which the row is missing.
+        return (f"{EXECUTIONS_LEDGER_REL}:1: {failed}, but no row of the executions ledger records it",)
     ledger_rel, number = location
-    return (f"{ledger_rel}:{number}: recorded test run of {head[:9]} failed ({run.test_source})",)
+    return (f"{ledger_rel}:{number}: {failed}",)

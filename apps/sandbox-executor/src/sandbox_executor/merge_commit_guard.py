@@ -73,7 +73,7 @@ def _answer(git: GitCommand, args: list[str]) -> str | None:
     return answer if process.returncode == 0 and answer else None
 
 
-def _parents(git: GitCommand, commit: str) -> list[str] | None:
+def _parents(git: GitCommand, commit: str) -> Sequence[str] | None:
     listed = git(["rev-list", "--parents", "-n", "1", commit])
     return (listed.stdout or "").split()[1:] if listed.returncode == 0 else None
 

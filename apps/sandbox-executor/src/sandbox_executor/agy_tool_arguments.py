@@ -6,8 +6,6 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, TypeGuard
 
-from sandbox_executor.redaction import redact_command_args
-
 COMMAND_KEYS = ("command", "cmd", "CommandLine", "command_line")
 FILE_KEYS = ("path", "Path", "file_path", "target_file", "TargetFile", "AbsolutePath", "filename")
 _FILE_COLLECTIONS = ("files", "paths", "changes")
@@ -182,15 +180,15 @@ def extract_tool_files(raw: Mapping[str, Any], extra: Mapping[str, Any] | None =
 
 
 def extract_argument_keys(raw: Mapping[str, Any]) -> list[str]:
-    # why: only key names are collected so unreadable steps expose the unknown spelling without ever leaking values.
+    # why: only key names are collected so unreadable steps expose the unknown spelling without its value; a caller
+    # why: chooses the names, so they can hold a credential and must be redacted before they are recorded.
     keys: set[str] = set()
     envelopes = _envelopes_of(raw)
     for container in (*_containers_of(raw), *(c for env in envelopes for c in _containers_of(env))):
         keys.update(key for key in container if isinstance(key, str))
     for source in (raw, *envelopes):
         keys.update(key for key in source if isinstance(key, str) and key not in _METADATA_KEYS)
-    # why: a caller chooses the key names, so a name can itself hold a token or an assignment.
-    return sorted({redact_command_args([key])[0] for key in keys})
+    return sorted(keys)
 
 
 def agy_step_key(step: Mapping[str, Any], fallback: int) -> str:
@@ -222,20 +220,25 @@ def _merged_kind(
 
 
 # why: a later update of one step must not hide a command an earlier update reported, so only a repeat of its commands
-# why: or an update without arguments of its own continues the earlier call.
+# why: or an update without arguments of its own continues the earlier call. A call without a command may be an unread
+# why: one, so an update of another tool never replaces it; only a call that named no tool can still get its name.
 def _continues_call(previous: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
-    if set(call_commands(previous)) <= set(call_commands(current)):
-        return True
-    return current["tool"] in ("", previous["tool"]) and not current["_carries_arguments"]
+    same_tool = current["tool"] in ("", previous["tool"])
+    if commands := call_commands(previous):
+        return set(commands) <= set(call_commands(current)) or (same_tool and not current["_carries_arguments"])
+    both_carry = previous["_carries_arguments"] and current["_carries_arguments"]
+    return same_tool or (not previous["tool"] and not both_carry)
 
 
 def add_step_tool_call(
     calls: list[dict[str, Any]], current: dict[str, Any], classify_kind: Callable[[str, Sequence[str]], str]
 ) -> None:
-    if calls and _continues_call(calls[-1], current):
-        calls[-1] = merge_step_tool_call(calls[-1], current, classify_kind)
-    else:
+    # why: the closing update of a tool can come after an update of another tool in the same step.
+    at = next((at for at in reversed(range(len(calls))) if _continues_call(calls[at], current)), None)
+    if at is None:
         calls.append(current)
+    else:
+        calls[at] = merge_step_tool_call(calls[at], current, classify_kind)
 
 
 def merge_step_tool_call(
@@ -249,6 +252,7 @@ def merge_step_tool_call(
         merged.update({key: previous[key] for key in ("command", "further_commands") if key in previous})
     merged["files"] = current["files"] or list(previous.get("files") or ())
     merged["argument_keys"] = sorted({*(previous.get("argument_keys") or ()), *(current.get("argument_keys") or ())})
+    merged["_carries_arguments"] = bool(previous.get("_carries_arguments") or current.get("_carries_arguments"))
     _retain_measured_metrics(previous, current, merged)
     merged["kind"] = _merged_kind(previous, current, merged, classify_kind)
     return merged

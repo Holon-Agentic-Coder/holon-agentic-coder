@@ -207,12 +207,14 @@ def test_a_masked_header_keeps_the_closing_quote_of_its_script() -> None:
 )
 def test_a_key_name_that_carries_a_credential_never_reaches_the_written_row(run: Runner, tmp_path: Path) -> None:
     token, value = f"ghp_{_random_text('key name')}", _random_text("assignment")
-    event = run(command=HARMLESS, api_key="x", **{token: "x", f"API_KEY={value}": "x"})
+    names = (token, f"API_KEY={value}", f"curl --token {value} url", f"--api-key '{value} b'")
+    event = run(command=HARMLESS, api_key="x", **dict.fromkeys(names, "x"))
     record_turn_observability(TurnConfig(cwd=str(tmp_path)), TurnResult(0), json.dumps(event), "2026-12-25T00:00:00Z")
     written = default_observability_log_path(tmp_path).read_text(encoding="utf-8")
     assert token not in written and value not in written
     (call,) = json.loads(written)["tool_calls"]
-    assert call["argument_keys"] == sorted([REDACTION_MARKER, f"API_KEY={REDACTION_MARKER}", "api_key", "command"])
+    masked = [name.format(REDACTION_MARKER) for name in ("{}", "API_KEY={}", "curl --token {} url", "--api-key {}")]
+    assert call["argument_keys"] == sorted([*masked, "api_key", "command"])
 
 
 def test_a_call_with_one_command_keeps_the_known_row_shape() -> None:

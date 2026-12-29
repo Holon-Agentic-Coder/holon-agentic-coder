@@ -15,7 +15,7 @@ from sandbox_executor.agy_event_shapes import collect_agy_event_shapes
 from sandbox_executor.flow_observability_summary import NOT_MEASURED, TOKEN_FIELDS, _as_float, _as_int, _map
 from sandbox_executor.flow_observability_summary import summarise_flow_observability as summarise_flow_observability
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
-from sandbox_executor.turn_streams import TOOL_CALL_ROW, tool_call_fields, tool_fields
+from sandbox_executor.turn_streams import TOOL_CALL_ROW, recorded_command, tool_call_fields, tool_fields
 
 DEFAULT_LOG_RELPATH = Path(".holon") / "observability" / "turns.jsonl"
 TOOL_KINDS, TEST_SCOPES = ("read", "search", "edit", "shell", "test_run"), ("targeted", "full_suite")
@@ -173,7 +173,7 @@ def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = No
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
         **fields,
         "files": _agy_args.extract_tool_files(raw, extra),
-        "argument_keys": _agy_args.extract_argument_keys(raw),
+        "argument_keys": sorted(set(map(recorded_command, _agy_args.extract_argument_keys(raw)))),
         "_lines": _lines_changed(comb),
         "_passed": _passed(comb),
         "_carries_arguments": _agy_args.carries_arguments(raw),

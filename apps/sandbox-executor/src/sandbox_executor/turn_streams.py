@@ -210,7 +210,8 @@ def tool_call_fields(raw: Mapping[str, Any], commands: Sequence[str | list[str]]
     )
     event_type = raw.get("type")
     tool = named or ("" if event_type in _EVENT_TYPES else event_type) or ""
-    first, *further = dict.fromkeys(map(recorded_command, commands)) or ("",)
+    # why: a line continuation alone is recorded as blank text, and as the first command it would hide the further ones.
+    first, *further = dict.fromkeys(filter(str.strip, map(recorded_command, commands))) or ("",)
     return {"tool": str(tool), "command": first, **({"further_commands": further} if further else {})}
 
 

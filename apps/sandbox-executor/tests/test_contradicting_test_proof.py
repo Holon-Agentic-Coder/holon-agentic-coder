@@ -43,6 +43,36 @@ def test_key():
     marker.touch()
     assert KEY == "name" or seen
 """
+READS_THE_NAME_IN_A_FIXTURE = """\
+import pytest
+
+from src.store import KEY
+
+
+@pytest.fixture
+def row():
+    {before}
+    yield {{KEY: "first"}}
+    {after}
+
+
+def test_key(row):
+    assert row
+
+
+def test_other():
+    assert {other}
+"""
+ENDS_THE_RUN = """\
+import pytest
+
+from src.store import KEY
+
+
+def test_key():
+    if KEY != "name":
+        {end}
+"""
 
 
 MakeBranch = Callable[..., Path]
@@ -137,6 +167,47 @@ def test_a_test_that_passes_when_it_runs_again_with_the_branch_is_not_proven(
     marker.touch()
 
     assert _proof_after(repo, _failed(CONTRADICTING)) is None
+
+
+@pytest.mark.parametrize(
+    "on_main",
+    [
+        READS_THE_NAME_IN_A_FIXTURE.format(before='{"name": 1}[KEY]', after="pass", other=True),
+        READS_THE_NAME_IN_A_FIXTURE.format(before="pass", after='{"name": 1}[KEY]', other=True),
+        READS_THE_NAME_IN_A_FIXTURE.format(before='{"name": 1}[KEY]', after="pass", other='KEY == "name"'),
+        'from src.store import KEY\n\nROW = {"name": 1}[KEY]\n\n\ndef test_key():\n    assert ROW\n',
+    ],
+    ids=["set-up", "teardown", "mixed", "module-body"],
+)
+def test_a_test_that_errors_with_the_branch_is_proven(on_main: str, make_branch: MakeBranch) -> None:
+    proof = _proof_after(make_branch({CONTRADICTING: on_main}), _failed(CONTRADICTING))
+
+    assert proof is not None and proof["files"] == [CONTRADICTING]
+
+
+@pytest.mark.parametrize("failed", [CONTRADICTING, f"{CONTRADICTING}::test_key"])
+def test_a_test_that_imports_a_name_the_branch_removed_is_proven(failed: str, make_branch: MakeBranch) -> None:
+    repo = make_branch({CONTRADICTING: READS_THE_NAME}, {STORE: 'TITLE_KEY = "title"\n'})
+
+    proof = _proof_after(repo, [failed])
+
+    assert proof is not None and proof["files"] == [CONTRADICTING]
+
+
+@pytest.mark.parametrize(
+    "on_main",
+    [
+        *(
+            ENDS_THE_RUN.format(end=end)
+            for end in ("raise KeyboardInterrupt", 'pytest.exit("no rows", returncode=1)', 'pytest.skip("no rows")')
+        ),
+        f'{READS_THE_NAME}\n\nif KEY != "name":\n    raise KeyboardInterrupt\n',
+        f'{READS_THE_NAME}\n\nif KEY != "name":\n    del test_key\n',
+    ],
+    ids=["interrupt", "exit", "skip", "interrupt-on-import", "no-test-left"],
+)
+def test_a_run_that_does_not_finish_with_the_branch_is_not_proven(on_main: str, make_branch: MakeBranch) -> None:
+    assert _proof_after(make_branch({CONTRADICTING: on_main}), _failed(CONTRADICTING)) is None
 
 
 def test_a_missing_merge_base_proves_nothing(make_branch: MakeBranch, monkeypatch: pytest.MonkeyPatch) -> None:

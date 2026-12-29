@@ -9,9 +9,10 @@ from typing import Any
 from sandbox_executor.entrypoint.executor.impacted_tests import resolve_impacted_tests
 from sandbox_executor.entrypoint.targeted_test_mode import UNIT_TEST_MARKER_SELECTION as UNIT_TEST_MARKER_SELECTION
 from sandbox_executor.entrypoint.targeted_test_mode import select_targeted_tests, targeted_impacted_command
-from sandbox_executor.entrypoint.widened_test_guard import widened_test_prompt_section
+from sandbox_executor.entrypoint.widened_test_guard import widened_test_files
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
+from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_REASON
 from sandbox_executor.plan_artifact_format import own_plan_artifacts_for_branch
 from sandbox_executor.review_intent_section import intent_section_at_head, place_intent_section
 from sandbox_executor.review_report import (
@@ -146,6 +147,27 @@ def _touch_set_prompt_section(touch_set: Any, head_branch: str = "") -> str:
     )
 
 
+def _widened_test_prompt_section(repo_dir: str, head_branch: str) -> str:
+    guarded = widened_test_files(repo_dir, head_branch)
+    if not guarded:
+        return ""
+    listed = "\n".join(f"- `{path}`" for path in guarded)
+    return (
+        "\n## Tests From Main You May Repair\n"
+        f"The engine added these files to the Touch Set for one reason: {CONTRADICTING_TEST_REASON}.\n"
+        f"{listed}\n"
+        "Repair only their set-up, so the same checks hold for this change: fixtures, input data, imports and helper "
+        "arguments. The pre-commit guard compares each file with main and refuses the whole commit when a repair "
+        "removes or changes an `assert`, `raises`, `warns` or `assert...` call or the condition or loop around it; "
+        "removes, renames or redefines a test function or class; removes a call of a helper that checks, or redefines "
+        "that helper; changes a `parametrize` list, a decorator of a test or a function in the file that supplies the "
+        "cases; changes a constant of the module or test class that a check reads, a literal expected value, or how "
+        "many rows a checked loop goes over; adds `skip`, `skipif`, `xfail`, `importorskip` or an early `return`, or "
+        "changes the condition of one; or deletes or renames the file. If a check itself is wrong for this change, "
+        "leave the file alone and record the finding as `open` with that check in its `evidence`.\n"
+    )
+
+
 def _impacted_test_prompt_line(repo_dir: str, candidate_paths: Sequence[str]) -> str:
     if not repo_dir or not os.path.isdir(repo_dir):
         return ""
@@ -249,7 +271,7 @@ def _build_resolver_prompt(
         "in the working tree so the harness can verify, attach review trailers, commit, and push. "
         f"Write the JSON list of dispositions to `{dispositions_path}` "
         "with keys `id`, `disposition`, `rejection_reason` and `evidence`.\n"
-        f"{touch_section}{widened_test_prompt_section(repo_dir, head_branch)}\n"
+        f"{touch_section}{_widened_test_prompt_section(repo_dir, head_branch)}\n"
         f"```json\n{json.dumps(serialized, indent=2)}\n```\n"
     )
     section = intent_section_at_head(repo_dir, head_branch)

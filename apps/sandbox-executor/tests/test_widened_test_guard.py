@@ -118,6 +118,137 @@ class TestMissing:
         reader(1)
         reader.assert_called_once_with(1)
 """
+SCOPES = """\
+import contextlib
+
+import pytest
+
+from src.store import Store, title_of
+
+LOADED = ["short", "long"]
+
+
+def _letters():
+    return ["a", "b"]
+
+
+def _pairs():
+    return _letters()
+
+
+def _sizes():
+    return [1, 2]
+
+
+def _rows():
+    return [{"name": "a"}, {"name": "b"}]
+
+
+def _each_row():
+    for name in ("a", "b"):
+        yield {"name": name}
+
+
+BUILT = _sizes()
+
+
+@pytest.fixture(params=_letters())
+def letter(request):
+    return request.param
+
+
+@pytest.mark.parametrize("pair", _pairs())
+def test_pairs(pair):
+    assert title_of({"name": pair}) == pair
+
+
+@pytest.mark.parametrize("size", BUILT)
+def test_sizes(size):
+    assert title_of({"name": size}) == size
+
+
+def test_local_rows():
+    store = Store()
+    rows = [{"name": "a"}, {"name": "b"}]
+    for row in rows:
+        assert title_of(row)
+    others = list(LOADED)
+    assert all(title_of({"name": other}) for other in others)
+
+
+def test_filled_rows():
+    filled = []
+    for name in ["a", "b", "c"]:
+        filled.append({"name": name})
+    for row in filled:
+        assert title_of(row)
+
+
+def test_supplied_rows():
+    for row in _rows():
+        assert title_of(row)
+    for row in _each_row():
+        assert title_of(row)
+
+
+def test_expected():
+    row = {"name": "a"}
+    expected = "a"
+    found = title_of(row)
+    assert found == expected
+
+
+def test_flag():
+    old = False
+    if old:
+        pytest.skip("old rows")
+    with contextlib.suppress(KeyError):
+        assert title_of({"name": "a"})
+
+
+class RowCases:
+    KEPT = ["kept"]
+
+
+class TestScopes(RowCases):
+    CASES = ["a", "b"]
+    WANTED = "wanted"
+    LIMIT = 3
+    NAMES = ["c", "d"]
+    TITLES = ["e", "f"]
+    UNREAD = {"name": "a"}
+
+    def setup_method(self):
+        self.rows = [{"name": "a"}]
+        self.row = {"name": "wanted"}
+
+    @staticmethod
+    def _more():
+        return ["g"]
+
+    @pytest.mark.parametrize("case", CASES)
+    def test_cases(self, case):
+        assert title_of({"name": case}) == case
+
+    def test_wanted(self):
+        assert title_of(self.row) == self.WANTED
+
+    @classmethod
+    def test_limit(cls):
+        assert len(title_of({"name": "abc"})) == cls.LIMIT
+
+    def test_names(self):
+        for name in self.NAMES:
+            assert title_of({"name": name})
+        for title in TestScopes.TITLES:
+            assert title_of({"name": title})
+        for kept in self.KEPT:
+            assert title_of({"name": kept})
+        for row in self.rows:
+            assert title_of(row)
+        for more in self._more():
+            assert title_of({"name": more})
+"""
 
 Repair = tuple[str, str]
 
@@ -254,12 +385,70 @@ ACCEPTED: dict[str, Repair] = {
     ),
     "formatting-of-a-check": (_FIRST_CHECK, "    assert (title_of(row)\n            == FIRST)  # same check\n"),
 }
+_LOCAL_ROWS = 'rows = [{"name": "a"}, {"name": "b"}]'
+REFUSED_IN_A_SCOPE: dict[str, tuple[Repair, str]] = {
+    "suppressed-error-changed": (("suppress(KeyError)", "suppress(AssertionError)"), CHECK_RULE),
+    "suppressed-error-added": (("suppress(KeyError)", "suppress(KeyError, AssertionError)"), CHECK_RULE),
+    "class-cases-of-a-parametrize": (('CASES = ["a", "b"]', 'CASES = ["a"]'), CONSTANT_RULE),
+    "class-value-read-through-self": (('WANTED = "wanted"', 'WANTED = "title"'), CONSTANT_RULE),
+    "class-value-read-through-cls": (("LIMIT = 3", "LIMIT = 4"), CONSTANT_RULE),
+    "class-value-read-through-its-class": (('TITLES = ["e", "f"]', "TITLES = []"), CONSTANT_RULE),
+    "class-list-of-a-loop": (('NAMES = ["c", "d"]', "NAMES = []"), CONSTANT_RULE),
+    "class-list-of-a-base-class": (('KEPT = ["kept"]', "KEPT = []"), CONSTANT_RULE),
+    "class-list-replaced-in-set-up": (
+        ("        self.row = ", "        self.NAMES = []\n        self.row = "),
+        CONSTANT_RULE,
+    ),
+    "class-value-replaced-in-set-up": (
+        ("        self.row = ", '        self.WANTED = "title"\n        self.row = '),
+        CONSTANT_RULE,
+    ),
+    "class-list-replaced-from-the-module": (
+        ("class TestScopes(RowCases):", "RowCases.KEPT = []\n\n\nclass TestScopes(RowCases):"),
+        CONSTANT_RULE,
+    ),
+    "instance-list-of-a-loop": (('self.rows = [{"name": "a"}]', "self.rows = []"), CONSTANT_RULE),
+    "method-that-supplies-a-loop": (('return ["g"]', "return []"), CONSTANT_RULE),
+    "function-that-supplies-cases": (('    return ["a", "b"]', '    return ["a"]'), CONSTANT_RULE),
+    "function-between-the-cases-and-the-test": (("    return _letters()", "    return _letters()[:1]"), CONSTANT_RULE),
+    "function-that-supplies-a-constant-list": (("    return [1, 2]", "    return [1]"), CONSTANT_RULE),
+    "function-that-supplies-a-loop": (('    return [{"name": "a"}, {"name": "b"}]', "    return []"), CONSTANT_RULE),
+    "generator-that-supplies-a-loop": (
+        ('    for name in ("a", "b"):\n        yield', "    for name in ():\n        yield"),
+        CONSTANT_RULE,
+    ),
+    "local-list-emptied": ((_LOCAL_ROWS, "rows = []"), CONSTANT_RULE),
+    "local-list-cleared": ((_LOCAL_ROWS, f"{_LOCAL_ROWS}\n    rows.clear()"), CONSTANT_RULE),
+    "local-list-sliced-away": ((_LOCAL_ROWS, f"{_LOCAL_ROWS}\n    rows[:] = []"), CONSTANT_RULE),
+    "local-list-replaced": ((_LOCAL_ROWS, f"{_LOCAL_ROWS}\n    rows = []"), CONSTANT_RULE),
+    "local-list-of-a-comprehension-emptied": (("others = list(LOADED)", "others = []"), CONSTANT_RULE),
+    "loop-that-fills-a-local-list": (('["a", "b", "c"]', "[]"), CONSTANT_RULE),
+    "constant-behind-a-local-list": (('LOADED = ["short", "long"]', "LOADED = []"), CONSTANT_RULE),
+    "constant-hidden-by-a-local-list": (("    others = ", "    LOADED = []\n    others = "), CONSTANT_RULE),
+    "local-expected-value": (('expected = "a"', 'expected = "b"'), CONSTANT_RULE),
+    "local-result-no-longer-computed": (("found = title_of(row)", 'found = "a"'), CONSTANT_RULE),
+    "local-flag-of-a-skip": (("old = False", "old = True"), CONSTANT_RULE),
+}
+ACCEPTED_IN_A_SCOPE: dict[str, Repair] = {
+    "local-row-data": (_LOCAL_ROWS, 'rows = [{"title": "a"}, {"title": "b"}]'),
+    "filled-row-data": ('filled.append({"name": name})', 'filled.append({"title": name})'),
+    "supplied-row-data": ('return [{"name": "a"}, {"name": "b"}]', 'return [{"title": "a"}, {"title": "b"}]'),
+    "yielded-row-data": ('yield {"name": name}', 'yield {"title": name}'),
+    "local-set-up-object": ("store = Store()", 'store = Store("title")'),
+    "row-behind-an-expected-value": ('    row = {"name": "a"}', '    row = {"title": "a"}'),
+    "argument-of-the-measured-call": ("found = title_of(row)", 'found = title_of({"title": "a"})'),
+    "instance-row-data": ('self.row = {"name": "wanted"}', 'self.row = {"title": "wanted"}'),
+    "instance-list-data": ('self.rows = [{"name": "a"}]', 'self.rows = [{"title": "a"}]'),
+    "class-data-no-check-reads": ('UNREAD = {"name": "a"}', 'UNREAD = {"title": "a"}'),
+    "class-data-added": ("    LIMIT = 3\n", '    LIMIT = 3\n    EXTRA = {"title": "a"}\n'),
+    "set-up-line-in-a-method": ("        self.row = ", "        self.store = Store()\n        self.row = "),
+}
 
 
-def _repaired(repair: Repair) -> str:
+def _repaired(repair: Repair, on_main: str = ROWS) -> str:
     old, new = repair
-    assert old in ROWS
-    return ROWS.replace(old, new, 1) if old else ROWS
+    assert old in on_main
+    return on_main.replace(old, new, 1) if old else on_main
 
 
 @pytest.mark.parametrize(("repair", "rule"), REFUSED.values(), ids=REFUSED)
@@ -272,6 +461,18 @@ def test_a_weaker_form_breaks_its_rule(repair: Repair, rule: str) -> None:
 @pytest.mark.parametrize("repair", ACCEPTED.values(), ids=ACCEPTED)
 def test_a_set_up_repair_breaks_no_rule(repair: Repair) -> None:
     assert weakenings(ast.parse(ROWS), ast.parse(_repaired(repair))) == []
+
+
+@pytest.mark.parametrize(("repair", "rule"), REFUSED_IN_A_SCOPE.values(), ids=REFUSED_IN_A_SCOPE)
+def test_a_weaker_value_in_any_scope_breaks_its_rule(repair: Repair, rule: str) -> None:
+    found = weakenings(ast.parse(SCOPES), ast.parse(_repaired(repair, SCOPES)))
+
+    assert {weakening.rule for weakening in found} == {rule}
+
+
+@pytest.mark.parametrize("repair", ACCEPTED_IN_A_SCOPE.values(), ids=ACCEPTED_IN_A_SCOPE)
+def test_a_set_up_repair_in_any_scope_breaks_no_rule(repair: Repair) -> None:
+    assert weakenings(ast.parse(SCOPES), ast.parse(_repaired(repair, SCOPES))) == []
 
 
 def _plan_row(*widened: str, reason: str = CONTRADICTING_TEST_REASON) -> dict[str, Any]:

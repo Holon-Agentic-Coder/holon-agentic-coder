@@ -14,7 +14,7 @@ from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.flow import FlowContext, in_flight, run_review_loop, serialize_open
 from sandbox_executor.flow.github import merge
 from sandbox_executor.flow.in_flight import AdmissionUnavailable, InFlightFlow
-from sandbox_executor.flow.review import out_of_touch_set_rounds
+from sandbox_executor.flow.review import handed_on_patch, out_of_touch_set_rounds
 from sandbox_executor.flow.review.contradicting_test_widening import _pre_resolver_refusal, _recorded_files
 from sandbox_executor.flow.review.resolver import ResolverInput, ResolverOutcome, _dispatch_review_resolver
 from sandbox_executor.out_of_touch_set_evidence import (
@@ -262,6 +262,18 @@ def test_the_second_pass_gets_the_edits_that_the_failed_pass_left(work: Path, mo
     assert STORE_RESOLVED.splitlines()[1] in handed_on[0]
     assert "saved_resolver_fix" not in ctx.review_state
     assert not handover_waits(str(work))
+
+
+def test_a_landed_pass_drops_the_saved_edits_that_could_not_be_handed_on(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(handed_on_patch, "write_handover", lambda *_args: False)
+
+    res, ctx, resolver = _run_loop(work, monkeypatch, [LEAVES_THE_TEST, REPAIRS_THE_TEST])
+
+    assert res["resolver_error"] is None and "Saved fix" not in resolver.prompts[1][0]
+    assert any("could not be handed to the next resolver pass" in line for line in ctx.logs)
+    assert "saved_resolver_fix" not in ctx.review_state
 
 
 def _assert_halted(work: Path, run: tuple[dict[str, Any], FlowContext, _ContainerResolver], *named: str) -> None:

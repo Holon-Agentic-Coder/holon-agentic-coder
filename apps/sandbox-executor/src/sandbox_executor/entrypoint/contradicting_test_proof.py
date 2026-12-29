@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import ast
 import contextlib
 import json
 import logging
 import os
 import subprocess
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 
 from sandbox_executor.entrypoint.base_snapshot import RerunResult
 from sandbox_executor.entrypoint.review_loop_commit_status import parse_porcelain_z_paths
@@ -29,7 +31,9 @@ from sandbox_executor.touch_set import TouchSet, out_of_set_files
 logger = logging.getLogger(__name__)
 
 MAX_PROVEN_FILES = 5
-REGULAR_FILE_MODES = ("100644 ", "100755 ")
+_REGULAR_FILE_MODES = ("100644 ", "100755 ")
+_TESTS_FAILED = 1
+_RUN_INTERRUPTED = 2
 
 
 def remove_contradicting_test_proof(repo_dir: str) -> None:
@@ -37,12 +41,49 @@ def remove_contradicting_test_proof(repo_dir: str) -> None:
         os.remove(os.path.join(repo_dir, CONTRADICTING_TEST_PROOF_FILE))
 
 
+class UncheckableTestError(Exception):
+    pass
+
+
+def source_on_main(repo_dir: str, merge_base: str, path: str) -> str | None:
+    listed = run_git(["ls-tree", merge_base, "--", path], cwd=repo_dir, check=False)
+    if listed.returncode != 0:
+        raise UncheckableTestError("the file on main cannot be read")
+    if not listed.stdout.strip():
+        return None
+    shown = run_git(["show", f"{merge_base}:{path}"], cwd=repo_dir, check=False)
+    if shown.returncode != 0 or not listed.stdout.startswith(_REGULAR_FILE_MODES):
+        raise UncheckableTestError("the file on main cannot be read")
+    return shown.stdout
+
+
+def repaired_source(repo_dir: str, path: str) -> str:
+    root = Path(repo_dir).resolve()
+    target = root / path
+    if not os.path.lexists(target):
+        raise UncheckableTestError("the file is deleted or renamed")
+    if target.resolve() != target or not target.is_file():
+        raise UncheckableTestError("the file is no longer a regular file")
+    try:
+        return target.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise UncheckableTestError("the file cannot be read") from exc
+
+
+def parsed_test(source: str) -> ast.Module:
+    try:
+        return ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        raise UncheckableTestError("the file cannot be parsed") from exc
+
+
 def _named_files(
     repo_dir: str, touch_set: TouchSet, dispositions: Iterable[FindingDisposition], failed_tests: Iterable[str]
 ) -> list[str]:
     request = collect_requests(dispositions)
     status = run_git(["status", "--porcelain", "-z", "--untracked-files=all"], cwd=repo_dir, check=False)
-    named = [*(file_of_test_node(test) or "" for test in failed_tests), *(request.paths if request else ())]
+    # why: a file that cannot be imported is reported by its path alone, without the id of a test.
+    named = [*(file_of_test_node(test) or test for test in failed_tests), *(request.paths if request else ())]
     refused = out_of_set_files(touch_set, [*named, *parse_porcelain_z_paths(status.stdout or "")])
     return [path for path in dict.fromkeys(refused) if is_test_file_path(path)]
 
@@ -50,7 +91,7 @@ def _named_files(
 def _regular_file_at(repo_dir: str, commit: str, path: str) -> str:
     listed = run_git(["ls-tree", commit, "--", path], cwd=repo_dir, check=False)
     entry = listed.stdout.strip() if listed.returncode == 0 else ""
-    return entry if entry.startswith(REGULAR_FILE_MODES) else ""
+    return entry if entry.startswith(_REGULAR_FILE_MODES) else ""
 
 
 def _unchanged_since(repo_dir: str, merge_base: str, path: str) -> bool:
@@ -63,13 +104,23 @@ def _ran_a_test(run: RerunResult) -> bool:
     return records is not None and records.readable and not records.ended_early and records.tests > records.skipped
 
 
+def _cannot_be_collected(run: RerunResult) -> bool:
+    records = run.records
+    if run.exit_code != _RUN_INTERRUPTED or records is None or not records.readable or not records.records:
+        return False
+    return all(record.outcome == "error" and record.phase == "collect" for record in records.records)
+
+
 def _passes_on_main_and_fails_at_head(repo_dir: str, target_branch: str, head_sha: str, path: str) -> bool:
     on_main = BaseSnapshot(repo_dir, target_branch, records=True)((path,))
     if base_check_of(on_main) != "passed" or not _ran_a_test(on_main):
         return False
     # why: the merge base of HEAD and its own commit is that commit, so this measures the committed branch head.
     at_head = BaseSnapshot(repo_dir, head_sha, records=True)((path,))
-    return base_check_of(at_head) == "failed" and _ran_a_test(at_head)
+    if not at_head.ran:
+        return False
+    # why: the file passed on main, so an error in its import, set-up or teardown comes from the branch as well.
+    return _cannot_be_collected(at_head) or (at_head.exit_code == _TESTS_FAILED and _ran_a_test(at_head))
 
 
 def _write_proof(repo_dir: str, iteration: int, head_sha: str, files: Sequence[str]) -> None:

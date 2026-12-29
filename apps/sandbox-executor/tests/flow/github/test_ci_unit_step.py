@@ -3,32 +3,61 @@ from __future__ import annotations
 import json
 import os
 import stat
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
-from sandbox_executor.cli.commands._flow_terminal_gate import GateSeams, TerminalVerdict, _settle_ci
-from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.cli.commands import _flow_terminal_acceptance as acceptance_mod
+from sandbox_executor.cli.commands import _flow_terminal_gate_calibration as gate_calibration
+from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict, evaluate_terminal_gate
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.ci import probe_ci_checks
 from sandbox_executor.flow.github.ci_final_head import FinalHeadSeams, check_final_head_ci
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
-from sandbox_executor.flow.github.ci_unit_step import _UNIT_JOB_NAME, _UNIT_STEP_NAME, _verify_unit_test_step
+from sandbox_executor.flow.github.ci_unit_step import (
+    _UNIT_JOB_NAME,
+    _UNIT_STEP_NAME,
+    _unit_job_rule,
+    _verify_unit_test_step,
+)
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import local_tests
-from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
+from sandbox_executor.flow.review.ci_inspection import CiInspection, CiInspectionInputs, inspect_ci
+from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_RESOLVER_EVIDENCE, _LocalTestOutcome
 
+from tests.cli.acceptance_record_support import judged, recording_judge
+from tests.cli.test_flow_terminal_card_move import _make_context
+from tests.cli.test_flow_terminal_gate import (
+    CALIBRATION_PATH,
+    EXECUTION_BRANCH,
+    FakeClock,
+    FakeGh,
+    _report_recording_the_head,
+    _view_payload,
+)
+from tests.cli.test_flow_terminal_gate import _gate as _faked_gate_seams
+from tests.cli.test_flow_terminal_record import HeadFakeGh
+from tests.cli.test_flow_terminal_record import _gate as _apply_gate
+from tests.flow.test_review_pre_existing_gate import PASSING_CI_REJECTION
 from tests.process_helpers import checked_git
 
 RUN_URL_HEAD = "https://github.com/org/repo/actions/runs/9001/job/1"
 RUN_URL_PREV = "https://github.com/org/repo/actions/runs/8001/job/2"
+ROUTES_FILE_NAME = "gh_routes.json"
+TARGETED = (True, True)
+FULL_SUITE = (False, False)
+MIXED_MODES = [(True, False), (False, True)]
+LINT_PASSED = {"name": "lint", "bucket": "pass", "state": "SUCCESS", "link": RUN_URL_HEAD}
 
 
 def _install_fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, routes: dict[str, Any]) -> Path:
     bin_dir = tmp_path / "fake-gh-bin"
     bin_dir.mkdir(exist_ok=True)
-    routes_file = tmp_path / "gh_routes.json"
+    routes_file = tmp_path / ROUTES_FILE_NAME
     routes_file.write_text(json.dumps(routes), encoding="utf-8")
     gh_script = bin_dir / "gh"
     gh_script.write_text(
@@ -38,6 +67,8 @@ def _install_fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, routes: di
         "argv = sys.argv[1:]\n"
         "if argv[:2] == ['pr', 'checks']:\n"
         "    resp = routes.get('pr_checks', {'code': 0, 'out': '[]'})\n"
+        "elif argv[:1] == ['pr']:\n"
+        "    resp = routes.get(f'pr_{argv[1]}', {'code': 1, 'out': ''})\n"
         "elif argv[:2] == ['run', 'view']:\n"
         "    resp = routes.get('run_view', {}).get(argv[2], {'code': 1, 'out': ''})\n"
         "elif argv[:1] == ['api']:\n"
@@ -114,47 +145,127 @@ class _EmptyLocalTestGate:
         return None, False
 
 
-def _run_review_inspection(repo: Path, head_sha: str, adapter: GitHubAdapter):
+class _PassedLocalTestGate(_EmptyLocalTestGate):
+    def evidence(self, ci_status: dict[str, Any], *, dry_run: bool = False) -> tuple[float | None, bool]:
+        return 1.0, False
+
+
+@dataclass
+class _GateDoubles:
+    clock: FakeClock = field(default_factory=FakeClock)
+    test_gate: Any = field(default_factory=_EmptyLocalTestGate)
+    registration_timeout: float = 0.0
+    draft: bool = False
+
+
+class _GateOutcomes(NamedTuple):
+    inspection: CiInspection
+    final_head: dict[str, Any]
+    terminal: TerminalVerdict
+
+
+def _flow_context(repo: Path, head_sha: str, targeted: tuple[bool, bool] = TARGETED) -> FlowContext:
+    execute_targeted, review_targeted = targeted
     context = FlowContext(
         target_worktree=str(repo),
         token_reduce=False,
-        targeted_execute_tests=True,
-        targeted_review_tests=True,
+        targeted_execute_tests=execute_targeted,
+        targeted_review_tests=review_targeted,
     )
     context.review_state["decision"] = {"head": head_sha}
+    return context
+
+
+def _run_review_inspection(
+    repo: Path,
+    head_sha: str,
+    adapter: GitHubAdapter,
+    context: FlowContext | None = None,
+    doubles: _GateDoubles | None = None,
+) -> CiInspection:
+    doubles = doubles or _GateDoubles()
     inputs = CiInspectionInputs(
         repo_dir=str(repo),
         review_target="42",
         proxy_env={},
         github=adapter,
-        test_gate=_EmptyLocalTestGate(),
-        ci_policy=CiWaitPolicy(0),
+        test_gate=doubles.test_gate,
+        ci_policy=CiWaitPolicy(0, clock=doubles.clock, sleep=doubles.clock.sleep),
         probe_ci=lambda: probe_ci_checks(str(repo), "42", github=adapter),
         wait_registration=lambda *_a, **_k: None,
         pr_allowed=True,
-        ci_registration_timeout=0,
-        ci_poll_interval=0,
-        clock=lambda: 0.0,
-        sleep=lambda _s: None,
+        ci_registration_timeout=doubles.registration_timeout,
+        ci_poll_interval=15.0,
+        clock=doubles.clock,
+        sleep=doubles.clock.sleep,
     )
-    return inspect_ci(inputs, context)
+    return inspect_ci(inputs, context or _flow_context(repo, head_sha))
 
 
-def _run_final_head(repo: Path, head_sha: str, adapter: GitHubAdapter) -> dict[str, Any]:
-    context = FlowContext(target_worktree=str(repo), token_reduce=False)
+def _run_final_head(
+    repo: Path,
+    head_sha: str,
+    adapter: GitHubAdapter,
+    context: FlowContext | None = None,
+    doubles: _GateDoubles | None = None,
+) -> dict[str, Any]:
+    doubles = doubles or _GateDoubles()
     seams = FinalHeadSeams(
         github=adapter,
+        policy=CiWaitPolicy(0, clock=doubles.clock, sleep=doubles.clock.sleep),
         pushed_head=lambda: head_sha,
         pr_head=lambda: head_sha,
-        registration_timeout=0.0,
+        registration_timeout=doubles.registration_timeout,
     )
-    return check_final_head_ci(context, str(repo), "42", seams=seams)
+    return check_final_head_ci(context or _flow_context(repo, head_sha), str(repo), "42", seams=seams)
 
 
-def _run_terminal_gate_ci(repo: Path, head_sha: str, adapter: GitHubAdapter) -> TerminalVerdict:
-    seams = GateSeams(adapter=adapter, pending_wait_seconds=0.0)
-    observed = TerminalVerdict(pr_number="42", head_sha=head_sha, merge_state="MERGEABLE/CLEAN", calibration=True)
-    return _settle_ci(seams, "42", observed)
+def _answer_pull_request_view(repo: Path, head_sha: str, *, draft: bool) -> None:
+    routes_file = repo.parent / ROUTES_FILE_NAME
+    routes = json.loads(routes_file.read_text(encoding="utf-8"))
+    routes["pr_view"] = {"code": 0, "out": _view_payload(headRefOid=head_sha, isDraft=draft)}
+    routes["pr_diff"] = {"code": 0, "out": f"{CALIBRATION_PATH}\n"}
+    routes_file.write_text(json.dumps(routes), encoding="utf-8")
+
+
+def _run_terminal_gate_ci(
+    repo: Path,
+    head_sha: str,
+    adapter: GitHubAdapter,
+    context: FlowContext | None = None,
+    doubles: _GateDoubles | None = None,
+) -> TerminalVerdict:
+    doubles = doubles or _GateDoubles()
+    _answer_pull_request_view(repo, head_sha, draft=doubles.draft)
+    rule = _unit_job_rule(context or _flow_context(repo, head_sha))
+    seams = replace(_faked_gate_seams(FakeGh(), doubles.clock, wait=0.0), adapter=adapter, unit_job_rule=rule)
+    return evaluate_terminal_gate(seams, EXECUTION_BRANCH, 42)
+
+
+def _run_three_gates(
+    repo: Path, head_sha: str, context: FlowContext, doubles: _GateDoubles | None = None
+) -> _GateOutcomes:
+    adapter = GitHubAdapter(str(repo))
+    return _GateOutcomes(
+        _run_review_inspection(repo, head_sha, adapter, context, doubles),
+        _run_final_head(repo, head_sha, adapter, context, doubles),
+        _run_terminal_gate_ci(repo, head_sha, adapter, context, doubles),
+    )
+
+
+def _assert_no_gate_goes_on(outcomes: _GateOutcomes) -> None:
+    assert outcomes.inspection.ci_green is not True
+    assert outcomes.inspection.ci_status["all_passed"] is False
+    assert outcomes.final_head["state"] != "success"
+    assert outcomes.terminal.ready is False
+    assert outcomes.terminal.awaits_independent_check is False
+
+
+def _assert_every_gate_goes_on(outcomes: _GateOutcomes) -> None:
+    assert outcomes.inspection.tests_not_measured is False
+    assert outcomes.inspection.ci_green is True
+    assert outcomes.final_head["state"] == "success"
+    assert outcomes.terminal.ready is True
 
 
 def test_every_check_skipped_is_not_passed_and_halts_all_gates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -332,10 +443,12 @@ def test_head_without_unit_job_halts_review_when_local_selection_is_empty(
     assert inspection.ci_green is None
 
     final_head = _run_final_head(repo, head, adapter)
-    assert final_head["state"] == "success"
+    assert final_head["state"] == "unknown"
+    assert f"{_UNIT_JOB_NAME} job is absent" in final_head["reason"]
 
     terminal = _run_terminal_gate_ci(repo, head, adapter)
-    assert terminal.ready is True
+    assert terminal.ready is False
+    assert terminal.reason == "checks_not_measured"
 
 
 @pytest.mark.parametrize(
@@ -444,3 +557,168 @@ def test_head_without_unit_job_halts_review_through_real_review_test_gate(
     assert inspection.ci_status["all_passed"] is False
     assert inspection.ci_green is None
     assert measure_calls == []
+
+
+def _unit_check(bucket: str, state: str, name: str = _UNIT_JOB_NAME) -> dict[str, Any]:
+    return {"name": name, "bucket": bucket, "state": state, "link": RUN_URL_HEAD}
+
+
+@pytest.mark.parametrize(
+    "checks",
+    [
+        pytest.param([LINT_PASSED], id="unit-job-missing"),
+        pytest.param([LINT_PASSED, _unit_check("skipping", "SKIPPED")], id="unit-job-skipped"),
+        pytest.param([LINT_PASSED, _unit_check("cancel", "CANCELLED")], id="unit-job-cancelled"),
+        pytest.param([LINT_PASSED, _unit_check("pending", "IN_PROGRESS")], id="unit-job-pending"),
+        pytest.param([LINT_PASSED, _unit_check("pass", "SUCCESS", "unit (macos-latest)")], id="only-macos-unit-passed"),
+        pytest.param(
+            [{**LINT_PASSED, "name": "build"}, {**LINT_PASSED, "name": "deploy"}], id="workflow-has-no-unit-job"
+        ),
+        pytest.param([], id="repository-has-no-checks"),
+    ],
+)
+def test_targeted_flow_without_a_passed_unit_step_goes_on_in_no_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checks: list[dict[str, Any]]
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _install_fake_gh(
+        tmp_path,
+        monkeypatch,
+        {
+            "pr_checks": {"code": 0, "out": json.dumps(checks)},
+            "run_view": {"9001": {"code": 0, "out": _jobs_payload("success")}},
+        },
+    )
+
+    outcomes = _run_three_gates(repo, head, _flow_context(repo, head), _GateDoubles(test_gate=_PassedLocalTestGate()))
+
+    _assert_no_gate_goes_on(outcomes)
+
+
+@pytest.mark.parametrize("targeted", [TARGETED, *MIXED_MODES])
+def test_earlier_bookkeeping_only_head_with_a_passed_unit_step_is_accepted_by_every_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, targeted: tuple[bool, bool]
+) -> None:
+    repo, first, head = _init_repo(tmp_path, "executions/E-1.md")
+    _install_fake_gh(
+        tmp_path,
+        monkeypatch,
+        {
+            "pr_checks": {"code": 0, "out": json.dumps([LINT_PASSED])},
+            "run_view": {"8001": {"code": 0, "out": _jobs_payload("success")}},
+            "commit_checks": {first: {"code": 0, "out": _commit_check_runs_line(first, RUN_URL_PREV)}},
+        },
+    )
+    doubles = _GateDoubles(test_gate=_PassedLocalTestGate())
+
+    outcomes = _run_three_gates(repo, head, _flow_context(repo, head, targeted), doubles)
+
+    _assert_every_gate_goes_on(outcomes)
+
+
+@pytest.mark.parametrize("targeted", MIXED_MODES)
+def test_mixed_modes_require_the_unit_job_even_after_a_full_suite_execute_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, targeted: tuple[bool, bool]
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _install_fake_gh(tmp_path, monkeypatch, {"pr_checks": {"code": 0, "out": json.dumps([LINT_PASSED])}})
+    context = _flow_context(repo, head, targeted)
+    full_suite_run = {"head_sha": head, "test_pass_rate": 1.0, "test_mode": "full"}
+    context.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, payload=full_suite_run)
+
+    outcomes = _run_three_gates(repo, head, context, _GateDoubles(test_gate=_PassedLocalTestGate()))
+
+    _assert_no_gate_goes_on(outcomes)
+    assert outcomes.inspection.tests_not_measured is True
+    assert outcomes.terminal.reason == "checks_not_measured"
+
+
+@pytest.mark.parametrize(
+    "checks", [[LINT_PASSED], [LINT_PASSED, _unit_check("pass", "SUCCESS", "unit (macos-latest)")]]
+)
+def test_both_full_suite_switches_judge_a_head_without_unit_job_as_on_the_target_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checks: list[dict[str, Any]]
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _install_fake_gh(tmp_path, monkeypatch, {"pr_checks": {"code": 0, "out": json.dumps(checks)}})
+    doubles = _GateDoubles(test_gate=_PassedLocalTestGate())
+
+    outcomes = _run_three_gates(repo, head, _flow_context(repo, head, FULL_SUITE), doubles)
+
+    _assert_every_gate_goes_on(outcomes)
+
+
+def test_resolver_evidence_accepted_by_the_review_test_gate_does_not_stand_in_for_the_unit_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _install_fake_gh(tmp_path, monkeypatch, {"pr_checks": {"code": 0, "out": json.dumps([LINT_PASSED])}})
+    monkeypatch.setattr(local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=f"{head}\n"))
+    context = _flow_context(repo, head)
+    context.execution_branch = "42"
+    gate = local_tests._ReviewTestGate(context, str(repo), pr_head=lambda _target: head)
+    gate._tester._cache[head] = _LocalTestOutcome(1.0, False, TestMeasurement(1.0, 2, 0, 0, 0, None, ""))
+    gate.accept_resolver_evidence(head, PASSING_CI_REJECTION)
+
+    inspection = _run_review_inspection(repo, head, GitHubAdapter(str(repo)), context, _GateDoubles(test_gate=gate))
+
+    assert head in gate._resolver_heads
+    assert inspection.ci_status["test_source"] == TEST_SOURCE_RESOLVER_EVIDENCE
+    assert inspection.tests_not_measured is True
+    assert inspection.ci_status["all_passed"] is False
+    assert inspection.ci_green is None
+
+
+def test_draft_pull_request_without_the_unit_step_is_not_ready_and_does_not_wait_for_the_independent_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _install_fake_gh(tmp_path, monkeypatch, {"pr_checks": {"code": 0, "out": json.dumps([LINT_PASSED])}})
+    adapter = GitHubAdapter(str(repo))
+    draft = _GateDoubles(draft=True)
+
+    targeted = _run_terminal_gate_ci(repo, head, adapter, _flow_context(repo, head), draft)
+    full_suite = _run_terminal_gate_ci(repo, head, adapter, _flow_context(repo, head, FULL_SUITE), draft)
+
+    assert (targeted.ready, targeted.awaits_independent_check) == (False, False)
+    assert targeted.reason == "checks_not_measured"
+    assert (full_suite.ready, full_suite.awaits_independent_check) == (True, True)
+
+
+@pytest.fixture
+def faked_pull_request_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    # why: the faked pull request has no repository behind it and no review loop that records the acceptance check
+    monkeypatch.setattr(
+        gate_calibration,
+        "read_git_file",
+        lambda head_sha, report_path, target_worktree: _report_recording_the_head(
+            target_worktree, head_sha, report_path
+        ),
+    )
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", recording_judge(judged))
+
+
+@pytest.mark.usefixtures("faked_pull_request_host")
+@pytest.mark.parametrize(
+    ("targeted", "draft", "expected"),
+    [
+        pytest.param(TARGETED, False, (1, "not_ready"), id="targeted"),
+        pytest.param((True, False), False, (1, "not_ready"), id="targeted-execute-only"),
+        pytest.param((False, True), False, (1, "not_ready"), id="targeted-review-only"),
+        pytest.param(FULL_SUITE, False, (0, "ready"), id="both-full-suite-switches"),
+        pytest.param(TARGETED, True, (1, "not_ready"), id="targeted-draft"),
+        pytest.param(FULL_SUITE, True, (4, "awaiting_independent_check"), id="both-full-suite-switches-draft"),
+    ],
+)
+def test_apply_terminal_gate_takes_the_unit_job_rule_from_the_test_mode_of_the_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, targeted: tuple[bool, bool], draft: bool, expected: tuple[int, str]
+) -> None:
+    context = _make_context(tmp_path)
+    context.targeted_execute_tests, context.targeted_review_tests = targeted
+    gh = HeadFakeGh("abc1234")
+    gh.is_draft = draft
+
+    exit_code, state = _apply_gate(monkeypatch, tmp_path, gh, context)
+
+    assert (exit_code, state["status"]) == expected
+    assert (f"{_UNIT_JOB_NAME} job is absent" in str(state.get("cause") or "")) is (exit_code == 1)

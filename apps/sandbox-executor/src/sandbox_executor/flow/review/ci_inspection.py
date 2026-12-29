@@ -8,12 +8,11 @@ from sandbox_executor.budgets import StageTimer
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci import _ci_green, resolve_ci_registration_timeout
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, parse_run_id
-from sandbox_executor.flow.github.ci_unit_step import _verify_unit_test_step
+from sandbox_executor.flow.github.ci_unit_step import _unit_job_rule, _verify_unit_test_step
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, CiWaitResult, settle_pending_ci
 from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
 from sandbox_executor.flow.review.delta_review import current_decision
-from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_CI_HEAD
 from sandbox_executor.flow.telemetry import record_step_timing
 from sandbox_executor.flow.test_evidence import _recorded_test_mode
 from sandbox_executor.flow.test_evidence import recorded_test_pass_rate as _recorded_test_pass_rate
@@ -158,16 +157,10 @@ def _fast_probe(inputs: CiInspectionInputs) -> CiInspection:
     )
 
 
-def _require_unit_job(
-    ci_status: dict[str, Any], context: FlowContext, local_unmeasured: bool, head_sha: str | None = None
-) -> bool:
-    if local_unmeasured:
-        return True
-    return (
-        (context.targeted_execute_tests or context.targeted_review_tests)
-        and ci_status.get("test_source") == TEST_SOURCE_CI_HEAD
-        and not _stage_3_ran_full_suite(context, head_sha=head_sha)
-    )
+def _require_unit_job(ci_status: dict[str, Any], context: FlowContext, local_unmeasured: bool) -> bool:
+    # why: a full-suite flow whose pull request lists no check at all gets a CI finding, not an unmeasured head
+    unmeasured_beside_checks = local_unmeasured and ci_status.get("total", 0) > 0
+    return unmeasured_beside_checks or _unit_job_rule(context).required
 
 
 def _post_review_gate(
@@ -189,7 +182,7 @@ def _post_review_gate(
         ci_status,
         head_sha,
         unmeasured_blocks=True,
-        require_unit_job=_require_unit_job(ci_status, context, local_unmeasured, head_sha=head_sha),
+        require_unit_job=_require_unit_job(ci_status, context, local_unmeasured),
     ):
         unmeasured = True
     ci_green, ci_finding = gate_ci_flags(ci_status, tests_failed)

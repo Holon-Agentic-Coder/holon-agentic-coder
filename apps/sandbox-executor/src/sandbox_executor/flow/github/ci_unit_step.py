@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import parse_gh_json
 from sandbox_executor.flow.github.ci_failure_detail import parse_run_id
 from sandbox_executor.flow.github.ci_final_head_rerun import BOOKKEEPING_PATH_PREFIXES
@@ -20,6 +22,16 @@ _UNIT_JOB_NAME = "unit (ubuntu-latest)"
 _UNIT_STEP_NAME = "Run unit tests"
 _MAX_BOOKKEEPING_ANCESTORS = 20
 _UNIT_STEP_UNMEASURED_KEY = "unit_step_unmeasured"
+
+
+@dataclass(frozen=True)
+class _UnitJobRule:
+    required: bool = False
+
+
+def _unit_job_rule(context: FlowContext) -> _UnitJobRule:
+    targeted = context.targeted_execute_tests or context.targeted_review_tests
+    return _UnitJobRule(required=bool(targeted))
 
 
 def _unit_check_in(ci_status: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -194,6 +206,16 @@ def _passed_check_count(ci_status: Mapping[str, Any]) -> int:
     return sum(1 for check in ci_status.get("checks") or [] if isinstance(check, dict) and _is_passed(check))
 
 
+def _absent_unit_job_verdict(
+    ci_status: dict[str, Any], repo_dir: str, head_sha: str | None, github: Any, unit_job_required: bool
+) -> tuple[bool, str]:
+    if not unit_job_required:
+        return True, ""
+    if _earlier_head_unit_step_passed(repo_dir, _resolve_head_sha(repo_dir, head_sha), github):
+        return True, ""
+    return _mark_unmeasured(ci_status, f"{_UNIT_JOB_NAME} job is absent; tests not measured")
+
+
 def _verify_unit_test_step(
     ci_status: dict[str, Any],
     repo_dir: str,
@@ -202,22 +224,17 @@ def _verify_unit_test_step(
     *,
     require_unit_job: bool = False,
 ) -> tuple[bool, str]:
-    if (
-        ci_status.get("source") != "github_cli"
-        or ci_status.get("failed", 0) > 0
-        or ci_status.get("pending", 0) > 0
-        or ci_status.get("total", 0) == 0
-    ):
+    if ci_status.get("source") != "github_cli" or ci_status.get("failed", 0) > 0 or ci_status.get("pending", 0) > 0:
         return True, ""
+    if ci_status.get("total", 0) == 0:
+        lists_no_check = require_unit_job and isinstance(ci_status.get("checks"), list)
+        return _absent_unit_job_verdict(ci_status, repo_dir, head_sha, github, lists_no_check)
     if _passed_check_count(ci_status) == 0:
         return _mark_unmeasured(ci_status, "all CI checks were skipped; tests not measured")
     unit_check = _unit_check_in(ci_status)
     if unit_check is None:
         # why: synthetic test dicts without "checks" carry no check list to inspect; real probe output always has it.
-        if not require_unit_job or "checks" not in ci_status:
-            return True, ""
-        if _earlier_head_unit_step_passed(repo_dir, _resolve_head_sha(repo_dir, head_sha), github):
-            return True, ""
-        return _mark_unmeasured(ci_status, f"{_UNIT_JOB_NAME} job is absent; tests not measured")
+        inspectable = require_unit_job and "checks" in ci_status
+        return _absent_unit_job_verdict(ci_status, repo_dir, head_sha, github, inspectable)
     reason = _unit_check_unmeasured_reason(unit_check, repo_dir, _resolve_head_sha(repo_dir, head_sha), github)
     return _mark_unmeasured(ci_status, reason) if reason else (True, "")

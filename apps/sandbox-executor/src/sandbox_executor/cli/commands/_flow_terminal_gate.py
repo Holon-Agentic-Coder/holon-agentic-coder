@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_terminal_gate_calibration import (
@@ -16,7 +16,7 @@ from sandbox_executor.cli.commands._flow_terminal_gate_calibration import (
 from sandbox_executor.flow.calibrate_staleness import _AMENDED_AFTER_APPROVAL
 from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.ci_policy import _extract_failed_ci_check_names, summarise_ci_checks
-from sandbox_executor.flow.github.ci_unit_step import _verify_unit_test_step
+from sandbox_executor.flow.github.ci_unit_step import _UnitJobRule, _verify_unit_test_step
 from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
 from sandbox_executor.plan_paths import CALIBRATION_REPORT_SUFFIX
 from sandbox_executor.redaction import redact_agent_secrets
@@ -52,6 +52,7 @@ class GateSeams:
     pending_wait_seconds: float = DEFAULT_PENDING_CHECK_WAIT_SECONDS
     read_carried_report: CarriedReportReader | None = None
     head_move_rule: HeadMoveRule | None = None
+    unit_job_rule: _UnitJobRule = field(default_factory=_UnitJobRule)
 
 
 def _pr_target(execution_branch: str, review_pr_number: int | None) -> str:
@@ -123,7 +124,9 @@ def _verdict_after_settled_checks(seams: GateSeams, observed: TerminalVerdict) -
         waited = int(seams.pending_wait_seconds)
         cause = f"CI checks still pending after {waited} seconds (fail closed)"
         return replace(observed, ready=False, reason="checks_still_pending", cause=cause)
-    passed, unmeasured_reason = _verify_unit_test_step(rollup, seams.adapter.repo_dir, observed.head_sha, seams.adapter)
+    passed, unmeasured_reason = _verify_unit_test_step(
+        rollup, seams.adapter.repo_dir, observed.head_sha, seams.adapter, require_unit_job=seams.unit_job_rule.required
+    )
     if not passed or rollup.get("measured") is False or not rollup.get("all_passed"):
         cause = unmeasured_reason or str(rollup.get("unknown_reason") or "CI checks were not measured")
         return replace(observed, ready=False, reason="checks_not_measured", cause=cause)

@@ -36,6 +36,7 @@ from sandbox_executor.flow.recut_guard import (
     unsuperseded_intent_rows,
 )
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
+from sandbox_executor.flow.stages.flow_start_record import _RECORD_MISSING_NOTE, _flow_start_record_error
 from sandbox_executor.flow.stages.stage_support import consult_knowledge, intent_payload_file, stage_success
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
@@ -195,6 +196,11 @@ class IntentStage:
     def establish_branch(self) -> StageResult | None:
         if self.context.skip_push:
             return _stage_failure(self.context, FlowStage.INTENT, self.start_time, SKIP_PUSH_DISPATCH_ERROR)
+        if (record_error := _flow_start_record_error(self.context, self.target_branch)) is not None:
+            failure_text = f"Intent stage failed: {record_error}"
+            return _stage_failure(
+                self.context, FlowStage.INTENT, self.start_time, failure_text, **{_RECORD_MISSING_NOTE: True}
+            )
         repo_dir = self.context.target_worktree
         if (failure := at_stage_boundary(self.context, FlowStage.INTENT, SyncBoundary.STAGE_START)) is not None:
             return failure

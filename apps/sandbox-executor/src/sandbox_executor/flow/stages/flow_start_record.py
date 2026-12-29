@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names, get_default_checkpoint_path
+from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.trusted_widenings import (
     _DIR_MODE,
     _LOOSE_MODE_BITS,
@@ -16,12 +17,14 @@ from sandbox_executor.flow.trusted_widenings import (
     _mounted_roots,
     _owner_only_state_dir,
     _refuse_mounted_location,
+    _TrustedStateLocationError,
     _write_atomically,
 )
 from sandbox_executor.ledger.order import utc_now_z
 
 _RECORD_VERSION = 1
 _RECORD_SUBDIR = "flow-starts"
+_RECORD_MISSING_NOTE = "flow_start_record_missing"
 _CHECKPOINT_DIR_PARTS = (".holon", "flow")
 _INTENT_NAME_FIELDS = ("slug", "intent_id", "branch", "parent_intent_id")
 
@@ -125,6 +128,24 @@ def _read_flow_start_record(key: str) -> _FlowStartRecord | None:
         return _FlowStartRecord(_recorded_target_branch(record_file), record_file)
     except (OSError, ValueError) as exc:
         raise _unreadable(record_file, exc) from exc
+
+
+def _write_is_due(context: FlowContext, key: str) -> bool:
+    saved_intent_result = context.stage_results.get(FlowStage.INTENT.value)
+    if saved_intent_result is None:
+        return context.checkpoint_path is None
+    noted_missing = (saved_intent_result.payload or {}).get(_RECORD_MISSING_NOTE) is True
+    return noted_missing and not os.path.lexists(_record_file(key))
+
+
+def _flow_start_record_error(context: FlowContext, target_branch: str) -> str | None:
+    key = _new_start_key(context.target_worktree, context.intent_data)
+    try:
+        if _write_is_due(context, key):
+            _write_flow_start_record(context.target_worktree, key, target_branch)
+    except (_TrustedStateLocationError, OSError) as exc:
+        return f"the record of the flow start {_record_file(key)} cannot be written: {exc}"
+    return None
 
 
 def _named_default_key(checkpoint_data: Mapping[str, Any]) -> str | None:

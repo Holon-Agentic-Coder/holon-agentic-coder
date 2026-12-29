@@ -8,8 +8,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.flow import FlowStage, PipelineEngine, StageResult, StageStatus
+from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.stages.flow_start_record import (
+    _RECORD_MISSING_NOTE,
     _checkpoint_key,
     _FlowStartRecordError,
     _new_start_key,
@@ -20,9 +23,12 @@ from sandbox_executor.flow.stages.flow_start_record import (
     _target_branch_difference,
     _write_flow_start_record,
 )
+from sandbox_executor.flow.stages.intent import run_intent_stage
 from sandbox_executor.flow.trusted_widenings import _TrustedStateLocationError
+from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
-from tests.flow.helpers import _git
+from tests.flow.decomposition_fakes import NestedRoleAgents, decomposed_flow
+from tests.flow.helpers import SUB_INTENT_LIST, FakeRoleAgents, _budget_context, _dispatch_context, _git
 
 ROOT_INTENT = {"slug": "recorded-flow", "branch": "I-100-recorded-flow"}
 
@@ -256,3 +262,239 @@ def test_the_difference_message_names_both_branches_and_both_files(home: Path, w
 
     assert _target_branch_difference(checkpoint, "release", record) is None
     assert all(named in message for named in ("'main'", "'release'", checkpoint, str(record_file)))
+
+
+FlowRepos = tuple[Path, Path]
+STARTED_SLUG = "dispatch-test"
+SPLIT_SLUG = "budget-test"
+BRANCH_NAMES = ("for-each-ref", "--format=%(refname:short)", "refs/heads")
+
+
+def _stored_records() -> dict[str, str]:
+    stored = [json.loads(path.read_text()) for path in Path(_record_dir_path()).glob("*.json")]
+    return {record["checkpoint_path"]: record["target_branch"] for record in stored}
+
+
+def _saved_checkpoints(host: Path) -> list[str]:
+    return sorted(str(path) for path in (host / ".holon" / "flow").glob("checkpoint-*.json"))
+
+
+def _resumed(checkpoint: str, agents: FakeRoleAgents) -> dict[str, StageResult]:
+    saved = load_checkpoint(checkpoint)
+    saved.context.dispatcher = agents
+    return PipelineEngine(saved.context, from_stage=saved.current_stage, checkpoint_path=checkpoint).run()
+
+
+def _split_agents(tmp_path: Path, origin: Path) -> NestedRoleAgents:
+    return NestedRoleAgents(tmp_path, origin, plans=[(9.0, SUB_INTENT_LIST), (2.0, "")])
+
+
+def test_a_new_start_records_the_target_branch_under_the_path_of_its_first_checkpoint(
+    flow_repos: FlowRepos, tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    _git(host, "push", "-q", "origin", "main:release")
+    agents = FakeRoleAgents(tmp_path, origin, planner_writes_plan=False)
+    intent = {**default_assumptions_fields(), "slug": STARTED_SLUG, "goal": "g", "target_branch": "release"}
+
+    results = PipelineEngine(_dispatch_context(host, agents, intent_data=intent)).run()
+
+    assert results["intent"].status == StageStatus.SUCCESS
+    (first_checkpoint,) = _saved_checkpoints(host)
+    assert first_checkpoint == get_default_checkpoint_path(str(host), STARTED_SLUG)
+    assert _stored_records() == {_checkpoint_key(first_checkpoint): "release"}
+    assert _recorded_flow_start(first_checkpoint).target_branch == "release"
+
+
+def test_every_part_of_a_split_flow_gets_its_own_record_with_the_plan_branch_as_target(
+    flow_repos: FlowRepos, tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    context = _budget_context(host, _split_agents(tmp_path, origin), 5.0)
+
+    with decomposed_flow(origin, tmp_path):
+        results = PipelineEngine(context).run()
+
+    assert results["execute"].status == StageStatus.SUCCESS
+    root_checkpoint = get_default_checkpoint_path(str(host), SPLIT_SLUG)
+    part_checkpoints = [saved for saved in _saved_checkpoints(host) if saved != root_checkpoint]
+    parts = results["execute"].payload["children_progress"]
+    assert part_checkpoints == sorted(
+        get_default_checkpoint_path(str(host), part["intent_branch"].removesuffix("/_")) for part in parts
+    )
+    assert len(part_checkpoints) == 2 and context.plan_branch
+    assert _stored_records() == {
+        _checkpoint_key(root_checkpoint): "main",
+        **{_checkpoint_key(saved): context.plan_branch for saved in part_checkpoints},
+    }
+
+
+def test_the_record_exists_while_the_first_container_runs_and_before_the_first_branch(
+    flow_repos: FlowRepos, tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    seen_by_the_container: list[tuple[str, list[str], str]] = []
+
+    def look(role: str, _args: list[str]) -> None:
+        seen_by_the_container.append((role, list(_stored_records().values()), _git(origin, *BRANCH_NAMES)))
+
+    result = run_intent_stage(_dispatch_context(host, FakeRoleAgents(tmp_path, origin, during_dispatch=look)))
+
+    assert result.status == StageStatus.SUCCESS
+    assert seen_by_the_container == [("intent-creator", ["main"], "main")]
+
+
+def test_a_first_start_that_cannot_reach_the_remote_still_leaves_the_record(
+    flow_repos: FlowRepos, tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    _git(host, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    agents = FakeRoleAgents(tmp_path, origin)
+
+    result = run_intent_stage(_dispatch_context(host, agents))
+
+    assert result.status == StageStatus.FAILED
+    assert _RECORD_MISSING_NOTE not in result.payload
+    assert agents.calls == []
+    assert _stored_records() == {_checkpoint_key(get_default_checkpoint_path(str(host), STARTED_SLUG)): "main"}
+
+
+def test_a_dry_run_writes_no_record(flow_repos: FlowRepos, tmp_path: Path) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+
+    result = run_intent_stage(_dispatch_context(host, agents, dry_run=True))
+
+    assert result.status == StageStatus.SUCCESS
+    assert agents.calls == []
+    assert not os.path.exists(_record_dir_path())
+
+
+def _earlier_stage_1_failure(**payload: Any) -> StageResult:
+    return StageResult(stage=FlowStage.INTENT, status=StageStatus.FAILED, error="an earlier failure", payload=payload)
+
+
+@pytest.mark.parametrize(
+    ("checkpoint_given", "saved_failure"),
+    [(True, True), (True, False), (False, True)],
+    ids=["resume-at-stage-1", "checkpoint-without-a-stage-1-result", "part-resumed-by-its-parent"],
+)
+def test_a_resume_of_a_flow_without_a_record_writes_none(
+    checkpoint_given: bool, saved_failure: bool, flow_repos: FlowRepos, tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    context = _dispatch_context(host, agents)
+    if checkpoint_given:
+        context.checkpoint_path = get_default_checkpoint_path(str(host), STARTED_SLUG)
+    if saved_failure:
+        context.stage_results[FlowStage.INTENT.value] = _earlier_stage_1_failure(intent_branch="I-1-earlier/_")
+
+    result = run_intent_stage(context)
+
+    assert result.status == StageStatus.SUCCESS
+    assert agents.roles() == ["intent-creator"]
+    assert not os.path.exists(_record_dir_path())
+
+
+def test_a_retry_never_replaces_an_existing_record(flow_repos: FlowRepos, tmp_path: Path) -> None:
+    host, origin = flow_repos
+    context = _dispatch_context(host, FakeRoleAgents(tmp_path, origin))
+    context.stage_results[FlowStage.INTENT.value] = _earlier_stage_1_failure(**{_RECORD_MISSING_NOTE: True})
+    key = _checkpoint_key(get_default_checkpoint_path(str(host), STARTED_SLUG))
+    _write_flow_start_record(str(host), key, "release")
+
+    result = run_intent_stage(context)
+
+    assert result.status == StageStatus.SUCCESS
+    assert _stored_records() == {key: "release"}
+
+
+def _home_moved_into_the_worktree(host: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    home_outside = os.environ["HOME"]
+    monkeypatch.setenv("HOME", str(host / "home"))
+    return lambda: monkeypatch.setenv("HOME", home_outside)
+
+
+def _file_in_place_of_the_record_directory(host: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    record_dir = Path(_record_dir_path())
+    record_dir.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    record_dir.write_text("not a directory")
+    return record_dir.unlink
+
+
+WRITE_REFUSALS: dict[str, tuple[Callable[[Path, pytest.MonkeyPatch], Callable[[], None]], str]] = {
+    "home inside the worktree": (_home_moved_into_the_worktree, "lies in the mounted path"),
+    "regular file in place of the record directory": (_file_in_place_of_the_record_directory, "File exists"),
+}
+
+
+@pytest.mark.parametrize("cause", WRITE_REFUSALS)
+def test_a_record_that_cannot_be_written_stops_stage_1_until_the_cause_is_gone(
+    cause: str, flow_repos: FlowRepos, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin, planner_writes_plan=False)
+    refuse_the_write, reason = WRITE_REFUSALS[cause]
+    checkpoint = get_default_checkpoint_path(str(host), STARTED_SLUG)
+    allow_the_write = refuse_the_write(host, monkeypatch)
+    refused_record_file = _record_file(_checkpoint_key(checkpoint))
+
+    first_start = PipelineEngine(_dispatch_context(host, agents)).run()["intent"]
+    retry_while_the_cause_lasts = _resumed(checkpoint, agents)["intent"]
+
+    for stopped in (first_start, retry_while_the_cause_lasts):
+        assert stopped.status == StageStatus.FAILED
+        assert stopped.error.startswith("Intent stage failed: the record of the flow start ")
+        assert refused_record_file in stopped.error and reason in stopped.error
+        assert stopped.payload[_RECORD_MISSING_NOTE] is True
+    assert agents.calls == []
+    assert _git(host, *BRANCH_NAMES) == "main" == _git(origin, *BRANCH_NAMES)
+    assert not os.path.isfile(refused_record_file)
+
+    allow_the_write()
+    retry_after_the_cause_is_gone = _resumed(checkpoint, agents)["intent"]
+
+    assert retry_after_the_cause_is_gone.status == StageStatus.SUCCESS
+    assert _RECORD_MISSING_NOTE not in retry_after_the_cause_is_gone.payload
+    assert agents.roles()[0] == "intent-creator"
+    assert _stored_records() == {_checkpoint_key(checkpoint): "main"}
+
+
+def test_a_part_whose_record_cannot_be_written_stops_the_parent_with_the_same_message(
+    flow_repos: FlowRepos, tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    agents = _split_agents(tmp_path, origin)
+    record_dir = Path(_record_dir_path())
+    kept_record_dir = record_dir.with_name("flow-starts-of-the-root")
+
+    def block_the_record_directory(role: str, _args: list[str]) -> None:
+        if role == "executor":
+            record_dir.rename(kept_record_dir)
+            record_dir.write_text("not a directory")
+
+    agents.during_dispatch = block_the_record_directory
+    context = _budget_context(host, agents, 5.0)
+
+    with decomposed_flow(origin, tmp_path):
+        stopped = PipelineEngine(context).run()["execute"]
+
+    first_part = stopped.payload["children_progress"][0]
+    part_checkpoint = get_default_checkpoint_path(str(host), first_part["intent_branch"].removesuffix("/_"))
+    part_stage_1 = load_checkpoint(part_checkpoint).context.stage_results["intent"]
+    assert stopped.status == part_stage_1.status == StageStatus.FAILED
+    assert part_stage_1.payload[_RECORD_MISSING_NOTE] is True
+    assert _record_file(_checkpoint_key(part_checkpoint)) in part_stage_1.error and "File exists" in part_stage_1.error
+    assert part_stage_1.error in stopped.error
+    assert agents.roles() == ["intent-creator", "planner", "executor"]
+    assert first_part["intent_branch"] not in _git(origin, *BRANCH_NAMES).splitlines()
+
+    record_dir.unlink()
+    kept_record_dir.rename(record_dir)
+    agents.during_dispatch = None
+    with decomposed_flow(origin, tmp_path):
+        resumed = _resumed(get_default_checkpoint_path(str(host), SPLIT_SLUG), agents)["execute"]
+
+    assert resumed.status == StageStatus.SUCCESS
+    assert _stored_records()[_checkpoint_key(part_checkpoint)] == context.plan_branch

@@ -852,6 +852,7 @@
     "path_matches_changed",
     "repeats_earlier_met_report",
     "summarise_verdict_counts",
+    "unmet_reason",
     "validate_met_evidence"
   ],
   "sandbox_executor.flow.review.adjudication": [
@@ -1241,6 +1242,11 @@
   "sandbox_executor.flow.review.proxy_env": [
     "review_proxy_env"
   ],
+  "sandbox_executor.flow.review.published_answers": [
+    "carried_without_published",
+    "landed_answers",
+    "publish_and_list_missing"
+  ],
   "sandbox_executor.flow.review.records": [
     "POSTING_ERROR_CONTEXT_MAX_CHARS",
     "_SEVERITY_RANK",
@@ -1266,6 +1272,9 @@
     "_invoke_resolver_pass",
     "_lookup_introducing_action_id"
   ],
+  "sandbox_executor.flow.review.resolver_normalize": [
+    "landed_dispositions"
+  ],
   "sandbox_executor.flow.review.reviewer_concurrency": [
     "INTENT_FIELD",
     "resolve_reviewer_concurrency",
@@ -1282,6 +1291,17 @@
     "dissenting_finding_paths",
     "is_carriable_approval",
     "merge_selective_results"
+  ],
+  "sandbox_executor.flow.review.split_acceptance": [
+    "JUDGED_AT_ROOT_KEY",
+    "SPLIT_PART_KEY",
+    "asked_on",
+    "evaluated_asked_record",
+    "met_note",
+    "part_reviewed_on"
+  ],
+  "sandbox_executor.flow.review.split_carried_criteria": [
+    "drop_carried_criteria_of_a_part"
   ],
   "sandbox_executor.flow.review.sync_points": [
     "finalize_resolver_turn",

@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.bounded_retry import MAX_ATTEMPTS, RETRY_WAITS_SECONDS, BoundedRetry, FailedAttempt
 from sandbox_executor.git import run_git
 from sandbox_executor.plan_paths import bare_branch, plan_branch_of, split_plan_branch
 from sandbox_executor.ref_names import calibration_branch, to_branch_ref
@@ -31,8 +32,8 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 COPY_TIMEOUT_SECONDS = 300
-COPY_MAX_ATTEMPTS = 3
-COPY_RETRY_WAITS_SECONDS: tuple[float, ...] = (5.0, 15.0)
+COPY_MAX_ATTEMPTS = MAX_ATTEMPTS
+COPY_RETRY_WAITS_SECONDS = RETRY_WAITS_SECONDS
 # why: another uid may own the workspace, and git hides the caller's `-c` settings from the upload-pack it starts. The
 # why: wildcard covers only the source, the one repository upload-pack opens; clone and fetch check different paths.
 _UPLOAD_PACK = "--upload-pack=git -c 'safe.directory=*' upload-pack"
@@ -279,12 +280,6 @@ def _create_copy_once(source: str, request: ReviewRequest, tree: str, timeout: i
     return len(refs)
 
 
-def _retry_wait(waits: tuple[float, ...], attempt: int) -> float:
-    if not waits:
-        return 0.0
-    return waits[min(attempt - 1, len(waits) - 1)]
-
-
 def prepare_reviewer_copy(
     request: ReviewRequest,
     tree: str,
@@ -295,44 +290,45 @@ def prepare_reviewer_copy(
     source = os.path.abspath(request.repo_dir)
     max_attempts = max(1, cfg.max_attempts)
     started: float | None = None
-    for attempt in range(1, max_attempts + 1):
-        lock_ctx = cfg.copy_lock if cfg.copy_lock is not None else contextlib.nullcontext()
-        try:
-            with lock_ctx:
-                if started is None:
-                    started = time.monotonic()
-                ref_count = _create_copy_once(source, request, tree, cfg.timeout_seconds, cfg.git)
-        # why: one failure does not show whether its cause lasts, and a new copy changes nothing outside the copy
-        except (subprocess.TimeoutExpired, RuntimeError, OSError, ValueError) as error:
-            shutil.rmtree(tree, ignore_errors=True)
-            reason = failure_reason(error)
-            timed_out = isinstance(error, TimeoutError | subprocess.TimeoutExpired)
-            problem = "timed out" if timed_out else "failed"
-            if attempt < max_attempts:
-                wait = _retry_wait(cfg.retry_waits, attempt)
-                logger.warning(
-                    "Reviewer copy %s on attempt %d/%d (%s); waiting %.1fs before retry.",
-                    problem,
-                    attempt,
-                    max_attempts,
-                    reason,
-                    wait,
-                )
-                cfg.sleep(wait)
-                continue
-            elapsed = round(time.monotonic() - (started if started is not None else time.monotonic()), 3)
-            logger.warning("Reviewer copy %s after %d attempts in %.3fs (%s).", problem, max_attempts, elapsed, reason)
-            waited = sum(_retry_wait(cfg.retry_waits, earlier) for earlier in range(1, max_attempts))
-            spent = f"waited {waited:g}s between them, {elapsed:.1f}s in all"
-            lasting = TimeoutError if timed_out else RuntimeError
-            raise lasting(f"copy {problem} after {max_attempts} attempts ({spent}): {reason}") from error
+
+    def make_copy(attempt: int) -> float:
+        nonlocal started
+        with cfg.copy_lock if cfg.copy_lock is not None else contextlib.nullcontext():
+            if started is None:
+                started = time.monotonic()
+            ref_count = _create_copy_once(source, request, tree, cfg.timeout_seconds, cfg.git)
         elapsed = round(time.monotonic() - started, 3)
         logger.info(
-            "Prepared reviewer copy in %.3fs (%d refs, attempt %d/%d).",
-            elapsed,
-            ref_count,
-            attempt,
-            max_attempts,
+            "Prepared reviewer copy in %.3fs (%d refs, attempt %d/%d).", elapsed, ref_count, attempt, max_attempts
         )
         return elapsed
-    raise TimeoutError(f"copy timed out after {max_attempts} attempts")
+
+    def drop_failed_copy(error: Exception, failure: FailedAttempt) -> None:
+        shutil.rmtree(tree, ignore_errors=True)
+        reason = failure_reason(error)
+        timed_out = isinstance(error, TimeoutError | subprocess.TimeoutExpired)
+        problem = "timed out" if timed_out else "failed"
+        if failure.next_wait is not None:
+            logger.warning(
+                "Reviewer copy %s on attempt %d/%d (%s); waiting %.1fs before retry.",
+                problem,
+                failure.number,
+                max_attempts,
+                reason,
+                failure.next_wait,
+            )
+            return
+        elapsed = round(time.monotonic() - (started if started is not None else time.monotonic()), 3)
+        logger.warning("Reviewer copy %s after %d attempts in %.3fs (%s).", problem, max_attempts, elapsed, reason)
+        spent = f"waited {failure.waited:g}s between them, {elapsed:.1f}s in all"
+        lasting = TimeoutError if timed_out else RuntimeError
+        raise lasting(f"copy {problem} after {max_attempts} attempts ({spent}): {reason}") from error
+
+    return BoundedRetry(
+        # why: one failure does not show whether its cause lasts, and a new copy changes nothing outside the copy
+        retried_errors=(subprocess.TimeoutExpired, RuntimeError, OSError, ValueError),
+        on_failure=drop_failed_copy,
+        sleep=cfg.sleep,
+        max_attempts=max_attempts,
+        waits=cfg.retry_waits,
+    ).run(make_copy)

@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Iterator
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ import pytest
 from sandbox_executor.agent_runner import CONFLICT_RESOLVER_ROLE, HOST_WORKTREE_ROLES
 from sandbox_executor.entrypoint import conflict_resolver, conflict_resolver_verify
 from sandbox_executor.entrypoint.conflict_resolver import DECISION_PATH, TEMPLATE_PATH, ResolverInput
+from sandbox_executor.last_test_run import FailedTests, forget_test_runs, last_failed_tests, ran_tests
 from sandbox_executor.test_slots import SLOT_DIR_NAME
 
 from tests.process_helpers import checked_git
@@ -75,13 +77,15 @@ class Harness:
 
 
 @pytest.fixture
-def harness(monkeypatch: pytest.MonkeyPatch, repo: Path) -> Harness:
+def harness(monkeypatch: pytest.MonkeyPatch, repo: Path) -> Iterator[Harness]:
+    forget_test_runs()
     fake = Harness(repo)
     monkeypatch.setattr(conflict_resolver_verify, "run_cmd", fake.run_cmd)
     monkeypatch.setattr(conflict_resolver, "run_cmd", fake.run_cmd)
     monkeypatch.setattr(conflict_resolver, "get_runner", lambda name: fake)
     monkeypatch.setattr(conflict_resolver, "run_turn", fake.run_turn)
-    return fake
+    yield fake
+    forget_test_runs()
 
 
 def test_prompt_lists_only_the_conflict_paths_and_renders_every_placeholder(harness, repo, request_input):
@@ -303,3 +307,37 @@ def test_the_result_file_holds_the_mode_and_the_seconds_of_the_verification_run(
 
     result = json.loads(result_file.read_text(encoding="utf-8"))
     assert (result["verdict"], result["test_mode"], result["test_seconds"]) == ("resolved", "full", 2.5)
+
+
+CONFLICT_TEST = "tests/test_a.py"
+CONFLICT_ID = f"{CONFLICT_TEST}::test_one"
+
+
+@pytest.mark.parametrize("targeted_paths", [None, ("a.py",)], ids=["full", "targeted"])
+def test_a_verification_run_records_its_failed_tests_and_a_pass_of_the_same_run_clears_them(
+    harness, monkeypatch, targeted_paths
+):
+    monkeypatch.setattr(conflict_resolver_verify, "select_targeted_tests", lambda *_paths: [CONFLICT_TEST])
+    decision_file = str(harness.repo / DECISION_PATH)
+    output = f"FAILED {CONFLICT_ID} - assert 1 == 2\n1 failed in 0.5s"
+    harness.uv["test"] = harness.uv[CONFLICT_TEST] = subprocess.CompletedProcess(["uv"], 1, output, "")
+
+    failed = conflict_resolver_verify.verify_resolution(str(harness.repo), decision_file, targeted_paths)
+
+    assert failed.verdict == "tests_failed"
+    assert last_failed_tests() == FailedTests((CONFLICT_ID,))
+    harness.uv.clear()
+    conflict_resolver_verify.verify_resolution(str(harness.repo), decision_file, targeted_paths)
+    assert ran_tests() and last_failed_tests() is None
+
+
+@pytest.mark.parametrize("selected", [[], [CONFLICT_TEST]], ids=["empty_selection", "nothing_collected"])
+def test_a_targeted_verification_without_a_test_records_nothing(harness, monkeypatch, selected):
+    monkeypatch.setattr(conflict_resolver_verify, "select_targeted_tests", lambda *_paths: selected)
+    harness.uv[CONFLICT_TEST] = subprocess.CompletedProcess(["uv"], 5, "no tests ran", "")
+
+    verdict = conflict_resolver_verify.verify_resolution(
+        str(harness.repo), str(harness.repo / DECISION_PATH), ("a.py",)
+    )
+
+    assert verdict.verdict == "resolved" and not ran_tests()

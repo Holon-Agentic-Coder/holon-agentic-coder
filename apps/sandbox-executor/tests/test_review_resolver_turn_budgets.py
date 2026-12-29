@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.agent_runner import AgentRunner, get_runner
-from sandbox_executor.budgets import BudgetBreach, TurnBudgets
+from sandbox_executor.budgets import BudgetBreach, StageTimer, TurnBudgets
 from sandbox_executor.entrypoint import review_loop_resolver
 from sandbox_executor.entrypoint.review_loop_resolver import _run_resolver_agent
 from sandbox_executor.turns import TurnResult
@@ -61,6 +61,7 @@ def test_run_resolver_agent_with_autospec_agent_runner(tmp_path: Path, monkeypat
         cwd: str | None = None,
         turn_budgets: TurnBudgets | None = None,
         watch_tree: str | None = None,
+        stage_timer: StageTimer | None = None,
     ) -> TurnResult:
         run_calls.append((cmd, cwd, turn_budgets, watch_tree))
         return TurnResult(returncode=0)
@@ -95,6 +96,7 @@ def test_run_resolver_agent_fallback_to_compose_cmd(tmp_path: Path, monkeypatch:
         cwd: str | None = None,
         turn_budgets: TurnBudgets | None = None,
         watch_tree: str | None = None,
+        stage_timer: StageTimer | None = None,
     ) -> TurnResult:
         run_calls.append((cmd, cwd, turn_budgets, watch_tree))
         return TurnResult(returncode=0)

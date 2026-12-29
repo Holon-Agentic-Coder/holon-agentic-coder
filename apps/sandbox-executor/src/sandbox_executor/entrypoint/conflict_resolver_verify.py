@@ -18,9 +18,12 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     select_targeted_tests,
     targeted_impacted_command,
 )
+from sandbox_executor.entrypoint.test_failure_classify import rerun_result
+from sandbox_executor.entrypoint.test_measurement import checkout_identity, record_finished_run
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, check_lockfile, frozen_env
 from sandbox_executor.git_object_retry import run_completed_with_object_retry
 from sandbox_executor.git_retry_state import subprocess_probe
+from sandbox_executor.last_test_run import KIND_CONFLICT_RESOLVER, suite_run_kind
 from sandbox_executor.redaction import redact_command
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.test_slots import full_suite_slot
@@ -45,6 +48,7 @@ class Verdict:
     # why: the measured test run is excluded from equality, so two verdicts with the same outcome stay equal.
     test_mode: str = field(default="", compare=False)
     test_seconds: float | None = field(default=None, compare=False)
+    failing_tests_omitted: int = 0
 
 
 def run_cmd(args: list[str], cwd: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -98,21 +102,30 @@ def _resolution_paths(repo_dir: str, conflict_paths: Sequence[str]) -> list[str]
 
 def _failed_tests_verdict(reason: str, test: subprocess.CompletedProcess[str]) -> Verdict:
     output = "\n".join(part for part in (test.stderr, test.stdout) if part)
+    failing_ids = failed_test_ids(output)
     return Verdict(
         TESTS_FAILED,
         reason=reason,
         lint_exit=0,
         test_exit=test.returncode,
-        failing_tests=failed_test_ids(output)[:MAX_FAILING_TESTS],
+        failing_tests=failing_ids[:MAX_FAILING_TESTS],
         output_tail=bounded_output_tail(output),
+        failing_tests_omitted=max(0, len(failing_ids) - MAX_FAILING_TESTS),
     )
 
 
-def _timed_tests(args: list[str], repo_dir: str) -> tuple[subprocess.CompletedProcess[str], float]:
+@suite_run_kind(KIND_CONFLICT_RESOLVER)
+def _timed_tests(
+    args: list[str], repo_dir: str, selected_tests: Sequence[str] | None = None
+) -> tuple[subprocess.CompletedProcess[str], float]:
     test_env = with_short_summary(frozen_env(cwd=repo_dir))
     started = time.monotonic()
     test = run_cmd(args, cwd=repo_dir, env=test_env)
-    return test, round(time.monotonic() - started, 3)
+    seconds = round(time.monotonic() - started, 3)
+    if selected_tests is None or test.returncode != PYTEST_NO_TESTS_COLLECTED_EXIT:
+        run = rerun_result(test, seconds, repo_dir, None)
+        record_finished_run(checkout_identity(repo_dir), run.passed, run.output, selected_tests)
+    return test, seconds
 
 
 def _targeted_verdict(repo_dir: str, conflict_paths: Sequence[str]) -> Verdict:
@@ -123,7 +136,7 @@ def _targeted_verdict(repo_dir: str, conflict_paths: Sequence[str]) -> Verdict:
     if not files:
         return not_measured
     # why: the full-suite slot serialises full-suite runs only, so the targeted run takes none.
-    test, seconds = _timed_tests(list(targeted_impacted_command(files)), repo_dir)
+    test, seconds = _timed_tests(list(targeted_impacted_command(files)), repo_dir, files)
     verdict = Verdict(RESOLVED, reason="lint and targeted tests passed", lint_exit=0, test_exit=0)
     if test.returncode == PYTEST_NO_TESTS_COLLECTED_EXIT:
         verdict = not_measured

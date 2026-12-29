@@ -16,6 +16,8 @@ from sandbox_executor.entrypoint.execution_workspace import (
 )
 from sandbox_executor.entrypoint.review_loop_commit import (
     CommitCallbacks,
+    CommitOptions,
+    _commit_resolution,
     _stage_and_commit_resolution,
     _worktree_changed_paths,
 )
@@ -335,3 +337,68 @@ def test_a_foreign_file_inside_a_collapsed_knowledge_directory_is_refused(repo: 
 
     with pytest.raises(RuntimeError, match="uncommitted changes"):
         validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN)
+
+
+def test_mixed_applied_and_open_on_one_file_commits_only_the_committed_applied_part(repo: Path) -> None:
+    base_head = checked_git(repo, "rev-parse", "HEAD")
+    _write(repo, "src/app.py", "committed_applied = True\n")
+    checked_git(repo, "add", "src/app.py")
+    checked_git(repo, "commit", "-q", "-m", "resolver applied fix")
+    _write(repo, "src/app.py", "committed_applied = True\nuncommitted_half_edit = True\n")
+
+    dispositions = (
+        FindingDisposition(
+            id="FIND-APPLIED", severity="important", path="src/app.py", line=1, summary="first", disposition="applied"
+        ),
+        FindingDisposition(
+            id="FIND-OPEN", severity="important", path="src/app.py", line=2, summary="second", disposition="open"
+        ),
+    )
+    updated, new_head, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        _EXEC_BRANCH,
+        1,
+        dispositions,
+        CommitOptions(pre_resolver_head=base_head),
+        callbacks=_resolver_callbacks(),
+    )
+
+    assert err is None and lint_ok is True and tests_ok is True
+    assert new_head != base_head
+    assert checked_git(repo, "show", f"{new_head}:src/app.py", strip=False) == "committed_applied = True\n"
+    msg = checked_git(repo, "log", "-1", "--format=%B", new_head)
+    assert "FIND-APPLIED" in msg and "FIND-OPEN" not in msg
+    by_id = {item.id: item for item in updated}
+    assert by_id["FIND-APPLIED"].disposition == "applied" and by_id["FIND-APPLIED"].commit_sha == new_head
+    assert by_id["FIND-OPEN"].disposition == "open" and by_id["FIND-OPEN"].commit_sha is None
+
+
+def test_mixed_uncommitted_applied_and_open_on_one_file_commits_nothing_and_reports_both_open(repo: Path) -> None:
+    base_head = checked_git(repo, "rev-parse", "HEAD")
+    _write(repo, "src/app.py", "uncommitted_mixed_half_edit = True\n")
+    dispositions = (
+        FindingDisposition(
+            id="FIND-APPLIED", severity="important", path="src/app.py", line=1, summary="first", disposition="applied"
+        ),
+        FindingDisposition(
+            id="FIND-OPEN", severity="important", path="src/app.py", line=2, summary="second", disposition="open"
+        ),
+    )
+
+    updated, head, _lint_ok, _tests_ok, err = _commit_resolution(
+        str(repo),
+        _EXEC_BRANCH,
+        1,
+        dispositions,
+        CommitOptions(pre_resolver_head=base_head),
+        callbacks=_resolver_callbacks(),
+    )
+
+    assert err is None
+    assert head == base_head
+    assert checked_git(repo, "rev-parse", "HEAD") == base_head
+    assert checked_git(repo, "status", "--porcelain") == ""
+    assert (repo / "src/app.py").read_text(encoding="utf-8") == "seed\n"
+    assert all(item.disposition == "open" and item.commit_sha is None for item in updated)
+    applied_downgraded = next(item for item in updated if item.id == "FIND-APPLIED")
+    assert "src/app.py" in (applied_downgraded.evidence or "")

@@ -147,6 +147,11 @@ def is_ci_passing_criterion(text: str) -> bool:
     return asks_to_pass and not awaits_predicate
 
 
+def unmet_reason(judged_reason: str) -> str:
+    # why: only the engine may call a criterion open for a person, so an unmet verdict worded that way is marked unmet
+    return f"{UNMET}: {judged_reason}" if judged_reason.startswith(OPEN_FOR_PERSON_REASON) else judged_reason
+
+
 def decide_not_shown_verdict(criterion: str, reason: str, ci_green: bool) -> tuple[bool, str]:
     if is_ci_passing_criterion(criterion):
         return (True, MET) if ci_green else (False, CI_DECIDED_NOT_GREEN_REASON)

@@ -47,6 +47,16 @@ def _build_action_id_lookup(findings: Sequence[FindingRow], action_ids: Mapping[
     return {key: value for key, value in merged.items() if value}
 
 
+# why: the container names its own commit in every applied answer, and without a push that commit is not on the branch
+def landed_dispositions(outcome: ResolverOutcome) -> tuple[FindingDisposition, ...]:
+    return tuple(
+        dataclasses.replace(item, commit_sha=(item.commit_sha or outcome.head_sha or None) if outcome.pushed else None)
+        if item.disposition == "applied"
+        else item
+        for item in outcome.dispositions
+    )
+
+
 def _serialize_mixed_dispositions(raw_items: Sequence[Any]) -> list[Any]:
     return [serialize_finding_disposition(item) if isinstance(item, FindingDisposition) else item for item in raw_items]
 

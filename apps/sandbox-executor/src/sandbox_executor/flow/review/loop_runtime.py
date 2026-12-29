@@ -91,6 +91,7 @@ class _LoopRuntime:
     reviewer_concurrency: int = DEFAULT_REVIEWER_CONCURRENCY
     counted_passes: int = 0
     run_acceptance_check_fn: Callable[..., dict[str, Any]] | None = None
+    held_back_rerun_iteration: int | None = None
 
 
 def _iteration_convergence(state: _ReviewLoopState) -> dict[str, Any]:

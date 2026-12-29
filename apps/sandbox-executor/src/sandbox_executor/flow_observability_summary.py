@@ -39,9 +39,15 @@ def _complete_token_sum(turn_rows: Sequence[Mapping[str, Any]], token_field: str
     return sum(counts) if turn_rows and len(counts) == len(turn_rows) else NOT_MEASURED
 
 
-def _named_model(turn_row: Mapping[str, Any]) -> str:
-    model = turn_row.get("model")
+def _named_model(model: Any) -> str:
     return model if isinstance(model, str) and model.strip() else NOT_MEASURED
+
+
+def _counts_by_model(turn_row: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    reported = _map(turn_row.get("tokens_by_model")).items()
+    split = {_named_model(model): counts for model, counts in reported if isinstance(counts, Mapping)}
+    # why: the counts of a turn that used several models add those models up, so each model takes its own share.
+    return split or {_named_model(turn_row.get("model")): turn_row}
 
 
 def _model_token_figures(model: str, model_rows: Sequence[Mapping[str, Any]]) -> dict[str, int | str]:
@@ -53,7 +59,8 @@ def _model_token_figures(model: str, model_rows: Sequence[Mapping[str, Any]]) ->
 def _tokens_by_model(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int | str]]:
     rows_by_model: dict[str, list[Mapping[str, Any]]] = {}
     for row in stage_rows:
-        rows_by_model.setdefault(_named_model(row), []).append(row)
+        for model, counts in _counts_by_model(row).items():
+            rows_by_model.setdefault(model, []).append(counts)
     return {model: _model_token_figures(model, model_rows) for model, model_rows in rows_by_model.items()}
 
 

@@ -34,6 +34,7 @@ _TEST_CMD_RE = re.compile(
 _TARGETED_RE = re.compile(r"(?:\btest_[\w./-]+\.py\b|::|\btests/[\w./-]+\.py\b|\s-k\s|\s--filter(?:=|\s)|\s-m\s)")
 _WAIT_KEYS = ("model_wait_seconds", "model_duration_seconds", "duration_api_ms", "api_duration_ms", "model_wait_ms")
 _TOKEN_USAGE_ATTRIBUTES = ("input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens")
+_MODEL_USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
 _TOOL_ROW = {"kind": list(TOOL_KINDS), **TOOL_CALL_ROW}
 _TEST_ROW = {"command": "str", "duration_seconds": "float|not_measured", "passed": "bool|not_measured"}
 TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
@@ -52,6 +53,7 @@ TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
         "idle_seconds": "float|not_measured",
         "wall_seconds": "Engine wall-clock seconds",
     },
+    "optional_fields": {"tokens_by_model": {"<model>": dict.fromkeys(TOKEN_FIELDS, "int|not_measured")}},
 }
 
 
@@ -222,10 +224,17 @@ def _split_tool_items(items: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str
     return tool_calls, edits, test_runs
 
 
-def _reported_token_counts(usage: Any) -> dict[str, int | str]:
-    reported = zip(TOKEN_FIELDS, _TOKEN_USAGE_ATTRIBUTES, strict=True)
-    counts = {field: _as_int(getattr(usage, attribute, None)) for field, attribute in reported}
-    return {field: NOT_MEASURED if count is None else count for field, count in counts.items()}
+def _token_counts(reported: Iterable[Any]) -> dict[str, int | str]:
+    counts = zip(TOKEN_FIELDS, map(_as_int, reported), strict=True)
+    return {field: NOT_MEASURED if count is None else count for field, count in counts}
+
+
+def _token_counts_of_several_models(events: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int | str]]:
+    last_result = next((ev for ev in reversed(events) if ev.get("type") == "result"), {})
+    usages = {m: u for m, u in _map(last_result.get("modelUsage")).items() if isinstance(u, Mapping)}
+    # why: the row's own counts add up the models of the turn, so only this split can give each model its share.
+    several = usages if len(usages) > 1 else {}
+    return {model: _token_counts(usage.get(key) for key in _MODEL_USAGE_KEYS) for model, usage in several.items()}
 
 
 def build_turn_record(
@@ -243,7 +252,8 @@ def build_turn_record(
         "runner": runner,
         "model": model,
         "model_wait_seconds": model_wait,
-        **_reported_token_counts(u),
+        **_token_counts(getattr(u, attribute, None) for attribute in _TOKEN_USAGE_ATTRIBUTES),
+        **({"tokens_by_model": split} if (split := _token_counts_of_several_models(events)) else {}),
         "tool_calls": tool_calls,
         "edits": edits,
         "test_runs": test_runs,

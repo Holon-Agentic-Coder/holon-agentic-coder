@@ -29,6 +29,11 @@ Defined by `TURN_OBSERVABILITY_SCHEMA` in `sandbox_executor.flow_observability` 
 | `idle_seconds`       | `float \| "not_measured"`  | Residual in-turn idle time.            |
 | `wall_seconds`       | `float`                    | Engine wall-clock seconds for turn.    |
 
+A row holds one more key, `tokens_by_model`, only when the runner reports the usage of several models for the turn
+(`optional_fields` in the schema). It maps each model to its own `tokens_in`, `tokens_out`, `tokens_cached_read` and
+`tokens_cache_write`, each `int | "not_measured"`. The four counts of the row itself are then the counts of the whole
+turn.
+
 ### Nested `turns.jsonl` Objects
 
 - `tool_calls[]`:
@@ -154,8 +159,9 @@ Backward compatibility:
 ### Token Types per Stage and Model
 
 Each stage entry of `holon flow-timing --json` holds the key `tokens_by_model`. It maps each model that the turn rows of
-the stage name, in order of first appearance, to `turns` and to one figure per token type: `tokens_in`, `tokens_out`,
-`tokens_cached_read` and `tokens_cache_write`. The example shows these keys of one stage entry:
+the stage name to `turns` and to one figure per token type: `tokens_in`, `tokens_out`, `tokens_cached_read` and
+`tokens_cache_write`. `--json` prints the keys of every object sorted, so the models come in order of name. The example
+shows these keys of one stage entry:
 
 ```json
 {
@@ -185,7 +191,8 @@ the stage name, in order of first appearance, to `turns` and to one figure per t
 }
 ```
 
-Text output prints one line per model directly below the stage line and above the `  buckets: ...` line:
+Text output prints one line per model, in order of first appearance, directly below the stage line and above the
+`  buckets: ...` line:
 
 ```text
 stage execute: turns 3, wall 3.0s, tokens in 5213 out 1031, largest bucket not_measured
@@ -205,8 +212,10 @@ How the figures are made:
 - **Turns that name no model.** Rows whose `model` is missing, empty or `"not_measured"` form one group under the key
   `not_measured`. It shows `turns`, and its four figures are all `"not_measured"`, because the turns may come from
   different models.
-- **One model per turn.** A turn reports one usage. Its counts go to the model that its row names, also when the runner
-  used a helper model inside the turn.
+- **Several models in one turn.** When the row holds `tokens_by_model`, each model of the turn takes its own counts and
+  the turn counts in `turns` of each of these models, so the `turns` of the models can add up to more than the `turns`
+  of the stage. A count that one model lacks reads `"not_measured"` for that model only. A row without `tokens_by_model`
+  gives its counts to the model that the row names.
 - **Stage without a turn.** A stage that has overhead rows and no turn row has `"tokens_by_model": {}` and prints no
   model line.
 - **Old logs.** A row written before `tokens_cached_read` and `tokens_cache_write` existed stays readable: a missing

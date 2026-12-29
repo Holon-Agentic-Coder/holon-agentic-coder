@@ -11,6 +11,7 @@ import pytest
 from sandbox_executor.flow_observability import (
     DEFAULT_LOG_RELPATH,
     NOT_MEASURED,
+    TURN_OBSERVABILITY_SCHEMA,
     build_turn_record,
     read_observability_rows,
     summarise_flow_observability,
@@ -29,7 +30,7 @@ from tests.test_flow_observability_overhead import _flow_timing_output
 
 MODEL_ENTRY_KEYS = {"turns", "tokens_in", "tokens_out", "tokens_cached_read", "tokens_cache_write"}
 STAGE_ENTRY_KEYS = {"turns", "wall_seconds", "tokens_in", "tokens_out", "buckets", "largest_bucket", "tokens_by_model"}
-OPUS, CODEX = "claude-opus-5-5", "gpt-5-codex"
+OPUS, CODEX, HAIKU = "claude-opus-5-5", "gpt-5-codex", "claude-haiku-5-5"
 
 
 def _turn_row(stage: str, model: str | None, **token_counts: int | str) -> dict[str, Any]:
@@ -96,10 +97,8 @@ def _stage_block(text: str, stage: str) -> list[str]:
     return [lines[start], *following[:end]]
 
 
-def test_a_stubbed_claude_turn_carries_both_cache_counts_to_the_row_and_to_flow_timing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    process = _FakeProcess(CLAUDE_RESULT_STDOUT.encode("utf-8") + b"\n")
+def _row_of_a_stubbed_claude_turn(tmp_path: Path, claude_stdout: str, model: str) -> dict[str, Any]:
+    process = _FakeProcess(claude_stdout.encode("utf-8") + b"\n")
     config = TurnConfig(
         stage="plan",
         cwd=str(tmp_path),
@@ -108,18 +107,29 @@ def test_a_stubbed_claude_turn_carries_both_cache_counts_to_the_row_and_to_flow_
         tool_sampler=None,
         child_lister=None,
     )
-    result = run_turn(["claude", "--model", "claude-haiku-5-5"], config=config)
-    assert result.token_usage is not None
-    assert (result.token_usage.cached_tokens, result.token_usage.cache_write_tokens) == (11950, 10929)
+    run_turn(["claude", "--model", model], config=config)
+    (row,) = read_observability_rows(tmp_path / DEFAULT_LOG_RELPATH)
+    return row
 
-    log_path = tmp_path / DEFAULT_LOG_RELPATH
-    (row,) = read_observability_rows(log_path)
+
+def _claude_stdout_with_usage_of_a_second_model(model: str, model_usage: dict[str, int]) -> str:
+    payload = json.loads(CLAUDE_RESULT_STDOUT)
+    payload["modelUsage"][model] = model_usage
+    return json.dumps(payload)
+
+
+def test_a_stubbed_claude_turn_carries_both_cache_counts_to_the_row_and_to_flow_timing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    row = _row_of_a_stubbed_claude_turn(tmp_path, CLAUDE_RESULT_STDOUT, HAIKU)
     assert {field: row.get(field) for field in sorted(MODEL_ENTRY_KEYS - {"turns"})} == {
         "tokens_cache_write": 10929,
         "tokens_cached_read": 11950,
         "tokens_in": 2,
         "tokens_out": 4,
     }
+    assert "tokens_by_model" not in row
+    log_path = tmp_path / DEFAULT_LOG_RELPATH
 
     expected = _model_entry(1, 2, 4, 11950, 10929)
     payload = json.loads(_flow_timing_output(capsys, "--log", str(log_path), "--json"))
@@ -228,6 +238,60 @@ def test_a_turn_without_a_count_never_lets_the_sum_of_the_other_turns_show_as_co
     for partial_sum in SUM_OF_THE_MEASURED_TURNS:
         assert partial_sum not in json_text
         assert partial_sum not in text
+
+
+OPUS_USAGE = {"inputTokens": 100, "outputTokens": 50, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 20}
+
+
+def test_a_stubbed_claude_turn_that_used_two_models_gives_each_model_its_own_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    claude_stdout = _claude_stdout_with_usage_of_a_second_model(OPUS, OPUS_USAGE)
+    row = _row_of_a_stubbed_claude_turn(tmp_path, claude_stdout, OPUS)
+    assert row["model"] == OPUS
+    assert row["tokens_by_model"] == {HAIKU: _counts(2, 4, 11950, 10929), OPUS: _counts(100, 50, 0, 20)}
+    assert set(row) - set(TURN_OBSERVABILITY_SCHEMA["fields"]) == set(TURN_OBSERVABILITY_SCHEMA["optional_fields"])
+
+    entries = {HAIKU: _model_entry(1, 2, 4, 11950, 10929), OPUS: _model_entry(1, 100, 50, 0, 20)}
+    log_path = tmp_path / DEFAULT_LOG_RELPATH
+    plan = json.loads(_flow_timing_output(capsys, "--log", str(log_path), "--json"))["stages"]["plan"]
+    assert plan["tokens_by_model"] == entries
+    assert (plan["turns"], plan["tokens_in"], plan["tokens_out"]) == (1, 102, 54)
+    block = _stage_block(_flow_timing_output(capsys, "--log", str(log_path)), "plan")
+    assert block[1:3] == [_model_line(model, entry) for model, entry in entries.items()]
+
+
+def test_a_two_model_turn_adds_each_share_to_the_other_turns_of_the_same_model_only() -> None:
+    two_model_turn = {
+        **_turn_row("execute", OPUS, **_counts(102, 54, 11950, 10949)),
+        "tokens_by_model": {HAIKU: _counts(2, 4, 11950, 10929), OPUS: _counts(100, 50, 0, 20)},
+    }
+    rows = [two_model_turn, _turn_row("execute", OPUS, **_counts(1009, 503, 7001, 31))]
+    execute = summarise_flow_observability(rows)["stages"]["execute"]
+    assert execute["tokens_by_model"] == {
+        HAIKU: _model_entry(1, 2, 4, 11950, 10929),
+        OPUS: _model_entry(2, 1109, 553, 7001, 51),
+    }
+    assert (execute["turns"], execute["tokens_in"], execute["tokens_out"]) == (2, 1111, 557)
+
+
+def test_a_model_of_a_two_model_turn_that_reports_no_cache_count_reads_not_measured_for_that_model_only() -> None:
+    claude_stdout = _claude_stdout_with_usage_of_a_second_model(OPUS, {"inputTokens": 100, "outputTokens": 50})
+    result = TurnResult(returncode=0, elapsed_seconds=1.0, token_usage=TokenUsage(102, 54, 11950, None, 10929))
+    row = build_turn_record(SimpleNamespace(stage="plan"), result, claude_stdout, "2026-12-29T09:00:00+00:00")
+    assert summarise_flow_observability([row])["stages"]["plan"]["tokens_by_model"] == {
+        HAIKU: _model_entry(1, 2, 4, 11950, 10929),
+        OPUS: _model_entry(1, 100, 50, NOT_MEASURED, NOT_MEASURED),
+    }
+
+
+@pytest.mark.parametrize("unreadable_split", [None, {}, [HAIKU], "claude-haiku-5-5", {HAIKU: 7}])
+def test_a_row_whose_split_per_model_is_unreadable_counts_under_the_model_the_row_names(
+    unreadable_split: object,
+) -> None:
+    row = {**_turn_row("review", OPUS, **_counts(11, 12, 13, 14)), "tokens_by_model": unreadable_split}
+    review = summarise_flow_observability([row])["stages"]["review"]
+    assert review["tokens_by_model"] == {OPUS: _model_entry(1, 11, 12, 13, 14)}
 
 
 @pytest.mark.parametrize("unreadable_count", [NOT_MEASURED, "12", 12.0, True, -3, None])

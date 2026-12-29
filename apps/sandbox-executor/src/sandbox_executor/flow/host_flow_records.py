@@ -5,8 +5,12 @@ import json
 import logging
 import os
 import stat
-from collections.abc import Iterable
+import subprocess
+import tempfile
+from collections.abc import Generator, Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from sandbox_executor.flow.target_sync_result import SyncResult
@@ -20,13 +24,15 @@ from sandbox_executor.flow.trusted_widenings import (
     _TrustedStateLocationError,
     _write_atomically,
 )
-from sandbox_executor.git import run_git
+from sandbox_executor.git import GitCommandError, run_git
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_paths import bare_branch
 
 _logger = logging.getLogger(__name__)
 
 _RECORD_VERSION = 1
+# why: a replace reference or a graft can make a change look like content of the plan or the target branch
+_UNREPLACED = ("--no-replace-objects", "-c", "advice.graftFileDeprecated=false")
 
 
 class _HostRecordError(RuntimeError):
@@ -50,6 +56,8 @@ def _cause(exc: Exception) -> str:
         return "the directory of the host records is not outside every mounted path and owner-only"
     if isinstance(exc, OSError):
         return exc.strerror or type(exc).__name__
+    if isinstance(exc, GitCommandError):
+        return f"git ended with exit code {exc.returncode}"
     return "it holds no valid JSON"
 
 
@@ -142,15 +150,58 @@ def _stored_parents(worktree: str, commit: str) -> list[str]:
     return [line.removeprefix("parent ") for line in header if line.startswith("parent ")]
 
 
+def _run_unforged_git(repo_dir: str, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+    ungrafted = {**os.environ, "GIT_GRAFT_FILE": os.devnull}
+    return run_git([*_UNREPLACED, *args], cwd=repo_dir, check=check, env=ungrafted)
+
+
+@contextmanager
+def _scratch_repository(repo_dir: str) -> Generator[str]:
+    objects = run_git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], cwd=repo_dir).stdout.strip()
+    # why: merge drivers and attributes of the repository are agent-writable and could forge an automatic merge
+    with tempfile.TemporaryDirectory() as scratch:
+        run_git(["init", "-q", "--bare", "--template=", scratch], cwd=repo_dir)
+        alternates = Path(scratch, "objects", "info", "alternates")
+        alternates.parent.mkdir(exist_ok=True)
+        alternates.write_text(f"{objects}\n", encoding="utf-8")
+        yield scratch
+
+
+def _automatic_merge(scratch: str, parents: list[str]) -> tuple[str, set[str]] | None:
+    merging = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", *parents]
+    merged = _run_unforged_git(scratch, merging, check=False)
+    # why: merge-tree exits 1 for a merge with conflicts, and any other failure leaves no tree
+    if merged.returncode not in (0, 1):
+        return None
+    tree, *conflicted = [entry for entry in merged.stdout.split("\0") if entry]
+    return tree, set(conflicted)
+
+
+def _confirmed_conflicts(worktree: str, merge_commit: str, parents: list[str], resolved: set[str]) -> set[str]:
+    if not resolved:
+        return set()
+    # why: the index of the worktree is agent-writable, so an unmerged entry in it does not prove a conflict
+    with _scratch_repository(worktree) as scratch:
+        merged = _automatic_merge(scratch, parents)
+    confirmed = resolved & merged[1] if merged else set()
+    if unconfirmed := sorted(resolved - confirmed):
+        cause = "an automatic merge of its parents shows no conflict in them"
+        _logger.warning("%s in merge commit %s count as edits: %s", ", ".join(unconfirmed), merge_commit, cause)
+    return confirmed
+
+
 def _record_resolved_merge(worktree: str, result: SyncResult) -> None:
-    resolved = {path for path, _conflict_class, _tier in result.resolutions} | set(result.resolver_test_edits)
-    if not resolved or not result.head_after:
+    resolved = {path for path, _conflict_class, _tier in result.resolutions}
+    if not (resolved or result.resolver_test_edits) or not result.head_after:
         return
     try:
         parents = _stored_parents(worktree, result.head_after)
         # why: a blocked sync commits only its ledger row, and that commit is no merge of the target
-        if len(parents) == 2 and parents[1] == result.target_sha:
-            _merge_record(worktree, result.head_after).write(sorted(resolved))
-    except (_HostRecordError, OSError) as exc:
+        if len(parents) != 2 or parents[1] != result.target_sha:
+            return
+        confirmed = _confirmed_conflicts(worktree, result.head_after, parents, resolved)
+        if listed := sorted(confirmed | set(result.resolver_test_edits)):
+            _merge_record(worktree, result.head_after).write(listed)
+    except (_HostRecordError, GitCommandError, OSError) as exc:
         reason = str(exc) if isinstance(exc, _HostRecordError) else _cause(exc)
         _logger.warning("The files resolved in merge commit %s count as edits: %s", result.head_after, reason)

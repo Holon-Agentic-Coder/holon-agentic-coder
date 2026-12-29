@@ -323,13 +323,35 @@ def test_every_merge_base_must_hold_the_file(repo: Path, monkeypatch: pytest.Mon
     assert "src/cross.py" in _changed(repo)
 
 
-def test_a_file_only_the_target_changed_between_two_merge_bases_does_not_stop_the_flow(repo: Path) -> None:
+def _change_on_the_target(repo: Path, path: str, text: str) -> None:
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, path, text)
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+
+
+@pytest.mark.parametrize("changed_again", [False, True], ids=["target unmoved", "target changes the file again"])
+def test_a_file_only_the_target_changed_between_two_merge_bases_does_not_stop_the_flow(
+    repo: Path, changed_again: bool
+) -> None:
     _merge_flow_and_target_into_each_other(repo)
     _commit(repo, OWN, "own, once more\n")
+    if changed_again:
+        _change_on_the_target(repo, "src/side.py", "side, once more\n")
 
     readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
 
     assert (_changed(repo), readiness.ready) == ([OWN], True)
+
+
+def test_a_merged_change_the_flow_takes_back_is_named_although_an_older_target_held_it(repo: Path) -> None:
+    _change_on_the_target(repo, "src/cross.py", "of main\n")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    _commit(repo, "src/cross.py", "of the flow\n")
+    _merge_flow_and_target_into_each_other(repo)
+    _commit(repo, "src/cross.py", "of main\n")
+
+    assert _changed(repo) == ["src/cross.py"]
 
 
 def test_the_target_branch_of_the_intent_is_the_one_compared(repo: Path) -> None:

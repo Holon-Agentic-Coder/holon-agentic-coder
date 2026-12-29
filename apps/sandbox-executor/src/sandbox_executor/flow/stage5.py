@@ -14,7 +14,7 @@ from sandbox_executor.flow.host_remote import HostRemoteError
 from sandbox_executor.flow.stage5_base import (
     _Comparison,
     _comparison_of,
-    _held_at_target_tip,
+    _held_by_target_branch,
     _run_unforged_git,
     _tree_entries,
     _without_recorded_resolver_edits,
@@ -156,8 +156,8 @@ def _changed_files(context: FlowContext, comparison: _Comparison, head_ref: str)
     repo_dir, base_ref = context.target_worktree, comparison.plan_base
     if base_ref is None:
         differing = sorted(_net_paths(repo_dir, comparison.merge_bases, head_ref))
-        if held := _held_at_target_tip(repo_dir, comparison, differing, head_ref):
-            context.log(f"Stage 5: no change, the target branch tip holds the same: {', '.join(sorted(held))}")
+        if held := _held_by_target_branch(repo_dir, comparison, differing, head_ref):
+            context.log(f"Stage 5: no change, the target branch holds the same: {', '.join(sorted(held))}")
         return [path for path in differing if path not in held]
     changed = changed_paths(repo_dir, base_ref, head_ref, git_runner=_unforged_runner(repo_dir))
     return _differing_from_target(context, changed, base_ref, comparison.merge_bases, head_ref)

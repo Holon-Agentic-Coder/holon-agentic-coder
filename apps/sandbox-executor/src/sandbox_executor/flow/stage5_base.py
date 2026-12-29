@@ -1,28 +1,23 @@
 from __future__ import annotations
 
-import os
-import subprocess
-import tempfile
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections import defaultdict
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
-from sandbox_executor.flow.host_flow_records import _HostRecordError, _merge_record, _split_record, _stored_parents
+from sandbox_executor.flow.host_flow_records import (
+    _automatic_merge,
+    _HostRecordError,
+    _merge_record,
+    _run_unforged_git,
+    _scratch_repository,
+    _split_record,
+    _stored_parents,
+)
 from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip
 from sandbox_executor.git import run_git
 from sandbox_executor.plan_paths import bare_branch, is_child_plan_branch, split_plan_branch
 from sandbox_executor.ref_names import lineage_root
-
-# why: a replace reference or a graft can make a change look like content of the plan or the target branch
-_UNREPLACED = ("--no-replace-objects", "-c", "advice.graftFileDeprecated=false")
-
-
-def _run_unforged_git(repo_dir: str, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
-    ungrafted = {**os.environ, "GIT_GRAFT_FILE": os.devnull}
-    return run_git([*_UNREPLACED, *args], cwd=repo_dir, check=check, env=ungrafted)
 
 
 def _fetch_missing_commit(repo_dir: str, branch: str, commit: str) -> None:
@@ -206,34 +201,12 @@ def _tree_entries(repo_dir: str, ref: str, paths: list[str]) -> dict[str, str]:
     return {path: entry for entry, _tab, path in (line.partition("\t") for line in listed.split("\0") if line)}
 
 
-def _held_at_target_tip(repo_dir: str, comparison: _Comparison, paths: list[str], head_ref: str) -> set[str]:
-    tip = comparison.own_commits_after
-    # why: a merge base older than another one names what only the target branch changed between the two
-    if not paths or not tip or len(comparison.merge_bases) < 2:
-        return set()
-    at_head, at_tip = _tree_entries(repo_dir, head_ref, paths), _tree_entries(repo_dir, tip, paths)
-    return {path for path in paths if at_head.get(path) == at_tip.get(path)}
-
-
-@contextmanager
-def _scratch_repository(repo_dir: str) -> Generator[str]:
-    objects = run_git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], cwd=repo_dir).stdout.strip()
-    # why: merge drivers and attributes of the repository are agent-writable and could forge an automatic merge
-    with tempfile.TemporaryDirectory() as scratch:
-        run_git(["init", "-q", "--bare", "--template=", scratch], cwd=repo_dir)
-        alternates = Path(scratch, "objects", "info", "alternates")
-        alternates.parent.mkdir(exist_ok=True)
-        alternates.write_text(f"{objects}\n", encoding="utf-8")
-        yield scratch
-
-
 def _differing_from_automatic_merge(scratch: str, commit: str, parents: list[str], paths: list[str]) -> set[str]:
-    merging = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", *parents]
-    merged = _run_unforged_git(scratch, merging, check=False)
-    # why: merge-tree exits 1 for a merge with conflicts; without any result nothing shows that the merge was clean
-    if merged.returncode not in (0, 1):
+    merged = _automatic_merge(scratch, parents)
+    # why: without any result nothing shows that the merge was clean
+    if merged is None:
         return set(paths)
-    tree, *conflicted = [entry for entry in merged.stdout.split("\0") if entry]
+    tree, conflicted = merged
     automatic, at_commit = _tree_entries(scratch, tree, paths), _tree_entries(scratch, commit, paths)
     return {path for path in paths if path in conflicted or automatic.get(path) != at_commit.get(path)}
 
@@ -248,15 +221,69 @@ def _paths_changed_by(scratch: str, commit: str, paths: list[str]) -> set[str]:
     return {path for path in listed.split("\0") if path}
 
 
+def _held_by_target_branch(repo_dir: str, comparison: _Comparison, paths: list[str], head_ref: str) -> set[str]:
+    tip = comparison.own_commits_after
+    # why: a merge base older than another one names what only the target branch changed between the two
+    if not paths or not tip or len(comparison.merge_bases) < 2:
+        return set()
+    at_head, at_tip = _tree_entries(repo_dir, head_ref, paths), _tree_entries(repo_dir, tip, paths)
+    held = {path for path in paths if at_head.get(path) == at_tip.get(path)}
+    target_line = _run_unforged_git(repo_dir, ["rev-list", "--first-parent", tip, "--"]).stdout.split()
+    taken: set[str] = set()
+    for base in set(comparison.merge_bases) & set(target_line):
+        at_base = _tree_entries(repo_dir, base, paths)
+        taken |= {path for path in paths if path not in held and at_head.get(path) == at_base.get(path)}
+    if not taken:
+        return held
+    head = _run_unforged_git(repo_dir, ["rev-parse", "--verify", f"{head_ref}^{{commit}}"]).stdout.strip()
+    with _scratch_repository(repo_dir) as scratch:
+        # why: a flow that takes back its own merged change also holds an older entry, but it would change the target
+        return held | (taken - _differing_from_automatic_merge(scratch, tip, [tip, head], sorted(taken)))
+
+
+def _renames_between(scratch: str, old: str, new: str) -> list[tuple[str, str]]:
+    shown = ["diff-tree", "-r", "-z", "--find-renames", "-l0", "--diff-filter=R", "--name-status", old, new, "--"]
+    fields = _run_unforged_git(scratch, shown).stdout.split("\0")
+    return list(zip(fields[1::3], fields[2::3], strict=False))
+
+
+def _names_before_merges(scratch: str, commits: list[str]) -> dict[str, set[str]]:
+    earlier: dict[str, set[str]] = defaultdict(set)
+    for commit in commits:
+        parents = _stored_parents(scratch, commit)
+        if len(parents) != 2:
+            continue
+        steps = [(base, parent) for base in _merge_bases(scratch, *parents) for parent in parents]
+        # why: a file added to a directory that the other side renamed moves only in the automatic merge
+        if merged := _automatic_merge(scratch, parents):
+            steps += [(parent, merged[0]) for parent in parents]
+        for old, new in steps:
+            for before, after in _renames_between(scratch, old, new):
+                earlier[after].add(before)
+    return earlier
+
+
+def _all_names_of(path: str, earlier: dict[str, set[str]]) -> set[str]:
+    names, unvisited = {path}, [path]
+    while unvisited:
+        added = earlier.get(unvisited.pop(), set()) - names
+        names |= added
+        unvisited += added
+    return names
+
+
 def _recorded_resolver_edits(repo_dir: str, changed: list[str], own_commits: list[str]) -> set[str]:
-    recorded = {commit: set(_merge_record(repo_dir, commit).read() or ()) & set(changed) for commit in own_commits}
-    edits = set().union(*recorded.values())
+    recorded = {commit: set(_merge_record(repo_dir, commit).read() or ()) for commit in own_commits}
+    edits = set().union(*recorded.values()) & set(changed)
     if not edits:
         return set()
     with _scratch_repository(repo_dir) as scratch:
+        earlier = _names_before_merges(scratch, own_commits)
+        names = {edit: _all_names_of(edit, earlier) for edit in edits}
         for commit, paths in recorded.items():
-            if unexplained := sorted(edits - paths):
-                edits -= _paths_changed_by(scratch, commit, unexplained)
+            if unexplained := sorted(set().union(*names.values()) - paths):
+                changed_names = _paths_changed_by(scratch, commit, unexplained)
+                edits -= {edit for edit in edits if names[edit] & changed_names}
     return edits
 
 

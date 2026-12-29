@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow import PipelineEngine, stage5, target_sync_merge
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.host_flow_records import _split_record
+from sandbox_executor.flow.host_flow_records import _merge_record, _split_record
 from sandbox_executor.flow.stages.flow_start_record import _new_start_key, _write_flow_start_record
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
@@ -351,6 +352,66 @@ def _then_a_merge_driver_kept_it(repo: Path) -> None:
     assert (repo / RESOLVED_TEST).read_text() == "resolved\n"
 
 
+OLD_NAME = "tests/before/test_app.py"
+OLD_LINES = [f"line {number}\n" for number in range(20)]
+
+
+def _start_from_the_old_name(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "rm", "-q", "--", RESOLVED_TEST)
+    _commit(repo, OLD_NAME, "".join(OLD_LINES))
+    _commit(repo, "tests/before/helpers.py", "helpers\n")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _git(repo, "merge", "-q", "--no-ff", "-X", "ours", "-m", "merge main", "main")
+
+
+def _rename_on_the_target(repo: Path, old: str, new: str) -> None:
+    _git(repo, "checkout", "-q", "main")
+    (repo / new).parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "mv", old, new)
+    _git(repo, "commit", "-q", "-m", "rename on main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+
+
+def _after_a_flow_commit_changed_it_under_its_old_name(repo: Path) -> None:
+    _start_from_the_old_name(repo)
+    _commit(repo, OLD_NAME, "".join([*OLD_LINES, "of the flow\n"]))
+    _rename_on_the_target(repo, OLD_NAME, RESOLVED_TEST)
+    _advance_target(repo, **{OWN: "of main again\n"})
+    sync_with_target(_sync_request(repo))
+
+
+def _after_both_changed_the_same_line_of_a_short_renamed_file(repo: Path) -> None:
+    _start_from_the_old_name(repo)
+    _advance_target(repo, **{OLD_NAME: "".join(OLD_LINES[:4])})
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    _commit(repo, OLD_NAME, "".join(["of the flow\n", *OLD_LINES[1:4]]))
+    _rename_on_the_target(repo, OLD_NAME, RESOLVED_TEST)
+    _advance_target(repo, **{RESOLVED_TEST: "".join(["of main\n", *OLD_LINES[1:4]])})
+    result = sync_with_target(_sync_request(repo))
+    assert result.conflicted_paths == (RESOLVED_TEST,)
+
+
+def _after_an_earlier_merge_renamed_what_the_flow_changed(repo: Path) -> None:
+    _start_from_the_old_name(repo)
+    _commit(repo, OLD_NAME, "".join([*OLD_LINES, "of the flow\n"]))
+    _rename_on_the_target(repo, OLD_NAME, RESOLVED_TEST)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    _advance_target(repo, **{OWN: "of main again\n", RESOLVED_TEST: "".join([*OLD_LINES, "of main\n"])})
+    sync_with_target(_sync_request(repo))
+
+
+def _after_the_target_renamed_the_directory_of_an_added_file(repo: Path) -> None:
+    _start_from_the_old_name(repo)
+    _rename_on_the_target(repo, OLD_NAME, "tests/other.py")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    _commit(repo, OLD_NAME, "added by the flow\n")
+    _rename_on_the_target(repo, "tests/before/helpers.py", "tests/helpers.py")
+    _advance_target(repo, **{OWN: "of main again\n"})
+    sync_with_target(_sync_request(repo))
+
+
 NAMED_EDITS = {
     "the merge has no record": _without_the_record,
     "a flow commit changed it as well": _after_a_flow_commit_changed_the_file,
@@ -360,6 +421,12 @@ NAMED_EDITS = {
     "a later merge took the older version of the target": _then_a_merge_dropped_it_again,
     "an earlier merge took nothing of the target": _after_a_merge_took_nothing_of_the_target,
     "a merge driver of the repository kept it in a later merge": _then_a_merge_driver_kept_it,
+    "a flow commit changed it under its old name": _after_a_flow_commit_changed_it_under_its_old_name,
+    "both changed one line of a short renamed file": _after_both_changed_the_same_line_of_a_short_renamed_file,
+    "an earlier merge renamed what a flow commit changed": _after_an_earlier_merge_renamed_what_the_flow_changed,
+    "the target renamed the directory a flow commit added it to": (
+        _after_the_target_renamed_the_directory_of_an_added_file
+    ),
 }
 
 
@@ -370,6 +437,49 @@ def test_an_edit_that_is_not_only_of_a_recorded_merge_is_named(repo: Path, edit:
     edit(repo)
 
     assert _named_files(repo) == (False, (RESOLVED_TEST,))
+
+
+def test_a_recorded_edit_stays_left_out_after_the_target_renamed_the_file(repo: Path) -> None:
+    _advance_target(repo, **{OWN: "of main\n", RESOLVED_TEST: "".join(OLD_LINES)})
+    sync_with_target(replace(_sync_request(repo), code_resolver=_resolver_of_the_first_line))
+    renamed = "tests/test_renamed.py"
+    _rename_on_the_target(repo, RESOLVED_TEST, renamed)
+    _advance_target(repo, **{renamed: "".join(["of main again\n", *OLD_LINES[1:]])})
+
+    def keep_the_first_line(worktree: str, code_paths: list[str], _probe: TargetProbe) -> CodeResolution:
+        assert code_paths == [renamed]
+        _git(Path(worktree), "checkout", "--ours", "--", renamed)
+        _git(Path(worktree), "add", "--", renamed)
+        return CodeResolution(resolved=True, tier="fake", attempts=1, test_result="passed")
+
+    again = sync_with_target(replace(_sync_request(repo), code_resolver=keep_the_first_line))
+
+    assert again.status == "merged"
+    assert (repo / renamed).read_text() == "".join(["resolved\n", *OLD_LINES[1:]])
+    assert _named_files(repo) == (True, ())
+
+
+def _forge_an_unmerged_entry(repo: Path, path: str) -> None:
+    blobs = [_git(repo, "rev-parse", f"HEAD:{TAKEN}"), _git(repo, "rev-parse", f"HEAD:{OWN}")]
+    entries = "".join(f"100644 {blob} {stage}\t{path}\n" for stage, blob in enumerate(blobs, start=2))
+    subprocess.run(["git", "update-index", "--index-info"], cwd=repo, input=entries, text=True, check=True)
+
+
+def test_a_file_with_a_forged_unmerged_entry_in_an_adopted_merge_is_named(
+    repo: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _advance_target(repo, **CONFLICTING)
+    request = _sync_request(repo)
+    _interrupted_merge(repo, "origin/main")
+    _forge_an_unmerged_entry(repo, HIDDEN)
+
+    adoption = adopt_merge_in_progress(request)
+
+    assert adoption is not None and adoption.result is not None
+    assert HIDDEN in {path for path, _conflict_class, _tier in adoption.result.resolutions}
+    assert _merge_record(str(repo), adoption.result.head_after).read() == (OWN, RESOLVED_TEST)
+    assert any(HIDDEN in line and "shows no conflict" in line for line in caplog.messages)
+    assert _named_files(repo) == (False, (HIDDEN,))
 
 
 def _resolver_of_the_first_line(worktree: str, code_paths: list[str], probe: TargetProbe) -> CodeResolution:

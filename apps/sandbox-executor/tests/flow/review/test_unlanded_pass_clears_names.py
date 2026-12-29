@@ -52,12 +52,12 @@ WORKING, BROKEN, FIXED = "OK = True\n", "OK = False\n", "OK = True\nFIXED = True
 FILES = {
     "one.py": WORKING,
     "two.py": WORKING,
-    "untested.py": WORKING,
+    "docs/guide.md": "guide\n",
     ONE_FILE: "import one\n\ndef test_one():\n    assert one.OK\n",
     TWO_FILE: "import two\n\ndef test_two():\n    assert two.OK\n",
 }
 BREAKS_ONE, BREAKS_TWO, BREAKS_BOTH = {"one.py": BROKEN}, {"two.py": BROKEN}, {"one.py": BROKEN, "two.py": BROKEN}
-FIXES_ONE, FIXES_TWO, FIXES_UNTESTED = {"one.py": FIXED}, {"two.py": FIXED}, {"untested.py": FIXED}
+FIXES_ONE, FIXES_TWO, FIXES_DOCUMENT = {"one.py": FIXED}, {"two.py": FIXED}, {"docs/guide.md": "longer guide\n"}
 LEDGER_FILE = "holon-knowledge/notes.md"
 BRANCH_REF = f"refs/heads/{_STREAM_BRANCH}"
 FULL_SUITE_COMMAND = ["uv", "run", "task", "test"]
@@ -390,7 +390,7 @@ def test_a_targeted_round_that_selected_no_test_clears_nothing(review: Review) -
     _fail_on_test_one(review, CONSOLIDATED, TARGETED)
     commands_of_the_first_round = list(review.tests.test_commands)
 
-    passing, coordinator = _run_round(review, 2, TARGETED, FIXES_UNTESTED, ledger_commit=DURING_RESOLVER)
+    passing, coordinator = _run_round(review, 2, TARGETED, FIXES_DOCUMENT, ledger_commit=DURING_RESOLVER)
 
     _assert_git_refused_the_fix(review, passing, coordinator, first_base)
     assert review.tests.test_commands == commands_of_the_first_round

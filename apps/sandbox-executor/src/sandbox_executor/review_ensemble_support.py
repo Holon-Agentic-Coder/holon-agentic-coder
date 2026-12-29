@@ -30,6 +30,7 @@ from sandbox_executor.review_turn_trace import (
     SCOPED_INPUTS_KEY,
     UNMEASURED_REFUSAL,
     full_suite_refusal,
+    log_refused_verdict,
     log_scoped_inputs,
     log_scoped_turns,
     read_scoped_inputs,
@@ -269,8 +270,11 @@ def _scoped_refusal(outcome: AuthoringOutcome, request: ReviewRequest, report_re
         return REWRITTEN_REQUEST_REFUSAL
     refusal = full_suite_refusal(outcome.turns, read_guard_record(guard_record_path(scratch)))
     # why: a turn that wrote no report keeps its own failure, so its quota wait and transient retry still apply.
-    unmeasured = refusal is not None and refusal.startswith(UNMEASURED_REFUSAL)
-    return None if unmeasured and not os.path.isfile(os.path.join(scratch, REPORT_NAME)) else refusal
+    if refusal is not None and refusal.startswith(UNMEASURED_REFUSAL):
+        if not os.path.isfile(report_path := os.path.join(scratch, REPORT_NAME)):
+            return None
+        log_refused_verdict(scratch, _read_report(report_path) or "")
+    return refusal
 
 
 def _record(request: ReviewRequest, results: list[ReviewerResult], result: ReviewerResult) -> None:

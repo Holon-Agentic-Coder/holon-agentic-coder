@@ -21,6 +21,7 @@ from sandbox_executor.review_scoped_guard import (
 )
 from sandbox_executor.review_transient_retry import retry_transient_reviewer
 from sandbox_executor.review_turn_trace import (
+    REFUSED_TWICE,
     REQUEST_NAME,
     REWRITTEN_REQUEST_REFUSAL,
     SCOPED_REFUSAL,
@@ -68,7 +69,7 @@ def retry_or_hand_back(
         return second
     logger.warning("Reviewer %d scoped review refused again, turn rejected: %s", second.index, second.failure_reason)
     reason = str(second.failure_reason).removeprefix(f"{SCOPED_REFUSAL}, ").removeprefix(f"{SCOPED_REVIEW} ")
-    return replace(second, failure_reason=f"{SCOPED_REFUSAL} twice: {reason}")
+    return replace(second, failure_reason=f"{REFUSED_TWICE}{reason}")
 
 
 # why: an unrecognised scoped reason still gets the full-suite remedy, so a hand-back never comes without one.

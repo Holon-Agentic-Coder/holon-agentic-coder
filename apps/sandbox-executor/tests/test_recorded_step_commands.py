@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import string
 from collections.abc import Callable
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow_observability import NOT_MEASURED, default_observability_log_path, record_turn_observability
 from sandbox_executor.redaction import REDACTION_MARKER
+from sandbox_executor.review_turn_trace import UNMEASURED_REFUSAL, log_scoped_turns, logger
 from sandbox_executor.turns import TurnConfig, TurnResult
 
 from tests import seeded_secrets
@@ -18,12 +20,14 @@ from tests.review_scoped_fixtures import (
     codex_event,
     generic_event,
     recorded_calls,
+    scoped_refusal,
     turn_record,
 )
 
 TARGETED = "uv run pytest tests/test_app.py"
 FULL_SUITE = "uv run task test"
 HARMLESS = "git status"
+REFUSAL = "scoped review ran the full test suite"
 ONE_COMMAND_KEYS = {"kind", "tool", "duration_seconds", "command", "files", "argument_keys"}
 
 
@@ -150,3 +154,79 @@ def test_a_closing_update_takes_over_every_command_and_its_own_duration() -> Non
 def test_calls_split_from_one_step_do_not_move_the_key_of_a_step_without_an_index() -> None:
     nameless = {"event": "step_update", "step_update": {"step_type": "tool", "tool_name": "run_command", "cmd": "ls"}}
     assert _commands(FIRST, _update(command=HARMLESS), nameless) == [[FULL_SUITE], [HARMLESS], ["ls"]]
+
+
+PLACED_PAIRS = (
+    lambda one, other: _update(tool_name="run_command", command=one, input={"command": other}),
+    lambda one, other: _update(tool_name="run_command", input={"command": one}, arguments={"command": other}),
+    lambda one, other: _update(tool_info={"name": "run_command", "command": one, "parameters": {"command": other}}),
+    lambda one, other: _update(function={"name": "run_command", "command": one, "arguments": {"command": other}}),
+    lambda one, other: _update(tool_info={"parameters": {"command": one}}, function={"arguments": {"command": other}}),
+    lambda one, other: _update(tool_name="run_command", input={"command": one, "CommandLine": other}),
+)
+
+
+@pytest.mark.parametrize("place", PLACED_PAIRS)
+@pytest.mark.parametrize("harmless", [HARMLESS, "echo 'open", "cat <<EOF"])
+def test_a_suite_run_beside_another_command_is_refused_in_either_order(
+    place: Callable[[str, str], dict[str, Any]], harmless: str
+) -> None:
+    assert scoped_refusal(place(harmless, FULL_SUITE)) == f"{REFUSAL}: {FULL_SUITE}"
+    assert scoped_refusal(place(FULL_SUITE, harmless)) == f"{REFUSAL}: {FULL_SUITE}"
+    assert scoped_refusal(place(FULL_SUITE, FULL_SUITE)) == f"{REFUSAL}: {FULL_SUITE}"
+    assert scoped_refusal(place(harmless, TARGETED)) is None
+
+
+@RUNNERS
+def test_a_list_command_is_judged_like_its_text(run: Runner) -> None:
+    value = _random_text("judged flag value")
+    for words in (
+        ["uv", "run", "task", "test"],
+        ["bash", "-lc", FULL_SUITE],
+        ["uv", "run", "task", "test", f"--token={value} b"],
+        ["uv", "run", "task", "test", "--token", f"{value} b"],
+        ["bash", "-lc", f"{FULL_SUITE} --token={value}"],
+        ["bash", "-lc", f"{FULL_SUITE}; curl -H Authorization:Bearer {value}"],
+    ):
+        reason = scoped_refusal(run(command=words))
+        assert reason is not None and reason.startswith(f"{REFUSAL}: "), words
+        assert value not in reason
+    assert scoped_refusal(run(command=["grep", FULL_SUITE])) is None
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        {"tool_name": "run_command", "command": HARMLESS},
+        {"tool_name": "view_file", "Path": "src/app.py"},
+        {"tool_name": "run_command", "input": {"script": "x"}},
+        {"tool_name": "run_command", "input": {"conversation_id": "c"}},
+    ],
+)
+def test_a_suite_run_an_earlier_update_reported_is_still_refused(later: dict[str, Any]) -> None:
+    assert scoped_refusal(FIRST, _update(**later)) == f"{REFUSAL}: {FULL_SUITE}"
+
+
+def test_an_unreadable_update_after_a_readable_command_is_refused_as_not_measured() -> None:
+    readable = _update(tool_name="run_command", command=HARMLESS)
+    reason = scoped_refusal(readable, _update(tool_name="run_command", input={"script": "x"}))
+    assert reason is not None and reason.startswith(UNMEASURED_REFUSAL)
+
+
+def test_a_key_name_that_is_a_token_reaches_neither_the_refusal_nor_the_turn_lines(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger=logger.name)
+    token = f"ghp_{_random_text('refused key name')}"
+    event = _agy_run(**{token: "x"})
+    reason = scoped_refusal(event)
+    log_scoped_turns("iter-1/reviewer-1", [TurnResult(0, tool_calls=recorded_calls(event))])
+    assert reason is not None and f"argument keys: {REDACTION_MARKER}" in reason
+    assert token not in f"{reason} {caplog.text}"
+
+
+def test_every_command_of_a_call_is_logged_and_any_suite_run_sets_the_label(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger=logger.name)
+    calls = recorded_calls(_update(tool_name="run_command", command=FULL_SUITE, cmd=TARGETED))
+    log_scoped_turns("iter-1/reviewer-1", [TurnResult(0, tool_calls=calls)])
+    assert caplog.messages[-1].endswith(f"test_run (full_suite) not measured: {FULL_SUITE}; {TARGETED}")

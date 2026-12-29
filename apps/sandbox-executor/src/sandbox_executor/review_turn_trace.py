@@ -9,8 +9,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor.agy_tool_arguments import call_commands
 from sandbox_executor.redaction import TRUNCATION_MARKER, redact_command_args
 from sandbox_executor.review_command_words import is_command_call
+from sandbox_executor.review_ensemble_trailer import parse_review_trailer
+from sandbox_executor.review_ensemble_types import TrailerError
 from sandbox_executor.review_full_suite_command import acting_segments, runs_full_suite
 from sandbox_executor.review_request import ScopedInputs
 from sandbox_executor.review_scoped_guard import judge_scoped_turn
@@ -21,7 +24,10 @@ logger = logging.getLogger(__name__)
 SCOPED_INPUTS_KEY = "scoped_inputs"
 SCOPED_REVIEW = "scoped review"
 SCOPED_REFUSAL = f"{SCOPED_REVIEW} refused"
-UNMEASURED_REFUSAL = f"{SCOPED_REFUSAL}, its commands were not measured"
+_UNMEASURED = "its commands were not measured"
+UNMEASURED_REFUSAL = f"{SCOPED_REFUSAL}, {_UNMEASURED}"
+REFUSED_TWICE = f"{SCOPED_REFUSAL} twice: "
+UNMEASURED_STARTS = (UNMEASURED_REFUSAL, f"{REFUSED_TWICE}{_UNMEASURED}")
 REQUEST_NAME = "request.json"
 REWRITTEN_REQUEST_REFUSAL = f"{SCOPED_REFUSAL}, its {REQUEST_NAME} was missing or rewritten"
 MAX_TEXT_CHARS = 200
@@ -78,7 +84,7 @@ def full_suite_refusal(turns: Sequence[TurnResult], records: Sequence[Mapping[st
     calls = [call for turn in turns for call in turn.tool_calls]
     if not calls:
         return f"{UNMEASURED_REFUSAL}: the runner reported no tool events"
-    commands = [command for call in calls if (command := _recorded_command(call)) is not None]
+    commands = [command for call in calls for command in _judged_commands(call)]
     judgement = judge_scoped_turn([command for command in commands if command], records)
     if judgement.reason is not None:
         return f"{SCOPED_REVIEW} {judgement.reason}: {_safe_text(judgement.subject)}"
@@ -89,7 +95,7 @@ def full_suite_refusal(turns: Sequence[TurnResult], records: Sequence[Mapping[st
 
 def _unmeasured_command_refusal(calls: Sequence[Any]) -> str:
     for call in calls:
-        if _recorded_command(call) != "":
+        if _judged_commands(call) != [""]:
             continue
         if "tool" not in call and "argument_keys" not in call:
             return f"{UNMEASURED_REFUSAL}: a command call carried no command"
@@ -105,14 +111,26 @@ def _unmeasured_command_refusal(calls: Sequence[Any]) -> str:
 
 def scoped_commands(turns: Sequence[TurnResult]) -> list[str]:
     calls = (call for turn in turns for call in turn.tool_calls)
-    return [command for call in calls if (command := _recorded_command(call))]
+    return [command for call in calls for command in _judged_commands(call) if command]
 
 
-def _recorded_command(call: Any) -> str | None:
+# why: each command is judged on its own, because a quote or here-document left open in one would hide the next.
+def _judged_commands(call: Any) -> list[str]:
     if not isinstance(call, Mapping) or not is_command_call(call):
-        return None
-    command = call.get("command")
-    return command if isinstance(command, str) and command.strip() else ""
+        return []
+    return call_commands(call) or [""]
+
+
+# why: a refused report is discarded, so this line is all that says what the turn found; only numbers leave the report.
+def log_refused_verdict(scratch: str, report_text: str) -> None:
+    try:
+        parsed = parse_review_trailer(report_text)
+    except TrailerError:
+        _emit(scratch, "refused turn verdict: could not be read")
+        return
+    counts = parsed.counts
+    found = f"critical {counts.critical}, important {counts.important}, nit {counts.nit}"
+    _emit(scratch, f"refused turn verdict: {parsed.verdict}, {found}")
 
 
 def _turn_lines(turn: TurnResult) -> Iterator[str]:
@@ -136,13 +154,13 @@ def _ending(turn: TurnResult) -> str:
 
 
 def _call_text(call: Mapping[str, Any]) -> str:
-    kind, command = str(call.get("kind") or "unknown"), str(call.get("command") or "")
-    full_suite = any(map(runs_full_suite, acting_segments(command)))
+    kind, commands = str(call.get("kind") or "unknown"), call_commands(call)
+    full_suite = any(runs_full_suite(words) for command in commands for words in acting_segments(command))
     scope = f" ({'full_suite' if full_suite else 'targeted'})" if kind == "test_run" else ""
     seconds = _measured_seconds(call)
     time_taken = "not measured" if seconds is None else f"{seconds:.3f}s"
-    subject = command or ", ".join(_strings(call.get("files")) or ())
-    return f"{kind}{scope} {time_taken}: {_safe_text(subject) or 'no command or file reported'}"
+    subjects = commands or [", ".join(_strings(call.get("files")) or ())]
+    return f"{kind}{scope} {time_taken}: {'; '.join(map(_safe_text, subjects)) or 'no command or file reported'}"
 
 
 def _measured_seconds(call: Mapping[str, Any]) -> float | None:

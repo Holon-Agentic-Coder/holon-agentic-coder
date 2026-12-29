@@ -198,13 +198,13 @@ def test_the_saved_fix_is_tried_by_one_resume_only(flow, monkeypatch, capsys, on
     assert _pushed_subjects(flow).count(FIX_COMMIT) == ("is pushed" in logged)
 
 
-def _kill_the_next_resolver(flow: ReviewResumeRun, monkeypatch: pytest.MonkeyPatch) -> None:
+def _kill_the_next_resolver(run: ReviewResumeRun, monkeypatch: pytest.MonkeyPatch) -> None:
     def killed(_result_file: Path) -> int:
         raise KeyboardInterrupt
 
     with monkeypatch.context() as stopped:
-        stopped.setattr(flow.agents, "_resolve", killed)
-        flow.start(switch=False)
+        stopped.setattr(run.agents, "_resolve", killed)
+        run.start(switch=False)
         with pytest.raises(KeyboardInterrupt):
             main()
 

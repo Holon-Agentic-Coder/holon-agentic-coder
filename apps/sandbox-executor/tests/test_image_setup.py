@@ -79,12 +79,8 @@ class DockerInMemory:
 
 
 @pytest.fixture(autouse=True)
-def docker_on_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
-
-
-@pytest.fixture(autouse=True)
 def system_temp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
     directory = tmp_path / "system-temp"
     directory.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(directory))
@@ -93,7 +89,8 @@ def system_temp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def package_dir(tmp_path: Path) -> Path:
-    return write_fake_package(tmp_path / "package")
+    package = write_fake_package(tmp_path / "package")
+    return package
 
 
 @pytest.fixture
@@ -103,7 +100,8 @@ def current_labels(package_dir: Path, tmp_path: Path) -> Labels:
 
 
 def up_to_date_docker(labels: Labels) -> DockerInMemory:
-    return DockerInMemory(images={image: dict(labels) for image in EVERY_IMAGE.images})
+    images = {image: dict(labels) for image in EVERY_IMAGE.images}
+    return DockerInMemory(images=images)
 
 
 def refusal_message(selection: ImageSelection, docker: DockerInMemory, package_dir: Path) -> str:
@@ -227,32 +225,25 @@ def test_successful_bake_without_the_expected_image_is_a_failure(
     assert expected_problem in refusal_message(ONE_RUNNER, docker, package_dir)
 
 
-def leave_package_whole(package_dir: Path) -> None:
-    assert package_dir.is_dir()
-
-
-def remove_bake_file(package_dir: Path) -> None:
-    (package_dir.parents[1] / "docker-bake.hcl").unlink()
-
-
 @pytest.mark.parametrize(
-    ("docker", "prepare_package", "expected_end"),
+    ("docker", "has_bake_file", "expected_end"),
     [
-        (DockerInMemory(), leave_package_whole, None),
-        (DockerInMemory(failing={"holon/base"}), leave_package_whole, CliRefusal),
-        (DockerInMemory(), remove_bake_file, CliRefusal),
-        (DockerInMemory(interrupted=True), leave_package_whole, KeyboardInterrupt),
+        (DockerInMemory(), True, None),
+        (DockerInMemory(failing={"holon/base"}), True, CliRefusal),
+        (DockerInMemory(), False, CliRefusal),
+        (DockerInMemory(interrupted=True), True, KeyboardInterrupt),
     ],
     ids=["success", "failed build", "failed assembly", "interrupt"],
 )
 def test_temporary_context_is_removed(
     docker: DockerInMemory,
-    prepare_package: Callable[[Path], None],
+    has_bake_file: bool,
     expected_end: type[BaseException] | None,
     package_dir: Path,
     system_temp: Path,
 ) -> None:
-    prepare_package(package_dir)
+    if not has_bake_file:
+        (package_dir.parents[1] / "docker-bake.hcl").unlink()
     if expected_end is None:
         build_selected_images(ONE_RUNNER, docker, package_dir)
     else:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -72,7 +72,7 @@ class BuildOutcome:
 
 
 @contextmanager
-def _assembled_context(package_dir: Path, run: CommandRunner | None) -> Iterator[ImageBuildContext]:
+def _assembled_context(package_dir: Path, run: CommandRunner | None) -> Generator[ImageBuildContext]:
     with tempfile.TemporaryDirectory(prefix=CONTEXT_TEMP_PREFIX) as directory:
         try:
             context = assemble_image_build_context(Path(directory), package_dir, run)

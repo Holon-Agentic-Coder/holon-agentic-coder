@@ -19,6 +19,8 @@ from sandbox_executor.image_build_context import (
     content_digest,
 )
 
+from tests.process_helpers import checked_git
+
 REAL_APP_DIR = PACKAGE_DIR.parents[1]
 HEAD_COMMIT = "a" * 40
 STAMPED_COMMIT = "b" * 40
@@ -252,14 +254,10 @@ def test_checkout_context_holds_every_dockerfile_and_bake_reference(tmp_path: Pa
     assert (context.directory / CONTEXT_APP_DIR / "src/sandbox_executor/image_build_context.py").is_file()
 
 
-def run_git(repository: Path, *arguments: str) -> None:
-    subprocess.run(["git", *arguments], cwd=repository, check=True, capture_output=True, timeout=30)
-
-
 def track_everything(repository: Path) -> None:
-    run_git(repository, "init", "-q")
-    run_git(repository, "add", "-A")
-    run_git(repository, "commit", "-q", "-m", "image build inputs")
+    checked_git(repository, "init", "-q")
+    checked_git(repository, "add", "-A")
+    checked_git(repository, "commit", "-q", "-m", "image build inputs")
 
 
 @pytest.fixture
@@ -324,13 +322,13 @@ def test_tracked_file_the_context_cannot_hold_is_named(
     refused = tracked_package_dir.parents[1] / refused_name
     refused.parent.mkdir(exist_ok=True)
     refused.write_text("x\n", encoding="utf-8")
-    run_git(refused.parent, "add", refused.name)
+    checked_git(refused.parent, "add", refused.name)
     with pytest.raises(ImageContextError, match=re.escape(refused_name)):
         assemble_image_build_context(tmp_path / "context", tracked_package_dir)
 
 
 def test_untracked_bake_file_is_refused(tracked_package_dir: Path, tmp_path: Path) -> None:
-    run_git(tracked_package_dir.parents[1], "rm", "-q", "--cached", "docker-bake.hcl")
+    checked_git(tracked_package_dir.parents[1], "rm", "-q", "--cached", "docker-bake.hcl")
     with pytest.raises(ImageContextError, match=re.escape("docker-bake.hcl")):
         assemble_image_build_context(tmp_path / "context", tracked_package_dir)
 
@@ -342,7 +340,7 @@ def test_installed_package_inside_an_unrelated_repository_is_copied_whole(packag
     shutil.copytree(package_dir.parents[1] / "entrypoint", installed_package / "image_build_inputs/entrypoint")
     for name in ("Dockerfile", "docker-bake.hcl"):
         shutil.copyfile(package_dir.parents[1] / name, installed_package / "image_build_inputs" / name)
-    run_git(tmp_path, "init", "-q", str(repository))
-    run_git(repository, "add", "site/sandbox_executor/image_build_inputs/Dockerfile")
+    checked_git(tmp_path, "init", "-q", str(repository))
+    checked_git(repository, "add", "site/sandbox_executor/image_build_inputs/Dockerfile")
     context = assemble_image_build_context(tmp_path / "context", installed_package)
     assert assembled_files(context.directory) == EXPECTED_CONTEXT_FILES

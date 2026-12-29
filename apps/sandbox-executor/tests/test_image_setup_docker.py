@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -45,12 +45,11 @@ Reply = subprocess.CompletedProcess[str] | Exception
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 
-def reply(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess([], returncode, stdout, stderr)
+reply = partial(subprocess.CompletedProcess[str], [])
 
 
 def docker_replying(*, buildx: Reply | None = None, daemon: Reply | None = None) -> Runner:
-    replies = {"buildx": buildx or reply(stdout="buildx v0.19\n"), "version": daemon or reply(stdout="27.4.0\n")}
+    replies = {"buildx": buildx or reply(0, stdout="buildx v0.19\n"), "version": daemon or reply(0, stdout="27.4.0\n")}
 
     def run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         answer = replies[cmd[1]]
@@ -75,8 +74,9 @@ def inspecting(*replies: Reply) -> Runner:
 
 
 @pytest.fixture
-def docker_on_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+def docker_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write_script(tmp_path / "docker", RECORDING_DOCKER)
+    monkeypatch.setenv("PATH", str(tmp_path))
 
 
 @pytest.fixture
@@ -103,7 +103,7 @@ def test_missing_docker_command_asks_for_an_install(
 
 @pytest.mark.usefixtures("docker_on_path")
 @pytest.mark.parametrize(
-    "buildx", [reply(1, stderr="unknown command"), reply(stdout=" \n"), subprocess.TimeoutExpired("docker", 10)]
+    "buildx", [reply(1, stderr="unknown command"), reply(0, stdout=" \n"), subprocess.TimeoutExpired("docker", 10)]
 )
 def test_unusable_buildx_asks_for_the_plugin(buildx: Reply) -> None:
     with pytest.raises(CliRefusal) as refusal:
@@ -117,7 +117,7 @@ def test_unusable_buildx_asks_for_the_plugin(buildx: Reply) -> None:
     ("daemon", "expected"),
     [
         (reply(1, stderr=STOPPED_DAEMON), (STOPPED_DAEMON, "Start Docker")),
-        (reply(stdout="\n"), ("no server version", "Start Docker")),
+        (reply(0, stdout="\n"), ("no server version", "Start Docker")),
         (subprocess.TimeoutExpired("docker", 10), ("within 10 seconds", "Restart Docker")),
         (reply(1, stderr=SOCKET_REFUSAL), (SOCKET_REFUSAL, "access to the Docker socket")),
     ],
@@ -144,7 +144,7 @@ def test_working_docker_passes_and_status_needs_no_buildx() -> None:
 
 @pytest.mark.parametrize(("printed", "labels"), [(json.dumps({"a": "b"}), {"a": "b"}), ("null", {})])
 def test_inspection_returns_the_labels(printed: str, labels: dict[str, object]) -> None:
-    assert read_image_labels(IMAGE, inspecting(reply(stdout=printed))) == labels
+    assert read_image_labels(IMAGE, inspecting(reply(0, stdout=printed))) == labels
 
 
 def test_missing_image_has_no_labels() -> None:
@@ -154,7 +154,7 @@ def test_missing_image_has_no_labels() -> None:
 
 @pytest.mark.parametrize(
     "failure",
-    [subprocess.TimeoutExpired("docker", 10), reply(1, stderr=STOPPED_DAEMON), reply(stdout="not json")],
+    [subprocess.TimeoutExpired("docker", 10), reply(1, stderr=STOPPED_DAEMON), reply(0, stdout="not json")],
     ids=["timeout", "daemon error", "unreadable"],
 )
 def test_failed_inspection_is_refused_and_never_called_missing(failure: Reply) -> None:
@@ -169,7 +169,7 @@ def test_bake_builds_one_target_with_uncaptured_output(context: ImageBuildContex
 
     def run(cmd: list[str], **options: object) -> subprocess.CompletedProcess[str]:
         calls.append((cmd, options))
-        return reply()
+        return reply(0)
 
     assert bake_image("base", context, run)
     [(cmd, options)] = calls

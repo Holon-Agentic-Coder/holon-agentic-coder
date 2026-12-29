@@ -293,8 +293,7 @@ def _common_base(scratch: str, merge_bases: list[str]) -> tuple[str, set[str]] |
         if merged is None:
             return None
         tree, in_conflict = merged
-        moved = {new for old, new in _renames_between(scratch, common, tree) if old in conflicted}
-        conflicted |= in_conflict | moved
+        conflicted |= in_conflict | {new for old, new in _renames_between(scratch, common, tree) if old in conflicted}
         joined = [*identity, "commit-tree", tree, "-p", common, "-p", base, "-m", "common base"]
         common = _run_unforged_git(scratch, joined).stdout.strip()
     return common, conflicted
@@ -305,42 +304,46 @@ def _log_unrecorded(merge_commit: str, exc: Exception) -> None:
     _logger.warning("The files resolved in merge commit %s count as edits: %s", merge_commit, reason)
 
 
-def _confirmed_conflicts(
-    worktree: str, merge_commit: str, parents: list[str], resolved: set[str], adopted: bool
-) -> set[str]:
-    if not (resolved or adopted):
-        return set()
+def _conflicts_left_by_git(scratch: str, parents: list[str]) -> set[str]:
+    bases = _run_unforged_git(scratch, ["merge-base", "--all", *parents], check=False).stdout.split()
+    # why: git merges with the attributes of the first parent, but the flow could forge a conflict with its own ones
+    merges = [_automatic_merge(scratch, parents, attributes_of) for attributes_of in (parents[0], *bases)]
+    return set.intersection(*(merged[1] if merged else set() for merged in merges))
+
+
+def _confirmed_conflicts(worktree: str, result: SyncResult, parents: list[str], adopted: bool) -> set[str]:
+    merge_commit, resolved = result.head_after, {path for path, _conflict_class, _tier in result.resolutions}
     try:
         _restore_cut_history(worktree, merge_commit, parents)
         # why: the index of the worktree is agent-writable, so an unmerged entry in it does not prove a conflict
         with _scratch_repository(worktree) as scratch:
             # why: attributes of the target can cause or hide a conflict, and git before 2.41 cannot read them here
             attempts = [_automatic_merge(scratch, parents, attributes_of) for attributes_of in (None, parents[1])]
+            # why: a conflict staged before the interruption is no longer unmerged, so no resolution names it
+            staged_before = _conflicts_left_by_git(scratch, parents) if adopted else set()
     except (HostRemoteError, GitCommandError, OSError) as exc:
         _log_unrecorded(merge_commit, exc)
         return set()
     merges = [merged for merged in attempts if merged]
     conflicts = set().union(*(conflicted for _tree, conflicted in merges))
-    unconfirmed = sorted(resolved - conflicts)
-    if unconfirmed or not merges:
+    if (unconfirmed := sorted(resolved - conflicts)) or not merges:
         cause = f"an automatic merge of its parents {'shows no conflict in them' if merges else 'gave no result'}"
         named = ", ".join(unconfirmed) or "The files resolved"
         _logger.warning("%s in merge commit %s count as edits: %s", named, merge_commit, cause)
-    # why: a conflict staged before the interruption is no longer unmerged, so no resolution of the result names it
-    return conflicts if adopted else resolved & conflicts
+    return resolved & conflicts | staged_before
 
 
 def _record_resolved_merge(worktree: str, result: SyncResult, adopted: bool = False) -> None:
-    resolved = {path for path, _conflict_class, _tier in result.resolutions}
+    needs_merging = adopted or bool(result.resolutions)
     # why: a sync that made no commit leaves the head on a merge that is not the host's
-    if not (adopted or resolved or result.resolver_test_edits) or result.head_after in ("", result.head_before):
+    if not (needs_merging or result.resolver_test_edits) or result.head_after in ("", result.head_before):
         return
     try:
         parents = _stored_parents(worktree, result.head_after)
         # why: a blocked sync commits only its ledger row, and that commit is no merge of the target
         if len(parents) != 2 or parents[1] != result.target_sha:
             return
-        confirmed = _confirmed_conflicts(worktree, result.head_after, parents, resolved, adopted)
+        confirmed = _confirmed_conflicts(worktree, result, parents, adopted) if needs_merging else set()
         if listed := sorted(confirmed | set(result.resolver_test_edits)):
             _merge_record(worktree, result.head_after).write(listed)
     except (_HostRecordError, GitCommandError, OSError) as exc:

@@ -781,6 +781,47 @@ def test_a_file_edited_in_an_interrupted_merge_without_a_conflict_is_named(repo:
     assert _named_files(repo) == (False, (HIDDEN,))
 
 
+UNION, NOT_MERGEABLE = f"{RESOLVED_TEST} merge=union\n", f"{RESOLVED_TEST} -merge\n"
+SAME_LINE, OTHER_LINE = ("".join(["of main again\n", *APP_LINES[1:]]), "".join([*APP_LINES[:-1], "of main again\n"]))
+
+
+@pytest.mark.parametrize(
+    ("attributes", "of_the_flow", "of_the_target", "unmerged"),
+    [
+        (UNION, False, SAME_LINE, [OWN]),
+        (UNION, True, SAME_LINE, [OWN]),
+        (NOT_MERGEABLE, True, OTHER_LINE, [OWN, RESOLVED_TEST]),
+    ],
+    ids=["union of the target", "union of the flow", "conflict forged by the flow"],
+)
+def test_an_edit_staged_to_a_file_that_merges_without_a_conflict_is_named(
+    repo: Path, attributes: str, of_the_flow: bool, of_the_target: str, unmerged: list[str]
+) -> None:
+    def resolve_the_first_line(worktree: str, code_paths: list[str], _probe: TargetProbe) -> CodeResolution:
+        for path in (*code_paths, RESOLVED_TEST):
+            (Path(worktree) / path).write_text("".join(["resolved\n", *APP_LINES[1:]]))
+            _git(Path(worktree), "add", "--", path)
+        return CodeResolution(True, "fake", 1, "passed", test_edits=(RESOLVED_TEST,))
+
+    from_the_target = {} if of_the_flow else {".gitattributes": attributes}
+    _advance_target(repo, **{OWN: "of main\n", RESOLVED_TEST: "".join(APP_LINES)}, **from_the_target)
+    sync_with_target(replace(_sync_request(repo), code_resolver=resolve_the_first_line))
+    if of_the_flow:
+        _commit(repo, ".gitattributes", attributes)
+    _advance_target(repo, **{OWN: "of main again\n", RESOLVED_TEST: of_the_target})
+    _interrupted_merge(repo, "origin/main")
+    assert _git(repo, "diff", "--name-only", "--diff-filter=U").split() == unmerged
+    (repo / RESOLVED_TEST).write_text("edited\n")
+    _git(repo, "add", "--", RESOLVED_TEST)
+
+    adoption = adopt_merge_in_progress(replace(_sync_request(repo), code_resolver=RecordingResolver(resolve=True)))
+
+    assert adoption is not None and adoption.result is not None and adoption.result.status == "merged"
+    assert _merge_record(str(repo), adoption.result.head_after).read() == (OWN,)
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN, ".gitattributes"]))
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (RESOLVED_TEST,))
+
+
 def test_an_aborted_adoption_does_not_record_the_merge_the_flow_made_before(repo: Path) -> None:
     _advance_target(repo, **CONFLICTING)
     _git(repo, "merge", "-q", "--no-ff", "-X", "ours", "-m", "merge main", "main")

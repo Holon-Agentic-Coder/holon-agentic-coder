@@ -46,6 +46,7 @@ from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, frozen_env
 from sandbox_executor.env_resolve import env_value, is_truthy
 from sandbox_executor.last_test_run import KIND_RESOLVER_PRE_PUSH, suite_run_kind
+from sandbox_executor.resolver_result import RAN_FULL_SUITE_KEY, RAN_TEST_FILES_KEY
 from sandbox_executor.test_slots import full_suite_slot
 
 logger = logging.getLogger("holon.entrypoint.review_loop")
@@ -126,6 +127,14 @@ def _targeted_not_measured(tests: ReviewTestRun, seconds: float = 0.0) -> tuple[
     return True, True, None
 
 
+def _ran_tests_entries(planned: _PrePushTests) -> list[dict[str, Any]]:
+    if planned.selected_tests is None:
+        return [{RAN_FULL_SUITE_KEY: True}]
+    # why: the host clears a name only by the file of its test, and an option of the command names no file.
+    files = [argument for argument in planned.command if ".py" in argument and not argument.startswith("-")]
+    return [{RAN_TEST_FILES_KEY: files}] if files else []
+
+
 def _record_pre_push_run(repo_dir: str, planned: _PrePushTests, request: RecordRequest, run: RerunResult) -> None:
     part_of_the_selection = bool(request.only or request.left_out)
     measured_nothing = run.exit_code == PYTEST_NO_TESTS_COLLECTED_EXIT
@@ -169,6 +178,7 @@ def _run_pre_push_tests(
         record_finished_run(checkout_identity(repo_dir), True, "", planned.selected_tests)
     clear_full_output(repo_dir, "test")
     clear_rejected_attempts(repo_dir)
+    RESOLVER_PRE_PUSH_RUNS.extend(_ran_tests_entries(planned))
     return True, True, None
 
 

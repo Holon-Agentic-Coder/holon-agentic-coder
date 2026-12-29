@@ -165,7 +165,8 @@ def gh_detail_lookup(
             name, jobs = str(check.get("name")), viewed.get("jobs") or []
             detail = _job_failure_detail(name, jobs)
             named_jobs = [job for job in jobs if job.get("name") == name]
-            if len(named_jobs) != 1 or not _was_cancelled_during_checkout(named_jobs[0]):
+            # why: the detail of a roll-up with red shards describes those shards, which may have really failed
+            if len(named_jobs) != 1 or _red_shard_jobs(name, jobs) or not _was_cancelled_during_checkout(named_jobs[0]):
                 return detail
             return {**(detail or {}), "checkout_time_limit": reached_job_time_limit(named_jobs[0])}
         # why: the detail only annotates a failure and never decides one, so every lookup error yields None

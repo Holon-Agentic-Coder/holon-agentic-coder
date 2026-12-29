@@ -198,6 +198,19 @@ def test_another_failed_check_of_the_same_head_gets_no_rerun(tmp_path: Path, fai
     _assert_red_without_rerun(tmp_path, GhApi(CUT_OFF_JOB, failed_job), RerunFakes(both), JOB, OTHER)
 
 
+@pytest.mark.parametrize(
+    ("shard_conclusion", "shard_step"),
+    [("failure", "Run unit tests"), ("failure", GATE), ("cancelled", "Run unit tests")],
+)
+def test_a_roll_up_cut_off_in_checkout_beside_a_red_shard_gets_no_rerun(
+    tmp_path: Path, shard_conclusion: str, shard_step: str
+) -> None:
+    roll_up = _job(OTHER, **_steps(("Checkout repository", "cancelled")))
+    shard = _job("unit-shard (ubuntu-latest, shard 1 of 1)", shard_conclusion, **{shard_step: shard_conclusion})
+    fakes = RerunFakes(summarise_ci_checks([_reported(OTHER, "cancel")]), paths=CODE_PATHS)
+    _assert_red_without_rerun(tmp_path, GhApi(roll_up, shard), fakes, OTHER)
+
+
 def test_a_failed_check_hidden_behind_the_same_name_gets_no_rerun(tmp_path: Path) -> None:
     same_name = summarise_ci_checks([_reported(JOB, "cancel"), _reported(JOB, "fail", "43")])
     _assert_red_without_rerun(tmp_path, GhApi(CUT_OFF_JOB), RerunFakes(same_name))

@@ -176,6 +176,17 @@ def test_a_removal_leaves_the_repository_intact(repo: Path, common_dir: Path) ->
     assert checked_git(repo, "fsck", "--strict") == ""
 
 
+def test_a_home_with_a_doubled_slash_still_names_the_directory_to_remove(
+    common_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = Path.home()
+    monkeypatch.setenv("HOME", f"{home.parent}//{home.name}")
+
+    made = make_container_common_dir(str(common_dir), MOUNT)
+
+    assert launch_dir_in_mounts(mount_args_of(made)) == str(Path(made.host_path).parent)
+
+
 def test_mounts_without_a_directory_made_here_name_nothing_to_remove(common_dir: Path, tmp_path: Path) -> None:
     made = make_container_common_dir(str(common_dir), MOUNT)
     name = Path(made.host_path).parent.name
@@ -415,6 +426,20 @@ def test_mounts_of_an_unusable_configuration_name_the_file_and_the_reason(
     config.chmod(0o644)
     assert str(config) in str(raised.value)
     assert REMOTE_PASSWORD_MARKER not in str(raised.value)
+    assert launch_dirs() == []
+
+
+def test_a_git_timeout_while_the_git_directory_is_prepared_is_named_as_the_cause(
+    flow_worktree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def time_out(common_dir: str, git_dir: str) -> list[str]:
+        raise TimeoutError("Git command timed out after 30s: git config")
+
+    monkeypatch.setattr(git_flow, "_common_dir_read_only_overlays", time_out)
+
+    with pytest.raises(RuntimeError, match=r"for a container: Git command timed out after 30s: git config$"):
+        git_flow.sandbox_worktree_mounts(str(flow_worktree), MOUNT)
+
     assert launch_dirs() == []
 
 

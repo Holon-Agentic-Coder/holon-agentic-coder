@@ -42,7 +42,8 @@ class ContainerCommonDir:
 
 def _launch_dirs_parent() -> str:
     home = os.path.expanduser("~")
-    return os.path.join(home, ".holon", "tmp", "git-common")
+    # why: mkdtemp returns a normalised path, and the removal compares its parent with this one
+    return os.path.abspath(os.path.join(home, ".holon", "tmp", "git-common"))
 
 
 def _ensure_owner_only_dir(path: str) -> None:

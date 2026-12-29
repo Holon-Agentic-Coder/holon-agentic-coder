@@ -256,8 +256,11 @@ def _shared_read_only_paths(common_dir: str, git_dir: str) -> list[str]:
     try:
         return _common_dir_read_only_overlays(common_dir, git_dir)
     except OSError as exc:
+        # why: the timeout of run_git is an OSError with neither an error text of the system nor a file name
+        reason = exc.strerror or str(exc)
+        location = f" ({exc.filename})" if exc.filename else ""
         raise RuntimeError(
-            f"cannot prepare the git directory '{common_dir}' for a container: {exc.strerror} ({exc.filename})"
+            f"cannot prepare the git directory '{common_dir}' for a container: {reason}{location}"
         ) from exc
 
 

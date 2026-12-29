@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.github.ci_wait import is_pending_only
 from sandbox_executor.flow.review.acceptance_gate import _acceptance_criteria_of
 from sandbox_executor.flow.review.background_code_state import same_code_state
 from sandbox_executor.flow.review.background_verdict import _PASSED_WITH_FLAKY
@@ -34,8 +33,9 @@ class RecordedTestRun:
 
 
 def _status_states_a_failure(ci_green: bool | None, ci_status: Mapping[str, Any]) -> bool:
-    # why: the CI rule turns a status without a failed check red only for the flow's own test verdict.
-    if ci_green is False and (ci_status.get("all_passed") is True or is_pending_only(dict(ci_status))):
+    # why: the CI rule turns a status whose checks all passed red only for the flow's own test verdict, but it can turn
+    # why: a pending status red without one.
+    if ci_green is False and ci_status.get("all_passed") is True:
         return True
     checks = [check for check in ci_status.get("checks") or [] if isinstance(check, Mapping)]
     return any(check.get("name") == _LOCAL_TESTS_CHECK and check.get("bucket") == "fail" for check in checks)

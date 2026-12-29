@@ -34,6 +34,7 @@ from sandbox_executor.flow.review.approval_gates import (
     reusable_approved_reviewers,
 )
 from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
+from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
 from sandbox_executor.flow.review.recorded_test_blockers import (
     RecordedTestRun,
@@ -45,6 +46,7 @@ from sandbox_executor.plan_ev_calibration import EXECUTIONS_LEDGER_REL
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerVerdict
 
 from tests.flow.helpers import DEFERRED_EXECUTION_BRANCH, _append_jsonl, _git, unreduced_agent_context
+from tests.flow.review.test_skip_redundant_review_tests import _inputs
 from tests.review_fakes import clean_reviewer, objecting_reviewer
 
 HEAD = "a" * 40
@@ -368,7 +370,7 @@ def asked_context(tmp_path, **changes):
     return unreduced_agent_context(repo_dir=str(tmp_path), **{**asked, **changes})
 
 
-def run_facts(ctx, monkeypatch, stage_3=None, rerun_status="blocked", checks=()):
+def _recorded_run_gate(ctx, monkeypatch, stage_3=None, rerun_status="blocked"):
     judged = FAILING_RUN if rerun_status == "blocked" else TestMeasurement(1.0, 10, 0, 0, 0, None, "")
     outcome = LoopOutcome(rerun_status, judged, "introduced", [{"action_id": "ACT-1"}])
     monkeypatch.setattr(local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=HEAD))
@@ -377,8 +379,12 @@ def run_facts(ctx, monkeypatch, stage_3=None, rerun_status="blocked", checks=())
     if stage_3 is not None:
         payload = {"head_sha": HEAD, **stage_3}
         ctx.stage_results["execute"] = StageResult(FlowStage.EXECUTE, StageStatus.SUCCESS, payload=payload)
+    return local_tests._ReviewTestGate(ctx, ctx.repo_dir, lambda _target: HEAD)
+
+
+def run_facts(ctx, monkeypatch, stage_3=None, rerun_status="blocked", checks=()):
     ci_status = summarise_ci_checks(list(checks)) if checks else local_tests_ci_status()
-    rate, failed = local_tests._ReviewTestGate(ctx, ctx.repo_dir, lambda _target: HEAD).evidence(ci_status)
+    rate, failed = _recorded_run_gate(ctx, monkeypatch, stage_3, rerun_status).evidence(ci_status)
     apply_local_test_evidence(ci_status, failed, rate, dry_run=False, unmeasured_blocks=True)
     return {"ci_green": gate_ci_flags(ci_status, failed)[0], "ci_status": ci_status}
 
@@ -437,6 +443,27 @@ def test_the_recorded_run_decides_beside_pending_and_failed_checks(tmp_path, mon
 
     blocker = f"{EXECUTIONS_LEDGER_REL}:1: recorded test run of {HEAD[:9]} failed ({source})"
     assert facts["ci_status"]["test_source"] == source
+    assert _gate_blockers(ctx) == ([blocker] if blocks else [])
+    assert diff_gate_of(ctx).approved is not blocks
+
+
+@pytest.mark.parametrize(
+    ("counts", "blocks"),
+    [
+        pytest.param(GREEN_COUNTS, False, id="green"),
+        pytest.param(RED_COUNTS, True, id="red"),
+        pytest.param(RED_EXIT_ONLY, True, id="red-by-its-exit-code-alone"),
+    ],
+)
+def test_the_recorded_run_decides_on_a_conflicting_head_with_a_pending_check(tmp_path, monkeypatch, counts, blocks):
+    ctx = asked_context(tmp_path)
+    _append_jsonl(tmp_path / EXECUTIONS_LEDGER_REL, RED_STAGE_3_ROW)
+    gate = _recorded_run_gate(ctx, monkeypatch, counts)
+    ci = inspect_ci(_inputs(summarise_ci_checks([PENDING_CHECK]), test_gate=gate, is_dirty=True), ctx)
+    _record_gates(ctx, _three_clean(), ci_green=ci.ci_green, ci_status=ci.ci_status)
+
+    blocker = f"{EXECUTIONS_LEDGER_REL}:1: recorded test run of {HEAD[:9]} failed (stage_3)"
+    assert (ci.ci_green, ci.tests_failed) == (False, blocks)
     assert _gate_blockers(ctx) == ([blocker] if blocks else [])
     assert diff_gate_of(ctx).approved is not blocks
 

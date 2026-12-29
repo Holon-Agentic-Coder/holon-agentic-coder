@@ -31,6 +31,8 @@ FAILED_TESTS = f"FAILED {FAILING} - TypeError: stub\n1 failed in 0.1s"
 UNIT_MARKERS = ["-m", "not integration_test and not stress"]
 FULL_SUITE = ["uv", "run", "task", "test"]
 TARGETED_RUN = ["uv", "run", "pytest", *UNIT_MARKERS, "tests/test_widget.py"]
+COMMIT_COUNT = ("rev-list", "--count", "HEAD")
+UNCOMMITTED = ("status", "--porcelain", "--untracked-files=all")
 INTENT_ROW = {"intent_id": "I-1", "branch": "I-1-saved-fix", MODULE_BUDGET_CHANGE_FIELD: "split is not possible"}
 
 
@@ -111,14 +113,6 @@ def _run_check(repo: Path, *extra: str, touch_set: list[str] | None = None) -> t
     return int(stopped.value.code or 0), json.loads(result_file.read_text(encoding="utf-8"))
 
 
-def _commit_count(repo: Path) -> int:
-    return int(checked_git(repo, "rev-list", "--count", "HEAD"))
-
-
-def _uncommitted(repo: Path) -> str:
-    return checked_git(repo, "status", "--porcelain", "--untracked-files=all")
-
-
 def test_a_passing_fix_becomes_one_commit_with_the_resolver_marker(repo: Path, checks: Checks) -> None:
     base = checked_git(repo, "rev-parse", "HEAD")
     _apply_saved_fix(repo)
@@ -131,7 +125,7 @@ def test_a_passing_fix_becomes_one_commit_with_the_resolver_marker(repo: Path, c
     assert (result["lint_passed"], result["tests_passed"]) == (True, True)
     assert head != base and result["head_sha"] == head
     assert checked_git(repo, "rev-parse", "HEAD~1") == base
-    assert _commit_count(repo) == 2 and _uncommitted(repo) == ""
+    assert int(checked_git(repo, *COMMIT_COUNT)) == 2 and checked_git(repo, *UNCOMMITTED) == ""
     assert checked_git(repo, "show", "--name-only", "--format=", "HEAD").splitlines() == [
         "pkg/added.py",
         "pkg/widget.py",
@@ -171,7 +165,7 @@ def test_the_check_commits_a_passing_fix_with_the_review_identity(repo: Path, ch
 
 def test_a_failing_lint_commits_nothing_and_runs_no_test(repo: Path, checks: Checks) -> None:
     _apply_saved_fix(repo)
-    before = _uncommitted(repo)
+    before = checked_git(repo, *UNCOMMITTED)
     checks.uv["lint"] = subprocess.CompletedProcess(["uv"], 1, "E501 line too long", "")
 
     code, result = _run_check(repo)
@@ -180,13 +174,13 @@ def test_a_failing_lint_commits_nothing_and_runs_no_test(repo: Path, checks: Che
     assert (result["lint_passed"], result["tests_passed"]) == (False, False)
     assert "lint" in result["error"] and "E501 line too long" in result["error"]
     assert [call[-1] for call in checks.calls] == ["lint"]
-    assert _commit_count(repo) == 1 and _uncommitted(repo) == before
+    assert int(checked_git(repo, *COMMIT_COUNT)) == 1 and checked_git(repo, *UNCOMMITTED) == before
     assert result["head_sha"] == checked_git(repo, "rev-parse", "HEAD")
 
 
 def test_a_failing_test_is_named_in_the_result_and_nothing_is_committed(repo: Path, checks: Checks) -> None:
     _apply_saved_fix(repo)
-    before = _uncommitted(repo)
+    before = checked_git(repo, *UNCOMMITTED)
     checks.uv["test"] = subprocess.CompletedProcess(["uv"], 1, FAILED_TESTS, "")
 
     code, result = _run_check(repo)
@@ -195,21 +189,21 @@ def test_a_failing_test_is_named_in_the_result_and_nothing_is_committed(repo: Pa
     assert (result["lint_passed"], result["tests_passed"]) == (True, False)
     assert result["failed_tests"] == [FAILING]
     assert FAILING in result["error"]
-    assert _commit_count(repo) == 1 and _uncommitted(repo) == before
+    assert int(checked_git(repo, *COMMIT_COUNT)) == 1 and checked_git(repo, *UNCOMMITTED) == before
     parsed = read_container_resolver_result(result, code, result["head_sha"])
     assert parsed.failed_tests == (FAILING,) and parsed.error
 
 
 def test_a_path_outside_the_touch_set_is_refused_before_any_check(repo: Path, checks: Checks) -> None:
     _apply_saved_fix(repo)
-    before = _uncommitted(repo)
+    before = checked_git(repo, *UNCOMMITTED)
 
     code, result = _run_check(repo, touch_set=["pkg/widget.py"])
 
     assert code == 1
     assert result["error"].startswith("touch_set_violation") and "pkg/added.py" in result["error"]
     assert checks.calls == []
-    assert _commit_count(repo) == 1 and _uncommitted(repo) == before
+    assert int(checked_git(repo, *COMMIT_COUNT)) == 1 and checked_git(repo, *UNCOMMITTED) == before
 
 
 def test_a_fix_inside_the_touch_set_is_committed(repo: Path, checks: Checks) -> None:
@@ -218,7 +212,7 @@ def test_a_fix_inside_the_touch_set_is_committed(repo: Path, checks: Checks) -> 
     code, result = _run_check(repo, touch_set=["pkg/widget.py", "pkg/added.py"])
 
     assert (code, result["error"]) == (0, None)
-    assert _commit_count(repo) == 2
+    assert int(checked_git(repo, *COMMIT_COUNT)) == 2
 
 
 @pytest.mark.parametrize(
@@ -243,7 +237,7 @@ def test_a_clean_worktree_is_refused_with_a_clear_error(repo: Path, checks: Chec
     assert code == 1 and result[RESOLVER_RESULT_MARKER] is True
     assert result["error"] == saved_fix_check.NO_CHANGED_PATH_ERROR
     assert (result["lint_passed"], result["tests_passed"]) == (False, False)
-    assert checks.calls == [] and _commit_count(repo) == 1
+    assert checks.calls == [] and int(checked_git(repo, *COMMIT_COUNT)) == 1
 
 
 def test_the_lint_command_sees_the_module_budget_flag_of_the_intent(repo: Path, checks: Checks) -> None:
@@ -303,7 +297,7 @@ def test_a_target_that_is_not_the_checked_out_branch_fails_the_preparation(repo:
     assert RESOLVER_RESULT_MARKER not in result and "does not match target" in result["error"]
     parsed = read_container_resolver_result(result, 1, "base")
     assert parsed.error and not parsed.lint_passed
-    assert checks.calls == [] and _commit_count(repo) == 1
+    assert checks.calls == [] and int(checked_git(repo, *COMMIT_COUNT)) == 1
 
 
 def test_the_role_mounts_the_host_worktree_and_the_dispatcher_routes_it() -> None:

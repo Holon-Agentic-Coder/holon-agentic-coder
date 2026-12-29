@@ -13,7 +13,13 @@ from sandbox_executor.entrypoint.rejected_attempt import previous_failure_sectio
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.context import FlowStage
 from sandbox_executor.flow.host_remote import HostRemoteError
-from sandbox_executor.flow.review import refused_head_rollback, resolver, saved_fix_resume, streaming_drops
+from sandbox_executor.flow.review import (
+    local_tests,
+    refused_head_rollback,
+    resolver,
+    saved_fix_resume,
+    streaming_drops,
+)
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.ledger_commit import _can_batch_branch_push, _set_review_push_batching
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
@@ -191,6 +197,9 @@ def test_a_dry_run_pass_leaves_the_handover(tmp_path: Path, monkeypatch: pytest.
 
 
 BRANCH = "feature/streaming"
+HEAD = ("rev-parse", "HEAD")
+REMOTE_HEAD = ("rev-parse", f"refs/heads/{BRANCH}")
+STATUS = ("status", "--porcelain", "--untracked-files=all")
 RECORD_KEY = "saved_resolver_fix"
 FAILED_TEST = "tests/test_alpha.py::test_value"
 LEDGER_ROWS, LEDGER_ROW = "holon-knowledge/ledger/executions.jsonl", '{"action_id": "ACT-1"}\n'
@@ -237,7 +246,7 @@ class _FixCheck:
         self.calls.append((role, list(role_args)))
         result_file = Path(options["result_file"])
         self.payload = json.loads(result_file.read_text(encoding="utf-8"))
-        self.status_at_check = checked_git(self.repo, "status", "--porcelain", "--untracked-files=all", strip=False)
+        self.status_at_check = checked_git(self.repo, *STATUS, strip=False)
         self.index_at_check = checked_git(self.repo, "ls-files", "--stage")
         if self.verdict == "stopped":
             raise KeyboardInterrupt
@@ -249,18 +258,10 @@ class _FixCheck:
         if exit_code == 0:
             checked_git(self.repo, "add", "-A")
             checked_git(self.repo, "commit", "-q", "-m", "fix(review): saved fix", env=_review_git_env(os.environ))
-        head = checked_git(self.repo, "rev-parse", "HEAD")
+        head = checked_git(self.repo, *HEAD)
         written = {"resolver": True, "dispositions": [], "head_sha": head, **fields}
         result_file.write_text(json.dumps(written), encoding="utf-8")
         return exit_code
-
-
-class _PassedHeads:
-    def __init__(self) -> None:
-        self.heads: list[str] = []
-
-    def record_resolver_passed_head(self, head_sha: str, **_evidence: Any) -> None:
-        self.heads.append(head_sha)
 
 
 class _Resume:
@@ -273,7 +274,7 @@ class _Resume:
         )
         self.state = _ReviewLoopState.create(2, 5, False, review_target=BRANCH)
         self.state.resolved_target = replace(STREAMING_TARGET, head_sha=self.base)
-        self.gate = _PassedHeads()
+        self.gate = local_tests._ReviewTestGate(self.context, str(self.repo))
         self.rt: Any = SimpleNamespace(
             context=self.context,
             repo_dir=str(self.repo),
@@ -303,7 +304,7 @@ class _Resume:
             else:
                 path.write_text(content, encoding="utf-8")
         _preserve_partial_resolver_edits(self.context, 1, ResolverOutcome(error="resolver stopped"))
-        assert self.status() == ""
+        assert checked_git(self.repo, *STATUS) == ""
         return Path(self.context.review_state[RECORD_KEY])
 
     def commit_locally(self, rel: str, content: str) -> str:
@@ -312,26 +313,14 @@ class _Resume:
         path.write_text(content, encoding="utf-8")
         checked_git(self.repo, "add", "-A")
         checked_git(self.repo, "commit", "-q", "-m", f"change {rel}", env=_review_git_env(os.environ))
-        return self.head()
+        return checked_git(self.repo, *HEAD)
 
     def advance_head(self, rel: str, content: str) -> str:
-        self.commit_locally(rel, content)
+        new_head = self.commit_locally(rel, content)
         checked_git(self.repo, "push", "-q", "origin", BRANCH)
         assert self.state.resolved_target is not None
-        self.state.resolved_target = replace(self.state.resolved_target, head_sha=self.head())
-        return self.head()
-
-    def resume(self) -> None:
-        _try_saved_fix_then_carried_pass(self.rt, self.state)
-
-    def head(self) -> str:
-        return checked_git(self.repo, "rev-parse", "HEAD")
-
-    def remote_head(self) -> str:
-        return checked_git(self.remote, "rev-parse", f"refs/heads/{BRANCH}")
-
-    def status(self) -> str:
-        return checked_git(self.repo, "status", "--porcelain", "--untracked-files=all", strip=False)
+        self.state.resolved_target = replace(self.state.resolved_target, head_sha=new_head)
+        return new_head
 
     def fix_logs(self) -> list[str]:
         return [line.split("Saved resolver fix", 1)[1] for line in self.context.logs if "Saved resolver fix" in line]
@@ -343,18 +332,19 @@ class _Resume:
 
 
 @pytest.fixture
-def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Resume:
-    return _Resume(tmp_path, monkeypatch, FIX_FILES)
+def run(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Resume:
+    files = getattr(request, "param", FIX_FILES)
+    return _Resume(tmp_path, monkeypatch, files)
 
 
 def test_a_saved_fix_that_passes_is_pushed_before_any_agent_runs(run: _Resume) -> None:
     patch = run.save_fix(ALPHA_FIX)
     _hand_over(run.repo)
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
-    new_head = run.head()
-    assert new_head != run.base and run.remote_head() == new_head
+    new_head = checked_git(run.repo, *HEAD)
+    assert new_head != run.base and checked_git(run.remote, *REMOTE_HEAD) == new_head
     assert run.events == ["check", f"carried:{new_head}"]
     assert run.check.calls == [
         (
@@ -373,9 +363,9 @@ def test_a_saved_fix_that_passes_is_pushed_before_any_agent_runs(run: _Resume) -
     assert run.check.status_at_check == " M alpha.py\n"
     assert run.state.resolved_target is not None and run.state.resolved_target.head_sha == new_head
     assert run.state.carried_head_changed is True and run.state.resolver_error is None
-    assert run.gate.heads == [new_head]
+    assert run.gate._resolver_passed_heads == {new_head}
     assert RECORD_KEY not in run.context.review_state and handover_waits(str(run.repo)) is False
-    assert patch.is_file() and run.status() == "" and run.leftovers() == []
+    assert patch.is_file() and checked_git(run.repo, *STATUS) == "" and run.leftovers() == []
     assert any("passed the checks and is pushed" in line for line in run.fix_logs())
     assert any("source resolver_pre_push, test_mode=full, test_seconds=1.500" in line for line in run.context.logs)
 
@@ -386,10 +376,10 @@ def test_a_passing_fix_does_not_wait_for_the_next_ledger_push(run: _Resume) -> N
     ledger_head = run.commit_locally(LEDGER_ROWS, LEDGER_ROW)
     run.save_fix(ALPHA_FIX)
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
-    new_head = run.head()
-    assert new_head not in (run.base, ledger_head) and run.remote_head() == new_head
+    new_head = checked_git(run.repo, *HEAD)
+    assert new_head not in (run.base, ledger_head) and checked_git(run.remote, *REMOTE_HEAD) == new_head
     assert run.events == ["check", f"carried:{new_head}"]
     assert _can_batch_branch_push(run.context, BRANCH) is True
 
@@ -410,11 +400,11 @@ def test_a_saved_fix_that_does_not_pass_is_handed_over_and_not_pushed(
     patch = run.save_fix(ALPHA_FIX)
     run.check.verdict = verdict
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
-    assert run.head() == run.base and run.remote_head() == run.base
+    assert checked_git(run.repo, *HEAD) == run.base and checked_git(run.remote, *REMOTE_HEAD) == run.base
     assert run.events == ["check", f"carried:{run.base}"]
-    assert run.status() == "" and (run.repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 1\n"
+    assert checked_git(run.repo, *STATUS) == "" and (run.repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 1\n"
     handover = read_handover(str(run.repo))
     assert handover is not None
     assert (handover.failed_tests, handover.reason) == (failed_tests, reason)
@@ -430,10 +420,11 @@ def test_a_ledger_commit_that_moved_the_head_does_not_stop_the_saved_fix(run: _R
     run.save_fix(ALPHA_FIX)
     ledger_head = getattr(run, ledger_commit)(LEDGER_ROWS, LEDGER_ROW)
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
-    assert run.remote_head() == run.head() != ledger_head
-    assert run.events == ["check", f"carried:{run.head()}"]
+    new_head = checked_git(run.repo, *HEAD)
+    assert checked_git(run.remote, *REMOTE_HEAD) == new_head != ledger_head
+    assert run.events == ["check", f"carried:{new_head}"]
     assert checked_git(run.repo, "rev-parse", "HEAD~1") == ledger_head
     assert checked_git(run.repo, "show", "--name-only", "--format=", "HEAD") == "alpha.py"
     assert RECORD_KEY not in run.context.review_state
@@ -447,11 +438,11 @@ def test_a_failed_check_above_unpushed_ledger_commits_is_handed_over_and_does_no
     local_head = run.commit_locally(LEDGER_ROWS, LEDGER_ROW)
     run.check.verdict = verdict
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
-    assert run.head() == local_head and run.remote_head() == run.base
+    assert checked_git(run.repo, *HEAD) == local_head and checked_git(run.remote, *REMOTE_HEAD) == run.base
     assert run.events == ["check", f"carried:{run.base}"]
-    assert run.status() == "" and handover_waits(str(run.repo)) is True
+    assert checked_git(run.repo, *STATUS) == "" and handover_waits(str(run.repo)) is True
     assert run.state.resolver_error is None and run.state.carried_failed is False
     assert RECORD_KEY not in run.context.review_state
 
@@ -466,17 +457,17 @@ def test_a_refused_commit_of_the_saved_fix_is_rolled_back_and_handed_over(
     monkeypatch.setattr(resolver, "_resolver_touch_set_refusal", lambda *_: refusal)
     monkeypatch.setattr(refused_head_rollback, "_resolver_touch_set_refusal", lambda *_: refusal)
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
-    assert run.head() == head_before and run.remote_head() == run.base
+    assert checked_git(run.repo, *HEAD) == head_before and checked_git(run.remote, *REMOTE_HEAD) == run.base
     assert run.events == ["check", f"carried:{run.base}"]
     handover = read_handover(str(run.repo))
     assert handover is not None
     assert handover.reason.startswith(f"Resolver push failed: {refusal}; refused resolver commit(s)")
     assert "rolled back" in handover.reason
     assert "+VAL = 2" in (run.repo / PATCH_RELATIVE_PATH).read_text(encoding="utf-8")
-    assert run.status() == "" and RECORD_KEY not in run.context.review_state and patch.is_file()
-    assert run.state.resolver_error is None and run.gate.heads == []
+    assert checked_git(run.repo, *STATUS) == "" and RECORD_KEY not in run.context.review_state and patch.is_file()
+    assert run.state.resolver_error is None and run.gate._resolver_passed_heads == set()
 
 
 def _fail_the_push(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -490,23 +481,24 @@ def test_a_failed_push_of_the_saved_fix_commit_halts_the_review(run: _Resume, mo
     patch = run.save_fix(ALPHA_FIX)
     _fail_the_push(monkeypatch)
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
-    assert run.head() != run.base and run.remote_head() == run.base
+    assert checked_git(run.repo, *HEAD) != run.base and checked_git(run.remote, *REMOTE_HEAD) == run.base
     assert run.events == ["check"]
     assert run.state.resolver_error is not None and "Resolver push failed" in run.state.resolver_error
     assert "remote hung up" in run.state.resolver_error
     assert run.state.carried_failed is True and run.state.halted_before_loop is True
     assert run.state.resolved_target is not None and run.state.resolved_target.head_sha == run.base
     assert RECORD_KEY not in run.context.review_state and handover_waits(str(run.repo)) is False
-    assert patch.is_file() and run.status() == "" and run.leftovers() == []
+    assert patch.is_file() and checked_git(run.repo, *STATUS) == "" and run.leftovers() == []
     assert any("is committed but not pushed" in line for line in run.fix_logs())
 
 
 def _assert_refused_untouched(run: _Resume, patch: Path, reason: str) -> None:
-    assert run.check.calls == [] and run.events == [f"carried:{run.head()}"]
+    head = checked_git(run.repo, *HEAD)
+    assert run.check.calls == [] and run.events == [f"carried:{head}"]
     assert RECORD_KEY not in run.context.review_state and handover_waits(str(run.repo)) is False
-    assert run.remote_head() == run.head() and run.leftovers() == []
+    assert checked_git(run.remote, *REMOTE_HEAD) == head and run.leftovers() == []
     [line] = run.fix_logs()
     assert f" at {patch} is not used: " in line and reason in line
     assert "The patch file is kept; the worktree is as it was." in line
@@ -516,10 +508,10 @@ def test_a_saved_fix_that_conflicts_with_the_head_is_refused(run: _Resume) -> No
     patch = run.save_fix(ALPHA_FIX)
     run.advance_head("alpha.py", "VAL = 3\n")
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     _assert_refused_untouched(run, patch, "the patch does not apply to the current head")
-    assert patch.is_file() and run.status() == ""
+    assert patch.is_file() and checked_git(run.repo, *STATUS) == ""
     assert (run.repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 3\n"
 
 
@@ -531,7 +523,7 @@ def test_a_newer_backup_copy_in_the_same_folder_is_not_applied(run: _Resume) -> 
     copies = sorted(path.name for path in patch.parent.glob("*.patch"))
     recorded = run.context.review_state[RECORD_KEY]
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     assert len(copies) == 2 and patch.name in copies and recorded == str(patch)
     assert run.check.status_at_check == " M alpha.py\n"
@@ -543,10 +535,10 @@ def test_a_path_with_an_uncommitted_change_is_left_untouched(run: _Resume) -> No
     patch = run.save_fix(ALPHA_FIX)
     (run.repo / "alpha.py").write_text("VAL = 7\n", encoding="utf-8")
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     _assert_refused_untouched(run, patch, "the worktree holds an uncommitted change to alpha.py")
-    assert patch.is_file() and run.status() == " M alpha.py\n"
+    assert patch.is_file() and checked_git(run.repo, *STATUS, strip=False) == " M alpha.py\n"
     assert (run.repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 7\n"
 
 
@@ -554,19 +546,19 @@ def test_a_missing_patch_file_is_refused(run: _Resume) -> None:
     patch = run.save_fix(ALPHA_FIX)
     patch.unlink()
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     _assert_refused_untouched(run, patch, "the patch file is missing")
-    assert run.status() == ""
+    assert checked_git(run.repo, *STATUS) == ""
 
 
 def test_a_patch_of_only_knowledge_base_files_is_refused(run: _Resume) -> None:
     patch = run.save_fix({"holon-knowledge/kb/note.json": "{}\n", "holon-knowledge/wisdom/deep/er/w.json": "{}\n"})
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     _assert_refused_untouched(run, patch, "it changes no path outside holon-knowledge/")
-    assert patch.is_file() and run.status() == ""
+    assert patch.is_file() and checked_git(run.repo, *STATUS) == ""
 
 
 def _knowledge_base_edits(count: int) -> dict[str, str | bytes | None]:
@@ -577,22 +569,27 @@ def _knowledge_base_edits(count: int) -> dict[str, str | bytes | None]:
     return edits
 
 
-def test_five_source_files_apply_without_the_323_knowledge_base_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    sources = [f"src/pkg/module_{number}.py" for number in range(5)]
-    files = {**FIX_FILES, "holon-knowledge/kb/known.json": '{"known": 1}\n', **dict.fromkeys(sources, "VAL = 1\n")}
-    run = _Resume(tmp_path, monkeypatch, files)
+SOURCES = [f"src/pkg/module_{number}.py" for number in range(5)]
+SOURCE_FILES = {
+    **FIX_FILES,
+    "holon-knowledge/kb/known.json": '{"known": 1}\n',
+    **dict.fromkeys(SOURCES, "VAL = 1\n"),
+}
+
+
+@pytest.mark.parametrize("run", [SOURCE_FILES], indirect=True)
+def test_five_source_files_apply_without_the_323_knowledge_base_files(run: _Resume) -> None:
     knowledge = _knowledge_base_edits(323)
-    patch = run.save_fix({**dict.fromkeys(sources, "VAL = 2\n"), **knowledge})
+    patch = run.save_fix({**dict.fromkeys(SOURCES, "VAL = 2\n"), **knowledge})
     saved = patch.read_text(encoding="utf-8")
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     assert len(knowledge) == 323 and saved.count("diff --git a/holon-knowledge/") == 323
-    assert run.check.status_at_check.splitlines() == [f" M {source}" for source in sources]
-    assert checked_git(run.repo, "show", "--name-only", "--format=", "HEAD").splitlines() == sources
-    assert run.remote_head() == run.head() != run.base and run.status() == ""
+    assert run.check.status_at_check.splitlines() == [f" M {source}" for source in SOURCES]
+    assert checked_git(run.repo, "show", "--name-only", "--format=", "HEAD").splitlines() == SOURCES
+    assert checked_git(run.remote, *REMOTE_HEAD) == checked_git(run.repo, *HEAD) != run.base
+    assert checked_git(run.repo, *STATUS) == ""
     assert (run.repo / "holon-knowledge/kb/known.json").read_text(encoding="utf-8") == '{"known": 1}\n'
     assert not (run.repo / "holon-knowledge/wisdom").exists()
     assert any("applied to 5 file(s)" in line for line in run.fix_logs())
@@ -608,29 +605,26 @@ MIXED_FIX: dict[str, str | bytes | None] = {
 }
 
 
-def test_a_passing_fix_with_a_deleted_an_added_and_a_binary_file_is_committed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    run = _Resume(tmp_path, monkeypatch, MIXED_FILES)
+@pytest.mark.parametrize("run", [MIXED_FILES], indirect=True)
+def test_a_passing_fix_with_a_deleted_an_added_and_a_binary_file_is_committed(run: _Resume) -> None:
     run.save_fix(MIXED_FIX)
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     changed = checked_git(run.repo, "show", "--name-status", "--format=", "HEAD").splitlines()
     assert sorted(changed) == ["A\tpkg/sub/new.py", "D\tgone.py", "M\talpha.py", "M\tblob.bin"]
     assert (run.repo / "blob.bin").read_bytes() == b"\x00\x01binary\x00\xff"
-    assert run.remote_head() == run.head() and run.status() == ""
+    assert checked_git(run.remote, *REMOTE_HEAD) == checked_git(run.repo, *HEAD)
+    assert checked_git(run.repo, *STATUS) == ""
 
 
-def test_the_filtered_patch_is_built_without_touching_the_real_index(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    run = _Resume(tmp_path, monkeypatch, MIXED_FILES)
+@pytest.mark.parametrize("run", [MIXED_FILES], indirect=True)
+def test_the_filtered_patch_is_built_without_touching_the_real_index(run: _Resume) -> None:
     run.save_fix({**MIXED_FIX, "holon-knowledge/kb/note.json": "{}\n"})
     index_before = checked_git(run.repo, "ls-files", "--stage")
     run.check.verdict = "tests"
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     assert run.check.index_at_check == index_before and "pkg/sub/new.py" not in index_before
     assert sorted(run.check.status_at_check.splitlines()) == [
@@ -639,7 +633,7 @@ def test_the_filtered_patch_is_built_without_touching_the_real_index(
         " M blob.bin",
         "?? pkg/sub/new.py",
     ]
-    assert checked_git(run.repo, "ls-files", "--stage") == index_before and run.status() == ""
+    assert checked_git(run.repo, "ls-files", "--stage") == index_before and checked_git(run.repo, *STATUS) == ""
     assert (run.repo / "gone.py").is_file() and not (run.repo / "pkg").exists()
     assert (run.repo / "blob.bin").read_text(encoding="utf-8") == "seed\n"
     handed = run.repo / PATCH_RELATIVE_PATH
@@ -653,23 +647,24 @@ def test_a_check_that_is_stopped_restores_the_worktree_and_keeps_the_record(run:
     run.check.verdict = "stopped"
 
     with pytest.raises(KeyboardInterrupt):
-        run.resume()
+        _try_saved_fix_then_carried_pass(run.rt, run.state)
 
-    assert run.status() == "" and run.head() == run.base and run.events == ["check"]
+    assert checked_git(run.repo, *STATUS) == "" and checked_git(run.repo, *HEAD) == run.base
+    assert run.events == ["check"]
     assert run.context.review_state[RECORD_KEY] == str(patch) and run.leftovers() == []
 
 
 def _assert_fix_waits(run: _Resume, patch: Path) -> None:
     assert run.check.calls == [] and run.events == [f"carried:{run.base}"]
     assert run.context.review_state[RECORD_KEY] == str(patch)
-    assert run.status() == "" and run.fix_logs() == [] and run.leftovers() == []
+    assert checked_git(run.repo, *STATUS) == "" and run.fix_logs() == [] and run.leftovers() == []
 
 
 def test_a_review_loop_inside_the_container_ignores_the_record(run: _Resume, monkeypatch: pytest.MonkeyPatch) -> None:
     patch = run.save_fix(ALPHA_FIX)
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", SANDBOX_WORKSPACE_MOUNT)
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     _assert_fix_waits(run, patch)
 
@@ -681,7 +676,7 @@ def test_a_run_that_cannot_check_the_fix_keeps_the_record(run: _Resume, switch: 
     run.rt.resolver_enabled = switch != "resolver_disabled"
     run.state.infra_error = "could not resolve the review target" if switch == "infra_error" else None
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     _assert_fix_waits(run, patch)
 
@@ -693,15 +688,15 @@ def test_the_saved_fix_is_tried_once(run: _Resume, monkeypatch: pytest.MonkeyPat
         _fail_the_push(monkeypatch)
     else:
         run.check.verdict = outcome
-    run.resume()
-    head_after_first, remote_after_first = run.head(), run.remote_head()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
+    heads_after_first = checked_git(run.repo, *HEAD), checked_git(run.remote, *REMOTE_HEAD)
     run.state.resolver_error = None
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     assert len(run.check.calls) == 1 and run.events[-1].startswith("carried:")
-    assert (run.head(), run.remote_head()) == (head_after_first, remote_after_first)
-    assert RECORD_KEY not in run.context.review_state and patch.is_file() and run.status() == ""
+    assert (checked_git(run.repo, *HEAD), checked_git(run.remote, *REMOTE_HEAD)) == heads_after_first
+    assert RECORD_KEY not in run.context.review_state and patch.is_file() and checked_git(run.repo, *STATUS) == ""
 
 
 @pytest.mark.parametrize("targeted", [True, False])
@@ -709,7 +704,7 @@ def test_the_check_runs_targeted_tests_only_when_the_review_switch_is_on(run: _R
     run.save_fix(ALPHA_FIX)
     run.context.targeted_review_tests = targeted
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     [(role, check_args)] = run.check.calls
     assert role == "saved-fix-check"
@@ -726,8 +721,9 @@ def test_without_a_record_the_review_starts_with_the_carried_pass_as_before(
 
     monkeypatch.setattr(saved_fix_resume, "_run_carried_pre_pass", carried_pass)
 
-    run.resume()
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     assert run.events == ["carried"] and run.check.calls == []
     assert run.state.carried_head_changed is True and run.state.resolver_error is None
-    assert run.context.logs == [] and run.status() == "" and run.remote_head() == run.base
+    assert run.context.logs == [] and checked_git(run.repo, *STATUS) == ""
+    assert checked_git(run.remote, *REMOTE_HEAD) == run.base

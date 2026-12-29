@@ -120,11 +120,14 @@ class TestMissing:
 """
 SCOPES = """\
 import contextlib
+import math
 import re
+from pathlib import Path
 
 import pytest
 
-from src.store import Store, title_of
+from src import config
+from src.store import Money, Store, is_title, matches, title_of
 
 LOADED = ["short", "long"]
 GIVEN = {"name": "a"}
@@ -133,6 +136,30 @@ BUILT_FROM = "built"
 PATTERN = "a+"
 BEHIND = "a"
 COUNTED = ["a", "b"]
+KEY = "key"
+SHAPED = {"name": "a"}
+HOME = "home"
+RESULT = title_of({"name": "home"})
+TABLE = [({"name": "a"}, "a"), ({"name": "b"}, "b")]
+
+
+class _FakeLog:
+    def __init__(self):
+        self.lines = []
+
+    def has(self, line):
+        return line in self.lines
+
+
+@pytest.fixture
+def stored(tmp_path):
+    store = Store(tmp_path)
+    yield store
+
+
+@pytest.fixture
+def titled():
+    return title_of({"name": "a"})
 
 
 def _letters():
@@ -235,6 +262,32 @@ def test_wanted_forms(row):
     assert found == behind
 
 
+def test_builtin_names(stored):
+    store = Store()
+    assert store.get(KEY) == "a"
+    assert store.has(SHAPED)
+    assert not stored.has("title", KEY)
+    assert stored.get(KEY) == "b"
+
+
+def test_table():
+    for given, wanted in TABLE:
+        assert title_of(given, KEY) == wanted
+    assert title_of(KEY) == pytest.approx(1.5)
+
+
+def test_expected_paths(row, titled, conftest_store):
+    calls = []
+    title_of(row, on_call=calls.append)
+    if row:
+        found = title_of(row)
+        for part in found:
+            title = part
+    log = _FakeLog()
+    title_of(row, log=log)
+    assert LINE
+
+
 def test_missing():
     with pytest.raises(KeyError):
         title_of({})
@@ -256,6 +309,8 @@ class TestScopes(RowCases):
     UNREAD = {"name": "a"}
 
     def setup_method(self):
+        self.store = Store()
+        self.found = title_of({"name": "home"})
         self.rows = [{"name": "a"}]
         self.row = {"name": "wanted"}
 
@@ -275,6 +330,12 @@ class TestScopes(RowCases):
     def test_limit(cls):
         assert len(title_of({"name": "abc"})) == cls.LIMIT
 
+    def test_store(self):
+        assert self.store.has(KEY)
+
+    def test_kept(self):
+        assert SELF_LINE
+
     def test_names(self):
         for name in self.NAMES:
             assert title_of({"name": name})
@@ -287,6 +348,29 @@ class TestScopes(RowCases):
         for more in self._more():
             assert title_of({"name": more})
 """
+
+EXPECTED_IN_A_CALL = [
+    "RESULT == Path(HOME)",
+    "Path(HOME) == RESULT",
+    "config.ROOT == Path(HOME)",
+    "title == Money(HOME)",
+    "calls == [Path(HOME)]",
+    "titled == Path(HOME)",
+    "titled.get(HOME) == 1",
+    "conftest_store.has(HOME)",
+    "log.has(HOME)",
+    "matches(title, HOME)",
+    "matches(title_of(row), HOME)",
+    "math.isclose(title, HOME)",
+    "Path(HOME).is_file()",
+    "title_of(row) == pytest.approx(HOME)",
+]
+EXPECTED_ON_SELF = [
+    "self.found == Path(HOME)",
+    "math.isclose(self.found, HOME)",
+    "self.found.matches(HOME)",
+    "self.unknown == Path(HOME)",
+]
 
 Repair = tuple[str, str]
 
@@ -487,6 +571,8 @@ REFUSED_IN_A_SCOPE: dict[str, tuple[Repair, str]] = {
     "local-flag-of-a-skip": (("old = False", "old = True"), CONSTANT_RULE),
 }
 ACCEPTED_IN_A_SCOPE: dict[str, Repair] = {
+    "constant-given-to-methods-named-like-builtins": ('KEY = "key"', 'KEY = "title"'),
+    "constant-given-to-a-bare-method-of-a-local-object": ('SHAPED = {"name": "a"}', 'SHAPED = {"title": "a"}'),
     "local-row-data": (_LOCAL_ROWS, 'rows = [{"title": "a"}, {"title": "b"}]'),
     "filled-row-data": ('filled.append({"name": name})', 'filled.append({"title": name})'),
     "supplied-row-data": ('return [{"name": "a"}, {"name": "b"}]', 'return [{"title": "a"}, {"title": "b"}]'),
@@ -533,6 +619,16 @@ def test_a_weaker_value_in_any_scope_breaks_its_rule(repair: Repair, rule: str) 
 @pytest.mark.parametrize("repair", ACCEPTED_IN_A_SCOPE.values(), ids=ACCEPTED_IN_A_SCOPE)
 def test_a_set_up_repair_in_any_scope_breaks_no_rule(repair: Repair) -> None:
     assert weakenings(ast.parse(SCOPES), ast.parse(_repaired(repair, SCOPES))) == []
+
+
+@pytest.mark.parametrize("check", [*EXPECTED_IN_A_CALL, *EXPECTED_ON_SELF])
+def test_a_changed_constant_in_a_call_next_to_a_result_is_refused(check: str) -> None:
+    line = "SELF_LINE" if check in EXPECTED_ON_SELF else "LINE"
+    on_main = SCOPES.replace(f"assert {line}\n", f"assert {check}\n")
+    repaired = _repaired(('HOME = "home"', 'HOME = "title"'), on_main)
+
+    assert check in on_main
+    assert {found.rule for found in weakenings(ast.parse(on_main), ast.parse(repaired))} == {CONSTANT_RULE}
 
 
 def _plan_row(*widened: str, reason: str = CONTRADICTING_TEST_REASON) -> dict[str, Any]:
@@ -669,6 +765,7 @@ def test_the_prompt_names_the_file_and_the_limits_only_when_a_file_is_guarded(tm
 
     assert "## Tests From Main You May Repair" in guarded and f"- `{GUARDED}`" in guarded
     assert CONTRADICTING_TEST_REASON in guarded
+    assert all(form in guarded for form in ("assert store.has(GIVEN)", "client.get(GIVEN)", "matches(found, WANTED)"))
     assert "Tests From Main" not in elsewhere
 
 

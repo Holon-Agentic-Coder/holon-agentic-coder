@@ -6,15 +6,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 
 from sandbox_executor.entrypoint.base_snapshot import _merge_base
-from sandbox_executor.entrypoint.contradicting_test_proof import (
-    UncheckableTestError,
-    is_check,
-    last_name,
-    names_in,
-    parsed_test,
-    repaired_source,
-    source_on_main,
-)
+from sandbox_executor.entrypoint.contradicting_test_proof import is_check, last_name, names_in
 from sandbox_executor.entrypoint.weakened_test_rules import (
     COLLECTION_NAMES,
     CONSTANT_RULE,
@@ -31,7 +23,13 @@ from sandbox_executor.entrypoint.weakened_test_rules import (
 )
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.ledger import read_merged_rows_at_ref
-from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_REASON
+from sandbox_executor.out_of_touch_set_evidence import (
+    CONTRADICTING_TEST_REASON,
+    UncheckableTestError,
+    parsed_test,
+    repaired_source,
+    source_on_main,
+)
 from sandbox_executor.plan_paths import is_row_of_plan, plan_branch_of
 
 _VIOLATION = "weakened_test_violation"

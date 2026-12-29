@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import ast
+import contextlib
+import json
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from sandbox_executor.excluded_paths import (
@@ -13,6 +16,7 @@ from sandbox_executor.excluded_paths import (
     excluded_entries,
     unnamed_excluded_refusals,
 )
+from sandbox_executor.git import run_git
 from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.ledger.merged import plan_row_rank, plans_row_revision
 from sandbox_executor.plan_metric_fields import with_plan_metrics
@@ -29,6 +33,7 @@ REVIEW_WIDENING_STAGE = "review"
 CONTRADICTING_TEST_REASON = "test from main that passes on main and fails with the branch merged"
 CONTRADICTING_TEST_PROOF_FILE = os.path.join(".holon", "review", "contradicting-tests.json")
 CONTRADICTING_TEST_PROOF_VERSION = 1
+_REGULAR_FILE_MODES = ("100644 ", "100755 ")
 _MARKER_LINE_RE = OUT_OF_TOUCH_SET_MARKER_RE
 _TOKEN_SEPARATOR_RE = re.compile(r"[,;\s]+")
 _TOKEN_WRAPPERS = "`'\"()[]<>{}"
@@ -78,6 +83,73 @@ def is_test_file_path(path: str) -> bool:
     if not _PLAIN_REPOSITORY_PATH_RE.match(path) or ".." in pure.parts or "tests" not in pure.parts[:-1]:
         return False
     return pure.suffix == ".py" and (pure.stem.startswith("test_") or pure.stem.endswith("_test"))
+
+
+def remove_contradicting_test_proof(repo_dir: str) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(repo_dir, CONTRADICTING_TEST_PROOF_FILE))
+
+
+def write_contradicting_test_proof(repo_dir: str, iteration: int, head_sha: str, files: Sequence[str]) -> None:
+    target = os.path.join(repo_dir, CONTRADICTING_TEST_PROOF_FILE)
+    atomic_tmp_path = target + ".tmp"
+    proof = {
+        "version": CONTRADICTING_TEST_PROOF_VERSION,
+        "iteration": iteration,
+        "head_sha": head_sha,
+        "files": list(files),
+    }
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(atomic_tmp_path, "w", encoding="utf-8") as handle:
+        json.dump(proof, handle, indent=2)
+    os.replace(atomic_tmp_path, target)
+
+
+def _regular_file_at(repo_dir: str, commit: str, path: str) -> str:
+    listed = run_git(["ls-tree", commit, "--", path], cwd=repo_dir, check=False)
+    entry = listed.stdout.strip() if listed.returncode == 0 else ""
+    return entry if entry.startswith(_REGULAR_FILE_MODES) else ""
+
+
+def is_unchanged_since(repo_dir: str, merge_base: str, path: str) -> bool:
+    on_main = _regular_file_at(repo_dir, merge_base, path)
+    return bool(on_main) and on_main == _regular_file_at(repo_dir, "HEAD", path)
+
+
+class UncheckableTestError(Exception):
+    pass
+
+
+def source_on_main(repo_dir: str, merge_base: str, path: str) -> str | None:
+    listed = run_git(["ls-tree", merge_base, "--", path], cwd=repo_dir, check=False)
+    if listed.returncode != 0:
+        raise UncheckableTestError("the file on main cannot be read")
+    if not listed.stdout.strip():
+        return None
+    shown = run_git(["show", f"{merge_base}:{path}"], cwd=repo_dir, check=False)
+    if shown.returncode != 0 or not listed.stdout.startswith(_REGULAR_FILE_MODES):
+        raise UncheckableTestError("the file on main cannot be read")
+    return shown.stdout
+
+
+def repaired_source(repo_dir: str, path: str) -> str:
+    root = Path(repo_dir).resolve()
+    target = root / path
+    if not os.path.lexists(target):
+        raise UncheckableTestError("the file is deleted or renamed")
+    if target.resolve() != target or not target.is_file():
+        raise UncheckableTestError("the file is no longer a regular file")
+    try:
+        return target.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise UncheckableTestError("the file cannot be read") from exc
+
+
+def parsed_test(source: str) -> ast.Module:
+    try:
+        return ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        raise UncheckableTestError("the file cannot be parsed") from exc
 
 
 def named_paths(evidence: str | None) -> tuple[tuple[str, ...], tuple[str, ...]]:

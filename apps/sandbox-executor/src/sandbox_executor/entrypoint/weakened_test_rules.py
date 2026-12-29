@@ -9,12 +9,15 @@ from enum import StrEnum
 from typing import NamedTuple
 
 from sandbox_executor.entrypoint.contradicting_test_proof import (
+    SetUp,
     called_names,
     is_check,
+    is_fixture,
     last_name,
-    measured_names,
+    module_set_up,
     names_in,
     names_outside_calls,
+    set_up_of,
     without_inputs,
 )
 
@@ -203,14 +206,10 @@ def _sets_collection(node: ast.AST) -> bool:
     return any(last_name(target) in COLLECTION_NAMES for target in targets)
 
 
-def _is_fixture(decorator: ast.expr) -> bool:
-    return last_name(decorator.func if isinstance(decorator, ast.Call) else decorator) == "fixture"
-
-
 def _frozen_decorators(node: Definition) -> list[ast.expr]:
     if is_test_definition(node):
         return [decorator for decorator in node.decorator_list if _callee(decorator) not in _FREE_DECORATORS]
-    return [decorator for decorator in node.decorator_list if not _is_fixture(decorator)]
+    return [decorator for decorator in node.decorator_list if not is_fixture(decorator)]
 
 
 def _listed_cases(value: ast.expr) -> list[ast.expr] | None:
@@ -219,7 +218,7 @@ def _listed_cases(value: ast.expr) -> list[ast.expr] | None:
 
 
 def _fixture_cases(decorator: ast.expr) -> Iterator[tuple[str, list[ast.AST]]]:
-    if not isinstance(decorator, ast.Call) or not _is_fixture(decorator):
+    if not isinstance(decorator, ast.Call) or not is_fixture(decorator):
         return
     for keyword in decorator.keywords:
         cases = _listed_cases(keyword.value)
@@ -248,11 +247,11 @@ def _names_given_by(node: ast.AST) -> list[str]:
 
 
 class _FactReader:
-    def __init__(self, helpers: frozenset[str], functions: frozenset[str]) -> None:
+    def __init__(self, helpers: frozenset[str], functions: frozenset[str], setup: SetUp) -> None:
         self.facts = _Facts()
         self.checking_helpers = helpers
         self.functions = functions
-        self.measured: dict[tuple[str, ...], frozenset[str]] = {}
+        self.setups: dict[tuple[str, ...], SetUp] = {(): setup}
 
     def _note(self, mode: Mode, scope: tuple[str, ...], nodes: Iterable[ast.AST]) -> None:
         self.facts.reads |= {Read(scope, name, mode) for name in names_in(nodes)}
@@ -266,9 +265,9 @@ class _FactReader:
         test = ".".join(scope) or "module"
         if isinstance(node, DEFINITIONS):
             self._read_definition(node, scope, flow)
-            outer = self.measured.get(scope, frozenset())
+            outer = self.setups[scope]
             scope, flow = (*scope, node.name), ()
-            self.measured[scope] = measured_names(node, outer) if isinstance(node, FUNCTIONS) else outer
+            self.setups[scope] = set_up_of(node, outer) if isinstance(node, FUNCTIONS) else outer
         if _sets_collection(node):
             self.facts.freeze(Weakening(test, COLLECTION_RULE, ast.unparse(node)))
             self._note(Mode.CASES, scope, [node])
@@ -308,7 +307,7 @@ class _FactReader:
     def _read_check(self, node: ast.AST, test: str, scope: tuple[str, ...], flow: tuple[_Branch, ...]) -> None:
         if is_check(node):
             check = ast.unparse(node)
-            self._note(Mode.CHECK, scope, [without_inputs(node, self.measured.get(scope, frozenset()))])
+            self._note(Mode.CHECK, scope, [without_inputs(node, self.setups[scope])])
             loops = (inner.iter for inner in ast.walk(node) if isinstance(inner, ast.comprehension))
             self._note(Mode.LOOP, scope, sized(loops, self.functions))
         elif isinstance(node, ast.Call) and last_name(node.func) in self.checking_helpers:
@@ -343,6 +342,6 @@ class _FactReader:
 
 
 def facts_of(tree: ast.Module, helpers: frozenset[str], functions: frozenset[str]) -> _Facts:
-    reader = _FactReader(helpers, functions)
+    reader = _FactReader(helpers, functions, module_set_up(tree))
     reader.read(tree, (), ())
     return reader.facts

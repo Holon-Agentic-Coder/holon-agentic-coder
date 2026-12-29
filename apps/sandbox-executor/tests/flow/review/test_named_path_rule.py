@@ -32,6 +32,8 @@ TRACKED_FILES = {
     "src/pkg/runner.py": "LIMIT = 1\n",
     "src/pkg/runner_test.py": "",
     "src/pkg/cache/json.py": "SIZE = 1\n",
+    "src/pkg/cache/csv.py": "SIZE = 1\n",
+    "src/ledger/lock.py": "HELD = 1\n",
     "logs/kept.log": "kept\n",
 }
 IGNORE_FILES = {
@@ -112,7 +114,6 @@ def test_a_name_that_fits_a_tracked_file_is_lifted_only_when_the_judge_lists_it(
     assert _judged((repo_dir, head), name, f"`{name}`") == MET_VERDICT
     assert _judged((repo_dir, head), name) == left_open
     assert _judged((repo_dir, head), name, "scripts", "runner", "src/feature.py") == left_open
-    assert _judged((repo_dir, head), name, not_asked_names=None) == left_open
 
 
 @pytest.mark.parametrize("pattern", ["*_test.py", "**/runner_t?st.py", "pkg/*_test.py", "src/*/runner_test.py"])
@@ -140,15 +141,14 @@ def test_the_tail_of_a_listed_unquoted_pattern_is_no_name_of_its_own(
     assert judged("*.sh") == (False, f"open for a person: {pattern}")
 
 
-@pytest.mark.parametrize("unlisted", [{}, {"not_asked_names": None}], ids=["record_with_a_list", "saved_record"])
 @pytest.mark.parametrize(
     ("pattern", "tail"), [("*_test.py", "_test.py"), ("pkg/*_test.py", "_test.py"), ("**/runner_t?st.py", "st.py")]
 )
 def test_the_tail_of_an_unlisted_unquoted_pattern_is_required_beside_the_pattern(
-    rule_repo: tuple[str, str, str], pattern: str, tail: str, unlisted: dict[str, Any]
+    rule_repo: tuple[str, str, str], pattern: str, tail: str
 ) -> None:
     repo_dir, _without_rules, head = rule_repo
-    judged = partial(_judged, (repo_dir, head), pattern, criterion=f"Every {pattern} file is sorted", **unlisted)
+    judged = partial(_judged, (repo_dir, head), pattern, criterion=f"Every {pattern} file is sorted")
 
     fits_the_pattern = partial(judged, changed=(CHANGED, "src/pkg/runner_test.py"))
 
@@ -185,10 +185,53 @@ def test_a_file_name_that_starts_an_emphasised_text_is_still_a_name_of_its_own(
 ) -> None:
     repo_dir, _without_rules, head = rule_repo
     judged = partial(_judged, (repo_dir, head), "runner.py", criterion=criterion)
-    left_open = (False, "open for a person: runner.py")
 
-    assert judged(changed=(CHANGED, "src/other_runner.py")) == left_open
-    assert judged(changed=(CHANGED, "src/other_runner.py"), not_asked_names=None) == left_open
+    assert judged(changed=(CHANGED, "src/other_runner.py")) == (False, "open for a person: runner.py")
+
+
+@pytest.mark.parametrize(
+    ("criterion", "listed"),
+    [
+        ("**runner.py is added in the root folder**", "**runner.py"),
+        ("***unner.py** is added in the root folder*", "*unner.py"),
+        ("*runner.py is added in the root folder*", "*runner.py"),
+        ("*runner.py is added in the root folder", "*runner.py"),
+        ("**unner.py is added**", "**unner.py"),
+        ("*unner.py is added.*", "*unner.py"),
+        ("*_test.py is added in the root folder*", "*_test.py"),
+        ("*_test.py is **now** added to src/*", "*_test.py"),
+        ("*_test.py is **added***", "*_test.py"),
+        ("*_test.py is added beside `tasks.toml`*", "*_test.py"),
+        ("**kg/cache.csv is added**", "**kg/cache.csv"),
+    ],
+)
+def test_a_listed_missing_file_that_starts_an_emphasised_text_is_not_lifted_as_a_pattern(
+    rule_repo: tuple[str, str, str], criterion: str, listed: str
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+
+    judged = _judged((repo_dir, head), "", listed, "tasks.toml", criterion=criterion)
+
+    assert judged == (False, f"open for a person: {listed}")
+
+
+@pytest.mark.parametrize(
+    ("criterion", "listed"),
+    [
+        ("**tasks.toml is read**", "**tasks.toml"),
+        ("*pkg/runner.py is only run*", "*pkg/runner.py"),
+        ("**src/pkg/*.py files are sorted**", "**src/pkg/*.py"),
+        ("**.sh files are sorted**", "**.sh"),
+        ("*.sh files are sorted*", "*.sh"),
+        ("Every *_test.py and src/*.py file is sorted", "*_test.py"),
+    ],
+)
+def test_a_listed_name_or_pattern_that_fits_tracked_files_is_lifted_beside_asterisks(
+    rule_repo: tuple[str, str, str], criterion: str, listed: str
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+
+    assert _judged((repo_dir, head), "", listed, "src/*.py", criterion=criterion) == MET_VERDICT
 
 
 @pytest.mark.parametrize("listed", ["**absent.py", "**runner.py"])
@@ -216,6 +259,9 @@ def test_a_listed_pattern_that_fits_no_tracked_file_does_not_settle_the_name_aft
         "10.0.0.0/8",
         "pkg.absent",
         "cache.json",
+        "cache.csv",
+        "ledger.lock",
+        "ledger.LOCK",
         "docs/*.rst",
         "*.log.json",
         "../scripts/release.sh",
@@ -253,7 +299,6 @@ def test_a_name_the_ignore_rules_exclude_is_lifted_only_when_the_judge_lists_it(
     assert judged((repo_dir, head)) == MET_VERDICT
     assert judged((repo_dir, head), not_asked_names=()) == left_open
     assert judged((repo_dir, without_rules)) == left_open
-    assert judged((repo_dir, head), not_asked_names=None) == left_open
     assert judged((repo_dir, head), evidence=()) == (False, EMPTY_EVIDENCE_REASON)
 
 

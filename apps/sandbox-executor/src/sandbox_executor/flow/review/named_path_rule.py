@@ -23,7 +23,9 @@ from sandbox_executor.flow.criterion_evidence import (
 from sandbox_executor.flow.review.acceptance_verdict import glob_matches_changed, path_matches_changed
 
 _KNOWN_EXTENSION = r"\.(?:py|md|json|toml|yaml|yml|sh)"
-_KNOWN_EXTENSION_END_RE = re.compile(rf"{_KNOWN_EXTENSION}$")
+_CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
+_PAIRED_EMPHASIS_RE = re.compile(r"(?<![\w*/])(\*+)\b[^*]*(?<![\s*])\1(?!\*)")
+_EMPHASIS_END_RE = re.compile(r"(?<![\s*_])(?:\*{3}|\*)(?![\w*/]|\.\w)")
 _KNOWN_FILE_EXTENSIONS = frozenset(
     re.findall(
         r"\S+",
@@ -74,7 +76,7 @@ def _is_stdlib_code_name(token: str) -> bool:
 
 def _module_files(name: str) -> tuple[str, ...]:
     parts = name.split(".")
-    if len(parts) < 2 or _KNOWN_EXTENSION_END_RE.search(name) or not all(part.isidentifier() for part in parts):
+    if len(parts) < 2 or not all(part.isidentifier() for part in parts) or parts[-1].lower() in _KNOWN_FILE_EXTENSIONS:
         return ()
     module = "/".join(parts)
     return f"{module}.py", f"{module}/__init__.py"
@@ -97,11 +99,31 @@ def _fits_tracked_file(name: str, facts: _HeadFacts) -> bool:
     return any(path_matches_changed(path, tracked) for path in (name, f"{name}/"))
 
 
+def _ends_an_emphasis_after(pattern: str, criterion: str) -> bool:
+    _before, _pattern, rest = _CODE_SPAN_RE.sub("`", criterion).partition(pattern)
+    return _EMPHASIS_END_RE.search(_PAIRED_EMPHASIS_RE.sub("", rest)) is not None
+
+
+def _can_be_an_emphasised_missing_file(pattern: str, criterion: str, facts: _HeadFacts) -> bool:
+    name = pattern.lstrip("*")
+    if name == pattern or name.startswith("/") or _is_pattern(name) or re.fullmatch(_KNOWN_EXTENSION, name):
+        return False
+    if _fits_tracked_file(name, facts):
+        return False
+    return (
+        pattern.startswith("**")
+        or path_matches_changed(name, list(facts.tracked_paths_at_head()))
+        or _ends_an_emphasis_after(pattern, criterion)
+    )
+
+
 def _is_lifted_without_the_diff(name: str, verdict: CriterionVerdict | None, facts: _HeadFacts) -> bool:
     plain = name.removeprefix("./")
-    if verdict is None or verdict.not_asked_names is None or not is_plain_repository_path(plain):
+    if verdict is None or not is_plain_repository_path(plain):
         return False
     if plain not in {listed.replace("`", "").removeprefix("./") for listed in verdict.not_asked_names}:
+        return False
+    if _can_be_an_emphasised_missing_file(plain, verdict.criterion, facts):
         return False
     if _fits_tracked_file(plain, facts):
         return True

@@ -38,6 +38,7 @@ UNCHANGED_FILES = (
     "src/jobs/__init__.py",
     "src/jobs/nightly.py",
     "src/jobs/nightly_test.py",
+    "src/ledger/lock.py",
     "config/dev.json",
     "config/live.json",
 )
@@ -218,6 +219,9 @@ def test_a_listed_file_the_repository_ignores_leaves_the_criterion_met(
         (Judged(f"Each turn of the greeting adds a row to `{TURNS}`"), TURNS),
         (Judged(f"A new file {SETTINGS} is added"), SETTINGS),
         (Judged("A new script `nightly.py` in the root folder prints the greeting", ("nightly.py",)), "nightly.py"),
+        (Judged("**nightly.py is added in the root folder**", ("**nightly.py",)), "**nightly.py"),
+        (Judged("*nightly.py is added in the root folder*", ("*nightly.py",)), "*nightly.py"),
+        (Judged("A new file `ledger.lock` is added", ("ledger.lock",)), "ledger.lock"),
     ],
     ids=[
         "installer-script",
@@ -228,6 +232,9 @@ def test_a_listed_file_the_repository_ignores_leaves_the_criterion_met(
         "ignored-file-not-listed",
         "ignored-file-to-add-not-listed",
         "root-file-to-add-with-the-name-of-a-file-in-a-folder",
+        "root-file-to-add-that-opens-a-bold-text",
+        "root-file-to-add-that-opens-an-italic-text",
+        "root-file-to-add-spelled-like-a-module",
     ],
 )
 def test_a_name_nothing_settles_is_left_open_for_a_person_on_every_run(

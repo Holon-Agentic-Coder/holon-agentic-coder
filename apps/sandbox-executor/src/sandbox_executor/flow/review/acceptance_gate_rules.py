@@ -148,7 +148,7 @@ def _dotted_names(raw_tokens: Iterable[str], paths: tuple[str, ...]) -> tuple[st
 def _pattern_tails(
     pattern_of: Mapping[str, str], is_lifted_pattern: Callable[[str], bool]
 ) -> dict[str, tuple[str, ...]]:
-    # why: an asterisk the judge does not list can be emphasis before a file name the criterion asks for
+    # why: an asterisk that is not lifted can be emphasis before a file name the criterion asks for
     unlisted = [tok for tok in dict.fromkeys(pattern_of.values()) if not is_lifted_pattern(tok)]
     words_of = {tok: " ".join(word for word, pattern in pattern_of.items() if pattern == tok) for tok in unlisted}
     return {tok: tuple(_target_branch_file_paths(words)) for tok, words in words_of.items()}

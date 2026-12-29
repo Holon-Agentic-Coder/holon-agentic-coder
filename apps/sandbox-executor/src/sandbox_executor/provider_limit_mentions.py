@@ -71,6 +71,35 @@ _NAME_TAIL_RE = re.compile(
     r"|wait(?:s|ing)?\b(?!\s+(?:time\b|until\b|for\b|and\b|an?\b|\d))"
     r"|(?:is|are|was|were)\s+(?:not|never|the|an?|what|missing|wrong|(?!exceed|reach|exhaust)[a-z]+ed)\b))"
 )
+_FURTHER_LIMIT_WORDS_PATTERN = (
+    r"(?:ed|s|ing)?(?:[\s_:-]+(?:too\s+many|requests?|quota|rate|usage|limit(?:s|ed)?|insufficient|exceeded|reached"
+    r"|exhausted)(?![a-z]))*"
+)
+_CODE_NOUN_PATTERN = (
+    r"(?:(?:error|exception|response|path|case|scenario|condition|behaviou?r|flow|function|method|module|block|clause"
+    r"|guard|callback|backoff|fallback)s?|branch(?:es)?|class(?:es)?|retry|retries|code(?=[\s_-]paths?\b))"
+)
+_AUXILIARY_PATTERN = (
+    r"(?:(?:is|are|was|were|has|have|had|do|does|did|can|could|will|would|should|might|must|ca|wo)(?:n['\u2019]?t)?"
+    r"|may|cannot)"
+)
+_PRESENT_TENSE_PATTERN = (
+    r"(?:(?:fail|return|raise|need|lack|hide|skip|swallow|break|drop|lose|leak|hang|fire|stay|remain|seem|appear"
+    r"|cause|trigger|lead|throw|assume|depend|block)s?|(?:miss|catch|reach|pass|match|crash)(?:es)?"
+    r"|gets|runs|uses|calls|logs|goes|stops|ends|works|looks|expects)"
+)
+# why: a sentence about a limit goes on behind the wording, either with a noun for code and its verb (the quota exceeded
+# why: branch is untested) or with a passive that names who sent the requests; a message that states a limit does not.
+_SENTENCE_ABOUT_A_LIMIT_RE = re.compile(
+    rf"(?i){_FURTHER_LIMIT_WORDS_PATTERN}(?:"
+    rf"(?:\s+|[_-]){_CODE_NOUN_PATTERN}(?:[\s_-]{_CODE_NOUN_PATTERN}){{0,2}}"
+    r"\s+(?:(?:never|always|still|also|now|often|sometimes|[a-z]+ly)\s+)?"
+    rf"(?:{_AUXILIARY_PATTERN}|{_PRESENT_TENSE_PATTERN})(?![\w'\u2019-])"
+    r"|(?<=requests)\s+(?:is|are|was|were|has|have|had|gets?|got)"
+    r"(?:\s+(?:been|being|also|still|now|[a-z]+ly)){0,3}"
+    r"\s+(?:sent|made|issued|fired|triggered|generated|caused|produced|started|submitted)"
+    r"(?:\s+[\w'\u2019-]+){0,3}?\s+by\b)"
+)
 
 
 def _without_failed_work(label: re.Match[str]) -> str:
@@ -99,4 +128,5 @@ def has_words_of_a_mention(text: str) -> bool:
 
 
 def runs_on_as_a_mention(statement: str, wording_end: int) -> bool:
-    return _NAME_TAIL_RE.match(statement, wording_end) is None
+    is_longer_name = _NAME_TAIL_RE.match(statement, wording_end) is None
+    return is_longer_name or _SENTENCE_ABOUT_A_LIMIT_RE.match(statement, wording_end) is not None

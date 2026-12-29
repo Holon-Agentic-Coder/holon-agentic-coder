@@ -131,6 +131,12 @@ def _is_primary_refusal(result: Any) -> bool:
     return _SECONDARY_REFUSAL.search(text) is None and _PRIMARY_REFUSAL.search(text) is not None
 
 
+def is_graphql_rate_limit_refusal(result: Any) -> bool:
+    if not _is_primary_refusal(result):
+        return False
+    return _GRAPHQL_MENTION.search(_output_text(result)) is not None
+
+
 def _command_label(argv: Sequence[Any]) -> str:
     words = ["gh"]
     for word in argv[1 : 1 + _MAX_COMMAND_LABEL_WORDS]:

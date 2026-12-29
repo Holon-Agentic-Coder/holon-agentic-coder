@@ -13,9 +13,15 @@ import sandbox_executor.flow.git_refs as git_refs
 from sandbox_executor.event_hub_error_match import reraise_unless_event_hub_error
 from sandbox_executor.flow.admission_state import BLOCKED_BY_LOCAL_FLOW, BLOCKED_BY_PULL_REQUEST, AdmissionRecord
 from sandbox_executor.flow.github import merge
+from sandbox_executor.flow.in_flight_rest import (
+    PullRequestRows,
+    open_pull_requests_over_rest,
+    pull_requests_of_branch_over_rest,
+)
 from sandbox_executor.flow.pr_changed_files import _pull_request_changed_files
 from sandbox_executor.flow.worktree_checkpoints import WorktreeCheckpoint, worktree_checkpoints
 from sandbox_executor.git import run_git
+from sandbox_executor.github_rate_limit_wait import is_graphql_rate_limit_refusal
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.plan_paths import is_row_of_plan
 from sandbox_executor.redaction import redact_agent_secrets
@@ -87,8 +93,15 @@ def command_failure(command: str, result: subprocess.CompletedProcess[str]) -> A
     return AdmissionUnavailable(f"'{command}' failed: {detail or 'no output'}")
 
 
-def _gh_json(run_gh: merge.GhRunner, args: list[str], repo_dir: str) -> list[dict[str, Any]] | AdmissionUnavailable:
+def _gh_json(
+    run_gh: merge.GhRunner, args: list[str], repo_dir: str, over_rest: Callable[[], PullRequestRows | str]
+) -> PullRequestRows | AdmissionUnavailable:
     result = run_gh(args, repo_dir)
+    if is_graphql_rate_limit_refusal(result):
+        listed = over_rest()
+        if isinstance(listed, str):
+            return AdmissionUnavailable(f"the GraphQL rate limit refused 'gh {' '.join(args[:2])}' and {listed}")
+        return listed
     if result.returncode != 0:
         return command_failure(f"gh {' '.join(args[:2])}", result)
     try:
@@ -195,7 +208,7 @@ def open_flow_pull_requests(
     gh = merge.gh_runner(run_gh)
     limit = str(MAX_LISTED_PULL_REQUESTS + 1)
     fields = ["--state", "open", "--limit", limit, "--json", "number,headRefName,baseRefName"]
-    listed = _gh_json(gh, ["pr", "list", *fields], repo_dir)
+    listed = _gh_json(gh, ["pr", "list", *fields], repo_dir, partial(open_pull_requests_over_rest, gh, repo_dir))
     if isinstance(listed, AdmissionUnavailable):
         return listed
     if len(listed) > MAX_LISTED_PULL_REQUESTS:
@@ -225,7 +238,9 @@ def pull_request_of_branch(
 ) -> PullRequestRef | AdmissionUnavailable | None:
     limit = str(MAX_PULL_REQUESTS_OF_BRANCH)
     fields = ["--state", "all", "--head", head, "--limit", limit, "--json", "number,state,headRefName"]
-    listed = _gh_json(merge.gh_runner(run_gh), ["pr", "list", *fields], repo_dir)
+    gh = merge.gh_runner(run_gh)
+    over_rest = partial(pull_requests_of_branch_over_rest, gh, repo_dir, head, MAX_PULL_REQUESTS_OF_BRANCH)
+    listed = _gh_json(gh, ["pr", "list", *fields], repo_dir, over_rest)
     if isinstance(listed, AdmissionUnavailable):
         return listed
     # why: a row without a state is read in the blocking direction

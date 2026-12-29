@@ -80,10 +80,33 @@ def test_a_value_that_is_no_list_of_words_is_no_command(run: Runner, words: Any)
     assert _commands(run(command=words)) == [[""]]
 
 
-def test_a_value_that_spans_two_words_of_a_list_is_masked() -> None:
+@pytest.mark.parametrize(
+    ("words", "expected"),
+    [
+        (["-H", "password:", "{value}"], "-H password: '{mask}'"),
+        (["-H", "password:", "{value} b"], "-H password: '{mask}'"),
+        (["-H", "password:", "'{value} b"], "-H password: '{mask}'"),
+        (["-H", "my password:", "{value}"], "-H 'my password:' '{mask}'"),
+        (["-H", "Authorization: Bearer", "{value}"], "-H 'Authorization: Bearer' '{mask}'"),
+        (["--data", "a&token=", "{value} b"], "--data 'a&token=' '{mask}'"),
+        (["password", ":", "{value}", "x"], "password : '{mask}' x"),
+        (["password", "={value} b"], "password '{mask}'"),
+    ],
+)
+def test_a_value_that_spans_two_words_of_a_list_is_masked(words: list[str], expected: str) -> None:
     value = _random_text("spanning value")
-    ((command,),) = _commands(_codex_run(command=["curl", "-H", "password:", value]))
-    assert value not in command
+    listed = [word.replace("{value}", value) for word in words]
+    assert _commands(_codex_run(command=["curl", *listed])) == [[f"curl {expected.format(mask=REDACTION_MARKER)}"]]
+
+
+@pytest.mark.parametrize("rest", ["\\ tail", '\\"tail', "\\'tail"])
+@pytest.mark.parametrize("flag", ["--token ", "--token=", "--password=", "--api-key "])
+def test_a_value_with_an_escaped_space_or_quote_is_masked_in_a_list_as_in_text(flag: str, rest: str) -> None:
+    value = _random_text("escaped value")
+    script = f"curl {flag}{value}{rest} url"
+    masked = f"curl {flag}{REDACTION_MARKER} url"
+    assert _commands(_codex_run(command=script)) == [[masked]]
+    assert _commands(_codex_run(command=["bash", "-lc", script])) == [[f"bash -lc '{masked}'"]]
 
 
 def test_a_masked_header_keeps_the_closing_quote_of_its_script() -> None:
@@ -136,6 +159,9 @@ FIRST = _update(tool_name="run_command", tool_info={"parameters": {"CommandLine"
         ({"tool_name": "run_command", "command": HARMLESS, "cmd": FULL_SUITE}, [[HARMLESS, FULL_SUITE]]),
         ({"tool_name": "run_command", "input": {"conversation_id": "c"}, "duration_seconds": 1.5}, [[FULL_SUITE]]),
         ({"tool_name": "run_command", "conversation_id": "c", "input": "{ }"}, [[FULL_SUITE]]),
+        *(({"input": empty}, [[FULL_SUITE]]) for empty in ([], {}, None, "[]", "[ ]", "null", '""', " ")),
+        *(({"input": filled}, [[FULL_SUITE], [""]]) for filled in ([""], 0, '["x"]', "[broken", "text")),
+        ({"command": [], "paths": [], "Path": []}, [[FULL_SUITE]]),
         ({"duration_seconds": 1.5}, [[FULL_SUITE]]),
         ({"command": HARMLESS}, [[FULL_SUITE], [HARMLESS]]),
     ],

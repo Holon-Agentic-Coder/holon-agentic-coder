@@ -109,11 +109,21 @@ def recorded_command(command: str | Sequence[str]) -> str:
 
 
 # why: the words are masked before they are quoted, because a mask over the joined text can take a closing quote with it
-# why: and the full-suite check cannot read what is left; the last sweep only runs for a value that spans two words.
+# why: and the full-suite check cannot read what is left; each word is masked as text first, because the sweep across
+# why: the words would mask only the start of a value with an escaped space and leave its rest without the flag.
 def _recorded_words(words: Sequence[str]) -> str:
-    masked = [recorded_command(word) for word in redact_command_args(words)]
-    joined, spaced = shlex.join(masked), " ".join(masked)
-    return joined if redact_text(spaced) == spaced else redact_text(joined)
+    recorded: list[str] = []
+    for word in redact_command_args([recorded_command(word) for word in words]):
+        before = " ".join(recorded[-2:])
+        recorded.append(REDACTION_MARKER if _holds_value_of(before, word) else word)
+    return shlex.join(recorded)
+
+
+# why: a key can end one word and its value fill the next (`password:` then the value); the plain word also finds such a
+# why: key when the value itself starts with a quote, which the sweep does not read.
+def _holds_value_of(before: str, word: str) -> bool:
+    probes = (f"{before} {word}", f"{before} x")
+    return bool(before) and any(redact_text(probe) != probe for probe in probes)
 
 
 tool_fields = merged_tool_fields

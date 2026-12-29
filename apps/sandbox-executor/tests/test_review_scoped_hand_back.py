@@ -168,7 +168,7 @@ def test_a_scoped_turn_whose_commands_were_not_measured_is_refused(tmp_path: Pat
 
 
 ONE_NIT = ParsedTrailer(
-    ReviewerVerdict.CHANGES_REQUESTED, ReviewCounts(0, 0, 1), (ReviewFinding("nit", "src/app.py", 3, "Rename it."),)
+    ReviewerVerdict.APPROVED, ReviewCounts(0, 0, 1), (ReviewFinding("nit", "src/app.py", 3, "Rename it."),)
 )
 UNMEASURED = "its commands were not measured: a command call carried no command (tool run_command, argument keys: none)"
 
@@ -189,7 +189,12 @@ def _verdict_lines(log: pytest.LogCaptureFixture) -> list[str]:
 @pytest.mark.parametrize(
     ("report_text", "line"),
     [
-        (report("Private words.", ONE_NIT), "CHANGES_REQUESTED, critical 0, important 0, nit 1"),
+        (report("Private words.", ONE_NIT), "APPROVED, critical 0, important 0, nit 1"),
+        (
+            report("Private words.", replace(ONE_NIT, verdict=ReviewerVerdict.CHANGES_REQUESTED)),
+            "CHANGES_REQUESTED, critical 0, important 0, nit 1",
+        ),
+        (report("Private words.", replace(ONE_NIT, counts=ReviewCounts(0, 0, 0))), "could not be read"),
         (report("Private words."), "APPROVED, critical 0, important 0, nit 0"),
         (report("Private words.").replace(TRAILER_CLOSE, ""), "could not be read"),
     ],

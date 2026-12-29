@@ -12,8 +12,15 @@ from typing import Any
 from sandbox_executor.agy_tool_arguments import call_commands
 from sandbox_executor.redaction import TRUNCATION_MARKER, redact_command_args
 from sandbox_executor.review_command_words import is_command_call
-from sandbox_executor.review_ensemble_trailer import parse_review_trailer
-from sandbox_executor.review_ensemble_types import TrailerError
+from sandbox_executor.review_ensemble_trailer import (
+    _check_consistency,
+    _extract_trailer_block,
+    _load_trailer_object,
+    _parse_counts,
+    _parse_findings,
+    _parse_verdict,
+)
+from sandbox_executor.review_ensemble_types import ReviewCounts, ReviewerVerdict, TrailerError
 from sandbox_executor.review_full_suite_command import acting_segments, runs_full_suite
 from sandbox_executor.review_request import ScopedInputs
 from sandbox_executor.review_scoped_guard import judge_scoped_turn
@@ -124,13 +131,21 @@ def _judged_commands(call: Any) -> list[str]:
 # why: a refused report is discarded, so this line is all that says what the turn found; only numbers leave the report.
 def log_refused_verdict(scratch: str, report_text: str) -> None:
     try:
-        parsed = parse_review_trailer(report_text)
+        verdict, counts = _stated_verdict(report_text)
     except TrailerError:
         _emit(scratch, "refused turn verdict: could not be read")
         return
-    counts = parsed.counts
     found = f"critical {counts.critical}, important {counts.important}, nit {counts.nit}"
-    _emit(scratch, f"refused turn verdict: {parsed.verdict}, {found}")
+    _emit(scratch, f"refused turn verdict: {verdict}, {found}")
+
+
+# why: an approval that lists a finding is no valid verdict, but this line reports what the turn stated, so only the
+# why: counts are held to the listed findings, as for a report that asks for changes.
+def _stated_verdict(report_text: str) -> tuple[ReviewerVerdict, ReviewCounts]:
+    trailer = _load_trailer_object(_extract_trailer_block(report_text))
+    verdict, counts = _parse_verdict(trailer["verdict"]), _parse_counts(trailer)
+    _check_consistency(ReviewerVerdict.CHANGES_REQUESTED, counts, _parse_findings(trailer["findings"]))
+    return verdict, counts
 
 
 def _turn_lines(turn: TurnResult) -> Iterator[str]:

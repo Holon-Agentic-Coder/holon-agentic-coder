@@ -32,9 +32,8 @@ def _record_full_review(context: _FlowContext, head: str, iteration: int) -> boo
     context.review_state[_FULL_REVIEW_HEADS] = [*recorded, head]
     _delta_review.set_current(context, _ReviewMode(_FULL, _FULL_REASON, head))
     _delta_review.take_selective_plan(context)
-    if not context.checkpoint_path:
-        return True
-    # why: the head is on disk before the review starts, so a crash during it cannot allow another one after a resume
+    # why: the head is on disk before the review starts, so a crash during it cannot allow another one after a resume;
+    # why: without a path of its own the flow is resumed from the default one, where the save then goes.
     try:
         _save_checkpoint(context, context.checkpoint_path, in_flight_stage=_FlowStage.REVIEW)
     except OSError as exc:

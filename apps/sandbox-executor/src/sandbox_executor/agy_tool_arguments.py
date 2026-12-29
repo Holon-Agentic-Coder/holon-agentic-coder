@@ -13,6 +13,7 @@ _FILE_COLLECTIONS = ("files", "paths", "changes")
 _ARG_CONTAINERS = ("input", "parameters", "arguments", "args", "params", "tool_input")
 _NESTED_ENVELOPES = ("tool_info", "function", "tool_call", "call")
 _CONVERSATION_KEY = "conversation_id"
+_EMPTY_CONTAINER_TEXTS = frozenset({"", "{}", "[]", "null", '""'})
 _METADATA_KEYS = frozenset(
     {
         "event",
@@ -105,11 +106,11 @@ def call_commands(call: Mapping[str, Any]) -> list[str]:
 
 
 def _is_filled_container(value: Any) -> bool:
-    if isinstance(value, str) and "".join(value.split()) in ("", "{}"):
+    if isinstance(value, str) and "".join(value.split()) in _EMPTY_CONTAINER_TEXTS:
         return False
-    # why: text that cannot be read, or a list, may hold a command, so it counts as filled.
+    # why: text that cannot be read, or a list with items, may hold a command, so it counts as filled.
     held = _mapping_or_json(value) or value
-    return bool(held.keys() - {_CONVERSATION_KEY}) if isinstance(held, Mapping) else held is not None
+    return bool(held.keys() - {_CONVERSATION_KEY}) if isinstance(held, Mapping) else held not in (None, [])
 
 
 def carries_arguments(raw: Mapping[str, Any]) -> bool:
@@ -117,7 +118,7 @@ def carries_arguments(raw: Mapping[str, Any]) -> bool:
     if any(_is_filled_container(source.get(key)) for source in sources for key in _ARG_CONTAINERS):
         return True
     named = (source.get(key) for source in sources for key in (*COMMAND_KEYS, *FILE_KEYS))
-    return any(value.strip() if isinstance(value, str) else value is not None for value in named)
+    return any(value.strip() if isinstance(value, str) else value not in (None, []) for value in named)
 
 
 def _mapping_files(mapping: Mapping[str, Any]) -> list[str]:

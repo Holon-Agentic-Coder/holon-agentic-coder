@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow import FlowContext, review_summary_lines, run_review_loop
 from sandbox_executor.flow.checkpoint import load_checkpoint
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.review.delta_review import current_decision, delta_state_of, set_pass_reviewers
 from sandbox_executor.review_accounting import accounting_of
 from sandbox_executor.review_ensemble import (
@@ -197,13 +198,16 @@ class _Crash(BaseException):
 
 
 @pytest.mark.parametrize("path", PATHS)
-def test_a_head_gets_one_full_review_even_when_it_crashed_and_the_flow_resumed(work, monkeypatch, tmp_path, path):
+@pytest.mark.parametrize("own_path", [True, False], ids=["own-checkpoint", "default-checkpoint"])
+def test_a_head_gets_one_full_review_even_when_it_crashed_and_the_flow_resumed(
+    work, monkeypatch, tmp_path, path, own_path
+):
     context = _scoped_context(work)
-    context.checkpoint_path = str(tmp_path / "flow.json")
+    context.checkpoint_path = str(tmp_path / "flow.json") if own_path else None
+    saved = Path(context.checkpoint_path or get_default_checkpoint_path(str(work), "default"))
     saved_heads: dict[int, Any] = {}
 
     def keep_saved_heads(call: int) -> None:
-        saved = Path(str(context.checkpoint_path))
         saved_heads[call] = load_checkpoint(saved).context.review_state.get(RECORD) if saved.exists() else None
 
     crashed = _Reviews(path, _all_refused(), _Crash(), on_call=keep_saved_heads)
@@ -211,7 +215,7 @@ def test_a_head_gets_one_full_review_even_when_it_crashed_and_the_flow_resumed(w
         crashed.run(monkeypatch, context)
     resumed = _Reviews(path, _all_refused())
     resumed.head = crashed.head
-    loaded = load_checkpoint(context.checkpoint_path).context
+    loaded = load_checkpoint(saved).context
 
     result = resumed.run(monkeypatch, loaded, max_iterations=2)
 

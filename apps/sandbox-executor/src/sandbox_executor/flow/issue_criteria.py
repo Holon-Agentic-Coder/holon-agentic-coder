@@ -26,6 +26,10 @@ _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
 _CLOSED_MET_LINE_RE = re.compile(
     r"\s*Met: (?P<criterion>.+?) \(PR (?:#?[1-9]\d*|https://\S+/pull/[1-9]\d*) at head (?=[a-f]*\d)[0-9a-f]{7,40}\)\s*"
 )
+_NO_INTENT_MATCH_REASON = "no criterion of the intent matches it"
+_SLICE_CARD_REASON = "its slice card delivers it"
+_ATTESTED_REASON = "a merged pull request or a comment already attests it"
+_SUPERSEDED = "superseded"
 
 
 def is_engine_comment(body: str) -> bool:
@@ -115,23 +119,46 @@ def is_among_intent_criteria(text: str, intent_criteria: tuple[str, ...]) -> boo
     return any(whole_words.search(listed) for listed in listed_criteria)
 
 
-def _is_judged_by_another_record(
-    box: dict[str, Any], intent_criteria: tuple[str, ...], attested: frozenset[str]
-) -> bool:
+def _reason_not_asked(box: dict[str, Any], intent_criteria: tuple[str, ...], attested: frozenset[str]) -> str | None:
     text = str(box["text"])
     _criterion, slice_target = split_slice_annotation(text)
-    if slice_target is not None or is_superseded(text):
-        return True
+    if slice_target is not None:
+        return _SLICE_CARD_REASON
+    if is_superseded(text):
+        return _SUPERSEDED
     if not is_among_intent_criteria(text, intent_criteria):
-        return True
-    return bool(box["checked"]) and normalised_criterion(text) in attested
+        return _NO_INTENT_MATCH_REASON
+    if box["checked"] and normalised_criterion(text) in attested:
+        return _ATTESTED_REASON
+    return None
 
 
 def asked_criteria(
     boxes: Iterable[dict[str, Any]], intent_criteria: tuple[str, ...], attested_texts: Iterable[str]
 ) -> list[dict[str, Any]]:
     attested = frozenset(attested_texts)
-    return [box for box in boxes if not _is_judged_by_another_record(box, intent_criteria, attested)]
+    return [box for box in boxes if _reason_not_asked(box, intent_criteria, attested) is None]
+
+
+def _counted_wording(box: dict[str, Any]) -> str:
+    text = str(box["text"])
+    return normalised_criterion(text) or text.strip()
+
+
+def _unasked_criteria(
+    boxes: Iterable[dict[str, Any]], intent_criteria: tuple[str, ...], attested_texts: Iterable[str]
+) -> tuple[dict[str, Any], ...]:
+    attested = frozenset(attested_texts)
+    reasoned = [(box, _reason_not_asked(box, intent_criteria, attested)) for box in boxes]
+    counted = {_counted_wording(box) for box, reason in reasoned if reason is None}
+    unasked: list[dict[str, Any]] = []
+    # why: the terminal gate holds the pull request for an unticked box, so it stands for a wording that is also ticked
+    for box, reason in sorted(reasoned, key=lambda pair: bool(pair[0]["checked"])):
+        wording = _counted_wording(box)
+        if reason not in (None, _SUPERSEDED) and wording not in counted:
+            counted.add(wording)
+            unasked.append({**box, "reason": reason})
+    return tuple(unasked)
 
 
 def _closed_form_attestations(comment: str) -> set[str]:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -68,14 +69,34 @@ def test_code_only_the_local_plan_branch_holds_is_not_published(repo: Path) -> N
     assert any(moved[:12] in line and HIDDEN in line for line in lines)
 
 
-@pytest.mark.parametrize("joined", [False, True], ids=["taken back", "joined"])
-def test_a_history_that_holds_the_code_is_not_published(repo: Path, joined: bool) -> None:
-    _record_a_split(repo)
+def _at_the_change(_repo: Path, hidden: str) -> str:
+    return hidden
+
+
+def _after_it_was_taken_back(repo: Path, hidden: str) -> str:
+    return _tree_of_the_plan_after(repo, hidden)
+
+
+def _at_a_merge_that_joins_it(repo: Path, hidden: str) -> str:
+    return _tree_of_the_plan_after(repo, PLAN_BRANCH, hidden)
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["one flow", "split"])
+@pytest.mark.parametrize(
+    "place",
+    [_at_the_change, _after_it_was_taken_back, _at_a_merge_that_joins_it],
+    ids=["at the change", "taken back", "joined"],
+)
+def test_a_history_that_holds_the_code_is_not_published(
+    repo: Path, place: Callable[[Path, str], str], split: bool
+) -> None:
+    if split:
+        _record_a_split(repo)
     _git(repo, "checkout", "-q", "-B", EXECUTION_BRANCH, PLAN_BRANCH)
     _commit(repo, HIDDEN, "hidden\n")
     hidden = _git(repo, "rev-parse", "HEAD")
-    forged = _tree_of_the_plan_after(repo, *([PLAN_BRANCH] if joined else []), hidden)
-    _git(repo, "branch", "-f", PLAN_BRANCH, forged)
+    _git(repo, "branch", "-f", PLAN_BRANCH, place(repo, hidden))
+    assert _git(repo, "merge-base", "--is-ancestor", hidden, PLAN_BRANCH) == ""
 
     assert _start_stage_3_again(repo) is None
 

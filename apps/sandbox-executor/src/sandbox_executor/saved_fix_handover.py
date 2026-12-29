@@ -19,16 +19,18 @@ REASON_MAX_CHARS = 2000
 
 @dataclass(frozen=True)
 class SavedFixHandover:
+    head_branch: str
     patch_path: str
     failed_tests: tuple[str, ...]
     reason: str
 
 
-def write_handover(workspace: str, patch_file: str, failed_tests: Iterable[str], reason: str) -> bool:
+def write_handover(workspace: str, head_branch: str, patch_file: str, failed_tests: Iterable[str], reason: str) -> bool:
     directory = os.path.join(workspace, REJECTED_DIR)
     record_path = os.path.join(directory, RECORD_NAME)
     atomic_tmp_path = record_path + ".tmp"
     record = {
+        "head_branch": head_branch,
         "patch_path": PATCH_RELATIVE_PATH,
         "failed_tests": list(failed_tests)[:FAILED_TESTS_LIMIT],
         "reason": reason[:REASON_MAX_CHARS],
@@ -54,14 +56,16 @@ def read_handover(workspace: str) -> SavedFixHandover | None:
         return None
     if not isinstance(data, dict):
         return None
-    reason, tests = data.get("reason"), data.get("failed_tests")
+    head_branch, reason, tests = data.get("head_branch"), data.get("reason"), data.get("failed_tests")
+    if not isinstance(head_branch, str):
+        return None
     # why: the record names only the one fixed patch file, so its content never points a resolver outside this folder
     if data.get("patch_path") != PATCH_RELATIVE_PATH or not isinstance(reason, str) or not isinstance(tests, list):
         return None
     if not os.path.isfile(os.path.join(workspace, PATCH_RELATIVE_PATH)):
         return None
     names = tuple(test for test in tests if isinstance(test, str))[:FAILED_TESTS_LIMIT]
-    return SavedFixHandover(PATCH_RELATIVE_PATH, names, reason[:REASON_MAX_CHARS])
+    return SavedFixHandover(head_branch, PATCH_RELATIVE_PATH, names, reason[:REASON_MAX_CHARS])
 
 
 def handover_waits(workspace: str) -> bool:
@@ -72,6 +76,14 @@ def remove_handover(workspace: str) -> None:
     for name in (RECORD_NAME, PATCH_NAME):
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(workspace, REJECTED_DIR, name))
+
+
+def remove_handover_of_another_branch(workspace: str, head_branch: str) -> bool:
+    handover = read_handover(workspace)
+    if handover is None or handover.head_branch == head_branch:
+        return False
+    remove_handover(workspace)
+    return True
 
 
 def remove_handover_after_pass(workspace: str, error: str | None, dry_run: bool) -> None:

@@ -27,6 +27,7 @@ from sandbox_executor.saved_fix_handover import (
     read_handover,
     remove_handover,
     remove_handover_after_pass,
+    remove_handover_of_another_branch,
     write_handover,
 )
 
@@ -222,17 +223,24 @@ def test_capture_lasting_unreadable_object_logs_the_note_and_captures_nothing(
     assert "resumable" in message
 
 
+HANDOVER_BRANCH = "I-1-saved-fix/P-1/E-1/_"
 HANDOVER_PATCH = ".holon/review/rejected/saved-fix.patch"
 HANDOVER_RECORD = ".holon/review/rejected/saved-fix.json"
 PATCH_BYTES = b"diff --git a/tracked.py b/tracked.py\n\x00\xff binary tail\r\n"
 HANDOVER_TESTS = ("tests/x.py::test_a", "tests/x.py::test_b")
 HANDOVER_REASON = "Pre-push tests failed: 2 failed, 198 passed"
+HANDOVER_FIELDS: dict[str, Any] = {
+    "head_branch": HANDOVER_BRANCH,
+    "patch_path": HANDOVER_PATCH,
+    "failed_tests": [],
+    "reason": "r",
+}
 
 
 def _waiting_handover(workspace: Path, reason: str = HANDOVER_REASON) -> Path:
     source = workspace.parent / f"{workspace.name}-saved.patch"
     source.write_bytes(PATCH_BYTES)
-    assert write_handover(str(workspace), str(source), HANDOVER_TESTS, reason) is True
+    assert write_handover(str(workspace), HANDOVER_BRANCH, str(source), HANDOVER_TESTS, reason) is True
     return source
 
 
@@ -241,7 +249,8 @@ def test_a_written_handover_reads_back_with_the_patch_bytes_unchanged(tmp_path: 
 
     assert (tmp_path / HANDOVER_PATCH).read_bytes() == PATCH_BYTES
     assert source.read_bytes() == PATCH_BYTES
-    assert read_handover(str(tmp_path)) == SavedFixHandover(HANDOVER_PATCH, HANDOVER_TESTS, HANDOVER_REASON)
+    expected = SavedFixHandover(HANDOVER_BRANCH, HANDOVER_PATCH, HANDOVER_TESTS, HANDOVER_REASON)
+    assert read_handover(str(tmp_path)) == expected
     assert handover_waits(str(tmp_path)) is True
     assert sorted(path.name for path in (tmp_path / ".holon/review/rejected").iterdir()) == [
         "saved-fix.json",
@@ -252,7 +261,7 @@ def test_a_written_handover_reads_back_with_the_patch_bytes_unchanged(tmp_path: 
 def test_a_handover_without_a_source_patch_is_not_written(tmp_path: Path) -> None:
     _waiting_handover(tmp_path)
 
-    assert write_handover(str(tmp_path), str(tmp_path / "missing.patch"), (), "reason") is False
+    assert write_handover(str(tmp_path), HANDOVER_BRANCH, str(tmp_path / "missing.patch"), (), "reason") is False
     assert handover_waits(str(tmp_path)) is False
 
 
@@ -261,15 +270,21 @@ def test_a_handover_without_a_source_patch_is_not_written(tmp_path: Path) -> Non
     [
         "not json",
         json.dumps(["a", "list"]),
-        json.dumps({"patch_path": HANDOVER_PATCH, "failed_tests": "tests/x.py::test_a", "reason": "r"}),
-        json.dumps({"patch_path": HANDOVER_PATCH, "failed_tests": [], "reason": 7}),
-        json.dumps({"patch_path": "../outside.patch", "failed_tests": [], "reason": "r"}),
-        json.dumps({"patch_path": 3, "failed_tests": [], "reason": "r"}),
-        json.dumps({"failed_tests": [], "reason": "r"}),
+        json.dumps({**HANDOVER_FIELDS, "failed_tests": "tests/x.py::test_a"}),
+        json.dumps({**HANDOVER_FIELDS, "reason": 7}),
+        json.dumps({**HANDOVER_FIELDS, "patch_path": "../outside.patch"}),
+        json.dumps({**HANDOVER_FIELDS, "patch_path": 3}),
+        json.dumps({**HANDOVER_FIELDS, "head_branch": None}),
+        *(
+            json.dumps({key: HANDOVER_FIELDS[key] for key in HANDOVER_FIELDS if key != left_out})
+            for left_out in HANDOVER_FIELDS
+        ),
     ],
 )
 def test_a_handover_record_of_another_shape_is_no_handover(tmp_path: Path, record: str) -> None:
     _waiting_handover(tmp_path)
+    (tmp_path / HANDOVER_RECORD).write_text(json.dumps(HANDOVER_FIELDS), encoding="utf-8")
+    assert handover_waits(str(tmp_path)) is True
     (tmp_path / HANDOVER_RECORD).write_text(record, encoding="utf-8")
 
     assert read_handover(str(tmp_path)) is None
@@ -288,6 +303,7 @@ def test_a_handover_needs_its_record_and_its_patch_file(tmp_path: Path) -> None:
 def test_only_string_test_names_and_listed_keys_are_read(tmp_path: Path) -> None:
     _waiting_handover(tmp_path)
     record = {
+        "head_branch": HANDOVER_BRANCH,
         "patch_path": HANDOVER_PATCH,
         "failed_tests": ["tests/x.py::test_a", 5, None, {"name": "x"}],
         "reason": "r",
@@ -295,7 +311,8 @@ def test_only_string_test_names_and_listed_keys_are_read(tmp_path: Path) -> None
     }
     (tmp_path / HANDOVER_RECORD).write_text(json.dumps(record), encoding="utf-8")
 
-    assert read_handover(str(tmp_path)) == SavedFixHandover(HANDOVER_PATCH, ("tests/x.py::test_a",), "r")
+    expected = SavedFixHandover(HANDOVER_BRANCH, HANDOVER_PATCH, ("tests/x.py::test_a",), "r")
+    assert read_handover(str(tmp_path)) == expected
 
 
 def test_clearing_rejected_attempts_keeps_the_handover(repo: Path) -> None:
@@ -364,8 +381,20 @@ def test_only_a_real_pass_without_error_removes_the_handover(
     assert source.read_bytes() == PATCH_BYTES
 
 
+@pytest.mark.parametrize(("branch", "removed"), [(HANDOVER_BRANCH, False), ("I-2-other/P-1/E-1/_", True)])
+def test_only_a_handover_of_another_branch_is_removed(tmp_path: Path, branch: str, removed: bool) -> None:
+    source = _waiting_handover(tmp_path)
+
+    assert remove_handover_of_another_branch(str(tmp_path), branch) is removed
+
+    assert handover_waits(str(tmp_path)) is not removed
+    assert (tmp_path / HANDOVER_PATCH).exists() is not removed
+    assert source.read_bytes() == PATCH_BYTES
+
+
 def test_removing_a_handover_that_is_not_there_changes_nothing(tmp_path: Path) -> None:
     remove_handover(str(tmp_path))
+    assert remove_handover_of_another_branch(str(tmp_path), HANDOVER_BRANCH) is False
     remove_handover_after_pass(str(tmp_path), None, False)
 
     assert not (tmp_path / ".holon").exists()

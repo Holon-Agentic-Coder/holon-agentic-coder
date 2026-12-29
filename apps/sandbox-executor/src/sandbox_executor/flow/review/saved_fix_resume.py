@@ -39,7 +39,7 @@ from sandbox_executor.flow.review.resolver_partial_edits import (
 from sandbox_executor.flow.review.targeted_local_tests import _recording_gate_runs, _resolver_test_summary
 from sandbox_executor.flow.review.test_run_record import _SOURCE_RESOLVER_PRE_PUSH, _note_reported_test_runs
 from sandbox_executor.resolver_result import ContainerResolverResult, read_container_resolver_result
-from sandbox_executor.saved_fix_handover import remove_handover, write_handover
+from sandbox_executor.saved_fix_handover import remove_handover, remove_handover_of_another_branch, write_handover
 
 _KNOWLEDGE_DIR = "holon-knowledge"
 # why: git apply matches this pattern without path name rules, so the star also covers every deeper folder
@@ -193,7 +193,8 @@ def _halt_on_kept_commit(rt: _LoopRuntime, state: _ReviewLoopState, patch_path: 
 
 def _hand_over(context: FlowContext, fix: _AppliedFix, outcome: ResolverOutcome) -> None:
     reason = outcome.error or _NO_COMMIT_REASON
-    if write_handover(context.repo_dir, fix.edits.patch_path, outcome.failed_tests, reason):
+    branch, filtered_patch = fix.target.head_branch, fix.edits.patch_path
+    if write_handover(context.repo_dir, branch, filtered_patch, outcome.failed_tests, reason):
         waits = "the next resolver gets it as its starting point"
     else:
         waits = "it could not be handed over to the next resolver"
@@ -225,6 +226,8 @@ def _settle(rt: _LoopRuntime, state: _ReviewLoopState, fix: _AppliedFix) -> _Fix
         context.log(f"{_LOG} at {patch_path} passed the checks; commit {local_head[:12]} stays local. {_KEPT_NOTE}.")
         return _FixAttempt()
     context.log(f"{_LOG} at {patch_path} passed the checks and is pushed as {outcome.head_sha[:12]}. {_KEPT_NOTE}.")
+    # why: the scope of a scoped re-review does not name the paths of this fix, so the new head needs a full review
+    context.review_scope_paths = []
     state.resolved_target, state.ci_wait = dataclasses.replace(target, head_sha=outcome.head_sha), None
     _proceed_on_pushed_head(rt, state, outcome, outcome.head_sha)
     return _FixAttempt(head_changed=True)
@@ -254,7 +257,17 @@ def _try_saved_fix(rt: _LoopRuntime, state: _ReviewLoopState) -> _FixAttempt:
         _discard_file(edits.patch_path)
 
 
+def _drop_handover_of_another_flow(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
+    target = state.resolved_target
+    if rt.effective_dry_run or target is None:
+        return
+    # why: a flow that ended without a clean resolver pass leaves its handover in the worktree which this flow now uses
+    if remove_handover_of_another_branch(rt.context.repo_dir, target.head_branch):
+        rt.context.log(f"[Review Loop] Removed a saved fix handover that is not of branch '{target.head_branch}'.")
+
+
 def _try_saved_fix_then_carried_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
+    _drop_handover_of_another_flow(rt, state)
     attempt = _try_saved_fix(rt, state)
     # why: a commit that could not be pushed halts the review, so no resolver builds on a head the remote lacks
     if attempt.halted:

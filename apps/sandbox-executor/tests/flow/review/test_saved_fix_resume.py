@@ -50,10 +50,10 @@ HANDOVER_REASON = "Pre-push tests failed"
 SAVED_FIX_HEADING = "## Saved fix of the stopped resolver did not pass the checks"
 
 
-def _hand_over(repo: Path) -> None:
+def _hand_over(repo: Path, branch: str = STREAMING_TARGET.head_branch) -> None:
     source = repo.parent / "saved.patch"
     source.write_text(SAVED_PATCH, encoding="utf-8")
-    assert write_handover(str(repo), str(source), HANDOVER_TESTS, HANDOVER_REASON) is True
+    assert write_handover(str(repo), branch, str(source), HANDOVER_TESTS, HANDOVER_REASON) is True
 
 
 class _Recorder:
@@ -407,7 +407,7 @@ def test_a_saved_fix_that_does_not_pass_is_handed_over_and_not_pushed(
     assert checked_git(run.repo, *STATUS) == "" and (run.repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 1\n"
     handover = read_handover(str(run.repo))
     assert handover is not None
-    assert (handover.failed_tests, handover.reason) == (failed_tests, reason)
+    assert (handover.head_branch, handover.failed_tests, handover.reason) == (BRANCH, failed_tests, reason)
     assert "+VAL = 2" in (run.repo / PATCH_RELATIVE_PATH).read_text(encoding="utf-8")
     assert RECORD_KEY not in run.context.review_state and patch.is_file()
     assert run.state.resolver_error is None and run.state.carried_head_changed is False
@@ -679,6 +679,43 @@ def test_a_run_that_cannot_check_the_fix_keeps_the_record(run: _Resume, switch: 
     _try_saved_fix_then_carried_pass(run.rt, run.state)
 
     _assert_fix_waits(run, patch)
+
+
+def test_a_handover_of_another_branch_reaches_no_resolver_and_does_not_stop_streaming(run: _Resume) -> None:
+    _hand_over(run.repo, "I-2-finished/P-1/E-1/_")
+    rt, state, seen = _streaming_round(run.repo, run.base)
+
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
+
+    assert run.events == [f"carried:{run.base}"] and handover_waits(str(run.repo)) is False
+    assert not (run.repo / PATCH_RELATIVE_PATH).exists()
+    assert previous_failure_section(str(run.repo), run.base) == ""
+    assert _run_streaming_pass(rt, state, []) is True
+    assert any(CARRIED_ROW.summary in summary for summary in seen) and _skip_lines(rt) == []
+    assert run.context.logs[-1].endswith(f"Removed a saved fix handover that is not of branch '{BRANCH}'.")
+
+
+@pytest.mark.parametrize(("branch", "dry_run"), [(BRANCH, False), ("I-2-finished/P-1/E-1/_", True)])
+def test_a_handover_of_this_branch_and_any_handover_in_a_dry_run_stay(run: _Resume, branch: str, dry_run: bool) -> None:
+    _hand_over(run.repo, branch)
+    run.rt.effective_dry_run = dry_run
+
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
+
+    handover = read_handover(str(run.repo))
+    assert handover is not None and handover.head_branch == branch
+    assert run.context.logs == []
+
+
+@pytest.mark.parametrize(("verdict", "scope_after"), [("pass", []), ("tests", ["src/merged.py"])])
+def test_only_a_pushed_saved_fix_ends_a_scoped_re_review(run: _Resume, verdict: str, scope_after: list[str]) -> None:
+    run.save_fix(ALPHA_FIX)
+    run.context.review_scope_paths = ["src/merged.py"]
+    run.check.verdict = verdict
+
+    _try_saved_fix_then_carried_pass(run.rt, run.state)
+
+    assert run.context.review_scope_paths == scope_after
 
 
 @pytest.mark.parametrize("outcome", ["pass", "tests", "push-fails"])

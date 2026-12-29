@@ -270,7 +270,7 @@ def test_no_file_of_the_rejected_folder_reaches_the_commit(repo: Path, checks: C
     _apply_saved_fix(repo)
     patch = repo.parent / "saved.patch"
     patch.write_text(checked_git(repo, "diff", "HEAD", strip=False), encoding="utf-8")
-    assert write_handover(str(repo), str(patch), [FAILING], "the tests failed")
+    assert write_handover(str(repo), BRANCH, str(patch), [FAILING], "the tests failed")
     rejected = repo / ".holon" / "review" / "rejected"
     (rejected / "iter-2.patch").write_text("older attempt\n", encoding="utf-8")
 

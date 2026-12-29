@@ -67,7 +67,7 @@ class SpyGit:
         ]
 
 
-def _is_forbidden(command: list[str]) -> bool:
+def is_forbidden(command: list[str]) -> bool:
     return (
         command[:1] in (["clean"], ["stash"], ["push"])
         or (command[:1] == ["reset"] and "--hard" in command)
@@ -75,7 +75,7 @@ def _is_forbidden(command: list[str]) -> bool:
     )
 
 
-def _commit_file(repo: Path, name: str, text: str) -> str:
+def commit_file(repo: Path, name: str, text: str) -> str:
     (repo / name).write_text(text, encoding="utf-8")
     checked_git(repo, "add", name)
     checked_git(repo, "commit", "-q", "-m", f"add {name}")
@@ -91,11 +91,11 @@ def repo(tmp_path: Path) -> Path:
     checked_git(repo, "init", "-q", "-b", "main")
     # why: the hermetic global configuration points core.hooksPath at an empty directory, so the repository sets its own
     checked_git(repo, "config", "core.hooksPath", str(hooks))
-    _commit_file(repo, "base.txt", "base\n")
+    commit_file(repo, "base.txt", "base\n")
     checked_git(repo, "checkout", "-q", "-b", "target")
-    _commit_file(repo, "target.txt", "target\n")
+    commit_file(repo, "target.txt", "target\n")
     checked_git(repo, "checkout", "-q", "-b", "work", "main")
-    _commit_file(repo, "work.txt", "work\n")
+    commit_file(repo, "work.txt", "work\n")
     return repo
 
 
@@ -111,7 +111,7 @@ def git(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SpyGit]:
 
     monkeypatch.setattr(merge_commit_guard, "run_git", spied_host_git)
     yield spy
-    assert [command for command in spy.commands if _is_forbidden(command)] == []
+    assert [command for command in spy.commands if is_forbidden(command)] == []
 
 
 @pytest.fixture(autouse=True)
@@ -136,32 +136,32 @@ def readable_again() -> Iterator[Callable[[Path], Path]]:
             path.chmod(0o444)
 
 
-def _head(repo: Path) -> str:
+def head_of(repo: Path) -> str:
     return checked_git(repo, "rev-parse", "HEAD")
 
 
-def _tip(repo: Path, ref: str = "target") -> str:
+def tip_of(repo: Path, ref: str = "target") -> str:
     return checked_git(repo, "rev-parse", ref)
 
 
-def _parents(repo: Path, commit: str = "HEAD") -> list[str]:
+def parents_of(repo: Path, commit: str = "HEAD") -> list[str]:
     return checked_git(repo, "rev-list", "--parents", "-n", "1", commit).split()[1:]
 
 
-def _refs(repo: Path, prefix: str) -> dict[str, str]:
+def refs_under(repo: Path, prefix: str) -> dict[str, str]:
     listed = checked_git(repo, "for-each-ref", "--format=%(refname) %(objectname)", prefix)
     return dict(line.split(" ", 1) for line in listed.splitlines())
 
 
-def _has_open_merge(repo: Path) -> bool:
+def has_open_merge(repo: Path) -> bool:
     return (repo / ".git" / "MERGE_HEAD").exists()
 
 
-def _loose_object(repo: Path, object_id: str) -> Path:
+def loose_object(repo: Path, object_id: str) -> Path:
     return repo / ".git" / "objects" / object_id[:2] / object_id[2:]
 
 
-def _install_hook(repo: Path, name: str, *lines: str) -> Path:
+def install_hook(repo: Path, name: str, *lines: str) -> Path:
     marker = repo.parent / f"{name}-fired.txt"
     hook = Path(checked_git(repo, "config", "core.hooksPath")) / name
     hook.write_text("\n".join(["#!/bin/sh", f"echo fired >> '{marker}'", *lines, ""]), encoding="utf-8")
@@ -176,22 +176,22 @@ STRAY_HOOKS = {
 }
 
 
-def _install_stray_commit_hook(repo: Path, parents: str = "") -> Path:
-    return _install_hook(
+def install_stray_commit_hook(repo: Path, parents: str = "", hook: str = "post-commit") -> Path:
+    return install_hook(
         repo,
-        "post-commit",
+        hook,
         f"stray=$(git commit-tree \"$(git rev-parse 'HEAD^{{tree}}')\" {parents} -m stray) || exit 1",
         'git update-ref HEAD "$stray"',
     )
 
 
-def _write_stray_commit(repo: Path) -> str:
+def write_stray_commit(repo: Path) -> str:
     stray = checked_git(repo, "commit-tree", checked_git(repo, "rev-parse", "HEAD^{tree}"), "-m", "stray")
     checked_git(repo, "update-ref", "HEAD", stray)
     return stray
 
 
-def _answer_for(prefix: list[str], exit_code: int, stdout: str = "", stderr: str = "") -> Answer:
+def answer_for(prefix: list[str], exit_code: int, stdout: str = "", stderr: str = "") -> Answer:
     def answer(args: list[str]) -> subprocess.CompletedProcess[str] | None:
         return subprocess.CompletedProcess(args, exit_code, stdout, stderr) if args[: len(prefix)] == prefix else None
 
@@ -199,34 +199,34 @@ def _answer_for(prefix: list[str], exit_code: int, stdout: str = "", stderr: str
 
 
 def _merge_with_stray_commit(repo: Path, git: SpyGit) -> tuple[MergeRecord, str]:
-    marker = _install_stray_commit_hook(repo)
+    marker = install_stray_commit_hook(repo)
     record = record_merge(git, "target")
     assert start_merge(git, record, MERGE_TARGET).in_progress
     assert git(CONCLUDE).returncode == 0
     assert marker.exists()
-    stray = _head(repo)
-    assert stray != record.head and _parents(repo) == []
+    stray = head_of(repo)
+    assert stray != record.head and parents_of(repo) == []
     return record, stray
 
 
 def test_record_lives_in_private_refs_during_the_merge_and_is_gone_after_a_right_commit(
     repo: Path, git: SpyGit
 ) -> None:
-    head, tip = _head(repo), _tip(repo)
+    head, tip = head_of(repo), tip_of(repo)
     record = record_merge(git, "target")
     assert record == MergeRecord("work", head, tip)
-    assert _refs(repo, "refs/holon/merge-record/") == {
+    assert refs_under(repo, "refs/holon/merge-record/") == {
         f"{RECORDED_HEAD_REF_PREFIX}work": head,
         f"{MERGED_TIP_REF_PREFIX}work": tip,
     }
-    assert sorted(_refs(repo, "refs/heads/")) == ["refs/heads/main", "refs/heads/target", "refs/heads/work"]
+    assert sorted(refs_under(repo, "refs/heads/")) == ["refs/heads/main", "refs/heads/target", "refs/heads/work"]
     assert recorded_merge(git) == record
     start = start_merge(git, record, MERGE_TARGET)
     assert (start.exit_code, start.in_progress) == (0, True)
     assert git(CONCLUDE).returncode == 0
     ending = verify_merge_commit(git, record)
-    assert ending.landed and _parents(repo) == [head, tip]
-    assert _refs(repo, "refs/holon/") == {}
+    assert ending.landed and parents_of(repo) == [head, tip]
+    assert refs_under(repo, "refs/holon/") == {}
     assert recorded_merge(git) is None
 
 
@@ -243,10 +243,10 @@ def test_unborn_head_starts_no_merge(tmp_path: Path, monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize(
     ("refused", "words"),
     [
-        (_answer_for(HEAD_QUESTION, 0), "HEAD cannot be read"),
-        (_answer_for(["symbolic-ref"], 0), "branch or HEAD cannot be read"),
-        (_answer_for(["update-ref"], 1, stderr="fatal: cannot lock ref"), "cannot be written: fatal: cannot lock ref"),
-        (_answer_for(["for-each-ref"], 128, stderr="fatal: bad ref store"), "cannot be read: fatal: bad ref store"),
+        (answer_for(HEAD_QUESTION, 0), "HEAD cannot be read"),
+        (answer_for(["symbolic-ref"], 0), "branch or HEAD cannot be read"),
+        (answer_for(["update-ref"], 1, stderr="fatal: cannot lock ref"), "cannot be written: fatal: cannot lock ref"),
+        (answer_for(["for-each-ref"], 128, stderr="fatal: bad ref store"), "cannot be read: fatal: bad ref store"),
     ],
     ids=["empty answer for HEAD", "no branch", "refused update-ref", "unreadable record"],
 )
@@ -255,13 +255,13 @@ def test_a_record_that_cannot_be_written_starts_no_merge(repo: Path, git: SpyGit
     with pytest.raises(MergeGuardError, match=words):
         start_merge(git, record_merge(git, "target"), MERGE_TARGET)
     assert git.ran("merge") == []
-    assert not _has_open_merge(repo)
+    assert not has_open_merge(repo)
 
 
 def test_tip_that_does_not_resolve_starts_no_merge(repo: Path, git: SpyGit) -> None:
     with pytest.raises(MergeGuardError, match="no-such-branch"):
         record_merge(git, "no-such-branch")
-    assert _refs(repo, "refs/holon/") == {}
+    assert refs_under(repo, "refs/holon/") == {}
 
 
 def test_fast_forward_to_the_merged_tip_is_right(repo: Path, git: SpyGit) -> None:
@@ -270,8 +270,8 @@ def test_fast_forward_to_the_merged_tip_is_right(repo: Path, git: SpyGit) -> Non
     start = start_merge(git, record, ["merge", "--no-edit", "target"])
     assert (start.exit_code, start.in_progress) == (0, False)
     ending = verify_merge_commit(git, record)
-    assert ending.landed and _head(repo) == _tip(repo) == record.merged_tip
-    assert _refs(repo, "refs/holon/") == {}
+    assert ending.landed and head_of(repo) == tip_of(repo) == record.merged_tip
+    assert refs_under(repo, "refs/holon/") == {}
     assert git.ran("reset") == []
 
 
@@ -289,7 +289,7 @@ def test_commit_reported_as_failed_after_git_wrote_it_with_both_parents_is_right
     assert git(CONCLUDE).returncode == 128
     ending = verify_merge_commit(git, record)
     assert ending.landed and not ending.unchanged
-    assert _parents(repo) == [record.head, record.merged_tip]
+    assert parents_of(repo) == [record.head, record.merged_tip]
     assert git.ran("reset") == [] and git.ran("merge", "--abort") == []
 
 
@@ -297,23 +297,23 @@ def test_commit_reported_as_failed_after_git_wrote_it_with_both_parents_is_right
 def test_wrong_commit_with_exit_code_zero_is_kept_under_a_ref_and_the_branch_is_put_back(
     repo: Path, git: SpyGit, parents: str
 ) -> None:
-    marker = _install_stray_commit_hook(repo, parents)
+    marker = install_stray_commit_hook(repo, parents)
     record = record_merge(git, "target")
     start_merge(git, record, MERGE_TARGET)
     assert git(CONCLUDE).returncode == 0
-    stray = _head(repo)
+    stray = head_of(repo)
     assert marker.exists() and stray != record.head
-    assert _parents(repo) != [record.head, record.merged_tip]
+    assert parents_of(repo) != [record.head, record.merged_tip]
     ending = verify_merge_commit(git, record)
     assert not ending.landed and not ending.unchanged
-    assert _head(repo) == record.head
+    assert head_of(repo) == record.head
     assert checked_git(repo, "symbolic-ref", "--short", "HEAD") == "work"
-    assert _refs(repo, STRAY_COMMIT_REF_PREFIX) == {f"{STRAY_COMMIT_REF_PREFIX}{stray}": stray}
+    assert refs_under(repo, STRAY_COMMIT_REF_PREFIX) == {f"{STRAY_COMMIT_REF_PREFIX}{stray}": stray}
     assert stray in ending.message and record.head in ending.message
     assert "unchanged" not in ending.message
     assert checked_git(repo, "status", "--porcelain") == ""
     assert not (repo / "target.txt").exists()
-    assert _refs(repo, "refs/holon/merge-record/") == {}
+    assert refs_under(repo, "refs/holon/merge-record/") == {}
     stray_ref_at = git.commands.index(["update-ref", f"{STRAY_COMMIT_REF_PREFIX}{stray}", stray])
     assert stray_ref_at < git.commands.index(["reset", "--merge", record.head])
 
@@ -321,17 +321,17 @@ def test_wrong_commit_with_exit_code_zero_is_kept_under_a_ref_and_the_branch_is_
 def test_commit_refused_by_a_hook_ends_the_merge_and_says_unchanged(
     repo: Path, git: SpyGit, caplog: pytest.LogCaptureFixture
 ) -> None:
-    marker = _install_hook(repo, "pre-commit", "exit 1")
+    marker = install_hook(repo, "pre-commit", "exit 1")
     record = record_merge(git, "target")
     start_merge(git, record, MERGE_TARGET)
     assert git(CONCLUDE).returncode != 0
-    assert marker.exists() and _has_open_merge(repo)
+    assert marker.exists() and has_open_merge(repo)
     with caplog.at_level(logging.DEBUG, logger="sandbox_executor"):
         ending = verify_merge_commit(git, record)
     assert not ending.landed and ending.unchanged
     assert f"is unchanged at {record.head}" in ending.message
-    assert _head(repo) == record.head and not _has_open_merge(repo)
-    assert _refs(repo, "refs/holon/") == {}
+    assert head_of(repo) == record.head and not has_open_merge(repo)
+    assert refs_under(repo, "refs/holon/") == {}
     assert git.ran("reset") == []
     assert caplog.records == []
 
@@ -343,7 +343,7 @@ def test_stray_commit_with_a_failing_exit_code_is_put_back_and_uncommitted_files
         if args[:1] != ["commit"]:
             return None
         assert run_git(args, cwd=str(repo), check=False).returncode == 0
-        _write_stray_commit(repo)
+        write_stray_commit(repo)
         return subprocess.CompletedProcess(args, 128, "", "fatal: cannot update the ref 'HEAD'")
 
     git.answers.append(stray_then_128)
@@ -352,31 +352,31 @@ def test_stray_commit_with_a_failing_exit_code_is_put_back_and_uncommitted_files
     record = record_merge(git, "target")
     start_merge(git, record, MERGE_TARGET)
     assert git(CONCLUDE).returncode == 128
-    stray = _head(repo)
-    assert stray != record.head and _parents(repo) == []
+    stray = head_of(repo)
+    assert stray != record.head and parents_of(repo) == []
     ending = verify_merge_commit(git, record)
     assert git.exit_codes_of("merge", "--abort") == [128]
     assert not ending.landed and not ending.unchanged
-    assert _head(repo) == record.head
+    assert head_of(repo) == record.head
     assert stray in ending.message and record.head in ending.message
-    assert _refs(repo, STRAY_COMMIT_REF_PREFIX) == {f"{STRAY_COMMIT_REF_PREFIX}{stray}": stray}
+    assert refs_under(repo, STRAY_COMMIT_REF_PREFIX) == {f"{STRAY_COMMIT_REF_PREFIX}{stray}": stray}
     assert (repo / "work.txt").read_text(encoding="utf-8") == "work\nnot staged\n"
     assert (repo / "untracked.txt").read_text(encoding="utf-8") == "not tracked\n"
     assert checked_git(repo, "status", "--porcelain", strip=False) == " M work.txt\n?? untracked.txt\n"
 
 
 def test_failing_abort_of_an_open_merge_is_put_back_with_reset_merge(repo: Path, git: SpyGit) -> None:
-    git.answers.append(_answer_for(["merge", "--abort"], 128, stderr="fatal: unable to write the index"))
+    git.answers.append(answer_for(["merge", "--abort"], 128, stderr="fatal: unable to write the index"))
     record = record_merge(git, "target")
     start_merge(git, record, MERGE_TARGET)
-    assert _has_open_merge(repo)
+    assert has_open_merge(repo)
     ending = end_failed_merge(git, record)
     assert git.exit_codes_of("merge", "--abort") == [128]
     assert git.ran("reset") == [["reset", "--merge", record.head]]
     assert not ending.landed and ending.unchanged
-    assert _head(repo) == record.head and not _has_open_merge(repo)
+    assert head_of(repo) == record.head and not has_open_merge(repo)
     assert checked_git(repo, "status", "--porcelain") == ""
-    assert _refs(repo, "refs/holon/") == {}
+    assert refs_under(repo, "refs/holon/") == {}
 
 
 def test_staged_work_is_kept_when_the_branch_is_already_back(repo: Path, git: SpyGit) -> None:
@@ -396,16 +396,16 @@ def test_reset_that_fails_once_is_run_again_after_one_wait(repo: Path, git: SpyG
     ending = verify_merge_commit(git, record)
     assert git.exit_codes_of("reset", "--merge") == [1, 0]
     assert waits == [5.0]
-    assert not ending.landed and _head(repo) == record.head
+    assert not ending.landed and head_of(repo) == record.head
     assert stray in ending.message
-    assert _refs(repo, "refs/holon/merge-record/") == {}
+    assert refs_under(repo, "refs/holon/merge-record/") == {}
 
 
 def test_reset_that_always_fails_raises_with_both_commits_and_keeps_the_record(
     repo: Path, git: SpyGit, waits: list[float], caplog: pytest.LogCaptureFixture
 ) -> None:
     record, stray = _merge_with_stray_commit(repo, git)
-    git.answers.append(_answer_for(["reset"], 1, stderr=f"fatal: unable to write the index {PLANTED_SECRET}"))
+    git.answers.append(answer_for(["reset"], 1, stderr=f"fatal: unable to write the index {PLANTED_SECRET}"))
     with (
         caplog.at_level(logging.WARNING, logger="sandbox_executor.merge_commit_guard"),
         pytest.raises(MergeGuardError) as raised,
@@ -418,35 +418,35 @@ def test_reset_that_always_fails_raises_with_both_commits_and_keeps_the_record(
     assert PLANTED_SECRET not in message and PLANTED_SECRET not in caplog.text
     assert len(git.ran("reset", "--merge")) == 3
     assert waits == [5.0, 15.0]
-    assert _head(repo) == stray
-    assert _refs(repo, "refs/holon/merge-record/") == {
+    assert head_of(repo) == stray
+    assert refs_under(repo, "refs/holon/merge-record/") == {
         f"{RECORDED_HEAD_REF_PREFIX}work": record.head,
         f"{MERGED_TIP_REF_PREFIX}work": record.merged_tip,
     }
-    assert _refs(repo, STRAY_COMMIT_REF_PREFIX) == {f"{STRAY_COMMIT_REF_PREFIX}{stray}": stray}
+    assert refs_under(repo, STRAY_COMMIT_REF_PREFIX) == {f"{STRAY_COMMIT_REF_PREFIX}{stray}": stray}
     assert [entry.message.count("attempt") for entry in caplog.records] == [1, 1, 1]
 
 
 def test_stray_ref_that_cannot_be_written_stops_the_reset(repo: Path, git: SpyGit) -> None:
     record, stray = _merge_with_stray_commit(repo, git)
-    git.answers.append(_answer_for(["update-ref", f"{STRAY_COMMIT_REF_PREFIX}{stray}"], 1, stderr="fatal: no space"))
+    git.answers.append(answer_for(["update-ref", f"{STRAY_COMMIT_REF_PREFIX}{stray}"], 1, stderr="fatal: no space"))
     with pytest.raises(MergeGuardError, match="the ref of the stray commit cannot be written"):
         verify_merge_commit(git, record)
     assert git.ran("reset") == []
-    assert _head(repo) == stray
+    assert head_of(repo) == stray
 
 
 def test_unreadable_head_after_the_commit_raises_and_keeps_the_record(repo: Path, git: SpyGit) -> None:
     record = record_merge(git, "target")
     start_merge(git, record, MERGE_TARGET)
     assert git(CONCLUDE).returncode == 0
-    git.answers.append(_answer_for(HEAD_QUESTION, 0))
+    git.answers.append(answer_for(HEAD_QUESTION, 0))
     for settle in (verify_merge_commit, end_failed_merge):
         with pytest.raises(MergeGuardError) as raised:
             settle(git, record)
         assert record.head in str(raised.value) and "'work'" in str(raised.value)
         assert "unchanged" not in str(raised.value)
-    assert sorted(_refs(repo, "refs/holon/merge-record/")) == [
+    assert sorted(refs_under(repo, "refs/holon/merge-record/")) == [
         f"{RECORDED_HEAD_REF_PREFIX}work",
         f"{MERGED_TIP_REF_PREFIX}work",
     ]
@@ -475,7 +475,7 @@ def test_merge_that_never_begins_is_tried_three_times_and_never_reaches_the_comm
 ) -> None:
     secret_file = f"{PLANTED_SECRET}.txt"
     checked_git(repo, "checkout", "-q", "target")
-    _commit_file(repo, secret_file, "tracked on the target\n")
+    commit_file(repo, secret_file, "tracked on the target\n")
     checked_git(repo, "checkout", "-q", "work")
     (repo / secret_file).write_text("not tracked\n", encoding="utf-8")
     index_before = checked_git(repo, "ls-files", "--stage")
@@ -494,22 +494,22 @@ def test_merge_that_never_begins_is_tried_three_times_and_never_reaches_the_comm
     ending = end_failed_merge(git, record)
     assert not ending.landed and ending.unchanged
     assert git.ran("commit") == [] and git.ran("reset") == []
-    assert _head(repo) == record.head
+    assert head_of(repo) == record.head
     assert checked_git(repo, "ls-files", "--stage") == index_before
     assert checked_git(repo, "status", "--porcelain") == status_before
     assert (repo / secret_file).read_text(encoding="utf-8") == "not tracked\n"
-    assert _refs(repo, "refs/holon/") == {}
+    assert refs_under(repo, "refs/holon/") == {}
 
 
 def test_conflicted_merge_is_not_run_again(repo: Path, git: SpyGit, waits: list[float]) -> None:
-    _commit_file(repo, "target.txt", "another line\n")
+    commit_file(repo, "target.txt", "another line\n")
     record = record_merge(git, "target")
     start = start_merge(git, record, MERGE_TARGET)
     assert git.exit_codes_of("merge") == [1]
     assert (start.exit_code, start.in_progress) == (1, True)
     assert waits == []
     ending = end_failed_merge(git, record)
-    assert ending.unchanged and _head(repo) == record.head and not _has_open_merge(repo)
+    assert ending.unchanged and head_of(repo) == record.head and not has_open_merge(repo)
 
 
 @needs_denied_read
@@ -518,8 +518,8 @@ def test_unreadable_target_commit_during_the_merge_commit_ends_the_merge(
 ) -> None:
     monkeypatch.setattr(git_object_retry, "retry_wait_budget", WaitBudget())
     monkeypatch.setattr(git_object_retry, "wait_before_retry", lambda _seconds: None)
-    tip_object = readable_again(_loose_object(repo, _tip(repo)))
-    marker = _install_hook(repo, "pre-commit", f"chmod 000 '{tip_object}'")
+    tip_object = readable_again(loose_object(repo, tip_of(repo)))
+    marker = install_hook(repo, "pre-commit", f"chmod 000 '{tip_object}'")
     record = record_merge(git, "target")
     start_merge(git, record, MERGE_TARGET)
     commit = git(CONCLUDE)
@@ -527,9 +527,9 @@ def test_unreadable_target_commit_during_the_merge_commit_ends_the_merge(
     assert not os.access(tip_object, os.R_OK)
     ending = verify_merge_commit(git, record)
     assert not ending.landed
-    assert _head(repo) == record.head
-    assert _refs(repo, "refs/holon/merge-record/") == {}
-    assert _refs(repo, "refs/heads/")["refs/heads/work"] == record.head
+    assert head_of(repo) == record.head
+    assert refs_under(repo, "refs/holon/merge-record/") == {}
+    assert refs_under(repo, "refs/heads/")["refs/heads/work"] == record.head
 
 
 def test_host_does_not_refuse_where_no_record_can_be(repo: Path, git: SpyGit, tmp_path: Path) -> None:
@@ -559,38 +559,38 @@ def test_host_pushes_a_branch_its_record_proves_right_and_removes_the_record(
     expected = {
         "recorded head": record.head,
         "merged tip": record.merged_tip,
-        "both parents": _head(repo),
+        "both parents": head_of(repo),
     }[state]
-    assert _head(repo) == expected
-    assert _parents(repo) == ([record.head, record.merged_tip] if state == "both parents" else _parents(repo))
+    assert head_of(repo) == expected
+    assert parents_of(repo) == ([record.head, record.merged_tip] if state == "both parents" else parents_of(repo))
     assert push_refusal(str(repo), "behind", "HEAD") is None
-    assert _refs(repo, "refs/holon/") == {}
+    assert refs_under(repo, "refs/holon/") == {}
     assert push_refusal(str(repo), "behind", "HEAD") is None
 
 
 def test_host_refuses_a_stray_commit_and_a_commit_built_on_it(repo: Path, git: SpyGit) -> None:
     record = record_merge(git, "target")
-    stray = _write_stray_commit(repo)
-    record_refs = _refs(repo, "refs/holon/merge-record/")
+    stray = write_stray_commit(repo)
+    record_refs = refs_under(repo, "refs/holon/merge-record/")
     for build_on_it in (False, True):
-        judged = _commit_file(repo, "row.txt", "built on the stray commit\n") if build_on_it else stray
+        judged = commit_file(repo, "row.txt", "built on the stray commit\n") if build_on_it else stray
         refusal = push_refusal(str(repo), "work", judged)
         assert refusal is not None
         assert "'work'" in refusal and judged in refusal
         assert record.head in refusal and record.merged_tip in refusal
         assert f"{RECORDED_HEAD_REF_PREFIX}work" in refusal
-        assert _refs(repo, "refs/holon/merge-record/") == record_refs
+        assert refs_under(repo, "refs/holon/merge-record/") == record_refs
 
 
 def test_host_judges_the_pushed_source_when_the_branch_has_no_local_ref(repo: Path, git: SpyGit) -> None:
-    head, tip = _head(repo), _tip(repo)
+    head, tip = head_of(repo), tip_of(repo)
     stray = checked_git(repo, "commit-tree", checked_git(repo, "rev-parse", "HEAD^{tree}"), "-m", "stray")
     checked_git(repo, "update-ref", f"{MERGED_TIP_REF_PREFIX}elsewhere", tip)
     checked_git(repo, "update-ref", f"{RECORDED_HEAD_REF_PREFIX}elsewhere", head)
     assert stray in (push_refusal(str(repo), "elsewhere", stray) or "")
     assert "an unreadable commit" in (push_refusal(str(repo), "elsewhere", "no-such-commit") or "")
     assert push_refusal(str(repo), "elsewhere", head) is None
-    assert _refs(repo, "refs/holon/") == {}
+    assert refs_under(repo, "refs/holon/") == {}
 
 
 def test_host_refuses_when_the_record_cannot_be_read(repo: Path, git: SpyGit, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -612,8 +612,8 @@ def test_record_is_read_when_the_recorded_commit_is_unreadable(
     monkeypatch.setattr(git_object_retry, "retry_wait_budget", WaitBudget())
     monkeypatch.setattr(git_object_retry, "wait_before_retry", object_waits.append)
     record = record_merge(git, "target")
-    stray = _write_stray_commit(repo)
-    head_object = readable_again(_loose_object(repo, record.head))
+    stray = write_stray_commit(repo)
+    head_object = readable_again(loose_object(repo, record.head))
     head_object.chmod(0o000)
     with pytest.raises(subprocess.CalledProcessError):
         checked_git(repo, "cat-file", "-p", record.head)
@@ -627,21 +627,21 @@ def test_leftover_record_is_settled_before_the_next_merge_is_recorded(repo: Path
     leftover, stray = _merge_with_stray_commit(repo, git)
     (Path(checked_git(repo, "config", "core.hooksPath")) / "post-commit").unlink()
     fresh = record_merge(git, "target")
-    assert fresh == leftover and _head(repo) == leftover.head
-    assert _refs(repo, STRAY_COMMIT_REF_PREFIX) == {f"{STRAY_COMMIT_REF_PREFIX}{stray}": stray}
-    assert _refs(repo, "refs/holon/merge-record/") == {
+    assert fresh == leftover and head_of(repo) == leftover.head
+    assert refs_under(repo, STRAY_COMMIT_REF_PREFIX) == {f"{STRAY_COMMIT_REF_PREFIX}{stray}": stray}
+    assert refs_under(repo, "refs/holon/merge-record/") == {
         f"{RECORDED_HEAD_REF_PREFIX}work": leftover.head,
         f"{MERGED_TIP_REF_PREFIX}work": leftover.merged_tip,
     }
     start_merge(git, fresh, MERGE_TARGET)
     assert git(CONCLUDE).returncode == 0
     assert verify_merge_commit(git, fresh).landed
-    assert _parents(repo) == [leftover.head, leftover.merged_tip]
+    assert parents_of(repo) == [leftover.head, leftover.merged_tip]
 
 
 def test_leftover_record_that_cannot_be_settled_starts_no_merge(repo: Path, git: SpyGit) -> None:
     _merge_with_stray_commit(repo, git)
-    git.answers.append(_answer_for(["reset"], 1, stderr="fatal: unable to write the index"))
+    git.answers.append(answer_for(["reset"], 1, stderr="fatal: unable to write the index"))
     merges_before = len(git.ran("merge"))
     with pytest.raises(MergeGuardError, match="could not be put back"):
         start_merge(git, record_merge(git, "target"), MERGE_TARGET)
@@ -666,35 +666,35 @@ def test_resumed_merge_returns_the_stored_record_or_writes_one_from_head_and_mer
 def test_resumed_merge_without_an_open_merge_raises(repo: Path, git: SpyGit) -> None:
     with pytest.raises(MergeGuardError, match="MERGE_HEAD cannot be read"):
         resumed_merge(git)
-    assert _refs(repo, "refs/holon/") == {}
+    assert refs_under(repo, "refs/holon/") == {}
 
 
 def test_resumed_merge_settles_a_record_of_another_head_first(repo: Path, git: SpyGit) -> None:
     earlier = record_merge(git, "target")
     start_merge(git, earlier, MERGE_TARGET)
     assert git(CONCLUDE).returncode == 0
-    merged = _head(repo)
+    merged = head_of(repo)
     checked_git(repo, "checkout", "-q", "main")
-    _commit_file(repo, "later.txt", "later\n")
+    commit_file(repo, "later.txt", "later\n")
     checked_git(repo, "checkout", "-q", "work")
     assert git(["merge", "--no-ff", "--no-commit", "main"]).returncode == 0
     resumed = resumed_merge(git)
-    assert resumed == MergeRecord("work", merged, _tip(repo, "main"))
+    assert resumed == MergeRecord("work", merged, tip_of(repo, "main"))
     assert recorded_merge(git) == resumed
-    assert _has_open_merge(repo)
+    assert has_open_merge(repo)
 
 
 def test_merge_parents_error_names_the_parents_found_and_expected(repo: Path, git: SpyGit) -> None:
-    head, tip = _head(repo), _tip(repo)
+    head, tip = head_of(repo), tip_of(repo)
     checked_git(repo, "merge", "-q", "--no-ff", "--no-edit", "target")
     assert merge_parents_error(git, head, tip) is None
     wrong_order = merge_parents_error(git, tip, head)
     assert wrong_order is not None
-    assert _head(repo) in wrong_order and f"{head} and {tip} as parents" in wrong_order
+    assert head_of(repo) in wrong_order and f"{head} and {tip} as parents" in wrong_order
     assert f"expected {tip} and {head}" in wrong_order
-    _write_stray_commit(repo)
+    write_stray_commit(repo)
     assert "no readable parent" in (merge_parents_error(git, head, tip) or "")
-    git.answers.append(_answer_for(HEAD_QUESTION, 0))
+    git.answers.append(answer_for(HEAD_QUESTION, 0))
     assert "unreadable HEAD" in (merge_parents_error(git, head, tip) or "")
 
 

@@ -432,7 +432,7 @@ def test_unreadable_job_steps_fail_closed_as_not_measured(tmp_path: Path, monkey
     adapter = GitHubAdapter(str(repo))
 
     ci_status = summarise_ci_checks(checks)
-    passed, reason = _verify_unit_test_step(ci_status, str(repo), head, adapter)
+    passed, reason = _verify_unit_test_step(ci_status, str(repo), head, adapter, require_unit_job=True)
     assert passed is False
     assert "could not be read" in reason
     assert ci_status["measured"] is False
@@ -486,9 +486,43 @@ def test_malformed_or_unreadable_check_runs_fail_closed_without_raising(
     adapter = GitHubAdapter(str(repo))
 
     ci_status = summarise_ci_checks([{"name": "lint", "bucket": "pass", "state": "SUCCESS"}, *checks])
-    passed, _reason = _verify_unit_test_step(ci_status, str(repo), head, adapter)
+    passed, _reason = _verify_unit_test_step(ci_status, str(repo), head, adapter, require_unit_job=True)
     assert passed is False
     assert ci_status["measured"] is False
+    assert ci_status["all_passed"] is False
+
+
+def test_directory_git_cannot_read_fails_closed_without_raising(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "executions/E-1.md")
+    skipped_unit_job = [LINT_PASSED, {"name": _UNIT_JOB_NAME, "bucket": "skipping", "state": "SKIPPED"}]
+    _install_fake_gh(tmp_path, monkeypatch, {})
+    adapter = GitHubAdapter(str(repo))
+    missing_dir = tmp_path / "removed-worktree"
+
+    for checks in (skipped_unit_job, [LINT_PASSED]):
+        ci_status = summarise_ci_checks(checks)
+        passed, reason = _verify_unit_test_step(ci_status, str(missing_dir), head, adapter, require_unit_job=True)
+
+        assert passed is False
+        assert "tests not measured" in reason
+        assert ci_status["measured"] is False
+        assert ci_status["all_passed"] is False
+
+
+def test_status_without_a_check_list_counts_as_an_absent_unit_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _install_fake_gh(tmp_path, monkeypatch, {})
+    adapter = GitHubAdapter(str(repo))
+    ci_status = {key: value for key, value in summarise_ci_checks([LINT_PASSED]).items() if key != "checks"}
+
+    passed, reason = _verify_unit_test_step(ci_status, str(repo), head, adapter, require_unit_job=True)
+
+    assert passed is False
+    assert f"{_UNIT_JOB_NAME} job is absent" in reason
     assert ci_status["all_passed"] is False
 
 
@@ -656,6 +690,89 @@ def test_both_full_suite_switches_judge_a_head_without_unit_job_as_on_the_target
     outcomes = _run_three_gates(repo, head, _flow_context(repo, head, FULL_SUITE), doubles)
 
     _assert_every_gate_goes_on(outcomes)
+
+
+@pytest.mark.parametrize("targeted", MIXED_MODES)
+def test_full_suite_execute_run_does_not_stand_in_for_unread_pull_request_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, targeted: tuple[bool, bool]
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _install_fake_gh(tmp_path, monkeypatch, {"pr_checks": {"code": 0, "out": ""}})
+    context = _flow_context(repo, head, targeted)
+    full_suite_run = {"head_sha": head, "test_pass_rate": 1.0, "test_mode": "full"}
+    context.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, payload=full_suite_run)
+    doubles = _GateDoubles(test_gate=_PassedLocalTestGate())
+
+    inspection = _run_review_inspection(repo, head, GitHubAdapter(str(repo)), context, doubles)
+
+    assert inspection.ci_status["source"] == "local_tests"
+    assert inspection.tests_not_measured is True
+    assert inspection.ci_status["all_passed"] is False
+    assert inspection.ci_green is None
+
+
+@pytest.mark.parametrize("targeted", MIXED_MODES)
+def test_resolver_evidence_does_not_stand_in_for_unread_pull_request_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, targeted: tuple[bool, bool]
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _install_fake_gh(tmp_path, monkeypatch, {"pr_checks": {"code": 0, "out": ""}})
+    monkeypatch.setattr(local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=f"{head}\n"))
+    context = _flow_context(repo, head, targeted)
+    context.execution_branch = "42"
+    gate = local_tests._ReviewTestGate(context, str(repo), pr_head=lambda _target: head)
+    gate._tester._cache[head] = _LocalTestOutcome(1.0, False, TestMeasurement(1.0, 2, 0, 0, 0, None, ""))
+    gate.accept_resolver_evidence(head, PASSING_CI_REJECTION)
+
+    inspection = _run_review_inspection(repo, head, GitHubAdapter(str(repo)), context, _GateDoubles(test_gate=gate))
+
+    assert head in gate._resolver_heads
+    assert inspection.ci_status["source"] == "local_tests"
+    assert inspection.ci_status["test_source"] == TEST_SOURCE_RESOLVER_EVIDENCE
+    assert inspection.tests_not_measured is True
+    assert inspection.ci_status["all_passed"] is False
+    assert inspection.ci_green is None
+
+
+@pytest.mark.parametrize("targeted", [FULL_SUITE, *MIXED_MODES, TARGETED])
+def test_failed_local_run_beside_unread_pull_request_checks_stays_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, targeted: tuple[bool, bool]
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _install_fake_gh(tmp_path, monkeypatch, {"pr_checks": {"code": 0, "out": ""}})
+
+    class _FailedLocalTestGate(_EmptyLocalTestGate):
+        def evidence(self, ci_status: dict[str, Any], *, dry_run: bool = False) -> tuple[float | None, bool]:
+            return 0.5, True
+
+    doubles = _GateDoubles(test_gate=_FailedLocalTestGate())
+    context = _flow_context(repo, head, targeted)
+
+    inspection = _run_review_inspection(repo, head, GitHubAdapter(str(repo)), context, doubles)
+
+    assert inspection.tests_failed is True
+    assert inspection.tests_not_measured is False
+    assert inspection.ci_green is False
+
+
+def test_both_full_suite_switches_look_up_no_job_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    unit_job_passed = [LINT_PASSED, _unit_check("pass", "SUCCESS")]
+    _install_fake_gh(
+        tmp_path,
+        monkeypatch,
+        {
+            "pr_checks": {"code": 0, "out": json.dumps(unit_job_passed)},
+            "run_view": {"9001": {"code": 0, "out": _jobs_payload("skipped")}},
+        },
+    )
+    doubles = _GateDoubles(test_gate=_PassedLocalTestGate())
+
+    full_suite = _run_three_gates(repo, head, _flow_context(repo, head, FULL_SUITE), doubles)
+    targeted = _run_three_gates(repo, head, _flow_context(repo, head), doubles)
+
+    _assert_every_gate_goes_on(full_suite)
+    _assert_no_gate_goes_on(targeted)
 
 
 def test_resolver_evidence_accepted_by_the_review_test_gate_does_not_stand_in_for_the_unit_job(

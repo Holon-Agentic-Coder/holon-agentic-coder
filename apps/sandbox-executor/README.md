@@ -272,13 +272,17 @@ stage independently (passing both switches for one stage is refused):
 
 In targeted mode, the planner prompt omits full-suite steps, plan text reaches the executor and conflict-resolver agents
 unchanged, the agent prompt of each stage states that the full suite is not run, and the scoped pytest guard plugin
-refuses any full-suite test command with a message naming the targeted command. A run that collects 85 percent or more
-of the test files passes the guard only when every positional argument is a test file and either every collected file is
-named in the recommended targeted command of the turn or, in a turn with no recommended command, at most 100 files are
-collected. So a turn with no recommended command can run up to 100 test files named one by one, which in a small
-repository is the whole suite. A run without paths, `task test`, a test root, a directory and `-k` or `-m` without file
-names stay refused, and the agent runs a test file that the plan adds in a command of its own. The flow log names each
-stage's mode (`targeted` or `full`) and its source (`default`, `switch` or `checkpoint`). The execute, review and
+refuses any full-suite test command with a message naming the targeted command. Executor and conflict-resolver turns
+load the guard with their recommended targeted command. Every other agent turn that starts without an environment of its
+own, in an entrypoint whose command line names `--targeted-execute-tests` or `--targeted-review-tests`, loads the guard
+with no recommended command: these are the planner turns and the review resolver turns. Reviewer turns bring the guard
+environment of the review ensemble in both modes and are not covered by this default. A run that collects 85 percent or
+more of the test files passes the guard only when every positional argument is a test file and either every collected
+file is named in the recommended targeted command of the turn or, in a turn with no recommended command, at most 100
+files are collected. So a turn with no recommended command can run up to 100 test files named one by one, which in a
+small repository is the whole suite. A run without paths, `task test`, a test root, a directory and `-k` or `-m` without
+file names stay refused, and the agent runs a test file that the plan adds in a command of its own. The flow log names
+each stage's mode (`targeted` or `full`) and its source (`default`, `switch` or `checkpoint`). The execute, review and
 resolver test results record `test_mode` (`targeted` or `full`) and `test_seconds` in both modes; a review iteration
 ledger row carries the two fields only for a targeted iteration, so a row without them is a full-suite iteration. An
 empty selection or a passing targeted run without merge-request CI is recorded as "not measured": it is never a pass and

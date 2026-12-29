@@ -60,12 +60,12 @@ def _review_test_request(
     # why: imports it hands it in; a new import from here would grow the flow -> entrypoint import-cycle edge.
     # why: branch paths that cannot be read count as none, so the files of the fix and the named paths still select.
     branch = changed_paths_since(repo_dir, str(context.intent_data.get("target_branch") or "main")) or ()
-    fix, named = _committed_fix_files(repo_dir) or [], list(named_paths)
-    changed = sorted({*branch, *fix})
+    named = list(named_paths)
     # why: only the plain pair crosses to the measurement seam, where the one selection rule lives.
     if select is None:
-        return {"targeted": (changed, named)}
-    union = sorted({*changed, *named})
+        return {"targeted": (sorted(branch), named)}
+    fix = _committed_fix_files(repo_dir) or []
+    union = sorted({*branch, *fix, *named})
     # why: asked without named paths, the shared rule selects nothing for a union over the limit, so the request
     # why: narrows to the fix and the findings instead of to a named test file that leaves the fix untested.
     if select(repo_dir, union, []):
@@ -74,7 +74,7 @@ def _review_test_request(
 
 
 def _gate_test_request(
-    request: Callable[[FlowContext, str], _TargetedRequest],
+    request: Callable[..., _TargetedRequest],
     context: FlowContext,
     repo_dir: str,
     *,
@@ -84,7 +84,9 @@ def _gate_test_request(
     # why: a fix on its way to a push asks without the shortcut, so its tests are selected all the same.
     if deferred_shortcut and context.targeted_review_tests and background_suite_deferred(context):
         return {"targeted": _EMPTY_SELECTION}
-    return request(context, repo_dir)
+    # why: the head the gate tests may be a sync merge, whose last commit holds the files of the target branch and
+    # why: no fix, so the gate asks the plain pair of branch paths and reads no fix files.
+    return request(context, repo_dir, select=None)
 
 
 def _stage_3_head(context: FlowContext, stage_3: Mapping[str, Any]) -> str:

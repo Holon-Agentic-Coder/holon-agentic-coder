@@ -3,6 +3,11 @@ from __future__ import annotations
 from typing import Any
 
 
+def _mark_local_tests_unmeasured(ci_status: dict[str, Any]) -> None:
+    ci_status.update(all_passed=False, passed=0, failed=0, skipped=1, measured=False)
+    ci_status["checks"] = [{"name": "local_tests", "bucket": "skipping", "state": "NOT_MEASURED"}]
+
+
 def apply_local_test_evidence(
     ci_status: dict[str, Any],
     tests_failed: bool,
@@ -19,8 +24,7 @@ def apply_local_test_evidence(
     elif unmeasured and dry_run:
         ci_status["measured"] = False
     elif unmeasured and unmeasured_blocks:
-        ci_status.update(all_passed=False, passed=0, failed=0, skipped=1, measured=False)
-        ci_status["checks"] = [{"name": "local_tests", "bucket": "skipping", "state": "NOT_MEASURED"}]
+        _mark_local_tests_unmeasured(ci_status)
         return True
     return False
 

@@ -667,6 +667,22 @@ def test_streamed_request_asks_the_union_first_and_falls_back_to_the_fix_files_a
     assert select.calls == [((str(repo), ["named.py", "pkg_a.py", *SORTED_CHANGED], []), {})]
 
 
+def test_review_gate_request_holds_the_branch_paths_and_no_file_of_the_last_commit(tmp_path):
+    repo, _seed = _init_repo(tmp_path, SEED)
+    _commit_fix(repo, "pkg_a.py")
+    select = _Recorder([TEST_A])
+    streamed = functools.partial(
+        targeted_local_tests._review_test_request, changed_paths_since=lambda *_: CHANGED, select=select
+    )
+
+    request = targeted_local_tests._gate_test_request(
+        streamed, _context(tmp_path, targeted=True), str(repo), deferred_shortcut=True
+    )
+
+    assert request == {"targeted": (SORTED_CHANGED, [])}
+    assert select.calls == []
+
+
 @pytest.mark.parametrize(
     "ask",
     [

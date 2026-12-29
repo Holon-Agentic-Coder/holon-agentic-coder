@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -126,11 +126,6 @@ def _gh_view(github: Any, argv: list[str], repo_dir: str) -> Any:
         return None
     try:
         return github.gh(argv, repo_dir)
-    except TypeError:
-        try:
-            return github.gh(argv)
-        except (OSError, subprocess.SubprocessError):
-            return None
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -158,47 +153,19 @@ def _job_unit_step_passed(github: Any, run_id: str, repo_dir: str) -> bool | Non
     return _unit_step_passed_in_jobs(jobs) if isinstance(jobs, list) else None
 
 
-def _safe_int(value: Any) -> int | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (ValueError, TypeError):
-        return None
-
-
-def _check_run_links(stdout: str) -> dict[int, str]:
-    links: dict[int, str] = {}
-    for line in stdout.splitlines():
-        if not line.strip():
-            continue
-        try:
-            raw = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(raw, dict) and (raw_id := _safe_int(raw.get("id"))) is not None:
-            links[raw_id] = str(raw.get("details_url") or "")
-    return links
-
-
 def _commit_unit_run_id(github: Any, sha: str, repo_dir: str) -> str | None:
     argv = ["api", "--paginate", f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs", "--jq", CHECK_RUNS_JQ]
     proc = _gh_view(github, argv, repo_dir)
     if proc is None or getattr(proc, "returncode", 1) != 0:
         return None
-    stdout = str(getattr(proc, "stdout", "") or "")
     try:
-        checks = latest_checks_for_head(parse_check_runs(stdout), sha)
+        checks = latest_checks_for_head(parse_check_runs(str(getattr(proc, "stdout", "") or "")), sha)
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         return None
-    links = _check_run_links(stdout)
     for check in checks:
-        if not isinstance(check, dict):
-            continue
         conclusion = str(check.get("conclusion") or "").strip().lower()
         if str(check.get("name") or "").strip() == _UNIT_JOB_NAME and conclusion == "success":
-            check_id = _safe_int(check.get("check_run_id"))
-            return parse_run_id(links.get(check_id, "")) if check_id is not None else None
+            return check.get("run_id")
     return None
 
 
@@ -212,29 +179,34 @@ def _resolve_head_sha(repo_dir: str, head_sha: str | None) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def _earlier_head_unit_step_passed(repo_dir: str, head_sha: str, github: Any) -> bool:
-    if not head_sha:
-        return False
+def _bookkeeping_only_ancestors(repo_dir: str, head_sha: str) -> Iterator[str]:
     rev_list = run_git(
         ["rev-list", "--first-parent", f"--max-count={_MAX_BOOKKEEPING_ANCESTORS + 1}", head_sha],
         cwd=repo_dir,
         check=False,
     )
     if rev_list.returncode != 0:
-        return False
-    ancestors = [line.strip() for line in rev_list.stdout.splitlines() if line.strip()][1:]
-    for ancestor in ancestors:
+        return
+    for ancestor in [line.strip() for line in rev_list.stdout.splitlines() if line.strip()][1:]:
         diff = run_git(
             ["diff", "--name-only", "--no-renames", f"{ancestor}..{head_sha}", "--"], cwd=repo_dir, check=False
         )
-        if diff.returncode != 0:
-            return False
         changed = [line.strip() for line in diff.stdout.splitlines() if line.strip()]
-        if any(not path.startswith(BOOKKEEPING_PATH_PREFIXES) for path in changed):
-            return False
-        run_id = _commit_unit_run_id(github, ancestor, repo_dir)
-        if run_id and _job_unit_step_passed(github, run_id, repo_dir) is True:
-            return True
+        if diff.returncode != 0 or any(not path.startswith(BOOKKEEPING_PATH_PREFIXES) for path in changed):
+            return
+        yield ancestor
+
+
+def _earlier_head_unit_step_passed(repo_dir: str, head_sha: str, github: Any) -> bool:
+    if not head_sha:
+        return False
+    try:
+        for ancestor in _bookkeeping_only_ancestors(repo_dir, head_sha):
+            run_id = _commit_unit_run_id(github, ancestor, repo_dir)
+            if run_id and _job_unit_step_passed(github, run_id, repo_dir) is True:
+                return True
+    except OSError:
+        return False
     return False
 
 
@@ -286,10 +258,8 @@ def _passed_check_count(ci_status: Mapping[str, Any]) -> int:
 
 
 def _absent_unit_job_verdict(
-    ci_status: dict[str, Any], repo_dir: str, head_sha: str | None, github: Any, unit_job_required: bool
+    ci_status: dict[str, Any], repo_dir: str, head_sha: str | None, github: Any
 ) -> tuple[bool, str]:
-    if not unit_job_required:
-        return True, ""
     if _earlier_head_unit_step_passed(repo_dir, _resolve_head_sha(repo_dir, head_sha), github):
         return True, ""
     return _mark_unmeasured(ci_status, f"{_UNIT_JOB_NAME} job is absent; tests not measured")
@@ -305,15 +275,14 @@ def _verify_unit_test_step(
 ) -> tuple[bool, str]:
     if ci_status.get("source") != "github_cli" or ci_status.get("failed", 0) > 0 or ci_status.get("pending", 0) > 0:
         return True, ""
-    if ci_status.get("total", 0) == 0:
-        lists_no_check = require_unit_job and isinstance(ci_status.get("checks"), list)
-        return _absent_unit_job_verdict(ci_status, repo_dir, head_sha, github, lists_no_check)
-    if _passed_check_count(ci_status) == 0:
+    if ci_status.get("total", 0) > 0 and _passed_check_count(ci_status) == 0:
         return _mark_unmeasured(ci_status, "all CI checks were skipped; tests not measured")
+    if not require_unit_job:
+        # why: with both full-suite switches the flow runs the complete suite itself, so its CI result is judged as on
+        # why: the target branch and no job step is looked up.
+        return True, ""
     unit_check = _unit_check_in(ci_status)
     if unit_check is None:
-        # why: synthetic test dicts without "checks" carry no check list to inspect; real probe output always has it.
-        inspectable = require_unit_job and "checks" in ci_status
-        return _absent_unit_job_verdict(ci_status, repo_dir, head_sha, github, inspectable)
+        return _absent_unit_job_verdict(ci_status, repo_dir, head_sha, github)
     reason = _unit_check_unmeasured_reason(unit_check, repo_dir, _resolve_head_sha(repo_dir, head_sha), github)
     return _mark_unmeasured(ci_status, reason) if reason else (True, "")

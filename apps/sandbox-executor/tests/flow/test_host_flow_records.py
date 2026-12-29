@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
-from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
+from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, target_sync_merge
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import MERGED, PROGRESS_KEY
@@ -21,9 +21,24 @@ from sandbox_executor.flow.host_flow_records import (
     _split_record,
 )
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
+from sandbox_executor.flow.target_sync import sync_with_target
+from sandbox_executor.flow.target_sync_result import SyncResult
+from sandbox_executor.flow.target_sync_resume import adopt_merge_in_progress
 
 from tests.flow.decomposition_fakes import NestedRoleAgents, decomposed_flow
 from tests.flow.helpers import SUB_INTENT_LIST, _budget_context, _git
+from tests.flow.test_target_sync import (
+    BASE_FILES,
+    BASE_ROW,
+    CODE_CONFLICT,
+    LEDGER,
+    TARGET_MOVE,
+    RecordingResolver,
+    _request,
+)
+from tests.flow.test_target_sync_resume import _interrupted_merge
+from tests.flow_repo_templates import FlowCommit, flow_history_copy
+from tests.ledger_conflict_repos import FLOW_BRANCH
 
 PLAN = "I-100-recorded/P-200-A-B"
 PARTS = (f"{PLAN}--301-first/_", f"{PLAN}--302-second/_")
@@ -314,3 +329,98 @@ def test_a_dry_run_records_no_split(home: Path, worktree: Path) -> None:
 
     assert PlanDecomposition(context, [], PLAN).split_record_error(payload) is None
     assert (payload[PROGRESS_KEY], (home / ".holon").exists()) == ([{"intent_branch": PARTS[0]}], False)
+
+
+RESOLVER = RecordingResolver(resolve=True, test_run={"test_edits": ("tests/test_app.py",)})
+
+
+@pytest.fixture
+def conflicted(home: Path, tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Path:
+    return flow_history_copy(tmp_path_factory, tmp_path, BASE_FILES, CODE_CONFLICT).work
+
+
+def _synced(work: Path) -> SyncResult:
+    return sync_with_target(_request(work, resolver=RESOLVER))
+
+
+def _adopted(work: Path) -> SyncResult:
+    _interrupted_merge(work, "origin/main")
+    adoption = adopt_merge_in_progress(_request(work, resolver=RESOLVER))
+    assert adoption is not None
+    assert (adoption.action, adoption.result is None) == ("completed", False)
+    return adoption.result
+
+
+def _refused_push(*_args: object, **_kwargs: object) -> None:
+    raise TimeoutError("push rejected: timed out")
+
+
+SYNCS = {"synced": _synced, "adopted": _adopted}
+
+
+@pytest.mark.parametrize("push_fails", [False, True], ids=["pushed", "push failed"])
+@pytest.mark.parametrize("sync", SYNCS.values(), ids=SYNCS.keys())
+def test_a_merge_with_resolved_files_is_recorded_whether_or_not_its_push_succeeds(
+    sync: Callable[[Path], SyncResult], push_fails: bool, conflicted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if push_fails:
+        monkeypatch.setattr(target_sync_merge, "push_commit", _refused_push)
+
+    result = sync(conflicted)
+
+    assert result.status == ("blocked" if push_fails else "merged")
+    assert _git(conflicted, "rev-parse", "HEAD") == result.head_after
+    assert _git(conflicted, "rev-parse", "HEAD^2") == result.target_sha
+    assert _merge_record(str(conflicted), result.head_after).read() == ("src/app.py", "tests/test_app.py")
+
+
+def test_a_ledger_file_the_host_merged_is_recorded_too(
+    home: Path, tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    rows = {
+        branch: json.dumps({"execution_id": f"E-{branch[:4]}", "created_at": "2026-11-02T00:00:00Z"})
+        for branch in ("main", FLOW_BRANCH)
+    }
+    commits = [FlowCommit(branch, {LEDGER: f"{BASE_ROW}{row}\n"}, "row") for branch, row in rows.items()]
+    work = flow_history_copy(tmp_path_factory, tmp_path, BASE_FILES, commits).work
+
+    result = sync_with_target(_request(work))
+
+    assert result.status == "merged"
+    assert _merge_record(str(work), result.head_after).read() == (LEDGER,)
+
+
+def test_a_sync_without_a_resolved_merge_leaves_no_record(
+    home: Path, tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    clean = flow_history_copy(tmp_path_factory, tmp_path / "clean", BASE_FILES, [TARGET_MOVE]).work
+    blocked = flow_history_copy(tmp_path_factory, tmp_path / "blocked", BASE_FILES, CODE_CONFLICT).work
+    unresolved = RecordingResolver(test_run={"test_edits": ("tests/test_app.py",)})
+
+    merged = sync_with_target(_request(clean, resolver=RESOLVER))
+    stopped = sync_with_target(_request(blocked, resolver=unresolved))
+
+    assert merged.status == "merged"
+    assert (stopped.status, stopped.resolver_test_edits) == ("blocked", ("tests/test_app.py",))
+    assert _git(blocked, "rev-parse", "HEAD") == stopped.head_after != stopped.head_before
+    assert not (home / ".holon" / "flow-trust" / SUBDIRS[MERGE_KIND]).exists()
+
+
+@pytest.mark.parametrize("sync", SYNCS.values(), ids=SYNCS.keys())
+def test_a_refused_merge_record_keeps_the_merge_and_logs_the_commit_and_the_cause(
+    sync: Callable[[Path], SyncResult], conflicted: Path, home: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    blocked = _record_dir(home, MERGE_KIND)
+    blocked.parent.mkdir(parents=True, mode=0o700)
+    blocked.write_text("not a directory")
+
+    with caplog.at_level("WARNING", logger="sandbox_executor.flow.host_flow_records"):
+        result = sync(conflicted)
+
+    assert (result.status, result.error) == ("merged", "")
+    assert _git(conflicted, "rev-parse", "HEAD") == result.head_after
+    (logged,) = [record.getMessage() for record in caplog.records if record.name.endswith("host_flow_records")]
+    assert result.head_after in logged
+    assert "cannot be written: File exists" in logged
+    assert "flow-trust" not in logged
+    assert str(home) not in logged

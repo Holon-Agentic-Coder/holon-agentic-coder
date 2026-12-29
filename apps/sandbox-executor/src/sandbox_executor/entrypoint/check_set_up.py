@@ -7,7 +7,6 @@ import copy
 import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
-from itertools import product
 from typing import NamedTuple
 
 BLOCK_CHECKS = frozenset({"raises", "warns", "deprecated_call"})
@@ -28,7 +27,6 @@ _SOURCE_FIELDS: dict[type[ast.AST], str] = {
 }
 
 Function = ast.FunctionDef | ast.AsyncFunctionDef
-Named = tuple[str, ast.AST]
 
 
 def last_name(node: ast.AST) -> str:
@@ -273,54 +271,3 @@ def check_aliases(tree: ast.Module) -> dict[str, str]:
     bound = [pair for node in ast.walk(tree) if isinstance(node, ast.alias | ast.Assign) for pair in bound_by(node)]
     named = {name: last_name(value) or str(getattr(value, "name", "")) for name, value in bound if value}
     return {name: called for name, called in named.items() if name != called and _CHECK_NAME.match(called)}
-
-
-def parameters_of(function: Function) -> list[str]:
-    given = function.args
-    names = [part.arg for part in (*given.posonlyargs, *given.args, *given.kwonlyargs)]
-    return names[1:] if names[:1] in (["self"], ["cls"]) else names
-
-
-def defaults_of(function: Function) -> list[Named]:
-    given = function.args
-    placed = zip(reversed([*given.posonlyargs, *given.args]), reversed(given.defaults), strict=False)
-    keyed = zip(given.kwonlyargs, given.kw_defaults, strict=True)
-    return [(part.arg, value) for part, value in (*placed, *keyed) if value]
-
-
-def is_unpacked(call: ast.Call) -> bool:
-    starred = [part for part in call.args if isinstance(part, ast.Starred)]
-    return bool(starred) or any(keyword.arg is None for keyword in call.keywords)
-
-
-def passed(names: Sequence[str], call: ast.Call) -> list[Named]:
-    if is_unpacked(call):
-        return list(product(names, arguments_of(call)))
-    by_keyword = [(keyword.arg, keyword.value) for keyword in call.keywords if keyword.arg]
-    return [*zip(names, call.args, strict=False), *by_keyword]
-
-
-def passed_to(function: Function, call: ast.Call) -> list[Named]:
-    names = parameters_of(function)
-    gathered = [part.arg for part in (function.args.vararg, function.args.kwarg) if part]
-    return [pair for pair in passed(names, call) if pair[0] in names] + list(product(gathered, arguments_of(call)))
-
-
-def case_values(mark: ast.Call, parameters: Sequence[str]) -> Iterator[Named]:
-    given = dict(passed(("argnames", "argvalues"), mark))
-    if not given.keys() >= {"argnames", "argvalues"}:
-        return
-    names = names_listed_in(given["argnames"]) or parameters
-    values = given["argvalues"]
-    for case in listed_cases(values) or [values]:
-        is_param = isinstance(case, ast.Call) and last_name(case.func) == "param"
-        cells = case.args if isinstance(case, ast.Call) and is_param else listed_cases(case) or []
-        pairs = zip(names, cells if len(cells) == len(names) else [case] * len(names), strict=True)
-        yield from (pair for pair in pairs if pair[0] in parameters)
-
-
-def fields_of(definition: ast.ClassDef) -> list[str]:
-    for part in definition.body:
-        if isinstance(part, _FUNCTIONS) and part.name == "__init__":
-            return parameters_of(part)
-    return [last_name(part.target) for part in definition.body if isinstance(part, ast.AnnAssign)]

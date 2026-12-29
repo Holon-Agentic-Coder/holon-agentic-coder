@@ -433,6 +433,7 @@ HELD_IN_AN_OBJECT = """\
 import contextlib
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import pytest
 
@@ -455,6 +456,11 @@ class PlainCase:
         self.wanted = expected
 
 
+class TupleCase(NamedTuple):
+    source: dict
+    expected_error: object
+
+
 class Refusing:
     @pytest.fixture
     def inherited(self):
@@ -463,6 +469,14 @@ class Refusing:
 
 @pytest.fixture(name="known_as")
 def _refusal():
+    return pytest.raises(KeyError)
+
+
+FIXTURE_NAME = "known_by_a_constant"
+
+
+@pytest.fixture(name=FIXTURE_NAME)
+def _other_refusal():
     return pytest.raises(KeyError)
 
 
@@ -485,6 +499,24 @@ def test_name_space(space):
 def test_plain_case(plain):
     with plain.wanted:
         title_of(plain.given)
+
+
+TUPLES = [TupleCase({}, pytest.raises(KeyError))]
+
+
+@pytest.mark.parametrize("pair", TUPLES)
+def test_tuple_field(pair):
+    with Store(pair.source) as pair_store:
+        opened = pair_store.opened()
+    title_of(opened)
+    with pair.expected_error:
+        title_of(pair.source)
+
+
+@pytest.mark.parametrize(("source", "unpacked"), TUPLES)
+def test_tuple_as_a_row(source, unpacked):
+    with unpacked:
+        title_of(source)
 
 
 @pytest.mark.parametrize("other", [OtherCase({}, pytest.raises(KeyError))])
@@ -526,8 +558,16 @@ def test_counted():
             title_of({})
 
 
-def test_named_fixture(known_as):
+def test_named_fixture(known_as, known_by_a_constant):
     with known_as:
+        title_of({})
+    with known_by_a_constant:
+        title_of({})
+
+
+def test_lambda_default():
+    refusing = lambda error=pytest.raises(KeyError): error
+    with refusing():
         title_of({})
 
 
@@ -570,6 +610,7 @@ def test_set_up_in_a_shared_name():
 HELD_IN_AN_OBJECT_AS = [
     *("case.outcome", "space.refused", "plain.wanted", "other.result", "by_keyword", "positional", "defaulted"),
     *("keyword_only", "counted", "known_as", "self.held", "inherited", "ctx"),
+    *("pair.expected_error", "unpacked", "known_by_a_constant", "refusing()"),
 ]
 REFUSED_BINDINGS_OF_A_HELD_CHECK = [
     ("        with self.held:", "        self.held = contextlib.nullcontext()\n        with self.held:"),
@@ -580,6 +621,7 @@ ACCEPTED_NEXT_TO_A_HELD_CHECK: dict[str, Repair] = {
     "block-of-a-name-that-holds-a-check-elsewhere": ('row = Row("b")', 'row = {"title": "b"}'),
     "block-of-an-attribute-that-holds-a-check-elsewhere": ('row = Row("a")', 'row = {"title": "a"}'),
     "block-of-a-field-next-to-a-held-check": ("first = store.first()", "first = store.rows()[0]"),
+    "block-of-a-tuple-field-next-to-a-held-check": ("opened = pair_store.opened()", "opened = pair_store.rows()[0]"),
     "row-next-to-a-held-check": ('self.row = {"name": "a"}', 'self.row = {"title": "a"}'),
 }
 REPEATED = """\

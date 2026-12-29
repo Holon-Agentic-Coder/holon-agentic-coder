@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator, Sequence
 
 from sandbox_executor.entrypoint.base_snapshot import _merge_base
 from sandbox_executor.entrypoint.check_set_up import check_aliases, last_name, names_in
-from sandbox_executor.entrypoint.contradicting_test_proof import checking_helpers, with_plain_checks
+from sandbox_executor.entrypoint.held_checks import checking_helpers, with_plain_checks
 from sandbox_executor.entrypoint.weakened_test_rules import (
     COLLECTION_NAMES,
     CONSTANT_RULE,

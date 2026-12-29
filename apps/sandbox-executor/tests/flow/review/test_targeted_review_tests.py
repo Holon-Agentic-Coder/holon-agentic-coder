@@ -403,7 +403,7 @@ def _commit_fix(repo: Path, rel: str) -> str:
     return resolve(findings=_findings_for([("R1", rel)]), worktree=str(repo)).head_sha
 
 
-@pytest.mark.parametrize("fixed_file", ["docs/guide.md", "NOTES.markdown", "README", "docs/images/flow.svg"])
+@pytest.mark.parametrize("fixed_file", ["docs/guide.md", "NOTES.markdown", "README", "docs/logs/session.raw"])
 def test_targeted_tree_verification_with_no_selected_test_consolidates_as_not_measured(tmp_path, seams, fixed_file):
     seams.measure.result = NOT_MEASURED
     repo, _seed = _init_repo(tmp_path, SEED)
@@ -419,7 +419,15 @@ def test_targeted_tree_verification_with_no_selected_test_consolidates_as_not_me
 
 @pytest.mark.parametrize(
     "fixed_file",
-    ["lonely.py", "docs/conf.py", "docs/site.yaml", "settings.json", "setup.cfg", "holon-config/rules.md"],
+    [
+        "docs/conf.py",
+        "docs/site.yaml",
+        "docs/.env",
+        "apps/docs/index.ts",
+        "settings.json",
+        "setup.cfg",
+        "holon-config/rules.md",
+    ],
 )
 def test_targeted_tree_verification_refuses_an_unmeasured_fix_that_changes_code(tmp_path, seams, fixed_file):
     seams.measure.result = NOT_MEASURED

@@ -56,6 +56,7 @@ from sandbox_executor.flow.issue_criteria import (
 )
 from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
 from sandbox_executor.flow.review.acceptance_check import review_consensus
+from sandbox_executor.flow.review.named_path_rule import _ignored_at_head
 from sandbox_executor.redaction import redact_agent_secrets
 
 
@@ -117,6 +118,7 @@ def _evaluate_issue(
         # why: GitHub's changed paths already name deleted files, so an unreadable git diff hides only rename sources
         deleted_or_renamed_paths=deleted_or_renamed_at_head(adapter.repo_dir, reviewed_base, verdict.head_sha) or (),
         is_code_name=partial(resolves_to_source_code_name, adapter.repo_dir, verdict.head_sha),
+        ignored_at_head=partial(_ignored_at_head, adapter.repo_dir, verdict.head_sha),
     )
     return _EvaluatedIssue(target, evaluate_boxes(raw_boxes, evidence, earlier.met), recorded.missing_cause)
 

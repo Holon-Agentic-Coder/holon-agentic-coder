@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+import tempfile
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+
+import pytest
+from sandbox_executor.acceptance_contract import MET, CriterionVerdict, normalised_criterion
+from sandbox_executor.flow.review.acceptance_gate_rules import (
+    RECORDED_MET_REASON,
+    PullRequestEvidence,
+    criterion_verdict,
+)
+from sandbox_executor.flow.review.acceptance_verdict import EMPTY_EVIDENCE_REASON
+from sandbox_executor.flow.review.named_path_rule import _head_lookups, _ignored_at_head
+
+from tests.flow.helpers import _git
+from tests.repo_templates import shared_template
+
+CHANGED = "src/feature.py"
+TURNS = ".holon/observability/turns.jsonl"
+MET_VERDICT = (True, RECORDED_MET_REASON)
+TRACKED_FILES = {
+    CHANGED: "VALUE = 1\n",
+    ".github/workflows/release.yml": "on: push\n",
+    "scripts/release.sh": "exit 0\n",
+    "src/pkg/__init__.py": "",
+    "src/pkg/runner.py": "LIMIT = 1\n",
+    "src/pkg/cache/json.py": "SIZE = 1\n",
+    "logs/kept.log": "kept\n",
+}
+IGNORE_FILES = {
+    ".gitignore": ".holon/\nbuild/\n*.log\n!keep.log\n/local.json\n",
+    "docs/.gitignore": "drafts.txt\n",
+}
+WORKING_TREE_RULES = "only-in-the-working-tree.json\n"
+
+
+def _commit_files(repo: Path, files: dict[str, str]) -> str:
+    for name, content in files.items():
+        file = repo / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content, encoding="utf-8")
+    _git(repo, "add", "-f", ".")
+    _git(repo, "commit", "-q", "-m", "files")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _build_rule_repo(root: Path) -> tuple[str, str]:
+    repo = root / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    without_rules = _commit_files(repo, TRACKED_FILES)
+    (repo / "linked").mkdir()
+    (repo / "linked" / ".gitignore").symlink_to("rules.txt")
+    head = _commit_files(repo, {**IGNORE_FILES, "linked/rules.txt": "secret.json\n"})
+    (repo / ".gitignore").write_text(WORKING_TREE_RULES, encoding="utf-8")
+    return without_rules, head
+
+
+@pytest.fixture(scope="session")
+def rule_repo(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> tuple[str, str, str]:
+    root, (without_rules, head) = shared_template(tmp_path_factory, "named-path-rule-repo", _build_rule_repo)
+    return str(root / "repo"), without_rules, head
+
+
+def _judged(repo_dir: str, head: str, verdict: CriterionVerdict) -> tuple[bool, str]:
+    evidence = PullRequestEvidence(
+        changed_paths=(CHANGED,),
+        ci_green=True,
+        recorded={normalised_criterion(verdict.criterion): verdict},
+        **_head_lookups(repo_dir, head),
+    )
+    return criterion_verdict(verdict.criterion, False, evidence)
+
+
+def _met(name: str, *listed: str) -> CriterionVerdict:
+    return CriterionVerdict(f"The gate handles `{name}` as before", MET, "ok", (CHANGED,), not_asked_names=listed)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".github/workflows/release.yml",
+        "./scripts/release.sh",
+        "src/pkg/",
+        "pkg/runner.py",
+        "release.yml",
+        "pkg.runner",
+        "src.pkg",
+        "src/pkg/*.py",
+        "*.sh",
+    ],
+)
+def test_a_name_that_fits_a_tracked_file_is_lifted_only_when_the_judge_lists_it(
+    rule_repo: tuple[str, str, str], name: str
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+    left_open = (False, f"open for a person: {name}")
+
+    assert _judged(repo_dir, head, _met(name, name)) == MET_VERDICT
+    assert _judged(repo_dir, head, _met(name, f"`{name}`")) == MET_VERDICT
+    assert _judged(repo_dir, head, _met(name)) == left_open
+    assert _judged(repo_dir, head, _met(name, "scripts", "runner", "src/feature.py")) == left_open
+    assert _judged(repo_dir, head, replace(_met(name), not_asked_names=None)) == left_open
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "src/absent.py",
+        "install.sh",
+        "10.0.0.0/8",
+        "pkg.absent",
+        "cache.json",
+        "docs/*.rst",
+        "*.log.json",
+        "../scripts/release.sh",
+        "scripts/../scripts/release.sh",
+    ],
+)
+def test_a_listed_name_that_fits_no_tracked_file_still_holds_the_criterion_back(
+    rule_repo: tuple[str, str, str], name: str
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+
+    met, reason = _judged(repo_dir, head, _met(name, name))
+
+    assert met is False and reason.startswith("open for a person: ")
+
+
+@pytest.mark.parametrize("run_only", [(), (TURNS,)], ids=["named", "named_and_run_only"])
+def test_a_name_the_ignore_rules_exclude_needs_no_listing_but_a_record_that_could_list_it(
+    rule_repo: tuple[str, str, str], run_only: tuple[str, ...]
+) -> None:
+    repo_dir, without_rules, head = rule_repo
+    verdict = replace(_met(TURNS), run_only_paths=run_only)
+    left_open = (False, f"open for a person: {TURNS}")
+
+    assert _judged(repo_dir, head, verdict) == MET_VERDICT
+    assert _judged(repo_dir, without_rules, verdict) == left_open
+    assert _judged(repo_dir, head, replace(verdict, not_asked_names=None)) == left_open
+    assert _judged(repo_dir, head, replace(verdict, evidence=())) == (False, EMPTY_EVIDENCE_REASON)
+
+
+def test_a_tracked_file_that_an_ignore_rule_matches_is_lifted_only_when_listed(
+    rule_repo: tuple[str, str, str],
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+
+    assert _ignored_at_head(repo_dir, head, "logs/kept.log") is True
+    assert _judged(repo_dir, head, _met("logs/kept.log")) == (False, "open for a person: logs/kept.log")
+    assert _judged(repo_dir, head, _met("logs/kept.log", "logs/kept.log")) == MET_VERDICT
+
+
+@pytest.mark.parametrize(
+    ("path", "ignored"),
+    [
+        (TURNS, True),
+        ("run.log", True),
+        ("deep/er/run.log", True),
+        ("keep.log", False),
+        ("build/out.json", True),
+        ("sub/build/out.json", True),
+        ("local.json", True),
+        ("sub/local.json", False),
+        ("docs/drafts.txt", True),
+        ("docs/deep/drafts.txt", True),
+        ("drafts.txt", False),
+        ("linked/secret.json", False),
+        (":(top)run.log", True),
+        (":!run.json", False),
+        ("-v.log", False),
+        ("only-in-the-working-tree.json", False),
+        ("../run.log", False),
+        ("docs/../run.log", False),
+        ("/run.log", False),
+        ("", False),
+    ],
+)
+def test_a_path_is_ignored_by_the_rules_of_the_head_commit_alone(
+    rule_repo: tuple[str, str, str], path: str, ignored: bool
+) -> None:
+    repo_dir, without_rules, head = rule_repo
+
+    assert _ignored_at_head(repo_dir, head, path) is ignored
+    assert _ignored_at_head(repo_dir, without_rules, path) is False
+
+
+@pytest.mark.parametrize("head", ["", "--all", "0" * 40], ids=["empty", "option", "unknown"])
+def test_a_head_that_cannot_be_read_ignores_nothing(rule_repo: tuple[str, str, str], head: str) -> None:
+    assert _ignored_at_head(rule_repo[0], head, "run.log") is False
+
+
+def test_inherited_git_variables_do_not_lead_to_the_rules_of_the_working_tree(
+    rule_repo: tuple[str, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+    monkeypatch.setenv("GIT_DIR", f"{repo_dir}/.git")
+    monkeypatch.setenv("GIT_WORK_TREE", repo_dir)
+
+    assert _ignored_at_head(repo_dir, head, "run.log") is True
+    assert _ignored_at_head(repo_dir, head, "only-in-the-working-tree.json") is False
+
+
+def test_asking_the_ignore_rules_leaves_no_temporary_directory(
+    rule_repo: tuple[str, str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+    created: list[str] = []
+    in_tmp_path = partial(tempfile.mkdtemp, dir=str(tmp_path))
+
+    def recorded_mkdtemp(suffix: str | None = None, prefix: str | None = None, _dir: str | None = None) -> str:
+        created.append(in_tmp_path(suffix, prefix))
+        return created[-1]
+
+    monkeypatch.setattr(tempfile, "mkdtemp", recorded_mkdtemp)
+
+    assert [_ignored_at_head(repo_dir, head, path) for path in ("run.log", "keep.log")] == [True, False]
+    assert len(created) == 2 and list(tmp_path.iterdir()) == []

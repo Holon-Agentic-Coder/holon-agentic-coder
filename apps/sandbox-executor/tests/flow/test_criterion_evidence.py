@@ -36,7 +36,6 @@ from sandbox_executor.flow.criterion_evidence import (
 )
 from sandbox_executor.flow.review.acceptance_check import evaluate_record_at_head
 from sandbox_executor.flow.review.acceptance_gate_rules import (
-    NAMED_FILE_NOT_IN_DIFF_REASON,
     RECORDED_MET_REASON,
     SLICED_REASON,
     PullRequestEvidence,
@@ -47,6 +46,7 @@ from sandbox_executor.flow.review.acceptance_verdict import (
     EMPTY_EVIDENCE_REASON,
     MISSING_EVIDENCE_REASON,
     MISSING_TEST_REASON,
+    OPEN_FOR_PERSON_REASON,
     decide_not_shown_verdict,
     evidence_item_exists_at_head,
     is_ci_passing_criterion,
@@ -738,7 +738,7 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(eviden
     evaluated = evaluate_boxes(boxes, make_evidence(verdicts), {})
     assert evaluated[0]["met"] is False and evaluated[0]["reason"] == EMPTY_EVIDENCE_REASON
     assert evaluated[1]["met"] is False and MISSING_EVIDENCE_REASON in evaluated[1]["reason"]
-    assert evaluated[2]["met"] is False and NAMED_FILE_NOT_IN_DIFF_REASON in evaluated[2]["reason"]
+    assert evaluated[2]["met"] is False and evaluated[2]["reason"] == f"{OPEN_FOR_PERSON_REASON}: src/missing.py"
     assert evaluated[3]["met"] is True and evaluated[3]["reason"] == RECORDED_MET_REASON
     assert evaluated[4]["met"] is True and SLICED_REASON in evaluated[4]["reason"]
 

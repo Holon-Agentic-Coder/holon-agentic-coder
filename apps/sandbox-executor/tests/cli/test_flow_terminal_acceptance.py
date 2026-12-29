@@ -16,6 +16,8 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.pr_body_limit import FILES_IN_SCOPE_HEADING, GITHUB_PR_BODY_LIMIT
 
+from tests.cli.acceptance_record_support import judged, recording_judge
+
 pytestmark = pytest.mark.usefixtures("asked_criteria_recorded_met")
 
 EXECUTION_BRANCH = "I-1797779931-hac-terminal-acceptance-tick/P-1/E-1/_"
@@ -222,8 +224,8 @@ def test_unmet_box_rewrites_closes_to_refs_names_it_on_the_issue_and_still_repor
     assert gh.issue_body.startswith(
         f"## Pull request\n\n{PR_URL} at head `deadbeef`\n\n"
         "Partial: 1 of 2 acceptance criteria met\n\n"
-        "- Add `src/missing_module.py`: this pull request cannot meet it"
-        " (named file not in the diff: src/missing_module.py); to be delivered in a follow-up slice of #1502\n"
+        "- Add `src/missing_module.py`: open for a person: src/missing_module.py;"
+        " to be confirmed by a person on #1502\n"
     )
     assert "Refs #1502" in gh.pr_body
     assert "Closes #1502" not in gh.pr_body
@@ -453,12 +455,12 @@ def test_trailing_slash_directory_tokens_match_or_fail_cleanly(tmp_path: Path) -
     assert [b["met"] for b in res_pass["boxes"]] == [True, True]
 
     gh_fail = RecordingGh(
-        diff_paths=["apps/sandbox-executor/src/sandbox_executor/cli/commands_extra/flow.py"],
+        diff_paths=["apps/sandbox-executor/src/sandbox_executor/cli/commands_extra/flow.py", "src/feature.py"],
         issue_body="- [ ] Add command under `cli/commands/`\n",
     )
     res_fail = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_fail), ctx, verdict)
     assert res_fail["all_met"] is False
-    assert res_fail["boxes"][0]["reason"] == "named file not in the diff: cli/commands/"
+    assert res_fail["boxes"][0]["reason"] == "open for a person: cli/commands/"
 
 
 def test_a_reused_or_imported_path_keeps_a_met_verdict_only_when_the_diff_changes_it(tmp_path: Path) -> None:
@@ -475,8 +477,8 @@ def test_a_reused_or_imported_path_keeps_a_met_verdict_only_when_the_diff_change
     res_missing = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_missing), ctx, verdict)
     assert res_missing["all_met"] is False
     assert [b["reason"] for b in res_missing["boxes"]] == [
-        "named file not in the diff: entrypoint/review_markdown_gate.py",
-        "named file not in the diff: entrypoint/review_markdown_gate.py",
+        "open for a person: entrypoint/review_markdown_gate.py",
+        "open for a person: entrypoint/review_markdown_gate.py",
     ]
     assert ["gh", "pr", "diff", "42"] not in gh_missing.calls
 
@@ -536,6 +538,8 @@ def test_the_issue_section_names_where_each_unmet_criterion_is_delivered_and_ski
     )
     gh = RecordingGh(issue_body=issue_body)
     _wire_gate(monkeypatch, gh)
+    in_a_slice = recording_judge(lambda asked: judged(asked, {"Add `src/later.py`": "not in this diff"}))
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", in_a_slice)
     result: dict[str, Any] = {}
 
     assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
@@ -545,12 +549,8 @@ def test_the_issue_section_names_where_each_unmet_criterion_is_delivered_and_ski
     assert "Partial: 0 of 3 acceptance criteria met" in section
     assert "- Add `src/later.py`: this pull request cannot meet it" in section
     assert "to be delivered in #11 (as named by the criterion; that card is not checked to exist)\n" in section
-    assert (
-        "- Add `src/missing_module.py`: this pull request cannot meet it"
-        " (named file not in the diff: src/missing_module.py); to be delivered in a follow-up slice of #1502\n"
-    ) in section
-    assert "- ~~Add~~ Rework `src/reworded.py`: this pull request cannot meet it" in section
-    assert "(named file not in the diff: src/reworded.py); to be delivered in a follow-up slice of #1502\n" in section
+    assert "- Add `src/missing_module.py`: open for a person: src/missing_module.py; to be confirmed by" in section
+    assert "Rework `src/reworded.py`: open for a person: src/reworded.py; to be confirmed by a person on #" in section
     assert "dropped" not in section and "- [" not in section
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert [box["text"] for box in state["acceptance_verification"]["boxes"]] == [

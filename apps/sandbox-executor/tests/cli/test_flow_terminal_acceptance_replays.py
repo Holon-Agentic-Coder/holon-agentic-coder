@@ -15,6 +15,7 @@ from sandbox_executor.acceptance_contract import (
     UNMET,
     CriterionVerdict,
     acceptance_record,
+    unmet_in_record,
 )
 from sandbox_executor.cli.commands import _flow_terminal_acceptance as acceptance_mod
 from sandbox_executor.flow.criterion_evidence import (
@@ -392,10 +393,9 @@ def test_a_named_path_below_a_dot_directory_is_decided_alike_by_the_loop_and_the
     loop = replay_loop(tmp_path, monkeypatch, replay, RUNNER_ANSWERS)
     exit_code, state, gh = replay_gate(tmp_path, monkeypatch, replay, loop.consensus[ACCEPTANCE_RECORD_KEY])
 
-    assert loop.consensus["approved"] is met
-    assert exit_code == 0
-    assert state["acceptance_verification"]["all_met"] is met
-    assert (f"- [x] {criterion}" in gh.issue_body) is met
+    assert (unmet_in_record(loop.consensus[ACCEPTANCE_RECORD_KEY]) == []) is met
+    assert exit_code == 0 and loop.consensus["approved"] is True and loop.resolver.findings == []
+    assert (state["acceptance_verification"]["all_met"], f"- [x] {criterion}" in gh.issue_body) == (met, met)
 
 
 BEHAVIOUR = "The parser reads the header"

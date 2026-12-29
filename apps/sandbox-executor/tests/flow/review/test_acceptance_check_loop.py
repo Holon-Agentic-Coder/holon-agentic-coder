@@ -376,15 +376,16 @@ def run_loop_with_the_real_branch_resolution(
 RELEASE_BASE_VIEW = subprocess.CompletedProcess([], 0, json.dumps({"baseRefName": "release"}), "")
 
 
-def test_a_path_only_the_pull_request_base_holds_is_unmet_in_the_loop(tmp_path, monkeypatch):
+def test_a_path_only_the_pull_request_base_holds_is_left_open_in_the_loop(tmp_path, monkeypatch):
     repo, _head = _release_based_execution_branch(tmp_path)
     criteria = ["Update `src/app.py`", "Update `src/released.py`"]
 
     res, check, resolver = run_loop_with_the_real_branch_resolution(repo, monkeypatch, criteria, RELEASE_BASE_VIEW)
 
-    assert res["consensus"]["approved"] is False
+    assert res["consensus"]["approved"] is True and resolver.findings == []
     assert [call["base_branch"] for call in check.calls] == ["release"]
-    assert [row.summary for row in resolver.findings[0]] == [f"Acceptance criterion unmet: {criteria[1]}"]
+    left_open = [(criteria[1], "open for a person: src/released.py")]
+    assert unmet_in_record(res["consensus"][ACCEPTANCE_RECORD_KEY]) == left_open
 
 
 def test_the_consensus_records_the_base_of_the_pull_request(tmp_path, monkeypatch):
@@ -469,48 +470,11 @@ def test_stale_unmet_acceptance_findings_are_dropped_when_a_new_head_is_pushed(t
     assert res["consensus"]["approved"] is True
 
 
-@pytest.mark.parametrize(
-    ("body_lines", "reply"),
-    [
-        (
-            ["Feature works"],
-            lambda head, criteria: {
-                "status": "ok",
-                "head_sha": head,
-                "verdicts": [{"criterion": c, "verdict": "met", "reason": "ok", "evidence": []} for c in criteria],
-            },
-        ),
-        (
-            ["Feature works"],
-            lambda head, criteria: {
-                "status": "ok",
-                "head_sha": head,
-                "verdicts": [
-                    {
-                        "criterion": c,
-                        "verdict": "met",
-                        "reason": "ok",
-                        "evidence": ["tests/test_nothing.py::test_nothing"],
-                    }
-                    for c in criteria
-                ],
-            },
-        ),
-        (
-            ["Add `src/missing.py` with the parser"],
-            lambda head, criteria: {
-                "status": "ok",
-                "head_sha": head,
-                "verdicts": [
-                    {"criterion": c, "verdict": "met", "reason": "ok", "evidence": ["src/app.py"]} for c in criteria
-                ],
-            },
-        ),
-    ],
-)
-def test_loop_routes_gate_rule_violations_to_resolver_and_records_no_consensus(tmp_path, body_lines, reply):
+@pytest.mark.parametrize("evidence", [(), ("tests/test_nothing.py::test_nothing",)], ids=["empty", "absent_test"])
+def test_loop_routes_gate_rule_violations_to_resolver_and_records_no_consensus(tmp_path, evidence):
     resolver = RecordingResolver()
-    check = ScriptedCheck(reply)
+    body_lines = ["Feature works"]
+    check = ScriptedCheck(verdicts_reply(evidence=evidence))
 
     res, _ctx = run_loop(
         tmp_path,
@@ -524,6 +488,18 @@ def test_loop_routes_gate_rule_violations_to_resolver_and_records_no_consensus(t
     summaries = [row.summary for row in resolver.findings[0] if row.id.startswith("ACC-")]
     assert summaries == [f"Acceptance criterion unmet: {line}" for line in body_lines]
     assert [criterion for criterion, _ in unmet_in_record(res["consensus"][ACCEPTANCE_RECORD_KEY])] == body_lines
+
+
+def test_loop_leaves_a_met_criterion_naming_an_absent_file_open_without_a_resolver_pass(tmp_path):
+    resolver = RecordingResolver()
+    criterion = "Add `src/missing.py` with the parser"
+    setup = LoopSetup(body=_issue_body([criterion]), resolver=resolver, max_iterations=1)
+
+    res, _ctx = run_loop(tmp_path, ScriptedCheck(verdicts_reply()), setup)
+
+    assert res["consensus"]["approved"] is True and resolver.findings == []
+    left_open = [(criterion, "open for a person: src/missing.py")]
+    assert unmet_in_record(res["consensus"][ACCEPTANCE_RECORD_KEY]) == left_open
 
 
 @pytest.mark.parametrize("reporting_pr", ["77", "40"], ids=["own_report", "report_of_another_pull_request"])

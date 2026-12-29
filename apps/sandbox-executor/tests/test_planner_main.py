@@ -580,3 +580,63 @@ class TestPlannerRevisesInPlace:
         assert h.branch_args[1] == "I-12345/_" != h.branch_args[2]
         assert [cmd for cmd in h.git_cmds if "update-ref" in cmd]
         assert "The intent was amended" not in h.turn_prompts[0]
+
+
+CRITERIA = [
+    "The validator rejects a truncated plan.",
+    "The write protocol is documented.",
+    "A test covers the truncated plan.",
+]
+INTENT_WITH_CRITERIA = {**INTENT, "acceptance_criteria": CRITERIA}
+OWNED_LIST = (
+    "\n## Sub-intent list\n\n"
+    "- Add the validator module\n  - Delivers: 1, 3, 7\n"
+    "- Document the write protocol\n  - **Delivers:** 2\n"
+    "- Tidy the help text\n"
+)
+
+
+class TestPlannerRecordsCriterionOwners:
+    def test_the_prompt_numbers_the_criteria_beside_the_request_whatever_the_template_says(self, run_harness):
+        h = run_harness([write_file(VALID_PLAN)], intent=INTENT_WITH_CRITERIA)
+
+        assert h.exit_code == 0, h.stderr
+        assert "sub-intent" not in h.template.lower()
+        generated = h.turn_prompts[0].split("Intent metadata:")[0]
+        numbered = "".join(f"{number}. {text}\n" for number, text in enumerate(CRITERIA, start=1))
+        assert f"{numbered}\nOnly if this plan splits the work with a sub-intent list: " in generated
+        assert "one indented nested bullet `Delivers:` with the comma-separated numbers" in generated
+
+    def test_an_intent_without_criteria_gets_neither_the_numbered_list_nor_the_request(self, run_harness):
+        h = run_harness([write_file(VALID_PLAN)])
+
+        assert h.exit_code == 0, h.stderr
+        assert "Delivers" not in h.turn_prompts[0]
+        assert "Acceptance criteria of the intent" not in h.turn_prompts[0]
+
+    def test_the_committed_row_stores_the_full_texts_each_part_delivers_and_warns_without_halting(self, run_harness):
+        h = run_harness([write_file(VALID_PLAN + OWNED_LIST)], intent=INTENT_WITH_CRITERIA)
+
+        assert h.exit_code == 0, h.stderr
+        row, plan_content = h.committed_plan()
+        written = parse_sub_intent_list(plan_content)
+        validator, protocol, help_text = row["sub_intents"]
+        assert row["decomposition_decision"] == DECISION_DECOMPOSED
+        assert (validator["delivers"], protocol["delivers"]) == ([CRITERIA[0], CRITERIA[2]], [CRITERIA[1]])
+        assert validator["description"] == f"Add the validator module\n- Delivers: {CRITERIA[0]}; {CRITERIA[2]}"
+        assert protocol["description"] == f"Document the write protocol\n- Delivers: {CRITERIA[1]}"
+        assert help_text == written[2] and "delivers" not in help_text
+        assert [(item["slug"], item["goal"]) for item in row["sub_intents"]] == [
+            (item["slug"], item["goal"]) for item in written
+        ]
+        assert "Warning: sub-intent 'add-the-validator-module': the Delivers entry '7' is not one number" in h.stderr
+        assert "Warning: sub-intent 'tidy-the-help-text': no nested Delivers bullet names a criterion" in h.stderr
+        assert "Delivers: 1, 3, 7" in plan_content and h.committed()
+
+    def test_a_split_of_an_intent_without_criteria_is_recorded_as_written_and_names_no_owner(self, run_harness):
+        h = run_harness([write_file(VALID_PLAN + OWNED_LIST)])
+
+        assert h.exit_code == 0, h.stderr
+        row, plan_content = h.committed_plan()
+        assert row["sub_intents"] == parse_sub_intent_list(plan_content)
+        assert "Delivers entry" not in h.stderr and "no nested Delivers bullet" not in h.stderr

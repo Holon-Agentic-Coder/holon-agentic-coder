@@ -146,13 +146,20 @@ def _write_is_due(context: FlowContext, key: str) -> bool:
     return _record_noted_missing(context) and not os.path.lexists(_record_file(key))
 
 
+def _failure_marked_record_missing(context: FlowContext, failure: StageResult) -> StageResult:
+    # why: a saved intent branch lets the flow-start sync of a resume replace this result before Stage 1 runs
+    context.intent_branch = None
+    failure.payload = {**failure.payload, _RECORD_MISSING_NOTE: True}
+    return failure
+
+
 def _failure_noting_a_missing_record(context: FlowContext, failure: StageResult, noted_missing: bool) -> StageResult:
     if not noted_missing:
         return failure
     key = _new_start_key(context.target_worktree, context.intent_data)
-    if not os.path.lexists(_record_file(key)):
-        failure.payload = {**failure.payload, _RECORD_MISSING_NOTE: True}
-    return failure
+    if os.path.lexists(_record_file(key)):
+        return failure
+    return _failure_marked_record_missing(context, failure)
 
 
 def _flow_start_record_error(context: FlowContext, target_branch: str) -> str | None:

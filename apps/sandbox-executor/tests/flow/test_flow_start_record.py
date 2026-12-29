@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 from collections.abc import Callable
 from pathlib import Path
@@ -509,6 +510,43 @@ def test_another_stage_1_failure_of_a_resume_keeps_the_record_noted_missing_unti
     assert _RECORD_MISSING_NOTE not in retry_after_the_cause_is_gone.payload
     assert agents.roles() == ["intent-creator"]
     assert _stored_records() == {_checkpoint_key(get_default_checkpoint_path(str(host), STARTED_SLUG)): "main"}
+
+
+def test_a_resume_whose_intent_branch_already_exists_stops_at_stage_1_while_the_record_is_refused(
+    flow_repos: FlowRepos, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin, planner_writes_plan=False)
+    checkpoint = get_default_checkpoint_path(str(host), STARTED_SLUG)
+    PipelineEngine(_dispatch_context(host, agents)).run()
+    intent_of_the_existing_branch = load_checkpoint(checkpoint).context.intent_data
+    roles_of_the_earlier_run = agents.roles()
+    os.remove(checkpoint)
+    shutil.rmtree(_record_dir_path())
+    allow_the_write = _file_in_place_of_the_record_directory(host, monkeypatch)
+
+    first_start = PipelineEngine(_dispatch_context(host, agents, intent_data=intent_of_the_existing_branch)).run()
+    _git(host, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    retry_without_the_remote = _resumed(checkpoint, agents)
+    _git(host, "remote", "set-url", "origin", str(origin))
+    retry_with_the_remote = _resumed(checkpoint, agents)
+
+    for stopped in (first_start, retry_without_the_remote, retry_with_the_remote):
+        assert list(stopped) == ["intent"]
+        assert stopped["intent"].status == StageStatus.FAILED
+        assert stopped["intent"].error.startswith("Intent stage failed: the record of the flow start ")
+        assert stopped["intent"].payload[_RECORD_MISSING_NOTE] is True
+    assert load_checkpoint(checkpoint).context.intent_branch is None
+    assert roles_of_the_earlier_run == ["intent-creator", "planner"] == agents.roles()
+    assert _stored_records() == {}
+
+    allow_the_write()
+    retry_after_the_cause_is_gone = _resumed(checkpoint, agents)
+
+    assert retry_after_the_cause_is_gone["intent"].status == StageStatus.SUCCESS
+    assert _RECORD_MISSING_NOTE not in retry_after_the_cause_is_gone["intent"].payload
+    assert agents.roles() == [*roles_of_the_earlier_run, "planner"]
+    assert _stored_records() == {_checkpoint_key(checkpoint): "main"}
 
 
 def test_a_part_whose_record_cannot_be_written_stops_the_parent_with_the_same_message(

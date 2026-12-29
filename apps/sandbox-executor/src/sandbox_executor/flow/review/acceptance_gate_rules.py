@@ -252,7 +252,10 @@ def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, s
         return False, unmet_reason(verdict.reason)
     if is_test_or_ci_criterion(text) and not evidence.ci_green:
         return False, CI_NOT_GREEN_REASON
-    return _unjudged_criterion(text, evidence) if verdict is None else _judged_met(text, verdict, evidence)
+    if verdict is None:
+        return _unjudged_criterion(text, evidence)
+    # why: a record is found without regard to backticks, but the named path rule depends on them
+    return _judged_met(text, replace(verdict, criterion=text), evidence)
 
 
 def cited_evidence(text: str, evidence: PullRequestEvidence, *, with_run_only: bool = True) -> tuple[str, ...]:

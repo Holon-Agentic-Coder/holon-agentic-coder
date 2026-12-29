@@ -170,6 +170,8 @@ def assert_open_in_stage_4_and_at_the_gate(
         Judged("The greeting is printed when `jobs.nightly` calls the handler", ("jobs.nightly",)),
         Judged("The greeting is the same for every `config/*.json` file", ("config/*.json",)),
         Judged("The greeting is the one every *_test.py file **must** expect", ("*_test.py",)),
+        Judged("The greeting is the one every `*nightly.py` file expects", ("*nightly.py",)),
+        Judged("The greeting is the one every `**_test.py` file expects", ("**_test.py",)),
     ],
     ids=[
         "trigger",
@@ -181,6 +183,8 @@ def assert_open_in_stage_4_and_at_the_gate(
         "dotted-module",
         "pattern",
         "unquoted-pattern",
+        "quoted-pattern-that-ends-with-a-file-name",
+        "quoted-pattern-with-two-asterisks",
     ],
 )
 def test_a_listed_name_of_a_tracked_file_leaves_the_criterion_met(

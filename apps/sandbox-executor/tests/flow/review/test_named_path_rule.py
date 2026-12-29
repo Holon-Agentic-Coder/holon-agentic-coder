@@ -234,6 +234,45 @@ def test_a_listed_name_or_pattern_that_fits_tracked_files_is_lifted_beside_aster
     assert _judged((repo_dir, head), "", listed, "src/*.py", criterion=criterion) == MET_VERDICT
 
 
+@pytest.mark.parametrize("pattern", ["*runner.py", "**runner.py", "**_test.py", "*unner.py"])
+@pytest.mark.parametrize(
+    "sentence", ["Every `{}` file is sorted", "*Every `{}` file is sorted*", "**`{}` files** are *sorted*"]
+)
+def test_a_listed_pattern_in_a_code_span_is_no_emphasised_file_name(
+    rule_repo: tuple[str, str, str], pattern: str, sentence: str
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+    judged = partial(_judged, (repo_dir, head), pattern, criterion=sentence.format(pattern))
+
+    assert judged(pattern) == MET_VERDICT
+    assert judged() == (False, f"open for a person: {pattern}")
+
+
+@pytest.mark.parametrize(
+    ("live", "recorded", "expected"),
+    [
+        ("**runner.py is added**", "`**runner.py` is added**", (False, "open for a person: **runner.py")),
+        ("Every `*runner.py` file is sorted", "Every *runner.py file is sorted", MET_VERDICT),
+        ("**runner.py is added** beside `**runner.py`", None, (False, "open for a person: **runner.py")),
+    ],
+    ids=["unquoted-after-the-record", "quoted-after-the-record", "quoted-and-unquoted"],
+)
+def test_the_code_spans_of_the_live_criterion_decide_what_is_an_emphasis(
+    rule_repo: tuple[str, str, str], live: str, recorded: str | None, expected: tuple[bool, str]
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+    listed = ("*runner.py", "**runner.py")
+    verdict = CriterionVerdict(recorded or live, MET, "ok", (CHANGED,), not_asked_names=listed)
+    evidence = PullRequestEvidence(
+        changed_paths=(CHANGED,),
+        ci_green=True,
+        recorded={normalised_criterion(verdict.criterion): verdict},
+        **_head_lookups(repo_dir, head),
+    )
+
+    assert criterion_verdict(live, False, evidence) == expected
+
+
 @pytest.mark.parametrize("listed", ["**absent.py", "**runner.py"])
 def test_a_listed_pattern_that_fits_no_tracked_file_does_not_settle_the_name_after_its_asterisks(
     rule_repo: tuple[str, str, str], listed: str

@@ -23,7 +23,7 @@ from sandbox_executor.flow.criterion_evidence import (
 from sandbox_executor.flow.review.acceptance_verdict import glob_matches_changed, path_matches_changed
 
 _KNOWN_EXTENSION = r"\.(?:py|md|json|toml|yaml|yml|sh)"
-_CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
+_CODE_SPAN_RE = re.compile(r"`[^`\n]+`")
 _PAIRED_EMPHASIS_RE = re.compile(r"(?<![\w*/])(\*+)\b[^*]*(?<![\s*])\1(?!\*)")
 _EMPHASIS_END_RE = re.compile(r"(?<![\s*_])(?:\*{3}|\*)(?![\w*/]|\.\w)")
 _KNOWN_FILE_EXTENSIONS = frozenset(
@@ -99,12 +99,16 @@ def _fits_tracked_file(name: str, facts: _HeadFacts) -> bool:
     return any(path_matches_changed(path, tracked) for path in (name, f"{name}/"))
 
 
-def _ends_an_emphasis_after(pattern: str, criterion: str) -> bool:
-    _before, _pattern, rest = _CODE_SPAN_RE.sub("`", criterion).partition(pattern)
+def _ends_an_emphasis_after(pattern: str, unquoted_text: str) -> bool:
+    _before, _pattern, rest = unquoted_text.partition(pattern)
     return _EMPHASIS_END_RE.search(_PAIRED_EMPHASIS_RE.sub("", rest)) is not None
 
 
 def _can_be_an_emphasised_missing_file(pattern: str, criterion: str, facts: _HeadFacts) -> bool:
+    # why: an asterisk in a code span is literal, so a pattern named only there cannot be emphasis
+    unquoted_text = _CODE_SPAN_RE.sub("`", criterion)
+    if pattern not in unquoted_text:
+        return False
     name = pattern.lstrip("*")
     if name == pattern or name.startswith("/") or _is_pattern(name) or re.fullmatch(_KNOWN_EXTENSION, name):
         return False
@@ -113,7 +117,7 @@ def _can_be_an_emphasised_missing_file(pattern: str, criterion: str, facts: _Hea
     return (
         pattern.startswith("**")
         or path_matches_changed(name, list(facts.tracked_paths_at_head()))
-        or _ends_an_emphasis_after(pattern, criterion)
+        or _ends_an_emphasis_after(pattern, unquoted_text)
     )
 
 

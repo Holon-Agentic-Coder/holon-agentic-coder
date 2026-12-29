@@ -38,7 +38,7 @@ from sandbox_executor.flow.criterion_evidence import (
 )
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.github.forge import GitForge
-from sandbox_executor.flow.review import loop_state
+from sandbox_executor.flow.review import asked_criteria_note, loop_state
 from sandbox_executor.flow.review.acceptance_gate_rules import PullRequestEvidence, evaluate_boxes
 from sandbox_executor.flow.review.acceptance_verdict import judged_result
 from sandbox_executor.flow.review.approval_fingerprint import (
@@ -51,7 +51,7 @@ from sandbox_executor.flow.review.ci_unchanged_guard import _evaluate_iteration_
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _review_base_ref
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
-from sandbox_executor.flow.review.split_acceptance import asked_on, evaluated_asked_record, met_note
+from sandbox_executor.flow.review.split_acceptance import asked_on
 from sandbox_executor.flow.review.verdict import ConsensusVerdict
 from sandbox_executor.git_repository import GitCommandError
 from sandbox_executor.quota_park import read_quota_stop
@@ -224,7 +224,7 @@ def evaluate_record_at_head(
     )
     evaluated = evaluate_boxes(issue_state.boxes, evidence, issue_state.earlier_met)
     unmet = tuple((str(box["text"]), str(box["reason"])) for box in evaluated if not box["met"])
-    record = evaluated_asked_record(record, issue_state, head_eval.head_sha, unmet)
+    record = asked_criteria_note._counted_record(record, issue_state, head_eval.head_sha, unmet)
     return AcceptanceOutcome(UNMET if unmet else MET, record, unmet)
 
 
@@ -310,7 +310,7 @@ def _withdraw_consensus_for_unmet(
     named = "; ".join(f"{criterion} ({reason})" for criterion, reason in outcome.unmet)
     blocker = f"{len(outcome.unmet)} acceptance criteria unmet: {named}"
     state.blockers.append(blocker)
-    rt.context.log(f"[Review Loop] Acceptance check: {blocker}; handing them to the resolver.")
+    rt.context.log(asked_criteria_note._unmet_line(f"{blocker}; handing them to the resolver", outcome.record))
     return loop_state._IterationExit(False)
 
 
@@ -346,5 +346,5 @@ def evaluate_exit_with_acceptance(
         return loop_state._budget_breach_exit(state, iteration_timer) if iteration_breached else withdrawn
     if outcome.status == MET:
         state.acceptance_record, state.acceptance_unmet = outcome.record, ()
-        rt.context.log(met_note(outcome.record, state.reviewed_head_sha))
+        rt.context.log(asked_criteria_note._met_line(outcome.record, state.reviewed_head_sha))
     return exit_decision

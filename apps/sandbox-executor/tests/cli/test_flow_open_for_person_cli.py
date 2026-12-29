@@ -60,15 +60,8 @@ class PersonReview:
         self.judged = 0
         self.calibrated: list[bool] = []
         self._answered = self.hosting._answer
-        monkeypatch.setattr(self.hosting, "_answer", self._answer)
-        monkeypatch.setitem(PipelineEngine.STAGE_HANDLERS, FlowStage.CALIBRATE, self._calibrate)
-        for module in (acceptance_check, acceptance_resume):
-            monkeypatch.setattr(module, "dispatch_acceptance_check", self._judge)
-        waits = FakeTime()
-        clock = SimpleNamespace(**{**vars(time), "monotonic": waits.clock, "sleep": waits.sleep})
-        monkeypatch.setattr("sandbox_executor.flow.review.loop.time", clock)
 
-    def _answer(self, args: list[str]) -> tuple[int, str]:
+    def answer(self, args: list[str]) -> tuple[int, str]:
         command = args[:2]
         if command == ["issue", "view"]:
             body = "## Acceptance\n" + "".join(f"- [ ] {criterion}\n" for criterion in self.verdicts)
@@ -84,11 +77,11 @@ class PersonReview:
         code, shown = self._answered([*args[:-1], ",".join(["number", *(n for n in named if n not in added)])])
         return code, json.dumps({**json.loads(shown), **added}) if code == 0 else shown
 
-    def _calibrate(self, engine: PipelineEngine) -> StageResult:
+    def calibrate(self, engine: PipelineEngine) -> StageResult:
         self.calibrated.append(engine.context.stage_results["review"].status == StageStatus.APPROVED)
         return StageResult(FlowStage.CALIBRATE, StageStatus.SUCCESS)
 
-    def _judge(self, _context: Any, target: Any, criteria: Sequence[str], _base: str) -> dict[str, Any]:
+    def judge(self, _context: Any, target: Any, criteria: Sequence[str], _base: str) -> dict[str, Any]:
         self.judged += 1
         if not self.replies:
             return {}
@@ -99,6 +92,7 @@ class PersonReview:
             rows.append({"criterion": criterion, "verdict": verdict, "reason": reason, "evidence": evidence})
         return {"status": "ok", "head_sha": target.head_sha, "verdicts": rows}
 
+    @property
     def _context(self) -> dict[str, Any]:
         return json.loads(self.checkpoint.read_bytes())["context"]
 
@@ -107,12 +101,12 @@ class PersonReview:
         self.checkpoint.write_text(json.dumps({**saved, "context": context}), encoding="utf-8")
 
     def ask(self, verdicts: dict[str, tuple[str, str]]) -> None:
-        self.verdicts, context = verdicts, self._context()
+        self.verdicts, context = verdicts, self._context
         context["intent_data"].update(work_item=WORK_ITEM, acceptance_criteria=list(verdicts))
         self._save(context)
 
     def forget_the_record(self) -> None:
-        context = self._context()
+        context = self._context
         del context["stage_results"]["review"]["payload"]["consensus"][ACCEPTANCE_RECORD_KEY]
         self._save(context)
 
@@ -126,15 +120,15 @@ class PersonReview:
 
     @property
     def status(self) -> str:
-        return self._context()["stage_results"]["review"]["status"]
+        return self._context["stage_results"]["review"]["status"]
 
     @property
     def record(self) -> dict[str, Any]:
-        consensus = self._context()["stage_results"]["review"]["payload"]["consensus"]
+        consensus = self._context["stage_results"]["review"]["payload"]["consensus"]
         return consensus.get(ACCEPTANCE_RECORD_KEY, {})
 
     def lines(self, text: str) -> list[str]:
-        return [line for line in self._context()["logs"] if text in line]
+        return [line for line in self._context["logs"] if text in line]
 
     def named_on_the_pull_request(self) -> list[str]:
         return [comment["body"] for comment in self.hosting.comments if "**Open for a person**" in comment["body"]]
@@ -145,7 +139,15 @@ class PersonReview:
 
 @pytest.fixture
 def person(review: ResumedReview, monkeypatch: pytest.MonkeyPatch) -> PersonReview:
-    return PersonReview(review, monkeypatch)
+    person = PersonReview(review, monkeypatch)
+    monkeypatch.setattr(person.hosting, "_answer", person.answer)
+    monkeypatch.setitem(PipelineEngine.STAGE_HANDLERS, FlowStage.CALIBRATE, person.calibrate)
+    for module in (acceptance_check, acceptance_resume):
+        monkeypatch.setattr(module, "dispatch_acceptance_check", person.judge)
+    waits = FakeTime()
+    clock = SimpleNamespace(**{**vars(time), "monotonic": waits.clock, "sleep": waits.sleep})
+    monkeypatch.setattr("sandbox_executor.flow.review.loop.time", clock)
+    return person
 
 
 def assert_approved_and_left_open(person: PersonReview, exit_code: int, criterion: str) -> None:

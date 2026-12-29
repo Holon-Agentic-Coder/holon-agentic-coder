@@ -593,6 +593,8 @@ Commits, refs and test slots therefore still reach the repository itself.
 - The copy ends with `branch.autoSetupMerge = false`. Without it, a checkout that creates a branch from a
   remote-tracking branch would try to write the upstream into the read-only copy and fail. An explicit `--track` still
   fails.
+- A plain local `git clone` of the workspace fails in the container with exit code 128, because `objects` is a link
+  there and git refuses to clone it with `--local`. Use `git clone --no-local` or `git clone --shared`.
 - The launcher removes the directory when the container has ended. If the launcher was killed, a later launch removes
   the directory once it is older than seven days.
 - When the directory cannot be made, the launch stops before any container starts and names the cause.

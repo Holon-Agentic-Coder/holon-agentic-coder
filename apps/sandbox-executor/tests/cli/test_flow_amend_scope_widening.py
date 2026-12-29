@@ -77,18 +77,6 @@ class ScopeWideningEnv:
     def state_file(self) -> Path:
         return Path(_trusted_state_dir(str(self.host))) / f"{_repository_key(str(self.host))}.json"
 
-    def write_checkpoint(self, context: FlowContext) -> None:
-        self.checkpoint.write_text(
-            json.dumps({"context": context.to_dict(), "current_stage": FlowStage.REVIEW.value}),
-            encoding="utf-8",
-        )
-
-    def context(self) -> FlowContext:
-        return load_checkpoint(str(self.checkpoint)).context
-
-    def intent_row_count(self) -> int:
-        return len(read_merged_rows_at_ref(str(self.origin), f"refs/heads/{_INTENT_BRANCH}", "intents.jsonl"))
-
     def run_amend(self, fields: dict[str, Any], *extra_flags: str) -> int:
         self.intent_file.write_text(json.dumps(fields), encoding="utf-8")
         argv = [
@@ -154,6 +142,8 @@ def _seed_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
     (host / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
     _commit_all(host, "execute")
     checked_git(host, "push", "-q", "origin", _INTENT_BRANCH, _PLAN_BRANCH, _EXEC_BRANCH)
+    # why: git 2.48 and newer creates refs/remotes/origin/HEAD on the first fetch, so it happens before any snapshot
+    checked_git(host, "fetch", "-q", "origin")
     _record_accepted(str(host), _PLAN_ID, ["src/app.py"], "run-seed")
     return origin, host, intent_row
 
@@ -205,28 +195,34 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ScopeWideningEnv:
     env_obj = ScopeWideningEnv(
         origin, host, home, tmp_path / "checkpoint.json", tmp_path / "intent.json", open_prs, monkeypatch
     )
-    env_obj.write_checkpoint(context)
+    env_obj.checkpoint.write_text(
+        json.dumps({"context": context.to_dict(), "current_stage": FlowStage.REVIEW.value}), encoding="utf-8"
+    )
     return env_obj
 
 
 def test_non_split_and_split_parent_take_over_amended_scope_for_stage5(env: ScopeWideningEnv) -> None:
-    assert touch_set_violation(env.context(), ["src/app.py", "src/extra.py"]) == ["src/extra.py"]
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/app.py", "src/extra.py"]) == [
+        "src/extra.py"
+    ]
     assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) == 0
-    ctx = env.context()
+    ctx = load_checkpoint(str(env.checkpoint)).context
     assert touch_set_violation(ctx, ["src/app.py", "src/extra.py"]) == []
     assert touch_set_violation(ctx, ["src/app.py", "src/extra.py", "src/stray.py"]) == ["src/stray.py"]
 
-    split_ctx = env.context()
+    split_ctx = load_checkpoint(str(env.checkpoint)).context
     split_ctx.intent_data["scope"] = ["src/app.py"]
     split_ctx.stage_results["plan"] = StageResult(
         FlowStage.PLAN,
         StageStatus.SUCCESS,
         payload={"sub_intents": [{"slug": "part-1", "intent_branch": f"{_INTENT_PREFIX}/sub/part-1/_"}]},
     )
-    env.write_checkpoint(split_ctx)
+    env.checkpoint.write_text(
+        json.dumps({"context": split_ctx.to_dict(), "current_stage": FlowStage.REVIEW.value}), encoding="utf-8"
+    )
     assert env.run_amend(_base_fields(scope=["src/app.py", "src/dir/mod.py"])) == 0
-    assert touch_set_violation(env.context(), ["src/app.py", "src/dir/mod.py"]) == []
-    assert touch_set_violation(env.context(), ["src/stray.py"]) == ["src/stray.py"]
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/app.py", "src/dir/mod.py"]) == []
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/stray.py"]) == ["src/stray.py"]
 
 
 def test_ineligible_entries_are_skipped_with_reasons_and_unreadable_ratchet_fails(
@@ -248,7 +244,7 @@ def test_ineligible_entries_are_skipped_with_reasons_and_unreadable_ratchet_fail
     assert "out_of_scope" in text and "reserved" in text
     assert "module budget" in text and "ratchet" in text
     assert "directory entry" in text and "glob pattern" in text
-    ctx = env.context()
+    ctx = load_checkpoint(str(env.checkpoint)).context
     for changed in ("src/excluded.py", "src/reserved.py", MODULE_BUDGET_CONFIG, _RATCHET_GATE, "src/dir/mod.py"):
         assert touch_set_violation(ctx, [changed]) == [changed]
 
@@ -260,12 +256,19 @@ def test_ineligible_entries_are_skipped_with_reasons_and_unreadable_ratchet_fail
     before = env.snapshot()
     assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) != 0
     assert env.snapshot() == before
-    assert touch_set_violation(env.context(), ["src/extra.py"]) == ["src/extra.py"]
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
 
 
+@pytest.mark.parametrize("xdg_config_home_is_set", [False, True], ids=["xdg_unset", "xdg_set"])
 def test_admission_overlap_switches_and_failure_atomicity(
-    env: ScopeWideningEnv, capsys: pytest.CaptureFixture[str]
+    env: ScopeWideningEnv, capsys: pytest.CaptureFixture[str], tmp_path: Path, xdg_config_home_is_set: bool
 ) -> None:
+    if xdg_config_home_is_set:
+        config_home_without_token = tmp_path / "xdg_config_home"
+        config_home_without_token.mkdir()
+        env.monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home_without_token))
+    else:
+        env.monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     other_branch = "I-1798371787-other/P-1798371846-OTH-1/E-1798372116-OTH-1/_"
     checked_git(env.host, "checkout", "-q", "-b", other_branch, "main")
     (env.host / "src" / "extra.py").write_text("x = 99\n", encoding="utf-8")
@@ -276,31 +279,37 @@ def test_admission_overlap_switches_and_failure_atomicity(
     own_pr = {"number": 42, "headRefName": _EXEC_BRANCH, "baseRefName": "main"}
     other_pr = {"number": 99, "headRefName": other_branch, "baseRefName": "main"}
     env.open_prs.extend([own_pr, other_pr])
-    ctx = env.context()
+    ctx = load_checkpoint(str(env.checkpoint)).context
     ctx.allow_overlap = True
-    env.write_checkpoint(ctx)
+    env.checkpoint.write_text(
+        json.dumps({"context": ctx.to_dict(), "current_stage": FlowStage.REVIEW.value}), encoding="utf-8"
+    )
     before = env.snapshot()
     assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) != 0
     err = capsys.readouterr().err
     assert "src/extra.py" in err and "pull request #99" in err
     assert env.snapshot() == before
-    assert touch_set_violation(env.context(), ["src/extra.py"]) == ["src/extra.py"]
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
 
     ctx.allow_overlap = False
-    env.write_checkpoint(ctx)
-    token_file = env.home / ".config" / "holon" / "maintainer_auth"
-    token_file.parent.mkdir(parents=True, exist_ok=True)
+    env.checkpoint.write_text(
+        json.dumps({"context": ctx.to_dict(), "current_stage": FlowStage.REVIEW.value}), encoding="utf-8"
+    )
+    token_file = env.home / "maintainer_token_off_default_lookup_path"
     token_file.write_text("test-maintainer-token\n", encoding="utf-8")
     token_file.chmod(0o600)
     with env.monkeypatch.context() as mp:
         mp.setenv("HOLON_MAINTAINER_AUTH", "test-maintainer-token")
+        mp.setenv("HOLON_MAINTAINER_AUTH_FILE", str(token_file))
         assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"]), "--allow-overlap") == 0
-    assert touch_set_violation(env.context(), ["src/extra.py"]) == []
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == []
 
     env.open_prs[:] = [own_pr]
-    ctx2 = env.context()
+    ctx2 = load_checkpoint(str(env.checkpoint)).context
     ctx2.intent_data["scope"] = ["src/app.py"]
-    env.write_checkpoint(ctx2)
+    env.checkpoint.write_text(
+        json.dumps({"context": ctx2.to_dict(), "current_stage": FlowStage.REVIEW.value}), encoding="utf-8"
+    )
 
     def fail_write(*_a: Any, **_kw: Any) -> None:
         raise OSError("disk full")
@@ -311,9 +320,9 @@ def test_admission_overlap_switches_and_failure_atomicity(
         assert env.run_amend(_base_fields(scope=["src/app.py", "src/stray.py"])) != 0
     assert "disk full" in capsys.readouterr().err
     assert env.snapshot() == before_write_fail
-    assert touch_set_violation(env.context(), ["src/stray.py"]) == ["src/stray.py"]
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/stray.py"]) == ["src/stray.py"]
     assert env.run_amend(_base_fields(scope=["src/app.py", "src/stray.py"])) == 0
-    assert touch_set_violation(env.context(), ["src/stray.py"]) == []
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/stray.py"]) == []
 
 
 def test_failed_amendment_row_rolls_back_host_widening(
@@ -325,9 +334,9 @@ def test_failed_amendment_row_rolls_back_host_widening(
         assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) != 0
     assert "push rejected" in capsys.readouterr().err
     assert env.snapshot() == before
-    assert touch_set_violation(env.context(), ["src/extra.py"]) == ["src/extra.py"]
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
     assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) == 0
-    assert touch_set_violation(env.context(), ["src/extra.py"]) == []
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == []
 
 
 def test_removal_exclusion_origin_separation_and_legacy_records(env: ScopeWideningEnv) -> None:
@@ -335,17 +344,19 @@ def test_removal_exclusion_origin_separation_and_legacy_records(env: ScopeWideni
     assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py", "src/stray.py", "src/dir/mod.py"])) == 0
     _record_widening(str(env.host), _CHILD_PLAN_ID, ["src/stray.py"], "child widening", "run-child")
     err, _taken = _take_over_child_files(
-        env.context(), _PLAN_BRANCH, [{"slug": "part-1", "execution_branch": _CHILD_EXEC}]
+        load_checkpoint(str(env.checkpoint)).context,
+        _PLAN_BRANCH,
+        [{"slug": "part-1", "execution_branch": _CHILD_EXEC}],
     )
     assert err is None
 
     assert env.run_amend(_base_fields(scope=["src/app.py"])) == 0
-    ctx = env.context()
+    ctx = load_checkpoint(str(env.checkpoint)).context
     assert touch_set_violation(ctx, ["src/extra.py"]) == ["src/extra.py"]
     assert touch_set_violation(ctx, ["src/app.py", "src/stray.py", "src/dir/mod.py"]) == []
 
     assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) == 0
-    assert touch_set_violation(env.context(), ["src/extra.py"]) == []
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == []
 
     assert (
         env.run_amend(
@@ -353,38 +364,47 @@ def test_removal_exclusion_origin_separation_and_legacy_records(env: ScopeWideni
         )
         == 0
     )
-    assert touch_set_violation(env.context(), ["src/extra.py"]) == ["src/extra.py"]
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
 
     assert env.run_amend(_base_fields(scope=["src/app.py"], out_of_scope=["src/excluded.py"])) == 0
     assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"], out_of_scope=["src/excluded.py"])) == 0
-    assert touch_set_violation(env.context(), ["src/extra.py"]) == []
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == []
     assert (
         env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"], reserved=["src/reserved.py", "src/extra.py"]))
         == 0
     )
-    assert touch_set_violation(env.context(), ["src/extra.py"]) == ["src/extra.py"]
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
     assert _plan_key(_PLAN_BRANCH) == _PLAN_ID
 
 
 def test_dry_run_writes_nothing_and_real_run_overrides_checkpoint_dry_run(env: ScopeWideningEnv) -> None:
-    ctx = env.context()
+    ctx = load_checkpoint(str(env.checkpoint)).context
     ctx.dry_run = False
-    env.write_checkpoint(ctx)
+    env.checkpoint.write_text(
+        json.dumps({"context": ctx.to_dict(), "current_stage": FlowStage.REVIEW.value}), encoding="utf-8"
+    )
     before = env.snapshot()
     assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"]), "--dry-run") == 0
     assert env.snapshot() == before
-    assert touch_set_violation(env.context(), ["src/extra.py"]) == ["src/extra.py"]
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
 
     ctx.dry_run = True
-    env.write_checkpoint(ctx)
-    rows_before = env.intent_row_count()
+    env.checkpoint.write_text(
+        json.dumps({"context": ctx.to_dict(), "current_stage": FlowStage.REVIEW.value}), encoding="utf-8"
+    )
+    rows_before = len(read_merged_rows_at_ref(str(env.origin), f"refs/heads/{_INTENT_BRANCH}", "intents.jsonl"))
     assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) == 0
-    assert env.intent_row_count() == rows_before + 1
-    assert touch_set_violation(env.context(), ["src/extra.py"]) == []
+    assert (
+        len(read_merged_rows_at_ref(str(env.origin), f"refs/heads/{_INTENT_BRANCH}", "intents.jsonl"))
+        == rows_before + 1
+    )
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == []
 
 
 def test_authorised_module_budget_change_is_taken_over_when_listed_in_ratchets(env: ScopeWideningEnv) -> None:
-    assert touch_set_violation(env.context(), [MODULE_BUDGET_CONFIG]) == [MODULE_BUDGET_CONFIG]
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, [MODULE_BUDGET_CONFIG]) == [
+        MODULE_BUDGET_CONFIG
+    ]
     assert (
         env.run_amend(
             _base_fields(
@@ -394,6 +414,6 @@ def test_authorised_module_budget_change_is_taken_over_when_listed_in_ratchets(e
         )
         == 0
     )
-    ctx = env.context()
+    ctx = load_checkpoint(str(env.checkpoint)).context
     assert touch_set_violation(ctx, [MODULE_BUDGET_CONFIG]) == []
     assert touch_set_violation(ctx, [_RATCHET_GATE]) == [_RATCHET_GATE]

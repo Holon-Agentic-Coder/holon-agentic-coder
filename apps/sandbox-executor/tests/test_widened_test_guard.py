@@ -21,9 +21,8 @@ from sandbox_executor.entrypoint.weakened_test_rules import (
     CONSTANT_RULE,
     STOP_RULE,
     STRUCTURE_RULE,
-    weakenings,
 )
-from sandbox_executor.entrypoint.widened_test_guard import weakened_test_refusal, widened_test_files
+from sandbox_executor.entrypoint.widened_test_guard import weakened_test_refusal, weakenings, widened_test_files
 from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_REASON
 from sandbox_executor.review_report import FindingDisposition
 
@@ -46,10 +45,18 @@ from src.store import title_of
 
 FIRST = "first"
 KNOWN = [FIRST, "second"]
+LENGTHS = ["short", "long"]
+SPELLINGS = ["lower", "upper"]
+OLD = False
 
 
 def _check_title(row, expected):
     assert title_of(row) == expected
+
+
+def _check_all(rows):
+    for each in rows:
+        _check_title(each, each["name"])
 
 
 @pytest.fixture
@@ -59,6 +66,16 @@ def row():
 
 @pytest.fixture(params=["name", "alias"])
 def key(request):
+    return request.param
+
+
+@pytest.fixture(params=LENGTHS)
+def length(request):
+    return request.param
+
+
+@pytest.fixture(params=[*SPELLINGS])
+def spelling(request):
     return request.param
 
 
@@ -72,6 +89,19 @@ def test_titles(title):
     for known in KNOWN:
         assert known
     _check_title({"name": title}, title)
+
+
+def test_all(row):
+    if OLD:
+        pytest.skip("old rows")
+    if row is None:
+        return
+    for name in ("a", "b"):
+        if not name:
+            continue
+        assert title_of({"name": name})
+    OLD and pytest.xfail("old")
+    _check_all([row])
 
 
 class TestMissing:
@@ -128,6 +158,24 @@ REFUSED: dict[str, tuple[Repair, str]] = {
         STRUCTURE_RULE,
     ),
     "test-rebound": ((_FIRST_CHECK, f"{_FIRST_CHECK}\n\ntest_first = None\n"), STRUCTURE_RULE),
+    "helper-defined-again": (
+        ("def test_first(", "def _check_title(row, expected):\n    pass\n\n\ndef test_first("),
+        STRUCTURE_RULE,
+    ),
+    "helper-rebound": (("def test_first(", "_check_title = print\n\n\ndef test_first("), STRUCTURE_RULE),
+    "helper-rebound-in-a-test": (("    for known in", "    _check_title = print\n    for known in"), STRUCTURE_RULE),
+    "helper-rebound-by-an-import": (
+        ("def test_first(", "from src.store import title_of as _check_title\n\n\ndef test_first("),
+        STRUCTURE_RULE,
+    ),
+    "helper-patched": (
+        ("    _check_all([row])", '    mock.patch("tests.test_rows._check_title").start()\n    _check_all([row])'),
+        STRUCTURE_RULE,
+    ),
+    "wrapper-rebound": (("def test_first(", "_check_all = print\n\n\ndef test_first("), STRUCTURE_RULE),
+    "helper-decorated": (("def _check_title(", "@mock.create_autospec\ndef _check_title("), CASE_RULE),
+    "wrapper-no-longer-called": (("    _check_all([row])\n", ""), CHECK_RULE),
+    "early-return-in-a-wrapper": (("(rows):\n", "(rows):\n    return\n"), STOP_RULE),
     "class-renamed": (("class TestMissing:", "class TestAbsent:"), STRUCTURE_RULE),
     "class-with-a-constructor": (
         ("class TestMissing:\n", "class TestMissing:\n    def __init__(self):\n        pass\n\n"),
@@ -137,6 +185,8 @@ REFUSED: dict[str, tuple[Repair, str]] = {
     "case-renamed": (('ids=["one", "two"]', 'ids=["one", "other"]'), CASE_RULE),
     "parametrize-removed": ((_PARAMETRIZE, ""), CASE_RULE),
     "fixture-case-removed": (('params=["name", "alias"]', 'params=["name"]'), CASE_RULE),
+    "fixture-case-of-a-constant-removed": (('["short", "long"]', '["short"]'), CONSTANT_RULE),
+    "fixture-case-of-an-unpacked-constant-removed": (('["lower", "upper"]', '["lower"]'), CONSTANT_RULE),
     "decorator-added": (("def test_first(", "@pytest.mark.slow\ndef test_first("), CASE_RULE),
     "skip-mark": (("def test_first(", "@pytest.mark.skip\ndef test_first("), STOP_RULE),
     "skipif-mark": (("def test_first(", "@pytest.mark.skipif(True, reason='x')\ndef test_first("), STOP_RULE),
@@ -144,10 +194,19 @@ REFUSED: dict[str, tuple[Repair, str]] = {
     "skip-in-a-fixture": (('    return {"name": FIRST}', "    pytest.skip('old')"), STOP_RULE),
     "importorskip": (("FIRST = ", 'pytest.importorskip("absent")\nFIRST = '), STOP_RULE),
     "imported-skip": (("import pytest\n", "import pytest\nfrom pytest import skip as wait\n"), STOP_RULE),
-    "skip-test-error": ((_FIRST_CHECK, f"    raise unittest.SkipTest\n{_FIRST_CHECK}"), STOP_RULE),
+    "skip-test-error": ((_FIRST_CHECK, f"    raise SkipTest\n{_FIRST_CHECK}"), STOP_RULE),
     "early-return": ((_FIRST_CHECK, f"    return\n{_FIRST_CHECK}"), STOP_RULE),
     "early-return-in-a-helper": (("expected):\n", "expected):\n    return\n"), STOP_RULE),
     "continue-before-a-check": (("in KNOWN:\n", "in KNOWN:\n        continue\n"), STOP_RULE),
+    "conditional-skip-always": (("    if OLD:\n", "    if True:\n"), STOP_RULE),
+    "conditional-skip-moved-out": (
+        ('    if OLD:\n        pytest.skip("', '    if OLD:\n        pass\n    pytest.skip("'),
+        STOP_RULE,
+    ),
+    "conditional-return-always": (("    if row is None:\n", "    if row is not None:\n"), STOP_RULE),
+    "conditional-continue-always": (("        if not name:\n", "        if name:\n"), STOP_RULE),
+    "short-circuit-always": (("    OLD and pytest", "    True and pytest"), STOP_RULE),
+    "constant-of-a-stop-condition": (("OLD = False", "OLD = True"), CONSTANT_RULE),
     "module-mark": (("FIRST = ", "pytestmark = pytest.mark.slow\nFIRST = "), COLLECTION_RULE),
     "class-not-collected": (("class TestMissing:\n", "class TestMissing:\n    __test__ = False\n\n"), COLLECTION_RULE),
     "test-not-collected": ((_FIRST_CHECK, f"{_FIRST_CHECK}\n\ntest_first.__test__ = False\n"), COLLECTION_RULE),
@@ -172,6 +231,8 @@ REFUSED_ON_THE_COMMIT_PATH = [
     "xfail-mark",
     "importorskip",
     "early-return",
+    "conditional-skip-always",
+    "helper-defined-again",
 ]
 ACCEPTED: dict[str, Repair] = {
     "unchanged": ("", ""),
@@ -185,6 +246,12 @@ ACCEPTED: dict[str, Repair] = {
     "new-fixture": ("def test_first(", "@pytest.fixture\ndef title():\n    return 1\n\n\ndef test_first("),
     "new-test": ("def test_first(", "def test_zero():\n    assert FIRST\n\n\ndef test_first("),
     "check-added": (_FIRST_CHECK, f"{_FIRST_CHECK}    assert row\n"),
+    "argument-of-a-wrapper": ("_check_all([row])", "_check_all([row, row])"),
+    "conditional-skip-removed": ('    if OLD:\n        pytest.skip("old rows")\n', ""),
+    "new-class-with-a-method-named-like-a-helper": (
+        "def test_first(",
+        "class FakeRows:\n    def _check_all(self):\n        self.all = []\n\n\ndef test_first(",
+    ),
     "formatting-of-a-check": (_FIRST_CHECK, "    assert (title_of(row)\n            == FIRST)  # same check\n"),
 }
 
@@ -276,38 +343,25 @@ def test_a_set_up_repair_is_committed(form: str, tmp_path: Path) -> None:
     assert checked_git(repo, "show", f"HEAD:{GUARDED}") == _repaired(ACCEPTED[form]).strip()
 
 
-def _delete(guarded: Path) -> None:
-    guarded.unlink()
-
-
-def _rename(guarded: Path) -> None:
-    guarded.rename(guarded.with_name("test_other.py"))
-
-
 def _link(guarded: Path) -> None:
     guarded.rename(guarded.parent.parent.parent / "outside.py")
     guarded.symlink_to(guarded.parent.parent.parent / "outside.py")
 
 
-def _garble(guarded: Path) -> None:
-    guarded.write_text("def test_first(:\n", encoding="utf-8")
-
-
-def _scramble(guarded: Path) -> None:
-    guarded.write_bytes(b"\xff\xfe\x00")
-
-
 @pytest.mark.parametrize(
     ("damage", "named"),
     [
-        (_delete, "deleted or renamed"),
-        (_rename, "deleted or renamed"),
+        (Path.unlink, "deleted or renamed"),
+        (lambda guarded: guarded.rename(guarded.with_name("test_other.py")), "deleted or renamed"),
         (_link, "no longer a regular file"),
-        (_garble, "cannot be parsed"),
-        (_scramble, "cannot be read"),
+        (lambda guarded: guarded.write_bytes(b"def test_first(:\n"), "cannot be parsed"),
+        (lambda guarded: guarded.write_bytes(b"\xff\xfe\x00"), "cannot be read"),
     ],
+    ids=["deleted", "renamed", "linked", "garbled", "scrambled"],
 )
-def test_a_file_that_cannot_be_compared_is_refused(damage: Callable[[Path], None], named: str, tmp_path: Path) -> None:
+def test_a_file_that_cannot_be_compared_is_refused(
+    damage: Callable[[Path], object], named: str, tmp_path: Path
+) -> None:
     repo = _repo(tmp_path)
     damage(repo / GUARDED)
 

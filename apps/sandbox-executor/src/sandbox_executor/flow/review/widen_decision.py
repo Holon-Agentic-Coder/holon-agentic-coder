@@ -41,7 +41,7 @@ def review_widen_decision(
         return decision
     proven = tuple(path for path in decision.paths_to_add if path in proven_paths)
     unproven = [path for path in decision.paths_to_add if path not in proven_paths]
-    # why: no request names a proven file, so a scope entry never lifts its exclusion as it does for a requested file.
+    # why: a proof never lifts an exclusion, even when a request names the file and a scope entry covers it.
     exclusions = [refused for path in proven if (refused := exclusion_refusal(path, excluded))]
     refusal = exclusions[0] if exclusions else _root_scope_refusal(inherited_root_scope(intent_data), unproven)
     return WidenDecision("halt", (), refusal) if refusal else dataclasses.replace(decision, proven_paths=proven)

@@ -172,27 +172,19 @@ class _ContainerResolver:
         return [payload["touch_set"] for payload in self.payloads]
 
 
-def _other_flows(monkeypatch: pytest.MonkeyPatch, found: list[InFlightFlow] | AdmissionUnavailable) -> None:
-    monkeypatch.setattr(in_flight, "discover_in_flight_flows", lambda *_args, **_options: found)
-
-
 def _branch_worktree(tmp_path: Path, copies: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
     enable_real_resolver(monkeypatch)
     RESOLVER_PRE_PUSH_RUNS.clear()
-    _other_flows(monkeypatch, [])
+    monkeypatch.setattr(in_flight, "discover_in_flight_flows", lambda *_args, **_options: [])
     _, worktree = flow_worktree_copy(copies, tmp_path)
     return worktree
 
 
 @pytest.fixture
-def branch(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
-    return _branch_worktree(tmp_path, tmp_path_factory, monkeypatch)
-
-
-@pytest.fixture
-def work(branch: Path) -> Path:
-    _merge_main_with_contradicting_test(branch)
-    return branch
+def work(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    worktree = _branch_worktree(tmp_path, tmp_path_factory, monkeypatch)
+    _merge_main_with_contradicting_test(worktree)
+    return worktree
 
 
 def _run_loop(
@@ -237,10 +229,6 @@ def _reviewer_of_both_files() -> ReviewerResult:
     return ReviewerResult.completed(1, "fake-agent", "fake-model", reviewer_report_rel(1, 1), "report", parsed)
 
 
-def _started_iterations(ctx: FlowContext) -> int:
-    return sum("Starting review iteration" in line for line in ctx.logs)
-
-
 @pytest.mark.parametrize("first_pass", [LEAVES_THE_TEST, ONLY_REPORTS], ids=["leaves-it-alone", "only-reports-it"])
 def test_a_test_from_main_that_contradicts_the_change_is_added_repaired_and_reviewed(
     first_pass: AgentTurn, work: Path, monkeypatch: pytest.MonkeyPatch
@@ -254,7 +242,7 @@ def test_a_test_from_main_that_contradicts_the_change_is_added_repaired_and_revi
     correction = plan_rows_on_origin(work)[-1]
     assert correction["touch_set"] == [*TOUCH_SET, {"path": CONTRADICTING}]
     assert _git(work, "show", f"refs/remotes/origin/{EXEC_TARGET}:{CONTRADICTING}") == CONTRADICTING_REPAIRED.strip()
-    assert _started_iterations(ctx) == 2
+    assert sum("Starting review iteration" in line for line in ctx.logs) == 2
     assert correction["scope_widening"] == [
         {"path": CONTRADICTING, "reason": f"finding R1-F1: {CONTRADICTING_TEST_REASON}", "stage": "review"}
     ]
@@ -280,7 +268,7 @@ def _assert_halted(work: Path, run: tuple[dict[str, Any], FlowContext, _Containe
     res, ctx, _resolver = run
     halted = [line for line in ctx.logs if "resolver failed" in line]
     assert len(halted) == 1 and all(text in halted[0] and text in res["resolver_error"] for text in named)
-    assert _started_iterations(ctx) == 1
+    assert sum("Starting review iteration" in line for line in ctx.logs) == 1
     assert Path(ctx.review_state["saved_resolver_fix"]).is_file()
     assert not handover_waits(str(work))
     on_origin = _git(work, "show", f"refs/remotes/origin/{EXEC_TARGET}:{CONTRADICTING}")
@@ -315,7 +303,7 @@ UNREADABLE_FLOW = InFlightFlow("local flow on branch other", "other")
 def test_a_test_that_another_flow_may_hold_is_not_added(
     found: list[InFlightFlow] | AdmissionUnavailable, reason: str, work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _other_flows(monkeypatch, found)
+    monkeypatch.setattr(in_flight, "discover_in_flight_flows", lambda *_args, **_options: found)
 
     run = _run_loop(work, monkeypatch, [LEAVES_THE_TEST])
 
@@ -367,12 +355,15 @@ def test_the_widening_counts_against_the_limit_of_the_round(work: Path, monkeypa
     _assert_halted(work, run, CONTRADICTING, "limit of 0 widenings per review iteration")
 
 
-def test_a_free_test_is_added_while_a_held_one_is_refused(branch: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_free_test_is_added_while_a_held_one_is_refused(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    branch = _branch_worktree(tmp_path, tmp_path_factory, monkeypatch)
     _merge_main_with_contradicting_test(
         branch, {CONTRADICTING: CONTRADICTING_ON_MAIN, HELD: CONTRADICTING_ON_MAIN.replace("reads", "keeps")}
     )
     holder = InFlightFlow("pull request #8 (branch other)", "other", changed_files=(HELD,), number=8)
-    _other_flows(monkeypatch, [holder])
+    monkeypatch.setattr(in_flight, "discover_in_flight_flows", lambda *_args, **_options: [holder])
 
     run = _run_loop(branch, monkeypatch, [LEAVES_THE_TEST, REPAIRS_THE_TEST])
 
@@ -385,7 +376,7 @@ def test_a_sub_intent_adds_the_test_outside_its_root_scope(work: Path, monkeypat
         work, monkeypatch, [LEAVES_THE_TEST, REPAIRS_THE_TEST], {"root_scope": [*REVIEWED, "holon-knowledge/"]}
     )
 
-    assert res["resolver_error"] is None and _started_iterations(ctx) == 2
+    assert res["resolver_error"] is None and sum("Starting review iteration" in line for line in ctx.logs) == 2
     assert resolver.touch_sets() == [REVIEWED, [*REVIEWED, CONTRADICTING]]
 
 
@@ -395,8 +386,9 @@ def test_a_sub_intent_adds_the_test_outside_its_root_scope(work: Path, monkeypat
     ids=["names-it", "edits-it"],
 )
 def test_a_test_that_only_ci_runs_is_added_when_the_resolver_names_or_edits_it(
-    first_pass: AgentTurn, branch: Path, monkeypatch: pytest.MonkeyPatch
+    first_pass: AgentTurn, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    branch = _branch_worktree(tmp_path, tmp_path_factory, monkeypatch)
     _merge_main_with_contradicting_test(branch, {CONTRADICTING: HIDDEN_ON_MAIN})
     repair = edits({"src/app.py": "x = 3\n", CONTRADICTING: HIDDEN_REPAIRED})
 

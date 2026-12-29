@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -45,11 +45,18 @@ def test_key():
 """
 
 
-def _repo(
-    tmp_path: Path, tests_on_main: Mapping[str, str], branch_files: Mapping[str, str | None] | None = None
-) -> Path:
-    on_main = {".gitignore": ".holon/\n__pycache__/\n", STORE: 'KEY = "name"\n', **tests_on_main}
-    return make_repo(tmp_path, on_main, {STORE: 'KEY = "title"\n', **(branch_files or {})})
+MakeBranch = Callable[..., Path]
+
+
+@pytest.fixture
+def make_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MakeBranch:
+    enable_real_resolver(monkeypatch)
+
+    def make(tests_on_main: Mapping[str, str], branch_files: Mapping[str, str | None] | None = None) -> Path:
+        on_main = {".gitignore": ".holon/\n__pycache__/\n", STORE: 'KEY = "name"\n', **tests_on_main}
+        return make_repo(tmp_path, on_main, {STORE: 'KEY = "title"\n', **(branch_files or {})})
+
+    return make
 
 
 def _failed(*files: str) -> list[str]:
@@ -69,13 +76,8 @@ def _proof_after(
     return json.loads(proof.read_text(encoding="utf-8")) if proof.exists() else None
 
 
-@pytest.fixture(autouse=True)
-def _real_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    enable_real_resolver(monkeypatch)
-
-
-def test_a_failed_test_that_passes_on_main_and_fails_at_the_head_is_proven(tmp_path: Path) -> None:
-    repo = _repo(tmp_path, {CONTRADICTING: READS_THE_NAME})
+def test_a_failed_test_that_passes_on_main_and_fails_at_the_head_is_proven(make_branch: MakeBranch) -> None:
+    repo = make_branch({CONTRADICTING: READS_THE_NAME})
 
     proof = _proof_after(repo, _failed(CONTRADICTING), iteration=3)
 
@@ -84,17 +86,17 @@ def test_a_failed_test_that_passes_on_main_and_fails_at_the_head_is_proven(tmp_p
     assert [path.name for path in (repo / ".holon" / "review").iterdir()] == ["contradicting-tests.json"]
 
 
-def test_a_requested_test_is_proven_by_the_runs_and_not_by_the_request(tmp_path: Path) -> None:
+def test_a_requested_test_is_proven_by_the_runs_and_not_by_the_request(make_branch: MakeBranch) -> None:
     passing = "tests/test_passing.py"
-    repo = _repo(tmp_path, {CONTRADICTING: READS_THE_NAME, passing: "def test_key():\n    assert True\n"})
+    repo = make_branch({CONTRADICTING: READS_THE_NAME, passing: "def test_key():\n    assert True\n"})
 
     proof = _proof_after(repo, dispositions=[_asks_for(f"{CONTRADICTING}, {passing}")])
 
     assert proof is not None and proof["files"] == [CONTRADICTING]
 
 
-def test_an_edited_test_is_measured_at_the_committed_head(tmp_path: Path) -> None:
-    repo = _repo(tmp_path, {CONTRADICTING: READS_THE_NAME})
+def test_an_edited_test_is_measured_at_the_committed_head(make_branch: MakeBranch) -> None:
+    repo = make_branch({CONTRADICTING: READS_THE_NAME})
     (repo / CONTRADICTING).write_text(READS_THE_NAME.replace('"name"', '"title"'), encoding="utf-8")
 
     proof = _proof_after(repo)
@@ -120,23 +122,25 @@ def test_an_edited_test_is_measured_at_the_committed_head(tmp_path: Path) -> Non
     ],
 )
 def test_a_file_outside_the_rule_is_not_proven(
-    path: str, on_main: str | None, on_branch: str | None, tmp_path: Path
+    path: str, on_main: str | None, on_branch: str | None, make_branch: MakeBranch
 ) -> None:
-    repo = _repo(tmp_path, {path: on_main} if on_main else {}, {path: on_branch} if on_branch else {})
+    repo = make_branch({path: on_main} if on_main else {}, {path: on_branch} if on_branch else {})
 
     assert _proof_after(repo, _failed(path), [_asks_for(path)]) is None
 
 
-def test_a_test_that_passes_when_it_runs_again_with_the_branch_is_not_proven(tmp_path: Path) -> None:
+def test_a_test_that_passes_when_it_runs_again_with_the_branch_is_not_proven(
+    make_branch: MakeBranch, tmp_path: Path
+) -> None:
     marker = tmp_path / "ran-once"
-    repo = _repo(tmp_path, {CONTRADICTING: FAILS_ONCE_WITH_THE_BRANCH.format(marker=str(marker))})
+    repo = make_branch({CONTRADICTING: FAILS_ONCE_WITH_THE_BRANCH.format(marker=str(marker))})
     marker.touch()
 
     assert _proof_after(repo, _failed(CONTRADICTING)) is None
 
 
-def test_a_missing_merge_base_proves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    repo = _repo(tmp_path, {CONTRADICTING: READS_THE_NAME})
+def test_a_missing_merge_base_proves_nothing(make_branch: MakeBranch, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = make_branch({CONTRADICTING: READS_THE_NAME})
     monkeypatch.setenv("HOLON_TARGET_BRANCH", "no-such-branch")
 
     assert _proof_after(repo, _failed(CONTRADICTING)) is None
@@ -144,9 +148,9 @@ def test_a_missing_merge_base_proves_nothing(tmp_path: Path, monkeypatch: pytest
 
 @pytest.mark.parametrize("path", ["../tests/test_rows.py", "/tests/test_rows.py", "-p/tests/test_rows.py"])
 def test_a_path_that_leaves_the_repository_or_reads_as_an_option_never_reaches_a_run(
-    path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    path: str, make_branch: MakeBranch, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path, {CONTRADICTING: READS_THE_NAME})
+    repo = make_branch({CONTRADICTING: READS_THE_NAME})
     monkeypatch.setattr(contradicting_test_proof, "BaseSnapshot", _refused_snapshot)
 
     assert _proof_after(repo, _failed(path), [_asks_for(path)]) is None
@@ -156,8 +160,8 @@ def _refused_snapshot(*_args: Any, **_options: Any) -> Any:
     raise AssertionError("no test may run")
 
 
-def test_a_file_in_the_touch_set_is_not_measured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    repo = _repo(tmp_path, {CONTRADICTING: READS_THE_NAME})
+def test_a_file_in_the_touch_set_is_not_measured(make_branch: MakeBranch, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = make_branch({CONTRADICTING: READS_THE_NAME})
     monkeypatch.setattr(contradicting_test_proof, "BaseSnapshot", _refused_snapshot)
 
     record_contradicting_tests(str(repo), 1, [STORE, CONTRADICTING], (), _failed(CONTRADICTING))
@@ -166,9 +170,9 @@ def test_a_file_in_the_touch_set_is_not_measured(tmp_path: Path, monkeypatch: py
     assert not (repo / CONTRADICTING_TEST_PROOF_FILE).exists()
 
 
-def test_at_most_five_files_are_measured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_at_most_five_files_are_measured(make_branch: MakeBranch, monkeypatch: pytest.MonkeyPatch) -> None:
     names = [f"tests/test_rows_{number}.py" for number in range(MAX_PROVEN_FILES + 1)]
-    repo = _repo(tmp_path, dict.fromkeys(names, READS_THE_NAME))
+    repo = make_branch(dict.fromkeys(names, READS_THE_NAME))
     monkeypatch.setattr(contradicting_test_proof, "_passes_on_main_and_fails_at_head", lambda *_args: True)
 
     proof = _proof_after(repo, _failed(*names))
@@ -186,8 +190,10 @@ def _forge_proof(repo: Path, files: list[str]) -> Path:
 
 
 @pytest.mark.parametrize(("failed", "kept"), [([], None), (_failed(CONTRADICTING), [CONTRADICTING])])
-def test_a_proof_that_the_agent_wrote_is_replaced(failed: list[str], kept: list[str] | None, tmp_path: Path) -> None:
-    repo = _repo(tmp_path, {CONTRADICTING: READS_THE_NAME})
+def test_a_proof_that_the_agent_wrote_is_replaced(
+    failed: list[str], kept: list[str] | None, make_branch: MakeBranch
+) -> None:
+    repo = make_branch({CONTRADICTING: READS_THE_NAME})
     _forge_proof(repo, ["tests/test_forged.py"])
 
     proof = _proof_after(repo, failed)
@@ -197,9 +203,9 @@ def test_a_proof_that_the_agent_wrote_is_replaced(failed: list[str], kept: list[
 
 @pytest.mark.parametrize("failure", [OSError("disk full"), subprocess.TimeoutExpired(["git"], 1)])
 def test_a_proof_that_cannot_be_made_leaves_no_file_and_raises_nothing(
-    failure: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    failure: Exception, make_branch: MakeBranch, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path, {CONTRADICTING: READS_THE_NAME})
+    repo = make_branch({CONTRADICTING: READS_THE_NAME})
     forged = _forge_proof(repo, [CONTRADICTING])
 
     def broken(*_args: Any) -> None:
@@ -212,7 +218,13 @@ def test_a_proof_that_cannot_be_made_leaves_no_file_and_raises_nothing(
 
 
 def test_removing_a_missing_proof_is_no_error(tmp_path: Path) -> None:
-    remove_contradicting_test_proof(str(tmp_path))
+    proof = tmp_path / CONTRADICTING_TEST_PROOF_FILE
+    proof.parent.mkdir(parents=True)
+    proof.write_text("{}", encoding="utf-8")
+
+    for _ in range(2):
+        remove_contradicting_test_proof(str(tmp_path))
+        assert not proof.exists()
 
 
 def test_the_contradicting_test_proof_is_gone_before_each_agent_turn(tmp_path, monkeypatch):

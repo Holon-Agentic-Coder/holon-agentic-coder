@@ -10,6 +10,7 @@ import pytest
 from sandbox_executor.flow import (
     carried_blocker,
     deserialize_carried,
+    in_flight,
     load_checkpoint,
     local_tests_ci_status,
     merge_findings,
@@ -48,9 +49,7 @@ from tests.flow.review.test_contradicting_test_widening import (
     REVIEWED,
     _branch_worktree,
     _merge_main_with_contradicting_test,
-    _other_flows,
     _run_loop,
-    _started_iterations,
 )
 from tests.review_flow_repo import plan_rows_on_origin
 from tests.review_loop_stubs import EXEC_TARGET, _CallSpy
@@ -454,7 +453,7 @@ def test_a_carried_pass_adds_the_contradicting_test_and_the_review_starts_on_the
     assert resolver.touch_sets() == [REVIEWED, [*REVIEWED, CONTRADICTING]]
     assert CONTRADICTING_TEST_REASON in plan_rows_on_origin(work)[-1]["scope_widening"][0]["reason"]
     assert res["resolver_error"] is None and res["open_findings"] == []
-    assert _started_iterations(ctx) == 1
+    assert sum("Starting review iteration" in line for line in ctx.logs) == 1
     assert not any("no review iteration starts" in line for line in ctx.logs)
     assert _git(work, "show", f"refs/remotes/origin/{EXEC_TARGET}:{CONTRADICTING}") == CONTRADICTING_REPAIRED.strip()
     assert "Saved fix of the stopped resolver" in resolver.prompts[1][0]
@@ -465,7 +464,7 @@ def test_a_carried_pass_adds_the_contradicting_test_and_the_review_starts_on_the
 
 def test_a_carried_pass_halts_naming_the_held_test_and_its_holder(work: Path, monkeypatch: pytest.MonkeyPatch):
     holder = InFlightFlow("pull request #7 (branch other)", "other", changed_files=(CONTRADICTING,), number=7)
-    _other_flows(monkeypatch, [holder])
+    monkeypatch.setattr(in_flight, "discover_in_flight_flows", lambda *_args, **_options: [holder])
 
     res, ctx, resolver = _run_loop(work, monkeypatch, [LEAVES_THE_TEST], carried=CARRIED)
 
@@ -473,7 +472,7 @@ def test_a_carried_pass_halts_naming_the_held_test_and_its_holder(work: Path, mo
     assert len(halted) == 1 and len(resolver.payloads) == len(plan_rows_on_origin(work)) == 1
     for text in (halted[0], res["resolver_error"]):
         assert CONTRADICTING in text and f"it is held by {holder.label}" in text
-    assert _started_iterations(ctx) == 0
+    assert sum("Starting review iteration" in line for line in ctx.logs) == 0
     assert Path(ctx.review_state["saved_resolver_fix"]).is_file()
 
 

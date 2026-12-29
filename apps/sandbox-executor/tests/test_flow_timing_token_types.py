@@ -283,16 +283,15 @@ def test_a_model_of_a_two_model_turn_that_reports_no_cache_count_reads_not_measu
 
 
 HAIKU_USAGE = {"inputTokens": 2, "outputTokens": 4, "cacheReadInputTokens": 11950, "cacheCreationInputTokens": 10929}
-
-
-def _claude_stdout_with_model_usage(model_usage: dict[str, Any]) -> str:
-    return json.dumps({**json.loads(CLAUDE_RESULT_STDOUT), "modelUsage": model_usage})
+CLAUDE_RESULT = json.loads(CLAUDE_RESULT_STDOUT)
 
 
 def test_a_stubbed_claude_turn_that_reports_one_other_model_only_shows_its_tokens_under_that_model(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    row = _row_of_a_stubbed_claude_turn(tmp_path, _claude_stdout_with_model_usage({HAIKU: HAIKU_USAGE}), OPUS)
+    row = _row_of_a_stubbed_claude_turn(
+        tmp_path, json.dumps({**CLAUDE_RESULT, "modelUsage": {HAIKU: HAIKU_USAGE}}), OPUS
+    )
     counts = _counts(2, 4, 11950, 10929)
     assert row["model"] == OPUS
     assert {field: row[field] for field in counts} == counts
@@ -315,7 +314,7 @@ def test_two_turns_started_with_one_model_that_report_different_models_are_never
     for model, usage in reported_usages.items():
         turn_directory = tmp_path / model
         turn_directory.mkdir()
-        claude_stdout = _claude_stdout_with_model_usage({model: usage})
+        claude_stdout = json.dumps({**CLAUDE_RESULT, "modelUsage": {model: usage}})
         rows.append(_row_of_a_stubbed_claude_turn(turn_directory, claude_stdout, HAIKU))
     assert [row["model"] for row in rows] == [HAIKU, HAIKU]
 
@@ -330,7 +329,7 @@ def test_two_turns_started_with_one_model_that_report_different_models_are_never
 
 
 def test_a_row_that_names_no_model_shows_its_tokens_under_the_one_reported_model() -> None:
-    claude_stdout = _claude_stdout_with_model_usage({HAIKU: HAIKU_USAGE})
+    claude_stdout = json.dumps({**CLAUDE_RESULT, "modelUsage": {HAIKU: HAIKU_USAGE}})
     decoded = decode_claude_json_output(claude_stdout)
     assert decoded is not None
     result = TurnResult(returncode=0, elapsed_seconds=1.0, token_usage=decoded.usage)
@@ -343,7 +342,7 @@ def test_a_row_that_names_no_model_shows_its_tokens_under_the_one_reported_model
 
 
 def test_the_one_readable_entry_of_two_reported_models_keeps_its_tokens_under_its_own_model(tmp_path: Path) -> None:
-    claude_stdout = _claude_stdout_with_model_usage({HAIKU: HAIKU_USAGE, OPUS: "unreadable"})
+    claude_stdout = json.dumps({**CLAUDE_RESULT, "modelUsage": {HAIKU: HAIKU_USAGE, OPUS: "unreadable"}})
     row = _row_of_a_stubbed_claude_turn(tmp_path, claude_stdout, OPUS)
     assert row["model"] == OPUS
     assert row.get("tokens_by_model") == {HAIKU: _counts(2, 4, 11950, 10929)}
@@ -353,7 +352,7 @@ def test_the_one_readable_entry_of_two_reported_models_keeps_its_tokens_under_it
 
 
 def test_one_reported_model_without_any_count_leaves_the_tokens_under_the_model_the_row_names(tmp_path: Path) -> None:
-    row = _row_of_a_stubbed_claude_turn(tmp_path, _claude_stdout_with_model_usage({HAIKU: {}}), OPUS)
+    row = _row_of_a_stubbed_claude_turn(tmp_path, json.dumps({**CLAUDE_RESULT, "modelUsage": {HAIKU: {}}}), OPUS)
     assert "tokens_by_model" not in row
     assert summarise_flow_observability([row])["stages"]["plan"]["tokens_by_model"] == {
         OPUS: _model_entry(1, 2, 4, 11950, 10929)

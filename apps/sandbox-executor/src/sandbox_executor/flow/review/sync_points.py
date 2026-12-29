@@ -13,6 +13,7 @@ from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.git_refs import _resolve_branch_ref, _track_local_branch
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
 from sandbox_executor.flow.review import ledger_commit
+from sandbox_executor.flow.review.conflict_halt import _conflict_halt_reason
 from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
 from sandbox_executor.flow.review.main_baseline_guard import baseline_sync_refusal
 from sandbox_executor.flow.review.sync_scope import compute_rereview_scope as compute_rereview_scope
@@ -138,7 +139,7 @@ def _apply_turn_sync(
         context, branch, sync_target.target_branch, boundary, **({"push": False} if not push else {})
     )
     if result.status == "blocked":
-        reason = format_conflict_block_reason(result, sync_target.target_branch)
+        reason = _conflict_halt_reason(context.target_worktree, result, branch, sync_target.target_branch)
         context.log(f"[Review Loop] Target sync {sync_target.label} blocked: {reason}.")
         return resolved_target, f"target sync blocked: {reason}"
     if result.status == "merged":

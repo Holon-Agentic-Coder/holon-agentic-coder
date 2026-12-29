@@ -225,6 +225,7 @@ def test_a_listed_file_the_repository_ignores_leaves_the_criterion_met(
         (Judged("A new script `nightly.py` in the root folder prints the greeting", ("nightly.py",)), "nightly.py"),
         (Judged("**nightly.py is added in the root folder**", ("**nightly.py",)), "**nightly.py"),
         (Judged("*nightly.py is added in the root folder*", ("*nightly.py",)), "*nightly.py"),
+        (Judged("**`nightly.py is added in the root folder**", ("**nightly.py",)), "**nightly.py"),
         (Judged("A new file `ledger.lock` is added", ("ledger.lock",)), "ledger.lock"),
     ],
     ids=[
@@ -238,6 +239,7 @@ def test_a_listed_file_the_repository_ignores_leaves_the_criterion_met(
         "root-file-to-add-with-the-name-of-a-file-in-a-folder",
         "root-file-to-add-that-opens-a-bold-text",
         "root-file-to-add-that-opens-an-italic-text",
+        "root-file-to-add-after-a-backtick-without-a-partner",
         "root-file-to-add-spelled-like-a-module",
     ],
 )

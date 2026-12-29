@@ -203,6 +203,12 @@ def test_a_file_name_that_starts_an_emphasised_text_is_still_a_name_of_its_own(
         ("*_test.py is **added***", "*_test.py"),
         ("*_test.py is added beside `tasks.toml`*", "*_test.py"),
         ("**kg/cache.csv is added**", "**kg/cache.csv"),
+        ("**`runner.py is added**", "**runner.py"),
+        ("**runner.py` is added**", "**runner.py"),
+        ("*`runner.py is added*", "*runner.py"),
+        ("*`unner.py is added*", "*unner.py"),
+        ("**``runner.py is added**", "**runner.py"),
+        ("**`runner.py is added** beside\n`tasks.toml`", "**runner.py"),
     ],
 )
 def test_a_listed_missing_file_that_starts_an_emphasised_text_is_not_lifted_as_a_pattern(

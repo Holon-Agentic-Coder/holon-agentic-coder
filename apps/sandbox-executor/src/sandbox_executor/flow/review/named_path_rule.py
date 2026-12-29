@@ -99,15 +99,17 @@ def _fits_tracked_file(name: str, facts: _HeadFacts) -> bool:
     return any(path_matches_changed(path, tracked) for path in (name, f"{name}/"))
 
 
-def _ends_an_emphasis_after(pattern: str, unquoted_text: str) -> bool:
-    _before, _pattern, rest = unquoted_text.partition(pattern)
-    return _EMPHASIS_END_RE.search(_PAIRED_EMPHASIS_RE.sub("", rest)) is not None
+def _unquoted_text_after(pattern: str, criterion: str) -> str | None:
+    # why: an asterisk in a code span is literal, so a pattern named only there cannot be emphasis
+    unquoted_text = _CODE_SPAN_RE.sub("'", criterion)
+    # why: the pattern has lost its backticks, but the text still holds each one that closes no code span
+    found = re.search("`*".join(map(re.escape, pattern)), unquoted_text)
+    return None if found is None else unquoted_text[found.end() :]
 
 
 def _can_be_an_emphasised_missing_file(pattern: str, criterion: str, facts: _HeadFacts) -> bool:
-    # why: an asterisk in a code span is literal, so a pattern named only there cannot be emphasis
-    unquoted_text = _CODE_SPAN_RE.sub("`", criterion)
-    if pattern not in unquoted_text:
+    text_after = _unquoted_text_after(pattern, criterion)
+    if text_after is None:
         return False
     name = pattern.lstrip("*")
     if name == pattern or name.startswith("/") or _is_pattern(name) or re.fullmatch(_KNOWN_EXTENSION, name):
@@ -117,7 +119,7 @@ def _can_be_an_emphasised_missing_file(pattern: str, criterion: str, facts: _Hea
     return (
         pattern.startswith("**")
         or path_matches_changed(name, list(facts.tracked_paths_at_head()))
-        or _ends_an_emphasis_after(pattern, unquoted_text)
+        or _EMPHASIS_END_RE.search(_PAIRED_EMPHASIS_RE.sub("", text_after)) is not None
     )
 
 

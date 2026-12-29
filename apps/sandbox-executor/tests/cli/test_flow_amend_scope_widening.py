@@ -568,6 +568,22 @@ def test_removed_file_is_refused_after_an_execution_widening_without_an_accepted
     assert touch_set_violation(ctx, ["src/app.py", "src/extra.py", "src/dir/mod.py"]) == ["src/extra.py"]
 
 
+def _widen_by_review(env: ScopeWideningEnv, path: str) -> FlowContext:
+    ctx = load_checkpoint(str(env.checkpoint)).context
+    plan_rows = read_merged_rows_at_ref(str(env.host), f"refs/remotes/origin/{_PLAN_BRANCH}", "plans.jsonl")
+    correction_rows = read_merged_rows_at_ref(str(env.host), f"refs/remotes/origin/{_EXEC_BRANCH}", "plans.jsonl")
+    correction = widened_plan_row(
+        [*plan_rows, *correction_rows],
+        _advisory_touch_set(ctx),
+        WidenDecision("widen", (path,), ""),
+        OutOfTouchSetRequest((path,), ("R1-F1",), ((path, "R1-F1"),), ()),
+        "2026-12-28T00:00:00Z",
+    )
+    assert correction is not None
+    assert _append_ledger_row(ctx, _EXEC_BRANCH, "plans.jsonl", correction, "review: widen touch set") is None
+    return ctx
+
+
 def test_removed_file_stays_refused_when_a_review_widening_follows_an_execution_widening(
     env: ScopeWideningEnv,
 ) -> None:
@@ -576,19 +592,31 @@ def test_removed_file_stays_refused_when_a_review_widening_follows_an_execution_
     assert _widen_by_passing_execution(env, "src/dir/mod.py") == ["src/app.py", "src/stray.py", "src/dir/mod.py"]
     assert env.run_amend(_base_fields(scope=["src/app.py"])) == 0
 
-    ctx = load_checkpoint(str(env.checkpoint)).context
-    plan_rows = read_merged_rows_at_ref(str(env.host), f"refs/remotes/origin/{_PLAN_BRANCH}", "plans.jsonl")
-    correction = widened_plan_row(
-        plan_rows,
-        _advisory_touch_set(ctx),
-        WidenDecision("widen", ("src/late.py",), ""),
-        OutOfTouchSetRequest(("src/late.py",), ("R1-F1",), (("src/late.py", "R1-F1"),), ()),
-        "2026-12-28T00:00:00Z",
-    )
-    assert correction is not None
-    assert _append_ledger_row(ctx, _EXEC_BRANCH, "plans.jsonl", correction, "review: widen touch set") is None
+    ctx = _widen_by_review(env, "src/late.py")
     admitted = ["src/app.py", "src/stray.py", "src/dir/mod.py", "src/late.py"]
     assert touch_set_violation(ctx, [*admitted, "src/extra.py"]) == ["src/extra.py"]
+
+
+@pytest.mark.parametrize("has_accepted_record", [True, False], ids=["accepted_record", "no_accepted_record"])
+def test_removed_file_that_a_review_widening_row_lists_stays_refused_after_the_next_review_widening(
+    env: ScopeWideningEnv, has_accepted_record: bool
+) -> None:
+    if not has_accepted_record:
+        env.state_file().unlink()
+    assert env.run_amend(_base_fields(scope=["src/extra.py"])) == 0
+    # why: the plan lists src/app.py itself, so withdrawing the entry this amendment adds for it must not drop it
+    assert env.run_amend(_base_fields(scope=["src/extra.py", "src/app.py"])) == 0
+    _widen_by_review(env, "src/extra.py")
+    assert env.run_amend(_base_fields(scope=["src/new.py"])) == 0
+
+    ctx = _widen_by_review(env, "src/late.py")
+    assert touch_set_violation(ctx, ["src/app.py", "src/late.py", "src/extra.py"]) == ["src/extra.py"]
+    advisory = _advisory_touch_set(ctx)
+    assert advisory is not None
+    assert [entry.path for entry in advisory.entries] == ["src/app.py", "src/late.py"]
+
+    ctx = _widen_by_review(env, "src/extra.py")
+    assert touch_set_violation(ctx, ["src/app.py", "src/late.py", "src/extra.py"]) == []
 
 
 @pytest.mark.parametrize(

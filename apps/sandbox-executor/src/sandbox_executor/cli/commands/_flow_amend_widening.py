@@ -21,7 +21,7 @@ from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.in_flight import AdmissionUnavailable, host_git
 from sandbox_executor.flow.in_flight_liveness import fetch_origin
 from sandbox_executor.flow.stages.recorded_touch_sets import (
-    AMENDMENT_WIDENING_ORIGIN,
+    _AMENDMENT_WIDENING_ORIGIN,
     _effective_plan_branch,
     _effective_touch_set,
     _plan_key,
@@ -145,7 +145,7 @@ def _paths_to_withdraw(
     context: Any, plan_branch: str, amended_intent: Mapping[str, Any], rejected: Sequence[str] = ()
 ) -> tuple[str, ...]:
     # why: an amendment that failed before its checkpoint save left host entries the checkpoint scope never listed
-    active = _read_origin_widened_paths(context.target_worktree, _plan_key(plan_branch), AMENDMENT_WIDENING_ORIGIN)
+    active = _read_origin_widened_paths(context.target_worktree, _plan_key(plan_branch), _AMENDMENT_WIDENING_ORIGIN)
     scope = set(_listed_paths(amended_intent, "scope"))
     excluded = excluded_entries(amended_intent)
     return tuple(
@@ -157,7 +157,7 @@ def _added_paths(context: Any, plan_branch: str, amended_intent: Mapping[str, An
     checkpoint_intent = context.intent_data if isinstance(context.intent_data, dict) else {}
     before = _listed_paths(checkpoint_intent, "scope")
     repo_dir, plan_id = context.target_worktree, _plan_key(plan_branch)
-    withdrawn = _read_origin_withdrawn_paths(repo_dir, plan_id, AMENDMENT_WIDENING_ORIGIN)
+    withdrawn = _read_origin_withdrawn_paths(repo_dir, plan_id, _AMENDMENT_WIDENING_ORIGIN)
     # why: a saved lift leaves the entry withdrawn too, so only the last recorded amendment tells an unsaved removal
     recorded_intent = {**checkpoint_intent, **(_read_amended_intent(repo_dir, plan_id) or {})}
     recorded_scope, recorded_excluded = _listed_paths(recorded_intent, "scope"), excluded_entries(recorded_intent)
@@ -197,7 +197,7 @@ def _touch_set_without_withdrawn(
     recorded = _recorded_touch_set(context, repo_dir, plan_branch)
     # why: a path that a review, execution or sub-intent widening admitted too stays in the plan touch set
     held_otherwise = _read_origin_widened_paths(
-        repo_dir, _plan_key(plan_branch), AMENDMENT_WIDENING_ORIGIN, other_origins=True
+        repo_dir, _plan_key(plan_branch), _AMENDMENT_WIDENING_ORIGIN, other_origins=True
     )
     given_up = set(prepared.withdrawn_paths).difference(held_otherwise)
     accepted = recorded.accepted if recorded.accepted is not None else _intent_declared_touch_set(dict(amended_intent))
@@ -278,11 +278,11 @@ def apply_host_scope_widening(context: Any, prepared: AmendmentWidening) -> tupl
             f"Error: could not record the host widening for {affected}: {snap_error}. "
             "No amendment row was recorded, the checkpoint is unchanged and no stage ran."
         )
-    error = _withdraw_host_widening(context, plan_branch, prepared.withdrawn_paths, AMENDMENT_WIDENING_ORIGIN)
+    error = _withdraw_host_widening(context, plan_branch, prepared.withdrawn_paths, _AMENDMENT_WIDENING_ORIGIN)
     if error is None and prepared.added_paths:
         reason = f"amended intent scope for {_plan_key(plan_branch)}"
         error = _record_host_widening(
-            context, plan_branch, prepared.added_paths, reason, origin=AMENDMENT_WIDENING_ORIGIN
+            context, plan_branch, prepared.added_paths, reason, origin=_AMENDMENT_WIDENING_ORIGIN
         )
     if error is not None:
         rollback_host_scope_widening(context, plan_branch, snapshot)

@@ -9,6 +9,7 @@ from sandbox_executor.flow.git_refs_ledger import _parse_ledger_revision
 from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip, _retried_published_tips
 from sandbox_executor.flow.trusted_widenings import (
     _read_origin_widened_paths,
+    _read_origin_withdrawn_paths,
     _read_plan_record,
     _record_accepted,
     _record_amended_intent,
@@ -22,6 +23,7 @@ from sandbox_executor.flow.trusted_widenings import (
 from sandbox_executor.git import run_git
 from sandbox_executor.git_ref_helpers import _execution_parent_plan_branch, _resolve_branch_ref
 from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.out_of_touch_set_evidence import CORRECTION_RECORDED_BY
 from sandbox_executor.plan_ledger_agent_edit import _Published
 from sandbox_executor.plan_paths import bare_branch, is_row_of_plan, split_plan_branch
 from sandbox_executor.ref_names import execution_id_of
@@ -31,7 +33,7 @@ _RECORDED = "recorded"
 _NO_STATE = "no_state"
 _ORIGIN_UNREACHABLE = "origin_unreachable"
 _UNKNOWN_RUN = "unknown-run"
-AMENDMENT_WIDENING_ORIGIN = "amendment"
+_AMENDMENT_WIDENING_ORIGIN = "amendment"
 _STATE_WRITE_FAILURES = (OSError, ValueError, _TrustedStateLocationError)
 
 
@@ -67,14 +69,43 @@ def _effective_plan_branch(context: FlowContext) -> str | None:
     return None
 
 
-def _ranked_touch_set_at_ref(repo_dir: str, ref: str, plan_branch: str) -> tuple[tuple[int, int], TouchSet] | None:
+def _highest_ranked_touch_set(
+    rows: Sequence[dict[str, Any]], plan_branch: str
+) -> tuple[tuple[int, int], TouchSet] | None:
     best: tuple[tuple[int, int], TouchSet] | None = None
-    for index, row in enumerate(read_merged_rows_at_ref(repo_dir, ref, "plans.jsonl")):
+    for index, row in enumerate(rows):
         parsed = TouchSet.from_row(row.get("touch_set")) if _is_replan_row_for_plan(row, plan_branch) else None
         rank = (_parse_ledger_revision(row), index)
         if parsed is not None and (best is None or rank > best[0]):
             best = (rank, parsed)
     return best
+
+
+def _paths_only_a_withdrawn_amendment_held(
+    repo_dir: str, plan_branch: str, rows: Sequence[dict[str, Any]]
+) -> frozenset[str]:
+    plan_id = _plan_key(plan_branch)
+    withdrawn = _read_origin_withdrawn_paths(repo_dir, plan_id, _AMENDMENT_WIDENING_ORIGIN)
+    if not withdrawn:
+        return frozenset()
+    held_otherwise = _read_origin_widened_paths(repo_dir, plan_id, _AMENDMENT_WIDENING_ORIGIN, other_origins=True)
+    record = _read_plan_record(repo_dir, plan_id)
+    planned = TouchSet.from_row(list(record.accepted)) if record is not None and record.accepted is not None else None
+    if planned is None:
+        plan_rows = [row for row in rows if row.get("correction_recorded_by") != CORRECTION_RECORDED_BY]
+        ranked = _highest_ranked_touch_set(plan_rows, plan_branch)
+        planned = ranked[1] if ranked is not None else TouchSet()
+    return frozenset(withdrawn).difference(held_otherwise, (entry.path for entry in planned.entries))
+
+
+def _ranked_touch_set_at_ref(repo_dir: str, ref: str, plan_branch: str) -> tuple[tuple[int, int], TouchSet] | None:
+    rows = read_merged_rows_at_ref(repo_dir, ref, "plans.jsonl")
+    best = _highest_ranked_touch_set(rows, plan_branch)
+    if best is None:
+        return None
+    # why: the next review widening builds on this set, so a file kept here would be recorded in the host record again
+    dropped = _paths_only_a_withdrawn_amendment_held(repo_dir, plan_branch, rows)
+    return best[0], TouchSet(tuple(entry for entry in best[1].entries if entry.path not in dropped))
 
 
 def _union_of_entries(touch_sets: Sequence[TouchSet]) -> TouchSet:
@@ -175,8 +206,8 @@ def _without_amendment_only_paths(
     context: FlowContext, plan_branch: str, widened: TouchSet, kept: Sequence[str]
 ) -> TouchSet:
     repo_dir, plan_id = context.target_worktree, _plan_key(plan_branch)
-    held_otherwise = _read_origin_widened_paths(repo_dir, plan_id, AMENDMENT_WIDENING_ORIGIN, other_origins=True)
-    held = set(_read_origin_widened_paths(repo_dir, plan_id, AMENDMENT_WIDENING_ORIGIN))
+    held_otherwise = _read_origin_widened_paths(repo_dir, plan_id, _AMENDMENT_WIDENING_ORIGIN, other_origins=True)
+    held = set(_read_origin_widened_paths(repo_dir, plan_id, _AMENDMENT_WIDENING_ORIGIN))
     amendment_only = held.difference(held_otherwise, kept)
     if not amendment_only:
         return widened

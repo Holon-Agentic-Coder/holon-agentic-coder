@@ -316,12 +316,14 @@ commit has left behind is dropped. A record written before the `kind` mark exist
   retry no longer lets the file be taken over (for example without `module_budget_change`), while entries from the plan
   itself, review or execution widenings, legacy host records and `flow/stages/parent_takeover.py` stay admitted. The
   plan row an execution widening writes leaves out a file that only an amendment holds, so the row cannot keep the file
-  admitted after its removal. When a removal fails before its checkpoint is saved, Stage 5 refuses the file until the
-  next `--amend-intent`: one that keeps the file in `scope`, also with the intent file back at the checkpointed scope,
-  admits it and takes it over again, or names it with the reason. Not covered: an amendment that only lifts an exclusion
-  or adds `module_budget_change` for a file already in `scope` (Stage 5 keeps refusing such a file, also after later
-  amendments that keep it in `scope`, until one amendment removes it from `scope` and a later one adds it again), and an
-  amendment that plans anew on a new plan branch. A `--dry-run` writes no host record, ledger row or checkpoint.
+  admitted after its removal. A review widening likewise does not carry over a removed file that an earlier correction
+  row lists, unless the plan or another widening holds it. When a removal fails before its checkpoint is saved, Stage 5
+  refuses the file until the next `--amend-intent`: one that keeps the file in `scope`, also with the intent file back
+  at the checkpointed scope, admits it and takes it over again, or names it with the reason. Not covered: an amendment
+  that only lifts an exclusion or adds `module_budget_change` for a file already in `scope` (Stage 5 keeps refusing such
+  a file, also after later amendments that keep it in `scope`, until one amendment removes it from `scope` and a later
+  one adds it again), and an amendment that plans anew on a new plan branch. A `--dry-run` writes no host record, ledger
+  row or checkpoint.
 - A new intent for a work item that already has an unfinished intent sharing a scope path is refused in Stage 1. The
   refusal leads with the supported path, amending the intent and resuming the unfinished flow from its checkpoint with
   `--amend-intent`, states that a fresh intent for unfinished work is refused, and names the unfinished intent. A

@@ -89,6 +89,44 @@ At its core, the script executes:
 docker buildx bake -f apps/sandbox-executor/docker-bake.hcl --load
 ```
 
+### Build the Images from an Installed Holon
+
+An installed `holon` package carries the build inputs, so these commands need Docker with Buildx but no repository
+clone. All images are built locally:
+
+```bash
+# Build the missing and stale images of the configured runner, with the base and orchestrator images
+holon setup
+
+# Do the same for a named runner, or for every runner
+holon setup --agent claude
+holon setup --all
+
+# The same build under another name, with the same options
+holon images build --all
+
+# List every image as present, missing or stale; builds nothing
+holon images status
+```
+
+Without `--agent`, the runner comes from `HOLON_AGENT`, then from the detected harness agent. The targets for the
+runners are listed in the default group of [docker-bake.hcl](../docker-bake.hcl).
+
+Each image built this way gets the label `org.holon.build-context-digest`, a digest over every file of the build
+context. The digest decides whether an image is up to date, because the commit in `org.holon.source-commit` does not
+show uncommitted changes and also changes when no build input did. An image has one of three states:
+
+- **present**: the digest label matches the current build inputs.
+- **missing**: Docker has no image with this name.
+- **stale**: the image has no digest label, was built from other build inputs, or has no full commit in
+  `org.holon.source-commit` although the commit is known.
+
+In a checkout, the build context holds only files that git tracks, with their current content. Run `git add` for a new
+source file before you build. If git cannot list these files, the command stops with an error and builds nothing.
+
+`make build-images` and `build_all_images.sh` do not set the digest label. After either of them, the next `holon setup`
+therefore builds its images once more, mostly from the layer cache.
+
 ---
 
 ## Build Performance Benchmarks

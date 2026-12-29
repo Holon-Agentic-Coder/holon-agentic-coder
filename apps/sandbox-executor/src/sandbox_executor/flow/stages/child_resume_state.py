@@ -6,6 +6,11 @@ from typing import Any
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.stages.flow_start_record import (
+    _FlowStartRecordError,
+    _recorded_flow_start,
+    _target_branch_difference,
+)
 from sandbox_executor.flow.stages.touch_set_widening import _record_scope_expansion, _stored_expansions
 
 
@@ -23,8 +28,21 @@ def _carry_recorded_scope_expansion(
         _record_scope_expansion(rebuilt_intent, recorded)
 
 
+def _handed_target_branch_error(path: str, child: FlowContext) -> str | None:
+    try:
+        record = _recorded_flow_start(path)
+    except _FlowStartRecordError as exc:
+        return f"could not be resumed: {exc}"
+    if record is None:
+        return None
+    difference = _target_branch_difference(path, child.target_branch, record)
+    return None if difference is None else f"could not be resumed: {difference}"
+
+
 def _load_child_checkpoint(context: FlowContext, child: FlowContext, entry: dict[str, Any]) -> tuple[Any, str | None]:
     path = get_default_checkpoint_path(context.target_worktree, str(entry["intent_branch"]).removesuffix("/_"))
+    if record_error := _handed_target_branch_error(path, child):
+        return None, record_error
     if not os.path.exists(path):
         # why: re-running a child with an execution branch or PR would dispatch its executor again
         if entry.get("execution_branch") or entry.get("pr_number"):

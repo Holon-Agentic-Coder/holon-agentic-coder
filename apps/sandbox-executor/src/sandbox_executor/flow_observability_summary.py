@@ -34,21 +34,43 @@ def _collect_stage_samples(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str,
     return samples
 
 
+def _complete_token_sum(turn_rows: Sequence[Mapping[str, Any]], token_field: str) -> int | str:
+    counts = [count for row in turn_rows if (count := _as_int(row.get(token_field))) is not None]
+    return sum(counts) if turn_rows and len(counts) == len(turn_rows) else NOT_MEASURED
+
+
+def _named_model(turn_row: Mapping[str, Any]) -> str:
+    model = turn_row.get("model")
+    return model if isinstance(model, str) and model.strip() else NOT_MEASURED
+
+
+def _model_token_figures(model: str, model_rows: Sequence[Mapping[str, Any]]) -> dict[str, int | str]:
+    # why: turns that name no model may come from different models, so their counts are never added up.
+    summable_rows = model_rows if model != NOT_MEASURED else ()
+    return {"turns": len(model_rows), **{field: _complete_token_sum(summable_rows, field) for field in TOKEN_FIELDS}}
+
+
+def _tokens_by_model(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int | str]]:
+    rows_by_model: dict[str, list[Mapping[str, Any]]] = {}
+    for row in stage_rows:
+        rows_by_model.setdefault(_named_model(row), []).append(row)
+    return {model: _model_token_figures(model, model_rows) for model, model_rows in rows_by_model.items()}
+
+
 def _summarise_stage(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     wall = round(sum(v for r in stage_rows if (v := _as_float(r.get("wall_seconds"))) is not None), 6)
     totals = {b: round(sum(vs), 6) for b, vs in _collect_stage_samples(stage_rows).items() if vs}
-    t_in = [v for r in stage_rows if (v := _as_int(r.get("tokens_in"))) is not None]
-    t_out = [v for r in stage_rows if (v := _as_int(r.get("tokens_out"))) is not None]
     buckets: dict[str, Any] = {b: {"seconds": NOT_MEASURED, "percent": NOT_MEASURED} for b in _BUCKETS}
     for b, secs in totals.items():
         buckets[b] = {"seconds": secs, "percent": round(secs / wall * 100.0, 2) if wall > 0 else NOT_MEASURED}
     return {
         "turns": len(stage_rows),
         "wall_seconds": wall,
-        "tokens_in": sum(t_in) if t_in else NOT_MEASURED,
-        "tokens_out": sum(t_out) if t_out else NOT_MEASURED,
+        "tokens_in": _complete_token_sum(stage_rows, "tokens_in"),
+        "tokens_out": _complete_token_sum(stage_rows, "tokens_out"),
         "buckets": buckets,
         "largest_bucket": max(totals, key=lambda k: totals[k]) if totals else NOT_MEASURED,
+        "tokens_by_model": _tokens_by_model(stage_rows),
     }
 
 

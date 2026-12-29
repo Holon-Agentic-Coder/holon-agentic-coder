@@ -467,10 +467,11 @@ def test_file_changed_during_the_wait_is_not_taken_for_a_part_way_merge(
 ) -> None:
     (repo / "target.txt").write_text("not tracked\n", encoding="utf-8")
 
-    def write_another_file(seconds: float) -> None:
-        (repo / f"written-in-wait-{seconds:.0f}.txt").write_text("not of the merge\n", encoding="utf-8")
-
-    monkeypatch.setattr(merge_commit_guard, "wait_between_attempts", write_another_file)
+    monkeypatch.setattr(
+        merge_commit_guard,
+        "wait_between_attempts",
+        lambda seconds: (repo / f"written-in-wait-{seconds:.0f}.txt").write_text("not merged\n", encoding="utf-8"),
+    )
     start = start_merge(git, record_merge(git, "target"), MERGE_TARGET)
     assert git.exit_codes_of("merge") == [2, 2, 2]
     assert "would be overwritten by merge" in start.git_text and "part-way" not in start.git_text

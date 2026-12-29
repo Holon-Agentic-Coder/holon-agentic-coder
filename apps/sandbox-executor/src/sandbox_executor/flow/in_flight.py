@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import os
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Protocol
@@ -37,6 +39,9 @@ MAX_LISTED_PULL_REQUESTS = 1000
 MAX_PULL_REQUESTS_OF_BRANCH = 20
 PULL_REQUEST_OPEN = "OPEN"
 _EXECUTION_HEAD_RE = re.compile(r"^(?P<plan>I-\d+-\S*/P-\d+-[^/]+)/E-\d+-[^/]+/_$")
+_PLAN_BRANCH_PASSING_OVER_ITS_REFUSALS: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "holon_plan_branch_passing_over_its_refusals", default=None
+)
 
 
 @dataclass(frozen=True)
@@ -302,11 +307,22 @@ def local_in_flight_flows(repo_dir: str, checkpoints: list[WorktreeCheckpoint]) 
     ]
 
 
+@contextlib.contextmanager
+def passing_over_waiters_refused_by(plan_branch: str) -> Generator[None]:
+    token = _PLAN_BRANCH_PASSING_OVER_ITS_REFUSALS.set(plan_branch)
+    try:
+        yield
+    finally:
+        _PLAN_BRANCH_PASSING_OVER_ITS_REFUSALS.reset(token)
+
+
 def local_blocked_waiters(repo_dir: str, checkpoints: list[WorktreeCheckpoint]) -> list[BlockedWaiter]:
+    refused_by = _PLAN_BRANCH_PASSING_OVER_ITS_REFUSALS.get()
     return [
         BlockedWaiter(c.plan_branch, c.worktree, read_plan_touch_set(repo_dir, c.plan_branch), c.record)
         for c in checkpoints
         if c.record is not None and c.record.blocked
+        if refused_by is None or refused_by not in {entry.plan_branch for entry in c.record.blocked_by}
     ]
 
 

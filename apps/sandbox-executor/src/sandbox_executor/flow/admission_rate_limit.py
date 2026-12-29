@@ -9,6 +9,7 @@ from sandbox_executor.flow.admission_decision import AdmissionDecision
 from sandbox_executor.flow.admission_lock import AdmissionLockError
 from sandbox_executor.flow.admission_state import AdmissionRecord, blocked_record
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.in_flight import passing_over_waiters_refused_by
 from sandbox_executor.github_rate_limit_scope import deferred_refusals_of_scope, stopped_while_waiting
 from sandbox_executor.ledger.order import utc_now_z
 
@@ -42,6 +43,15 @@ def _ordered_among_waiters_since(context: FlowContext, first_decision_at: str) -
     return replace(context, admission=blocked_record(previous, (), first_decision_at).to_dict())
 
 
+def _decide_after_a_wait(context: FlowContext, decide_in_order: Callable[[], AdmissionDecision]) -> AdmissionDecision:
+    # why: only a flow without a record is in flight to others while it waits, so only it refuses them
+    if AdmissionRecord.from_dict(context.admission) is not None:
+        return decide_in_order()
+    # why: a flow it refused keeps its older blocked_since, so deferring to that flow would admit neither
+    with passing_over_waiters_refused_by(str(context.plan_branch or "")):
+        return decide_in_order()
+
+
 def _decide_under_one_hold(
     context: FlowContext,
     hold_admission_lock: AdmissionLockHold,
@@ -73,9 +83,10 @@ def admit_with_rate_limit_waits_outside_the_lock(
 ) -> AdmissionDecision:
     waits_left = MAX_RATE_LIMIT_WAITS_PER_ADMISSION
     decide_in_order = partial(decide, _ordered_among_waiters_since(context, utc_now_z()))
+    decide_now = decide_in_order
     while True:
         try:
-            outcome = _decide_under_one_hold(context, hold_admission_lock, decide_in_order, record, waits_left)
+            outcome = _decide_under_one_hold(context, hold_admission_lock, decide_now, record, waits_left)
         # why: even under --allow-overlap an admission must be recorded under the lock, or discovery could miss it
         except AdmissionLockError as exc:
             lock_failure = f"the admission lock could not be taken: {exc}"
@@ -93,3 +104,4 @@ def admit_with_rate_limit_waits_outside_the_lock(
             waits_left = 0
         else:
             return _rate_limit_refusal(outcome.unanswered_read, "the rate-limit wait was stopped")
+        decide_now = partial(_decide_after_a_wait, context, decide_in_order)

@@ -49,11 +49,15 @@ TOOL_CALL_ROW = {
     "files": ["str"],
     "argument_keys": ["str"],
 }
+# why: longer than the longest URL token the shared sweep reads and far below the length at which it shortens a text.
+_PROBE_LENGTH = 4096
 _LINE_CONTINUATION = re.compile(r"\\\r?\n")
 _COMMAND_FLAG = re.compile(r"(?<![\w-])--?[\w-]+")
 _QUOTED = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:(?!\\").)*\\")"""
 # why: a quote before a space or an operator ends the enclosing `sh -c "..."`; it does not open more of the value.
 _FLAG_VALUE = rf"""(?=\S)(?:{_QUOTED})?(?:(?!\\?["'][\s;&|)]){_QUOTED}|\\.|\S)*"""
+
+_VALUE_REST = re.compile(r"^[^\s;&|]+")
 
 
 def _json_event_kind(payload: Mapping[str, Any]) -> str:
@@ -112,18 +116,57 @@ def recorded_command(command: str | Sequence[str]) -> str:
 # why: and the full-suite check cannot read what is left; each word is masked as text first, because the sweep across
 # why: the words would mask only the start of a value with an escaped space and leave its rest without the flag.
 def _recorded_words(words: Sequence[str]) -> str:
+    whole = _mask_split_quotes(words)
+    # why: the flag values are found before the text form strips a word, which would turn the value ` -x` into a flag.
+    flag_swept = redact_command_args(whole)
+    texts = [
+        swept if swept == REDACTION_MARKER else recorded_command(word)
+        for word, swept in zip(whole, flag_swept, strict=True)
+    ]
     recorded: list[str] = []
-    for word in redact_command_args([recorded_command(word) for word in words]):
+    for word in redact_command_args(texts):
         before = " ".join(recorded[-2:])
         recorded.append(REDACTION_MARKER if _holds_value_of(before, word) else word)
     return shlex.join(recorded)
 
 
+# why: a quoted value can open in one word and close in a later one, and each word alone shows no complete value.
+def _mask_split_quotes(words: Sequence[str]) -> list[str]:
+    masked = list(words)
+    for index in range(len(masked)):
+        for quote in "\"'":
+            head, opened, start = masked[index].rpartition(quote)
+            end = next((at for at in range(index + 1, len(masked)) if quote in masked[at]), None) if opened else None
+            if end is None:
+                continue
+            last, _, rest = masked[end].partition(quote)
+            value = " ".join([start, *masked[index + 1 : end], last])
+            before = " ".join([*masked[max(0, index - 2) : index], head])
+            if _opens_masked_value(before, quote, value):
+                masked[index] = f"{head}{quote}{REDACTION_MARKER}{quote}"
+                masked[index + 1 : end + 1] = [REDACTION_MARKER] * (end - index)
+                # why: text joined to the closing quote is still the value; what follows can hold the next key.
+                masked[end] += _VALUE_REST.sub("", rest, count=1)
+    return masked
+
+
+# why: a short stand-in with the same line break is probed, because the masking rules differ only in that and the
+# why: shared sweep shortens a long text.
+def _opens_masked_value(before: str, quote: str, value: str) -> bool:
+    gap = "\n" if "\n" in _LINE_CONTINUATION.sub("", value) else " "
+    probe = f"{quote}X{gap}X{quote}"
+    return not recorded_command(f"{before[-_PROBE_LENGTH:]}{probe}").endswith(probe)
+
+
 # why: a key can end one word and its value fill the next (`password:` then the value); the plain word also finds such a
-# why: key when the value itself starts with a quote, which the sweep does not read.
+# why: key when the value itself starts with a quote, which the sweep does not read. Only the text around the border is
+# why: probed, because the shared sweep shortens a long text, and that is no masked value.
 def _holds_value_of(before: str, word: str) -> bool:
-    probes = (f"{before} {word}", f"{before} x")
-    return bool(before) and any(redact_text(probe) != probe for probe in probes)
+    tail = before[-_PROBE_LENGTH:]
+    probes = (word[:_PROBE_LENGTH], "x")
+    return bool(before) and any(
+        not redact_text(f"{tail} {probe}").endswith(f" {redact_text(probe)}") for probe in probes
+    )
 
 
 tool_fields = merged_tool_fields

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shlex
 import string
 from collections.abc import Callable
 from pathlib import Path
@@ -91,12 +92,37 @@ def test_a_value_that_is_no_list_of_words_is_no_command(run: Runner, words: Any)
         (["--data", "a&token=", "{value} b"], "--data 'a&token=' '{mask}'"),
         (["password", ":", "{value}", "x"], "password : '{mask}' x"),
         (["password", "={value} b"], "password '{mask}'"),
+        (['API_KEY="{value}', '{value}"', "x"], "'API_KEY=\"{mask}\"' '{mask}' x"),
+        (["API_KEY='{value}", "{value}'", "x"], "'API_KEY='\"'\"'{mask}'\"'\"'' '{mask}' x"),
+        (['API_KEY="{value}', *["{value}"] * 3, '{value}"'], "'API_KEY=\"{mask}\"'" + " '{mask}'" * 4),
+        (['API_KEY="{value}', '"{value} password:', "x"], "'API_KEY=\"{mask}\"' '{mask} password:' '{mask}'"),
+        (["password:", '"{value}', '{value}"', "x"], "password: '{mask}' '{mask}' x"),
+        (["password", ':"{value}', '{value}"', "x"], "password ':\"{mask}\"' '{mask}' x"),
+        (['--token="{value}', '{value}"', "x"], "'--token={mask}' '{mask}' x"),
+        (["--token", '"{value}', '{value}"', "x"], "--token '{mask}' '{mask}' x"),
+        (["--token", " -{value}", "x"], "--token '{mask}' x"),
     ],
 )
 def test_a_value_that_spans_two_words_of_a_list_is_masked(words: list[str], expected: str) -> None:
     value = _random_text("spanning value")
     listed = [word.replace("{value}", value) for word in words]
     assert _commands(_codex_run(command=["curl", *listed])) == [[f"curl {expected.format(mask=REDACTION_MARKER)}"]]
+
+
+@pytest.mark.parametrize("words", [['say "a', 'b"'], ['API_KEY="', "x"], ['password: "a\nb', 'c"'], ["--token", "-v"]])
+def test_words_without_a_split_value_stay_readable(words: list[str]) -> None:
+    assert _commands(_codex_run(command=["echo", *words])) == [[shlex.join(["echo", *words])]]
+
+
+def test_a_very_long_script_of_a_list_is_judged_and_recorded_like_its_text() -> None:
+    value = _random_text("value beside a long script")
+    script = f"{FULL_SUITE}; echo {'a ' * 60_000}"
+    words = ["bash", "-lc", script, "password:", value]
+    ((command,),) = _commands(_codex_run(command=words))
+    assert command.startswith(f"bash -lc '{FULL_SUITE}; echo a a")
+    assert command.endswith(f"password: '{REDACTION_MARKER}'")
+    reason = scoped_refusal(_codex_run(command=words))
+    assert reason is not None and reason.startswith(f"{REFUSAL}: ")
 
 
 @pytest.mark.parametrize("rest", ["\\ tail", '\\"tail', "\\'tail"])

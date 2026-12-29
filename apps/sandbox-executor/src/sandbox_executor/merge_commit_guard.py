@@ -272,7 +272,7 @@ def push_refusal(repo_dir: str, branch: str, source: str) -> str | None:
     if record is None:
         return None
     judged = _answer(git, ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"]) or _answer(
-        git, ["rev-parse", "--verify", "--quiet", source]
+        git, ["rev-parse", "--verify", "--quiet", "--end-of-options", source]
     )
     if judged in (record.head, record.merged_tip) or (
         judged is not None and _is_merge_of(git, judged, record.head, record.merged_tip)

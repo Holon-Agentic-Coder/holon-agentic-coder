@@ -53,11 +53,6 @@ def parse_collection(lines: Iterable[str]) -> tuple[list[str], int, bool]:
     return sorted(test_files), item_count, collection_error
 
 
-def collected_test_files(lines: Iterable[str]) -> list[str]:
-    test_files, _, _ = parse_collection(lines)
-    return test_files
-
-
 def files_in_shard(files: Sequence[str], shard: int, shards: int) -> list[str]:
     if not 1 <= shard <= shards:
         raise ValueError(f"shard must be between 1 and {shards}, got {shard}")

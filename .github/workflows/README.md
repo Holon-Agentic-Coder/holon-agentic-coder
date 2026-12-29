@@ -195,7 +195,8 @@ Otherwise it says "skip" (`main-push-tested-tree`) only when all of the followin
   ancestor). The detail of the decision line says which of the two it was. While that job is still queued or in
   progress, the gate polls it every 30 s for up to 900 s (the head job's own runtime) and decides on its settled result;
   the detail then names the seconds waited. A missing head run never waits. The bound applies to each decision: the
-  macOS gate job decides its two shards in sequence, so together they can wait up to 1800 s.
+  macOS gate job of `test-unit.yml` makes three decisions in sequence, one for the ubuntu shards and one for each macOS
+  shard, so together they can wait up to 2700 s. The ubuntu unit shards start only after the whole gate job.
 - For an ubuntu shard this evidence is the whole matrix of the head's run: all three shards are real successes and their
   roll-up job is green, or all three were skipped and the next rule decides. A missing or red shard, a mixed matrix or a
   red roll-up runs the shard in full.

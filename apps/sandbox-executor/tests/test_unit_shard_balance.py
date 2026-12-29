@@ -10,10 +10,10 @@ from pathlib import Path
 
 from scripts.ci_timing_shards import UBUNTU_SHARDS
 from scripts.unit_test_shard import (
-    collected_test_files,
     files_in_shard,
     load_timings,
     main,
+    parse_collection,
     shard_of,
     weighted_files_in_shard,
 )
@@ -99,7 +99,7 @@ def _printed_shard(collection: str, shard: int) -> list[str]:
 
 def test_the_collected_unit_suite_is_split_into_shards_without_a_gap_or_an_overlap() -> None:
     collection = _collected_unit_suite()
-    files = collected_test_files(collection.splitlines())
+    files, _, _ = parse_collection(collection.splitlines())
     numbers = range(1, UBUNTU_SHARDS + 1)
     shards = [_printed_shard(collection, shard) for shard in numbers]
 

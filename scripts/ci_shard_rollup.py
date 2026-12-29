@@ -145,7 +145,7 @@ def build_summary(args: argparse.Namespace) -> ShardSummary:
         failures=failures,
         errors=errors,
         skipped_tests=skipped_tests,
-        collection_error=bool(args.collection_error or collection_err or files_err or junit_err),
+        collection_error=collection_err or files_err or junit_err,
     )
 
 
@@ -260,7 +260,6 @@ def build_parser() -> argparse.ArgumentParser:
     write_parser.add_argument("--collection", default="")
     write_parser.add_argument("--files", default="")
     write_parser.add_argument("--junit", default="")
-    write_parser.add_argument("--collection-error", action="store_true")
 
     verify_parser = subparsers.add_parser("verify")
     verify_parser.add_argument("--require-executed", action="store_true")

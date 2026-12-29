@@ -11,7 +11,6 @@ import pytest
 
 from scripts.ci_timing_shards import UBUNTU_SHARDS
 from scripts.unit_test_shard import (
-    collected_test_files,
     files_in_shard,
     load_timings,
     main,
@@ -121,7 +120,7 @@ def test_collection_parser_keeps_unique_files_only() -> None:
         "9531/9552 tests collected (21 deselected) in 19.01s",
     ]
 
-    assert collected_test_files(lines) == ["a/test_x.py", "b/test_y.py"]
+    assert parse_collection(lines) == (["a/test_x.py", "b/test_y.py"], 3, False)
 
 
 def test_main_refuses_an_empty_collection() -> None:

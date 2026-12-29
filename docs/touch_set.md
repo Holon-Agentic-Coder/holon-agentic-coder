@@ -297,6 +297,33 @@ commit has left behind is dropped. A record written before the `kind` mark exist
   `required_files` or `scope_expansion` keeps the requested or checkpointed resume stage, so a flow halted in Stage 4
   resumes in Stage 4 with the same intent id, plan and execution; any other amendment rewinds to planning. A failed
   commit or push of the amendment row refuses the resume before any stage runs and names the cause.
+- When `--amend-intent` adds a file to `scope` and keeps the plan branch (both in a flow that was never split and in the
+  parent plan of a split flow, also when no sub-intent planned or widened the file), the plan touch set takes it over so
+  Stage 5 accepts it. Before the amendment row is committed, the widened touch set is admitted under `admission_lock`
+  with `decide_admission` (without `record_admission`, so the checkpoint is not written) using the current command's
+  `--dry-run` and `--allow-overlap` switches rather than stored checkpoint flags, with its `--supersedes` numbers added
+  to the checkpointed ones and without the files the same amendment gives up, and recorded in the host widening store
+  (`~/.holon/flow-trust`). Files also named in `out_of_scope` or `reserved`, `holon-config/hygiene/module_budgets.json`
+  without `module_budget_change`, whole-tree ratchet or gate files (read from the target branch after a fetch of origin,
+  which a dry run skips; a failed fetch ends the command non-zero), directory entries (also when written without the
+  trailing slash) and glob patterns are never taken over and each is named with its reason in command output; an
+  unreadable ratchet list ends the command non-zero. A refused admission (naming the file and holder), an unwritable
+  host record or a failed amendment row commit, also of the row of a sub-intent, rolls back any host widening, leaves
+  the checkpoint unchanged and leaves the file refused by Stage 5; the same command run again reuses a row that was
+  already pushed. A later `--amend-intent` that removes the file from `scope` or names it in `out_of_scope` or
+  `reserved` withdraws only the `"amendment"`-origin host entry so Stage 5 refuses it again, also when the amendment
+  that added the file failed before its checkpoint was saved and the intent file is back at the checkpointed scope, or a
+  retry no longer lets the file be taken over (for example without `module_budget_change`), while entries from the plan
+  itself, review or execution widenings, legacy host records and `flow/stages/parent_takeover.py` stay admitted. The
+  plan row an execution widening writes leaves out a file that only an amendment holds, so the row cannot keep the file
+  admitted after its removal. A review widening likewise does not carry over a removed file that an earlier correction
+  row lists, unless the plan or another widening holds it. When a removal fails before its checkpoint is saved, Stage 5
+  refuses the file until the next `--amend-intent`: one that keeps the file in `scope`, also with the intent file back
+  at the checkpointed scope, admits it and takes it over again, or names it with the reason. Not covered: an amendment
+  that only lifts an exclusion or adds `module_budget_change` for a file already in `scope` (Stage 5 keeps refusing such
+  a file, also after later amendments that keep it in `scope`, until one amendment removes it from `scope` and a later
+  one adds it again), and an amendment that plans anew on a new plan branch. A `--dry-run` writes no host record, ledger
+  row or checkpoint.
 - A new intent for a work item that already has an unfinished intent sharing a scope path is refused in Stage 1. The
   refusal leads with the supported path, amending the intent and resuming the unfinished flow from its checkpoint with
   `--amend-intent`, states that a fresh intent for unfinished work is refused, and names the unfinished intent. A
@@ -334,9 +361,10 @@ branch that cannot be fast-forwarded to the pushed row refuses it after the push
 no second row. The original row is never rewritten. The row carries `ledger_revision`, the newest revision of the
 intent's rows on that branch plus one (so at least `2`), because readers of the merged ledger identify an intent row by
 `branch`, `ledger_revision` and `entry_type` and would drop a second row that only repeats the `branch`. It carries a
-`scope_widening` entry (`stage: "amendment"`) for each path the amendment adds to `scope` or removes from `out_of_scope`
-or `reserved`. A retry skips a branch whose newest row for the intent already equals the amendment apart from
-`amended_at`, `created_at` and `ledger_revision`. The last matching row wins for the planner (`load_intent_data`) and
+`scope_widening` entry (`stage: "amendment"`) for each path the amendment adds to `scope`, removes from `out_of_scope`
+or `reserved`, or takes over again after a removal whose checkpoint was not saved. A retry skips a branch whose newest
+row for the intent already equals the amendment apart from `amended_at`, `created_at`, `ledger_revision` and the
+`scope_widening` entries of paths taken over again. The last matching row wins for the planner (`load_intent_data`) and
 for the plan stage's check of the intent scope against the recorded row, so both read the amended scope. Known limit:
 the executor container (`sandbox_executor/entrypoint/execution_args.py`) reads the first matching intent row, so it
 keeps the original row after an amendment; it uses that row for the execution prompt, the target branch and the

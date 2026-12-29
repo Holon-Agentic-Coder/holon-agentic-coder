@@ -332,6 +332,24 @@ def test_the_unmet_line_keeps_its_words_in_front_of_the_count() -> None:
     assert in_the_loop == f"{unmet_named}; handing them to the resolver.{TWO_OF_THREE}"
 
 
+OPEN_FOR_A_PERSON = (LISTED[0], "open for a person: a live run")
+OPEN_WORDS = f"1 left open for a person: {OPEN_FOR_A_PERSON[0]} ({OPEN_FOR_A_PERSON[1]})"
+
+
+@pytest.mark.parametrize(
+    ("unmet", "words"),
+    [
+        ([OPEN_FOR_A_PERSON], f"[Review Loop] Acceptance check: {OPEN_WORDS}"),
+        ([OPEN_FOR_A_PERSON, NOT_SHOWN], f"{UNMET_WORDS}: {NOT_SHOWN[0]} ({NOT_SHOWN[1]}). {OPEN_WORDS}"),
+    ],
+    ids=["only-open", "mixed"],
+)
+def test_the_result_line_names_what_waits_for_a_person_apart_from_what_code_can_meet(unmet: Any, words: str) -> None:
+    record = _counted(LISTED[:2], WITH_A_TRAILING_NOTE, unmet=unmet)
+
+    assert _result_line(record, unmet, HEAD) == f"{words}.{TWO_OF_THREE}"
+
+
 KEPT_BEFORE_THE_COUNT = {
     "no-key": _judged(LISTED),
     "list-is-a-text": {**_judged(LISTED), _UNASKED_CRITERIA_KEY: THIRD_NAMED},

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.bounded_retry import MAX_ATTEMPTS, RETRY_WAITS_SECONDS, BoundedRetry, FailedAttempt
+from sandbox_executor.configuration_read_retry import the_caller_tries_again
 from sandbox_executor.git import run_git
 from sandbox_executor.plan_paths import bare_branch, plan_branch_of, split_plan_branch
 from sandbox_executor.ref_names import calibration_branch, to_branch_ref
@@ -296,7 +297,8 @@ def prepare_reviewer_copy(
         with cfg.copy_lock if cfg.copy_lock is not None else contextlib.nullcontext():
             if started is None:
                 started = time.monotonic()
-            ref_count = _create_copy_once(source, request, tree, cfg.timeout_seconds, cfg.git)
+            with the_caller_tries_again():
+                ref_count = _create_copy_once(source, request, tree, cfg.timeout_seconds, cfg.git)
         elapsed = round(time.monotonic() - started, 3)
         logger.info(
             "Prepared reviewer copy in %.3fs (%d refs, attempt %d/%d).", elapsed, ref_count, attempt, max_attempts

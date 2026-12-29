@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 from dataclasses import dataclass
 
@@ -13,7 +14,15 @@ from sandbox_executor.flow.stages.targeted_codemod import _codemod_test_note
 from sandbox_executor.git import GitCommandError, run_git
 from sandbox_executor.ledger.index_merge import is_ledger_path, resolve_ledger_conflicts, unmerged_paths
 from sandbox_executor.ledger.reconcile import ConflictResolutionError
+from sandbox_executor.merge_commit_guard import (
+    MergeGuardError,
+    record_merge,
+    settle_leftover_merge,
+    start_merge,
+    verify_merge_commit,
+)
 from sandbox_executor.plan_ev_sync import restore_files
+from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import execution_id_of
 
 _CODEMOD_IDENTITY = {
@@ -54,7 +63,12 @@ def _check_out_continued_branch(repo_dir: str, branch: str, original_branch: str
         return
     run_git(["checkout", "-q", branch], cwd=repo_dir)
     try:
+        # why: a stray commit without a parent never fast-forwards, so it is put back before origin is merged
+        settle_leftover_merge(functools.partial(run_git, cwd=repo_dir, check=False))
         run_git(["merge", "-q", "--ff-only", origin_ref], cwd=repo_dir)
+    except MergeGuardError as exc:
+        _run_rollback(repo_dir, [["checkout", "-q", original_branch]])
+        raise ValueError(str(exc)) from exc
     except GitCommandError:
         # why: a local branch that diverged from origin is never overwritten; the caller reports the refusal
         run_git(["checkout", "-q", original_branch], cwd=repo_dir)
@@ -74,26 +88,42 @@ def _reconcile_ledger_conflicts(repo_dir: str, env: dict[str, str]) -> str | Non
     return None
 
 
-def _merge_plan_tip(repo_dir: str, branch: str, plan_tip: str, original_branch: str) -> None:
-    merge = ["merge", "-q", "--no-edit", "-m", f"Merge the revised plan into '{branch}'", plan_tip]
+def _plan_merge_failure(repo_dir: str, branch: str, plan_tip: str) -> str | None:
     env = {**os.environ, **_CODEMOD_IDENTITY}
+    git = functools.partial(run_git, cwd=repo_dir, check=False, env=env)
+    # why: a continued run must not start on a branch that an earlier run left wrong
+    settle_leftover_merge(git)
+    # why: a plan tip the branch already holds gives no merge commit to judge
+    if git(["merge-base", "--is-ancestor", plan_tip, "HEAD"]).returncode == 0:
+        return None
+    record = record_merge(git, plan_tip)
+    merge = ["merge", "-q", "--no-edit", "-m", f"Merge the revised plan into '{branch}'", plan_tip]
+    start = start_merge(git, record, merge)
+    refusal = None
+    if start.in_progress:
+        try:
+            # why: like the agent executor, ledger-only conflicts are reconciled and only other paths stop the run
+            refusal = _reconcile_ledger_conflicts(repo_dir, env)
+        except GitCommandError as exc:
+            refusal = redact_agent_secrets(exc.stderr.strip())
+    ending = verify_merge_commit(git, record)
+    if ending.landed:
+        return None
+    closing = "The merge was aborted and the branch is unchanged." if ending.unchanged else ending.message
+    git_text = "; ".join(text for text in (refusal, start.git_text) if text)
+    return f"{git_text} {closing}" if git_text else closing
+
+
+def _merge_plan_tip(repo_dir: str, branch: str, plan_tip: str, original_branch: str) -> None:
     try:
-        run_git(merge, cwd=repo_dir, env=env)
+        failure = _plan_merge_failure(repo_dir, branch, plan_tip)
+    except MergeGuardError as exc:
+        _run_rollback(repo_dir, [["checkout", "-q", original_branch]])
+        raise ValueError(str(exc)) from exc
+    if failure is None:
         return
-    except GitCommandError as exc:
-        merge_error = exc.stderr.strip()
-    try:
-        # why: like the agent executor, ledger-only conflicts are reconciled and only other paths stop the run
-        refusal = _reconcile_ledger_conflicts(repo_dir, env)
-    except GitCommandError as exc:
-        refusal = exc.stderr.strip()
-    if refusal is None:
-        return
-    _run_rollback(repo_dir, [["merge", "--abort"], ["checkout", "-q", original_branch]])
-    raise ValueError(
-        f"the revised plan does not merge into the existing execution branch '{branch}': {refusal or merge_error} "
-        "The merge was aborted and the branch is unchanged."
-    )
+    _run_rollback(repo_dir, [["checkout", "-q", original_branch]])
+    raise ValueError(f"the revised plan does not merge into the existing execution branch '{branch}': {failure}")
 
 
 def _check_out_execution_branch(repo_dir: str, target: _ExecutionTarget, original_branch: str) -> str:

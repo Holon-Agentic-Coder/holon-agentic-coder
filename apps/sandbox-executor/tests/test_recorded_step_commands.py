@@ -259,6 +259,27 @@ def test_a_word_that_ends_in_a_key_name_claims_no_word_the_scoped_check_reads(
     assert (scoped_refusal(event) is not None) is refused
 
 
+@pytest.mark.parametrize("setting", ["SUDO_PROMPT=Enter password:", "PYTHONPATH=/work/src/auth:", "X=auth:"])
+@pytest.mark.parametrize(
+    ("run", "refused"),
+    [
+        (FULL_SUITE, True),
+        ("make test", True),
+        ("python -m pytest", True),
+        (f"sudo {FULL_SUITE}", True),
+        (f"A=1 {FULL_SUITE}", True),
+        (TARGETED, False),
+    ],
+)
+def test_a_setting_that_ends_in_a_colon_key_claims_no_word_up_to_the_program(
+    setting: str, run: str, refused: bool
+) -> None:
+    words = ["env", setting, *run.split()]
+    event = _codex_run(command=words)
+    assert _commands(event) == [[shlex.join(words)]]
+    assert (scoped_refusal(event) is not None) is refused
+
+
 @pytest.mark.parametrize("run", [["env", "AUTH_KIND=bearer", *FULL_SUITE.split()], ["make", "-C", "bearer", "test"]])
 def test_a_header_value_beside_a_suite_run_is_still_masked_in_a_list(run: list[str]) -> None:
     value = _random_text("header value beside a run")

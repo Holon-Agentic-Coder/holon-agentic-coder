@@ -33,15 +33,11 @@ def intent_acceptance_criteria(intent_data: Mapping[str, Any]) -> tuple[str, ...
     return tuple(listed)
 
 
-def _on_one_line(text: str) -> str:
-    return " ".join(text.split())
-
-
 def numbered_criteria_section(intent_data: Mapping[str, Any]) -> str:
     criteria = intent_acceptance_criteria(intent_data)
     if not criteria:
         return ""
-    numbered = "\n".join(f"{number}. {_on_one_line(text)}" for number, text in enumerate(criteria, start=1))
+    numbered = "\n".join(f"{number}. {' '.join(text.split())}" for number, text in enumerate(criteria, start=1))
     return f"\n\n{_SECTION_HEADING}\n\n{numbered}\n\n{_DELIVERS_REQUEST}\n"
 
 
@@ -57,7 +53,7 @@ def _detail_blocks(detail_lines: Sequence[str]) -> list[list[str]]:
 
 
 def _entries_of_delivers_bullet(block: Sequence[str]) -> list[str] | None:
-    bullet = _NESTED_BULLET_RE.match(_on_one_line(" ".join(block)))
+    bullet = _NESTED_BULLET_RE.match(" ".join(block).strip())
     label = _DELIVERS_LABEL_RE.match(bullet.group("text")) if bullet else None
     if label is None:
         return None
@@ -71,13 +67,9 @@ def _description_showing_texts(first_line: str, blocks: Sequence[Sequence[str]],
         if _entries_of_delivers_bullet(block) is None:
             lines.extend(block)
         elif not texts_shown:
-            lines.append(f"- Delivers: {_OWNED_TEXT_SEPARATOR.join(_on_one_line(text) for text in owned)}")
+            lines.append(f"- Delivers: {_OWNED_TEXT_SEPARATOR.join(' '.join(text.split()) for text in owned)}")
             texts_shown = True
     return "\n".join(lines)
-
-
-def _item_name(item: Mapping[str, Any]) -> str:
-    return str(item.get("slug") or item.get("goal") or "")
 
 
 def _resolved_item(item: Mapping[str, Any], criterion_by_number: Mapping[str, str]) -> tuple[dict[str, Any], list[str]]:
@@ -89,7 +81,7 @@ def _resolved_item(item: Mapping[str, Any], criterion_by_number: Mapping[str, st
     owned = list(
         dict.fromkeys(criterion_by_number[number] for _entry, number in numbers if number in criterion_by_number)
     )
-    name = _item_name(item)
+    name = str(item.get("slug") or item.get("goal") or "")
     warnings = [
         f"sub-intent '{name}': the Delivers entry {entry!r} is not one number from 1 to {len(criterion_by_number)} "
         "and owns no criterion"

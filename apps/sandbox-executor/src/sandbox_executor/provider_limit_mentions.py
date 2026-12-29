@@ -128,6 +128,15 @@ _WORD_ABOUT_CODE_PATTERN = (
     r"(?:(?:un)?(?:caught|checked|covered|handled|tested|used)|discarded|dropped|hidden|ignored|leaked|logged|lost"
     r"|masked|missing|overwritten|skipped|swallowed|thrown|wrong)\b"
 )
+# why: a provider returns a status code, so these are the verbs and predicates that only source code can have.
+_VERB_OF_SOURCE_CODE_PATTERN = (
+    rf"(?:{_VERB_ABOUT_CODE_PATTERN}|assume|call|catch|depend|expect|fail|handle|lack|look|miss|need|raise|run|sleep"
+    r"|throw|use|wait|work)"
+)
+_STATE_OF_SOURCE_CODE_PATTERN = (
+    r"(?:broken|brittle|buggy|dead|duplicated|executed|flaky|fragile|incomplete|incorrect|obsolete|redundant|run"
+    r"|unreachable|(?:[\w-]+\s+){1,3}?(?:bugs?|callers?|coverage|defects?|tests?|typos?))"
+)
 _ANY_THIRD_PERSON_VERB_PATTERN = (
     r"(?!(?:as|its|his|this|perhaps|sometimes|details|hours|minutes|seconds|days|times|requests|tokens|models|attempts"
     r"|limits)\b)[a-z]+(?<![su])s"
@@ -142,9 +151,7 @@ _MONTH_PATTERN = (
     r"|nov(?:ember)?|dec(?:ember)?)\b"
 )
 _DATE_PATTERN = rf"(?:\d{{4}}-\d\d-\d\d(?!\d)|{_MONTH_PATTERN}\.?\s+\d|\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH_PATTERN})"
-_PERIOD_PATTERN = (
-    r"(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|weeks?|months?|years?)\b"
-)
+_PERIOD_PATTERN = r"(?:ms|[smhd]|(?:(?:milli)?second|sec|min(?:ute)?|hr|hour|day|week|month|year)s?)\b"
 _CLOCK_OR_DATE_PATTERN = (
     rf"(?:\d[\d:.,]*\s*(?:{_PERIOD_PATTERN}|(?:[ap]\.?m|utc|gmt|today|tomorrow|tonight|o['\u2019]?clock)\b)"
     rf"|\d{{1,2}}:\d\d|{_DATE_PATTERN}|{_SHORT_WEEKDAY_PATTERN}"
@@ -152,42 +159,67 @@ _CLOCK_OR_DATE_PATTERN = (
     rf"|(?:the\s+)?next\s+(?:\d|{_PERIOD_PATTERN}|(?:reset|window|morning|{_WEEKDAY_PATTERN})\b))"
 )
 _STATED_TIME_PATTERN = (
-    rf"(?:{_CLOCK_OR_DATE_PATTERN}"
-    rf"|\d[\d:.,]*(?:{_END_OF_STATEMENT_PATTERN}|\s*(?:x|times|percent|per|requests?|tokens?)\b)"
+    rf"(?:{_CLOCK_OR_DATE_PATTERN}|\d[\d:.,]*(?:{_END_OF_STATEMENT_PATTERN}|\s*(?:x|times|percent|per|requests?|tokens?)\b)"
     rf"|(?:the\s+)?end(?:\s+of\b|{_END_OF_STATEMENT_PATTERN}))"
 )
 _APPROXIMATION_PATTERN = r"(?:(?:about|almost|another|around|at\s+least|at\s+most|nearly|roughly|up\s+to)\s+)?"
+_TIME_WORD_PATTERN = r"(?:after|at(?!\s+(?:least|most)\b)|before|by|each|every|for|in|on|till|through|until|within)"
 _WHEN_PATTERN = (
-    r"(?:(?:after|at|before|by|for|in|on|till|until|within)\s+)?"
-    rf"{_APPROXIMATION_PATTERN}(?:{_CLOCK_OR_DATE_PATTERN}"
-    rf"|a\s+few\s+{_PERIOD_PATTERN}|an?\s+(?:minute|hour|day|week|month)\b)"
+    rf"(?:(?:{_TIME_WORD_PATTERN}\s+|(?!(?:its|our|that|the|this)\s))(?:(?!{_TIME_WORD_PATTERN}\b)[a-z]+\s+){{0,5}}?"
+    rf"(?:{_CLOCK_OR_DATE_PATTERN}|{_PERIOD_PATTERN}|(?:cycle|morning|night|notice|period|window)\b)"
+    rf"|(?:at|by|till|until)\s+(?:(?:about|around)\s+)?\d{{1,2}}{_END_OF_STATEMENT_PATTERN})"
+)
+# why: a provider names no file, helper or test of ours, so a time or an event beside one is about our code.
+_BESIDE_OUR_CODE_PATTERN = (
+    rf"(?:[\w:]+\s+){{0,8}}?(?:{_WORD_ABOUT_CODE_PATTERN}|(?:after|at|by|during|from|in|inside|on|when|while|within)\s+"
+    r"(?:(?!(?:and|at|before|for|if|in|on|or|please|so|to|try|until|when|your)\b)[a-z]+\s+){0,3}?"
+    r"(?:[\w/.-]*\w(?:\(\)|\.(?:go|java|js|py|rb|rs|sh|tsx?)\b)"
+    r"|(?:caller|client|code|fake|function|handler|helper|job|loop|method|mock|module|poller|restart|runner|script"
+    r"|startup|stub|suite|test|worker|wrapper)s?\b"
+    r"|(?:each|every|a\s+(?:failed|new|successful))\s+(?:attempt|call|failure|request|retry|run|success)\b))"
 )
 # why: a verb is part of the sentence only in running text: a capital opens an instruction, a colon makes a label of
 # why: the word, and behind a noun that messages use too, a value or a time is what the message states.
 _IN_RUNNING_TEXT_PATTERN = r"(?-i:(?=[a-z]))"
 _VERB_END_PATTERN = r"(?![\w'\u2019-]|\s*[:=])"
-_NO_RESET_PATTERN = (
-    rf"(?!(?:resets?|expires?|lasts?)(?:{_END_OF_STATEMENT_PATTERN}|\s+(?:(?:again|at|in|on|after|until|within|every"
-    rf"|soon|daily|hourly|weekly|monthly)\b|{_STATED_TIME_PATTERN})))"
+_RESET_CONTINUATION_PATTERN = (
+    rf"(?:{_END_OF_STATEMENT_PATTERN}|\s+(?:(?:again|at|in|on|after|until|within|every|automatically|soon|shortly|daily"
+    rf"|hourly|weekly|monthly)\b|{_STATED_TIME_PATTERN}))"
 )
+_NO_RESET_PATTERN = rf"(?!(?!{_BESIDE_OUR_CODE_PATTERN})(?:resets?|expires?|lasts?){_RESET_CONTINUATION_PATTERN})"
 _NO_STATED_VALUE_PATTERN = (
     r"(?!(?:is|are|was|were)\s+(?:\d[\w.,-]*(?=\s*(?:$|[^\w\s]))|[a-z\d]+_\w))"
-    rf"(?!ends?\s+{_WHEN_PATTERN})"
-    rf"(?![a-z]+\s+(?:(?:per|until)\b|(?:(?:at|in|on|after|for|within)\s+){_STATED_TIME_PATTERN}"
-    rf"|\d[\d:.,]*\s*(?:{_PERIOD_PATTERN}|(?:[ap]\.?m|per)\b)))"
+    rf"(?!(?!{_BESIDE_OUR_CODE_PATTERN})(?:ends?\s+{_WHEN_PATTERN}"
+    rf"|[a-z]+\s+(?:(?:per|until)\b|(?:(?:at|in|on|after|for|within)\s+){_STATED_TIME_PATTERN}"
+    rf"|\d[\d:.,]*\s*(?:{_PERIOD_PATTERN}|(?:[ap]\.?m|per)\b))))"
+)
+_COURSE_ADVERBS_PATTERN = r"(?:\s+(?:be|been|being|just|now|still|[a-z]+ly)){0,3}"
+_COURSE_AUXILIARY_PATTERN = (
+    rf"(?:{_SINGULAR_AUXILIARY_PATTERN}|{_PLURAL_AUXILIARY_PATTERN}|stays?|remains?)"
+    rf"(?:\s+not(?=(?:\s+[a-z]+){{1,5}}\s+(?:before|until)\b))?{_COURSE_ADVERBS_PATTERN}"
+)
+_SCHEDULED_PATTERN = r"\s+(?:about|due|expected|going|scheduled|set|supposed)\s+to"
+_VALIDITY_PATTERN = (
+    rf"(?:\s+(?:remain|stay))?{_COURSE_ADVERBS_PATTERN}\s+(?:active|enforced|imposed|valid|in\s+(?:effect|force|place))"
+)
+_PROVIDER_PATTERN = (
+    r"(?:account|anthropic|api|backend|claude|codex|endpoint|gateway|gemini|github|google|model|openai|org(?:anization)?"
+    r"|provider|request|server|service|upstream)"
 )
 # why: behind an auxiliary these say when the limit ends or that it has struck, which a message states about itself.
 _NO_STATED_COURSE_PATTERN = (
-    rf"(?!(?:will|wo)(?:n['\u2019]?t)?\s+(?:reset|expire|last|end|be\s+lifted)"
-    rf"(?:{_END_OF_STATEMENT_PATTERN}"
-    rf"|\s+(?:(?:again|automatically|soon|daily|hourly|weekly|monthly)\b|{_WHEN_PATTERN})))"
-    rf"(?!(?:{_SINGULAR_AUXILIARY_PATTERN}|{_PLURAL_AUXILIARY_PATTERN}|stays?|remains?)"
-    r"(?:\s+not(?=(?:\s+[a-z]+){1,3}\s+(?:before|until)\b))?"
-    r"(?:\s+(?:be|been|being|currently|now|still|[a-z]+ly)){0,3}\s+"
-    rf"(?:(?!{_WORD_ABOUT_CODE_PATTERN})(?:in\s+(?:effect|force|place)|[a-z]+)\s+{_WHEN_PATTERN}"
-    rf"|(?:active|in\s+(?:effect|force|place)){_END_OF_STATEMENT_PATTERN}))"
-    r"(?!(?:is|are|was|were|has|have|had)(?:\s+(?:be|been|being|just|now|[a-z]+ly)){0,3}\s+(?:occurred\b"
-    rf"|received(?:{_END_OF_STATEMENT_PATTERN}|\s+(?:after|at|during|from|on|when|while)\b)))"
+    rf"(?!(?!{_BESIDE_OUR_CODE_PATTERN})(?:"
+    rf"(?:(?:will|wo){_NEGATION_PATTERN}|{_COURSE_AUXILIARY_PATTERN}{_SCHEDULED_PATTERN}){_COURSE_ADVERBS_PATTERN}\s+"
+    rf"(?:(?:reset|expire){_RESET_CONTINUATION_PATTERN}|(?:last|end|lifted)(?:{_END_OF_STATEMENT_PATTERN}"
+    r"|\s+(?:again|automatically|shortly|soon)\b))"
+    rf"|{_COURSE_AUXILIARY_PATTERN}(?:{_SCHEDULED_PATTERN}{_COURSE_ADVERBS_PATTERN})?\s+(?:allowed|available|blocked"
+    r"|cleared|continue|end|expire|extended|last|lifted|paused|persist|possible|released|remain|renewed|reset|stay"
+    rf"|suspended)\s+{_WHEN_PATTERN}"
+    rf"|{_COURSE_AUXILIARY_PATTERN}{_VALIDITY_PATTERN}\s+(?:{_WHEN_PATTERN}|and\s+(?:will\s+)?(?:end|expire|reset)s?\b)"
+    rf"|(?:(?<=block\s)|(?<=blocks\s)){_COURSE_AUXILIARY_PATTERN}{_VALIDITY_PATTERN}{_END_OF_STATEMENT_PATTERN}"
+    rf"|(?:is|are|was|were|has|have|had){_COURSE_ADVERBS_PATTERN}\s+(?:occurred|received)(?:{_END_OF_STATEMENT_PATTERN}"
+    rf"|\s+(?:again\b|{_WHEN_PATTERN}|(?:after|at|during|for|from|in|on|when|while)\s+(?:[a-z]+ing\s+)?"
+    rf"(?:(?:{_DETERMINER_PATTERN}|your)\s+)?(?:{_PROVIDER_PATTERN}\s+)?{_PROVIDER_PATTERN}s?\b))))"
 )
 _STATES_NOTHING_PATTERN = _NO_STATED_VALUE_PATTERN + _NO_STATED_COURSE_PATTERN
 _OUTCOME_OF_A_LIMIT_PATTERN = (
@@ -200,7 +232,7 @@ _OUTCOME_OF_A_LIMIT_PATTERN = (
 def _with_its_verb(noun: str, auxiliary: str, verb: str, verb_behind_a_place: str) -> str:
     return (
         rf"{noun}(?:{_PLACE_PATTERN}{_ADVERB_PATTERN}{_IN_RUNNING_TEXT_PATTERN}(?:{auxiliary}|{verb_behind_a_place})"
-        rf"|{_ADVERB_PATTERN}{_IN_RUNNING_TEXT_PATTERN}(?:{auxiliary}|{verb})){_VERB_END_PATTERN}"
+        rf"|{_ADVERB_PATTERN}{_IN_RUNNING_TEXT_PATTERN}(?:{auxiliary}|{_NO_RESET_PATTERN}{verb})){_VERB_END_PATTERN}"
     )
 
 
@@ -209,38 +241,34 @@ _CODE_AND_ITS_VERB_PATTERN = "|".join(
         _with_its_verb(
             _CODE_NOUN_PATTERN,
             _SINGULAR_AUXILIARY_PATTERN,
-            _NO_RESET_PATTERN + _ANY_THIRD_PERSON_VERB_PATTERN,
+            _ANY_THIRD_PERSON_VERB_PATTERN,
             rf"{_VERB_THAT_IS_NO_NOUN_PATTERN}e?s",
         ),
         _with_its_verb(
-            _PLURAL_CODE_NOUN_PATTERN,
-            _PLURAL_AUXILIARY_PATTERN,
-            _NO_RESET_PATTERN + _VERB_PATTERN,
-            _VERB_THAT_IS_NO_NOUN_PATTERN,
+            _PLURAL_CODE_NOUN_PATTERN, _PLURAL_AUXILIARY_PATTERN, _VERB_PATTERN, _VERB_THAT_IS_NO_NOUN_PATTERN
         ),
     )
 )
 _MESSAGE_AND_ITS_VERB_PATTERN = "|".join(
-    (
-        _with_its_verb(
-            _MESSAGE_NOUN_PATTERN,
-            rf"{_STATES_NOTHING_PATTERN}{_SINGULAR_AUXILIARY_PATTERN}{_OUTCOME_OF_A_LIMIT_PATTERN}",
-            rf"{_NO_RESET_PATTERN}{_STATES_NOTHING_PATTERN}{_VERB_PATTERN}e?s",
-            rf"{_STATES_NOTHING_PATTERN}{_VERB_THAT_IS_NO_NOUN_PATTERN}e?s",
-        ),
-        _with_its_verb(
-            _PLURAL_MESSAGE_NOUN_PATTERN,
-            rf"{_STATES_NOTHING_PATTERN}{_PLURAL_AUXILIARY_PATTERN}{_OUTCOME_OF_A_LIMIT_PATTERN}",
-            rf"{_NO_RESET_PATTERN}{_STATES_NOTHING_PATTERN}{_VERB_PATTERN}",
-            rf"{_STATES_NOTHING_PATTERN}{_VERB_THAT_IS_NO_NOUN_PATTERN}",
-        ),
+    _with_its_verb(
+        noun,
+        rf"{_STATES_NOTHING_PATTERN}{auxiliary}{_OUTCOME_OF_A_LIMIT_PATTERN}",
+        rf"{_STATES_NOTHING_PATTERN}{_VERB_PATTERN}{verb_ending}",
+        rf"{_STATES_NOTHING_PATTERN}{_VERB_THAT_IS_NO_NOUN_PATTERN}{verb_ending}",
+    )
+    for noun, auxiliary, verb_ending in (
+        (_MESSAGE_NOUN_PATTERN, _SINGULAR_AUXILIARY_PATTERN, "e?s"),
+        (_PLURAL_MESSAGE_NOUN_PATTERN, _PLURAL_AUXILIARY_PATTERN, ""),
     )
 )
+_VERB_OPENING_PATTERN = rf"(?:{_PLACE_PATTERN})??{_ADVERB_PATTERN}{_IN_RUNNING_TEXT_PATTERN}"
+_REPORTED_ADVERBS_PATTERN = r"(?:\s+(?:be|been|being|not|never|always|still|now|[a-z]+ly)){0,3}\s+"
 _REPORTED_AND_ITS_VERB_PATTERN = (
-    rf"{_REPORTED_NOUN_PATTERN}s?(?:{_PLACE_PATTERN})??{_ADVERB_PATTERN}{_IN_RUNNING_TEXT_PATTERN}(?:"
-    rf"(?:{_SINGULAR_AUXILIARY_PATTERN}|{_PLURAL_AUXILIARY_PATTERN})(?:\s+(?:be|been|being|not|[a-z]+ly)){{0,3}}"
-    rf"\s+{_WORD_ABOUT_CODE_PATTERN}|(?<=s\s){_VERB_ABOUT_CODE_PATTERN}{_VERB_END_PATTERN}"
-    rf"|{_VERB_ABOUT_CODE_PATTERN}e?s{_VERB_END_PATTERN})"
+    rf"{_REPORTED_NOUN_PATTERN}s?{_VERB_OPENING_PATTERN}(?:"
+    rf"(?:{_SINGULAR_AUXILIARY_PATTERN}|{_PLURAL_AUXILIARY_PATTERN}){_REPORTED_ADVERBS_PATTERN}{_WORD_ABOUT_CODE_PATTERN}"
+    rf"|(?:(?<=s\s){_VERB_ABOUT_CODE_PATTERN}|{_VERB_ABOUT_CODE_PATTERN}e?s){_VERB_END_PATTERN})"
+    rf"|code{_VERB_OPENING_PATTERN}(?:{_VERB_OF_SOURCE_CODE_PATTERN}e?s|{_SINGULAR_AUXILIARY_PATTERN}"
+    rf"{_REPORTED_ADVERBS_PATTERN}(?:{_VERB_OF_SOURCE_CODE_PATTERN}|{_STATE_OF_SOURCE_CODE_PATTERN})){_VERB_END_PATTERN}"
 )
 _NOUN_WITH_ITS_VERB_PATTERN = (
     rf"(?:\s+|[_-]){_LEADING_NOUNS_PATTERN}"

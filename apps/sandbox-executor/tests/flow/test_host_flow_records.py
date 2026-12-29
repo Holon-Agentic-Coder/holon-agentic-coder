@@ -713,22 +713,23 @@ def test_a_history_that_stays_cut_confirms_no_resolved_file(repo: Path, caplog: 
 
     _record_resolved_merge(str(repo), result)
 
-    assert _merge_record(str(repo), result.head_after).read() is None
+    assert _merge_record(str(repo), result.head_after).read() == (RESOLVED_TEST,)
     assert any(absent in line and "count as edits" in line for line in caplog.messages)
 
 
-def _unreadable(shallow: Path) -> None:
+def test_an_unreadable_shallow_file_does_not_end_the_check(repo: Path) -> None:
+    _plain_commit(repo)
+    shallow = repo / ".git" / "shallow"
     shallow.write_text("")
     shallow.chmod(0)
 
-
-def _longer_than_a_command_line(shallow: Path) -> None:
-    shallow.write_text("".join(f"{number:040x}\n" for number in range(1, 60_000)))
-
-
-@pytest.mark.parametrize("listing", [_unreadable, _longer_than_a_command_line])
-def test_a_shallow_file_that_is_no_help_does_not_end_the_check(repo: Path, listing: Callable[[Path], None]) -> None:
-    _plain_commit(repo)
-    listing(repo / ".git" / "shallow")
-
     assert _named_files(repo) == (False, (HIDDEN,))
+
+
+def test_a_shallow_file_longer_than_a_command_line_hides_no_parent(repo: Path) -> None:
+    parent = _git(repo, "rev-parse", "HEAD")
+    _plain_commit(repo)
+    head = _git(repo, "rev-parse", "HEAD")
+    (repo / ".git" / "shallow").write_text("".join(f"{number:040x}\n" for number in range(1, 60_000)))
+
+    assert _stored_parents(str(repo), head) == [parent]

@@ -202,8 +202,7 @@ def _stored_history(repo_dir: str) -> Generator[dict[str, str]]:
         return
     # why: git fails on the parents a shallow clone lacks, and a shallow entry would hide the present ones as well
     with tempfile.NamedTemporaryFile("w", encoding="utf-8") as grafts:
-        for commit, cut in cuts.items():
-            print(commit, *cut.present, file=grafts)
+        grafts.writelines(f"{' '.join([commit, *cut.present])}\n" for commit, cut in cuts.items())
         grafts.flush()
         yield {**_STORED_HISTORY, "GIT_GRAFT_FILE": grafts.name}
 
@@ -301,14 +300,23 @@ def _common_base(scratch: str, merge_bases: list[str]) -> tuple[str, set[str]] |
     return common, conflicted
 
 
+def _log_unrecorded(merge_commit: str, exc: Exception) -> None:
+    reason = str(exc) if isinstance(exc, (_HostRecordError, HostRemoteError)) else _cause(exc)
+    _logger.warning("The files resolved in merge commit %s count as edits: %s", merge_commit, reason)
+
+
 def _confirmed_conflicts(worktree: str, merge_commit: str, parents: list[str], resolved: set[str]) -> set[str]:
     if not resolved:
         return set()
-    _restore_cut_history(worktree, merge_commit, parents)
-    # why: the index of the worktree is agent-writable, so an unmerged entry in it does not prove a conflict
-    with _scratch_repository(worktree) as scratch:
-        # why: attributes of the target branch can cause or hide a conflict, and git before 2.41 cannot read them here
-        attempts = [_automatic_merge(scratch, parents, attributes_of) for attributes_of in (None, parents[1])]
+    try:
+        _restore_cut_history(worktree, merge_commit, parents)
+        # why: the index of the worktree is agent-writable, so an unmerged entry in it does not prove a conflict
+        with _scratch_repository(worktree) as scratch:
+            # why: attributes of the target can cause or hide a conflict, and git before 2.41 cannot read them here
+            attempts = [_automatic_merge(scratch, parents, attributes_of) for attributes_of in (None, parents[1])]
+    except (HostRemoteError, GitCommandError, OSError) as exc:
+        _log_unrecorded(merge_commit, exc)
+        return set()
     merges = [merged for merged in attempts if merged]
     confirmed = resolved & set().union(*(conflicted for _tree, conflicted in merges))
     if unconfirmed := sorted(resolved - confirmed):
@@ -329,6 +337,5 @@ def _record_resolved_merge(worktree: str, result: SyncResult) -> None:
         confirmed = _confirmed_conflicts(worktree, result.head_after, parents, resolved)
         if listed := sorted(confirmed | set(result.resolver_test_edits)):
             _merge_record(worktree, result.head_after).write(listed)
-    except (_HostRecordError, HostRemoteError, GitCommandError, OSError) as exc:
-        reason = str(exc) if isinstance(exc, (_HostRecordError, HostRemoteError)) else _cause(exc)
-        _logger.warning("The files resolved in merge commit %s count as edits: %s", result.head_after, reason)
+    except (_HostRecordError, GitCommandError, OSError) as exc:
+        _log_unrecorded(result.head_after, exc)

@@ -332,16 +332,20 @@ def test_an_unreadable_update_after_a_readable_command_is_refused_as_not_measure
     assert reason is not None and reason.startswith(UNMEASURED_REFUSAL)
 
 
-def test_a_key_name_that_is_a_token_reaches_neither_the_refusal_nor_the_turn_lines(
-    caplog: pytest.LogCaptureFixture,
+@RUNNERS
+@pytest.mark.parametrize(
+    ("prefix", "masked"), [("ghp_", REDACTION_MARKER), ("API_KEY=", f"API_KEY={REDACTION_MARKER}")]
+)
+def test_a_key_name_with_a_credential_reaches_neither_the_refusal_nor_the_turn_lines(
+    run: Runner, prefix: str, masked: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO, logger=logger.name)
-    token = f"ghp_{_random_text('refused key name')}"
-    event = _agy_run(**{token: "x"})
+    value = _random_text("refused key name")
+    event = run(**{f"{prefix}{value}": "x", "api_key": "x"})
     reason = scoped_refusal(event)
     log_scoped_turns("iter-1/reviewer-1", [TurnResult(0, tool_calls=recorded_calls(event))])
-    assert reason is not None and f"argument keys: {REDACTION_MARKER}" in reason
-    assert token not in f"{reason} {caplog.text}"
+    assert reason is not None and f"argument keys: {masked}, api_key" in reason
+    assert len(caplog.messages) == 2 and value not in f"{reason} {caplog.text}"
 
 
 def test_every_command_of_a_call_is_logged_and_any_suite_run_sets_the_label(caplog: pytest.LogCaptureFixture) -> None:

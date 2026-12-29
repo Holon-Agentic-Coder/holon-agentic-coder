@@ -47,23 +47,21 @@ from sandbox_executor.merge_commit_guard import (
 from tests import test_merge_commit_guard as guard_repos
 from tests.flow.helpers import _git
 from tests.flow.sync_boundary_repos import APP, BASE, CLEAN_TARGET_MOVE, CODE_BASE, FLOW_CODE, LEDGER, ledger_conflict
+from tests.flow.test_target_sync import _request
 from tests.flow_repo_templates import FlowCommit, FlowRepos, flow_history_copy
 from tests.ledger_conflict_repos import EXECUTIONS_FRAGMENT, FLOW_BRANCH, commit_on
 from tests.process_helpers import checked_git
 from tests.test_merge_commit_guard import (
     HEAD_QUESTION,
+    PARENTS,
     STRAY_HOOKS,
     Answer,
     SpyGit,
     answer_for,
-    has_open_merge,
-    head_of,
     install_hook,
     install_stray_commit_hook,
     loose_object,
-    parents_of,
     refs_under,
-    tip_of,
     write_stray_commit,
 )
 
@@ -79,6 +77,7 @@ ALL_REFS = ("for-each-ref", "--format=%(refname) %(objectname)")
 HOOK_REFUSAL = "the hook refuses the commit"
 ONE_PARENT = STRAY_HOOKS["single parent"]
 ONCE = 'rm -f "$0"'
+REFUSE_ONCE = (ONCE, f"echo '{HOOK_REFUSAL}' >&2", "exit 1")
 FORCED_PUSH = ("--force", "-f", "--force-with-lease")
 CODEMOD_NAME = "Holon Flow Codemod Path"
 CALIBRATION_START = "2026-12-10T00:00:00Z"
@@ -166,15 +165,6 @@ def _stray_once(work: Path, parents: str = "", hook: str = "post-commit", then: 
     return marker
 
 
-def _refuse_once(work: Path, hook: str = "pre-commit") -> Path:
-    return install_hook(work, hook, ONCE, f"echo '{HOOK_REFUSAL}' >&2", "exit 1")
-
-
-def _reset_fails(work: Path, _git_spy: SpyGit, hook: str, merged_file: str) -> Path:
-    # why: git reset --merge refuses to overwrite a file with an unstaged change, so the put-back fails with real git
-    return _stray_once(work, hook=hook, then=f"echo 'not staged' >> '{merged_file}'")
-
-
 def _head_unreadable(work: Path, git_spy: SpyGit, hook: str, _merged_file: str) -> Path:
     marker = _stray_once(work, ONE_PARENT, hook)
 
@@ -192,7 +182,13 @@ class Fault:
 
 
 FAULTS = {
-    "reset fails on every attempt": Fault(_reset_fails, 3),
+    # why: git reset --merge refuses to overwrite a file with an unstaged change, so the put-back fails with real git
+    "reset fails on every attempt": Fault(
+        lambda work, _git_spy, hook, merged_file: _stray_once(
+            work, hook=hook, then=f"echo 'not staged' >> '{merged_file}'"
+        ),
+        3,
+    ),
     "HEAD cannot be read": Fault(_head_unreadable, 0),
 }
 EACH_FAULT = pytest.mark.parametrize("fault", FAULTS.values(), ids=FAULTS.keys())
@@ -209,7 +205,7 @@ def _commit_locally(work: Path, rel: str, text: str) -> str:
     _write(work, rel, text)
     _git(work, "add", rel)
     _git(work, "commit", "-q", "-m", f"add {rel}")
-    return head_of(work)
+    return checked_git(work, "rev-parse", "HEAD")
 
 
 def _only_stray(repo: Path) -> str:
@@ -224,14 +220,6 @@ def _unchanged(branch: str, head: str) -> str:
 
 def _stored_record(branch: str, head: str, merged_tip: str) -> dict[str, str]:
     return {f"{RECORDED_HEAD_REF_PREFIX}{branch}": head, f"{MERGED_TIP_REF_PREFIX}{branch}": merged_tip}
-
-
-def _origin_refs(repos: FlowRepos) -> str:
-    return checked_git(repos.origin, *ALL_REFS)
-
-
-def _request(work: Path) -> SyncRequest:
-    return SyncRequest(str(work), FLOW_BRANCH, "main", "execute", SyncBoundary.STAGE_START, str(work / LEDGER), "E-3-z")
 
 
 def _sync_outcomes(work: Path) -> list[str]:
@@ -249,18 +237,19 @@ def _context(work: Path, **branches: str | None) -> FlowContext:
 
 def _before_the_sync(repos: FlowRepos) -> tuple[str, str, str]:
     _write(repos.work, "untracked.txt", "not tracked\n")
-    return head_of(repos.work), tip_of(repos.work, TARGET), _origin_refs(repos)
+    head, tip = checked_git(repos.work, "rev-parse", "HEAD"), checked_git(repos.work, "rev-parse", TARGET)
+    return head, tip, checked_git(repos.origin, *ALL_REFS)
 
 
 def _assert_blocked_with_one_row_on_the_recorded_head(repos: FlowRepos, head: str, origin_before: str) -> None:
     work = repos.work
-    assert not has_open_merge(work) and refs_under(work, RECORD_REFS) == {}
-    assert tip_of(work, "HEAD~1") == head
+    assert not (work / ".git" / "MERGE_HEAD").exists() and refs_under(work, RECORD_REFS) == {}
+    assert checked_git(work, "rev-parse", "HEAD~1") == head
     assert checked_git(work, "diff", "--name-only", "HEAD~1", "HEAD") == EXECUTIONS_FRAGMENT
     assert _sync_outcomes(work) == ["blocked"]
     assert (work / "untracked.txt").read_text(encoding="utf-8") == "not tracked\n"
     assert checked_git(work, "status", "--porcelain") == "?? untracked.txt"
-    assert _origin_refs(repos) == origin_before
+    assert checked_git(repos.origin, *ALL_REFS) == origin_before
 
 
 @pytest.mark.parametrize("abort_fails", [False, True], ids=["abort works", "abort fails"])
@@ -270,7 +259,7 @@ def test_target_sync_whose_merge_commit_a_hook_refuses_is_blocked_and_the_branch
     repos = repos_with(CLEAN_TARGET_MOVE, FLOW_CODE)
     work = repos.work
     head, _tip, origin_before = _before_the_sync(repos)
-    marker = _refuse_once(work)
+    marker = install_hook(work, "pre-commit", *REFUSE_ONCE)
     if abort_fails:
         git_spy.answers.insert(0, answer_for(["merge", "--abort"], 128, stderr="fatal: unable to write the index"))
 
@@ -321,7 +310,7 @@ def test_target_sync_whose_merge_commit_is_replaced_by_a_wrong_commit_with_exit_
 
     assert marker.exists() and git_spy.exit_codes_of("commit", "--no-edit") == [0]
     stray = _only_stray(work)
-    assert parents_of(work, stray) != [head, tip]
+    assert checked_git(work, *PARENTS, stray).split()[1:] != [head, tip]
     assert result.status == "blocked" and "unchanged" not in result.error
     assert f"Branch '{FLOW_BRANCH}' was put back from {stray} to {head}" in result.error
     assert f"{STRAY_COMMIT_REF_PREFIX}{stray}" in result.error
@@ -338,7 +327,7 @@ def test_target_sync_whose_commit_is_answered_with_128_after_a_parentless_commit
 
     def stray_then_128(args: list[str]) -> subprocess.CompletedProcess[str] | None:
         # why: the commit of the blocked row runs after the merge was ended, and it is not to be hit
-        if args[:1] != ["commit"] or not has_open_merge(work):
+        if args[:1] != ["commit"] or not (work / ".git" / "MERGE_HEAD").exists():
             return None
         assert run_git(args, cwd=str(work), check=False).returncode == 0
         write_stray_commit(work)
@@ -349,7 +338,8 @@ def test_target_sync_whose_commit_is_answered_with_128_after_a_parentless_commit
     result = sync_with_target(_request(work))
 
     stray = _only_stray(work)
-    assert git_spy.exit_codes_of("commit", "--no-edit") == [128] and parents_of(work, stray) == []
+    assert git_spy.exit_codes_of("commit", "--no-edit") == [128]
+    assert checked_git(work, *PARENTS, stray).split()[1:] == []
     assert git_spy.exit_codes_of("merge", "--abort") == [128]
     assert result.status == "blocked"
     assert result.error.startswith("merge commit failed: fatal: cannot update the ref 'HEAD' Branch ")
@@ -363,7 +353,7 @@ def test_calibration_ends_and_pushes_nothing_when_its_target_sync_leaves_a_wrong
 ) -> None:
     repos = repos_with(*ledger_conflict(1), FLOW_CODE, base=CODE_BASE)
     work = repos.work
-    head, origin_before = head_of(work), _origin_refs(repos)
+    head, origin_before = checked_git(work, "rev-parse", "HEAD"), checked_git(repos.origin, *ALL_REFS)
     context = _context(work, intent_branch=None, plan_branch=None, execution_branch=FLOW_BRANCH)
     record_diff_gate(context, DiffGate(True, head, None, "main"))
     monkeypatch.setattr("sandbox_executor.flow.calibrate_target_sync.baseline_sync_refusal", lambda *_a: None)
@@ -376,8 +366,8 @@ def test_calibration_ends_and_pushes_nothing_when_its_target_sync_leaves_a_wrong
     assert failure is not None and failure.status == StageStatus.FAILED
     assert failure.error.startswith("Calibrate stage failed: ")
     assert f"was put back from {stray} to {head}" in failure.error
-    assert tip_of(work, "HEAD~1") == head and refs_under(work, RECORD_REFS) == {}
-    assert _origin_refs(repos) == origin_before and git_spy.ran("push") == []
+    assert checked_git(work, "rev-parse", "HEAD~1") == head and refs_under(work, RECORD_REFS) == {}
+    assert checked_git(repos.origin, *ALL_REFS) == origin_before and git_spy.ran("push") == []
 
 
 def test_target_sync_whose_merge_never_begins_once_is_run_again_and_the_right_commit_is_pushed(
@@ -385,7 +375,7 @@ def test_target_sync_whose_merge_never_begins_once_is_run_again_and_the_right_co
 ) -> None:
     repos = repos_with(CLEAN_TARGET_MOVE, FLOW_CODE)
     work = repos.work
-    head, tip = head_of(work), tip_of(work, TARGET)
+    head, tip = checked_git(work, "rev-parse", "HEAD"), checked_git(work, "rev-parse", TARGET)
     in_the_way = _write(work, TARGET_FILE, "not tracked\n")
     waited: list[float] = []
 
@@ -398,8 +388,8 @@ def test_target_sync_whose_merge_never_begins_once_is_run_again_and_the_right_co
     result = sync_with_target(_request(work))
 
     assert git_spy.exit_codes_of("merge", "--no-ff") == [2, 0] and waited == [5.0]
-    assert result.status == "merged" and parents_of(work) == [head, tip]
-    assert tip_of(repos.origin, FLOW_BRANCH) == head_of(work)
+    assert result.status == "merged" and checked_git(work, *PARENTS, "HEAD").split()[1:] == [head, tip]
+    assert checked_git(repos.origin, "rev-parse", FLOW_BRANCH) == checked_git(work, "rev-parse", "HEAD")
     assert refs_under(work, "refs/holon/") == {} and refs_under(repos.origin, "refs/holon/") == {}
 
 
@@ -408,7 +398,7 @@ def test_target_sync_whose_merge_never_begins_is_tried_three_times_and_no_merge_
 ) -> None:
     repos = repos_with(CLEAN_TARGET_MOVE, FLOW_CODE)
     work = repos.work
-    head, origin_before = head_of(work), _origin_refs(repos)
+    head, origin_before = checked_git(work, "rev-parse", "HEAD"), checked_git(repos.origin, *ALL_REFS)
     in_the_way = _write(work, TARGET_FILE, "not tracked\n")
 
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.merge_commit_guard"):
@@ -420,9 +410,9 @@ def test_target_sync_whose_merge_never_begins_is_tried_three_times_and_no_merge_
     assert result.status == "blocked"
     assert result.error.startswith("git merge did not start (is the worktree clean?): ")
     assert "would be overwritten by merge" in result.error
-    assert tip_of(work, "HEAD~1") == head and _sync_outcomes(work) == ["blocked"]
+    assert checked_git(work, "rev-parse", "HEAD~1") == head and _sync_outcomes(work) == ["blocked"]
     assert in_the_way.read_text(encoding="utf-8") == "not tracked\n"
-    assert refs_under(work, "refs/holon/") == {} and _origin_refs(repos) == origin_before
+    assert refs_under(work, "refs/holon/") == {} and checked_git(repos.origin, *ALL_REFS) == origin_before
 
 
 @EACH_FAULT
@@ -431,12 +421,13 @@ def test_target_sync_that_cannot_prove_the_branch_right_is_blocked_without_a_row
 ) -> None:
     repos = repos_with(CLEAN_TARGET_MOVE, FLOW_CODE)
     work = repos.work
-    head, tip, origin_before = head_of(work), tip_of(work, TARGET), _origin_refs(repos)
+    head, tip = checked_git(work, "rev-parse", "HEAD"), checked_git(work, "rev-parse", TARGET)
+    origin_before = checked_git(repos.origin, *ALL_REFS)
     marker = fault.leave_wrong(work, git_spy, "post-commit", TARGET_FILE)
 
     result = sync_with_target(_request(work))
 
-    stray, error = head_of(work), result.error
+    stray, error = checked_git(work, "rev-parse", "HEAD"), result.error
     assert marker.exists() and stray not in (head, tip)
     assert len(git_spy.ran("reset", "--merge")) == fault.resets_run
     assert result.status == "blocked" and "unchanged" not in error
@@ -444,12 +435,12 @@ def test_target_sync_that_cannot_prove_the_branch_right_is_blocked_without_a_row
     assert f"{RECORDED_HEAD_REF_PREFIX}{FLOW_BRANCH} stays" in error
     assert git_spy.ran("commit", "-q") == [] and "blocked" not in _sync_outcomes(work)
     assert refs_under(work, RECORD_REFS) == _stored_record(FLOW_BRANCH, head, tip)
-    assert _origin_refs(repos) == origin_before and git_spy.ran("push") == []
+    assert checked_git(repos.origin, *ALL_REFS) == origin_before and git_spy.ran("push") == []
 
 
 def _adopt_interrupted_sync_merge(work: Path, arrange: Callable[[Path], object] = lambda _work: None) -> MergeAdoption:
     checked_git(work, "merge", "--no-ff", "--no-commit", "-m", f"{SYNC_MERGE_PREFIX}{TARGET}", TARGET)
-    assert has_open_merge(work)
+    assert (work / ".git" / "MERGE_HEAD").exists()
     arrange(work)
     request = SyncRequest(
         str(work), FLOW_BRANCH, "main", "review", SyncBoundary.FLOW_START, str(work / LEDGER), "E-3-z"
@@ -464,13 +455,13 @@ def test_resumed_target_sync_merge_whose_commit_is_right_is_pushed(
 ) -> None:
     repos = repos_with(CLEAN_TARGET_MOVE, FLOW_CODE)
     work = repos.work
-    head, tip = head_of(work), tip_of(work, TARGET)
+    head, tip = checked_git(work, "rev-parse", "HEAD"), checked_git(work, "rev-parse", TARGET)
 
     adoption = _adopt_interrupted_sync_merge(work)
 
     assert adoption.action == "completed" and git_spy.exit_codes_of("commit", "--no-edit") == [0]
-    assert parents_of(work) == [head, tip]
-    assert tip_of(repos.origin, FLOW_BRANCH) == head_of(work)
+    assert checked_git(work, *PARENTS, "HEAD").split()[1:] == [head, tip]
+    assert checked_git(repos.origin, "rev-parse", FLOW_BRANCH) == checked_git(work, "rev-parse", "HEAD")
     assert refs_under(work, "refs/holon/") == {} and refs_under(repos.origin, "refs/holon/") == {}
 
 
@@ -481,7 +472,7 @@ def test_resumed_target_sync_merge_whose_commit_is_wrong_is_not_pushed_and_uncom
 ) -> None:
     repos = repos_with(CLEAN_TARGET_MOVE, FLOW_CODE)
     work = repos.work
-    head, origin_before = head_of(work), _origin_refs(repos)
+    head, origin_before = checked_git(work, "rev-parse", "HEAD"), checked_git(repos.origin, *ALL_REFS)
 
     def uncommitted_files_and_a_wrong_commit(work: Path) -> None:
         _write(work, APP, "x = 1\nnot staged\n")
@@ -492,13 +483,14 @@ def test_resumed_target_sync_merge_whose_commit_is_wrong_is_not_pushed_and_uncom
 
     stray = _only_stray(work)
     assert (work.parent / "post-commit-fired.txt").exists()
-    assert git_spy.exit_codes_of("commit", "--no-edit") == [0] and parents_of(work, stray) == []
+    assert git_spy.exit_codes_of("commit", "--no-edit") == [0] and checked_git(work, *PARENTS, stray).split()[1:] == []
     assert adoption.action == "aborted" and f"was put back from {stray} to {head}" in adoption.error
-    assert head_of(work) == head and not has_open_merge(work) and refs_under(work, RECORD_REFS) == {}
+    assert checked_git(work, "rev-parse", "HEAD") == head and not (work / ".git" / "MERGE_HEAD").exists()
+    assert refs_under(work, RECORD_REFS) == {}
     assert checked_git(work, "status", "--porcelain", strip=False) == f" M {APP}\n?? untracked.txt\n"
     assert (work / APP).read_text(encoding="utf-8") == "x = 1\nnot staged\n"
     assert (work / "untracked.txt").read_text(encoding="utf-8") == "not tracked\n"
-    assert _origin_refs(repos) == origin_before and git_spy.ran("push") == []
+    assert checked_git(repos.origin, *ALL_REFS) == origin_before and git_spy.ran("push") == []
 
 
 def _diverged_plan_branch(work: Path) -> None:
@@ -514,7 +506,7 @@ def test_plan_branch_refresh_whose_merge_commit_is_replaced_by_a_wrong_commit_gi
     repos = repos_with()
     work = repos.work
     _diverged_plan_branch(work)
-    local_tip, origin_before = head_of(work), _origin_refs(repos)
+    local_tip, origin_before = checked_git(work, "rev-parse", "HEAD"), checked_git(repos.origin, *ALL_REFS)
     marker = _stray_once(work)
 
     error = take_in_remote_plan_branch(_context(work), PLAN)
@@ -524,9 +516,10 @@ def test_plan_branch_refresh_whose_merge_commit_is_replaced_by_a_wrong_commit_gi
     assert error is not None and "unchanged" not in error
     assert error.startswith(f"merge commit of origin/{PLAN} into plan branch '{PLAN}' failed: ")
     assert f"Branch '{PLAN}' was put back from {stray} to {local_tip}" in error
-    assert head_of(work) == local_tip and not has_open_merge(work) and refs_under(work, RECORD_REFS) == {}
+    assert checked_git(work, "rev-parse", "HEAD") == local_tip and not (work / ".git" / "MERGE_HEAD").exists()
+    assert refs_under(work, RECORD_REFS) == {}
     assert checked_git(work, "status", "--porcelain") == ""
-    assert _origin_refs(repos) == origin_before and git_spy.ran("push") == []
+    assert checked_git(repos.origin, *ALL_REFS) == origin_before and git_spy.ran("push") == []
 
 
 def test_plan_branch_refresh_whose_merge_never_begins_gives_the_text_of_git_after_three_attempts(
@@ -535,7 +528,7 @@ def test_plan_branch_refresh_whose_merge_never_begins_gives_the_text_of_git_afte
     repos = repos_with()
     work = repos.work
     _diverged_plan_branch(work)
-    local_tip, origin_before = head_of(work), _origin_refs(repos)
+    local_tip, origin_before = checked_git(work, "rev-parse", "HEAD"), checked_git(repos.origin, *ALL_REFS)
     in_the_way = _write(work, REMOTE_FILE, "not tracked\n")
 
     error = take_in_remote_plan_branch(_context(work), PLAN)
@@ -545,9 +538,9 @@ def test_plan_branch_refresh_whose_merge_never_begins_gives_the_text_of_git_afte
     assert error is not None
     assert error.startswith(f"merge of origin/{PLAN} into plan branch '{PLAN}' did not start: ")
     assert "would be overwritten by merge" in error
-    assert head_of(work) == local_tip and refs_under(work, "refs/holon/") == {}
+    assert checked_git(work, "rev-parse", "HEAD") == local_tip and refs_under(work, "refs/holon/") == {}
     assert in_the_way.read_text(encoding="utf-8") == "not tracked\n"
-    assert _origin_refs(repos) == origin_before
+    assert checked_git(repos.origin, *ALL_REFS) == origin_before
 
 
 PLAN_MERGES = {
@@ -560,15 +553,15 @@ EACH_PLAN_MERGE = pytest.mark.parametrize(
 
 
 def _refused_plan_merge(work: Path) -> str:
-    head = head_of(work)
+    head = checked_git(work, "rev-parse", "HEAD")
 
     with pytest.raises(ValueError, match="the revised plan does not merge into the existing execution") as refused:
-        codemod_continuation._merge_plan_tip(str(work), FLOW_BRANCH, tip_of(work, TARGET), "main")
+        codemod_continuation._merge_plan_tip(str(work), FLOW_BRANCH, checked_git(work, "rev-parse", TARGET), "main")
 
     assert f"execution branch '{FLOW_BRANCH}': " in str(refused.value)
     assert checked_git(work, "symbolic-ref", "--short", "HEAD") == "main"
-    assert tip_of(work, f"refs/heads/{FLOW_BRANCH}") == head
-    assert not has_open_merge(work) and refs_under(work, RECORD_REFS) == {}
+    assert checked_git(work, "rev-parse", f"refs/heads/{FLOW_BRANCH}") == head
+    assert not (work / ".git" / "MERGE_HEAD").exists() and refs_under(work, RECORD_REFS) == {}
     assert checked_git(work, "status", "--porcelain") == ""
     return str(refused.value)
 
@@ -578,7 +571,7 @@ def test_codemod_plan_merge_whose_commit_a_hook_refuses_gives_the_refusal_and_th
     repos_with: Callable[..., FlowRepos], commits: tuple[FlowCommit, ...], hook_before: str, hook_after: str
 ) -> None:
     work = repos_with(*commits).work
-    marker = _refuse_once(work, hook_before)
+    marker = install_hook(work, hook_before, *REFUSE_ONCE)
 
     refusal = _refused_plan_merge(work)
 
@@ -592,14 +585,14 @@ def test_codemod_plan_merge_whose_commit_is_replaced_by_a_one_parent_commit_give
     repos_with: Callable[..., FlowRepos], commits: tuple[FlowCommit, ...], hook_before: str, hook_after: str
 ) -> None:
     work = repos_with(*commits).work
-    head = head_of(work)
+    head = checked_git(work, "rev-parse", "HEAD")
     marker = _stray_once(work, ONE_PARENT, hook_after)
 
     refusal = _refused_plan_merge(work)
 
     stray = _only_stray(work)
     assert marker.exists() and not (work.parent / f"{hook_before}-fired.txt").exists()
-    assert parents_of(work, stray) == [head]
+    assert checked_git(work, *PARENTS, stray).split()[1:] == [head]
     assert f"Branch '{FLOW_BRANCH}' was put back from {stray} to {head}" in refusal and "unchanged" not in refusal
 
 
@@ -612,14 +605,16 @@ def test_codemod_plan_merge_that_lands_is_right(
     repos_with: Callable[..., FlowRepos], git_spy: SpyGit, commits: tuple[FlowCommit, ...], is_fast_forward: bool
 ) -> None:
     work = repos_with(*commits).work
-    head, plan_tip = head_of(work), tip_of(work, TARGET)
+    head, plan_tip = checked_git(work, "rev-parse", "HEAD"), checked_git(work, "rev-parse", TARGET)
 
     codemod_continuation._merge_plan_tip(str(work), FLOW_BRANCH, plan_tip, "main")
 
     assert git_spy.exit_codes_of("merge", "-q", "--no-edit") == [0]
     assert checked_git(work, "symbolic-ref", "--short", "HEAD") == FLOW_BRANCH
-    assert (head_of(work) == plan_tip) == is_fast_forward
-    assert parents_of(work) == (parents_of(work, plan_tip) if is_fast_forward else [head, plan_tip])
+    assert (checked_git(work, "rev-parse", "HEAD") == plan_tip) == is_fast_forward
+    assert checked_git(work, *PARENTS, "HEAD").split()[1:] == (
+        checked_git(work, *PARENTS, plan_tip).split()[1:] if is_fast_forward else [head, plan_tip]
+    )
     names = checked_git(work, "log", "-1", "--format=%an|%cn")
     assert (names == f"{CODEMOD_NAME}|{CODEMOD_NAME}") != is_fast_forward
     assert refs_under(work, "refs/holon/") == {}
@@ -639,7 +634,8 @@ def test_conflict_gate_does_not_push_a_wrong_commit_that_git_wrote_with_exit_cod
     commits, hook, concluding = gate_merge
     repos = repos_with(*commits)
     work = repos.work
-    head, tip, origin_before = head_of(work), tip_of(work, TARGET), _origin_refs(repos)
+    head, tip = checked_git(work, "rev-parse", "HEAD"), checked_git(work, "rev-parse", TARGET)
+    origin_before = checked_git(repos.origin, *ALL_REFS)
     marker = _stray_once(work, parents, hook)
 
     outcome = conflict_merge._merge_and_push(str(work), FLOW_BRANCH, "main")
@@ -647,8 +643,8 @@ def test_conflict_gate_does_not_push_a_wrong_commit_that_git_wrote_with_exit_cod
     assert marker.exists() and git_spy.exit_codes_of(*concluding) == [0]
     assert not outcome.merged and outcome.head_sha == ""
     assert f"expected {head} and {tip}, in this order" in outcome.error
-    assert head_of(work) == head and refs_under(work, "refs/holon/") == {}
-    assert _origin_refs(repos) == origin_before and git_spy.ran("push") == []
+    assert checked_git(work, "rev-parse", "HEAD") == head and refs_under(work, "refs/holon/") == {}
+    assert checked_git(repos.origin, *ALL_REFS) == origin_before and git_spy.ran("push") == []
 
 
 def test_conflict_gate_pushes_the_right_merge_commit_under_the_review_identity_and_no_private_ref(
@@ -656,13 +652,13 @@ def test_conflict_gate_pushes_the_right_merge_commit_under_the_review_identity_a
 ) -> None:
     repos = repos_with(CLEAN_TARGET_MOVE, FLOW_CODE)
     work = repos.work
-    head, tip = head_of(work), tip_of(work, TARGET)
+    head, tip = checked_git(work, "rev-parse", "HEAD"), checked_git(work, "rev-parse", TARGET)
 
     outcome = conflict_merge._merge_and_push(str(work), FLOW_BRANCH, "main")
 
     assert outcome.merged and len(git_spy.ran("push")) == 1
-    assert tip_of(repos.origin, FLOW_BRANCH) == outcome.head_sha
-    assert parents_of(repos.origin, FLOW_BRANCH) == [head, tip]
+    assert checked_git(repos.origin, "rev-parse", FLOW_BRANCH) == outcome.head_sha
+    assert checked_git(repos.origin, *PARENTS, FLOW_BRANCH).split()[1:] == [head, tip]
     committer = checked_git(repos.origin, "log", "-1", "--format=%cn", FLOW_BRANCH)
     assert committer == REVIEW_GIT_ENV["GIT_COMMITTER_NAME"]
     assert refs_under(repos.origin, "refs/holon/") == {}
@@ -675,14 +671,14 @@ def test_part_merge_does_not_push_a_commit_without_the_second_parent(
     repos = repos_with(CLEAN_TARGET_MOVE, FLOW_CODE)
     work = repos.work
     _git(work, "push", "-q", "origin", f"{TARGET}:refs/heads/{PART}")
-    origin_before = _origin_refs(repos)
+    origin_before = checked_git(repos.origin, *ALL_REFS)
     marker = _stray_once(work, parents, "post-merge")
 
     merged = part_merge.merge_branch_detailed(str(work), PART, FLOW_BRANCH, "Merge the part into its parent")
 
     assert marker.exists() and git_spy.exit_codes_of("merge", "--no-ff") == [0]
     assert merged.target_sha is None and merged.merge_commit is None and merged.reason
-    assert _origin_refs(repos) == origin_before and git_spy.ran("push") == []
+    assert checked_git(repos.origin, *ALL_REFS) == origin_before and git_spy.ran("push") == []
 
 
 def _new_execution_branch(work: Path) -> None:
@@ -702,10 +698,6 @@ def _continued_codemod_run(work: Path) -> None:
     # why: the codemod path gives the error of the guard as a refusal; the tests judge the branch
     with contextlib.suppress(ValueError):
         codemod_continuation._check_out_execution_branch(str(work), target, "main")
-
-
-def _plan_branch_refresh(work: Path) -> None:
-    take_in_remote_plan_branch(_context(work), PLAN)
 
 
 def _other_children(work: Path, branch: str, parent: str, marker: str) -> set[str]:
@@ -776,7 +768,13 @@ PUSHED_KINDS = {
         (*EVERY_PUSH, _refused_first_row_publish),
     ),
     "plan branch": WrongBranch(
-        PLAN, (), _diverged_plan_branch, _plan_branch_refresh, "post-commit", f"origin/{PLAN}", REMOTE_FILE
+        PLAN,
+        (),
+        _diverged_plan_branch,
+        lambda work: take_in_remote_plan_branch(_context(work), PLAN),
+        "post-commit",
+        f"origin/{PLAN}",
+        REMOTE_FILE,
     ),
 }
 SYNCED_KIND = WrongBranch(
@@ -797,13 +795,13 @@ def _left_wrong(
     repos = repos_with(*kind.commits)
     work, branch_ref = repos.work, f"refs/heads/{kind.branch}"
     kind.arrange(work)
-    head, tip = tip_of(work, branch_ref), tip_of(work, kind.merged_ref)
+    head, tip = checked_git(work, "rev-parse", branch_ref), checked_git(work, "rev-parse", kind.merged_ref)
     marker = fault.leave_wrong(work, git_spy, kind.hook, kind.merged_file)
 
     kind.merge(work)
 
     git_spy.answers.clear()
-    stray = tip_of(work, branch_ref)
+    stray = checked_git(work, "rev-parse", branch_ref)
     assert marker.exists() and stray not in (head, tip)
     assert len(git_spy.ran("reset", "--merge")) == fault.resets_run
     assert refs_under(work, RECORD_REFS) == _stored_record(kind.branch, head, tip)
@@ -817,7 +815,7 @@ def test_host_pushes_neither_a_branch_that_a_failed_merge_left_wrong_nor_a_recov
 ) -> None:
     repos, head, tip, stray = _left_wrong(repos_with, git_spy, kind, fault)
     work, branch = repos.work, kind.branch
-    origin_before = _origin_refs(repos)
+    origin_before = checked_git(repos.origin, *ALL_REFS)
     _git(work, "checkout", "-q", branch)
     other_executions = _other_children(work, branch, PLAN_PREFIX, "E")
     rejected = new_local_child_branches(str(work), PLAN_PREFIX, "E", other_executions)
@@ -832,7 +830,7 @@ def test_host_pushes_neither_a_branch_that_a_failed_merge_left_wrong_nor_a_recov
     assert [(execution.branch, execution.sha, execution.remote_branch) for execution in kept] == [
         (name, stray, None) for name in rejected
     ]
-    assert _origin_refs(repos) == origin_before and git_spy.ran("push") == []
+    assert checked_git(repos.origin, *ALL_REFS) == origin_before and git_spy.ran("push") == []
     assert host_push_waits == []
     assert refs_under(work, RECORD_REFS) == _stored_record(branch, head, tip)
 
@@ -847,7 +845,7 @@ def test_host_pushes_a_new_execution_branch_that_has_no_merge_record(
     pushed = publish_new_child_branches(str(work), PLAN_PREFIX, "E", {FLOW_BRANCH})
 
     assert pushed == [NEW_EXECUTION] and len(git_spy.ran("push")) == 1
-    assert tip_of(repos.origin, NEW_EXECUTION) == head_of(work)
+    assert checked_git(repos.origin, "rev-parse", NEW_EXECUTION) == checked_git(work, "rev-parse", "HEAD")
     assert refs_under(repos.origin, "refs/holon/") == {}
 
 
@@ -856,7 +854,7 @@ def test_host_pushes_a_branch_whose_kept_record_proves_the_merge_right_and_remov
 ) -> None:
     repos = repos_with(CLEAN_TARGET_MOVE, FLOW_CODE)
     work = repos.work
-    head, tip = head_of(work), tip_of(work, TARGET)
+    head, tip = checked_git(work, "rev-parse", "HEAD"), checked_git(work, "rev-parse", TARGET)
 
     def no_head_after_the_commit(args: list[str]) -> subprocess.CompletedProcess[str] | None:
         is_asked_after_the_commit = args == HEAD_QUESTION and bool(git_spy.ran("commit", "--no-edit"))
@@ -865,13 +863,13 @@ def test_host_pushes_a_branch_whose_kept_record_proves_the_merge_right_and_remov
     git_spy.answers.insert(0, no_head_after_the_commit)
     result = sync_with_target(_request(work))
     git_spy.answers.clear()
-    assert result.status == "blocked" and parents_of(work) == [head, tip]
+    assert result.status == "blocked" and checked_git(work, *PARENTS, "HEAD").split()[1:] == [head, tip]
     assert refs_under(work, RECORD_REFS) == _stored_record(FLOW_BRANCH, head, tip)
-    assert tip_of(repos.origin, FLOW_BRANCH) == head
+    assert checked_git(repos.origin, "rev-parse", FLOW_BRANCH) == head
 
     push_commit(str(work), f"refs/heads/{FLOW_BRANCH}", FLOW_BRANCH)
 
-    assert tip_of(repos.origin, FLOW_BRANCH) == head_of(work)
+    assert checked_git(repos.origin, "rev-parse", FLOW_BRANCH) == checked_git(work, "rev-parse", "HEAD")
     assert refs_under(work, "refs/holon/") == {} and refs_under(repos.origin, "refs/holon/") == {}
 
 
@@ -884,11 +882,11 @@ def test_wrong_branch_is_put_back_by_the_next_merge_step_on_it_and_the_push_then
 
     kind.merge(work)
 
-    merged = tip_of(work, f"refs/heads/{branch}")
-    assert parents_of(work, merged) == [head, tip]
+    merged = checked_git(work, "rev-parse", f"refs/heads/{branch}")
+    assert checked_git(work, *PARENTS, merged).split()[1:] == [head, tip]
     assert refs_under(work, RECORD_REFS) == {}
     assert refs_under(work, STRAY_COMMIT_REF_PREFIX) == {f"{STRAY_COMMIT_REF_PREFIX}{stray}": stray}
     assert stray not in checked_git(work, "rev-list", merged).split()
     push_commit(str(work), f"refs/heads/{branch}", branch)
-    assert tip_of(repos.origin, branch) == merged
+    assert checked_git(repos.origin, "rev-parse", branch) == merged
     assert refs_under(repos.origin, "refs/holon/") == {}

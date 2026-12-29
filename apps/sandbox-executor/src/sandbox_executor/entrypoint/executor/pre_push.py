@@ -59,12 +59,13 @@ COMMIT_TRAILER_TIMEOUT_SECONDS = 300
 def sync_and_reconcile_pre_push(repo_dir: str, target_branch: str = "main") -> tuple[bool, str]:
     repo = GitRepository(repo_dir, runner=seams.run_cmd)
     git = functools.partial(repo.run, check=False)
-    settle_leftover_merge(git)
     target_ref = f"origin/{target_branch}"
     ref_check = repo.rev_parse(target_ref, verify=True)
     if ref_check.returncode != 0:
         return True, f"Remote branch {target_ref} not found"
 
+    # why: without the target ref this is no merge step, so a leftover record stays for the host's push check
+    settle_leftover_merge(git)
     remote_tip = repo.rev_parse(target_ref).stdout.strip()
 
     mb_cmd = repo.merge_base("HEAD", target_ref)

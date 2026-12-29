@@ -29,17 +29,14 @@ from tests import test_resume_tip as resumed
 from tests.process_helpers import checked_git
 from tests.test_merge_commit_guard import (
     HEAD_QUESTION,
+    PARENTS,
     STRAY_HOOKS,
     SpyGit,
     answer_for,
-    has_open_merge,
-    head_of,
     install_hook,
     install_stray_commit_hook,
     loose_object,
-    parents_of,
     refs_under,
-    tip_of,
     write_stray_commit,
 )
 
@@ -57,12 +54,11 @@ continued_template = continued.host
 partial_template = resumed.host
 
 
-def _with_own_hooks(repo: Path) -> Path:
+def _set_own_hooks(repo: Path) -> None:
     hooks = repo.parent / "hooks"
     hooks.mkdir()
     # why: the hermetic global configuration points core.hooksPath at an empty directory, so the repository sets its own
     checked_git(repo, "config", "core.hooksPath", str(hooks))
-    return repo
 
 
 @pytest.fixture(autouse=True)
@@ -73,17 +69,20 @@ def no_object_wait(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def work(repos: tuple[Path, Path]) -> Path:
-    return _with_own_hooks(repos[0])
+    _set_own_hooks(repos[0])
+    return repos[0]
 
 
 @pytest.fixture
 def continued_host(continued_template: Path) -> Path:
-    return _with_own_hooks(continued_template)
+    _set_own_hooks(continued_template)
+    return continued_template
 
 
 @pytest.fixture
 def partial_host(partial_template: Path) -> Path:
-    return _with_own_hooks(partial_template)
+    _set_own_hooks(partial_template)
+    return partial_template
 
 
 @pytest.fixture
@@ -105,14 +104,10 @@ def runner(work: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SpyGit]:
     assert [command for command in spy.commands if guard_repos.is_forbidden(command)] == []
 
 
-def _sync(work: Path) -> tuple[bool, str]:
-    return sync_and_reconcile_pre_push(str(work))
-
-
 def _diverge_cleanly(work: Path) -> tuple[str, str]:
     sync_repos.commit_file(work, "mine.py", "y = 1\n", "executor edit")
     sync_repos.advance_main(work, work.parent / "peer", "other.py", "z = 1\n")
-    return head_of(work), tip_of(work, TARGET)
+    return checked_git(work, "rev-parse", "HEAD"), checked_git(work, "rev-parse", TARGET)
 
 
 def _diverge_in_the_ledger(work: Path) -> str:
@@ -120,7 +115,7 @@ def _diverge_in_the_ledger(work: Path) -> str:
     own_row, remote_row = (json.dumps({"execution_id": name}) + "\n" for name in ("E-feature", "E-remote"))
     sync_repos.commit_file(work, ledger, (work / ledger).read_text(encoding="utf-8") + own_row, "row")
     sync_repos.advance_main(work, peer, ledger, (peer / ledger).read_text(encoding="utf-8") + remote_row)
-    return head_of(work)
+    return checked_git(work, "rev-parse", "HEAD")
 
 
 def _only_stray(repo: Path) -> str:
@@ -134,8 +129,8 @@ def _unchanged(branch: str, head: str) -> str:
 
 
 def _assert_branch_is_back(repo: Path, head: str) -> None:
-    assert head_of(repo) == head
-    assert not has_open_merge(repo)
+    assert checked_git(repo, "rev-parse", "HEAD") == head
+    assert not (repo / ".git" / "MERGE_HEAD").exists()
     assert refs_under(repo, RECORD_REFS) == {}
     assert checked_git(repo, "status", "--porcelain") == ""
 
@@ -153,7 +148,7 @@ def test_clean_merge_whose_commit_a_hook_refuses_fails_and_the_branch_is_unchang
     if abort_fails:
         runner.answers.insert(0, answer_for(["merge", "--abort"], 128, stderr="fatal: unable to write the index"))
 
-    ok, message = _sync(work)
+    ok, message = sync_and_reconcile_pre_push(str(work))
 
     assert marker.exists() and runner.exit_codes_of("commit") == [1]
     assert runner.exit_codes_of("merge", "--abort") == [128 if abort_fails else 0]
@@ -175,14 +170,14 @@ def test_unreadable_target_commit_during_the_merge_commit_fails_the_sync_and_not
     remote_before = checked_git(work.parent / "remote.git", *ALL_REFS)
     marker = install_hook(work, "pre-commit", f"chmod 000 '{tip_object}'")
 
-    ok, message = _sync(work)
+    ok, message = sync_and_reconcile_pre_push(str(work))
 
     assert marker.exists() and not os.access(tip_object, os.R_OK)
     commit_exit_codes = runner.exit_codes_of("commit")
     assert commit_exit_codes and all(commit_exit_codes)
     assert not ok and "Cleanly merged" not in message
     assert message.startswith(f"Merge commit of {TARGET} failed: ") and head in message
-    assert head_of(work) == head and not has_open_merge(work)
+    assert checked_git(work, "rev-parse", "HEAD") == head and not (work / ".git" / "MERGE_HEAD").exists()
     assert refs_under(work, RECORD_REFS) == {}
     assert refs_under(work, "refs/heads/")[f"refs/heads/{BRANCH}"] == head
     assert checked_git(work.parent / "remote.git", *ALL_REFS) == remote_before
@@ -195,11 +190,11 @@ def test_merge_commit_replaced_by_a_wrong_commit_with_exit_code_zero_fails_and_i
     head, tip = _diverge_cleanly(work)
     marker = install_stray_commit_hook(work, parents)
 
-    ok, message = _sync(work)
+    ok, message = sync_and_reconcile_pre_push(str(work))
 
     assert marker.exists() and runner.exit_codes_of("commit") == [0]
     stray = _only_stray(work)
-    assert parents_of(work, stray) != [head, tip]
+    assert checked_git(work, *PARENTS, stray).split()[1:] != [head, tip]
     assert not ok and "Cleanly merged" not in message
     assert f"Branch '{BRANCH}' was put back from {stray} to {head}" in message
     assert f"{STRAY_COMMIT_REF_PREFIX}{stray}" in message and "unchanged" not in message
@@ -223,15 +218,15 @@ def test_parentless_commit_answered_with_128_is_put_back_and_uncommitted_files_k
 
     runner.answers.insert(0, stray_then_128)
 
-    ok, message = _sync(work)
+    ok, message = sync_and_reconcile_pre_push(str(work))
 
     stray = _only_stray(work)
-    assert runner.exit_codes_of("commit") == [128] and parents_of(work, stray) == []
+    assert runner.exit_codes_of("commit") == [128] and checked_git(work, *PARENTS, stray).split()[1:] == []
     assert runner.exit_codes_of("merge", "--abort") == [128]
     assert not ok
     assert message.startswith(f"Merge commit of {TARGET} failed: fatal: cannot update the ref 'HEAD' Branch ")
     assert f"was put back from {stray} to {head}" in message and "unchanged" not in message
-    assert head_of(work) == head and refs_under(work, RECORD_REFS) == {}
+    assert checked_git(work, "rev-parse", "HEAD") == head and refs_under(work, RECORD_REFS) == {}
     assert (work / "mine.py").read_text(encoding="utf-8") == "y = 1\nnot staged\n"
     assert (work / "untracked.txt").read_text(encoding="utf-8") == "not tracked\n"
     assert checked_git(work, "status", "--porcelain", strip=False) == " M mine.py\n?? untracked.txt\n"
@@ -243,12 +238,12 @@ def test_reconciled_ledger_merge_whose_commit_is_replaced_by_a_one_parent_commit
     head = _diverge_in_the_ledger(work)
     marker = install_stray_commit_hook(work, ONE_PARENT)
 
-    ok, message = _sync(work)
+    ok, message = sync_and_reconcile_pre_push(str(work))
 
     assert marker.exists() and runner.exit_codes_of("merge", TARGET) == [1]
     assert runner.exit_codes_of("commit") == [0]
     stray = _only_stray(work)
-    assert parents_of(work, stray) == [head]
+    assert checked_git(work, *PARENTS, stray).split()[1:] == [head]
     assert not ok and "Successfully reconciled" not in message
     assert message.startswith(f"The commit of the ledger merge with {TARGET} is not on the branch. ")
     assert message.endswith(f"the stray commit is kept under {STRAY_COMMIT_REF_PREFIX}{stray}.")
@@ -260,10 +255,10 @@ def test_code_conflict_fails_as_before_and_the_branch_holds_only_the_commits_of_
     work: Path, runner: SpyGit
 ) -> None:
     sync_repos.commit_file(work, "code.py", "x = 1\n", "executor edit")
-    head = head_of(work)
+    head = checked_git(work, "rev-parse", "HEAD")
     sync_repos.advance_main(work, work.parent / "peer", "code.py", None)
 
-    ok, message = _sync(work)
+    ok, message = sync_and_reconcile_pre_push(str(work))
 
     assert runner.exit_codes_of("merge", TARGET) == [1] and runner.ran("commit") == []
     assert not ok and "Non-ledger merge conflicts detected" in message
@@ -290,11 +285,11 @@ def test_merge_that_never_begins_once_is_run_again_and_lands(
 
     monkeypatch.setattr(merge_commit_guard, "wait_between_attempts", remove_the_file)
 
-    ok, message = _sync(work)
+    ok, message = sync_and_reconcile_pre_push(str(work))
 
     assert runner.exit_codes_of("merge", TARGET) == [2, 0] and waited == [5.0]
     assert ok and message.startswith("Cleanly merged")
-    assert parents_of(work) == [head, tip]
+    assert checked_git(work, *PARENTS, "HEAD").split()[1:] == [head, tip]
     assert refs_under(work, "refs/holon/") == {}
 
 
@@ -305,14 +300,14 @@ def test_merge_that_never_begins_is_tried_three_times_and_no_commit_is_run(
     (work / "other.py").write_text("not tracked\n", encoding="utf-8")
 
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.merge_commit_guard"):
-        ok, message = _sync(work)
+        ok, message = sync_and_reconcile_pre_push(str(work))
 
     assert runner.exit_codes_of("merge", TARGET) == [2, 2, 2] and waits == [5.0, 15.0]
     assert runner.ran("commit") == [] and runner.ran("reset") == []
     assert caplog.text.count("would be overwritten by merge") == 3
     assert not ok and message.startswith(f"Merge of {TARGET} did not start: ")
     assert "would be overwritten by merge" in message and message.endswith(_unchanged(BRANCH, head))
-    assert head_of(work) == head and refs_under(work, "refs/holon/") == {}
+    assert checked_git(work, "rev-parse", "HEAD") == head and refs_under(work, "refs/holon/") == {}
     assert (work / "other.py").read_text(encoding="utf-8") == "not tracked\n"
 
 
@@ -324,9 +319,9 @@ def test_reset_that_fails_on_every_attempt_raises_keeps_the_record_and_the_host_
     runner.answers.insert(0, answer_for(["reset"], 1, stderr="fatal: unable to write the index"))
 
     with pytest.raises(MergeGuardError) as raised:
-        _sync(work)
+        sync_and_reconcile_pre_push(str(work))
 
-    stray, message = head_of(work), str(raised.value)
+    stray, message = checked_git(work, "rev-parse", "HEAD"), str(raised.value)
     assert marker.exists() and stray != head
     assert len(runner.ran("reset", "--merge")) == 3 and waits == [5.0, 15.0]
     assert stray in message and head in message and f"'{BRANCH}'" in message
@@ -350,7 +345,7 @@ def test_head_that_cannot_be_read_after_the_failed_commit_raises_and_keeps_the_r
     runner.answers.insert(0, no_head_after_the_commit)
 
     with pytest.raises(MergeGuardError) as raised:
-        _sync(work)
+        sync_and_reconcile_pre_push(str(work))
 
     message = str(raised.value)
     assert marker.exists() and runner.exit_codes_of("commit") == [1]
@@ -361,14 +356,17 @@ def test_head_that_cannot_be_read_after_the_failed_commit_raises_and_keeps_the_r
 
 def _refused_continued_run(host: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> str:
     origin = host.parent / "origin.git"
-    earlier_tip, origin_before = tip_of(host, f"refs/heads/{continued.EXEC}"), checked_git(origin, *ALL_REFS)
+    earlier_tip, origin_before = (
+        checked_git(host, "rev-parse", f"refs/heads/{continued.EXEC}"),
+        checked_git(origin, *ALL_REFS),
+    )
 
     # why: the helper returns only when the agent turn was reached, so the exit shows that no turn ran
     with pytest.raises(SystemExit) as refused:
         continued._prompt_of_a_run(host, monkeypatch, continued.continued_args())
 
     assert refused.value.code == 1
-    assert tip_of(host, f"refs/heads/{continued.EXEC}") == earlier_tip
+    assert checked_git(host, "rev-parse", f"refs/heads/{continued.EXEC}") == earlier_tip
     assert checked_git(host, "symbolic-ref", "--short", "HEAD") == continued.EXEC
     _assert_branch_is_back(host, earlier_tip)
     assert checked_git(origin, *ALL_REFS) == origin_before
@@ -380,13 +378,13 @@ def _refused_continued_run(host: Path, monkeypatch: pytest.MonkeyPatch, capsys: 
 def test_continued_branch_whose_plan_merge_leaves_a_wrong_commit_is_refused_before_any_agent_turn(
     continued_host: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    earlier_tip = tip_of(continued_host, f"refs/heads/{continued.EXEC}")
+    earlier_tip = checked_git(continued_host, "rev-parse", f"refs/heads/{continued.EXEC}")
     marker = install_stray_commit_hook(continued_host, ONE_PARENT, hook="post-merge")
 
     error = _refused_continued_run(continued_host, monkeypatch, capsys)
 
     stray = _only_stray(continued_host)
-    assert marker.exists() and parents_of(continued_host, stray) == [earlier_tip]
+    assert marker.exists() and checked_git(continued_host, *PARENTS, stray).split()[1:] == [earlier_tip]
     assert f"Branch '{continued.EXEC}' was put back from {stray} to {earlier_tip}" in error
     assert "unchanged" not in error
 
@@ -394,7 +392,7 @@ def test_continued_branch_whose_plan_merge_leaves_a_wrong_commit_is_refused_befo
 def test_continued_branch_whose_plan_merge_conflicts_in_code_is_refused_before_any_agent_turn(
     continued_host: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    earlier_tip = tip_of(continued_host, f"refs/heads/{continued.EXEC}")
+    earlier_tip = checked_git(continued_host, "rev-parse", f"refs/heads/{continued.EXEC}")
     continued.push_foreign_commit(continued_host, continued.PLAN, "src/app.py", "REVISED = 7\n")
 
     error = _refused_continued_run(continued_host, monkeypatch, capsys)
@@ -410,13 +408,13 @@ def test_continued_branch_that_only_fast_forwards_to_the_plan_tip_is_right_and_t
     host, git = continued_host, continued.git
     git(host, "checkout", "-q", "-b", "plan-with-the-earlier-run", continued.EXEC)
     git(host, "merge", "-q", "--no-edit", f"origin/{continued.PLAN}")
-    plan_tip = head_of(host)
+    plan_tip = checked_git(host, "rev-parse", "HEAD")
     git(host, "push", "-q", "origin", f"HEAD:refs/heads/{continued.PLAN}")
     git(host, "checkout", "-q", "main")
 
     started_on = continued.start(host)
 
-    assert started_on == plan_tip == head_of(host)
+    assert started_on == plan_tip == checked_git(host, "rev-parse", "HEAD")
     assert git(host, "symbolic-ref", "--short", "HEAD") == continued.EXEC
     assert refs_under(host, "refs/holon/") == {}
 
@@ -430,21 +428,21 @@ def _refresh_plan_branch(host: Path, path: str, text: str) -> str:
     git(host, "merge", "-q", "--no-ff", "-m", f"{REFRESH_MERGE_PREFIX}P-2 onto origin/main", "main")
     git(host, "push", "-q", "origin", resumed.PLAN)
     git(host, "checkout", "-q", "main")
-    return tip_of(host, f"refs/remotes/origin/{resumed.PLAN}")
+    return checked_git(host, "rev-parse", f"refs/remotes/origin/{resumed.PLAN}")
 
 
 def test_partial_work_the_plan_tip_conflicts_with_starts_again_from_the_plan_tip(
     partial_host: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     plan_tip = _refresh_plan_branch(partial_host, "src/app.py", "MAIN = 9\n")
-    partial_head = tip_of(partial_host, resumed.RECORDED_HEAD)
+    partial_head = checked_git(partial_host, "rev-parse", resumed.RECORDED_HEAD)
 
     assert resumed.resume(partial_host) is None
 
     error = capsys.readouterr().err
     assert "could not merge the current plan tip into the partial work" in error and "src/app.py" in error
     assert _unchanged(resumed.NEW_EXEC, partial_head) in error
-    assert tip_of(partial_host, f"refs/heads/{resumed.NEW_EXEC}") == plan_tip
+    assert checked_git(partial_host, "rev-parse", f"refs/heads/{resumed.NEW_EXEC}") == plan_tip
     _assert_branch_is_back(partial_host, plan_tip)
     assert refs_under(partial_host, "refs/holon/") == {}
 
@@ -453,15 +451,15 @@ def test_partial_work_whose_plan_merge_leaves_a_wrong_commit_is_put_back_before_
     partial_host: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     plan_tip = _refresh_plan_branch(partial_host, "docs/main.md", "merged while the flow waited\n")
-    partial_head = tip_of(partial_host, resumed.RECORDED_HEAD)
+    partial_head = checked_git(partial_host, "rev-parse", resumed.RECORDED_HEAD)
     marker = install_stray_commit_hook(partial_host, ONE_PARENT, hook="post-merge")
 
     assert resumed.resume(partial_host) is None
 
     stray = _only_stray(partial_host)
-    assert marker.exists() and parents_of(partial_host, stray) == [partial_head]
+    assert marker.exists() and checked_git(partial_host, *PARENTS, stray).split()[1:] == [partial_head]
     assert f"was put back from {stray} to {partial_head}" in capsys.readouterr().err
-    assert tip_of(partial_host, f"refs/heads/{resumed.NEW_EXEC}") == plan_tip
+    assert checked_git(partial_host, "rev-parse", f"refs/heads/{resumed.NEW_EXEC}") == plan_tip
     _assert_branch_is_back(partial_host, plan_tip)
     holders = checked_git(partial_host, "for-each-ref", "--contains", stray, "--format=%(refname)")
     assert holders == f"{STRAY_COMMIT_REF_PREFIX}{stray}"
@@ -471,7 +469,7 @@ def test_partial_work_that_cannot_be_put_back_raises_and_the_branch_is_not_moved
     partial_host: Path, waits: list[float]
 ) -> None:
     plan_tip = _refresh_plan_branch(partial_host, "docs/main.md", "merged while the flow waited\n")
-    partial_head = tip_of(partial_host, resumed.RECORDED_HEAD)
+    partial_head = checked_git(partial_host, "rev-parse", resumed.RECORDED_HEAD)
     marker = install_stray_commit_hook(partial_host, ONE_PARENT, hook="post-merge")
     hook = partial_host.parent / "hooks" / "post-merge"
     # why: git reset --merge refuses to overwrite a file with an unstaged change, so the put-back fails with real git
@@ -480,10 +478,10 @@ def test_partial_work_that_cannot_be_put_back_raises_and_the_branch_is_not_moved
     with pytest.raises(MergeGuardError) as raised:
         resumed.resume(partial_host)
 
-    stray, message = head_of(partial_host), str(raised.value)
+    stray, message = checked_git(partial_host, "rev-parse", "HEAD"), str(raised.value)
     assert marker.exists() and waits == [5.0, 15.0]
-    assert parents_of(partial_host, stray) == [partial_head]
-    assert tip_of(partial_host, f"refs/heads/{resumed.NEW_EXEC}") == stray != plan_tip
+    assert checked_git(partial_host, *PARENTS, stray).split()[1:] == [partial_head]
+    assert checked_git(partial_host, "rev-parse", f"refs/heads/{resumed.NEW_EXEC}") == stray != plan_tip
     assert stray in message and partial_head in message and "unchanged" not in message
     assert refs_under(partial_host, RECORD_REFS) == _stored_record(resumed.NEW_EXEC, partial_head, plan_tip)
     assert (partial_host / "docs/main.md").read_text(encoding="utf-8").endswith("not staged\n")
@@ -501,7 +499,10 @@ def test_leftover_record_is_settled_by_the_next_plan_tip_merge_on_the_branch(
     if is_plan_merged_already:
         continued.start(host)
     git(host, "checkout", "-q", continued.EXEC)
-    recorded, plan_tip = head_of(host), tip_of(host, f"refs/remotes/origin/{continued.PLAN}")
+    recorded, plan_tip = (
+        checked_git(host, "rev-parse", "HEAD"),
+        checked_git(host, "rev-parse", f"refs/remotes/origin/{continued.PLAN}"),
+    )
     for ref, commit in _stored_record(continued.EXEC, recorded, plan_tip).items():
         git(host, "update-ref", ref, commit)
     wrong = continued.commit_file(host, "src/wrong.py", "WRONG = 1\n", "commit that no merge proves right")

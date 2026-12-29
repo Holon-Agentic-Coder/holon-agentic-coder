@@ -402,7 +402,9 @@ def test_a_later_failing_run_with_complete_names_leaves_only_its_own_names(earli
 def test_a_later_failing_run_with_incomplete_names_leaves_both_records(later_kind, incomplete) -> None:
     later_ids = (B,) if incomplete else ()
     record_suite_run(CONSOLIDATED_FAILED_ON_A)
-    later = SuiteRun(later_kind, LATER_COMMIT, LATER_COMMIT, False, later_ids, True, iteration=2, **incomplete)
+    later = SuiteRun(
+        later_kind, LATER_COMMIT, LATER_COMMIT, False, later_ids, full_suite=True, iteration=2, **incomplete
+    )
     record_suite_run(later)
 
     assert last_failed_tests(of_the_earlier_commit) == FailedTests((A,))

@@ -238,6 +238,64 @@ def test_added_wording_above_the_last_lines_of_a_failed_probe_is_not_a_limit_ans
     assert limit_scope_of_probe(1, f"{message}\n{UNRELATED_PROBE_ERROR}\n") is None
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Rate limit fallback was removed last week",
+        "Rate limit retries have been broken for three days",
+        "Rate limit events are emitted within 5 seconds",
+        "Rate limit block will crash soon",
+        "Rate limit block is executed every minute",
+        "Rate limit errors are kept for 30 days",
+        "Rate limit errors are displayed for 5 seconds in the UI",
+        "Rate limit errors are suppressed for 10 minutes",
+        "Rate limit errors are suppressed for 30 seconds",
+        "HTTP 429 errors have been flaky for two weeks",
+        "Rate limit backoff is off by one hour",
+        "Rate limit errors have occurred in our nightly pipeline",
+        "Rate limit block was refactored on Monday",
+        "Rate limit block was removed last week",
+        "Rate limit retries were disabled last week",
+        "Rate limit retries are cancelled when the context ends",
+        "Rate limit counter is documented for three days",
+        "Rate limit events are raised within 5 seconds",
+        "Rate limit block is evaluated every minute",
+        "Rate limit block is parsed every hour",
+        "Rate limit block is hardcoded for 30s",
+        "HTTP 429 responses are received but not retried",
+        "HTTP 429 response was received and the parser crashed",
+        "Rate limit error has occurred and the agent crashed",
+        "HTTP 429 response is received twice",
+        "HTTP 429 response is received as a string",
+        "HTTP 429 response is received too late",
+        "HTTP 429 responses are received without a retry header",
+        "Rate limit event was received out of order",
+        "Rate limit errors have occurred in CI",
+        "Rate limit error has occurred twice",
+        "HTTP 429 response was received from the API and parsed as text",
+        "HTTP 429 response was received from the API and the worker hangs",
+        "Quota exceeded code is set to None",
+        "Quota exceeded code is returned twice",
+        "Quota exceeded code occurs twice in the file",
+        "Quota exceeded code is reported as success",
+        "Quota exceeded code appears twice",
+        "Quota exceeded code is set twice",
+        "Quota exceeded code comes last",
+        "Quota exceeded code means nothing",
+        "Quota exceeded code remains untested",
+        "Quota exceeded code is half-finished",
+        "Rate limit block will reset the counter at 9am",
+        "Rate limit fallback will be removed next week",
+        "HTTP 429 error code is swallowed in client.py",
+        "Rate limit block was lifted last week",
+    ],
+)
+def test_a_sentence_about_what_our_code_does_with_a_limit_is_not_a_limit(line):
+    assert limit_stop_of_turn(1, line, "", NOW) is None
+    assert limit_stop_of_turn(1, "", line, NOW) is None
+    assert limit_scope_of_probe(1, line) is None
+
+
 @pytest.mark.parametrize("message", ADDED_WORDING_MESSAGES)
 def test_a_probe_that_exited_zero_trusts_established_wording_only(message):
     assert limit_scope_of_probe(0, message) is None
@@ -366,6 +424,9 @@ REPEATED_FORMS = [
     pytest.param(("{", "'''{'a'", ""), id="braces-in-strings-that-never-close"),
     pytest.param(("{", "'''{'a':1,''' ", "}"), id="opened-dicts-in-triple-quoted-strings"),
     pytest.param(("x error in", " ", "]:"), id="blanks-in-an-error-label"),
+    pytest.param(("rate limit error has occurred", " and", ""), id="clauses-behind-an-arrived-limit"),
+    pytest.param(("rate limit block will reset", " at least", ""), id="leads-of-a-stated-time"),
+    pytest.param(("quota exceeded code is", "limit-", ""), id="parts-of-a-code-value"),
 ]
 ANSWERS_ABOUT_ONE_LINE = [
     pytest.param(lambda line: limit_stop_of_turn(1, line, line, NOW), id="turn"),

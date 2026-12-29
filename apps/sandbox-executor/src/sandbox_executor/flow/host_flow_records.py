@@ -183,11 +183,12 @@ def _confirmed_conflicts(worktree: str, merge_commit: str, parents: list[str], r
         return set()
     # why: the index of the worktree is agent-writable, so an unmerged entry in it does not prove a conflict
     with _scratch_repository(worktree) as scratch:
-        # why: a path the target branch marks as not mergeable conflicts although its text would merge cleanly
-        merged = _automatic_merge(scratch, parents, attributes_of=parents[1])
-    confirmed = resolved & merged[1] if merged else set()
+        # why: attributes of the target branch can cause or hide a conflict, and git before 2.41 cannot read them here
+        attempts = [_automatic_merge(scratch, parents, attributes_of) for attributes_of in (None, parents[1])]
+    merges = [merged for merged in attempts if merged]
+    confirmed = resolved & set().union(*(conflicted for _tree, conflicted in merges))
     if unconfirmed := sorted(resolved - confirmed):
-        cause = f"an automatic merge of its parents {'shows no conflict in them' if merged else 'gave no result'}"
+        cause = f"an automatic merge of its parents {'shows no conflict in them' if merges else 'gave no result'}"
         _logger.warning("%s in merge commit %s count as edits: %s", ", ".join(unconfirmed), merge_commit, cause)
     return confirmed
 

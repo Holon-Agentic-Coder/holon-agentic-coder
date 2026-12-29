@@ -201,9 +201,8 @@ def _tree_entries(repo_dir: str, ref: str, paths: list[str]) -> dict[str, str]:
     return {path: entry for entry, _tab, path in (line.partition("\t") for line in listed.split("\0") if line)}
 
 
-def _differing_from_automatic_merge(
-    scratch: str, commit: str, merged: tuple[str, set[str]] | None, paths: list[str]
-) -> set[str]:
+def _differing_from_automatic_merge(scratch: str, commit: str, parents: list[str], paths: list[str]) -> set[str]:
+    merged = _automatic_merge(scratch, parents)
     # why: without any result nothing shows that the merge was clean
     if merged is None:
         return set(paths)
@@ -215,7 +214,7 @@ def _differing_from_automatic_merge(
 def _paths_changed_by(scratch: str, commit: str, paths: list[str]) -> set[str]:
     parents = _stored_parents(scratch, commit)
     if len(parents) == 2:
-        return _differing_from_automatic_merge(scratch, commit, _automatic_merge(scratch, parents), paths)
+        return _differing_from_automatic_merge(scratch, commit, parents, paths)
     # why: diff-tree ignores the display settings of the repository, and -m lists what differs from any parent
     shown = ["--literal-pathspecs", "diff-tree", "--root", "-m", "-r", "--no-commit-id", "--name-only", "--no-renames"]
     listed = _run_unforged_git(scratch, [*shown, "-z", commit, "--", *paths]).stdout
@@ -228,21 +227,32 @@ def _renames_between(scratch: str, old: str, new: str) -> list[tuple[str, str]]:
     return list(zip(fields[1::3], fields[2::3], strict=False))
 
 
-def _changing_the_target(scratch: str, tip: str, head: str, merge_bases: list[str], paths: list[str]) -> set[str]:
-    merged = _automatic_merge(scratch, [tip, head])
-    if merged is None:
+def _common_base(scratch: str, merge_bases: list[str]) -> str | None:
+    identity = ["-c", "user.name=holon", "-c", "user.email=holon@localhost"]
+    common, *others = merge_bases
+    for base in others:
+        merged = _automatic_merge(scratch, [common, base])
+        if merged is None:
+            return None
+        joined = [*identity, "commit-tree", merged[0], "-p", common, "-p", base, "-m", "common base"]
+        common = _run_unforged_git(scratch, joined).stdout.strip()
+    return common
+
+
+def _changed_by_the_flow(scratch: str, tip: str, head: str, merge_bases: list[str], paths: list[str]) -> set[str]:
+    # why: git merges several merge bases into one, and only that one tells a change of the flow from one of the target
+    common = _common_base(scratch, merge_bases)
+    if common is None:
         return set(paths)
-    names = {path: {path} for path in paths}
-    # why: a change of a file the target branch renamed lands at the new name, and the old one is absent on both sides
-    for old, new in [*((base, tip) for base in merge_bases), (head, merged[0])]:
-        for before, after in _renames_between(scratch, old, new):
-            if before in names:
-                names[before].add(after)
-    listed = sorted(set().union(*names.values()))
-    differing = _differing_from_automatic_merge(scratch, tip, merged, listed)
-    # why: a new name the head has too is a changed file of its own, which may lie in the touch set
-    at_head = _tree_entries(scratch, head, listed).keys()
-    return {path for path in paths if path in differing or (names[path] & differing) - at_head}
+    at_common, at_tip, at_head = [_tree_entries(scratch, ref, paths) for ref in (common, tip, head)]
+    changed = {path for path in paths if at_head.get(path) != at_common.get(path)}
+    gone = changed - at_tip.keys() - at_head.keys()
+    if not gone:
+        return changed
+    renamed = {old: new for old, new in _renames_between(scratch, common, tip) if old in gone}
+    new_at_head = _tree_entries(scratch, head, sorted(renamed.values()))
+    # why: a file gone on both sides is no change, unless the flow deleted what the target branch only renamed
+    return changed - gone | {old for old, new in renamed.items() if new not in new_at_head}
 
 
 def _held_by_target_branch(repo_dir: str, comparison: _Comparison, paths: list[str], head_ref: str) -> set[str]:
@@ -260,8 +270,8 @@ def _held_by_target_branch(repo_dir: str, comparison: _Comparison, paths: list[s
         return held
     head = _run_unforged_git(repo_dir, ["rev-parse", "--verify", f"{head_ref}^{{commit}}"]).stdout.strip()
     with _scratch_repository(repo_dir) as scratch:
-        # why: a flow that takes back its own merged change also holds an older entry, but it would change the target
-        return taken - _changing_the_target(scratch, tip, head, comparison.merge_bases, sorted(taken - held))
+        # why: a flow that takes back its own merged change also holds an older entry
+        return taken - _changed_by_the_flow(scratch, tip, head, comparison.merge_bases, sorted(taken - held))
 
 
 def _earlier_names(scratch: str, parents: list[str]) -> dict[str, set[str]]:

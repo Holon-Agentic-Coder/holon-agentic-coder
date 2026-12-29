@@ -362,17 +362,27 @@ def _rename_on_the_target(repo: Path, old: str, new: str) -> None:
     _git(repo, "checkout", "-q", EXECUTION_BRANCH)
 
 
-@pytest.mark.parametrize("deleted", [False, True], ids=["taken back", "deleted"])
-def test_a_change_that_lands_at_the_new_name_of_the_target_is_named(repo: Path, deleted: bool) -> None:
+def _take_back(repo: Path) -> None:
+    _commit(repo, "src/cross.py", "of main\n")
+
+
+def _delete(repo: Path) -> None:
+    _git(repo, "rm", "-q", "--", "src/cross.py")
+    _git(repo, "commit", "-q", "-m", "delete")
+
+
+def _take_back_and_hold_the_renamed_file(repo: Path) -> None:
+    _take_back(repo)
+    _commit(repo, "src/renamed.py", "of the flow\n")
+
+
+@pytest.mark.parametrize("change", [_take_back, _delete, _take_back_and_hold_the_renamed_file])
+def test_a_change_that_lands_at_the_new_name_of_the_target_is_named(repo: Path, change: Callable[[Path], None]) -> None:
     _change_on_the_target(repo, "src/cross.py", "of main\n")
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
     _commit(repo, "src/cross.py", "of the flow\n")
     _merge_flow_and_target_into_each_other(repo)
-    if deleted:
-        _git(repo, "rm", "-q", "--", "src/cross.py")
-        _git(repo, "commit", "-q", "-m", "delete")
-    else:
-        _commit(repo, "src/cross.py", "of main\n")
+    change(repo)
     _rename_on_the_target(repo, "src/cross.py", "src/renamed.py")
 
     assert _changed(repo) == ["src/cross.py"]
@@ -385,16 +395,83 @@ def test_a_file_only_the_target_changed_and_later_renamed_does_not_stop_the_flow
     assert _changed(repo) == []
 
 
-def test_an_edit_at_the_new_name_does_not_bring_back_the_old_name(repo: Path) -> None:
-    lines = [f"line {number}\n" for number in range(20)]
-    _change_on_the_target(repo, "src/before.py", "".join(lines))
+RENAMED_LINES = [f"line {number}\n" for number in range(20)]
+
+
+def _edit_the_renamed_file(repo: Path) -> None:
+    _commit(repo, "src/renamed.py", "".join([*RENAMED_LINES, "of the flow\n"]))
+
+
+def _delete_the_renamed_file(repo: Path) -> None:
+    _git(repo, "rm", "-q", "--", "src/renamed.py")
+    _git(repo, "commit", "-q", "-m", "delete")
+
+
+def _move_the_renamed_file(repo: Path) -> None:
+    _git(repo, "mv", "src/renamed.py", "src/moved.py")
+    _git(repo, "commit", "-q", "-m", "move")
+
+
+def _edit_the_file_the_target_renames_again(repo: Path) -> None:
+    _edit_the_renamed_file(repo)
+    _rename_on_the_target(repo, "src/renamed.py", "src/renamed_again.py")
+
+
+@pytest.mark.parametrize(
+    ("change", "named"),
+    [
+        (_edit_the_renamed_file, ["src/renamed.py"]),
+        (_delete_the_renamed_file, ["src/renamed.py"]),
+        (_move_the_renamed_file, ["src/moved.py", "src/renamed.py"]),
+        (_edit_the_file_the_target_renames_again, ["src/renamed.py"]),
+    ],
+)
+def test_a_change_at_the_new_name_does_not_bring_back_the_old_name(
+    repo: Path, change: Callable[[Path], None], named: list[str]
+) -> None:
+    _change_on_the_target(repo, "src/before.py", "".join(RENAMED_LINES))
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
     _commit(repo, OWN, "own, once more\n")
     _rename_on_the_target(repo, "src/before.py", "src/renamed.py")
     _merge_flow_and_target_into_each_other(repo)
-    _commit(repo, "src/renamed.py", "".join([*lines, "of the flow\n"]))
+    change(repo)
 
-    assert _changed(repo) == ["src/renamed.py"]
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=named))
+
+    assert (_changed(repo), readiness.ready) == (named, True)
+
+
+def test_a_file_both_sides_deleted_after_two_merge_bases_does_not_stop_the_flow(repo: Path) -> None:
+    _merge_flow_and_target_into_each_other(repo)
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "rm", "-q", "--", TAKEN)
+    _git(repo, "commit", "-q", "-m", "delete on main")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _git(repo, "rm", "-q", "--", TAKEN)
+    _git(repo, "commit", "-q", "-m", "delete")
+
+    assert _changed(repo) == []
+
+
+def test_three_merge_bases_tell_a_change_of_the_flow_from_one_of_the_target(repo: Path) -> None:
+    _change_on_the_target(repo, "src/cross.py", "of main\n")
+    _git(repo, "branch", "third", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    _commit(repo, "src/cross.py", "of the flow\n")
+    _git(repo, "checkout", "-q", "third")
+    _commit(repo, "src/third.py", "third\n")
+    merge_third = ("merge", "-q", "--no-ff", "-m", "merge the third", "third")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _merge_flow_and_target_into_each_other(repo)
+    _git(repo, *merge_third)
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, *merge_third)
+    _change_on_the_target(repo, "src/side.py", "side, once more\n")
+    _take_back(repo)
+
+    assert len(_git(repo, "merge-base", "--all", "HEAD", "main").split()) == 3
+    assert _changed(repo) == ["src/cross.py"]
 
 
 def test_the_target_branch_of_the_intent_is_the_one_compared(repo: Path) -> None:

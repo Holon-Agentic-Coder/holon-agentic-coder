@@ -44,10 +44,11 @@ def _named_model(model: Any) -> str:
 
 
 def _counts_by_model(turn_row: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
-    reported = _map(turn_row.get("tokens_by_model")).items()
-    split = {_named_model(model): counts for model, counts in reported if isinstance(counts, Mapping)}
+    reported = _map(turn_row.get("tokens_by_model"))
+    if not any(isinstance(counts, Mapping) for counts in reported.values()):
+        return {_named_model(turn_row.get("model")): turn_row}
     # why: the counts of a turn that used several models add those models up, so each model takes its own share.
-    return split or {_named_model(turn_row.get("model")): turn_row}
+    return {_named_model(model): _map(counts) for model, counts in reported.items()}
 
 
 def _model_token_figures(model: str, model_rows: Sequence[Mapping[str, Any]]) -> dict[str, int | str]:

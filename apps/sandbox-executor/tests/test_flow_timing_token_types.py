@@ -47,10 +47,6 @@ def _turn_row(stage: str, model: str | None, **token_counts: int | str) -> dict[
     return row if model is None else {**row, "model": model}
 
 
-def _old_turn_row(stage: str, model: str, tokens_in: int, tokens_out: int) -> dict[str, Any]:
-    return _turn_row(stage, model, tokens_in=tokens_in, tokens_out=tokens_out)
-
-
 def _counts(tokens_in: int, tokens_out: int, cached_read: int, cache_write: int) -> dict[str, int]:
     return {
         "tokens_in": tokens_in,
@@ -294,6 +290,20 @@ def test_a_row_whose_split_per_model_is_unreadable_counts_under_the_model_the_ro
     assert review["tokens_by_model"] == {OPUS: _model_entry(1, 11, 12, 13, 14)}
 
 
+def test_an_unreadable_entry_of_a_partly_readable_split_keeps_its_model_and_reads_not_measured() -> None:
+    partly_readable_turn = {
+        **_turn_row("review", OPUS, **_counts(102, 54, 11950, 10949)),
+        "tokens_by_model": {HAIKU: _counts(2, 4, 11950, 10929), OPUS: 7},
+    }
+    rows = [_turn_row("review", OPUS, **_counts(10, 20, 30, 40)), partly_readable_turn]
+    review = summarise_flow_observability(rows)["stages"]["review"]
+    assert review["tokens_by_model"] == {
+        OPUS: _model_entry(2, NOT_MEASURED, NOT_MEASURED, NOT_MEASURED, NOT_MEASURED),
+        HAIKU: _model_entry(1, 2, 4, 11950, 10929),
+    }
+    assert (review["turns"], review["tokens_in"], review["tokens_out"]) == (2, 112, 74)
+
+
 @pytest.mark.parametrize("unreadable_count", [NOT_MEASURED, "12", 12.0, True, -3, None])
 def test_a_count_that_is_not_a_whole_number_makes_the_figure_not_measured(unreadable_count: object) -> None:
     rows = [
@@ -320,10 +330,10 @@ def test_turns_that_name_no_model_are_one_group_whose_figures_are_all_not_measur
 
 
 OLD_ROWS = [
-    _old_turn_row("plan", OPUS, 120, 40),
-    _old_turn_row("execute", OPUS, 310, 50),
-    _old_turn_row("execute", CODEX, 720, 60),
-    _old_turn_row("execute", OPUS, 330, 70),
+    _turn_row("plan", OPUS, tokens_in=120, tokens_out=40),
+    _turn_row("execute", OPUS, tokens_in=310, tokens_out=50),
+    _turn_row("execute", CODEX, tokens_in=720, tokens_out=60),
+    _turn_row("execute", OPUS, tokens_in=330, tokens_out=70),
 ]
 OLD_ENTRIES = {
     "plan": {OPUS: _model_entry(1, 120, 40, NOT_MEASURED, NOT_MEASURED)},
@@ -333,7 +343,7 @@ OLD_ENTRIES = {
     },
 }
 MIXED_ROWS = [
-    _old_turn_row("execute", OPUS, 310, 50),
+    _turn_row("execute", OPUS, tokens_in=310, tokens_out=50),
     _turn_row("execute", OPUS, **_counts(330, 70, 9001, 8003)),
     _turn_row("execute", CODEX, **_counts(720, 60, 5500, 0)),
     _turn_row("execute", CODEX, **_counts(740, 80, 5700, 0)),

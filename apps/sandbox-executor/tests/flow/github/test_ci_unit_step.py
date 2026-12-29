@@ -164,6 +164,7 @@ class _GateDoubles:
     registration_timeout: float = 0.0
     draft: bool = False
     pending_budget: float = 0.0
+    is_dirty: bool = False
 
 
 class _GateOutcomes(NamedTuple):
@@ -206,6 +207,7 @@ def _run_review_inspection(
         ci_poll_interval=15.0,
         clock=doubles.clock,
         sleep=doubles.clock.sleep,
+        is_dirty=doubles.is_dirty,
     )
     return inspect_ci(inputs, context or _flow_context(repo, head_sha))
 

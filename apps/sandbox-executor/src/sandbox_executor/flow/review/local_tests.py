@@ -302,7 +302,7 @@ class _ReviewTestGate:
         current_head = self._tester._head()
         need_pr = _needs_pr_head(ci_status, current_head, self._resolver_heads)
         pr_head = self._get_pr_head(current_head) if need_pr else ""
-        measured = bool(self._tester._cache)
+        full_review, measured = not self._context.targeted_review_tests, bool(self._tester._cache)
         source = choose_evidence(
             HeadEvidenceDecisionInput(
                 ci_status=ci_status,
@@ -311,7 +311,8 @@ class _ReviewTestGate:
                 current_head=current_head,
                 pr_head_sha=pr_head,
                 resolver_heads=frozenset(self._resolver_heads),
-                background_current=full_run_required(self._context, self._tester.background, current_head, measured),
+                background_current=full_review
+                and full_run_required(self._context, self._tester.background, current_head, measured),
             )
         )
         if judged_flaky_ids(self._tester, current_head):
@@ -338,8 +339,7 @@ class _ReviewTestGate:
             rate, failed = outcome.rate, outcome.failed
             detail = self._attach_review_local_evidence(ci_status, current_head, outcome)
 
-        ci_status["test_source"] = source
-        ci_status["test_head_sha"] = current_head
+        ci_status.update(test_source=source, test_head_sha=current_head)
         _attach_test_run(ci_status, self._context, self._stage_3, self._tester._cache)
 
         sha7 = current_head[:7] if current_head else "unknown"

@@ -6,7 +6,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.ci import CI_REGISTRATION_TIMEOUT_ENV_VAR
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
@@ -18,8 +20,9 @@ from sandbox_executor.flow.github.ci_unit_step import (
     _UnitJobWait,
 )
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
-from sandbox_executor.flow.review import ci_inspection
+from sandbox_executor.flow.review import ci_inspection, local_tests
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
+from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_REVIEW_LOCAL, TEST_SOURCE_STAGE_3
 from sandbox_executor.review_accounting import accounting_of
 
 from tests.cli.test_flow_terminal_gate import FakeClock
@@ -440,6 +443,92 @@ def test_child_flow_with_an_empty_or_unmeasured_local_selection_still_halts_the_
     assert inspection.tests_not_measured is True
     assert inspection.ci_status["all_passed"] is False
     assert inspection.ci_green is None
+
+
+LOCAL_PASS = TestMeasurement(1.0, 2, 0, 0, 0, None, "", mode="targeted")
+LOCAL_FAILURE = TestMeasurement(0.5, 1, 1, 0, 1, None, "", mode="targeted")
+
+
+def _child_flow_with_real_test_gate(
+    repo: Path, head: str, monkeypatch: pytest.MonkeyPatch, measured: TestMeasurement, stage_3: dict[str, Any]
+) -> tuple[FlowContext, _GateDoubles, _CallRecorder]:
+    measure = _CallRecorder(measured)
+    monkeypatch.setattr(local_tests, "run_measurement", measure)
+    monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_args: None)
+    monkeypatch.setattr(local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=f"{head}\n"))
+    context = _flow_of_intent(repo, head, CHILD_INTENT)
+    context.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, payload=stage_3)
+    gate = local_tests._ReviewTestGate(context, str(repo), pr_head=lambda _target: head, target="42")
+    return context, _GateDoubles(test_gate=gate, registration_timeout=UNIT_JOB_WAIT_SECONDS), measure
+
+
+def _targeted_stage_3(head: str, rate: float) -> dict[str, Any]:
+    return {"head_sha": head, "test_pass_rate": rate, "test_exit_code": int(rate < 1.0), "test_mode": "targeted"}
+
+
+@pytest.mark.parametrize("dirty", [False, True], ids=["post-review-gate", "fallback-probe"])
+@pytest.mark.parametrize(
+    ("measured", "verdict"),
+    [
+        pytest.param(NOT_MEASURED, (False, True), id="empty-selection"),
+        pytest.param(TestMeasurement(None, None, None, None, 0, "timed out", ""), (False, True), id="unmeasured"),
+        pytest.param(LOCAL_FAILURE, (True, False), id="failed"),
+        pytest.param(LOCAL_PASS, (False, False), id="passed"),
+    ],
+)
+def test_real_test_gate_judges_an_exempt_child_head_by_its_local_result_and_not_by_the_other_green_checks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    measured: TestMeasurement,
+    verdict: tuple[bool, bool],
+    dirty: bool,
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _serve_check_readings(tmp_path, monkeypatch, [[LINT_PASSED]])
+    context, doubles, measure = _child_flow_with_real_test_gate(repo, head, monkeypatch, measured, {})
+    doubles.is_dirty = dirty
+
+    inspection = _run_review_inspection(repo, head, GitHubAdapter(str(repo)), context, doubles)
+
+    goes_on = not any(verdict)
+    assert (inspection.tests_failed, inspection.tests_not_measured) == verdict
+    assert inspection.ci_status["all_passed"] is goes_on
+    assert (inspection.ci_green is True) is goes_on
+    assert inspection.ci_status["test_source"] == TEST_SOURCE_REVIEW_LOCAL
+    assert _exemption_notes(context) == 1
+    assert len(measure.calls) == 1
+
+
+@pytest.mark.parametrize("rate", [1.0, 0.5])
+def test_real_test_gate_judges_an_exempt_child_head_by_its_stage_3_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rate: float
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _serve_check_readings(tmp_path, monkeypatch, [[LINT_PASSED]])
+    stage_3 = _targeted_stage_3(head, rate)
+    context, doubles, measure = _child_flow_with_real_test_gate(repo, head, monkeypatch, NOT_MEASURED, stage_3)
+
+    inspection = _run_review_inspection(repo, head, GitHubAdapter(str(repo)), context, doubles)
+
+    assert inspection.tests_failed is (rate < 1.0)
+    assert inspection.tests_not_measured is False
+    assert inspection.ci_green is (rate == 1.0)
+    assert inspection.ci_status["test_source"] == TEST_SOURCE_STAGE_3
+    assert measure.calls == []
+
+
+def test_checks_of_another_head_do_not_let_an_exempt_child_go_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, first, head = _init_repo(tmp_path, "src/other.py")
+    _serve_check_readings(tmp_path, monkeypatch, [[LINT_PASSED]])
+    context, doubles, _measure = _child_flow_with_real_test_gate(repo, head, monkeypatch, LOCAL_PASS, {})
+    doubles.test_gate = local_tests._ReviewTestGate(context, str(repo), pr_head=lambda _target: first, target="42")
+
+    inspection = _run_review_inspection(repo, head, GitHubAdapter(str(repo)), context, doubles)
+
+    assert inspection.tests_not_measured is True
+    assert inspection.ci_status["all_passed"] is False
 
 
 @pytest.mark.parametrize(

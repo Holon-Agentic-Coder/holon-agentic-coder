@@ -10,13 +10,18 @@ from sandbox_executor.flow.github.ci import _ci_green, resolve_ci_registration_t
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, parse_run_id
 from sandbox_executor.flow.github.ci_unit_step import (
     _await_child_unit_job,
+    _lists_unit_check,
     _unit_job_required_after_wait,
     _unit_job_rule,
     _UnitJobWait,
     _verify_unit_test_step,
 )
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, CiWaitResult, settle_pending_ci
-from sandbox_executor.flow.review.ci_evidence import _mark_local_tests_unmeasured, apply_local_test_evidence
+from sandbox_executor.flow.review.ci_evidence import (
+    _apply_guarded_test_evidence,
+    _HeadTestGate,
+    _mark_local_tests_unmeasured,
+)
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
 from sandbox_executor.flow.review.delta_review import current_decision
 from sandbox_executor.flow.telemetry import record_step_timing
@@ -112,18 +117,25 @@ def _unmeasured_targeted_without_ci(
 
 
 def _probe_test_evidence(
-    inputs: CiInspectionInputs, ci_status: dict[str, Any], *, dry_run: bool, blocked: bool, unmeasured_blocks: bool
+    inputs: CiInspectionInputs,
+    ci_status: dict[str, Any],
+    *,
+    blocked: bool,
+    unmeasured_blocks: bool,
+    exempt: bool = False,
 ) -> tuple[bool, bool, bool]:
     # why: the --skip-post container host owns test evidence and CI settlement after the container returns.
-    if inputs.defer_ci_settle or (not dry_run and blocked):
+    if inputs.defer_ci_settle:
         return False, False, False
-    gate_rate, tests_failed = inputs.test_gate.evidence(ci_status, dry_run=dry_run)
-    not_measured = apply_local_test_evidence(ci_status, tests_failed, gate_rate, dry_run, unmeasured_blocks)
+    # why: a unit job that registers after the wait, while other checks settle, ends the exemption
+    head_gate = _HeadTestGate(inputs.test_gate, ci_ran_no_unit_job=exempt and not _lists_unit_check(ci_status))
+    dry_run = inputs.effective_dry_run
+    tests_failed, not_measured = _apply_guarded_test_evidence(head_gate, ci_status, dry_run, blocked, unmeasured_blocks)
     if not not_measured:
         not_measured = _unmeasured_targeted_without_ci(
             ci_status, tests_failed, dry_run=dry_run, unmeasured_blocks=unmeasured_blocks
         )
-    return tests_failed, not_measured, gate_rate is None
+    return tests_failed, not_measured, head_gate.read_no_rate
 
 
 def _apply_unit_step_gate(
@@ -149,7 +161,6 @@ def _fast_probe(inputs: CiInspectionInputs) -> CiInspection:
     tests_failed, _, _ = _probe_test_evidence(
         inputs,
         ci_status,
-        dry_run=inputs.effective_dry_run,
         blocked=inputs.infra_failed or inputs.missing_ref,
         unmeasured_blocks=False,
     )
@@ -197,7 +208,7 @@ def _post_review_gate(
     prior_wait = None if reset_ci_wait else inputs.ci_wait
     ci_wait = waited if waited and waited.exhausted else _kept_wait(prior_wait, ci_status)
     tests_failed, unmeasured, local_unmeasured = _probe_test_evidence(
-        inputs, ci_status, dry_run=False, blocked=False, unmeasured_blocks=True
+        inputs, ci_status, blocked=False, unmeasured_blocks=True, exempt=exempt
     )
     head_sha = current_decision(context).head
     require_unit_job = _require_unit_job(ci_status, context, local_unmeasured, exempt)
@@ -296,7 +307,11 @@ def _fallback_probe(inputs: CiInspectionInputs, context: FlowContext) -> CiInspe
     if not (blocked or inputs.effective_dry_run or inputs.defer_ci_settle):
         ci_status, exempt = _after_child_unit_job_wait(inputs, context, ci_status)
     tests_failed, unmeasured, local_unmeasured = _probe_test_evidence(
-        inputs, ci_status, dry_run=inputs.effective_dry_run, blocked=blocked, unmeasured_blocks=True
+        inputs,
+        ci_status,
+        blocked=blocked,
+        unmeasured_blocks=True,
+        exempt=exempt,
     )
     require_unit_job = _require_unit_job(ci_status, context, local_unmeasured, exempt)
     if not blocked and _apply_unit_step_gate(inputs, ci_status, None, require_unit_job=require_unit_job):

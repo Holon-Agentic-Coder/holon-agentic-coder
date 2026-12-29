@@ -24,6 +24,7 @@ from sandbox_executor.entrypoint.review_loop_commit import (
     _bounded_error_context,
     _intent_row,
 )
+from sandbox_executor.entrypoint.review_loop_conflicts import _check_conflicts_or_leave_to_host
 from sandbox_executor.entrypoint.review_loop_prompt import (
     _build_resolver_prompt,
     _load_resolver_findings,
@@ -46,7 +47,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.delta_review_forwarding import load_forwarded_decision
 from sandbox_executor.flow.review.loop import run_review_loop
 from sandbox_executor.flow.review.verdict import review_loop_approved, review_summary_lines
-from sandbox_executor.flow.stage_conflicts import check_and_resolve_stage_conflicts
+from sandbox_executor.flow.stage_conflicts import _PredictedCodeConflictError, check_and_resolve_stage_conflicts
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.module_budget_guard import with_module_budget_flag
 from sandbox_executor.plan_artifact_format import format_own_plan_artifacts
@@ -297,7 +298,10 @@ def main() -> None:
     loop_target = review.raw if review.is_pr else review.head_branch
     head_branch = review.head_branch
 
-    check_and_resolve_stage_conflicts(repo_dir=repo_dir, target_branch="main", stage_name="review")
+    check_conflicts = functools.partial(
+        check_and_resolve_stage_conflicts, repo_dir=repo_dir, target_branch="main", stage_name="review"
+    )
+    _check_conflicts_or_leave_to_host(check_conflicts, _PredictedCodeConflictError, args.result_file)
     if args.resolve:
         _run_resolver_mode(args, repo_dir, head_branch, agent_name, model_name)
         return

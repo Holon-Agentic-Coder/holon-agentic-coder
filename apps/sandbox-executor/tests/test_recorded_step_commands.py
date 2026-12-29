@@ -240,6 +240,33 @@ def test_an_empty_assignment_never_claims_the_program_after_it(command: str | li
     assert reason is not None and reason.startswith(f"{REFUSAL}: ")
 
 
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize(
+    ("words", "refused"),
+    [
+        (["make", "-C", "apps/bearer", "test"], True),
+        (["env", "AUTH_KIND=bearer", *FULL_SUITE.split()], True),
+        (["uv", "run", "pytest", "-m", "not bearer", "tests/test_app.py"], False),
+        (["uv", "run", "pytest", "-m", "not bearer", "-k", "login"], False),
+        (["env", "AUTH_KIND=bearer", *TARGETED.split()], False),
+    ],
+)
+def test_a_word_that_ends_in_a_key_name_claims_no_word_the_scoped_check_reads(
+    words: list[str], refused: bool, listed: bool
+) -> None:
+    event = _codex_run(command=words if listed else shlex.join(words))
+    assert _commands(event) == [[shlex.join(words)]]
+    assert (scoped_refusal(event) is not None) is refused
+
+
+@pytest.mark.parametrize("run", [["env", "AUTH_KIND=bearer", *FULL_SUITE.split()], ["make", "-C", "bearer", "test"]])
+def test_a_header_value_beside_a_suite_run_is_still_masked_in_a_list(run: list[str]) -> None:
+    value = _random_text("header value beside a run")
+    words = [*run, "-H", "Authorization: Bearer", value]
+    masked = [*words[:-1], REDACTION_MARKER]
+    assert _commands(_codex_run(command=words)) == [[shlex.join(masked)]]
+
+
 @pytest.mark.parametrize("words", [["export", "API_KEY="], ["http", "POST", "url", "password="], ["echo", "API_KEY="]])
 def test_a_value_after_an_empty_assignment_that_starts_no_program_is_masked(words: list[str]) -> None:
     value = _random_text("value after an empty assignment")
@@ -448,9 +475,10 @@ def test_a_value_behind_a_quote_that_never_closes_is_masked(start: str, listed: 
         assert value not in str(_commands(_codex_run(command=["bash", "-lc", script] if listed else script)))
 
 
-def test_a_shell_after_an_empty_assignment_is_recorded_with_its_script() -> None:
-    words = ["env", "GH_TOKEN=", "bash", "-lc", FULL_SUITE]
-    assert _commands(_codex_run(command=words)) == [[f"env GH_TOKEN= bash -lc '{FULL_SUITE}'"]]
+@pytest.mark.parametrize("assignment", ["GH_TOKEN=", "AUTH_KIND=bearer"])
+def test_a_shell_after_an_assignment_is_recorded_with_its_script(assignment: str) -> None:
+    words = ["env", assignment, "bash", "-lc", FULL_SUITE]
+    assert _commands(_codex_run(command=words)) == [[f"env {assignment} bash -lc '{FULL_SUITE}'"]]
 
 
 def test_a_very_long_script_of_a_list_is_judged_and_recorded_like_its_text() -> None:

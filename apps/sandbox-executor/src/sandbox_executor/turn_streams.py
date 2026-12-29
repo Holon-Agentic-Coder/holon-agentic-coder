@@ -61,7 +61,6 @@ _AFTER_CLOSING_QUOTE = re.compile(r"[\s;&|)]")
 _JOINED_START = re.compile(r"[^\s=:;&|]+$")
 # why: the script of a shell is one whole argument, so it never starts inside a quote that an earlier word left open.
 _BEFORE_SCRIPT = re.compile(r"(?:^|[\s/])(?:ba|z)?sh -[A-Za-z]*c[A-Za-z]*$")
-_EMPTY_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 
 
 def _json_event_kind(payload: Mapping[str, Any]) -> str:
@@ -150,8 +149,9 @@ def _masked_words(words: Sequence[str]) -> list[str]:
     recorded: list[str] = []
     for at, (word, swept) in enumerate(zip(texts, redact_command_args(texts), strict=True)):
         is_value = _holds_value_of(" ".join(recorded[-2:]), word)
-        # why: `NAME=` as a whole word can be an empty value; the word after it is then the program or a test task.
-        if is_value and at and _EMPTY_ASSIGNMENT.fullmatch(words[at - 1]):
+        # why: a key can also end a word that waits for no value (`GH_TOKEN=`, `apps/bearer`, `not bearer`); the word
+        # why: after it is then the program, a test task or a word that narrows a run.
+        if is_value:
             shown, hidden = (shlex.join([*recorded, shape, *words[at + 1 :]]) for shape in (word, REDACTION_MARKER))
             same_reading = _agy_args.scoped_reading(hidden) == _agy_args.scoped_reading(shown)
             is_value = program_index(words) != at and same_reading

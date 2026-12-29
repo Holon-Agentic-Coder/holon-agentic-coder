@@ -10,11 +10,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.github_rate_limit_scope import (
-    rate_limit_wait_bound as rate_limit_wait_bound,
-)
-from sandbox_executor.github_rate_limit_scope import (
+    DeferredRefusal,
+    deferred_refusals_of_scope,
     scope_wait_bound_seconds,
     stopped_while_waiting,
+)
+from sandbox_executor.github_rate_limit_scope import (
+    rate_limit_wait_bound as rate_limit_wait_bound,
 )
 from sandbox_executor.github_rate_limit_scope import (
     watcher_wait_scope as watcher_wait_scope,
@@ -203,6 +205,26 @@ def _wait_out(decision: _WaitDecision, command_label: str, sleep: Callable[[floa
     return stopped_while_waiting(decision.seconds, sleep)
 
 
+def _wait_is_left_to_scope_holder(decision: _WaitDecision, command_label: str, sleep: Callable[[float], None]) -> bool:
+    deferred = deferred_refusals_of_scope()
+    if deferred is None:
+        return False
+    quota = decision.quota
+    if quota is None:
+        if decision.refusal_stands_because:
+            deferred.entries.append(DeferredRefusal(None, sleep, decision.refusal_stands_because))
+        return False
+    reason = f"the {quota.resource} quota (remaining={quota.remaining}) resets at {quota.reset_iso_utc()}"
+    deferred.entries.append(DeferredRefusal(decision.seconds, sleep, reason))
+    logger.warning(
+        "GitHub rate limit refusal of '%s' is returned unchanged: %s; the wait of %.0f s is left to the scope holder",
+        command_label,
+        reason,
+        decision.seconds,
+    )
+    return True
+
+
 # why: a refused gh call changed nothing on GitHub, so repeating the same command after the reset is safe
 @dataclass(frozen=True)
 class GitHubRateLimitWait:
@@ -220,12 +242,15 @@ class GitHubRateLimitWait:
                 return result
             reading = _quota_reading(self.run, argv, spawn_options, result)
             decision = _decide_wait(reading, clock.now(), _wait_bound_seconds())
+            wait_is_deferred = _wait_is_left_to_scope_holder(decision, command_label, clock.sleep)
             if decision.refusal_stands_because:
                 logger.warning(
                     "GitHub rate limit refusal of '%s' is returned unchanged: %s",
                     command_label,
                     decision.refusal_stands_because,
                 )
+                return result
+            if wait_is_deferred:
                 return result
             if _wait_out(decision, command_label, clock.sleep):
                 logger.warning(

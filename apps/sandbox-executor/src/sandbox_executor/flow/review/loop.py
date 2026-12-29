@@ -26,8 +26,8 @@ from sandbox_executor.flow.review import (
     acceptance_check,
     acceptance_resume,
     budget_window,
-    carried_findings,
     ledger_commit,
+    published_answers,
 )
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.head_test_evidence import _CI_WAIT_EXHAUSTED_KEY
@@ -50,6 +50,7 @@ from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review.resolver import DispositionRecorder
 from sandbox_executor.flow.review.reviewer_concurrency import resolve_reviewer_concurrency
+from sandbox_executor.flow.review.split_carried_criteria import drop_carried_criteria_of_a_part
 from sandbox_executor.flow.review.stall_guard import _stall_retry_refusal
 from sandbox_executor.flow.review.verdict import _loop_status as _loop_status
 from sandbox_executor.review_accounting import accounting_of
@@ -232,7 +233,7 @@ def run_review_loop(  # noqa: PLR0913
         state.all_dispositions,
         effective_dry_run=effective_dry_run,
     )
-    state.carried_rows, carried_ids = carried_findings.deserialize_carried(context.carried_review_findings)
+    state.carried_rows, carried_ids = published_answers.carried_without_published(context)
     state.finding_action_ids.update(carried_ids)
     rt = _LoopRuntime(
         context,
@@ -269,6 +270,7 @@ def run_review_loop(  # noqa: PLR0913
     if (standalone := _resume_acceptance(rt, in_container)) is not None:
         return standalone
     acceptance_check.drop_stale_unmet(state)
+    drop_carried_criteria_of_a_part(rt, state)
     _run_carried_pre_pass(rt, state)
     if (merged_exit := _run_iteration_loop(rt, state)) is not None:
         iteration, passes, pr_number = merged_exit

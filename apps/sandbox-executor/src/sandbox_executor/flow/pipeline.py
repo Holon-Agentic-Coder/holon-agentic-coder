@@ -30,6 +30,7 @@ from sandbox_executor.flow.pipeline_base_ci import (
     _wait_while_base_is_red,
 )
 from sandbox_executor.flow.pipeline_budget import _StageBudgetMixin
+from sandbox_executor.flow.pipeline_failed_tests import _attach_failed_tests, _start_test_run_record
 from sandbox_executor.flow.pipeline_replan import _ReplanMixin
 from sandbox_executor.flow.pipeline_stage_scope import _stage_scope
 from sandbox_executor.flow.resume_guard import _resume_context_error
@@ -151,8 +152,14 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
 
     def _run_stage_once(self, stage: FlowStage) -> StageResult:
         self.context.log(f"--> [Flow Engine] Entering stage: {stage.value.upper()}")
+        _start_test_run_record()
         # why: the Stage 5 rerun happens before the result is recorded, so the checkpoint holds the refreshed result.
         return self._rerun_if_calibrate(stage, self.timed_execute_stage(stage))
+
+    def _replan_feedback(self, result: StageResult) -> str:
+        # why: the turn-boundary sync that follows belongs to Stage 2, so its halt must not name the Stage 3 tests.
+        _start_test_run_record()
+        return super()._replan_feedback(result)
 
     def _record_stage(self, stage: FlowStage, result: StageResult) -> None:
         self.after_stage(stage, result)
@@ -185,6 +192,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             result.budget_seconds = self.stage_budget_seconds(stage, result)
         if result.elapsed_seconds is None and result.status == StageStatus.SKIPPED:
             result.elapsed_seconds = 0.0
+        _attach_failed_tests(self.context, stage, result)
         self.context.stage_results[stage.value] = result
         self.context.log(f"<-- [Flow Engine] Exited stage: {stage.value.upper()} (status={result.status.value})")
         self.context.log(result.summary_line())
@@ -219,8 +227,15 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             valid = [s.value for s in self.STAGE_ORDER]
             raise ValueError(f"Invalid resumption stage '{self.from_stage}'. Must be one of: {valid}") from None
 
+    def _halt_on(self, result: StageResult) -> None:
+        # why: a target sync that blocks a flow start or a re-plan returns its result without recording it.
+        if STAGE_RUNNER_KEY not in result.payload:
+            self._record_stage(result.stage, result)
+        self.context.log(f"Pipeline halted due to failure in stage '{result.stage.value}'.")
+
     def _run_stages(self) -> dict[str, StageResult]:
         start_idx = self._start_index()
+        _start_test_run_record(self.context, self.STAGE_ORDER[start_idx:])
         # why: cli.py sets from_stage from the checkpoint, so a --checkpoint resume at Stage 3 counts too.
         self._resume_partial_pending = self.from_stage == FlowStage.EXECUTE
         first_stage = self.STAGE_ORDER[start_idx]
@@ -237,13 +252,10 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             self.context.log(f"Pipeline halted due to failure in stage '{first_stage.value}'.")
             return self.context.stage_results
         if (start_failure := at_stage_boundary(self.context, first_stage, SyncBoundary.FLOW_START)) is not None:
-            self._record_stage(first_stage, start_failure)
-            self.context.log(f"Pipeline halted due to failure in stage '{first_stage.value}'.")
+            self._halt_on(start_failure)
             return self.context.stage_results
 
-        for i in range(start_idx, len(self.STAGE_ORDER)):
-            stage = self.STAGE_ORDER[i]
-
+        for stage in self.STAGE_ORDER[start_idx:]:
             if stage == FlowStage.CALIBRATE and self.context.skip_calibrate:
                 self._skip_calibration()
                 continue
@@ -258,8 +270,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
                 result = self._replan_after_over_budget(result)
 
             if result.status in _PIPELINE_STOP_STATUSES:
-                # why: result.stage, not stage, because a failed re-plan ends the run in Stage 2.
-                self.context.log(f"Pipeline halted due to failure in stage '{result.stage.value}'.")
+                self._halt_on(result)
                 break
 
             # why: Stage 4 ends at the consensus boundary before merge; no earlier stage halts or waits for a human.
@@ -290,7 +301,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             self._record_stage(FlowStage.CALIBRATE, end_sync.failure_result(self.context))
             self.context.log(f"Pipeline blocked at end-of-flow sync: {end_sync.reason}")
             return
-        done = f"review approved, PR ready for maintainer merge (stage '{stage.value}'); completed successfully."
+        done = f"review approved, waits for the independent check (stage '{stage.value}'); completed successfully."
         self.context.log(f"Pipeline finished at the merge boundary: {done}")
 
     def _calibrate_after_consensus_halt(self) -> None:

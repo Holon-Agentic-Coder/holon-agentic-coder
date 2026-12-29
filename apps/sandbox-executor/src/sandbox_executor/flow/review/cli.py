@@ -66,7 +66,7 @@ def run_review_loop_cli(args: Any, token_reduce: bool = False) -> int:
         if approved:
             print(
                 "[REVIEW APPROVED] Review Loop reached consensus approval; "
-                "the PR is ready for the maintainer to merge (the flow never merges to main)."
+                "do not merge before the independent acceptance check has passed (the flow never merges to main)."
             )
             print()
         else:

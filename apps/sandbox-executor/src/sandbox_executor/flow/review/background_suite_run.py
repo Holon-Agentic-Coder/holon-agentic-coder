@@ -15,6 +15,7 @@ from sandbox_executor.flow.review.background_run_record import (
 )
 from sandbox_executor.flow.review.background_verdict import _record_incomplete_reason
 from sandbox_executor.flow.review.head_test_evidence import _MeasurementWithOutput
+from sandbox_executor.last_test_run import KIND_TRIAL, suite_run_kind
 
 _RECORD_DIR_PREFIX = "holon-background-suite-record-"
 _INCOMPLETE_EXIT_CODE = 1
@@ -52,7 +53,9 @@ def _measure_background_suite(
     try:
         if aware is not None:
             runner._session = aware
-        measurement = hooks.run_task(checkout, runner=runner, cancelled=cancelled)
+        # why: a run nobody waits for is stopped, so its tests are recorded once the review takes over its result.
+        with suite_run_kind(KIND_TRIAL):
+            measurement = hooks.run_task(checkout, runner=runner, cancelled=cancelled)
         record = _read_run_record(aware.record_path, aware.nonce) if aware and aware.record_path else None
     finally:
         if aware is not None:

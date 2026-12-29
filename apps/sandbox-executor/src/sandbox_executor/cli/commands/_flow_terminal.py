@@ -14,7 +14,6 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance import (
     resolve_issue_number,
     verify_and_sync_acceptance,
 )
-from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
 from sandbox_executor.cli.commands._flow_terminal_closing import (
     hold_closing_keyword,
     post_ready_comment,
@@ -28,7 +27,15 @@ from sandbox_executor.cli.commands._flow_terminal_gate import (
     evaluate_terminal_gate,
     terminal_gate_report_line,
 )
+from sandbox_executor.cli.commands._flow_terminal_independent_check import (
+    has_unmet_criterion,
+    report_unmet_acceptance,
+    unmet_acceptance_exit_code,
+    unmet_acceptance_status,
+    verdict_status,
+)
 from sandbox_executor.cli.commands._flow_terminal_tokens import stage_token_totals
+from sandbox_executor.exit_codes import AWAITING_INDEPENDENT_CHECK_EXIT_CODE
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY, limit_parked_exit_code
@@ -129,12 +136,7 @@ def _limit_parked_state(context: FlowContext, path: str) -> dict[str, Any]:
 
 
 def _verdict_state(context: FlowContext, verdict: TerminalVerdict, path: str) -> dict[str, Any]:
-    status = "ready" if verdict.ready else "not_ready"
-    next_action = (
-        "the maintainer merges the pull request"
-        if verdict.ready
-        else f"clear the cause and rerun holon flow: {verdict.cause}"
-    )
+    status, next_action = verdict_status(verdict)
     return {
         "status": status,
         "pr_number": verdict.pr_number,
@@ -151,6 +153,11 @@ def _verdict_state(context: FlowContext, verdict: TerminalVerdict, path: str) ->
         "slug": context.flow_slug,
         "cause": verdict.cause,
     }
+
+
+def _acceptance_pending(state: dict[str, Any]) -> dict[str, Any]:
+    cause = "the acceptance step did not finish"
+    return {**state, "status": "not_ready", "cause": cause, "next_action": f"rerun holon flow: {cause}"}
 
 
 def _write_state_file(path: str, record: dict[str, Any]) -> None:
@@ -199,17 +206,6 @@ def _notify_calibrated(context: FlowContext, verdict: TerminalVerdict) -> None:
         send_completion_notice(context.flow_slug, pr_number)
 
 
-def _report_unmet_acceptance(acceptance: dict[str, Any]) -> None:
-    unmet_boxes = acceptance.get("unmet_boxes") or []
-    if cause := acceptance.get("cause"):
-        print(f"Acceptance criteria not checked: {cause}", file=sys.stderr)
-        if not unmet_boxes:
-            return
-    print("Unmet acceptance criteria (follow-up slice required):", file=sys.stderr)
-    for box in unmet_boxes:
-        print(f"  - {box}", file=sys.stderr)
-
-
 def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, Any]) -> dict[str, Any]:
     cause = "unmet acceptance criteria on linked issue"
     next_action = "address the unmet acceptance criteria in a follow-up slice and rerun holon flow"
@@ -220,7 +216,7 @@ def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, An
             next_action = f"{next_action}; address the unmet acceptance criteria in a follow-up slice"
     return {
         **base_state,
-        "status": "not_ready",
+        "status": unmet_acceptance_status(acceptance),
         "acceptance_verification": acceptance,
         "cause": cause,
         "next_action": next_action,
@@ -229,31 +225,17 @@ def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, An
 
 def _record_acceptance(path: str, state: dict[str, Any], acceptance: dict[str, Any]) -> dict[str, Any] | None:
     if not acceptance.get("checked"):
+        _write_state_file(path, state)
         return state
     if acceptance.get("verified") is not True:
         _write_state_file(path, _unmet_acceptance_state(state, acceptance))
-        _report_unmet_acceptance(acceptance)
+        report_unmet_acceptance(acceptance)
         return None
     verified_state = {**state, "acceptance_verification": acceptance}
     _write_state_file(path, verified_state)
     if acceptance.get("unmet_boxes"):
-        _report_unmet_acceptance(acceptance)
+        report_unmet_acceptance(acceptance)
     return verified_state
-
-
-def _record_card_move(adapter: GitHubAdapter, context: FlowContext, path: str, state: dict[str, Any]) -> dict[str, Any]:
-    card_move = move_card_to_in_review(adapter, context)
-    if card_move.get("error"):
-        print(
-            f"WARNING: Failed to move issue #{card_move.get('issue_number')} card to In review: {card_move['error']}",
-            file=sys.stderr,
-        )
-    # why: flows without a linked issue omit card_move from state just like acceptance_verification
-    if card_move.get("reason") == "no_linked_issue":
-        return state
-    updated = {**state, "card_move": card_move}
-    _write_state_file(path, updated)
-    return updated
 
 
 def _not_ready_after_ready_gate(path: str, state: dict[str, Any], cause: str) -> int:
@@ -267,7 +249,7 @@ def _ready_record_errors(adapter: GitHubAdapter, verdict: TerminalVerdict, summa
     errors: dict[str, str] = {}
     if comment_error := post_ready_comment(adapter, verdict, summary):
         print(
-            f"WARNING: Failed to post the Ready to merge comment on PR {verdict.pr_number}: {comment_error}",
+            f"WARNING: Failed to post the terminal gate comment on PR {verdict.pr_number}: {comment_error}",
             file=sys.stderr,
         )
         errors["comment_error"] = comment_error
@@ -280,6 +262,14 @@ def _ready_record_errors(adapter: GitHubAdapter, verdict: TerminalVerdict, summa
 def _finish_ready_gate(
     adapter: GitHubAdapter, context: FlowContext, path: str, verdict: TerminalVerdict, state: dict[str, Any]
 ) -> int:
+    if verdict.awaits_independent_check:
+        if withdrawal_error := _withdraw_earlier_ready_comments(adapter, verdict, None, verdict.cause):
+            state = {**state, "ready_withdrawal_error": withdrawal_error}
+            _write_state_file(path, state)
+        if has_unmet_criterion(state.get("acceptance_verification") or {}):
+            return _not_ready_after_ready_gate(path, state, "unmet acceptance criteria on linked issue")
+        _notify_calibrated(context, verdict)
+        return AWAITING_INDEPENDENT_CHECK_EXIT_CODE
     acceptance = state.get("acceptance_verification") or {}
     record_errors = _ready_record_errors(adapter, verdict, acceptance.get("summary"))
     if record_errors:
@@ -292,7 +282,6 @@ def _finish_ready_gate(
             print(f"WARNING: {withdrawal_error} on PR {verdict.pr_number}", file=sys.stderr)
             state = {**state, "ready_withdrawal_error": withdrawal_error}
         return _not_ready_after_ready_gate(path, state, restore_error)
-    state = _record_card_move(adapter, context, path, state)
     _notify_calibrated(context, verdict)
     return 0
 
@@ -333,7 +322,7 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
     seams = GateSeams(adapter=GitHubAdapter(context.target_worktree, review_proxy_env(context)))
     verdict = _gate_with_closing_keyword_held(seams, context)
     state = _verdict_state(context, verdict, path)
-    _write_state_file(path, state)
+    _write_state_file(path, _acceptance_pending(state) if verdict.ready else state)
     print(terminal_gate_report_line(verdict), file=sys.stderr)
     if not verdict.ready:
         _withdraw_earlier_ready_comments(seams.adapter, verdict, None, f"not ready: {verdict.cause}")
@@ -345,6 +334,8 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
     state_with_acceptance = _record_acceptance(path, state, acceptance)
     if state_with_acceptance is None:
         cause = str(acceptance.get("cause") or "the acceptance criteria could not be verified")
-        _withdraw_earlier_ready_comments(seams.adapter, verdict, None, f"not ready: {cause}")
-        return 1
+        if withdrawal_error := _withdraw_earlier_ready_comments(seams.adapter, verdict, None, f"not ready: {cause}"):
+            unmet_state = _unmet_acceptance_state(state, acceptance)
+            _write_state_file(path, {**unmet_state, "ready_withdrawal_error": withdrawal_error})
+        return unmet_acceptance_exit_code(acceptance)
     return _finish_ready_gate(seams.adapter, context, path, verdict, state_with_acceptance)

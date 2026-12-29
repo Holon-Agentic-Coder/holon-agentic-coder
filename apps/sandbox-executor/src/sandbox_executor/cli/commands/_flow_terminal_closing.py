@@ -68,8 +68,8 @@ def restore_closing_keyword(adapter: GitHubAdapter, pr_number: str, issue_number
 
 def ready_comment_body(head_sha: str, acceptance_summary: str | None = None) -> str:
     body = (
-        f"**Ready to merge** — head `{head_sha}` passed the terminal gate; "
-        "this comment supersedes the earlier on-hold comment."
+        f"**Flow finished** — head `{head_sha}` passed the terminal gate; this comment supersedes the earlier on-hold "
+        "comment. The independent acceptance check is still open: do not merge yet."
     )
     if acceptance_summary:
         body = f"{body}\n\nAcceptance: {acceptance_summary}"

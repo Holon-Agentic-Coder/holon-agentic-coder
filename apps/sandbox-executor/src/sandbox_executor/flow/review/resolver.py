@@ -59,6 +59,7 @@ from sandbox_executor.review_report import (
     serialize_finding_for_resolver,
 )
 from sandbox_executor.review_target import ReviewTarget
+from sandbox_executor.saved_fix_handover import remove_handover_after_pass
 
 # why: refused_head_rollback reads this name, so a plans ledger edit is rolled back like a historical plans edit
 _resolver_historical_plan_refusal = _resolver_commit_refusal
@@ -344,5 +345,6 @@ def _invoke_resolver_pass(
     context: FlowContext, target: ReviewTarget, iteration: int, resolver_input: ResolverInput, run_resolver_fn: Any
 ) -> ResolverOutcome:
     outcome = _run_resolver_pass(context, target, iteration, resolver_input, run_resolver_fn)
+    remove_handover_after_pass(context.repo_dir, outcome.error, context.dry_run)
     outcome = dataclasses.replace(outcome, dispositions=landed_dispositions(outcome))
     return finalize_resolver_turn(context, target, iteration, outcome)

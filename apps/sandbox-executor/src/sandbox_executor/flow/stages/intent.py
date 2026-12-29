@@ -36,6 +36,12 @@ from sandbox_executor.flow.recut_guard import (
     unsuperseded_intent_rows,
 )
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
+from sandbox_executor.flow.stages.flow_start_record import (
+    _failure_marked_record_missing,
+    _failure_noting_a_missing_record,
+    _flow_start_record_error,
+    _record_noted_missing,
+)
 from sandbox_executor.flow.stages.stage_support import consult_knowledge, intent_payload_file, stage_success
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
@@ -195,6 +201,10 @@ class IntentStage:
     def establish_branch(self) -> StageResult | None:
         if self.context.skip_push:
             return _stage_failure(self.context, FlowStage.INTENT, self.start_time, SKIP_PUSH_DISPATCH_ERROR)
+        if (record_error := _flow_start_record_error(self.context, self.context.target_branch)) is not None:
+            failure_text = f"Intent stage failed: {record_error}"
+            refused = _stage_failure(self.context, FlowStage.INTENT, self.start_time, failure_text)
+            return _failure_marked_record_missing(self.context, refused)
         repo_dir = self.context.target_worktree
         if (failure := at_stage_boundary(self.context, FlowStage.INTENT, SyncBoundary.STAGE_START)) is not None:
             return failure
@@ -291,6 +301,7 @@ class IntentStage:
 def run_intent_stage(context: FlowContext) -> StageResult:
     start_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     context.log("Starting Stage 1: Intent Creation")
+    record_noted_missing = _record_noted_missing(context)
     stage = IntentStage(context, start_time, dict(context.intent_data))
 
     consulted_ids = consult_knowledge(context, stage.intent_data, match="all", purpose="intent", log=logger)
@@ -299,14 +310,15 @@ def run_intent_stage(context: FlowContext) -> StageResult:
 
     error = stage.validation_error()
     if error is not None:
-        return _stage_failure(stage.context, FlowStage.INTENT, stage.start_time, error)
+        failure = _stage_failure(stage.context, FlowStage.INTENT, stage.start_time, error)
+        return _failure_noting_a_missing_record(context, failure, record_noted_missing)
     failure = None if context.dry_run else stage.load_work_item()
     if failure is None:
         failure = stage.resolve_branch()
     if failure is None and not context.dry_run:
         failure = stage.establish_branch()
     if failure is not None:
-        return failure
+        return _failure_noting_a_missing_record(context, failure, record_noted_missing)
 
     context.log(f"Stage 1 completed: Intent branch '{stage.intent_branch}' established.")
     payload = {

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.agy_stream_output import DecodedAgyOutput, decode_agy_output, stderr_with_agy_error
+from sandbox_executor.flow_observability import build_turn_record
 from sandbox_executor.turn_telemetry import TokenUsage, ToolCallStats
+from sandbox_executor.turns import TurnResult
 
 RECORDED_USAGE = {
     "input_tokens": 19195,
@@ -265,3 +268,11 @@ def test_decode_agy_1_5_25_benign_tool_info_and_non_tool_steps_not_counted_as_fa
         _result("SUCCESS", "ok\n", RECORDED_USAGE),
     )
     assert decoded.tool_call_stats == ToolCallStats(tool_call_count=1, tool_call_failure_count=0)
+
+
+def test_recorded_zero_cached_read_stays_zero_on_the_turn_row() -> None:
+    decoded = _decoded(_init_event(), _result("SUCCESS", "OK\n", RECORDED_USAGE))
+    result = TurnResult(returncode=0, elapsed_seconds=1.0, token_usage=decoded.usage)
+    row = build_turn_record(SimpleNamespace(stage="execute"), result, "", "2026-12-29T09:00:00+00:00")
+    assert (row["tokens_cached_read"], type(row["tokens_cached_read"])) == (0, int)
+    assert row["tokens_cache_write"] == "not_measured"

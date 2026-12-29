@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 NOT_MEASURED = "not_measured"
+TOKEN_FIELDS: tuple[str, ...] = ("tokens_in", "tokens_out", "tokens_cached_read", "tokens_cache_write")
 _BUCKETS = ("model_wait", "read", "search", "edit", "shell", "test_run", "idle")
 
 

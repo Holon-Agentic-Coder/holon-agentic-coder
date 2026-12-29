@@ -21,6 +21,8 @@ Defined by `TURN_OBSERVABILITY_SCHEMA` in `sandbox_executor.flow_observability` 
 | `model_wait_seconds` | `float \| "not_measured"`  | Measured model wait duration.          |
 | `tokens_in`          | `int \| "not_measured"`    | Input tokens consumed in the turn.     |
 | `tokens_out`         | `int \| "not_measured"`    | Output tokens generated in the turn.   |
+| `tokens_cached_read` | `int \| "not_measured"`    | Cached input tokens read in the turn.  |
+| `tokens_cache_write` | `int \| "not_measured"`    | Tokens written to the prompt cache.    |
 | `tool_calls`         | `list[object]`             | Normalized tool invocations.           |
 | `edits`              | `list[object]`             | File edit records extracted from turn. |
 | `test_runs`          | `list[object]`             | Test command executions in the turn.   |
@@ -54,6 +56,8 @@ Defined by `TURN_OBSERVABILITY_SCHEMA` in `sandbox_executor.flow_observability` 
   "model_wait_seconds": 3.0,
   "tokens_in": 120,
   "tokens_out": 40,
+  "tokens_cached_read": 11950,
+  "tokens_cache_write": 10929,
   "tool_calls": [
     { "kind": "edit", "duration_seconds": 1.0, "command": "", "files": ["a.py"] },
     { "kind": "test_run", "duration_seconds": 2.0, "command": "uv run pytest tests/test_a.py", "files": [] }

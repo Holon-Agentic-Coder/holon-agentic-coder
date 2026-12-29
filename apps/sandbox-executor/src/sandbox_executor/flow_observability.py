@@ -12,7 +12,7 @@ from typing import Any
 
 from sandbox_executor import agy_tool_arguments as _agy_args
 from sandbox_executor.agy_event_shapes import collect_agy_event_shapes
-from sandbox_executor.flow_observability_summary import NOT_MEASURED, _as_float, _as_int, _map
+from sandbox_executor.flow_observability_summary import NOT_MEASURED, TOKEN_FIELDS, _as_float, _as_int, _map
 from sandbox_executor.flow_observability_summary import summarise_flow_observability as summarise_flow_observability
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
 from sandbox_executor.turn_streams import TOOL_CALL_ROW, tool_call_fields, tool_fields
@@ -33,6 +33,7 @@ _TEST_CMD_RE = re.compile(
 )
 _TARGETED_RE = re.compile(r"(?:\btest_[\w./-]+\.py\b|::|\btests/[\w./-]+\.py\b|\s-k\s|\s--filter(?:=|\s)|\s-m\s)")
 _WAIT_KEYS = ("model_wait_seconds", "model_duration_seconds", "duration_api_ms", "api_duration_ms", "model_wait_ms")
+_TOKEN_USAGE_ATTRIBUTES = ("input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens")
 _TOOL_ROW = {"kind": list(TOOL_KINDS), **TOOL_CALL_ROW}
 _TEST_ROW = {"command": "str", "duration_seconds": "float|not_measured", "passed": "bool|not_measured"}
 TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
@@ -44,8 +45,7 @@ TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
         "runner": "Runner or not_measured",
         "model": "Model or not_measured",
         "model_wait_seconds": "float|not_measured",
-        "tokens_in": "int|not_measured",
-        "tokens_out": "int|not_measured",
+        **dict.fromkeys(TOKEN_FIELDS, "int|not_measured"),
         "tool_calls": [_TOOL_ROW],
         "edits": [{"path": "str|not_measured", "lines_changed": "int|not_measured"}],
         "test_runs": [{**_TEST_ROW, "scope": list(TEST_SCOPES)}],
@@ -222,6 +222,12 @@ def _split_tool_items(items: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str
     return tool_calls, edits, test_runs
 
 
+def _reported_token_counts(usage: Any) -> dict[str, int | str]:
+    reported = zip(TOKEN_FIELDS, _TOKEN_USAGE_ATTRIBUTES, strict=True)
+    counts = {field: _as_int(getattr(usage, attribute, None)) for field, attribute in reported}
+    return {field: NOT_MEASURED if count is None else count for field, count in counts.items()}
+
+
 def build_turn_record(
     cfg: Any, result: Any, raw_stdout: str, started_utc: str, *, cmd: Sequence[str] | None = None
 ) -> dict[str, Any]:
@@ -231,15 +237,13 @@ def build_turn_record(
     wall, u = round(max(0.0, float(getattr(result, "elapsed_seconds", 0.0))), 6), getattr(result, "token_usage", None)
     ok = isinstance(model_wait, float) and all(isinstance(tc["duration_seconds"], float) for tc in tool_calls)
     tool_sum = sum(float(tc["duration_seconds"]) for tc in tool_calls) if ok else 0.0
-    in_tok, out_tok = _as_int(getattr(u, "input_tokens", None)), _as_int(getattr(u, "output_tokens", None))
     return {
         "timestamp_utc": started_utc,
         "stage": getattr(cfg, "stage", "turn") or "turn",
         "runner": runner,
         "model": model,
         "model_wait_seconds": model_wait,
-        "tokens_in": in_tok if in_tok is not None else NOT_MEASURED,
-        "tokens_out": out_tok if out_tok is not None else NOT_MEASURED,
+        **_reported_token_counts(u),
         "tool_calls": tool_calls,
         "edits": edits,
         "test_runs": test_runs,

@@ -66,6 +66,8 @@ def test_schema_and_sentinels_declare_all_required_fields() -> None:
         "model_wait_seconds",
         "tokens_in",
         "tokens_out",
+        "tokens_cached_read",
+        "tokens_cache_write",
         "tool_calls",
         "edits",
         "test_runs",
@@ -138,6 +140,8 @@ def test_claude_stream_json_extracts_model_wait_tools_edits_tests_and_idle() -> 
     assert record["model_wait_seconds"] == 2.0
     assert record["tokens_in"] == 120
     assert record["tokens_out"] == 45
+    assert record["tokens_cached_read"] == NOT_MEASURED
+    assert record["tokens_cache_write"] == NOT_MEASURED
     assert record["idle_seconds"] == 0.5
     assert record["wall_seconds"] == 5.0
     assert [tc["kind"] for tc in record["tool_calls"]] == ["read", "edit", "test_run"]
@@ -238,6 +242,8 @@ def test_plain_text_runner_uses_not_measured_and_never_estimates() -> None:
     assert record["model_wait_seconds"] == NOT_MEASURED
     assert record["tokens_in"] == NOT_MEASURED
     assert record["tokens_out"] == NOT_MEASURED
+    assert record["tokens_cached_read"] == NOT_MEASURED
+    assert record["tokens_cache_write"] == NOT_MEASURED
     assert record["idle_seconds"] == NOT_MEASURED
     assert record["tool_calls"] == []
     assert record["edits"] == []

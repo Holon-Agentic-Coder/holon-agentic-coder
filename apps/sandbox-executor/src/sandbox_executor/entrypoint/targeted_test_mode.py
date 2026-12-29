@@ -37,7 +37,24 @@ NOT_MEASURED = TestMeasurement(
 # why: `uv run task test` excludes these marks, so a targeted gate without the marker runs the slow suites too
 UNIT_TEST_MARKER_SELECTION = ("-m", "not integration_test and not stress")
 
+OLDER_TEMPLATE_TARGETED_OVERRIDE_HEADER = (
+    "Targeted test rule. The rule below replaces every instruction above that asks for the full test suite or "
+    "`uv run task test`:"
+)
+
 _BACKTICKED_PYTHON_PATH_RE = re.compile(r"`([A-Za-z0-9_./-]+\.py)`")
+
+
+def with_targeted_rule_appended(text: str, rule: str) -> str:
+    return f"{text.rstrip()}\n\n{OLDER_TEMPLATE_TARGETED_OVERRIDE_HEADER}\n\n{rule}"
+
+
+def apply_test_mode_rule(template: str, placeholder: str, rule: str, *, targeted_tests: bool) -> str:
+    if placeholder in template:
+        return template.replace(placeholder, rule)
+    if not targeted_tests:
+        return template
+    return with_targeted_rule_appended(template, rule)
 
 
 def targeted_impacted_command(files: Sequence[str]) -> tuple[str, ...]:

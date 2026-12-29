@@ -25,7 +25,11 @@ from sandbox_executor.entrypoint.conflict_resolver_verify import (
 )
 from sandbox_executor.entrypoint.planner import render_placeholders
 from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
-from sandbox_executor.entrypoint.targeted_test_mode import select_targeted_tests, targeted_impacted_command
+from sandbox_executor.entrypoint.targeted_test_mode import (
+    select_targeted_tests,
+    targeted_impacted_command,
+    with_targeted_rule_appended,
+)
 from sandbox_executor.ledger.reconcile import ConflictResolutionError
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.quota_park import rendered_quota_cause
@@ -139,7 +143,11 @@ def build_prompt(repo_dir: str, request: ResolverInput, decision_file: str) -> s
         "plan_content": _plan_content(repo_dir, request),
         "test_verification_step": verification_step,
     }
-    return render_placeholders(template, values)
+    rendered = render_placeholders(template, values)
+    # why: decided on the raw template so placeholder-like text inside the plan never counts as the placeholder
+    if "{test_verification_step}" in template or not request.targeted_tests:
+        return rendered
+    return with_targeted_rule_appended(rendered, verification_step)
 
 
 def run_agent_turn(

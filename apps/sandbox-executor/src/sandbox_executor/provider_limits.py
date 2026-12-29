@@ -4,15 +4,18 @@ import ast
 import enum
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 
 from sandbox_executor.provider_limit_mentions import CLAUDE_MODEL_FAMILIES as CLAUDE_MODEL_FAMILIES
 from sandbox_executor.provider_limit_mentions import (
     has_words_of_a_mention,
+    introduces_printed_data,
+    is_copied_line,
+    only_mentions_a_limit,
     opens_like_a_provider_message,
-    runs_on_as_a_mention,
 )
+from sandbox_executor.provider_limit_mentions import strip_quoted_spans as strip_quoted_spans
 from sandbox_executor.provider_reset_time import ResetTime as ResetTime
 from sandbox_executor.provider_reset_time import parse_reset_time as parse_reset_time
 from sandbox_executor.provider_reset_time import parse_reset_time_detail as parse_reset_time_detail
@@ -63,24 +66,14 @@ _PAYLOAD_TOKEN_RE = re.compile(
     r"|\"(?:[^\"\\]|\\.)*+(?:\"|\\?\Z)|'(?:[^'\\]|\\.)*+(?:'|\\?\Z)",
     re.DOTALL,
 )
-_BARE_NAME_START_RE = re.compile(r"\{\s*(?!(?:True|False|None|set)\b)[A-Za-z_]\w*+(?![\"'])")
+_TEXT_BETWEEN_PAYLOAD_TOKENS_RE = re.compile(
+    r"(?:[\s,:.+-]|\d[\w.]*|(?:true|false|none|set|null|nan|infinity)\b|[bru]{1,2}\Z)*+", re.IGNORECASE
+)
+_EMPTY_PAYLOAD_RE = re.compile(r"\{\s*\}")
 _BRACKET_STEPS = {"[": 1, "(": 1, "]": -1, ")": -1}
 # why: Python reads no literal with more open brackets than this, so only its less deep part can be a payload.
 _PYTHON_BRACKET_LIMIT = 200
-# why: each brace hidden in a triple-quoted string can start a reading that runs to the end of the line.
-_REREAD_LINE_LENGTHS = 20
-_CODE_BEFORE_PAYLOAD_RE = re.compile(
-    r"(?:\b(?!\w*(?:error|err|exception|response|body|details?|cause)\s*[(=])\w+\s*[(=]|\breturn)\s*$", re.IGNORECASE
-)
 _EXCEPTION_MODULE_RE = re.compile(r"(?<![\w/.\\-])(?:[A-Za-z_]\w*\.)+(?=[A-Z]\w*(?:Error|Exception|Exhausted)\b)")
-# why: a diff, a quoted reply and a table print text that somebody else wrote.
-_COPIED_LINE_RE = re.compile(r"\s*(?:[-+>|]|E\s{2,})")
-_PATH_SEPARATORS = ("/", "\\", ".")
-# why: single-quote delimiters exclude apostrophes between word chars so contractions like You've or org's stay intact.
-_QUOTED_SPAN_RE = re.compile(
-    r'"[^"\n]*"|`[^`\n]*`'
-    r"|(?<![A-Za-z0-9_])'(?:[^'\n]|(?<=[A-Za-z0-9_])'(?=[A-Za-z0-9_]))*'(?![A-Za-z0-9_])"
-)
 
 
 class LimitScope(enum.StrEnum):
@@ -121,10 +114,6 @@ def named_limit(text: str, now: datetime) -> LimitVerdict:
     return LimitVerdict(limit_scope(text), reset.reset_at, reset.unknown_zone)
 
 
-def strip_quoted_spans(text: str, *, keep_length: bool = False) -> str:
-    return _QUOTED_SPAN_RE.sub(lambda span: " " * len(span.group()) if keep_length else "", text) if text else ""
-
-
 def _json_error_field(key: str, value: object) -> str:
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         return ""
@@ -148,39 +137,6 @@ def _json_error_fields(payload: dict[str, object]) -> list[str]:
     return [stated for stated in fields if stated]
 
 
-@dataclass
-class _BraceGroup:
-    start: int
-    read_until: int
-    own_text: list[str] = field(default_factory=list)
-    is_closed: bool = False
-    is_json: bool = True
-    is_python: bool = True
-    is_dict: bool = False
-    open_brackets: int = 1
-    bracket_depth: int = 1
-
-    def step_bracket(self, step: int) -> None:
-        self.open_brackets += step
-        self.bracket_depth = max(self.bracket_depth, self.open_brackets)
-
-    def take_in(self, line: str, inner: _BraceGroup) -> None:
-        self.own_text += (line[self.read_until : inner.start], "{}")
-        self.read_until = inner.read_until
-        self.is_json &= inner.is_json
-        self.is_python &= inner.is_python
-        self.bracket_depth = max(self.bracket_depth, self.open_brackets + inner.bracket_depth)
-
-    def close(self, line: str, end: int) -> None:
-        text = "".join((*self.own_text, line[self.read_until : end]))
-        may_be_python = self.bracket_depth <= _PYTHON_BRACKET_LIMIT and not _BARE_NAME_START_RE.match(text)
-        literal = _decoded(text, as_json=False) if self.is_python and may_be_python else None
-        self.is_json = self.is_json and _decoded(text, as_json=True) is not None
-        self.is_python = literal is not None
-        self.is_dict = self.is_json or isinstance(literal, dict)
-        self.read_until, self.is_closed = end, True
-
-
 def _decoded(text: str, *, as_json: bool) -> object | None:
     try:
         return json.loads(text) if as_json else ast.literal_eval(text)
@@ -188,51 +144,107 @@ def _decoded(text: str, *, as_json: bool) -> object | None:
         return None
 
 
-# why: each group is judged once by its own text with the groups inside it cut out, so a deep nest is not read again
-# why: for each of its braces; a group that is never closed leaves each group around it open too.
-def _read_brace_groups(line: str, start: int, groups: dict[int, _BraceGroup]) -> int:
-    opened = [groups.setdefault(start, _BraceGroup(start, start))]
-    position = start + 1
-    while opened and (token := _PAYLOAD_TOKEN_RE.search(line, position)):
-        position, mark = token.end(), line[token.start()]
-        if mark == "{" and token.start() not in groups:
-            opened.append(groups.setdefault(token.start(), _BraceGroup(token.start(), token.start())))
-        elif mark in "{}":
-            inner = groups[token.start()] if mark == "{" else opened.pop()
-            if mark == "}":
-                inner.close(line, position)
-            if not inner.is_closed:
-                return position
-            if opened:
-                opened[-1].take_in(line, inner)
-            position = inner.read_until
-        elif mark == "\\":
-            return position
-        else:
-            opened[-1].step_bracket(_BRACKET_STEPS.get(mark, 0))
-    return len(line) if opened else position
+@dataclass(frozen=True)
+class _Rest:
+    end: int
+    colons: int
+    separating_commas: int
+    open_brackets: int = 0
+    has_brackets: bool = False
+
+
+@dataclass(frozen=True)
+class _JudgedGroup:
+    end: int
+    is_json: bool
+    is_python: bool
+    bracket_depth: int
+
+
+def _rest_from(line: str, start: int, token: re.Match[str], rests: dict[int, _Rest | None]) -> _Rest | None:
+    mark, own_text = line[token.start()], line[start : token.start()]
+    if mark == "\\" or not _TEXT_BETWEEN_PAYLOAD_TOKENS_RE.fullmatch(own_text):
+        return None
+    colons, commas = own_text.count(":"), own_text.count(",")
+    if mark == "}":
+        return _Rest(token.end(), colons, commas - own_text.rstrip().endswith(","))
+    rest = rests[token.end()]
+    rest = rests[rest.end] if rest and mark == "{" else rest
+    if rest is None:
+        return None
+    step = _BRACKET_STEPS.get(mark, 0)
+    colons, commas = rest.colons + colons, rest.separating_commas + commas
+    return _Rest(rest.end, colons, commas, rest.open_brackets + step, rest.has_brackets or step != 0)
+
+
+# why: readings that start at different braces meet at the same tokens, so what follows a token is judged once for all.
+def _end_of_possible_dict(line: str, brace: int, rests: dict[int, _Rest | None]) -> int | None:
+    tokens: list[tuple[int, re.Match[str]]] = []
+    position = brace + 1
+    while position not in rests:
+        rests[position] = None
+        if token := _PAYLOAD_TOKEN_RE.search(line, position):
+            tokens.append((position, token))
+            position = token.end()
+    for start, token in reversed(tokens):
+        rests[start] = _rest_from(line, start, token, rests)
+    rest = rests[brace + 1]
+    if rest is None or rest.open_brackets or rest.colons > rest.separating_commas + 1:
+        return None
+    has_a_colon_in_each_item = rest.colons > (0 if rest.has_brackets else rest.separating_commas)
+    return rest.end if has_a_colon_in_each_item or _EMPTY_PAYLOAD_RE.match(line, brace) else None
+
+
+def _judged_group(line: str, start: int, judged: dict[int, _JudgedGroup]) -> _JudgedGroup:
+    own_text: list[str] = []
+    read_until, position = start, start + 1
+    is_json = is_python = True
+    open_brackets = bracket_depth = 1
+    while (token := _PAYLOAD_TOKEN_RE.search(line, position)) and line[token.start()] != "}":
+        position = token.end()
+        inner = judged.get(token.start())
+        if inner:
+            own_text += (line[read_until : token.start()], "{}")
+            read_until = position = inner.end
+            is_json, is_python = is_json and inner.is_json, is_python and inner.is_python
+        open_brackets += _BRACKET_STEPS.get(line[token.start()], 0)
+        bracket_depth = max(bracket_depth, open_brackets + (inner.bracket_depth if inner else 0))
+    end = token.end() if token else len(line)
+    text = "".join((*own_text, line[read_until:end]))
+    is_json = is_json and _decoded(text, as_json=True) is not None
+    may_be_python = is_python and bracket_depth <= _PYTHON_BRACKET_LIMIT
+    return _JudgedGroup(end, is_json, may_be_python and _decoded(text, as_json=False) is not None, bracket_depth)
+
+
+# why: each group is judged once by its own text with the groups inside it cut out, so a deep nest is read once.
+def _judge_groups(line: str, brace: int, end: int, judged: dict[int, _JudgedGroup]) -> None:
+    unjudged = [] if brace in judged else [brace]
+    position = brace + 1
+    while unjudged and (token := _PAYLOAD_TOKEN_RE.search(line, position, end)):
+        position = token.end()
+        if token.start() in judged:
+            position = judged[token.start()].end
+        elif token.group() == "{":
+            unjudged.append(token.start())
+    for start in reversed(unjudged):
+        judged[start] = _judged_group(line, start, judged)
 
 
 def _unquoted_json_payload(line: str) -> tuple[dict[str, object], int, int] | None:
-    groups: dict[int, _BraceGroup] = {}
-    searched_until = read_until = 0
-    rereads_left = _REREAD_LINE_LENGTHS * len(line)
+    rests: dict[int, _Rest | None] = {}
+    judged: dict[int, _JudgedGroup] = {}
+    searched_until = 0
     unquoted = strip_quoted_spans(line, keep_length=True)[: line.rfind("}") + 1]
     for brace in (match.start() for match in re.finditer(r"\{", unquoted)):
-        if brace not in groups:
-            if brace < read_until and rereads_left <= 0:
-                continue
-            stopped_at = _read_brace_groups(line, brace, groups)
-            rereads_left -= max(0, min(stopped_at, read_until) - brace)
-            read_until = max(read_until, stopped_at)
-        group = groups[brace]
-        if not group.is_dict or brace < searched_until:
+        end = _end_of_possible_dict(line, brace, rests) if brace >= searched_until else None
+        if end is None:
             continue
-        searched_until = group.read_until
-        text = line[brace:searched_until]
-        payload = _decoded(text, as_json=group.is_json)
-        if isinstance(payload, dict):
-            return payload, brace, searched_until
+        _judge_groups(line, brace, end, judged)
+        if judged[brace].is_json or judged[brace].is_python:
+            searched_until = end
+            payload = _decoded(line[brace:end], as_json=judged[brace].is_json)
+            if isinstance(payload, dict):
+                return payload, brace, end
     return None
 
 
@@ -248,9 +260,7 @@ def _line_statements(line: str) -> list[str]:
         return [strip_quoted_spans(line)]
     payload, payload_start, payload_end = decoded
     label = strip_quoted_spans(line[:payload_start])
-    # why: a payload behind a mention, a diff mark or a piece of code is data that a test or a log line prints.
-    is_data = has_words_of_a_mention(label) or _COPIED_LINE_RE.match(label) or _CODE_BEFORE_PAYLOAD_RE.search(label)
-    fields = [] if is_data else _json_error_fields(payload)
+    fields = [] if introduces_printed_data(label) else _json_error_fields(payload)
     return [stated for stated in (label, *fields, strip_quoted_spans(line[payload_end:])) if stated.strip()]
 
 
@@ -260,30 +270,17 @@ def _first_wording(statement: str, wording: tuple[re.Pattern[str], ...]) -> re.M
 
 
 def _leads_with_wording(stated: str, wording: tuple[re.Pattern[str], ...]) -> bool:
-    if _COPIED_LINE_RE.match(stated):
-        return False
     statement = _EXCEPTION_MODULE_RE.sub("", stated)
     first = _first_wording(statement, wording)
-    if first is None:
-        return False
-    lead_in = statement[: first.start()]
-    # why: "separate limit" and "corporate limit" hold the letters of a rate limit without naming one.
-    if lead_in.endswith(_PATH_SEPARATORS) or (first.group().startswith("rate") and re.search(r"[a-z]$", lead_in)):
-        return False
-    return not runs_on_as_a_mention(statement, first.end()) and not has_words_of_a_mention(lead_in)
-
-
-# why: a runner error line whose payload was cut short cannot be decoded, and it is still the runner's own line.
-def _is_cut_runner_payload(line: str) -> bool:
-    is_runner_line = line.lstrip().startswith(_AGY_ERROR_PREFIX)
-    return is_runner_line and "{" in line and _unquoted_json_payload(line) is None
+    return first is not None and not is_copied_line(stated) and not only_mentions_a_limit(statement, first)
 
 
 def _stated_limit(text: str, wording: tuple[re.Pattern[str], ...]) -> list[str]:
     stating: list[str] = []
     beside: list[str] = []
     for line in (line for line in (text or "").splitlines() if line.strip()):
-        is_cut = _is_cut_runner_payload(line)
+        # why: a runner error line whose payload was cut short cannot be decoded, and it is still the runner's own line.
+        is_cut = line.lstrip().startswith(_AGY_ERROR_PREFIX) and "{" in line and _unquoted_json_payload(line) is None
         for statement in [line] if is_cut else _line_statements(line):
             found = _first_wording(statement, wording)
             if found and (is_cut or _leads_with_wording(statement, wording)):

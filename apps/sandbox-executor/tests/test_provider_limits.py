@@ -362,6 +362,8 @@ def test_the_classifier_imports_only_the_standard_library():
 REPEATED_FORMS = [
     *(("", form, "") for form in ("a", "9", "{", "{a}", '{"a":', "{'a':")),
     pytest.param(("{", "'''{'a''' ", "}"), id="braces-in-triple-quoted-strings"),
+    pytest.param(("{", "'''{'a'", ""), id="braces-in-strings-that-never-close"),
+    pytest.param(("{", "'''{'a':1,''' ", "}"), id="opened-dicts-in-triple-quoted-strings"),
     pytest.param(("x error in", " ", "]:"), id="blanks-in-an-error-label"),
 ]
 ANSWERS_ABOUT_ONE_LINE = [
@@ -393,12 +395,21 @@ def test_the_run_time_grows_linearly_with_the_length_of_one_line_and_the_answer_
     assert answer(whole) == answer(quarter) == answer(_line_of(form, 100))
 
 
-def test_a_payload_behind_many_braces_hidden_in_strings_is_still_read():
-    hidden_braces = "{" + "'''{'a''' " * 1_000 + "}"
+@pytest.mark.parametrize("repeats", [1, 30, 40, 1_000])
+@pytest.mark.parametrize(
+    "hidden_braces",
+    [
+        pytest.param(("{", "'''{'a''' ", "}"), id="closed"),
+        pytest.param(("{", "'''{'a'", ""), id="never-closed"),
+        pytest.param(("", "'''{'a''' ", "'"), id="behind-an-open-quote"),
+        pytest.param(("API Error: {", "'''{'a''' ", "don't"), id="behind-an-apostrophe"),
+    ],
+)
+def test_a_payload_behind_braces_hidden_in_strings_is_read_however_many_they_are(hidden_braces, repeats):
+    opening, repeated, closing = hidden_braces
+    line = f'{opening}{repeated * repeats}{closing} {{"error": "usage limit reached"}}'
 
-    assert limit_stop_of_turn(1, f'{hidden_braces} {{"error": "usage limit reached"}}', "", NOW) == LimitVerdict(
-        LimitScope.UNNAMED
-    )
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
 
 
 @pytest.mark.parametrize(

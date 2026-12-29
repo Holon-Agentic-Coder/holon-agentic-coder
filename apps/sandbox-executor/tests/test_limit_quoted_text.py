@@ -588,6 +588,35 @@ def test_a_single_quoted_dict_behind_a_mention_or_code_prefix_is_not_a_limit(lin
         "Quota exceeded helper kills the worker",
         "Rate limit state is lost",
         "Rate limit error handles the wrong status",
+        "Quota exceeded function returns 0 instead of raising",
+        "Quota exceeded branch returns 1 instead of 2",
+        "Quota exceeded branch returns 0",
+        "Quota exceeded branch has 2 bugs",
+        "Quota exceeded branch has 0 tests",
+        "Quota exceeded branch is 3 levels deep",
+        "Quota exceeded branch resets the counter",
+        "Quota exceeded path exits with code 1",
+        "Quota exceeded code path is untested",
+        "Quota exceeded errors return 500",
+        "Quota exceeded errors return 500 to the caller",
+        "Rate limit errors return 500 instead of 429",
+        "Quota exceeded error aborts the run",
+        "Quota exceeded error in the client is swallowed",
+        "Quota exceeded error in this run is lost",
+        "Quota exceeded errors in the client propagate to the caller",
+        "HTTP 429 response from the server is ignored",
+        "Quota exceeded error should reach the caller",
+        "Rate limit error has reached the caller",
+        "Rate limit state leaks into the next run",
+        "Rate limit failures hide the real cause",
+        "Too many requests are sent by polling clients",
+        "Too many requests are sent by existing clients",
+        "Too many requests are sent by 3 workers",
+        "Too many requests are sent by the next worker",
+        "Too many requests are sent by the next build step",
+        "Too many requests are sent by the end user",
+        "Too many requests are sent by the end-to-end suite",
+        "Too many requests are sent by a third party",
     ],
 )
 def test_limit_wording_that_goes_on_as_a_sentence_about_code_or_a_sender_is_not_a_limit(line: str) -> None:
@@ -615,9 +644,30 @@ def test_limit_wording_that_goes_on_as_a_sentence_about_code_or_a_sender_is_not_
         "Rate limit error code is 1302",
         "Rate limit state is exceeded",
         "Rate limit block ends at 9am UTC",
+        "Rate limit block resets at 9am UTC",
+        "Rate limit block expires in 30s",
+        "Rate limit block has been reached",
+        "Rate limit state remains until 9am UTC",
+        "Rate limit failure was returned by the API",
+        "Rate limit failures were returned by the API",
+        "HTTP 429 code is rate_limit_exceeded",
+        "HTTP 429 error code is insufficient_quota",
+        "Rate limit errors in this run",
+        "Rate limit errors on the last call",
+        "Rate limit errors in the get call",
+        "HTTP 429 responses from the API call",
+        "Rate limit class for batch jobs",
+        "Too many requests were made by 9:30",
+        "Too many requests were made by Monday",
+        "Too many requests were made by the next hour",
+        "Too many requests were made by the end of the day",
+        "Too many requests were sent by about 50 percent",
+        "Too many requests were sent by polling too fast",
     ],
 )
 def test_limit_wording_without_a_verb_behind_a_code_noun_or_a_named_sender_stays_a_limit(line: str) -> None:
-    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
-    assert limit_stop_of_turn(1, "", line, NOW) == LimitVerdict(LimitScope.UNNAMED)
+    reset_at = parse_reset_time(line, NOW)
+
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED, reset_at)
+    assert limit_stop_of_turn(1, "", line, NOW) == LimitVerdict(LimitScope.UNNAMED, reset_at)
     assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED

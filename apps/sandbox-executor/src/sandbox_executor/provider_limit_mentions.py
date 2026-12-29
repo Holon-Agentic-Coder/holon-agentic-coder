@@ -44,6 +44,17 @@ _ATTACHED_WORD_RE = re.compile(
     r"|requests?|resource|response|secondary|status|tier|tokens?|total|user|weekly|workspace|x"
 )
 _URL_RE = re.compile(r"\b[a-z]+://\S*[^\s:]", re.IGNORECASE)
+_CODE_BEFORE_PAYLOAD_RE = re.compile(
+    r"(?:\b(?!\w*(?:error|err|exception|response|body|details?|cause)\s*[(=])\w+\s*[(=]|\breturn)\s*$", re.IGNORECASE
+)
+_PATH_SEPARATORS = ("/", "\\", ".")
+# why: a diff, a quoted reply and a table print text that somebody else wrote.
+_COPIED_LINE_RE = re.compile(r"\s*(?:[-+>|]|E\s{2,})")
+# why: single-quote delimiters exclude apostrophes between word chars so contractions like You've or org's stay intact.
+_QUOTED_SPAN_RE = re.compile(
+    r'"[^"\n]*"|`[^`\n]*`'
+    r"|(?<![A-Za-z0-9_])'(?:[^'\n]|(?<=[A-Za-z0-9_])'(?=[A-Za-z0-9_]))*'(?![A-Za-z0-9_])"
+)
 _APOSTROPHE_RE = re.compile(r"['\u2019]")
 _PARENTHESES_RE = re.compile(r"\([^()]*\)")
 # why: the reply is written by the model, so a limit on it counts only behind error labels and the opening words of a
@@ -75,72 +86,163 @@ _FURTHER_LIMIT_WORDS_PATTERN = (
     r"(?:ed|s|ing)?(?:[\s_:-]+(?:too\s+many|requests?|quota|rate|usage|limit(?:s|ed)?|insufficient|exceeded|reached"
     r"|exhausted)(?![a-z]))*"
 )
-# why: a message that states a limit uses these nouns too, so behind them only a listed verb makes a mention.
-_MESSAGE_NOUN_PATTERN = r"(?:error|exception|response|failure|state|code|condition|block|backoff|fallback|retry)"
+_MESSAGE_NOUN_PATTERN = r"(?:error|exception|response|condition|block|backoff|fallback|retry)"
 _CODE_NOUN_PATTERN = (
     r"(?:path|case|scenario|behaviou?r|flow|function|method|module|clause|guard|callback|loop|helper|hook|wrapper"
     r"|branch|class)"
 )
-_PLURAL_NOUN_PATTERN = rf"(?:(?:{_MESSAGE_NOUN_PATTERN}|{_CODE_NOUN_PATTERN})s|branches|classes|retries)"
-_LEADING_NOUNS_PATTERN = rf"(?:(?:{_PLURAL_NOUN_PATTERN}|{_MESSAGE_NOUN_PATTERN}|{_CODE_NOUN_PATTERN})[\s_-]){{0,2}}"
-_FILE_PLACE_PATTERN = r"(?:\s+(?:in|inside|within)\s+[\w./-]+\.[a-z]{1,4}(?::\d+)?(?=\s))?"
+# why: a provider reports a failure or a state of the limit itself, so behind these only a word about code decides.
+_REPORTED_NOUN_PATTERN = r"(?:failure|state)"
+_PLURAL_CODE_NOUN_PATTERN = rf"(?:{_CODE_NOUN_PATTERN}s|branches|classes)"
+_PLURAL_MESSAGE_NOUN_PATTERN = rf"(?:{_MESSAGE_NOUN_PATTERN}s|retries)"
+_LEADING_NOUNS_PATTERN = (
+    rf"(?:(?:{_PLURAL_CODE_NOUN_PATTERN}|{_PLURAL_MESSAGE_NOUN_PATTERN}|{_CODE_NOUN_PATTERN}|{_MESSAGE_NOUN_PATTERN}"
+    rf"|{_REPORTED_NOUN_PATTERN}s?|code(?=[\s_-]paths?\b))[\s_-]){{0,2}}"
+)
+_DETERMINER_PATTERN = r"(?:an?|the|this|that|its|our)"
 _PLACE_PATTERN = (
-    r"(?:\s+(?:in|inside|within|at|on|from|of|for)\s+(?:(?:an?|the|this|that|its|our)\s+)?"
-    r"[\w./:-]*\w(?:\(\))?(?:\s+[\w./:-]*\w){0,2}?(?=\s))??"
+    rf"\s+(?:in|inside|within|at|on|from|of|for)\s+(?:{_DETERMINER_PATTERN}\s+)?(?!{_DETERMINER_PATTERN}\s)"
+    r"[\w./:-]*\w(?:\(\))?(?:\s+[\w./:-]*\w){0,2}?(?=\s)"
 )
 _ADVERB_PATTERN = r"\s+(?:(?:never|always|still|also|now|often|sometimes|only|just|then|[a-z]+ly)\s+)?"
 _NEGATION_PATTERN = r"(?:n['\u2019]?t)?"
 _MODAL_PATTERN = rf"(?:(?:had|did|can|could|will|would|should|might|must|ca|wo){_NEGATION_PATTERN}|may|cannot)"
 _SINGULAR_AUXILIARY_PATTERN = rf"(?:(?:is|was|has|does){_NEGATION_PATTERN}|{_MODAL_PATTERN})"
 _PLURAL_AUXILIARY_PATTERN = rf"(?:(?:are|were|have|do){_NEGATION_PATTERN}|{_MODAL_PATTERN})"
-_VERB_PATTERN = (
-    r"(?:fail|return|raise|need|lack|hide|skip|swallow|break|drop|lose|leak|hang|fire|stay|remain|seem|appear|cause"
-    r"|trigger|lead|throw|assume|depend|block|get|run|use|call|log|stop|end|work|look|expect|ignore|handle|set|write"
-    r"|make|kill|propagate|bubble|escape|vanish|disappear|crash|miss|catch|reach|pass|match|go)"
+_VERB_THAT_IS_NO_NOUN_PATTERN = (
+    r"(?:appear|assume|become|come|corrupt|depend|disappear|expect|fail|go|happen|hide|ignore|keep|lack|lose|occur"
+    r"|overwrite|prevent|propagate|raise|seem|swallow|terminate|throw|vanish)"
 )
-_PLURAL_VERB_PATTERN = (
-    rf"(?:{_VERB_PATTERN}|abort|bypass|cancel|change|come|corrupt|create|delay|delete|disable|enter|exit|fall|flood"
-    r"|force|give|happen|interrupt|keep|leave|let|mask|occur|open|overwrite|poison|prevent|print|produce|remove|reset|send|show"
-    r"|slip|spam|stall|start|surface|take|terminate|turn|wake)"
+_VERB_PATTERN = (
+    rf"(?:{_VERB_THAT_IS_NO_NOUN_PATTERN}|abort|block|break|bubble|bypass|call|cancel|catch|cause|change|crash|create"
+    r"|delay|delete|disable|drop|end|enter|escape|exit|fall|fire|flood|force|get|give|handle|hang|interrupt|kill|lead"
+    r"|leak|leave|let|log|look|make|mask|match|miss|need|open|pass|poison|print|produce|reach|remain|remove|reset"
+    r"|return|run|send|set|show|skip|slip|spam|stall|start|stay|stop|surface|take|trigger|turn|use|wake|work|write)"
+)
+_VERB_ABOUT_CODE_PATTERN = (
+    r"(?:abort|break|bubble|corrupt|crash|disappear|drop|escape|hide|ignore|kill|leak|lose|mask|overwrite|poison"
+    r"|propagate|skip|swallow|vanish)"
+)
+_WORD_ABOUT_CODE_PATTERN = (
+    r"(?:(?:un)?(?:caught|checked|covered|handled|tested|used)|discarded|dropped|hidden|ignored|leaked|logged|lost"
+    r"|masked|missing|overwritten|skipped|swallowed|thrown|wrong)\b"
 )
 _ANY_THIRD_PERSON_VERB_PATTERN = (
     r"(?!(?:as|its|his|this|perhaps|sometimes|details|hours|minutes|seconds|days|times|requests|tokens|models|attempts"
-    r"|limits|resets|expires|lasts)\b)[a-z]+(?<![su])s"
+    r"|limits)\b)[a-z]+(?<![su])s"
+)
+_END_OF_STATEMENT_PATTERN = r"\s*(?:$|[^\w\s'\u2019-]|-(?!\w))"
+_WEEKDAY_PATTERN = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+_PERIOD_PATTERN = (
+    r"(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|weeks?|months?|years?)\b"
+)
+_STATED_NUMBER_PATTERN = (
+    rf"\d[\d:.,]*(?:{_END_OF_STATEMENT_PATTERN}|\s*(?:{_PERIOD_PATTERN}|(?:[ap]\.?m|utc|gmt|x|times|percent|per"
+    r"|requests?|tokens?|today|tomorrow|tonight|o['\u2019]?clock)\b)|T\d)"
+)
+_STATED_TIME_PATTERN = (
+    rf"(?:{_STATED_NUMBER_PATTERN}|(?:noon|midnight|today|tomorrow|tonight|{_WEEKDAY_PATTERN})\b(?!['\u2019])"
+    rf"|(?:the\s+)?next\s+(?:\d|{_PERIOD_PATTERN}|(?:reset|window|morning|{_WEEKDAY_PATTERN})\b)"
+    rf"|(?:the\s+)?end(?:\s+of\b|{_END_OF_STATEMENT_PATTERN}))"
 )
 # why: a verb is part of the sentence only in running text: a capital opens an instruction, a colon makes a label of
-# why: the word, and a number behind it is a value or a time that the message states.
+# why: the word, and behind a noun that messages use too, a value or a time is what the message states.
 _IN_RUNNING_TEXT_PATTERN = r"(?-i:(?=[a-z]))"
-_VERB_END_PATTERN = r"(?![\w'\u2019-]|\s*[:=]|\s+(?:per\b|(?:(?:at|in)\s+)?\d))"
-_OUTCOME_OF_A_LIMIT_PATTERN = r"(?!\s+(?:(?:re)?try\b|(?:been\s+)?(?:exceed|exhaust|reach)))"
+_VERB_END_PATTERN = r"(?![\w'\u2019-]|\s*[:=])"
+_NO_RESET_PATTERN = (
+    rf"(?!(?:resets?|expires?|lasts?)(?:{_END_OF_STATEMENT_PATTERN}|\s+(?:(?:again|at|in|on|after|until|within|every"
+    rf"|soon|daily|hourly|weekly|monthly)\b|{_STATED_TIME_PATTERN})))"
+)
+_NO_STATED_VALUE_PATTERN = (
+    r"(?!(?:is|are|was|were)\s+(?:\d[\w.,-]*(?=\s*(?:$|[^\w\s]))|[a-z\d]+_\w))"
+    rf"(?![a-z]+\s+(?:(?:per|until)\b|(?:(?:at|in|on|after|for|within)\s+){_STATED_TIME_PATTERN}"
+    rf"|\d[\d:.,]*\s*(?:{_PERIOD_PATTERN}|(?:[ap]\.?m|per)\b)))"
+)
+_OUTCOME_OF_A_LIMIT_PATTERN = (
+    r"(?!\s+(?:(?:re)?try\b|(?:be(?:en)?\s+)?(?:exceed|exhaust|reach)\w*"
+    rf"(?:{_END_OF_STATEMENT_PATTERN}|\s+(?:\d|(?:again|at|by|for|in|on|per|please|until|your|today"
+    r"|(?:(?:its|the)\s+)?(?:[a-z]+\s+)?(?:limit|quota))\b))))"
+)
+
+
+def _with_its_verb(noun: str, auxiliary: str, verb: str, verb_behind_a_place: str) -> str:
+    return (
+        rf"{noun}(?:{_PLACE_PATTERN}{_ADVERB_PATTERN}{_IN_RUNNING_TEXT_PATTERN}(?:{auxiliary}|{verb_behind_a_place})"
+        rf"|{_ADVERB_PATTERN}{_IN_RUNNING_TEXT_PATTERN}(?:{auxiliary}|{verb})){_VERB_END_PATTERN}"
+    )
+
+
+_CODE_AND_ITS_VERB_PATTERN = "|".join(
+    (
+        _with_its_verb(
+            _CODE_NOUN_PATTERN,
+            _SINGULAR_AUXILIARY_PATTERN,
+            _NO_RESET_PATTERN + _ANY_THIRD_PERSON_VERB_PATTERN,
+            rf"{_VERB_THAT_IS_NO_NOUN_PATTERN}e?s",
+        ),
+        _with_its_verb(
+            _PLURAL_CODE_NOUN_PATTERN,
+            _PLURAL_AUXILIARY_PATTERN,
+            _NO_RESET_PATTERN + _VERB_PATTERN,
+            _VERB_THAT_IS_NO_NOUN_PATTERN,
+        ),
+    )
+)
+_MESSAGE_AND_ITS_VERB_PATTERN = "|".join(
+    (
+        _with_its_verb(
+            _MESSAGE_NOUN_PATTERN,
+            rf"{_NO_STATED_VALUE_PATTERN}{_SINGULAR_AUXILIARY_PATTERN}{_OUTCOME_OF_A_LIMIT_PATTERN}",
+            rf"{_NO_RESET_PATTERN}{_NO_STATED_VALUE_PATTERN}{_VERB_PATTERN}e?s",
+            rf"{_NO_STATED_VALUE_PATTERN}{_VERB_THAT_IS_NO_NOUN_PATTERN}e?s",
+        ),
+        _with_its_verb(
+            _PLURAL_MESSAGE_NOUN_PATTERN,
+            rf"{_NO_STATED_VALUE_PATTERN}{_PLURAL_AUXILIARY_PATTERN}{_OUTCOME_OF_A_LIMIT_PATTERN}",
+            rf"{_NO_RESET_PATTERN}{_NO_STATED_VALUE_PATTERN}{_VERB_PATTERN}",
+            rf"{_NO_STATED_VALUE_PATTERN}{_VERB_THAT_IS_NO_NOUN_PATTERN}",
+        ),
+    )
+)
+_REPORTED_AND_ITS_VERB_PATTERN = (
+    rf"{_REPORTED_NOUN_PATTERN}s?(?:{_PLACE_PATTERN})??{_ADVERB_PATTERN}{_IN_RUNNING_TEXT_PATTERN}(?:"
+    rf"(?:{_SINGULAR_AUXILIARY_PATTERN}|{_PLURAL_AUXILIARY_PATTERN})(?:\s+(?:be|been|being|not|[a-z]+ly)){{0,3}}"
+    rf"\s+{_WORD_ABOUT_CODE_PATTERN}|(?<=s\s){_VERB_ABOUT_CODE_PATTERN}{_VERB_END_PATTERN}"
+    rf"|{_VERB_ABOUT_CODE_PATTERN}e?s{_VERB_END_PATTERN})"
+)
 _NOUN_WITH_ITS_VERB_PATTERN = (
-    rf"(?:\s+|[_-]){_LEADING_NOUNS_PATTERN}(?:"
-    rf"{_MESSAGE_NOUN_PATTERN}{_FILE_PLACE_PATTERN}{_ADVERB_PATTERN}{_IN_RUNNING_TEXT_PATTERN}"
-    rf"(?:{_SINGULAR_AUXILIARY_PATTERN}{_VERB_END_PATTERN}{_OUTCOME_OF_A_LIMIT_PATTERN}"
-    rf"|{_VERB_PATTERN}e?s{_VERB_END_PATTERN})"
-    rf"|{_CODE_NOUN_PATTERN}{_PLACE_PATTERN}{_ADVERB_PATTERN}{_IN_RUNNING_TEXT_PATTERN}"
-    rf"(?:{_SINGULAR_AUXILIARY_PATTERN}|{_ANY_THIRD_PERSON_VERB_PATTERN}){_VERB_END_PATTERN}"
-    rf"|{_PLURAL_NOUN_PATTERN}{_PLACE_PATTERN}{_ADVERB_PATTERN}{_IN_RUNNING_TEXT_PATTERN}"
-    rf"(?:{_PLURAL_AUXILIARY_PATTERN}|{_PLURAL_VERB_PATTERN}){_VERB_END_PATTERN})"
+    rf"(?:\s+|[_-]){_LEADING_NOUNS_PATTERN}"
+    rf"(?:{_CODE_AND_ITS_VERB_PATTERN}|{_MESSAGE_AND_ITS_VERB_PATTERN}|{_REPORTED_AND_ITS_VERB_PATTERN})"
 )
 _INSTRUCTION_WORD_PATTERN = (
     r"(?:please|slow|retry|try|wait|reduce|pause|stop|lower|limit|cut|throttle|decrease|increase|upgrade|spread"
     r"|back\s+off)\b"
 )
 _AMOUNT_OR_TIME_PATTERN = (
-    r"(?:(?:about|around|at\s+least|roughly|up\s+to)\b|\d|half\b|an?\s+(?:factor|third|quarter|half|few)\b|noon\b"
-    r"|midnight\b|today\b|tomorrow\b|(?:the\s+)?(?:next|end)\b|(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|[a-z]+ing\b)"
+    r"(?:(?:about|almost|around|at\s+least|at\s+most|nearly|roughly|up\s+to)\s+)?"
+    rf"(?:{_STATED_TIME_PATTERN}|half\b(?!\s+(?:of\s+)?(?:our|the)\b)|an?\s+(?:factor|quarter|half)\b"
+    rf"|a\s+third\b(?![\s-]+party)|a\s+few\s+{_PERIOD_PATTERN})"
+)
+_WAY_OF_SENDING_PATTERN = (
+    rf"[a-z]+ing(?:{_END_OF_STATEMENT_PATTERN}|\s+(?:\d|(?:{_DETERMINER_PATTERN}|again|all|and|at|each|every|for|from|in"
+    r"|it|less|more|on|or|so|them|to|too|with|without|your|[a-z]+ly)\b))"
 )
 _SENT_BY_A_NAMED_SENDER_PATTERN = (
     rf"(?<=requests)\s+(?:(?:is|was|has|gets?|got){_NEGATION_PATTERN}|{_PLURAL_AUXILIARY_PATTERN})"
     r"(?:\s+(?:be|been|being|not|also|still|now|often|[a-z]+ly)){0,3}"
     r"\s+(?:sent|made|issued|fired|triggered|generated|caused|produced|started|submitted)"
-    rf"(?:\s+(?!{_INSTRUCTION_WORD_PATTERN})[\w'\u2019./-]*\w){{0,6}}?\s+by\s+(?!{_AMOUNT_OR_TIME_PATTERN})\w"
+    rf"(?:\s+(?!{_INSTRUCTION_WORD_PATTERN})[\w'\u2019./-]*\w){{0,6}}?\s+by\s+"
+    rf"(?!{_AMOUNT_OR_TIME_PATTERN}|{_WAY_OF_SENDING_PATTERN})\w"
 )
 # why: a sentence about a limit goes on behind the wording, either with a noun for code and its verb (the quota exceeded
 # why: branch is untested) or with a passive that names who sent the requests; a message that states a limit does not.
 _SENTENCE_ABOUT_A_LIMIT_RE = re.compile(
     rf"(?i:{_FURTHER_LIMIT_WORDS_PATTERN}(?:{_NOUN_WITH_ITS_VERB_PATTERN}|{_SENT_BY_A_NAMED_SENDER_PATTERN}))"
 )
+
+
+def strip_quoted_spans(text: str, *, keep_length: bool = False) -> str:
+    return _QUOTED_SPAN_RE.sub(lambda span: " " * len(span.group()) if keep_length else "", text) if text else ""
 
 
 def _without_failed_work(label: re.Match[str]) -> str:
@@ -168,6 +270,21 @@ def has_words_of_a_mention(text: str) -> bool:
     return _MENTION_RE.search(words) is not None
 
 
-def runs_on_as_a_mention(statement: str, wording_end: int) -> bool:
-    is_longer_name = _NAME_TAIL_RE.match(statement, wording_end) is None
-    return is_longer_name or _SENTENCE_ABOUT_A_LIMIT_RE.match(statement, wording_end) is not None
+def only_mentions_a_limit(statement: str, wording: re.Match[str]) -> bool:
+    lead_in = statement[: wording.start()]
+    # why: "separate limit" and "corporate limit" hold the letters of a rate limit without naming one.
+    if lead_in.endswith(_PATH_SEPARATORS) or (wording.group().startswith("rate") and re.search(r"[a-z]$", lead_in)):
+        return True
+    is_longer_name = _NAME_TAIL_RE.match(statement, wording.end()) is None
+    is_sentence = _SENTENCE_ABOUT_A_LIMIT_RE.match(statement, wording.end()) is not None
+    return is_longer_name or is_sentence or has_words_of_a_mention(lead_in)
+
+
+def is_copied_line(line: str) -> bool:
+    return _COPIED_LINE_RE.match(line) is not None
+
+
+# why: a payload behind a mention, a diff mark or a piece of code is data that a test or a log line prints.
+def introduces_printed_data(label: str) -> bool:
+    is_code = _CODE_BEFORE_PAYLOAD_RE.search(label) is not None
+    return is_code or is_copied_line(label) or has_words_of_a_mention(label)

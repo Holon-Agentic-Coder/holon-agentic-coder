@@ -8,9 +8,17 @@ from sandbox_executor.cli.commands._flow_resume import apply_run_switches
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.admission import AdmissionDecision, check_admission, format_refusal
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.stages.children import _child_context
 
-from tests.flow.admission_scenarios import OTHER_PULL_REQUEST, OWN_PLAN
+from tests.flow.admission_scenarios import (
+    BOTH_QUOTAS_EXHAUSTED,
+    OTHER_PULL_REQUEST,
+    OWN_PLAN,
+    FakeGitHubCli,
+    SleepHookClock,
+    rate_limited_gh,
+)
 from tests.flow.helpers import OTHER_HEAD, FakeGh, _git, make_plan_branch, no_worktrees
 from tests.flow_repo_templates import derived_template, replace_with_copy, template_name
 
@@ -81,3 +89,17 @@ def test_a_decomposed_child_built_from_a_resumed_context_carries_the_resumed_swi
     # why: a resumed override the run kept has to reach the child, or the copy could be dropped unnoticed
     kept = _child_context(resumed_context(own_plan_host, allow_overlap_passed=True), {"slug": "child"})
     assert kept.allow_overlap is True
+
+
+def test_a_read_still_refused_after_two_rate_limit_waits_is_admitted_as_a_recorded_override(own_plan_host: Path):
+    clock = SleepHookClock()
+    never_answering = FakeGitHubCli(clock.now, exhausted_until=dict(BOTH_QUOTAS_EXHAUSTED), quota_never_returns=True)
+    resumed = resumed_context(own_plan_host, allow_overlap_passed=True)
+
+    decision = check_admission(resumed, rate_limited_gh(never_answering, clock), no_worktrees)
+
+    assert decision.admitted and decision.overridden
+    assert len(clock.slept) == 2 and never_answering.decisions == 3
+    assert resumed.admission == {"state": "admitted", "override": True, "override_conflicts": []}
+    saved = load_checkpoint(get_default_checkpoint_path(str(own_plan_host), SLUG)).context
+    assert saved.admission == resumed.admission

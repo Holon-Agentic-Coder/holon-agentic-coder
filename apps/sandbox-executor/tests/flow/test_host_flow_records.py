@@ -6,6 +6,7 @@ import os
 import shutil
 import stat
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -32,8 +33,9 @@ from sandbox_executor.flow.host_flow_records import (
     _stored_parents,
 )
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
+from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
-from sandbox_executor.flow.target_sync_result import SyncRequest, SyncResult
+from sandbox_executor.flow.target_sync_result import CodeResolution, SyncRequest, SyncResult
 from sandbox_executor.flow.target_sync_resume import adopt_merge_in_progress
 
 from tests.flow.decomposition_fakes import NestedRoleAgents, decomposed_flow
@@ -43,6 +45,7 @@ from tests.flow.test_stage5_host_records import (
     HIDDEN,
     RESOLVED_TEST,
     _advance_target,
+    _forge_an_unmerged_entry,
     _merge_record_file,
     _move_head_to,
     _named_files,
@@ -733,3 +736,61 @@ def test_a_shallow_file_longer_than_a_command_line_hides_no_parent(repo: Path) -
     (repo / ".git" / "shallow").write_text("".join(f"{number:040x}\n" for number in range(1, 60_000)))
 
     assert _stored_parents(str(repo), head) == [parent]
+
+
+@pytest.mark.parametrize(
+    "staged", [(OWN,), (RESOLVED_TEST,), (OWN, RESOLVED_TEST)], ids=["own file", "other file", "every file"]
+)
+def test_a_conflict_staged_before_the_interruption_is_recorded_by_the_adoption(
+    repo: Path, staged: tuple[str, ...]
+) -> None:
+    _advance_target(repo, **CONFLICTING)
+    sync_with_target(_sync_request(repo))
+    _advance_target(repo, **{OWN: "of main again\n", RESOLVED_TEST: "of main again\n"})
+    _interrupted_merge(repo, "origin/main")
+    assert _git(repo, "diff", "--name-only", "--diff-filter=U").split() == [OWN, RESOLVED_TEST]
+    for path in staged:
+        (repo / path).write_text("resolved before\n")
+        _git(repo, "add", "--", path)
+
+    def resolve_the_rest(worktree: str, code_paths: list[str], _probe: TargetProbe) -> CodeResolution:
+        assert not set(code_paths) & set(staged)
+        for path in code_paths:
+            (Path(worktree) / path).write_text("resolved again\n")
+            _git(Path(worktree), "add", "--", path)
+        return CodeResolution(resolved=True, tier="fake", attempts=1, test_result="passed")
+
+    adoption = adopt_merge_in_progress(replace(_sync_request(repo), code_resolver=resolve_the_rest))
+
+    assert adoption is not None and adoption.result is not None
+    assert not set(staged) & {path for path, _conflict_class, _tier in adoption.result.resolutions}
+    assert _merge_record(str(repo), adoption.result.head_after).read() == (OWN, RESOLVED_TEST)
+    assert _named_files(repo) == (True, ())
+
+
+def test_a_file_edited_in_an_interrupted_merge_without_a_conflict_is_named(repo: Path) -> None:
+    _advance_target(repo)
+    _interrupted_merge(repo, "origin/main")
+    (repo / HIDDEN).write_text("hidden\n")
+    _git(repo, "add", "--", HIDDEN)
+
+    adoption = adopt_merge_in_progress(_sync_request(repo))
+
+    assert adoption is not None and adoption.result is not None and adoption.action == "completed"
+    assert not _merge_record_file(repo, adoption.result.head_after).exists()
+    assert _named_files(repo) == (False, (HIDDEN,))
+
+
+def test_an_aborted_adoption_does_not_record_the_merge_the_flow_made_before(repo: Path) -> None:
+    _advance_target(repo, **CONFLICTING)
+    _git(repo, "merge", "-q", "--no-ff", "-X", "ours", "-m", "merge main", "main")
+    merge_commit = _git(repo, "rev-parse", "HEAD")
+    (repo / ".git" / "MERGE_HEAD").write_text(f"{_git(repo, 'rev-parse', 'main')}\n")
+    (repo / ".git" / "MERGE_MSG").write_text(f"{target_sync_merge.SYNC_MERGE_PREFIX}origin/main\n")
+    _forge_an_unmerged_entry(repo, HIDDEN)
+
+    adoption = adopt_merge_in_progress(replace(_sync_request(repo), code_resolver=RecordingResolver()))
+
+    assert adoption is not None and adoption.result is not None
+    assert (adoption.result.status, adoption.result.head_after) == ("blocked", merge_commit)
+    assert not _merge_record_file(repo, merge_commit).exists()

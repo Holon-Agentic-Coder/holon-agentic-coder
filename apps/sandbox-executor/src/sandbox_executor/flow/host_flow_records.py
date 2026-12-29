@@ -305,8 +305,10 @@ def _log_unrecorded(merge_commit: str, exc: Exception) -> None:
     _logger.warning("The files resolved in merge commit %s count as edits: %s", merge_commit, reason)
 
 
-def _confirmed_conflicts(worktree: str, merge_commit: str, parents: list[str], resolved: set[str]) -> set[str]:
-    if not resolved:
+def _confirmed_conflicts(
+    worktree: str, merge_commit: str, parents: list[str], resolved: set[str], adopted: bool
+) -> set[str]:
+    if not (resolved or adopted):
         return set()
     try:
         _restore_cut_history(worktree, merge_commit, parents)
@@ -318,23 +320,27 @@ def _confirmed_conflicts(worktree: str, merge_commit: str, parents: list[str], r
         _log_unrecorded(merge_commit, exc)
         return set()
     merges = [merged for merged in attempts if merged]
-    confirmed = resolved & set().union(*(conflicted for _tree, conflicted in merges))
-    if unconfirmed := sorted(resolved - confirmed):
+    conflicts = set().union(*(conflicted for _tree, conflicted in merges))
+    unconfirmed = sorted(resolved - conflicts)
+    if unconfirmed or not merges:
         cause = f"an automatic merge of its parents {'shows no conflict in them' if merges else 'gave no result'}"
-        _logger.warning("%s in merge commit %s count as edits: %s", ", ".join(unconfirmed), merge_commit, cause)
-    return confirmed
+        named = ", ".join(unconfirmed) or "The files resolved"
+        _logger.warning("%s in merge commit %s count as edits: %s", named, merge_commit, cause)
+    # why: a conflict staged before the interruption is no longer unmerged, so no resolution of the result names it
+    return conflicts if adopted else resolved & conflicts
 
 
-def _record_resolved_merge(worktree: str, result: SyncResult) -> None:
+def _record_resolved_merge(worktree: str, result: SyncResult, adopted: bool = False) -> None:
     resolved = {path for path, _conflict_class, _tier in result.resolutions}
-    if not (resolved or result.resolver_test_edits) or not result.head_after:
+    # why: a sync that made no commit leaves the head on a merge that is not the host's
+    if not (adopted or resolved or result.resolver_test_edits) or result.head_after in ("", result.head_before):
         return
     try:
         parents = _stored_parents(worktree, result.head_after)
         # why: a blocked sync commits only its ledger row, and that commit is no merge of the target
         if len(parents) != 2 or parents[1] != result.target_sha:
             return
-        confirmed = _confirmed_conflicts(worktree, result.head_after, parents, resolved)
+        confirmed = _confirmed_conflicts(worktree, result.head_after, parents, resolved, adopted)
         if listed := sorted(confirmed | set(result.resolver_test_edits)):
             _merge_record(worktree, result.head_after).write(listed)
     except (_HostRecordError, GitCommandError, OSError) as exc:

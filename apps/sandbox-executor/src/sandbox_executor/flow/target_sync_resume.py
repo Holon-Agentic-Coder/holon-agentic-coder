@@ -78,7 +78,7 @@ def adopt_merge_in_progress(request: SyncRequest) -> MergeAdoption | None:
     target_ref, conflicted = f"origin/{request.target_branch}", tuple(unmerged_paths(worktree))
     probe = TargetProbe(target_ref, target_sha, _sha(worktree, "HEAD"), "", True, conflicted)
     result = complete_merge(request, probe)
-    _record_resolved_merge(worktree, result)
+    _record_resolved_merge(worktree, result, adopted=True)
     # why: a failed push keeps the recorded merge commit
     if result.status == "merged" or result.ledger_row_id:
         return MergeAdoption("completed", result, result.error)

@@ -414,6 +414,47 @@ def test_a_later_failing_targeted_run_keeps_a_record_of_which_it_ran_no_test() -
     assert names_of_the_tree(LATER_COMMIT) == FailedTests((B,))
 
 
+@pytest.mark.parametrize("later_kind", ROUND_KINDS)
+@pytest.mark.parametrize(
+    ("failed_ids", "selected"),
+    [((FILE_OF_B,), None), ((FILE_OF_A,), (FILE_OF_A,)), ((B, FILE_OF_A), None)],
+    ids=["full", "targeted", "beside_a_named_test"],
+)
+def test_a_later_failing_run_that_names_a_file_it_could_not_collect_keeps_the_earlier_names(
+    later_kind, failed_ids, selected
+) -> None:
+    record_suite_run(failing_run(KIND_CONSOLIDATED, EARLIER_COMMIT, A))
+    interrupted = SuiteRun(
+        later_kind, LATER_COMMIT, LATER_COMMIT, False, failed_ids, selected or (), selected is None, iteration=2
+    )
+    record_suite_run(interrupted)
+
+    assert names_of_the_tree(EARLIER_COMMIT) == FailedTests((A,))
+    assert names_of_the_tree(LATER_COMMIT) == FailedTests(failed_ids)
+
+
+def test_a_consolidated_run_interrupted_at_collection_keeps_the_names_of_the_round_before(two_checkouts) -> None:
+    first, second = two_checkouts
+    checked_git(second, "commit", "-q", "--allow-empty", "-m", "next round")
+    interrupted = "\n".join(
+        [
+            "=== short test summary info ===",
+            f"ERROR {FILE_OF_B} - ImportError: No module named 'missing'",
+            "!!! Interrupted: 1 error during collection !!!",
+            "=== 1 error in 0.5s ===",
+        ]
+    )
+
+    with suite_run_kind(KIND_CONSOLIDATED):
+        run_suite(first, A)
+        measure_selection(
+            str(second), ShortSummaryRunner(lambda argv, *_: subprocess.CompletedProcess(argv, 2, interrupted, ""))
+        )
+
+    assert last_failed_tests() == FailedTests((FILE_OF_B,))
+    assert names_of_the_tree(checked_git(first, "rev-parse", "HEAD")) == FailedTests((A,))
+
+
 @pytest.mark.parametrize("passing_commit", [EARLIER_COMMIT, LATER_COMMIT], ids=["same_commit", "another_commit"])
 @pytest.mark.parametrize(
     ("passing_iteration", "expected"),

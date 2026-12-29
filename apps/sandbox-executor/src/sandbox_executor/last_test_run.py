@@ -164,7 +164,9 @@ def _retires(run: SuiteRun, kept: _KeptRun) -> bool:
     earlier = kept.latest
     if earlier.passed or not {run.kind, earlier.kind} <= _ROUND_KINDS:
         return False
-    names_the_tests_of_its_round = run.passed or not _names_too_few(run)
+    # why: pytest names a file alone when it could not collect it, and a run interrupted there starts no test.
+    names_a_file_alone = any("::" not in test_id for test_id in run.failing_ids)
+    names_the_tests_of_its_round = run.passed or not (_names_too_few(run) or names_a_file_alone)
     return names_the_tests_of_its_round and _is_later_in_the_review(run, earlier) and kept.ran_by(run)
 
 

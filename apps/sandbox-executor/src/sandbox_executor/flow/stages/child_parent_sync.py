@@ -34,6 +34,7 @@ from sandbox_executor.last_test_run import (
     last_failed_tests,
     suite_run_kind,
 )
+from sandbox_executor.plan_paths import calibration_report_for_branch, plan_file_for_branch
 from sandbox_executor.redaction import redact_agent_secrets
 
 _PARENT_SYNC_KEY = "parent_sync"
@@ -171,11 +172,23 @@ def _why_no_result(measurement: _Measurement) -> str:
     return "none of them ran" if none_ran else measurement.run_error
 
 
+def _own_record_paths(entry: dict[str, Any]) -> frozenset[str]:
+    execution_branch = str(entry.get("execution_branch") or "")
+    return frozenset({plan_file_for_branch(execution_branch), calibration_report_for_branch(execution_branch)})
+
+
 def _measured_nothing(
-    synced_head: str, request: _TestRequest | None, attempts: list[_RetestAttempt], no_result: str = ""
+    synced_head: str,
+    request: _TestRequest | None,
+    attempts: list[_RetestAttempt],
+    no_result: str = "",
+    own_records: frozenset[str] = frozenset(),
 ) -> _RetestOutcome:
     head, changed = synced_head[:12], request[_TARGETED][0] if request else []
-    if changed and not (untested := _paths_needing_a_test(changed)):
+    # why: the child's own plan file and calibration report are its records only when no test was selected;
+    # why: a selection that ran without a result is judged on every changed file.
+    judged = changed if no_result else [path for path in changed if path not in own_records]
+    if changed and not (untested := _paths_needing_a_test(judged)):
         note = f"not measured on the synced head {head}: only documentation or record files changed"
         return _RetestOutcome(_TARGETED, attempts, not_measured=note)
     if no_result:
@@ -192,7 +205,9 @@ def _measured_nothing(
     return _RetestOutcome(_TARGETED, attempts, failure=f"the tests were {note}", not_measured=note)
 
 
-def _retest(repo_dir: str, synced_head: str, request: _TestRequest | None) -> _RetestOutcome:
+def _retest(
+    repo_dir: str, synced_head: str, request: _TestRequest | None, own_records: frozenset[str]
+) -> _RetestOutcome:
     # why: the measurement seam records the names of its own run, so a record left by an earlier run must not count.
     forget_test_runs()
     if request is None:
@@ -214,7 +229,7 @@ def _retest(repo_dir: str, synced_head: str, request: _TestRequest | None) -> _R
         failed = last_failed_tests()
         return _RetestOutcome(mode, attempts, _naming_failed_tests(failure, failed), failed)
     if request and measurement.run_error and measurement.rate is None and measurement.exit_code == 0:
-        return _measured_nothing(synced_head, request, attempts, _why_no_result(measurement))
+        return _measured_nothing(synced_head, request, attempts, _why_no_result(measurement), own_records)
     failed = last_failed_tests() or NO_FAILED_TEST_NAMED
     if measurement.run_error:
         failure = f"the tests could not run on the synced head {head}: {measurement.run_error}"
@@ -288,6 +303,7 @@ def _sync_and_retest_child(context: FlowContext, payload: dict[str, Any], entry:
         return _blocked(entry, plan_branch, gh, f"bringing '{plan_branch}' into the child failed: {synced.reason}")
     synced_head, parent_tip = synced.target_sha, str(synced.source_sha or "")
     if not _recorded_pass_covers(entry, synced_head, _TARGETED if context.targeted_review_tests else _FULL):
-        outcome = _retest(repo_dir, synced_head, _test_request(context, parent_tip, synced_head))
+        request = _test_request(context, parent_tip, synced_head)
+        outcome = _retest(repo_dir, synced_head, request, _own_record_paths(entry))
         return _gate_after_retest(context, payload, entry, gh, _SyncedChild(synced_head, parent_tip, outcome))
     return _ParentSyncGate(None, _only_tested_head(gh, synced_head))

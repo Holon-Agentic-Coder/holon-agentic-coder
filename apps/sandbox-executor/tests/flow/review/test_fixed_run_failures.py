@@ -403,6 +403,18 @@ def test_the_default_log_lookup_reads_the_job_log_named_in_the_link(monkeypatch:
     assert runs.argvs == [["gh", "run", "view", "102", "--job", "77", "--log-failed"]]
 
 
+def test_the_default_log_lookup_joins_the_job_logs_of_every_red_shard(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_up_log = "Unit\tCheckout\t2026-12-01T04:50:07Z fatal: no remote\n"
+    runs = GhRuns((0, UNIT_LOG), (0, ""), (0, set_up_log))
+    monkeypatch.setattr(fixed_run_failures, "_run_gh", runs)
+    links = [f"https://g/o/r/actions/runs/102/job/{job}" for job in (77, 78, 79)]
+
+    log = gh_failed_log_lookup("/repo", {})({"name": UNIT, "link": links[0], "red_shard_links": links})
+
+    assert log == f"{set_up_log}\n{UNIT_LOG}"
+    assert [argv[5] for argv in runs.argvs] == ["77", "78", "79"]
+
+
 @pytest.mark.parametrize("job_result", [(1, ""), (0, "  \n")])
 def test_the_default_log_lookup_falls_back_to_the_run_log(
     monkeypatch: pytest.MonkeyPatch, job_result: tuple[int, str]

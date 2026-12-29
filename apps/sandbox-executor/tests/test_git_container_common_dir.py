@@ -5,13 +5,15 @@ import io
 import os
 import shutil
 import stat
+import sys
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 from sandbox_executor import git_container_common_dir, git_flow
+from sandbox_executor.budgets import ENV_REPLAN_FEEDBACK_FILE
 from sandbox_executor.git_container_common_dir import (
     CONTAINER_PATH_SUFFIX,
     LAUNCH_DIR_PREFIX,
@@ -21,6 +23,7 @@ from sandbox_executor.git_container_common_dir import (
     make_container_common_dir,
     remove_launch_dir,
 )
+from sandbox_executor.launcher import containers, run_tracking
 from sandbox_executor.test_slots import SLOT_DIR_NAME, SlotSettings, full_suite_slot
 
 from tests.process_helpers import checked_git
@@ -413,3 +416,117 @@ def test_mounts_of_an_unusable_configuration_name_the_file_and_the_reason(
     assert str(config) in str(raised.value)
     assert REMOTE_PASSWORD_MARKER not in str(raised.value)
     assert launch_dirs() == []
+
+
+@dataclass
+class DockerRuns:
+    exit_code: int = 0
+    launch_dirs_seen: list[list[Path]] = field(default_factory=list)
+    configuration_was_mounted: bool = False
+
+    def __call__(self, command: list[str], env: dict[str, str] | None = None) -> int:
+        launch_dir = launch_dir_in_mounts(command)
+        self.configuration_was_mounted = launch_dir is not None and (Path(launch_dir) / "common" / "config").is_file()
+        self.launch_dirs_seen.append(launch_dirs())
+        return self.exit_code
+
+
+@pytest.fixture
+def docker_runs(monkeypatch: pytest.MonkeyPatch) -> DockerRuns:
+    for name in [name for name in os.environ if name.startswith("HOLON_")]:
+        monkeypatch.delenv(name)
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else real_which(name))
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    runs = DockerRuns()
+    monkeypatch.setattr(run_tracking, "run_tracked", runs)
+    return runs
+
+
+def launch_executor(worktree: Path) -> int:
+    return containers.run_docker_container(
+        "executor", "holon/agent-claude", ["branch"], agent_id="claude", target_worktree=str(worktree)
+    )
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_the_directory_exists_while_the_container_runs_and_is_gone_afterwards(
+    flow_worktree: Path, docker_runs: DockerRuns, exit_code: int
+) -> None:
+    docker_runs.exit_code = exit_code
+
+    assert launch_executor(flow_worktree) == exit_code
+
+    assert [len(seen) for seen in docker_runs.launch_dirs_seen] == [1]
+    assert docker_runs.configuration_was_mounted
+    assert launch_dirs() == []
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [(containers.ENV_CONTAINER_MEMORY_LIMIT, "not-a-size"), (ENV_REPLAN_FEEDBACK_FILE, "/missing/feedback.txt")],
+)
+def test_the_directory_is_gone_when_the_launch_stops_before_the_container_starts(
+    flow_worktree: Path,
+    docker_runs: DockerRuns,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+    value: str,
+) -> None:
+    monkeypatch.setenv(setting, value)
+
+    assert launch_executor(flow_worktree) == 1
+
+    assert docker_runs.launch_dirs_seen == []
+    assert launch_dirs_parent().is_dir() and launch_dirs() == []
+
+
+@needs_file_permissions
+@pytest.mark.parametrize("cause", ["parent-not-writable", "config-unreadable"])
+def test_a_launch_without_its_directory_ends_before_any_docker_command_and_names_the_cause(
+    repo: Path, flow_worktree: Path, docker_runs: DockerRuns, capsys: pytest.CaptureFixture[str], cause: str
+) -> None:
+    plant_remote_with_password(repo)
+    launch_dirs_parent().mkdir(parents=True, mode=0o700)
+    blocked, mode = {
+        "parent-not-writable": (launch_dirs_parent(), 0o500),
+        "config-unreadable": (repo / ".git" / "config", 0o000),
+    }[cause]
+    usual_mode = mode_of(blocked)
+    blocked.chmod(mode)
+
+    exit_code = launch_executor(flow_worktree)
+
+    blocked.chmod(usual_mode)
+    output = "".join(capsys.readouterr())
+    assert exit_code == 1
+    assert docker_runs.launch_dirs_seen == []
+    assert "Permission denied" in output and str(blocked) in output
+    assert REMOTE_PASSWORD_MARKER not in output
+    assert launch_dirs() == []
+
+
+def test_a_launch_never_deletes_what_its_mounts_did_not_make(
+    flow_worktree: Path, docker_runs: DockerRuns, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    foreign = tmp_path / f"{LAUNCH_DIR_PREFIX}foreign" / "common"
+    foreign.mkdir(parents=True)
+    foreign_mount = ["-v", f"{foreign}:{MOUNT}{CONTAINER_PATH_SUFFIX}:ro"]
+    monkeypatch.setattr(git_flow, "sandbox_worktree_mounts", lambda *_args: foreign_mount)
+
+    assert launch_executor(flow_worktree) == 0
+
+    assert len(docker_runs.launch_dirs_seen) == 1
+    assert foreign.is_dir()
+
+
+def test_the_directory_of_another_running_container_survives_a_launch(
+    repo: Path, flow_worktree: Path, docker_runs: DockerRuns, container_git_of: Callable[[Path], ContainerGit]
+) -> None:
+    other_container_git = container_git_of(flow_worktree)
+
+    assert launch_executor(flow_worktree) == 0
+
+    assert [len(seen) for seen in docker_runs.launch_dirs_seen] == [2]
+    assert launch_dirs() == [other_container_git.common.parent]
+    assert other_container_git("rev-parse", "HEAD") == checked_git(repo, "rev-parse", "HEAD")

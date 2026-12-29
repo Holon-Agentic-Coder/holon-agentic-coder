@@ -20,10 +20,13 @@ from sandbox_executor.entrypoint import (
     review_loop_verify,
     saved_fix_check,
 )
+from sandbox_executor.entrypoint.execution_workspace import validate_mounted_workspace
 from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.entrypoint.rejected_attempt import uncommitted_diff
-from sandbox_executor.git_repository import run_git
+from sandbox_executor.git_repository import GitRepository, run_git
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
+from sandbox_executor.review_ensemble_copy import CopyConfig, prepare_reviewer_copy
+from sandbox_executor.review_request import ReviewRequest
 
 from tests.flow.sleep_patch import scoped_sleep_patch
 from tests.test_resolver_test_repair import BRANCH, Resolver, edits
@@ -113,9 +116,18 @@ def test_a_read_after_the_resolver_turn_is_tried_again_and_the_fix_is_committed(
     assert "git failed on attempt 1" in log and CONFIGURATION_READ_ERROR in log
 
 
-@pytest.mark.parametrize("command", [HEAD_READ, CHANGES_READ, SELECTION_READ])
-def test_an_error_that_stays_stops_after_three_attempts_and_keeps_the_fix_uncommitted(
-    resolver: Resolver, broken: BrokenConfiguration, command: str
+@pytest.mark.parametrize(
+    ("command", "waits"),
+    [
+        (BRANCH_READ, [5.0, 15.0, 5.0, 15.0]),
+        (HEAD_READ, [5.0, 15.0]),
+        (CHANGES_READ, [5.0, 15.0]),
+        (SELECTION_READ, [5.0, 15.0]),
+    ],
+    ids=["branch", "head", "changes", "test selection"],
+)
+def test_an_error_that_stays_names_the_text_of_git_and_keeps_the_fix_uncommitted(
+    resolver: Resolver, broken: BrokenConfiguration, command: str, waits: list[float]
 ) -> None:
     broken.returns = False
 
@@ -124,18 +136,10 @@ def test_an_error_that_stays_stops_after_three_attempts_and_keeps_the_fix_uncomm
 
     assert outcome["exit_code"] == 1
     assert outcome["error"].startswith("Resolver ")
-    assert broken.waits[:2] == [5.0, 15.0]
+    assert USED_UP in outcome["error"]
+    assert broken.waits == waits
     assert (resolver.repo / "app.py").read_text(encoding="utf-8") == "fixed\n"
     resolver.assert_nothing_committed()
-
-
-def test_the_last_attempt_is_named_with_the_text_of_git(resolver: Resolver, broken: BrokenConfiguration) -> None:
-    broken.returns = False
-
-    outcome = resolver.run(_fix_then_break(broken, CHANGES_READ))
-
-    assert outcome["error"].startswith("Resolver status failed: ")
-    assert USED_UP in outcome["error"]
 
 
 def test_another_error_of_git_stops_at_the_first_answer(resolver: Resolver, broken: BrokenConfiguration) -> None:
@@ -175,10 +179,58 @@ def test_a_command_that_writes_is_not_run_again(resolver: Resolver, broken: Brok
 def test_the_command_runner_of_each_role_tries_a_read_again(
     resolver: Resolver, broken: BrokenConfiguration, run: Callable[..., subprocess.CompletedProcess[str]]
 ) -> None:
-    broken.break_now()
+    broken.wanted = HEAD_READ
 
     assert run(["git", "rev-parse", "HEAD"], cwd=str(resolver.repo)).stdout.strip() == resolver.base
     assert broken.waits == [5.0]
+
+
+def test_the_executor_looks_up_the_safe_directories_again_before_a_command_that_writes(
+    resolver: Resolver, broken: BrokenConfiguration
+) -> None:
+    broken.wanted = "git -c safe.directory="
+
+    assert seams.run_cmd(["git", "add", "app.py"], cwd=str(resolver.repo)).returncode == 0
+    assert broken.waits == [5.0]
+
+
+def test_the_executor_waits_no_longer_than_one_retry(resolver: Resolver, broken: BrokenConfiguration) -> None:
+    broken.returns = False
+    broken.break_now()
+
+    answer = seams.run_cmd(["git", "rev-parse", "HEAD"], cwd=str(resolver.repo), check=False)
+
+    assert answer.stderr.endswith(USED_UP)
+    assert broken.waits == [5.0, 15.0]
+
+
+@pytest.mark.parametrize("runner", [None, seams.run_cmd], ids=["run_git", "executor"])
+def test_the_start_check_of_the_workspace_waits_no_longer_than_one_retry(
+    resolver: Resolver, broken: BrokenConfiguration, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runner: Any
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    broken.returns = False
+    broken.break_now()
+    repository = GitRepository(str(resolver.repo), runner=runner)
+
+    with (
+        scoped_sleep_patch("sandbox_executor.entrypoint.execution_workspace", broken.sleep),
+        pytest.raises(RuntimeError, match=r"\(3 attempts, waited 20s between them\)"),
+    ):
+        validate_mounted_workspace(repository, str(resolver.repo), BRANCH)
+    assert broken.waits == [5.0, 15.0]
+
+
+def test_a_reviewer_copy_waits_no_longer_than_its_own_retry(
+    resolver: Resolver, broken: BrokenConfiguration, tmp_path: Path
+) -> None:
+    broken.returns = False
+    broken.break_now()
+    request = ReviewRequest(str(resolver.repo), resolver.base, "", "", "", "", 1)
+
+    with pytest.raises(RuntimeError, match="copy failed after 3 attempts"):
+        prepare_reviewer_copy(request, str(tmp_path / "copy"), config=CopyConfig(sleep=broken.sleep))
+    assert broken.waits == [5.0, 15.0]
 
 
 def test_the_saved_patch_of_a_rejected_attempt_is_read_again(resolver: Resolver, broken: BrokenConfiguration) -> None:
@@ -232,7 +284,7 @@ def test_a_retry_around_a_retry_adds_no_attempts(resolver: Resolver, broken: Bro
     command = ["git", "rev-parse", "HEAD"]
 
     answer = run_read_with_configuration_retry(
-        command, lambda: review_loop.run_cmd(command, cwd=str(resolver.repo), check=False)
+        command, lambda: review_loop._prepare.run_cmd(command, cwd=str(resolver.repo), check=False)
     )
 
     assert answer.stderr.endswith(USED_UP)
@@ -261,6 +313,8 @@ def test_an_answer_in_bytes_stays_in_bytes(broken: BrokenConfiguration) -> None:
         ("git config user.name x", False),
         ("git config --global --add safe.directory /repo", False),
         ("git config --unset user.name", False),
+        ("git config --global edit", False),
+        ("git show-ref --exclude-existing", False),
         ("git for-each-ref refs/heads", True),
         ("git reflog show HEAD", True),
         ("git reflog expire --all", False),

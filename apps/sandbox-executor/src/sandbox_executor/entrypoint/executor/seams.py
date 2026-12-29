@@ -167,15 +167,15 @@ def run_cmd(
         cmd_str = cmd_str[: _MAX_PRINT_LEN - 3] + "..."
     print(f"Running: {cmd_str}")
 
-    cmd_env = env
-    cmd_args = list(args)
-    if cmd_args and cmd_args[0] == "git":
-        cmd_env = _get_clean_git_env(env)
-        cmd_args = _inject_safe_directory_if_needed(cmd_args, cwd)
+    is_git = bool(args) and args[0] == "git"
+    cmd_env = _get_clean_git_env(env) if is_git else env
 
-    result = run_read_with_configuration_retry(
-        cmd_args, lambda: subprocess.run(cmd_args, cwd=cwd, capture_output=True, text=True, env=cmd_env)
-    )
+    def run_once() -> subprocess.CompletedProcess[str]:
+        # why: this lookup reads the same configuration file, so it belongs to the attempt and is made again with it
+        cmd_args = _inject_safe_directory_if_needed(list(args), cwd) if is_git else list(args)
+        return subprocess.run(cmd_args, cwd=cwd, capture_output=True, text=True, env=cmd_env)
+
+    result = run_read_with_configuration_retry(args, run_once)
     if result.returncode != 0 and check:
         print(f"Command failed with code {result.returncode}", file=sys.stderr)
         print(f"Command args: {cmd_str}", file=sys.stderr)

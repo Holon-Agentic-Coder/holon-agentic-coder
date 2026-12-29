@@ -10,8 +10,7 @@ from sandbox_executor.bounded_retry import BoundedRetry, FailedAttempt
 from sandbox_executor.configuration_read_retry import (
     CONFIGURATION_READ_ERROR,
     ConfigurationUnreadableError,
-    attempts_are_used_up,
-    with_attempts,
+    the_caller_tries_again,
 )
 from sandbox_executor.entrypoint.partial_resume import (
     ResumeStart,
@@ -220,12 +219,15 @@ def _validated_branch_tip(repo: GitRepository, repo_dir: str, plan_branch: str) 
 
 def validate_mounted_workspace(repo: GitRepository, repo_dir: str, plan_branch: str) -> str:
     def report_failed_check(error: Exception, failure: FailedAttempt) -> None:
-        if failure.next_wait is None or attempts_are_used_up(str(error)):
-            raise RuntimeError(with_attempts(error, failure)) from error
+        if failure.next_wait is None:
+            raise RuntimeError(
+                f"{error} ({failure.number} attempts, waited {failure.waited:g}s between them)"
+            ) from error
         print(f"Workspace check failed on attempt {failure.number} ({error}); next try in {failure.next_wait:g}s.")
 
     retry = BoundedRetry((ConfigurationUnreadableError,), on_failure=report_failed_check, sleep=time.sleep)
-    return retry.run(lambda _attempt: _validated_branch_tip(repo, repo_dir, plan_branch))
+    with the_caller_tries_again():
+        return retry.run(lambda _attempt: _validated_branch_tip(repo, repo_dir, plan_branch))
 
 
 def _resume_refusal(partial_branch: str, plan_branch_prefix: str) -> str | None:

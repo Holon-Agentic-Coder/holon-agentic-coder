@@ -15,6 +15,7 @@ from sandbox_executor.flow.context import FlowStage
 from sandbox_executor.flow.host_remote import HostRemoteError
 from sandbox_executor.flow.review import refused_head_rollback, resolver, saved_fix_resume, streaming_drops
 from sandbox_executor.flow.review.git_identity import _review_git_env
+from sandbox_executor.flow.review.ledger_commit import _can_batch_branch_push, _set_review_push_batching
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverInput, ResolverOutcome
 from sandbox_executor.flow.review.resolver_partial_edits import _preserve_partial_resolver_edits
@@ -192,6 +193,7 @@ def test_a_dry_run_pass_leaves_the_handover(tmp_path: Path, monkeypatch: pytest.
 BRANCH = "feature/streaming"
 RECORD_KEY = "saved_resolver_fix"
 FAILED_TEST = "tests/test_alpha.py::test_value"
+LEDGER_ROWS, LEDGER_ROW = "holon-knowledge/ledger/executions.jsonl", '{"action_id": "ACT-1"}\n'
 FIX_FILES = {".gitignore": ".holon/\n", "alpha.py": "VAL = 1\n", "beta.py": "VAL = 1\n"}
 ALPHA_FIX: dict[str, str | bytes | None] = {"alpha.py": "VAL = 2\n"}
 NO_RESULT_REASON = "Resolver container exited with code 127 and produced no resolver result"
@@ -304,12 +306,16 @@ class _Resume:
         assert self.status() == ""
         return Path(self.context.review_state[RECORD_KEY])
 
-    def advance_head(self, rel: str, content: str) -> str:
+    def commit_locally(self, rel: str, content: str) -> str:
         path = self.repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         checked_git(self.repo, "add", "-A")
         checked_git(self.repo, "commit", "-q", "-m", f"change {rel}", env=_review_git_env(os.environ))
+        return self.head()
+
+    def advance_head(self, rel: str, content: str) -> str:
+        self.commit_locally(rel, content)
         checked_git(self.repo, "push", "-q", "origin", BRANCH)
         assert self.state.resolved_target is not None
         self.state.resolved_target = replace(self.state.resolved_target, head_sha=self.head())
@@ -374,6 +380,20 @@ def test_a_saved_fix_that_passes_is_pushed_before_any_agent_runs(run: _Resume) -
     assert any("source resolver_pre_push, test_mode=full, test_seconds=1.500" in line for line in run.context.logs)
 
 
+def test_a_passing_fix_does_not_wait_for_the_next_ledger_push(run: _Resume) -> None:
+    run.context.execution_branch = BRANCH
+    _set_review_push_batching(run.context, True)
+    ledger_head = run.commit_locally(LEDGER_ROWS, LEDGER_ROW)
+    run.save_fix(ALPHA_FIX)
+
+    run.resume()
+
+    new_head = run.head()
+    assert new_head not in (run.base, ledger_head) and run.remote_head() == new_head
+    assert run.events == ["check", f"carried:{new_head}"]
+    assert _can_batch_branch_push(run.context, BRANCH) is True
+
+
 @pytest.mark.parametrize(
     ("verdict", "reason", "failed_tests"),
     [
@@ -405,29 +425,50 @@ def test_a_saved_fix_that_does_not_pass_is_handed_over_and_not_pushed(
     assert any("did not pass the checks and is not pushed" in line and reason in line for line in run.fix_logs())
 
 
-def test_a_ledger_commit_that_moved_the_head_does_not_stop_the_saved_fix(run: _Resume) -> None:
+@pytest.mark.parametrize("ledger_commit", ["commit_locally", "advance_head"])
+def test_a_ledger_commit_that_moved_the_head_does_not_stop_the_saved_fix(run: _Resume, ledger_commit: str) -> None:
     run.save_fix(ALPHA_FIX)
-    ledger_head = run.advance_head("holon-knowledge/ledger/executions.jsonl", '{"action_id": "ACT-1"}\n')
+    ledger_head = getattr(run, ledger_commit)(LEDGER_ROWS, LEDGER_ROW)
 
     run.resume()
 
     assert run.remote_head() == run.head() != ledger_head
+    assert run.events == ["check", f"carried:{run.head()}"]
     assert checked_git(run.repo, "rev-parse", "HEAD~1") == ledger_head
     assert checked_git(run.repo, "show", "--name-only", "--format=", "HEAD") == "alpha.py"
     assert RECORD_KEY not in run.context.review_state
 
 
+@pytest.mark.parametrize("verdict", ["tests", "could-not-run"])
+def test_a_failed_check_above_unpushed_ledger_commits_is_handed_over_and_does_not_halt(
+    run: _Resume, verdict: str
+) -> None:
+    run.save_fix(ALPHA_FIX)
+    local_head = run.commit_locally(LEDGER_ROWS, LEDGER_ROW)
+    run.check.verdict = verdict
+
+    run.resume()
+
+    assert run.head() == local_head and run.remote_head() == run.base
+    assert run.events == ["check", f"carried:{run.base}"]
+    assert run.status() == "" and handover_waits(str(run.repo)) is True
+    assert run.state.resolver_error is None and run.state.carried_failed is False
+    assert RECORD_KEY not in run.context.review_state
+
+
+@pytest.mark.parametrize("unpushed_ledger_commit", [False, True])
 def test_a_refused_commit_of_the_saved_fix_is_rolled_back_and_handed_over(
-    run: _Resume, monkeypatch: pytest.MonkeyPatch
+    run: _Resume, monkeypatch: pytest.MonkeyPatch, unpushed_ledger_commit: bool
 ) -> None:
     patch = run.save_fix(ALPHA_FIX)
+    head_before = run.commit_locally(LEDGER_ROWS, LEDGER_ROW) if unpushed_ledger_commit else run.base
     refusal = "touch_set_violation: alpha.py is outside the plan touch set"
     monkeypatch.setattr(resolver, "_resolver_touch_set_refusal", lambda *_: refusal)
     monkeypatch.setattr(refused_head_rollback, "_resolver_touch_set_refusal", lambda *_: refusal)
 
     run.resume()
 
-    assert run.head() == run.base and run.remote_head() == run.base
+    assert run.head() == head_before and run.remote_head() == run.base
     assert run.events == ["check", f"carried:{run.base}"]
     handover = read_handover(str(run.repo))
     assert handover is not None

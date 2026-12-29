@@ -71,6 +71,10 @@ def _context(repo: Path, **intent: object) -> FlowContext:
     )
 
 
+def _publish_a_part(repo: Path) -> None:
+    _git(repo, "push", "-q", "origin", f"main:refs/heads/{PART}")
+
+
 def _record_a_split(repo: Path, part: str = PART) -> None:
     _split_record(str(repo), PLAN_BRANCH).write([part])
 

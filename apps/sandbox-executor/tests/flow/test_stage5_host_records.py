@@ -26,6 +26,7 @@ from tests.flow.test_stage5_target_content import (
     _context,
     _fail_reads_matching,
     _git,
+    _publish_a_part,
     _record_a_flow_start,
     _record_a_split,
 )
@@ -219,7 +220,7 @@ def _publish_code_on_the_plan(repo: Path, path: str = HIDDEN) -> None:
 def test_code_on_the_published_plan_branch_of_an_unsplit_flow_is_named(repo: Path, second_branch: bool) -> None:
     _publish_code_on_the_plan(repo)
     if second_branch:
-        _git(repo, "push", "-q", "origin", f"main:refs/heads/{PART}")
+        _publish_a_part(repo)
 
     assert _named_files(repo) == (False, (HIDDEN,))
 
@@ -391,7 +392,7 @@ def test_an_earlier_split_flow_with_merged_parts_keeps_the_old_rule(
     repo: Path, earlier: Callable[[Path], None]
 ) -> None:
     _publish_code_on_the_plan(repo, OF_A_PART)
-    _git(repo, "push", "-q", "origin", f"main:refs/heads/{PART}")
+    _publish_a_part(repo)
     context = _context(repo, scope=[OWN])
     earlier(repo)
 
@@ -400,6 +401,22 @@ def test_an_earlier_split_flow_with_merged_parts_keeps_the_old_rule(
 
     assert (files, error) == ([OWN], None)
     assert (readiness.ready, readiness.out_of_scope_files) == (True, ())
+
+
+@pytest.mark.parametrize("earlier", [_no_start, _start_without_the_field], ids=["no record", "record without field"])
+def test_an_earlier_flow_without_its_plan_branch_is_compared_with_the_target_on_origin(
+    repo: Path, earlier: Callable[[Path], None]
+) -> None:
+    _plain_commit(repo)
+    _git(repo, "branch", "-D", PLAN_BRANCH)
+    _git(repo, "update-ref", "-d", f"refs/remotes/origin/{PLAN_BRANCH}")
+    _git(repo, "branch", "-f", "main", "HEAD")
+    context = _context(repo, scope=[OWN])
+    earlier(repo)
+
+    readiness = stage5._check_stage5_readiness(context)
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (HIDDEN,))
 
 
 @pytest.mark.parametrize("earlier", [_no_start, _start_without_the_field], ids=["no record", "record without field"])

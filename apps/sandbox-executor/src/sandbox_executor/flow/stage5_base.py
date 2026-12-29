@@ -130,7 +130,9 @@ def _local_comparison(
 ) -> _Comparison:
     repo_dir = context.target_worktree
     base = _resolve_branch_ref(repo_dir, plan_branch, prefer_remote=False) if plan_branch else None
-    base = base or _resolve_branch_ref(repo_dir, target_branch, prefer_remote=False)
+    if not base:
+        # why: an agent can delete the local plan branch and move the local target branch past its own change
+        base = merge_bases[0] if merge_bases else _resolve_branch_ref(repo_dir, target_branch, prefer_remote=False)
     if base:
         _common_commits(repo_dir, head_ref, base, plan_branch or target_branch)
     return _Comparison(base, merge_bases)

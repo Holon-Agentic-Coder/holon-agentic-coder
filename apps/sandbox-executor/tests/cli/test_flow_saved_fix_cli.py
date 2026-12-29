@@ -15,7 +15,7 @@ from sandbox_executor.flow.review import resolver
 from sandbox_executor.last_test_run import forget_test_runs
 from sandbox_executor.saved_fix_handover import PATCH_RELATIVE_PATH, handover_waits
 
-from tests.cli.test_flow_background_fail_closed_cli import ReviewResumeRun, flow
+from tests.cli.test_flow_background_fail_closed_cli import ReviewResumeRun, flow, main
 from tests.cli.test_flow_resolver_test_repair_cli import FAILING, ContainerResolver, _pushed_app
 from tests.flow.helpers import _git
 from tests.git_global_isolation import isolate_git_global_config
@@ -196,6 +196,40 @@ def test_the_saved_fix_is_tried_by_one_resume_only(flow, monkeypatch, capsys, on
     assert patch.is_file() and _git(flow.host, "status", "--porcelain") == ""
     assert [HANDOVER_HEADING in prompt for prompt in fix.prompts] == ["handover" in first[1]]
     assert _pushed_subjects(flow).count(FIX_COMMIT) == ("is pushed" in logged)
+
+
+def _kill_the_next_resolver(flow: ReviewResumeRun, monkeypatch: pytest.MonkeyPatch) -> None:
+    def killed(_result_file: Path) -> int:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(flow.agents, "_resolve", killed)
+        flow.start(switch=False)
+        with pytest.raises(KeyboardInterrupt):
+            main()
+
+
+@pytest.mark.parametrize(
+    ("saved_fix", "head_at_the_first_resume"),
+    [(FIXED, EXECUTED), (BROKEN, EXECUTED), (FIXED, CHANGED)],
+    ids=list(ONCE),
+)
+def test_a_saved_fix_is_not_tried_again_after_a_resume_that_was_killed(
+    flow, monkeypatch, saved_fix, head_at_the_first_resume
+) -> None:
+    fix = _stopped_run(flow, monkeypatch, saved_fix)
+    if head_at_the_first_resume == CHANGED:
+        _change_the_same_lines(flow, CHANGED)
+    _kill_the_next_resolver(flow, monkeypatch)
+    record_after_the_kill, checks = fix.record(), fix.events.count("check")
+    if saved_fix == FIXED:
+        _change_the_same_lines(flow, EXECUTED)
+
+    events, *ended = fix.resume()
+
+    assert record_after_the_kill is None
+    assert "check" not in events and tuple(ended) == APPROVED
+    assert _pushed_subjects(flow).count(FIX_COMMIT) == (checks if saved_fix == FIXED else 0)
 
 
 def test_a_saved_fix_that_fails_its_tests_reaches_the_next_resolver_with_the_failing_test(flow, monkeypatch) -> None:

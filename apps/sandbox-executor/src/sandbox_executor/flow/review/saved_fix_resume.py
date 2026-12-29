@@ -6,8 +6,9 @@ import tempfile
 
 from sandbox_executor import workspace_mount
 from sandbox_executor.agent_runner import SAVED_FIX_CHECK_ROLE
+from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.conflict_resolver_role import _CONTAINER_TRANSPORT, _transport_file
-from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.dispatch import _TARGETED_TEST_FLAGS, _dispatch_role
 from sandbox_executor.flow.review import records
 from sandbox_executor.flow.review.container_agent import container_agent
@@ -71,6 +72,12 @@ class _AppliedFix:
 def _patch_paths(repo: str, patch_path: str) -> list[str]:
     listed = _git_or_raise(["apply", "--numstat", "-z", _KNOWLEDGE_EXCLUDE, "--", patch_path], repo)
     return [record.split("\t", 2)[2] for record in listed.split("\0") if record.count("\t") >= 2]
+
+
+def _use_up_saved_fix(context: FlowContext) -> None:
+    _forget_saved_fix(context)
+    # why: a resume killed before the stage ends reads the record from disk, and a used fix must not come back
+    save_checkpoint(context, context.checkpoint_path, in_flight_stage=FlowStage.REVIEW)
 
 
 def _usable_paths(repo: str, patch_path: str) -> list[str]:
@@ -165,6 +172,7 @@ def _checked_outcome(rt: _LoopRuntime, fix: _AppliedFix) -> ResolverOutcome:
         # why: a check stopped half way keeps the record, so the next resume must find these paths as the head has them
         if not check_ended:
             _restored(context, fix.edits)
+    _use_up_saved_fix(context)
     # why: a check without a commit reports the local head, which is ahead of the remote by unpushed ledger commits
     committed_head = "" if parsed.head_sha == fix.head_before else parsed.head_sha
     # why: the fix must be on the remote before any agent runs, so this push does not wait for the next ledger push
@@ -207,7 +215,6 @@ def _hand_over(context: FlowContext, fix: _AppliedFix, outcome: ResolverOutcome)
 def _settle(rt: _LoopRuntime, state: _ReviewLoopState, fix: _AppliedFix) -> _FixAttempt:
     context, target, patch_path = rt.context, fix.target, fix.patch_path
     outcome = _checked_outcome(rt, fix)
-    _forget_saved_fix(context)
     committed = _verified_rev(context.repo_dir, "HEAD") != fix.head_before
     if outcome.error and committed:
         # why: only the commit of the fix is rolled back, so the ledger commits the remote does not have yet stay
@@ -246,7 +253,7 @@ def _try_saved_fix(rt: _LoopRuntime, state: _ReviewLoopState) -> _FixAttempt:
             raise _SavedFixUnusable("the head of the worktree cannot be read")
         edits = _apply_fix(context, patch_path, kept)
     except (_SavedFixUnusable, _PartialEditsError, OSError) as refusal:
-        _forget_saved_fix(context)
+        _use_up_saved_fix(context)
         context.log(f"{_LOG} at {patch_path} is not used: {refusal}. {_KEPT_NOTE}; the worktree is as it was.")
         return _FixAttempt()
     context.log(f"{_LOG} at {patch_path} applied to {len(kept)} file(s); checking it before any agent runs.")

@@ -104,7 +104,8 @@ def _remote_covers_pushed_head(remote_ci_enabled: bool | None) -> bool:
 def _changed_worktree_paths(repo_dir: str, run_cmd: RunCmd) -> tuple[str, ...]:
     paths = _changed_paths(repo_dir, run_cmd, _RESOLVER_PATHSPEC)
     if paths is None:
-        return ()
+        # why: no answer is not an empty one, and an empty one passes as a change without tests
+        raise RuntimeError("git status failed while the changed files were listed for the tests")
     # why: git status can repeat a path for several status fields, and a duplicate only re-runs the same test
     return tuple(dict.fromkeys(paths))
 

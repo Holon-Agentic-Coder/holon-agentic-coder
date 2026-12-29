@@ -140,8 +140,8 @@ carry `delivers` (list of strings, optional): the full texts of the intent's acc
 alone. Only the planner writes it, in its plan row, from the item's nested `Delivers:` numbers
 (`sandbox_executor/criterion_owners.py`), and `description` then shows the texts; historic and flow back-filled rows and
 items without a valid number carry none, and older readers ignore it. A part's acceptance check asks only the card
-criteria its `delivers` and no other part's names; the parent's pull request judges all others. One `delivers` that is
-not a list of strings switches ownership off for the whole row: no part is asked a criterion, and the flow continues.
+criteria its `delivers` and no other part's names; the parent's pull request judges every criterion. One `delivers` that
+is not a list of strings switches ownership off for the whole row: no part is asked a criterion, and the flow continues.
 
 Shortened branch names (optional field, written only when a name was shortened to fit the 255-character ref limit; see
 `docs/git_flow.md` section 2.5.1): an intent row records `original_slug` (the unshortened slug; `slug` holds the one

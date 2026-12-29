@@ -72,20 +72,26 @@ _NAME_TAIL_RE = re.compile(
     r"|logic|wording|sentence|text)\b|messages?\b(?!\s*:)|wait(?:s|ing)?\b(?!\s+(?:time\b|until\b|for\b|and\b"
     r"|an?\b|\d))|(?:is|are|was|were)\s+(?:not|never|the|an?|what|missing|wrong|(?!exceed|reach|exhaust)[a-z]+ed)\b))"
 )
-_FURTHER_LIMIT_WORDS = (
-    r"(?:ed|s|ing)?(?:(?:[\s_:-]+|\s*/\s*|\s+(?:and|or|and/or)\s+)(?:too\s+many|requests?|quota|rate|usage|session"
-    r"|daily|weekly|spend(?:ing)?|limit(?:s|ed)?|http|[45]\d\d|insufficient|exceeded|reached|exhausted|hit)(?![^\W_]))*"
-)
 _MESSAGE_NOUN = r"(?:error|exception|response|backoff|fallback|retr(?:y|ie(?=s))|event|counter)"
 _CODE_NOUN = (
     r"(?:path|case|scenario|behaviou?r|flow|function|method|module|clause|guard|callback|loop|helper|hook|wrapper"
     r"|branch|class|line|statement|step|variable|constant|flag|argument|parameter|middleware|decorator|implementation"
     r"|feature|handler|functionality|config(?:uration)?|component|job|script|worker)"
 )
+_NOUN_FOLLOWS = rf"(?=\s+(?:{_MESSAGE_NOUN}|{_CODE_NOUN}\b|code|status))"
+# why: "and" also opens a clause about the stop, as in "and daily jobs are paused", so it joins only a complete limit.
+_FURTHER_LIMIT_WORDS = (
+    r"(?:ed|s|ing)?(?:(?:[\s_:-]+(?:too\s+many|requests?|quota|rate|usage|limit(?:s|ed)?|insufficient|exceeded|reached"
+    rf"|exhausted|hit|http\s+[45]\d\d|(?<!:\s)429{_NOUN_FOLLOWS})|(?:\s*/\s*|\s+(?:and|or|and/or)\s+)(?:(?:rate|usage"
+    r"|session|daily|weekly|spend(?:ing)?|billing(?:\s+hard)?)[\s_-]limits?|quota[\s_](?:exceeded|exhausted|limit)"
+    rf"|(?:quota|too\s+many\s+requests|[45](?:\d\d|xx)){_NOUN_FOLLOWS}|(?:http\s+|(?<=\d\d\d\sand\s)|(?<=\d\d\d\sor\s)"
+    r"|(?<=\d\d\d/))[45](?:\d\d|xx)(?!\s+(?:jobs|requests?)\b)))(?![^\W_]))*"
+)
 _DETERMINER = r"(?:an?|the|this|that|its|our)"
 _PLACE = (
-    r"\s+(?:(?:raised|returned|thrown)\s+by|at|during|each|every|for|from|in(?:side)?|of|on|per|to|with(?:in|out)?)"
-    rf"(?:\s+{_DETERMINER})?+(?:\s+(?!(?:ends|expires|lasts|please|resets|you)\b)[\w./:-]*\w(?:\(\))?){{0,3}}?(?=\s)"
+    r"\s+(?:(?:raised|returned|thrown)\s+by|at|during|each|every|for|from|in(?:side)?|of|on|per|through|to|via|with"
+    rf"(?:in|out)?)(?:\s+{_DETERMINER})?+(?:\s+(?!(?:ends|expires|lasts|please|resets|you)\b)[\w./:-]*\w"
+    rf"(?:\(\))?){{0,3}}?(?=\s)"
 )
 _ASIDE = r"\s*\((?:[^()\n]|\(\)){1,120}\)"
 _INSERTS = rf"(?:{_PLACE}|{_ASIDE}){{1,3}}?"
@@ -209,23 +215,17 @@ _ARRIVAL_CONTINUATION = (
     rf"|\s+(?:{_WHEN}|again\b|\d+\s+times\b|(?:after|and|at|because|but|by|due\s+to|for|from"
     r"|since|via|when|while|with)\s|(?:during|in|on)\s+(?:(?:the\s+(?:current|last|past|same)|this|your)\b|[a-z]+://)))"
 )
+_IN_FORCE_NOW = rf"{_IN_FORCE}(?:{_END_OF_STATEMENT}|\s+and\s+(?:will\s+)?(?:end|expire|reset)s?\b)"
 # why: behind an auxiliary these say when the limit ends or that it has struck, which a message states about itself.
 _STATED_COURSE = (
     rf"(?:{_PRESENT_COURSE}\s+(?:{_END}|remain|stay|continue|persist|retr(?:y|ied|yable)|tried|allowed|attempted"
-    rf"|available|permitted|possible|resumed?|scheduled|start(?:ed)?)(?:\s+again)?|{_IN_FORCE})\s+{_WHEN}"
-    rf"|(?:(?:will|wo){_NEGATION}{_COURSE_ADVERBS}|{_PRESENT_COURSE}(?<=\sto))\s+{_END}{_RESET_CONTINUATION}"
-    r"|(?:(?<=block\s)|(?<=blocks\s)|(?<=backoff\s)|(?<=condition\s)|(?<=fallback\s)|(?<=[^(]\)\s))"
-    rf"{_IN_FORCE}(?:{_END_OF_STATEMENT}|\s+and\s+(?:will\s+)?(?:end|expire|reset)s?\b)"
-    rf"|(?:is|are|was|were|has|have|had){_COURSE_ADVERBS}\s+(?:occurred|received)\b{_ARRIVAL_CONTINUATION}"
-)
-# why: a block is the limit itself, so it can be removed or set, while a retry or a counter is removed from our code.
-_STATED_COURSE_OF_A_BLOCK = (
-    rf"{_PRESENT_COURSE}\s+(?:cleared|dropped|released|removed|revoked|waived)\s+{_SOON_OR_WHEN}|(?:{_PRESENT_COURSE}"
-    rf"|(?:(?:has|have)\s+been|was|were){_COURSE_ADVERBS})\s+(?:activated|applied|kept|placed|set|triggered)\s+{_WHEN}"
+    rf"|available|permitted|possible|resumed?|scheduled|start(?:ed)?)(?:\s+again)?|{_IN_FORCE})\s+{_WHEN}|(?:(?:will"
+    rf"|wo){_NEGATION}{_COURSE_ADVERBS}|{_PRESENT_COURSE}(?<=\sto))\s+{_END}{_RESET_CONTINUATION}|(?:is|are|was|were"
+    rf"|has|have|had){_COURSE_ADVERBS}\s+(?:occurred|received)\b{_ARRIVAL_CONTINUATION}|{_IN_FORCE_NOW}"
 )
 _STATED_CODE = (
     rf"(?:is|was)\s+\d{{3,}}\b(?!\s+lines)|(?:{_AUXILIARY}{_COURSE_ADVERBS}\s+(?:detected|encountered|included|occurred"
-    r"|raised|received|reported|returned|sent|set(?:\s+to\s+\d+)?)|appears|comes|occurs|persists|remains)"
+    rf"|raised|received|reported|returned|sent|set(?:\s+to\s+\d+)?)|appears|comes|occurs|persists|remains)"
     rf"{_ARRIVAL_CONTINUATION}|(?:applies\s+to|denotes|indicates|means|says|signals|stands\s+for)\s+"
     r"(?!(?:no|some)thing\b)\w"
 )
@@ -233,13 +233,15 @@ _STATED_BY_A_MESSAGE = (
     rf"ends?\s+{_SOON_OR_WHEN}|[a-z]+\s+(?:(?:per|until)\b"
     rf"|(?:at|in|on|after|for|within)\s+{_STATED_TIME}|{_NUMBER}\s*(?:{_PERIOD}|(?:[ap]\.?m|per)\b))|{_STATED_COURSE}"
 )
+# why: a block is the limit itself, so it can be removed or set, while a retry or a counter is removed from our code.
+_STATED_BY_A_BLOCK = (
+    rf"{_STATED_BY_A_MESSAGE}|{_PRESENT_COURSE}\s+(?:cleared|dropped|released|removed|revoked|waived)\s+{_SOON_OR_WHEN}"
+    rf"|(?:{_PRESENT_COURSE}|(?:(?:has|have)\s+been|was|were){_COURSE_ADVERBS})\s+(?:activated|applied|kept|placed|set"
+    rf"|triggered)\s+{_WHEN}"
+)
 _STATEMENT_OF_A_LIMIT_RES = {
     noun: re.compile(rf"(?i:{_STATED_VALUE}|(?!{_BESIDE_OUR_CODE})(?:{_STATED_RESET}|{_STRUCK_LIMIT}|{stated}))")
-    for noun, stated in (
-        ("code", _STATED_CODE),
-        ("message", _STATED_BY_A_MESSAGE),
-        ("block", f"{_STATED_BY_A_MESSAGE}|{_STATED_COURSE_OF_A_BLOCK}"),
-    )
+    for noun, stated in (("code", _STATED_CODE), ("message", _STATED_BY_A_MESSAGE), ("block", _STATED_BY_A_BLOCK))
 }
 # why: behind a status number or the word error the code is the provider's own, so only a word about code decides there.
 _SINGULAR_CODE = r"(?<!429[\s_-])(?<!error[\s_-])(?<!response[\s_-])(?P<code>code)"
@@ -275,7 +277,7 @@ _REPORTED_AND_ITS_VERB = (
 _ANY_NOUN_AND_A_WORD_ABOUT_CODE = (
     rf"(?!{_FUNCTION_WORD}|(?:access|account|allowance|balance|billing|block|budget|call|condition|connect(?:ion)?"
     r"|credential|credit|exceeded|exhausted|hit|key|limit|message|output|period|plan|prompt|quota|reached|request"
-    rf"|packet|session|subscription|token|traffic|turn|usage|window)s?\b)[a-z][\w-]*(?:{_INSERTS})??\s+"
+    rf"|packet|session|subscription|token|traffic|turn|usage|window)s?\b)[a-z][\w-]{{0,80}}(?![\w-])(?:{_INSERTS})??\s+"
     rf"{_IN_RUNNING_TEXT}{_AUXILIARY}{_PASSIVE_LEAD}(?!used\b){_WORD_ABOUT_CODE}(?!\s+un?til\b)"
 )
 _SENT_BY_A_NAMED_SENDER = (
@@ -288,7 +290,8 @@ _SENT_BY_A_NAMED_SENDER = (
 )
 # why: a sentence about a limit goes on with a noun for code and its verb, or names who sent the requests.
 _SENTENCE_ABOUT_A_LIMIT_RE = re.compile(
-    rf"(?i:{_FURTHER_LIMIT_WORDS}(?:(?:(?:{_ASIDE})?\s+|[_-]){_WORDS_BEFORE_A_NOUN}(?:{_NOUN_AND_ITS_VERB}"
+    rf"(?i:{_FURTHER_LIMIT_WORDS}(?:(?:(?:{_ASIDE})?\s+|[_-]){_WORDS_BEFORE_A_NOUN}(?:(?:{_MESSAGE_NOUN}|block"
+    rf"|condition)s?(?:{_ASIDE})?(?=\s+{_BESIDE_OUR_CODE}){_INSERTS}{_ADVERB}{_IN_FORCE_NOW}|{_NOUN_AND_ITS_VERB}"
     rf"|{_REPORTED_AND_ITS_VERB}|{_ANY_NOUN_AND_A_WORD_ABOUT_CODE})|{_SENT_BY_A_NAMED_SENDER}))"
 )
 
@@ -301,20 +304,16 @@ def _without_failed_work(label: re.Match[str]) -> str:
     return label.group() if _QUOTING_LABEL_RE.search(label.group()) else _FAILED_WORK_RE.sub("", label.group())
 
 
-def _holds_only_lead_words(text: str) -> bool:
-    words = re.findall(r"[a-z0-9]+", text.lower())
-    return all(map(_REPLY_LEAD_WORD_RE.fullmatch, words))
-
-
 def opens_like_a_provider_message(lead_in: str) -> bool:
-    opening = _PARENTHESES_RE.sub(" ", lead_in)
-    return _holds_only_lead_words(_APOSTROPHE_RE.sub("", opening))
+    opening = _APOSTROPHE_RE.sub("", _PARENTHESES_RE.sub(" ", lead_in))
+    words = re.findall(r"[a-z0-9]+", opening.lower())
+    return all(map(_REPLY_LEAD_WORD_RE.fullmatch, words))
 
 
 def has_words_of_a_mention(text: str) -> bool:
     words = _APOSTROPHE_RE.sub("", _PARENTHESES_RE.sub(" ", _URL_RE.sub(" url ", text)))
     labels, colon, opening = words.rpartition(":")
-    if _holds_only_lead_words(opening):
+    if opens_like_a_provider_message(opening):
         words = _ERROR_LABEL_RE.sub(_without_failed_work, labels + colon) + opening
     attached = _ATTACHED_NAME_RE.search(words)
     if attached and not all(map(_ATTACHED_WORD_RE.fullmatch, re.findall(r"[^\W_]+", attached.group().lower()))):

@@ -428,6 +428,11 @@ REPEATED_FORMS = [
     pytest.param(("rate limit block will reset", " at least", ""), id="leads-of-a-stated-time"),
     pytest.param(("quota exceeded code is ", "limit-", ""), id="parts-of-a-code-value"),
     pytest.param(("rate limit", " and quota", " errors are"), id="limits-named-together"),
+    pytest.param(("rate limit session", "_session", ""), id="windows-in-one-long-name"),
+    pytest.param(("rate limit and quota", "_quota", ""), id="quotas-in-one-long-name-behind-and"),
+    pytest.param(("rate limit quota", "_quota", ""), id="quotas-in-one-long-name"),
+    pytest.param(("rate limit", " and usage limit", " errors are"), id="complete-limits-named-together"),
+    pytest.param(("http 429", "/503", " errors are"), id="status-numbers-behind-slashes"),
     pytest.param(("rate limit errors", " (a)", ""), id="parentheses-behind-a-noun"),
     pytest.param(("rate limit errors", " in", ""), id="places-behind-a-noun"),
     pytest.param(("too many requests", " to the api per minute", ""), id="places-and-rates-behind-requests"),
@@ -557,6 +562,19 @@ def test_the_part_of_a_python_payload_that_can_be_decoded_is_read_however_deep_t
         "Rate limit (HTTP 429) errors are swallowed in client.py",
         "Quota exceeded errors (`client.py`) are swallowed",
         "Quota exceeded errors (see handle() in client.py) are swallowed",
+        "Rate limit and billing limit errors are swallowed in client.py",
+        "Rate limit and billing hard limit errors are swallowed in client.py",
+        "Rate limit and spend limit errors are swallowed in client.py",
+        "Rate limit and quota errors are swallowed in client.py",
+        "Rate limit and 5xx errors are swallowed in client.py",
+        "Rate limit 429 errors are swallowed in client.py",
+        "HTTP 429/503 responses are swallowed in client.py",
+        "HTTP 429 or HTTP 503 warnings are swallowed in client.py",
+        "Quota exceeded HTTP 429 branch is untested",
+        "Too many requests via the proxy are sent by the poller",
+        "Too many requests through the proxy are sent by the poller",
+        "Rate limit fallback in client.py is active",
+        "Rate limit block (HTTP 429) in client.py is active",
     ],
 )
 def test_a_limit_followed_by_what_our_code_did_or_by_a_quoted_name_is_only_a_mention(line):
@@ -604,6 +622,18 @@ def test_a_limit_followed_by_what_our_code_did_or_by_a_quoted_name_is_only_a_men
         "Too many requests to the API, please slow down",
         "Too many requests to the API were made by 9am UTC",
         "Too many requests per minute are being sent, slow down by half",
+        "Usage limit reached and daily jobs are paused until 9am UTC",
+        "Usage limit reached and weekly jobs are paused until 9am UTC",
+        "Usage limit reached and session data was lost",
+        "Usage limit reached and requests were made by the client",
+        "Usage limit reached and 450 jobs were paused",
+        "Usage limit reached and too many requests were sent by the client",
+        "Too many requests via the proxy, please slow down",
+        "Rate limit block (HTTP 429) on your account is in effect",
+        "Rate limit block on your account is active",
+        "Rate limit block for this client is active",
+        "Rate limit conditions are active",
+        "Rate limit error (HTTP 429) is active",
     ],
 )
 def test_a_limit_followed_by_its_own_state_or_a_quoted_reset_or_text_stays_a_limit(line):
@@ -612,3 +642,14 @@ def test_a_limit_followed_by_its_own_state_or_a_quoted_reset_or_text_stays_a_lim
     assert limit_stop_of_turn(1, line, "", NOW) == stated
     assert limit_stop_of_turn(1, "", line, NOW) == stated
     assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED
+
+
+@pytest.mark.parametrize(
+    "requests", ["300 requests", "450 requests", "500 requests", "1000 requests", "daily requests"]
+)
+def test_requests_counted_behind_a_stated_limit_are_no_part_of_a_mention(requests):
+    line = f"Rate limit exceeded: {requests} were made by your organization in the last minute"
+
+    assert limit_stop_of_turn(1, line, "", NOW) is not None
+    assert limit_stop_of_turn(1, "", line, NOW) is not None
+    assert limit_scope_of_probe(1, line) is not None

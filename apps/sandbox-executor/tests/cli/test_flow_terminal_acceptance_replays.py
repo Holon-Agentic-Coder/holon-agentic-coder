@@ -27,7 +27,7 @@ from sandbox_executor.flow.review.acceptance_check import evaluate_record_at_hea
 from sandbox_executor.turns import TurnResult
 
 from tests.cli.acceptance_record_support import with_review_record
-from tests.cli.test_flow_terminal_card_move import CALIBRATION_PATH, _make_context
+from tests.cli.test_flow_terminal_card_move import CALIBRATION_PATH, HELD_PR_BODY, _make_context
 from tests.cli.test_flow_terminal_record import (
     SECTION_OF_AN_EARLIER_RUN,
     HeadFakeGh,
@@ -661,3 +661,25 @@ def test_each_unmet_row_of_the_resolution_comment_names_its_reason_and_where_it_
     assert f"- {live_run}: open for a person: requires a live run; to be confirmed by a person on #1843\n" in (
         gh.issue_body
     )
+
+
+def test_a_criterion_left_open_for_a_person_stays_unticked_and_does_not_fail_the_finished_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live_run = "The live deployment responds"
+    gh = HeadFakeGh("abc1234", issue_body=f"- [ ] {BEHAVIOUR}\n- [ ] {live_run}\n")
+    verdicts = [
+        CriterionVerdict(BEHAVIOUR, MET, "ok", ("src/feature.py",)),
+        CriterionVerdict(live_run, NOT_SHOWN_BY_DIFF, "requires a live run"),
+    ]
+
+    exit_code, state = _gate(monkeypatch, tmp_path, gh, _recorded_context(tmp_path, "abc1234", verdicts))
+
+    assert (exit_code, state["status"]) == (0, "ready")
+    assert "card_move" not in state and state["acceptance_verification"]["all_met"] is False
+    assert f"- [x] {BEHAVIOUR}\n- [ ] {live_run}\n" in gh.issue_body
+    assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
+    assert f"- {live_run}: open for a person: requires a live run; to be confirmed by a person on #1843\n" in (
+        gh.issue_body
+    )
+    assert gh.pr_body == HELD_PR_BODY

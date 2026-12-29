@@ -7,6 +7,7 @@ import os
 import subprocess
 from collections.abc import Callable, Generator
 
+from sandbox_executor.configuration_read_retry import CONFIGURATION_READ_ERROR
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -185,7 +186,12 @@ def reattach_branch(repo_dir: str, branch: str, run: GitRunner | None = None) ->
 def _repair(
     repo_dir: str, branch: str, step_label: str, log: Callable[[str], None], git: GitRunner
 ) -> ReattachOutcome | None:
-    if (_stdout(git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)) or None) == branch:
+    head = git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)
+    if _stdout(head) == branch:
+        return None
+    if head.returncode != 0 and isinstance(head.stderr, str) and CONFIGURATION_READ_ERROR in head.stderr:
+        # why: git already tried again for this read, and each further read of HEAD would only wait as long
+        log(f"Warning: could not check the worktree HEAD after {step_label}: {redact_agent_secrets(head.stderr)}")
         return None
     state = read_head_state(repo_dir, branch, git)
     if not state.sha:

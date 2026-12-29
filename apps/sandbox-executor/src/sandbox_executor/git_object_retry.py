@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.configuration_read_retry import run_read_with_configuration_retry
 from sandbox_executor.git_missing_object import (
     is_missing_on_the_remote_side,
     missing_object_id,
@@ -244,7 +245,14 @@ def run_completed_with_object_retry[OutputT: (str, bytes)](
     *,
     stdin_text: str | bytes | None = None,
 ) -> subprocess.CompletedProcess[OutputT]:
-    return annotated_result(run_with_object_retry(command, attempt, probe, stdin_text=stdin_text))
+    return annotated_result(
+        run_with_object_retry(
+            command,
+            lambda *held_input: run_read_with_configuration_retry(command, lambda: attempt(*held_input)),
+            probe,
+            stdin_text=stdin_text,
+        )
+    )
 
 
 def annotated_called_process_error(

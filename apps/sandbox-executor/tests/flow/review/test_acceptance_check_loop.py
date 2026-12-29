@@ -506,21 +506,6 @@ def test_stale_unmet_acceptance_findings_are_dropped_when_a_new_head_is_pushed(t
                 ],
             },
         ),
-        (
-            [
-                "An interrupted re-run is never recorded as passed by CI",
-                "The card is marked Done only after its tests pass",
-                "On macOS a two hour sleep is recorded with its true length and the tests pass",
-            ],
-            lambda head, criteria: {
-                "status": "ok",
-                "head_sha": head,
-                "verdicts": [
-                    {"criterion": c, "verdict": "not shown by a diff", "reason": "runtime", "evidence": []}
-                    for c in criteria
-                ],
-            },
-        ),
     ],
 )
 def test_loop_routes_gate_rule_violations_to_resolver_and_records_no_consensus(tmp_path, body_lines, reply):

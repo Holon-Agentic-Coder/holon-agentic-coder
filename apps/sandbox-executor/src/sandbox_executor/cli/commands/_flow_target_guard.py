@@ -32,8 +32,15 @@ def _saved_target_branch(saved: dict[str, Any]) -> str:
     return str(named or DEFAULT_TARGET_BRANCH)
 
 
+def _resumed_checkpoint_path(args: argparse.Namespace) -> str | None:
+    named = getattr(args, "checkpoint", None)
+    if named or not getattr(args, "from_stage", None):
+        return named
+    return discover_resume_checkpoint(args)
+
+
 def refuse_changed_target_branch(args: argparse.Namespace) -> None:
-    checkpoint_path = args.checkpoint or discover_resume_checkpoint(args)
+    checkpoint_path = _resumed_checkpoint_path(args)
     if not checkpoint_path:
         return
     # why: a host without a record directory holds no record, so the checkpoint is left to its loader unopened

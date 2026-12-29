@@ -6,8 +6,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.flow.stages.flow_start_record import _FlowStartRecordError
-from sandbox_executor.flow.stages.flow_start_record import _recorded_flow_start as _host_recorded_flow_start
 from sandbox_executor.orchestration.flow_exit import recorded_launch
 from sandbox_executor.orchestration.slot_card_moves import card_id_for_entry
 from sandbox_executor.orchestration.slot_resume_records import (
@@ -107,10 +105,20 @@ def _recorded_target_branch(checkpoint_data: Mapping[str, Any] | None, default_b
     return branch if isinstance(branch, str) and branch else default_branch
 
 
+class _FlowStartUnconfirmed(Exception):
+    pass
+
+
 def _target_branch_of_the_flow_start(
     checkpoint: Path, checkpoint_data: Mapping[str, Any] | None, default_branch: str
 ) -> str:
-    host_record = _host_recorded_flow_start(str(checkpoint), checkpoint_data)
+    # why: the launch check imports this package and must load no flow module, so the record module loads at a resume
+    from sandbox_executor.flow.stages.flow_start_record import _FlowStartRecordError, _recorded_flow_start
+
+    try:
+        host_record = _recorded_flow_start(str(checkpoint), checkpoint_data)
+    except _FlowStartRecordError as unreadable_record:
+        raise _FlowStartUnconfirmed(str(unreadable_record)) from unreadable_record
     if host_record is not None:
         return host_record.target_branch
     return _recorded_target_branch(checkpoint_data, default_branch)
@@ -129,7 +137,7 @@ def launch_copy_with_target_branch(
         launched_intent[_TARGET_BRANCH_KEY] = _target_branch_of_the_flow_start(
             checkpoint, checkpoint_data, default_branch
         )
-    except _FlowStartRecordError as unreadable_record:
+    except _FlowStartUnconfirmed as unreadable_record:
         return f"resume refused: {unreadable_record}"
     try:
         launch_copy.write_text(json.dumps(launched_intent, indent=2), encoding="utf-8")

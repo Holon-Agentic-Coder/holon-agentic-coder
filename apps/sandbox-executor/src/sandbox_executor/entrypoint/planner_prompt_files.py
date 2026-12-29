@@ -39,6 +39,7 @@ def write_prompt_and_intent_files(
     # why: unique names so concurrent plans never clobber each other; cleaned up if any write step raises
     prompt_file: str | None = None
     intent_file: str | None = None
+    written = False
     try:
         prompt_file = hooks.unique_temp_file(f"plan_prompt-{ctx.plan_seq}-", ".md")
         intent_file = hooks.unique_temp_file(f"intent-{ctx.plan_seq}-", ".json")
@@ -66,9 +67,10 @@ def write_prompt_and_intent_files(
         full_prompt = f"{context}\n\n{plan_write_protocol(ctx.plan_md_rel)}"
         with open(prompt_file, "w") as f:
             f.write(full_prompt)
-    except BaseException:
-        for temp_f in (prompt_file, intent_file):
-            if temp_f is not None and os.path.exists(temp_f):
-                os.remove(temp_f)
-        raise
+        written = True
+    finally:
+        if not written:
+            for temp_f in (prompt_file, intent_file):
+                if temp_f is not None and os.path.exists(temp_f):
+                    os.remove(temp_f)
     return prompt_file, intent_file, full_prompt, context

@@ -4,7 +4,7 @@ import ast
 import enum
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from sandbox_executor.provider_limit_mentions import CLAUDE_MODEL_FAMILIES as CLAUDE_MODEL_FAMILIES
@@ -57,7 +57,16 @@ _STANDALONE_RESET_LINE_RE = re.compile(
 _AGY_ERROR_PREFIX = "AGY_ERROR:"
 _INDIVIDUAL_QUOTA_PREFIX = "error: individual quota reached"
 _JSON_ERROR_KEYS = ("short_error", "error", "message", "status", "detail", "reason", "type", "code", "error_code")
-_JSON_DECODER = json.JSONDecoder()
+_PAYLOAD_TOKEN_RE = re.compile(
+    r"[{}\[\]()\\]"
+    r"|\"{3}(?:[^\"\\]|\\.|\"(?!\"\"))*+(?:\"{3}|\\?\Z)|'{3}(?:[^'\\]|\\.|'(?!''))*+(?:'{3}|\\?\Z)"
+    r"|\"(?:[^\"\\]|\\.)*+(?:\"|\\?\Z)|'(?:[^'\\]|\\.)*+(?:'|\\?\Z)",
+    re.DOTALL,
+)
+_BARE_NAME_START_RE = re.compile(r"\{\s*(?!(?:True|False|None|set)\b)[A-Za-z_]\w*+(?![\"'])")
+_BRACKET_STEPS = {"[": 1, "(": 1, "]": -1, ")": -1}
+# why: Python reads no literal with more open brackets than this, so only its less deep part can be a payload.
+_PYTHON_BRACKET_LIMIT = 200
 _CODE_BEFORE_PAYLOAD_RE = re.compile(
     r"(?:\b(?!\w*(?:error|err|exception|response|body|details?|cause)\s*[(=])\w+\s*[(=]|\breturn)\s*$", re.IGNORECASE
 )
@@ -127,35 +136,95 @@ def _json_error_field(key: str, value: object) -> str:
 
 def _json_error_fields(payload: dict[str, object]) -> list[str]:
     fields: list[str] = []
-    for key in _JSON_ERROR_KEYS:
-        value = payload.get(key)
-        fields.extend(_json_error_fields(value) if isinstance(value, dict) else [_json_error_field(key, value)])
+    unread: list[tuple[str, object]] = [("", payload)]
+    while unread:
+        key, value = unread.pop()
+        if isinstance(value, dict):
+            unread.extend((inner_key, value.get(inner_key)) for inner_key in reversed(_JSON_ERROR_KEYS))
+        else:
+            fields.append(_json_error_field(key, value))
     return [stated for stated in fields if stated]
 
 
-def _python_dict_payload(line: str, start: int) -> tuple[dict[str, object], int] | None:
-    for match in re.finditer(r"\}", line[start:]):
-        try:
-            payload = ast.literal_eval(line[start : start + match.end()])
-        except (SyntaxError, ValueError):
-            continue
-        if isinstance(payload, dict):
-            return payload, start + match.end()
-    return None
+@dataclass
+class _BraceGroup:
+    start: int
+    read_until: int
+    own_text: list[str] = field(default_factory=list)
+    is_closed: bool = False
+    is_json: bool = True
+    is_python: bool = True
+    is_dict: bool = False
+    open_brackets: int = 1
+    bracket_depth: int = 1
+
+    def step_bracket(self, step: int) -> None:
+        self.open_brackets += step
+        self.bracket_depth = max(self.bracket_depth, self.open_brackets)
+
+    def take_in(self, line: str, inner: _BraceGroup) -> None:
+        self.own_text += (line[self.read_until : inner.start], "{}")
+        self.read_until = inner.read_until
+        self.is_json &= inner.is_json
+        self.is_python &= inner.is_python
+        self.bracket_depth = max(self.bracket_depth, self.open_brackets + inner.bracket_depth)
+
+    def close(self, line: str, end: int) -> None:
+        text = "".join((*self.own_text, line[self.read_until : end]))
+        may_be_python = self.bracket_depth <= _PYTHON_BRACKET_LIMIT and not _BARE_NAME_START_RE.match(text)
+        literal = _decoded(text, as_json=False) if self.is_python and may_be_python else None
+        self.is_json = self.is_json and _decoded(text, as_json=True) is not None
+        self.is_python = literal is not None
+        self.is_dict = self.is_json or isinstance(literal, dict)
+        self.read_until, self.is_closed = end, True
+
+
+def _decoded(text: str, *, as_json: bool) -> object | None:
+    try:
+        return json.loads(text) if as_json else ast.literal_eval(text)
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+        return None
+
+
+# why: each group is judged once by its own text with the groups inside it cut out, so a deep nest is not read again
+# why: for each of its braces; a group that is never closed leaves each group around it open too.
+def _read_brace_groups(line: str, start: int, groups: dict[int, _BraceGroup]) -> None:
+    opened = [groups.setdefault(start, _BraceGroup(start, start))]
+    position = start + 1
+    while opened and (token := _PAYLOAD_TOKEN_RE.search(line, position)):
+        position, mark = token.end(), line[token.start()]
+        if mark == "{" and token.start() not in groups:
+            opened.append(groups.setdefault(token.start(), _BraceGroup(token.start(), token.start())))
+        elif mark in "{}":
+            inner = groups[token.start()] if mark == "{" else opened.pop()
+            if mark == "}":
+                inner.close(line, position)
+            if not inner.is_closed:
+                return
+            if opened:
+                opened[-1].take_in(line, inner)
+            position = inner.read_until
+        elif mark == "\\":
+            return
+        else:
+            opened[-1].step_bracket(_BRACKET_STEPS.get(mark, 0))
 
 
 def _unquoted_json_payload(line: str) -> tuple[dict[str, object], int, int] | None:
-    quoted = [match.span() for match in _QUOTED_SPAN_RE.finditer(line)]
-    for brace in (match.start() for match in re.finditer(r"\{", line)):
-        if any(start < brace < end for start, end in quoted):
+    groups: dict[int, _BraceGroup] = {}
+    searched_until = 0
+    unquoted = strip_quoted_spans(line, keep_length=True)[: line.rfind("}") + 1]
+    for brace in (match.start() for match in re.finditer(r"\{", unquoted)):
+        if brace not in groups:
+            _read_brace_groups(line, brace, groups)
+        group = groups[brace]
+        if not group.is_dict or brace < searched_until:
             continue
-        try:
-            payload, end = _JSON_DECODER.raw_decode(line, brace)
-            decoded = (payload, end) if isinstance(payload, dict) else None
-        except json.JSONDecodeError:
-            decoded = _python_dict_payload(line, brace)
-        if decoded is not None:
-            return decoded[0], brace, decoded[1]
+        searched_until = group.read_until
+        text = line[brace:searched_until]
+        payload = _decoded(text, as_json=group.is_json)
+        if isinstance(payload, dict):
+            return payload, brace, searched_until
     return None
 
 

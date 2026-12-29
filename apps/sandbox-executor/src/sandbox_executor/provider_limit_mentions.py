@@ -37,7 +37,7 @@ _FAILED_WORK_RE = re.compile(
     r"(?i)\b(?:review\w*|handl(?:e|ing)(?=\s+\w)|pars(?:er|ing)|testing|describing|documentation|docs?|diff|summary"
     r"|comments?|findings?|messages?|text)\b"
 )
-_ATTACHED_NAME_RE = re.compile(r"[\w-]*[_-]$")
+_ATTACHED_NAME_RE = re.compile(r"(?<![\w-])[\w-]*[_-]$")
 _ATTACHED_WORD_RE = re.compile(
     r"\d+|account|anthropic|api|claude|code|codex|current|daily|day|error|free|gemini|github|global|google|hour|hourly"
     r"|http|input|insufficient|minute|model|monthly|openai|org|organization|output|per|primary|project|provider"
@@ -49,7 +49,7 @@ _PARENTHESES_RE = re.compile(r"\([^()]*\)")
 # why: the reply is written by the model, so a limit on it counts only behind error labels and the opening words of a
 # why: limit sentence, never behind ordinary prose.
 _REPLY_LEAD_WORD_RE = re.compile(
-    rf"\d+[a-z]?\d*|{_FAMILIES_PATTERN}"
+    rf"\d+(?:[a-z]\d*)?|{_FAMILIES_PATTERN}"
     r"|a|an|the|this|that|your|our|you|youve|youre|we|have|has|had|are|is|been|was|will|would|exceed|exceeds"
     r"|exceeded|reached|hit|over|with|at|api|error|errors|err|fatal|remote|graphql|gh|git|http|https|stream|agy"
     r"|request|requests|requested|url|server|response|returned|failed|failure|status|code|last|retry|limit"

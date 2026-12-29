@@ -8,6 +8,16 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import NamedTuple
 
+from sandbox_executor.entrypoint.contradicting_test_proof import (
+    called_names,
+    is_check,
+    last_name,
+    measured_names,
+    names_in,
+    names_outside_calls,
+    without_inputs,
+)
+
 STRUCTURE_RULE = "test removed, renamed, moved or defined again"
 CHECK_RULE = "check removed or changed"
 CASE_RULE = "test case or decorator changed"
@@ -15,7 +25,6 @@ STOP_RULE = "skip or early end added or its condition changed"
 COLLECTION_RULE = "collection setting changed"
 CONSTANT_RULE = "value that a check, a loop around it or a case list reads changed"
 
-_CHECK_CALLS = frozenset({"raises", "warns", "deprecated_call", "fail"})
 _STOP_NAMES = frozenset(
     {
         "skip",
@@ -32,6 +41,7 @@ _STOP_NAMES = frozenset(
         "_exit",
     }
 )
+_MARKING_METHODS = frozenset({"add_marker", "applymarker"})
 COLLECTION_NAMES = frozenset({"pytestmark", "__test__", "collect_ignore", "collect_ignore_glob"})
 _COLLECTION_METHODS = frozenset({"__init__", "__new__"})
 _FREE_DECORATORS = frozenset({"pytest.mark.usefixtures", "mark.usefixtures"})
@@ -92,12 +102,6 @@ class _Facts:
         self.capped[fact] += 1
 
 
-def names_in(nodes: Iterable[ast.AST]) -> set[str]:
-    inner = [part for node in nodes for part in ast.walk(node)]
-    names = {ast.unparse(part) for part in inner if isinstance(part, ast.Name | ast.Attribute)}
-    return names | {f"{ast.unparse(part.func)}()" for part in inner if isinstance(part, ast.Call)}
-
-
 class _Sized(ast.NodeTransformer):
     def __init__(self, functions: frozenset[str]) -> None:
         self.functions = functions
@@ -137,21 +141,6 @@ class _Branch(NamedTuple):
     text: str
     decides: bool
     reads: list[ast.AST]
-
-
-def last_name(node: ast.AST) -> str:
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return node.id if isinstance(node, ast.Name) else ""
-
-
-def is_check(node: ast.AST) -> bool:
-    if isinstance(node, ast.Assert):
-        return True
-    if not isinstance(node, ast.Call):
-        return False
-    called = last_name(node.func)
-    return called in _CHECK_CALLS or called.lstrip("_").startswith("assert")
 
 
 def is_test_definition(node: ast.AST) -> bool:
@@ -240,22 +229,22 @@ def _fixture_cases(decorator: ast.expr) -> Iterator[tuple[str, list[ast.AST]]]:
             yield f"fixture {keyword.arg}={ast.unparse(keyword.value)}", [keyword.value]
 
 
-def _names_outside_calls(node: ast.AST) -> Iterator[str]:
-    if isinstance(node, ast.Name):
-        yield node.id
-    elif not isinstance(node, ast.Call):
-        for child in ast.iter_child_nodes(node):
-            yield from _names_outside_calls(child)
-
-
 def _only_compared(function: ast.AST) -> set[str]:
     nodes = list(ast.walk(function))
     checks = [node for node in nodes if is_check(node)]
     operands = [part for check in checks for part in (check.args if isinstance(check, ast.Call) else [check])]
-    compared = Counter(name for operand in operands for name in _names_outside_calls(operand))
+    compared = Counter(name for operand in operands for name in names_outside_calls(operand))
     loaded = Counter(node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))
     # why: a local that is also used outside the checks is set-up data, which a repair may change.
     return {name for name, count in compared.items() if loaded[name] == count}
+
+
+def _names_given_by(node: ast.AST) -> list[str]:
+    if isinstance(node, IMPORTS):
+        return [alias.name for alias in node.names]
+    if isinstance(node, ast.Call) and last_name(node.func) in _MARKING_METHODS:
+        return [str(part.value) for part in ast.walk(node) if isinstance(part, ast.Constant)]
+    return [last_name(node)]
 
 
 class _FactReader:
@@ -263,6 +252,7 @@ class _FactReader:
         self.facts = _Facts()
         self.checking_helpers = helpers
         self.functions = functions
+        self.measured: dict[tuple[str, ...], frozenset[str]] = {}
 
     def _note(self, mode: Mode, scope: tuple[str, ...], nodes: Iterable[ast.AST]) -> None:
         self.facts.reads |= {Read(scope, name, mode) for name in names_in(nodes)}
@@ -276,11 +266,14 @@ class _FactReader:
         test = ".".join(scope) or "module"
         if isinstance(node, DEFINITIONS):
             self._read_definition(node, scope, flow)
+            outer = self.measured.get(scope, frozenset())
             scope, flow = (*scope, node.name), ()
+            self.measured[scope] = measured_names(node, outer) if isinstance(node, FUNCTIONS) else outer
         if _sets_collection(node):
             self.facts.freeze(Weakening(test, COLLECTION_RULE, ast.unparse(node)))
             self._note(Mode.CASES, scope, [node])
         self._read_check(node, test, scope, flow)
+        self._read_checked_block(node, test)
         self._read_stop(node, test, scope, flow)
         heading, decides = _heading(node), type(node) in _DECIDING_FIELDS
         reads = [part for part in _deciding_parts(node) if not isinstance(getattr(part, "ctx", None), ast.Store)]
@@ -315,7 +308,7 @@ class _FactReader:
     def _read_check(self, node: ast.AST, test: str, scope: tuple[str, ...], flow: tuple[_Branch, ...]) -> None:
         if is_check(node):
             check = ast.unparse(node)
-            self._note(Mode.CHECK, scope, [node])
+            self._note(Mode.CHECK, scope, [without_inputs(node, self.measured.get(scope, frozenset()))])
             loops = (inner.iter for inner in ast.walk(node) if isinstance(inner, ast.comprehension))
             self._note(Mode.LOOP, scope, sized(loops, self.functions))
         elif isinstance(node, ast.Call) and last_name(node.func) in self.checking_helpers:
@@ -326,9 +319,19 @@ class _FactReader:
         detail = " in ".join([check, *(branch.text for branch in reversed(flow))])
         self.facts.kept[Weakening(test, CHECK_RULE, detail)] += 1
 
+    def _read_checked_block(self, node: ast.AST, test: str) -> None:
+        if not isinstance(node, ast.With | ast.AsyncWith):
+            return
+        if not any(is_check(item.context_expr) for item in node.items):
+            return
+        for statement in node.body:
+            for called in called_names(statement):
+                self.facts.kept[Weakening(test, CHECK_RULE, f"{called}(...) in {_heading(node)}")] += 1
+            raised = sum(isinstance(part, ast.Raise) for part in ast.walk(statement))
+            self.facts.capped[Weakening(test, STOP_RULE, f"raise in {_heading(node)}")] += raised
+
     def _read_stop(self, node: ast.AST, test: str, scope: tuple[str, ...], flow: tuple[_Branch, ...]) -> None:
-        names = [alias.name for alias in node.names] if isinstance(node, IMPORTS) else [last_name(node)]
-        stops = [name for name in names if name in _STOP_NAMES]
+        stops = [name for name in _names_given_by(node) if name in _STOP_NAMES]
         holds_checks = bool(scope) and (scope[-1].startswith("test") or scope[-1] in self.checking_helpers)
         if holds_checks and isinstance(node, _STOP_STATEMENTS):
             stops.append(type(node).__name__.lower())

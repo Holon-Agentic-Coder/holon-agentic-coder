@@ -120,12 +120,19 @@ class TestMissing:
 """
 SCOPES = """\
 import contextlib
+import re
 
 import pytest
 
 from src.store import Store, title_of
 
 LOADED = ["short", "long"]
+GIVEN = {"name": "a"}
+SHARED = "shared"
+BUILT_FROM = "built"
+PATTERN = "a+"
+BEHIND = "a"
+COUNTED = ["a", "b"]
 
 
 def _letters():
@@ -206,6 +213,35 @@ def test_flag():
         assert title_of({"name": "a"})
 
 
+def test_given():
+    store = Store()
+    assert title_of(GIVEN) == "a"
+    assert store.title_of(GIVEN) == "a"
+    assert title_of(GIVEN)
+
+
+@pytest.mark.parametrize("key, wanted", [("name", "a")])
+def test_given_with_a_case(key, wanted):
+    assert wanted == title_of(GIVEN, key)
+
+
+def test_wanted_forms(row):
+    found = title_of(row)
+    assert title_of(SHARED) == SHARED
+    assert found == Store(BUILT_FROM)
+    assert re.search(PATTERN, found) is not None
+    assert len(COUNTED) == title_of(row)
+    behind = BEHIND
+    assert found == behind
+
+
+def test_missing():
+    with pytest.raises(KeyError):
+        title_of({})
+    with pytest.raises(KeyError):
+        list(Store({}).titles({}))
+
+
 class RowCases:
     KEPT = ["kept"]
 
@@ -214,6 +250,7 @@ class TestScopes(RowCases):
     CASES = ["a", "b"]
     WANTED = "wanted"
     LIMIT = 3
+    GIVEN = {"name": "wanted"}
     NAMES = ["c", "d"]
     TITLES = ["e", "f"]
     UNREAD = {"name": "a"}
@@ -232,6 +269,7 @@ class TestScopes(RowCases):
 
     def test_wanted(self):
         assert title_of(self.row) == self.WANTED
+        assert title_of(self.GIVEN) == self.WANTED
 
     @classmethod
     def test_limit(cls):
@@ -323,6 +361,18 @@ REFUSED: dict[str, tuple[Repair, str]] = {
     "skipif-mark": (("def test_first(", "@pytest.mark.skipif(True, reason='x')\ndef test_first("), STOP_RULE),
     "xfail-mark": (("def test_first(", "@pytest.mark.xfail\ndef test_first("), STOP_RULE),
     "skip-in-a-fixture": (('    return {"name": FIRST}', "    pytest.skip('old')"), STOP_RULE),
+    "xfail-mark-by-its-name": ((_FIRST_CHECK, f'    request.node.add_marker("xfail")\n{_FIRST_CHECK}'), STOP_RULE),
+    "xfail-mark-applied-by-its-name": ((_FIRST_CHECK, f'    request.applymarker("xfail")\n{_FIRST_CHECK}'), STOP_RULE),
+    "xfail-mark-object-added": (
+        (_FIRST_CHECK, f"    request.node.add_marker(pytest.mark.xfail)\n{_FIRST_CHECK}"),
+        STOP_RULE,
+    ),
+    "call-in-a-raises-block-replaced": (("title_of({})", 'raise KeyError("name")'), CHECK_RULE),
+    "raise-before-the-call-in-a-raises-block": (
+        ("            title_of({})", '            raise KeyError("name")\n            title_of({})'),
+        STOP_RULE,
+    ),
+    "call-in-a-warns-block-replaced": (('warnings.warn("old", UserWarning, stacklevel=1)', "_old()"), CHECK_RULE),
     "importorskip": (("FIRST = ", 'pytest.importorskip("absent")\nFIRST = '), STOP_RULE),
     "imported-skip": (("import pytest\n", "import pytest\nfrom pytest import skip as wait\n"), STOP_RULE),
     "skip-test-error": ((_FIRST_CHECK, f"    raise SkipTest\n{_FIRST_CHECK}"), STOP_RULE),
@@ -427,6 +477,13 @@ REFUSED_IN_A_SCOPE: dict[str, tuple[Repair, str]] = {
     "constant-hidden-by-a-local-list": (("    others = ", "    LOADED = []\n    others = "), CONSTANT_RULE),
     "local-expected-value": (('expected = "a"', 'expected = "b"'), CONSTANT_RULE),
     "local-result-no-longer-computed": (("found = title_of(row)", 'found = "a"'), CONSTANT_RULE),
+    "constant-given-and-expected": (('SHARED = "shared"', 'SHARED = "title"'), CONSTANT_RULE),
+    "constant-of-a-built-expected-value": (('BUILT_FROM = "built"', 'BUILT_FROM = "title"'), CONSTANT_RULE),
+    "constant-behind-an-expected-value": (('BEHIND = "a"', 'BEHIND = "b"'), CONSTANT_RULE),
+    "constant-pattern": (('PATTERN = "a+"', 'PATTERN = ""'), CONSTANT_RULE),
+    "constant-counted-by-a-builtin": (('COUNTED = ["a", "b"]', 'COUNTED = ["a"]'), CONSTANT_RULE),
+    "call-in-a-raises-block-replaced": (("        title_of({})\n", '        {}["name"]\n'), CHECK_RULE),
+    "wrapped-call-in-a-raises-block-replaced": (("list(Store({}).titles({}))", 'list({}["name"])'), CHECK_RULE),
     "local-flag-of-a-skip": (("old = False", "old = True"), CONSTANT_RULE),
 }
 ACCEPTED_IN_A_SCOPE: dict[str, Repair] = {
@@ -439,6 +496,9 @@ ACCEPTED_IN_A_SCOPE: dict[str, Repair] = {
     "argument-of-the-measured-call": ("found = title_of(row)", 'found = title_of({"title": "a"})'),
     "instance-row-data": ('self.row = {"name": "wanted"}', 'self.row = {"title": "wanted"}'),
     "instance-list-data": ('self.rows = [{"name": "a"}]', 'self.rows = [{"title": "a"}]'),
+    "constant-given-to-the-measured-call": ('GIVEN = {"name": "a"}', 'GIVEN = {"title": "a"}'),
+    "class-value-given-to-the-measured-call": ('GIVEN = {"name": "wanted"}', 'GIVEN = {"title": "wanted"}'),
+    "arguments-in-a-raises-block": ("list(Store({}).titles({}))", "list(Store().titles(dict(title=None)))"),
     "class-data-no-check-reads": ('UNREAD = {"name": "a"}', 'UNREAD = {"title": "a"}'),
     "class-data-added": ("    LIMIT = 3\n", '    LIMIT = 3\n    EXTRA = {"title": "a"}\n'),
     "set-up-line-in-a-method": ("        self.row = ", "        self.store = Store()\n        self.row = "),

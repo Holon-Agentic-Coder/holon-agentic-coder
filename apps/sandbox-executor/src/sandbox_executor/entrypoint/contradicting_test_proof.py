@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import contextlib
+import copy
 import json
 import logging
 import os
 import subprocess
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 
 from sandbox_executor.entrypoint.base_snapshot import RerunResult
@@ -34,6 +36,10 @@ MAX_PROVEN_FILES = 5
 _REGULAR_FILE_MODES = ("100644 ", "100755 ")
 _TESTS_FAILED = 1
 _RUN_INTERRUPTED = 2
+_CHECK_CALLS = frozenset({"raises", "warns", "deprecated_call", "fail"})
+_BUILTIN_CALLS = frozenset({*dir(builtins), "approx"})
+_BUILTIN_METHODS = frozenset(name for kind in (str, list, dict, set) for name in dir(kind)) | {"approx"}
+_LIBRARY_ROOTS = ("asyncio.", "re.")
 
 
 def remove_contradicting_test_proof(repo_dir: str) -> None:
@@ -75,6 +81,114 @@ def parsed_test(source: str) -> ast.Module:
         return ast.parse(source)
     except (SyntaxError, ValueError, RecursionError) as exc:
         raise UncheckableTestError("the file cannot be parsed") from exc
+
+
+def last_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return node.id if isinstance(node, ast.Name) else ""
+
+
+def names_in(nodes: Iterable[ast.AST]) -> set[str]:
+    inner = [part for node in nodes for part in ast.walk(node)]
+    names = {ast.unparse(part) for part in inner if isinstance(part, ast.Name | ast.Attribute)}
+    return names | {f"{ast.unparse(part.func)}()" for part in inner if isinstance(part, ast.Call)}
+
+
+def names_outside_calls(node: ast.AST) -> Iterator[str]:
+    if isinstance(node, ast.Name):
+        yield node.id
+    elif not isinstance(node, ast.Call):
+        for child in ast.iter_child_nodes(node):
+            yield from names_outside_calls(child)
+
+
+def is_check(node: ast.AST) -> bool:
+    if isinstance(node, ast.Assert):
+        return True
+    if not isinstance(node, ast.Call):
+        return False
+    called = last_name(node.func)
+    return called in _CHECK_CALLS or called.lstrip("_").startswith("assert")
+
+
+def _runs_code(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call) or ast.unparse(node.func).startswith(_LIBRARY_ROOTS):
+        return False
+    known = _BUILTIN_METHODS if isinstance(node.func, ast.Attribute) else _BUILTIN_CALLS
+    return last_name(node.func) not in known
+
+
+def called_names(node: ast.AST) -> Iterator[str]:
+    if isinstance(node, ast.Call):
+        yield last_name(node.func)
+    # why: the arguments of the code under test are set-up data, but a builtin such as list only wraps the real call.
+    parts = [node.func] if isinstance(node, ast.Call) and _runs_code(node) else ast.iter_child_nodes(node)
+    for part in parts:
+        yield from called_names(part)
+
+
+def _is_measured(node: ast.AST, measured: frozenset[str]) -> bool:
+    parts = list(ast.walk(node))
+    names = {part.id for part in parts if isinstance(part, ast.Name)}
+    return bool(names & measured) or any(_runs_code(part) for part in parts)
+
+
+def _bindings(function: ast.AST) -> Iterator[tuple[ast.AST, ast.AST]]:
+    for node in ast.walk(function):
+        if isinstance(node, ast.Assign):
+            yield from ((target, node.value) for target in node.targets)
+        if isinstance(node, ast.AnnAssign | ast.AugAssign | ast.NamedExpr) and node.value:
+            yield node.target, node.value
+        if isinstance(node, ast.For | ast.AsyncFor | ast.comprehension):
+            yield node.target, node.iter
+        if isinstance(node, ast.withitem) and node.optional_vars:
+            yield node.optional_vars, node.context_expr
+
+
+def _parametrized_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    marks = [mark for mark in function.decorator_list if isinstance(mark, ast.Call) and mark.args]
+    named = [part for mark in marks if last_name(mark.func) == "parametrize" for part in ast.walk(mark.args[0])]
+    return {
+        name for part in named if isinstance(part, ast.Constant) for name in str(part.value).replace(",", " ").split()
+    }
+
+
+def measured_names(function: ast.FunctionDef | ast.AsyncFunctionDef, outer: frozenset[str]) -> frozenset[str]:
+    arguments = {part.arg for part in ast.walk(function.args) if isinstance(part, ast.arg)}
+    measured = outer | (arguments - _parametrized_names(function) - {"self", "cls"})
+    for target, source in _bindings(function):
+        if _is_measured(source, measured):
+            measured |= {part.id for part in ast.walk(target) if isinstance(part, ast.Name)}
+    return measured
+
+
+class _WithoutArguments(ast.NodeTransformer):
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        return ast.Call(self.visit(node.func), [], []) if _runs_code(node) else self.generic_visit(node)
+
+
+class _WithoutInputs(ast.NodeTransformer):
+    def __init__(self, measured: frozenset[str]) -> None:
+        self.measured = measured
+
+    def visit_Compare(self, node: ast.Compare) -> ast.AST:
+        sides = [node.left, *node.comparators]
+        measured = [side for side in sides if _is_measured(side, self.measured)]
+        # why: next to a second measured side a call may build the expected value, so its arguments stay frozen.
+        if len(measured) == 1:
+            node.left, *node.comparators = [_WithoutArguments().visit(side) for side in sides]
+        return node
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        if not _runs_code(node):
+            return self.generic_visit(node)
+        judges = any(_is_measured(part, self.measured) for part in ast.iter_child_nodes(node))
+        return node if judges else _WithoutArguments().visit(node)
+
+
+def without_inputs(check: ast.AST, measured: frozenset[str]) -> ast.AST:
+    return _WithoutInputs(measured).visit(copy.deepcopy(check)) if isinstance(check, ast.Assert) else check
 
 
 def _named_files(

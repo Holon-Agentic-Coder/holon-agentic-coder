@@ -11,7 +11,16 @@ from typing import Any
 import pytest
 from sandbox_executor.entrypoint import review_loop, review_loop_resolver
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
-from sandbox_executor.flow import FlowContext, in_flight, run_review_loop, serialize_open
+from sandbox_executor.flow import (
+    FlowContext,
+    FlowStage,
+    StageResult,
+    StageStatus,
+    in_flight,
+    run_review_loop,
+    serialize_open,
+)
+from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.github import merge
 from sandbox_executor.flow.in_flight import AdmissionUnavailable, InFlightFlow
 from sandbox_executor.flow.review import handed_on_patch, out_of_touch_set_rounds
@@ -35,7 +44,7 @@ from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.saved_fix_handover import handover_waits
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry
 
-from tests.flow.helpers import _git
+from tests.flow.helpers import OTHER_HEAD, OTHER_PLAN, FakeGh, _git
 from tests.flow.review.test_loop_out_of_touch_set import PLAN_ROW, _seed_plan_rows
 from tests.review_fakes import FakeEnsemble, with_clean_peers
 from tests.review_flow_repo import flow_worktree_copy, plan_rows_on_origin
@@ -337,6 +346,30 @@ def test_a_pull_request_of_the_own_flow_does_not_hold_the_test(work: Path, monke
 
     assert res["resolver_error"] is None
     assert resolver.touch_sets()[1] == [*REVIEWED, CONTRADICTING]
+
+
+def test_a_test_in_the_touch_set_of_a_local_flow_with_a_pull_request_is_not_added(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    intent, plan_id, _ = OTHER_PLAN.split("/")
+    row = {"plan_id": plan_id, "intent_branch": f"{intent}/_", "touch_set": [{"path": "tests/"}]}
+    _git(work, "checkout", "-q", "-b", OTHER_PLAN)
+    _commit(work, {"holon-knowledge/ledger/plans.jsonl": f"{json.dumps(row)}\n"}, "other plan")
+    _git(work, "checkout", "-q", EXEC_TARGET)
+    other = tmp_path / "other-worktree"
+    _git(work, "worktree", "add", "-q", "--detach", str(other))
+    holder = FlowContext(target_worktree=str(other), intent_data={"slug": "other"}, plan_branch=OTHER_PLAN)
+    for stage in (FlowStage.INTENT, FlowStage.PLAN):
+        holder.stage_results[stage.value] = StageResult(stage=stage, status=StageStatus.SUCCESS)
+    save_checkpoint(holder)
+    gh = FakeGh([{"number": 7, "headRefName": OTHER_HEAD, "baseRefName": "main"}], {7: ["src/other.py"]})
+    monkeypatch.setattr(in_flight, "discover_in_flight_flows", REAL_DISCOVERY)
+    monkeypatch.setattr(merge, "gh_runner", lambda *_args: gh)
+
+    run = _run_loop(work, monkeypatch, [LEAVES_THE_TEST])
+
+    _assert_halted(work, run, CONTRADICTING, f"it is held by local flow on branch {OTHER_PLAN}")
+    assert len(run[2].payloads) == len(plan_rows_on_origin(work)) == 1
 
 
 def test_an_excluded_test_is_not_added(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -27,6 +27,7 @@ from sandbox_executor.out_of_touch_set_evidence import (
     is_test_file_path,
     prior_expansion_paths,
 )
+from sandbox_executor.ref_names import lineage_root
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.touch_set import TouchSet, entry_matches
@@ -104,10 +105,22 @@ def _holds(flow: in_flight.InFlightFlow, path: str) -> bool:
     return path in (flow.changed_files or ()) or any(entry_matches(entry, path) for entry in declared)
 
 
+def _other_flows(repo_dir: str, own_branch: str) -> list[in_flight.InFlightFlow] | in_flight.AdmissionUnavailable:
+    checkpoints = in_flight.other_checkpoints(repo_dir, lineage_root(own_branch))
+    if isinstance(checkpoints, in_flight.AdmissionUnavailable):
+        return checkpoints
+    flows = in_flight.discover_in_flight_flows(repo_dir, own_branch, None, None, checkpoints)
+    if isinstance(flows, in_flight.AdmissionUnavailable):
+        return flows
+    # why: discovery drops a local flow that has a pull request, but such a flow can still change its whole touch set.
+    local = [flow for flow in in_flight.local_in_flight_flows(repo_dir, checkpoints) if flow not in flows]
+    return [*flows, *local]
+
+
 def _held_refusals(rt: _LoopRuntime, paths: Sequence[str]) -> dict[str, str]:
     if not paths:
         return {}
-    flows = in_flight.discover_in_flight_flows(rt.context.target_worktree, str(rt.context.execution_branch))
+    flows = _other_flows(rt.context.target_worktree, str(rt.context.execution_branch))
     if isinstance(flows, in_flight.AdmissionUnavailable):
         return dict.fromkeys(paths, f"the files held by other flows could not be read: {flows.reason}")
     refusals: dict[str, str] = {}

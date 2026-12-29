@@ -8,6 +8,9 @@ from collections.abc import Iterable, Iterator, Sequence
 from sandbox_executor.entrypoint.base_snapshot import _merge_base
 from sandbox_executor.entrypoint.contradicting_test_proof import (
     UncheckableTestError,
+    is_check,
+    last_name,
+    names_in,
     parsed_test,
     repaired_source,
     source_on_main,
@@ -23,10 +26,7 @@ from sandbox_executor.entrypoint.weakened_test_rules import (
     Read,
     Weakening,
     facts_of,
-    is_check,
     is_test_definition,
-    last_name,
-    names_in,
     sized,
 )
 from sandbox_executor.env_resolve import env_value
@@ -179,7 +179,8 @@ class _Scopes:
                 [size] = sized([_source_of(statement)], self.functions)
                 yield ast.unparse(size), scope, [size]
             elif read.mode == Mode.EXPECTED or (scope != read.scope and self.names[read.scope].get(name)):
-                yield _expected(statement), scope, []
+                expected, nodes = _expected(statement)
+                yield expected, scope, nodes
 
 
 def _source_of(statement: ast.stmt) -> ast.AST:
@@ -190,10 +191,10 @@ def _source_of(statement: ast.stmt) -> ast.AST:
     return getattr(statement, "value", None) or ast.Constant(type(statement).__name__)
 
 
-def _expected(statement: ast.stmt) -> str:
+def _expected(statement: ast.stmt) -> tuple[str, list[ast.AST]]:
     value = getattr(statement, "value", None)
     literal = value is not None and not any(isinstance(part, _COMPUTED) for part in ast.walk(value))
-    return ast.unparse(statement) if literal else "a computed value"
+    return (ast.unparse(statement), [statement]) if literal else ("a computed value", [])
 
 
 def _values_read(scopes: _Scopes, reads: set[Read]) -> set[Read]:

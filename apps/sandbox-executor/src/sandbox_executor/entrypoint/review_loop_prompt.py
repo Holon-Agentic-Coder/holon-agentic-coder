@@ -161,9 +161,11 @@ def _widened_test_prompt_section(repo_dir: str, head_branch: str) -> str:
         "removes or changes an `assert`, `raises`, `warns` or `assert...` call or the condition or loop around it; "
         "removes, renames or redefines a test function or class; removes a call of a helper that checks, or redefines "
         "that helper; changes a `parametrize` list, a decorator of a test or a function in the file that supplies the "
-        "cases; changes a constant of the module or test class that a check reads, a literal expected value, or how "
-        "many rows a checked loop goes over; adds `skip`, `skipif`, `xfail`, `importorskip` or an early `return`, or "
-        "changes the condition of one; or deletes or renames the file. If a check itself is wrong for this change, "
+        "cases; changes a constant of the module or test class that a check compares with (a constant that is only an "
+        "argument of the call under test is input data), a literal expected value, or how many rows a checked loop "
+        "goes over; removes or replaces a call inside a `raises` or `warns` block, or adds a `raise` to it; adds "
+        "`skip`, `skipif`, `xfail`, `importorskip` or an early `return`, or changes the condition of one; or deletes "
+        "or renames the file. If a check itself is wrong for this change, "
         "leave the file alone and record the finding as `open` with that check in its `evidence`.\n"
     )
 

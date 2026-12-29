@@ -1,0 +1,306 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from sandbox_executor.flow_observability import (
+    DEFAULT_LOG_RELPATH,
+    NOT_MEASURED,
+    build_turn_record,
+    read_observability_rows,
+    summarise_flow_observability,
+)
+from sandbox_executor.flow_observability_overhead import (
+    append_overhead_record,
+    build_overhead_record,
+    merge_overhead_into_summary,
+)
+from sandbox_executor.turn_telemetry import TokenUsage
+from sandbox_executor.turns import TurnConfig, TurnResult, run_turn
+
+from tests.test_claude_json_output import CLAUDE_RESULT_STDOUT
+from tests.test_flow_observability import _FakeClock, _FakeProcess
+from tests.test_flow_observability_overhead import _flow_timing_output
+
+MODEL_ENTRY_KEYS = {"turns", "tokens_in", "tokens_out", "tokens_cached_read", "tokens_cache_write"}
+STAGE_ENTRY_KEYS = {"turns", "wall_seconds", "tokens_in", "tokens_out", "buckets", "largest_bucket", "tokens_by_model"}
+OPUS, CODEX = "claude-opus-5-5", "gpt-5-codex"
+
+
+def _turn_row(stage: str, model: str | None, **token_counts: int | str) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "timestamp_utc": "2026-12-29T09:00:00+00:00",
+        "stage": stage,
+        "runner": "claude",
+        "wall_seconds": 1.0,
+        "tool_calls": [],
+        "edits": [],
+        "test_runs": [],
+        **token_counts,
+    }
+    return row if model is None else {**row, "model": model}
+
+
+def _old_turn_row(stage: str, model: str, tokens_in: int, tokens_out: int) -> dict[str, Any]:
+    return _turn_row(stage, model, tokens_in=tokens_in, tokens_out=tokens_out)
+
+
+def _counts(tokens_in: int, tokens_out: int, cached_read: int, cache_write: int) -> dict[str, int]:
+    return {
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "tokens_cached_read": cached_read,
+        "tokens_cache_write": cache_write,
+    }
+
+
+def _model_entry(turns: int, *figures: int | str) -> dict[str, int | str]:
+    tokens_in, tokens_out, cached_read, cache_write = figures
+    return {
+        "turns": turns,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "tokens_cached_read": cached_read,
+        "tokens_cache_write": cache_write,
+    }
+
+
+def _model_line(model: str, entry: dict[str, int | str]) -> str:
+    return (
+        f"  model {model}: turns {entry['turns']}, tokens_in {entry['tokens_in']}, tokens_out {entry['tokens_out']}, "
+        f"tokens_cached_read {entry['tokens_cached_read']}, tokens_cache_write {entry['tokens_cache_write']}"
+    )
+
+
+def _flow_timing_arguments(tmp_path: Path, rows: Sequence[dict[str, Any]], overhead_stage: str | None) -> list[str]:
+    turns_path = tmp_path / "turns.jsonl"
+    turns_path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    if overhead_stage is None:
+        return ["--log", str(turns_path)]
+    overhead_path = tmp_path / "custom_overhead.jsonl"
+    overhead_row = build_overhead_record(overhead_stage, "ci_wait", 5.0, timestamp_utc="2026-12-29T09:01:00+00:00")
+    append_overhead_record(overhead_path, overhead_row)
+    return ["--log", str(turns_path), "--overhead-log", str(overhead_path)]
+
+
+def _stage_block(text: str, stage: str) -> list[str]:
+    lines = text.splitlines()
+    start = lines.index(next(line for line in lines if line.startswith(f"stage {stage}:")))
+    following = lines[start + 1 :]
+    end = next(index for index, line in enumerate(following) if not line.startswith("  "))
+    return [lines[start], *following[:end]]
+
+
+def test_a_stubbed_claude_turn_carries_both_cache_counts_to_the_row_and_to_flow_timing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    process = _FakeProcess(CLAUDE_RESULT_STDOUT.encode("utf-8") + b"\n")
+    config = TurnConfig(
+        stage="plan",
+        cwd=str(tmp_path),
+        clock=_FakeClock([10.0, 12.5]),
+        popen_factory=lambda *_args, **_kwargs: process,
+        tool_sampler=None,
+        child_lister=None,
+    )
+    result = run_turn(["claude", "--model", "claude-haiku-5-5"], config=config)
+    assert result.token_usage is not None
+    assert (result.token_usage.cached_tokens, result.token_usage.cache_write_tokens) == (11950, 10929)
+
+    log_path = tmp_path / DEFAULT_LOG_RELPATH
+    (row,) = read_observability_rows(log_path)
+    assert {field: row.get(field) for field in sorted(MODEL_ENTRY_KEYS - {"turns"})} == {
+        "tokens_cache_write": 10929,
+        "tokens_cached_read": 11950,
+        "tokens_in": 2,
+        "tokens_out": 4,
+    }
+
+    expected = _model_entry(1, 2, 4, 11950, 10929)
+    payload = json.loads(_flow_timing_output(capsys, "--log", str(log_path), "--json"))
+    assert payload["stages"]["plan"]["tokens_by_model"] == {"claude-haiku-5-5": expected}
+    text = _flow_timing_output(capsys, "--log", str(log_path))
+    assert _stage_block(text, "plan")[1] == _model_line("claude-haiku-5-5", expected)
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        (TokenUsage(5, 6, cached_tokens=0, cache_write_tokens=0), (5, 6, 0, 0)),
+        (TokenUsage(5, 6), (5, 6, NOT_MEASURED, NOT_MEASURED)),
+        (None, (NOT_MEASURED, NOT_MEASURED, NOT_MEASURED, NOT_MEASURED)),
+        (TokenUsage(5, 6, cached_tokens=7), (5, 6, 7, NOT_MEASURED)),
+        (TokenUsage(cache_write_tokens=9), (NOT_MEASURED, NOT_MEASURED, NOT_MEASURED, 9)),
+    ],
+)
+def test_a_row_keeps_a_reported_zero_and_reads_not_measured_for_a_count_no_runner_reported(
+    usage: TokenUsage | None, expected: tuple[int | str, ...]
+) -> None:
+    result = TurnResult(returncode=0, elapsed_seconds=1.0, token_usage=usage)
+    row = build_turn_record(SimpleNamespace(stage="execute"), result, "", "2026-12-29T09:00:00+00:00")
+    recorded = (
+        row.get("tokens_in"),
+        row.get("tokens_out"),
+        row.get("tokens_cached_read"),
+        row.get("tokens_cache_write"),
+    )
+    assert recorded == expected
+    assert [type(count) for count in recorded] == [type(count) for count in expected]
+
+
+PER_MODEL_ROWS = [
+    _turn_row("plan", OPUS, **_counts(13, 17, 19, 23)),
+    _turn_row("execute", OPUS, **_counts(101, 203, 3007, 40011)),
+    _turn_row("execute", CODEX, **_counts(5003, 601, 70001, 811)),
+    _turn_row("execute", OPUS, **_counts(109, 227, 3301, 41017)),
+]
+PER_MODEL_ENTRIES = {
+    "plan": {OPUS: _model_entry(1, 13, 17, 19, 23)},
+    "execute": {OPUS: _model_entry(2, 210, 430, 6308, 81028), CODEX: _model_entry(1, 5003, 601, 70001, 811)},
+}
+
+
+def test_each_stage_shows_the_four_token_types_per_model_as_sums_of_that_model_only() -> None:
+    stages = summarise_flow_observability(PER_MODEL_ROWS)["stages"]
+    assert {stage: entry.get("tokens_by_model") for stage, entry in stages.items()} == PER_MODEL_ENTRIES
+    assert list(stages["execute"]["tokens_by_model"]) == [OPUS, CODEX]
+    assert (stages["execute"]["tokens_in"], stages["execute"]["tokens_out"]) == (5213, 1031)
+
+
+def test_no_figure_adds_two_token_types_and_no_stage_total_exists_for_a_cache_type() -> None:
+    stages = summarise_flow_observability(PER_MODEL_ROWS)["stages"]
+    for stage_entry in stages.values():
+        assert set(stage_entry) == STAGE_ENTRY_KEYS
+        for model_entry in stage_entry["tokens_by_model"].values():
+            assert set(model_entry) == MODEL_ENTRY_KEYS
+
+
+def test_the_text_prints_one_line_per_model_directly_below_its_stage_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = _flow_timing_output(capsys, *_flow_timing_arguments(tmp_path, PER_MODEL_ROWS, None))
+    for stage, entries in PER_MODEL_ENTRIES.items():
+        block = _stage_block(text, stage)
+        assert block[1 : 1 + len(entries)] == [_model_line(model, entry) for model, entry in entries.items()]
+        assert block[1 + len(entries)].startswith("  buckets: ")
+
+
+SUM_OF_THE_MEASURED_TURNS = ("7331", "8340", "9173")
+ROWS_WITH_A_TURN_WITHOUT_A_COUNT = [
+    _turn_row("execute", OPUS, **_counts(7331, 211, 9173, 419)),
+    _turn_row("execute", OPUS, tokens_out=223, tokens_cache_write=431),
+    _turn_row("execute", CODEX, **_counts(1009, 307, 503, 601)),
+]
+
+
+@pytest.mark.parametrize("overhead_stage", [None, "execute"])
+def test_a_turn_without_a_count_never_lets_the_sum_of_the_other_turns_show_as_complete(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], overhead_stage: str | None
+) -> None:
+    arguments = _flow_timing_arguments(tmp_path, ROWS_WITH_A_TURN_WITHOUT_A_COUNT, overhead_stage)
+    json_text = _flow_timing_output(capsys, *arguments, "--json")
+    text = _flow_timing_output(capsys, *arguments)
+    execute = json.loads(json_text)["stages"]["execute"]
+    assert execute["tokens_by_model"] == {
+        OPUS: _model_entry(2, NOT_MEASURED, 434, NOT_MEASURED, 850),
+        CODEX: _model_entry(1, 1009, 307, 503, 601),
+    }
+    assert (execute["tokens_in"], execute["tokens_out"]) == (NOT_MEASURED, 741)
+    assert "tokens in not_measured out 741" in _stage_block(text, "execute")[0]
+    for partial_sum in SUM_OF_THE_MEASURED_TURNS:
+        assert partial_sum not in json_text
+        assert partial_sum not in text
+
+
+@pytest.mark.parametrize("unreadable_count", [NOT_MEASURED, "12", 12.0, True, -3, None])
+def test_a_count_that_is_not_a_whole_number_makes_the_figure_not_measured(unreadable_count: object) -> None:
+    rows = [
+        _turn_row("review", OPUS, **_counts(11, 12, 13, 14)),
+        {**_turn_row("review", OPUS, **_counts(21, 22, 23, 24)), "tokens_cached_read": unreadable_count},
+    ]
+    review = summarise_flow_observability(rows)["stages"]["review"]
+    assert review["tokens_by_model"] == {OPUS: _model_entry(2, 32, 34, NOT_MEASURED, 38)}
+
+
+def test_turns_that_name_no_model_are_one_group_whose_figures_are_all_not_measured() -> None:
+    rows = [
+        _turn_row("review", None, **_counts(11, 12, 13, 14)),
+        _turn_row("review", NOT_MEASURED, **_counts(21, 22, 23, 24)),
+        _turn_row("review", "", **_counts(31, 32, 33, 34)),
+        _turn_row("review", OPUS, **_counts(41, 42, 43, 44)),
+    ]
+    review = summarise_flow_observability(rows)["stages"]["review"]
+    assert review["tokens_by_model"] == {
+        NOT_MEASURED: _model_entry(3, NOT_MEASURED, NOT_MEASURED, NOT_MEASURED, NOT_MEASURED),
+        OPUS: _model_entry(1, 41, 42, 43, 44),
+    }
+    assert (review["turns"], review["tokens_in"], review["tokens_out"]) == (4, 104, 108)
+
+
+OLD_ROWS = [
+    _old_turn_row("plan", OPUS, 120, 40),
+    _old_turn_row("execute", OPUS, 310, 50),
+    _old_turn_row("execute", CODEX, 720, 60),
+    _old_turn_row("execute", OPUS, 330, 70),
+]
+OLD_ENTRIES = {
+    "plan": {OPUS: _model_entry(1, 120, 40, NOT_MEASURED, NOT_MEASURED)},
+    "execute": {
+        OPUS: _model_entry(2, 640, 120, NOT_MEASURED, NOT_MEASURED),
+        CODEX: _model_entry(1, 720, 60, NOT_MEASURED, NOT_MEASURED),
+    },
+}
+MIXED_ROWS = [
+    _old_turn_row("execute", OPUS, 310, 50),
+    _turn_row("execute", OPUS, **_counts(330, 70, 9001, 8003)),
+    _turn_row("execute", CODEX, **_counts(720, 60, 5500, 0)),
+    _turn_row("execute", CODEX, **_counts(740, 80, 5700, 0)),
+]
+MIXED_ENTRIES = {
+    "execute": {
+        OPUS: _model_entry(2, 640, 120, NOT_MEASURED, NOT_MEASURED),
+        CODEX: _model_entry(2, 1460, 140, 11200, 0),
+    },
+}
+
+
+@pytest.mark.parametrize("overhead_stage", [None, "execute"])
+@pytest.mark.parametrize(("rows", "entries"), [(OLD_ROWS, OLD_ENTRIES), (MIXED_ROWS, MIXED_ENTRIES)])
+def test_old_and_mixed_logs_are_summarised_with_missing_cache_counts_read_as_not_measured(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    rows: list[dict[str, Any]],
+    entries: dict[str, dict[str, dict[str, int | str]]],
+    overhead_stage: str | None,
+) -> None:
+    arguments = _flow_timing_arguments(tmp_path, rows, overhead_stage)
+    stages = json.loads(_flow_timing_output(capsys, *arguments, "--json"))["stages"]
+    assert {stage: entry["tokens_by_model"] for stage, entry in stages.items()} == entries
+    assert ("outside_agent" in stages["execute"]) is (overhead_stage is not None)
+    text = _flow_timing_output(capsys, *arguments)
+    for stage, stage_entries in entries.items():
+        block = _stage_block(text, stage)
+        assert block[1 : 1 + len(stage_entries)] == [
+            _model_line(model, entry) for model, entry in stage_entries.items()
+        ]
+    assert ("  outside_agent: total 5.0s" in text) is (overhead_stage is not None)
+
+
+def test_a_stage_without_a_turn_has_the_keys_of_a_stage_with_turns_and_no_model(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arguments = _flow_timing_arguments(tmp_path, MIXED_ROWS, "setup")
+    stages = json.loads(_flow_timing_output(capsys, *arguments, "--json"))["stages"]
+    assert stages["setup"]["tokens_by_model"] == {}
+    assert set(stages["setup"]) - {"outside_agent"} == set(stages["execute"]) == STAGE_ENTRY_KEYS
+    setup_block = _stage_block(_flow_timing_output(capsys, *arguments), "setup")
+    assert [line.split(":")[0] for line in setup_block] == ["stage setup", "  buckets", "  outside_agent"]
+
+
+def test_merging_no_overhead_leaves_the_token_summary_of_every_stage_unchanged() -> None:
+    summary = summarise_flow_observability(MIXED_ROWS)
+    assert merge_overhead_into_summary(summary, [])["stages"]["execute"]["tokens_by_model"] == MIXED_ENTRIES["execute"]

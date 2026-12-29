@@ -6,11 +6,7 @@ from typing import Any
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.stages.flow_start_record import (
-    _FlowStartRecordError,
-    _recorded_flow_start,
-    _target_branch_difference,
-)
+from sandbox_executor.flow.stages.flow_start_record import _FlowStartRecordError, _recorded_flow_start
 from sandbox_executor.flow.stages.touch_set_widening import _record_scope_expansion, _stored_expansions
 
 
@@ -33,10 +29,13 @@ def _handed_target_branch_error(path: str, child: FlowContext) -> str | None:
         record = _recorded_flow_start(path)
     except _FlowStartRecordError as exc:
         return f"could not be resumed: {exc}"
-    if record is None:
+    if record is None or child.target_branch == record.target_branch:
         return None
-    difference = _target_branch_difference(path, child.target_branch, record)
-    return None if difference is None else f"could not be resumed: {difference}"
+    return (
+        f"could not be resumed: the plan branch '{child.target_branch}' that the parent hands to the part as its "
+        f"target branch differs from the target branch '{record.target_branch}' the host recorded at the flow start "
+        f"of the part in {record.record_file}"
+    )
 
 
 def _load_child_checkpoint(context: FlowContext, child: FlowContext, entry: dict[str, Any]) -> tuple[Any, str | None]:

@@ -335,8 +335,10 @@ def test_a_parent_whose_saved_plan_branch_was_changed_passes_the_guard_and_stops
 
     assert stopped.exit_code == 1
     assert "Entering stage: EXECUTE" in stopped.output
-    named = f"'{FIRST_PART}' could not be resumed: the target branch '{another_plan_branch}' of the checkpoint {part}"
-    assert f"{named} differs from the target branch '{plan_branch}' the host recorded" in stopped.output
+    handed = f"the plan branch '{another_plan_branch}' that the parent hands to the part as its target branch"
+    recorded = f"the target branch '{plan_branch}' the host recorded at the flow start of the part in "
+    named = f"'{FIRST_PART}' could not be resumed: {handed} differs from {recorded}{_record_dir_path()}"
+    assert named in stopped.output
     assert flow.roles() == roles_of_the_first_start
     saved_targets = {
         saved: json.loads(saved.read_text(encoding="utf-8"))["context"]["intent_data"]["target_branch"]

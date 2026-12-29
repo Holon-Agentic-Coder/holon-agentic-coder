@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names, get_default_checkpoint_path
-from sandbox_executor.flow.context import FlowContext, FlowStage
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.trusted_widenings import (
     _DIR_MODE,
     _LOOSE_MODE_BITS,
@@ -134,12 +134,25 @@ def _read_flow_start_record(key: str) -> _FlowStartRecord | None:
         raise _unreadable(record_file, exc) from exc
 
 
-def _write_is_due(context: FlowContext, key: str) -> bool:
+def _record_noted_missing(context: FlowContext) -> bool:
     saved_intent_result = context.stage_results.get(FlowStage.INTENT.value)
-    if saved_intent_result is None:
+    saved_payload = saved_intent_result.payload if saved_intent_result is not None else None
+    return (saved_payload or {}).get(_RECORD_MISSING_NOTE) is True
+
+
+def _write_is_due(context: FlowContext, key: str) -> bool:
+    if FlowStage.INTENT.value not in context.stage_results:
         return context.checkpoint_path is None
-    noted_missing = (saved_intent_result.payload or {}).get(_RECORD_MISSING_NOTE) is True
-    return noted_missing and not os.path.lexists(_record_file(key))
+    return _record_noted_missing(context) and not os.path.lexists(_record_file(key))
+
+
+def _failure_noting_a_missing_record(context: FlowContext, failure: StageResult, noted_missing: bool) -> StageResult:
+    if not noted_missing:
+        return failure
+    key = _new_start_key(context.target_worktree, context.intent_data)
+    if not os.path.lexists(_record_file(key)):
+        failure.payload = {**failure.payload, _RECORD_MISSING_NOTE: True}
+    return failure
 
 
 def _flow_start_record_error(context: FlowContext, target_branch: str) -> str | None:

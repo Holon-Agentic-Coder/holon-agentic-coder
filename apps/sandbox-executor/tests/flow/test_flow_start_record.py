@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.flow import FlowStage, PipelineEngine, StageResult, StageStatus
-from sandbox_executor.flow.checkpoint import load_checkpoint
+from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
+from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.stages.flow_start_record import (
     _RECORD_MISSING_NOTE,
@@ -25,6 +25,7 @@ from sandbox_executor.flow.stages.flow_start_record import (
 )
 from sandbox_executor.flow.stages.intent import run_intent_stage
 from sandbox_executor.flow.trusted_widenings import _TrustedStateLocationError
+from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
 from tests.flow.decomposition_fakes import NestedRoleAgents, decomposed_flow
@@ -455,6 +456,59 @@ def test_a_record_that_cannot_be_written_stops_stage_1_until_the_cause_is_gone(
     assert _RECORD_MISSING_NOTE not in retry_after_the_cause_is_gone.payload
     assert agents.roles()[0] == "intent-creator"
     assert _stored_records() == {_checkpoint_key(checkpoint): "main"}
+
+
+OTHER_STAGE_1_FAILURES: dict[str, tuple[str, Any, str]] = {
+    "validation": ("intent_data", {"slug": STARTED_SLUG}, "Validation failed: Intent must have at least 'goal'"),
+    "branch naming": ("agent", "codex-agent", "ticker"),
+    "push skipped": ("skip_push", True, SKIP_PUSH_DISPATCH_ERROR),
+}
+
+
+def _stage_1_resumed_from_saved_progress(context: FlowContext, **changed: Any) -> tuple[FlowContext, StageResult]:
+    checkpoint = save_checkpoint(context, get_default_checkpoint_path(context.target_worktree, STARTED_SLUG))
+    resumed = load_checkpoint(checkpoint).context
+    resumed.dispatcher, resumed.checkpoint_path = context.dispatcher, checkpoint
+    for changed_field, value in changed.items():
+        setattr(resumed, changed_field, value)
+    return resumed, run_intent_stage(resumed)
+
+
+@pytest.mark.parametrize("another_failure", OTHER_STAGE_1_FAILURES)
+def test_another_stage_1_failure_of_a_resume_keeps_the_record_noted_missing_until_it_is_written(
+    another_failure: str, flow_repos: FlowRepos, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    changed_field, failing_value, named_failure = OTHER_STAGE_1_FAILURES[another_failure]
+    started = _dispatch_context(host, agents)
+    value_of_the_start = getattr(started, changed_field)
+    allow_the_write = _file_in_place_of_the_record_directory(host, monkeypatch)
+
+    refused_start = run_intent_stage(started)
+    failed_otherwise, stopped_for_another_reason = _stage_1_resumed_from_saved_progress(
+        started, **{changed_field: failing_value}
+    )
+    still_refused, retry_while_the_cause_lasts = _stage_1_resumed_from_saved_progress(
+        failed_otherwise, **{changed_field: value_of_the_start}
+    )
+
+    assert named_failure in stopped_for_another_reason.error
+    assert "the record of the flow start" not in stopped_for_another_reason.error
+    for stopped in (refused_start, stopped_for_another_reason, retry_while_the_cause_lasts):
+        assert stopped.status == StageStatus.FAILED
+        assert stopped.payload[_RECORD_MISSING_NOTE] is True
+    assert retry_while_the_cause_lasts.error == refused_start.error
+    assert agents.calls == []
+    assert _git(host, *BRANCH_NAMES) == "main" == _git(origin, *BRANCH_NAMES)
+
+    allow_the_write()
+    _, retry_after_the_cause_is_gone = _stage_1_resumed_from_saved_progress(still_refused)
+
+    assert retry_after_the_cause_is_gone.status == StageStatus.SUCCESS
+    assert _RECORD_MISSING_NOTE not in retry_after_the_cause_is_gone.payload
+    assert agents.roles() == ["intent-creator"]
+    assert _stored_records() == {_checkpoint_key(get_default_checkpoint_path(str(host), STARTED_SLUG)): "main"}
 
 
 def test_a_part_whose_record_cannot_be_written_stops_the_parent_with_the_same_message(

@@ -170,12 +170,8 @@ ANOTHER_PLAN_BRANCH = "I-1-parent/P-9-a-m/_"
 RECORDS_A_PART_CANNOT_TRUST = ("list instead of object", "group-readable file", "number as target branch")
 
 
-def _part_checkpoint_path(tmp_path: Path) -> str:
-    return get_default_checkpoint_path(str(tmp_path), CHILD)
-
-
 def _recorded_part_start(tmp_path: Path, target_branch: str) -> Path:
-    key = _checkpoint_key(_part_checkpoint_path(tmp_path))
+    key = _checkpoint_key(get_default_checkpoint_path(str(tmp_path), CHILD))
     return Path(_write_flow_start_record(str(tmp_path), key, target_branch))
 
 
@@ -209,9 +205,10 @@ def test_a_parent_that_hands_a_part_another_plan_branch_than_its_record_stops(
     part, from_stage, error = _part_resumed_by_its_parent(tmp_path, ANOTHER_PLAN_BRANCH)
 
     assert from_stage is None
+    part_checkpoint = get_default_checkpoint_path(str(tmp_path), CHILD)
     assert error == (
         f"could not be resumed: the target branch '{ANOTHER_PLAN_BRANCH}' of the checkpoint "
-        f"{_part_checkpoint_path(tmp_path)} differs from the target branch '{CHILD_PAYLOAD['plan_branch']}' "
+        f"{part_checkpoint} differs from the target branch '{CHILD_PAYLOAD['plan_branch']}' "
         f"the host recorded at the flow start in {record_file}"
     )
     assert (part.stage_results, part.intent_branch, part.plan_branch) == ({}, None, None)

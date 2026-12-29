@@ -104,10 +104,6 @@ def _mounted_host_paths(mount_args: list[str]) -> list[str]:
     return [os.path.realpath(pair.split(":")[0]) for pair in mount_args[1::2]]
 
 
-def _covers_or_lies_inside(mounted: str, directory: str) -> bool:
-    return mounted == directory or mounted.startswith(directory + os.sep) or directory.startswith(mounted + os.sep)
-
-
 @pytest.mark.parametrize("role", FLOW_ROLES)
 def test_a_role_container_can_write_its_flow_checkpoint_and_reaches_no_host_record(
     role: str, flow_worktree: Path, tmp_path: Path
@@ -121,5 +117,9 @@ def test_a_role_container_can_write_its_flow_checkpoint_and_reaches_no_host_reco
     assert _host_writable(mount_args, checkpoint)
     assert common_git_config.is_file()
     assert not _host_writable(mount_args, str(common_git_config))
-    reaching = [mounted for mounted in _mounted_host_paths(mount_args) if _covers_or_lies_inside(mounted, record_dir)]
+    reaching = [
+        mounted
+        for mounted in _mounted_host_paths(mount_args)
+        if mounted == record_dir or mounted.startswith(record_dir + os.sep) or record_dir.startswith(mounted + os.sep)
+    ]
     assert reaching == []

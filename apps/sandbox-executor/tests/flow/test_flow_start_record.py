@@ -30,7 +30,8 @@ from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from tests.flow.decomposition_fakes import NestedRoleAgents, decomposed_flow
 from tests.flow.helpers import SUB_INTENT_LIST, FakeRoleAgents, _budget_context, _dispatch_context, _git
 
-ROOT_INTENT = {"slug": "recorded-flow", "branch": "I-100-recorded-flow"}
+ROOT_SLUG = "recorded-flow"
+ROOT_INTENT = {"slug": ROOT_SLUG, "branch": "I-100-recorded-flow"}
 
 
 @pytest.fixture
@@ -54,10 +55,6 @@ def _written_record(worktree: Path, target_branch: str = "release", intent: dict
     return Path(_write_flow_start_record(str(worktree), key, target_branch))
 
 
-def _root_checkpoint(worktree: Path) -> str:
-    return get_default_checkpoint_path(str(worktree), ROOT_INTENT["slug"])
-
-
 def test_the_key_resolves_the_worktree_and_keeps_the_rest_as_written(worktree: Path, tmp_path: Path) -> None:
     linked_worktree = tmp_path / "linked"
     linked_worktree.symlink_to(worktree)
@@ -65,12 +62,12 @@ def test_the_key_resolves_the_worktree_and_keeps_the_rest_as_written(worktree: P
     (elsewhere / "flow").mkdir(parents=True)
     expected = os.path.join(os.path.realpath(worktree), ".holon", "flow", "checkpoint-recorded-flow.json")
 
-    assert _checkpoint_key(_root_checkpoint(worktree)) == expected
-    assert _checkpoint_key(_root_checkpoint(linked_worktree)) == expected
+    assert _checkpoint_key(get_default_checkpoint_path(str(worktree), ROOT_SLUG)) == expected
+    assert _checkpoint_key(get_default_checkpoint_path(str(linked_worktree), ROOT_SLUG)) == expected
     assert _new_start_key(str(linked_worktree), ROOT_INTENT) == expected
 
     (worktree / ".holon").symlink_to(elsewhere)
-    assert _checkpoint_key(_root_checkpoint(worktree)) == expected
+    assert _checkpoint_key(get_default_checkpoint_path(str(worktree), ROOT_SLUG)) == expected
 
 
 def test_a_checkpoint_outside_the_flow_directory_is_keyed_by_its_resolved_directory(tmp_path: Path) -> None:
@@ -89,7 +86,7 @@ def test_a_written_record_reads_back_owner_only_in_its_own_subdirectory(home: Pa
 
     record_file = _written_record(worktree, "release")
 
-    assert _recorded_flow_start(_root_checkpoint(worktree)).target_branch == "release"
+    assert _recorded_flow_start(get_default_checkpoint_path(str(worktree), ROOT_SLUG)).target_branch == "release"
     assert record_file.parent == trusted_dir / "flow-starts" == Path(_record_dir_path())
     assert stat.S_IMODE(record_file.stat().st_mode) == 0o600
     assert stat.S_IMODE(record_file.parent.stat().st_mode) == 0o700
@@ -102,7 +99,7 @@ def test_slug_intent_id_and_remote_are_not_part_of_the_key(home: Path, worktree:
     _git(worktree, "remote", "add", "origin", "https://github.com/acme/widgets.git")
     renamed = {"context": {"target_worktree": str(worktree), "intent_data": {"slug": "other", "branch": "I-9-other"}}}
 
-    record = _recorded_flow_start(_root_checkpoint(worktree), renamed)
+    record = _recorded_flow_start(get_default_checkpoint_path(str(worktree), ROOT_SLUG), renamed)
 
     assert (record.target_branch, record.record_file) == ("release", str(record_file))
 
@@ -112,33 +109,28 @@ def test_a_second_write_for_the_same_key_replaces_the_record(home: Path, worktre
     second = _written_record(worktree, "hotfix")
 
     assert first == second
-    assert _recorded_flow_start(_root_checkpoint(worktree)).target_branch == "hotfix"
+    assert _recorded_flow_start(get_default_checkpoint_path(str(worktree), ROOT_SLUG)).target_branch == "hotfix"
 
 
 def test_an_unknown_field_is_ignored(home: Path, worktree: Path) -> None:
     record_file = _written_record(worktree, "release")
     record_file.write_text(json.dumps({**json.loads(record_file.read_text()), "later_fact": [1, 2]}))
 
-    assert _recorded_flow_start(_root_checkpoint(worktree)).target_branch == "release"
+    assert _recorded_flow_start(get_default_checkpoint_path(str(worktree), ROOT_SLUG)).target_branch == "release"
 
 
 def test_no_file_and_no_record_directory_read_as_no_record(home: Path, worktree: Path) -> None:
-    assert _recorded_flow_start(_root_checkpoint(worktree)) is None
+    checkpoint = get_default_checkpoint_path(str(worktree), ROOT_SLUG)
+
+    assert _recorded_flow_start(checkpoint) is None
     _written_record(worktree, "release", {"slug": "another-flow"})
-    assert _recorded_flow_start(_root_checkpoint(worktree)) is None
+    assert _recorded_flow_start(checkpoint) is None
 
 
-def _with_fields(**changed: Any) -> Callable[[Path], None]:
+def _rewritten(without: str = "", **changed: Any) -> Callable[[Path], None]:
     def rewrite(record_file: Path) -> None:
-        record_file.write_text(json.dumps({**json.loads(record_file.read_text()), **changed}))
-
-    return rewrite
-
-
-def _without_field(name: str) -> Callable[[Path], None]:
-    def rewrite(record_file: Path) -> None:
-        kept = {key: value for key, value in json.loads(record_file.read_text()).items() if key != name}
-        record_file.write_text(json.dumps(kept))
+        kept = {key: value for key, value in json.loads(record_file.read_text()).items() if key != without}
+        record_file.write_text(json.dumps({**kept, **changed}))
 
     return rewrite
 
@@ -150,11 +142,11 @@ def _replaced_by_link(record_file: Path) -> None:
 
 
 UNREADABLE_RECORDS: dict[str, Callable[[Path], None]] = {
-    "wrong version": _with_fields(version=2),
-    "missing target branch": _without_field("target_branch"),
-    "missing checkpoint path": _without_field("checkpoint_path"),
-    "empty target branch": _with_fields(target_branch=""),
-    "number as target branch": _with_fields(target_branch=7),
+    "wrong version": _rewritten(version=2),
+    "missing target branch": _rewritten(without="target_branch"),
+    "missing checkpoint path": _rewritten(without="checkpoint_path"),
+    "empty target branch": _rewritten(target_branch=""),
+    "number as target branch": _rewritten(target_branch=7),
     "list instead of object": lambda record_file: record_file.write_text("[]"),
     "invalid json": lambda record_file: record_file.write_text("{not json"),
     "no text encoding": lambda record_file: record_file.write_bytes(b"\xff\xfe"),
@@ -173,7 +165,7 @@ def test_a_record_that_exists_but_cannot_be_trusted_raises_and_names_the_record_
     damage(record_file)
 
     with pytest.raises(_FlowStartRecordError, match="cannot be read") as raised:
-        _recorded_flow_start(_root_checkpoint(worktree))
+        _recorded_flow_start(get_default_checkpoint_path(str(worktree), ROOT_SLUG))
 
     assert str(record_file) in str(raised.value)
 
@@ -255,7 +247,7 @@ def test_names_that_cannot_be_used_give_no_record_and_no_error(
 
 def test_the_difference_message_names_both_branches_and_both_files(home: Path, worktree: Path) -> None:
     record_file = _written_record(worktree, "release")
-    checkpoint = _root_checkpoint(worktree)
+    checkpoint = get_default_checkpoint_path(str(worktree), ROOT_SLUG)
     record = _recorded_flow_start(checkpoint)
 
     message = _target_branch_difference(checkpoint, "main", record)
@@ -268,6 +260,7 @@ FlowRepos = tuple[Path, Path]
 STARTED_SLUG = "dispatch-test"
 SPLIT_SLUG = "budget-test"
 BRANCH_NAMES = ("for-each-ref", "--format=%(refname:short)", "refs/heads")
+SPLIT_PLANS = [(9.0, SUB_INTENT_LIST), (2.0, "")]
 
 
 def _stored_records() -> dict[str, str]:
@@ -275,18 +268,10 @@ def _stored_records() -> dict[str, str]:
     return {record["checkpoint_path"]: record["target_branch"] for record in stored}
 
 
-def _saved_checkpoints(host: Path) -> list[str]:
-    return sorted(str(path) for path in (host / ".holon" / "flow").glob("checkpoint-*.json"))
-
-
 def _resumed(checkpoint: str, agents: FakeRoleAgents) -> dict[str, StageResult]:
     saved = load_checkpoint(checkpoint)
     saved.context.dispatcher = agents
     return PipelineEngine(saved.context, from_stage=saved.current_stage, checkpoint_path=checkpoint).run()
-
-
-def _split_agents(tmp_path: Path, origin: Path) -> NestedRoleAgents:
-    return NestedRoleAgents(tmp_path, origin, plans=[(9.0, SUB_INTENT_LIST), (2.0, "")])
 
 
 def test_a_new_start_records_the_target_branch_under_the_path_of_its_first_checkpoint(
@@ -300,7 +285,7 @@ def test_a_new_start_records_the_target_branch_under_the_path_of_its_first_check
     results = PipelineEngine(_dispatch_context(host, agents, intent_data=intent)).run()
 
     assert results["intent"].status == StageStatus.SUCCESS
-    (first_checkpoint,) = _saved_checkpoints(host)
+    (first_checkpoint,) = map(str, (host / ".holon" / "flow").glob("checkpoint-*.json"))
     assert first_checkpoint == get_default_checkpoint_path(str(host), STARTED_SLUG)
     assert _stored_records() == {_checkpoint_key(first_checkpoint): "release"}
     assert _recorded_flow_start(first_checkpoint).target_branch == "release"
@@ -310,14 +295,15 @@ def test_every_part_of_a_split_flow_gets_its_own_record_with_the_plan_branch_as_
     flow_repos: FlowRepos, tmp_path: Path
 ) -> None:
     host, origin = flow_repos
-    context = _budget_context(host, _split_agents(tmp_path, origin), 5.0)
+    context = _budget_context(host, NestedRoleAgents(tmp_path, origin, plans=SPLIT_PLANS), 5.0)
 
     with decomposed_flow(origin, tmp_path):
         results = PipelineEngine(context).run()
 
     assert results["execute"].status == StageStatus.SUCCESS
     root_checkpoint = get_default_checkpoint_path(str(host), SPLIT_SLUG)
-    part_checkpoints = [saved for saved in _saved_checkpoints(host) if saved != root_checkpoint]
+    saved_checkpoints = sorted(str(path) for path in (host / ".holon" / "flow").glob("checkpoint-*.json"))
+    part_checkpoints = [saved for saved in saved_checkpoints if saved != root_checkpoint]
     parts = results["execute"].payload["children_progress"]
     assert part_checkpoints == sorted(
         get_default_checkpoint_path(str(host), part["intent_branch"].removesuffix("/_")) for part in parts
@@ -334,11 +320,15 @@ def test_the_record_exists_while_the_first_container_runs_and_before_the_first_b
 ) -> None:
     host, origin = flow_repos
     seen_by_the_container: list[tuple[str, list[str], str]] = []
+    agents = FakeRoleAgents(
+        tmp_path,
+        origin,
+        during_dispatch=lambda role, _args: seen_by_the_container.append(
+            (role, list(_stored_records().values()), _git(origin, *BRANCH_NAMES))
+        ),
+    )
 
-    def look(role: str, _args: list[str]) -> None:
-        seen_by_the_container.append((role, list(_stored_records().values()), _git(origin, *BRANCH_NAMES)))
-
-    result = run_intent_stage(_dispatch_context(host, FakeRoleAgents(tmp_path, origin, during_dispatch=look)))
+    result = run_intent_stage(_dispatch_context(host, agents))
 
     assert result.status == StageStatus.SUCCESS
     assert seen_by_the_container == [("intent-creator", ["main"], "main")]
@@ -370,10 +360,6 @@ def test_a_dry_run_writes_no_record(flow_repos: FlowRepos, tmp_path: Path) -> No
     assert not os.path.exists(_record_dir_path())
 
 
-def _earlier_stage_1_failure(**payload: Any) -> StageResult:
-    return StageResult(stage=FlowStage.INTENT, status=StageStatus.FAILED, error="an earlier failure", payload=payload)
-
-
 @pytest.mark.parametrize(
     ("checkpoint_given", "saved_failure"),
     [(True, True), (True, False), (False, True)],
@@ -388,7 +374,12 @@ def test_a_resume_of_a_flow_without_a_record_writes_none(
     if checkpoint_given:
         context.checkpoint_path = get_default_checkpoint_path(str(host), STARTED_SLUG)
     if saved_failure:
-        context.stage_results[FlowStage.INTENT.value] = _earlier_stage_1_failure(intent_branch="I-1-earlier/_")
+        context.stage_results[FlowStage.INTENT.value] = StageResult(
+            stage=FlowStage.INTENT,
+            status=StageStatus.FAILED,
+            error="an earlier failure",
+            payload={"intent_branch": "I-1-earlier/_"},
+        )
 
     result = run_intent_stage(context)
 
@@ -400,7 +391,12 @@ def test_a_resume_of_a_flow_without_a_record_writes_none(
 def test_a_retry_never_replaces_an_existing_record(flow_repos: FlowRepos, tmp_path: Path) -> None:
     host, origin = flow_repos
     context = _dispatch_context(host, FakeRoleAgents(tmp_path, origin))
-    context.stage_results[FlowStage.INTENT.value] = _earlier_stage_1_failure(**{_RECORD_MISSING_NOTE: True})
+    context.stage_results[FlowStage.INTENT.value] = StageResult(
+        stage=FlowStage.INTENT,
+        status=StageStatus.FAILED,
+        error="an earlier failure",
+        payload={_RECORD_MISSING_NOTE: True},
+    )
     key = _checkpoint_key(get_default_checkpoint_path(str(host), STARTED_SLUG))
     _write_flow_start_record(str(host), key, "release")
 
@@ -465,7 +461,7 @@ def test_a_part_whose_record_cannot_be_written_stops_the_parent_with_the_same_me
     flow_repos: FlowRepos, tmp_path: Path
 ) -> None:
     host, origin = flow_repos
-    agents = _split_agents(tmp_path, origin)
+    agents = NestedRoleAgents(tmp_path, origin, plans=SPLIT_PLANS)
     record_dir = Path(_record_dir_path())
     kept_record_dir = record_dir.with_name("flow-starts-of-the-root")
 

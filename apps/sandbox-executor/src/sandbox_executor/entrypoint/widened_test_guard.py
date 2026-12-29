@@ -5,7 +5,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 
 from sandbox_executor.entrypoint.base_snapshot import _merge_base
-from sandbox_executor.entrypoint.check_set_up import is_check, last_name, names_in
+from sandbox_executor.entrypoint.check_set_up import check_aliases, is_check, last_name, names_in, with_plain_checks
 from sandbox_executor.entrypoint.weakened_test_rules import (
     COLLECTION_NAMES,
     CONSTANT_RULE,
@@ -301,6 +301,7 @@ def _defined_again(on_main: ast.Module, repaired: ast.Module, helpers: frozenset
 
 
 def weakenings(on_main: ast.Module, repaired: ast.Module) -> list[Weakening]:
+    on_main, repaired = with_plain_checks(on_main), with_plain_checks(repaired)
     helpers = checking_helpers(on_main)
     functions = frozenset(node.name for node in ast.walk(on_main) if isinstance(node, FUNCTIONS))
     before, after = (facts_of(tree, _compared_places(tree, helpers), functions) for tree in (on_main, repaired))
@@ -310,9 +311,8 @@ def weakenings(on_main: ast.Module, repaired: ast.Module) -> list[Weakening]:
     found = [
         *(before.kept - after.kept),
         *(after.capped - before.capped),
-        *_defined_again(on_main, repaired, helpers),
-        *(values_before - values_after),
-        *(values_after - values_before),
+        *_defined_again(on_main, repaired, helpers.union(check_aliases(on_main))),
+        *((values_before - values_after) + (values_after - values_before)),
     ]
     return list(dict.fromkeys(found))
 

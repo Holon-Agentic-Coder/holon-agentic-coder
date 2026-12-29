@@ -11,7 +11,7 @@ from typing import NamedTuple
 from sandbox_executor.entrypoint.check_set_up import (
     SetUp,
     WithoutArguments,
-    called_names,
+    fixture_cases,
     is_check,
     is_fixture,
     last_name,
@@ -46,6 +46,7 @@ FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 DEFINITIONS = (*FUNCTIONS, ast.ClassDef)
 IMPORTS = (ast.Import, ast.ImportFrom)
 _ASSIGNMENTS = (ast.Assign, ast.AnnAssign, ast.AugAssign)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 _DECIDING_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {
     **dict.fromkeys((ast.If, ast.IfExp, ast.While), ("test",)),
@@ -53,7 +54,7 @@ _DECIDING_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {
     ast.Match: ("subject",),
     ast.match_case: ("pattern", "guard"),
     ast.ExceptHandler: ("type",),
-    **dict.fromkeys((ast.Lambda, ast.BoolOp), ()),
+    **dict.fromkeys((ast.Lambda, ast.BoolOp, *_COMPREHENSIONS), ()),
 }
 
 Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
@@ -153,6 +154,8 @@ def _callee(node: ast.AST) -> str:
 def _deciding_parts(node: ast.AST) -> list[ast.AST]:
     if isinstance(node, ast.BoolOp):
         return [node.op, *node.values[:-1]]
+    if isinstance(node, _COMPREHENSIONS):
+        return [part for each in node.generators for part in (each.target, each.iter, *each.ifs)]
     parts = [getattr(node, name) for name in _DECIDING_FIELDS.get(type(node), ())]
     return [part for part in parts if part is not None]
 
@@ -168,7 +171,9 @@ def _heading(node: ast.AST) -> str:
     if isinstance(node, ast.Try | ast.TryStar):
         return f"try except {', '.join(ast.unparse(handler.type) if handler.type else '' for handler in node.handlers)}"
     if type(node) not in _DECIDING_FIELDS:
-        return ""
+        # why: a check inside a generator runs only when something goes over it, so what does that is kept too.
+        is_consumer = any(isinstance(child, ast.GeneratorExp) for child in ast.iter_child_nodes(node))
+        return (_callee(node) if isinstance(node, ast.Call) else type(node).__name__) if is_consumer else ""
     return " ".join([type(node).__name__, *(_text(part) for part in _deciding_parts(node))])
 
 
@@ -182,6 +187,15 @@ def _child_groups(node: ast.AST) -> Iterator[tuple[str, list[ast.AST]]]:
         yield name, [child for child in (value if isinstance(value, list) else [value]) if isinstance(child, ast.AST)]
 
 
+def _called_names(node: ast.AST) -> Iterator[str]:
+    if isinstance(node, ast.Call):
+        yield last_name(node.func)
+    # why: the arguments of the code under test are set-up data, but a builtin such as list only wraps the real call.
+    parts = [node.func] if isinstance(node, ast.Call) and SetUp().runs_code(node) else ast.iter_child_nodes(node)
+    for part in parts:
+        yield from _called_names(part)
+
+
 def _sets_collection(node: ast.AST) -> bool:
     if not isinstance(node, _ASSIGNMENTS):
         return False
@@ -193,22 +207,6 @@ def _frozen_decorators(node: Definition) -> list[ast.expr]:
     if is_test_definition(node):
         return [decorator for decorator in node.decorator_list if _callee(decorator) not in _FREE_DECORATORS]
     return [decorator for decorator in node.decorator_list if not is_fixture(decorator)]
-
-
-def _listed_cases(value: ast.expr) -> list[ast.expr] | None:
-    listed = isinstance(value, ast.List | ast.Tuple) and not any(isinstance(case, ast.Starred) for case in value.elts)
-    return value.elts if listed else None
-
-
-def _fixture_cases(decorator: ast.expr) -> Iterator[tuple[str, list[ast.AST]]]:
-    if not isinstance(decorator, ast.Call) or not is_fixture(decorator):
-        return
-    for keyword in decorator.keywords:
-        cases = _listed_cases(keyword.value)
-        if keyword.arg == "params" and cases is not None:
-            yield f"fixture with {len(cases)} params", []
-        elif keyword.arg in ("params", "ids"):
-            yield f"fixture {keyword.arg}={ast.unparse(keyword.value)}", [keyword.value]
 
 
 def changed_in_place(node: ast.AST) -> ast.AST | None:
@@ -296,7 +294,7 @@ class _FactReader:
             structure = " ".join([_signature(node), *(branch.text for branch in flow)])
             self.facts.kept[Weakening(test, STRUCTURE_RULE, structure)] += 1
         for decorator in node.decorator_list:
-            for params, values in _fixture_cases(decorator):
+            for params, values in fixture_cases(decorator):
                 self.facts.kept[Weakening(test, CASE_RULE, params)] += 1
                 self._note(Mode.CASES, scope, values)
         if node.name in _COLLECTION_METHODS and scope and scope[-1].startswith("Test"):
@@ -326,7 +324,7 @@ class _FactReader:
         if not (isinstance(node, ast.With | ast.AsyncWith) and any(is_check(item.context_expr) for item in node.items)):
             return
         for statement in node.body:
-            for called in called_names(statement):
+            for called in _called_names(statement):
                 self.facts.kept[Weakening(test, CHECK_RULE, f"{called}(...) in {_heading(node)}")] += 1
             raised = sum(isinstance(part, ast.Raise) for part in ast.walk(statement))
             self.facts.capped[Weakening(test, STOP_RULE, f"raise in {_heading(node)}")] += raised

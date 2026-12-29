@@ -4,16 +4,19 @@ import ast
 import builtins
 import collections
 import copy
+import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from typing import NamedTuple
 
-_CHECK_CALLS = frozenset({"raises", "warns", "deprecated_call", "fail"})
+_BLOCK_CHECKS = frozenset({"raises", "warns", "deprecated_call"})
+_CHECK_NAME = re.compile(rf"(?:{'|'.join(sorted(_BLOCK_CHECKS))}|fail|_*assert.*)\Z")
 _BUILTIN_CALLS = frozenset({*dir(builtins), "approx"})
 _BUILTIN_METHODS = frozenset(name for kind in (str, list, dict, set) for name in dir(kind)) | {"approx"}
 _LIBRARY_ROOTS = ("asyncio.", "re.", "pytest.approx")
 _PURE_BUILTINS = (bool, bytes, dict, float, frozenset, int, len, list, max, min, range, set, sorted, str, tuple, zip)
 _PLAIN_CALLS = frozenset(builtin.__name__ for builtin in _PURE_BUILTINS) | {"approx"}
+_HOLDING_CALLS = _PLAIN_CALLS | {"param", "partial"}
 _PLAIN_CLASSES = frozenset({*dir(builtins), *collections.__all__})
 _FILLING = frozenset({ast.Constant, ast.Name, ast.Attribute})
 _CHANGEABLE = frozenset({ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp, ast.Call})
@@ -51,14 +54,27 @@ def names_outside_calls(node: ast.AST) -> Iterator[ast.Name]:
 def is_check(node: ast.AST) -> bool:
     if isinstance(node, ast.Assert):
         return True
-    if not isinstance(node, ast.Call):
-        return False
-    called = last_name(node.func)
-    return called in _CHECK_CALLS or called.lstrip("_").startswith("assert")
+    return isinstance(node, ast.Call) and _CHECK_NAME.match(last_name(node.func)) is not None
 
 
 def is_fixture(decorator: ast.expr) -> bool:
     return last_name(decorator.func if isinstance(decorator, ast.Call) else decorator) == "fixture"
+
+
+def _listed_cases(value: ast.expr) -> list[ast.expr] | None:
+    listed = isinstance(value, ast.List | ast.Tuple) and not any(isinstance(case, ast.Starred) for case in value.elts)
+    return value.elts if listed else None
+
+
+def fixture_cases(decorator: ast.expr) -> Iterator[tuple[str, list[ast.AST]]]:
+    if not isinstance(decorator, ast.Call) or not is_fixture(decorator):
+        return
+    for keyword in decorator.keywords:
+        cases = _listed_cases(keyword.value)
+        if keyword.arg == "params" and cases is not None:
+            yield f"fixture with {len(cases)} params", []
+        elif keyword.arg in ("params", "ids"):
+            yield f"fixture {keyword.arg}={ast.unparse(keyword.value)}", [keyword.value]
 
 
 def _key(node: ast.AST) -> str:
@@ -137,15 +153,6 @@ class SetUp(NamedTuple):
         return self._replace(given=self.given | {name}) if is_given and all(map(_FILLING.intersection, kinds)) else self
 
 
-def called_names(node: ast.AST) -> Iterator[str]:
-    if isinstance(node, ast.Call):
-        yield last_name(node.func)
-    # why: the arguments of the code under test are set-up data, but a builtin such as list only wraps the real call.
-    parts = [node.func] if isinstance(node, ast.Call) and SetUp().runs_code(node) else ast.iter_child_nodes(node)
-    for part in parts:
-        yield from called_names(part)
-
-
 def _targets(target: ast.AST, value: ast.expr | None) -> Iterator[tuple[str, ast.AST | None]]:
     if isinstance(target, ast.Name | ast.Attribute):
         yield _key(target), value
@@ -171,12 +178,16 @@ def _bound_by(node: ast.AST) -> Iterator[tuple[str, ast.AST | None]]:
         yield from ((f".{name}", value) for child in node.body for name, value in _bound_by(child))
 
 
+def _names_listed_in(node: ast.AST) -> list[str]:
+    listed = [str(part.value) for part in ast.walk(node) if isinstance(part, ast.Constant)]
+    return " ".join(listed).replace(",", " ").split()
+
+
 def _case_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
     marks = [mark for mark in function.decorator_list if isinstance(mark, ast.Call) and mark.args]
     # why: an indirect case goes through a fixture, which may run the code under test on it.
     direct = [mark for mark in marks if all(keyword.arg != "indirect" for keyword in mark.keywords)]
-    listed = [part for mark in direct if last_name(mark.func) == "parametrize" for part in ast.walk(mark.args[0])]
-    return " ".join(str(part.value) for part in listed if isinstance(part, ast.Constant)).replace(",", " ").split()
+    return [name for mark in direct if last_name(mark.func) == "parametrize" for name in _names_listed_in(mark.args[0])]
 
 
 def _received(function: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[ast.AST, list[tuple[str, ast.AST | None]]]:
@@ -253,3 +264,85 @@ class _WithoutInputs(WithoutArguments):
 
 def without_inputs(check: ast.AST, setup: SetUp) -> ast.AST:
     return _WithoutInputs(setup).visit(copy.deepcopy(check)) if isinstance(check, ast.Assert) else check
+
+
+def check_aliases(tree: ast.Module) -> dict[str, str]:
+    bound = [pair for node in ast.walk(tree) if isinstance(node, ast.alias | ast.Assign) for pair in _bound_by(node)]
+    named = {name: last_name(value) or str(getattr(value, "name", "")) for name, value in bound if value}
+    return {name: called for name, called in named.items() if name != called and _CHECK_NAME.match(called)}
+
+
+def _case_values(mark: ast.Call) -> Iterator[tuple[str, ast.AST]]:
+    names = _names_listed_in(mark.args[0])
+    for argument in _arguments(mark)[1:]:
+        for case in _listed_cases(argument) or [argument]:
+            is_param = isinstance(case, ast.Call) and last_name(case.func) == "param"
+            cells = case.args if isinstance(case, ast.Call) and is_param else _listed_cases(case) or []
+            yield from zip(names, cells if len(cells) == len(names) else [case] * len(names), strict=True)
+
+
+def _values_supplied_by(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[tuple[str, ast.AST | None]]:
+    for mark in function.decorator_list:
+        if isinstance(mark, ast.Call) and is_fixture(mark):
+            yield from ((function.name, value) for value in _arguments(mark))
+    yield from ((function.name, part.value) for part in ast.walk(function) if isinstance(part, ast.Return | ast.Yield))
+
+
+def _named_values(node: ast.AST, parameters: dict[str, list[str]]) -> Iterator[tuple[str, ast.AST | None]]:
+    if isinstance(node, _FUNCTIONS):
+        yield from _values_supplied_by(node)
+    elif isinstance(node, ast.Call):
+        called = last_name(node.func)
+        if called == "parametrize" and node.args:
+            yield from _case_values(node)
+        if called in parameters:
+            yield from zip(parameters[called], node.args, strict=False)
+            yield from ((keyword.arg or "", keyword.value) for keyword in node.keywords)
+    elif not isinstance(node, ast.withitem):
+        yield from _bound_by(node)
+
+
+def _may_hold(node: ast.AST, names: frozenset[str]) -> bool:
+    if last_name(node) in names:
+        return True
+    is_other_call = isinstance(node, ast.Call) and last_name(node.func) not in _HOLDING_CALLS
+    parts = [node.func] if isinstance(node, ast.Call) and is_other_call else ast.iter_child_nodes(node)
+    return any(_may_hold(part, names) for part in parts)
+
+
+def _names_of_held_checks(tree: ast.Module) -> frozenset[str]:
+    nodes = list(ast.walk(tree))
+    functions = [node for node in nodes if isinstance(node, _FUNCTIONS)]
+    parameters = {
+        function.name: [part.arg for part in function.args.args if part.arg not in ("self", "cls")]
+        for function in functions
+    }
+    named = [pair for node in nodes for pair in _named_values(node, parameters)]
+    names = _BLOCK_CHECKS.union(name for name, called in check_aliases(tree).items() if called in _BLOCK_CHECKS)
+    while found := {name.lstrip(".") for name, value in named if value and _may_hold(value, names)} - names:
+        names |= found
+    return names
+
+
+class _PlainChecks(ast.NodeTransformer):
+    def __init__(self, tree: ast.Module) -> None:
+        self.aliases = check_aliases(tree)
+        self.held = _names_of_held_checks(tree)
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        self.generic_visit(node)
+        if isinstance(node.func, ast.Name):
+            node.func.id = self.aliases.get(node.func.id, node.func.id)
+        return node
+
+    def visit_withitem(self, node: ast.withitem) -> ast.AST:
+        self.generic_visit(node)
+        if not is_check(node.context_expr) and _may_hold(node.context_expr, self.held):
+            node.context_expr = ast.Call(ast.Name("raises", ast.Load()), [node.context_expr], [])
+        return node
+
+
+# why: a raises or warns check held in a name is spelled as the call itself, so every rule sees it as a check.
+def with_plain_checks(tree: ast.Module) -> ast.Module:
+    plain = copy.deepcopy(tree)
+    return _PlainChecks(plain).visit(plain)

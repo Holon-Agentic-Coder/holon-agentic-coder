@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
@@ -19,12 +20,15 @@ from sandbox_executor.entrypoint.review_loop_resolver import (
     _ResolverRunOutcome,
     _run_resolver_agent,
 )
+from sandbox_executor.entrypoint.weakened_test_rules import CHECK_RULE, CONSTANT_RULE, STOP_RULE, STRUCTURE_RULE
+from sandbox_executor.entrypoint.widened_test_guard import weakenings
 from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_PROOF_FILE
 from sandbox_executor.review_report import FindingDisposition
 
 from tests.process_helpers import checked_git
 from tests.review_loop_stubs import EXEC_TARGET
 from tests.test_resolver_real_failures import enable_real_resolver, make_repo
+from tests.test_widened_test_guard import Repair, _repaired
 
 STORE = "src/store.py"
 TOUCH_SET = [STORE]
@@ -332,3 +336,187 @@ def test_every_outcome_but_a_dry_run_measures_the_contradicting_tests(tmp_path, 
 
     assert measured == ([] if dry_run else [(str(tmp_path), 2, ("src/app.py",), (), ())])
     assert outcome["error"] == error
+
+
+HELD = """\
+import contextlib
+from functools import partial
+
+import pytest
+from pytest import raises as expect_error
+from pytest import warns as expect_warning
+
+from src.store import Store, title_of
+
+ABSENT = pytest.raises(KeyError)
+CASES = [({}, pytest.raises(KeyError)), ({"name": "a"}, contextlib.nullcontext())]
+expect_absent = partial(pytest.raises, KeyError)
+
+
+@pytest.fixture
+def refusal():
+    return pytest.raises(KeyError)
+
+
+@pytest.fixture(params=[pytest.raises(KeyError)])
+def each_refusal(request):
+    return request.param
+
+
+def _title_within(row, outcome):
+    with outcome:
+        title_of(row)
+
+
+@pytest.mark.parametrize("given, expectation", [({}, pytest.raises(KeyError)), pytest.param({}, ABSENT, id="b")])
+def test_cases(given, expectation):
+    with expectation:
+        title_of(given)
+
+
+@pytest.mark.parametrize(("given", "listed"), CASES)
+def test_listed(given, listed):
+    with Store(given), listed as error:
+        title_of(given)
+
+
+def test_assigned():
+    assigned = pytest.raises(KeyError)
+    with assigned:
+        title_of({})
+
+
+def test_module_value():
+    with ABSENT:
+        title_of({})
+
+
+def test_aliases():
+    with expect_error(KeyError):
+        title_of({})
+    with expect_warning(UserWarning):
+        title_of({"name": "old"})
+    renamed = pytest.raises
+    with renamed(KeyError):
+        title_of({"name": None})
+
+
+def test_built():
+    with expect_absent():
+        title_of({})
+
+
+def test_fixtures(refusal, each_refusal):
+    with refusal:
+        title_of({})
+    with each_refusal:
+        title_of({})
+
+
+def test_given_to_a_helper():
+    _title_within({}, pytest.raises(KeyError))
+
+
+class TestHeld:
+    def setup_method(self):
+        self.held = pytest.raises(KeyError)
+
+    def test_held(self):
+        with self.held:
+            title_of({})
+
+    def test_store(self, store):
+        with store:
+            title_of({"name": "a"})
+"""
+REPEATED = """\
+from src.store import title_of
+
+NAMES = ["a", "b"]
+
+
+def _check_title(row, expected):
+    assert title_of(row) == expected
+
+
+def test_once(mocker):
+    _check_title({"name": "a"}, "a")
+    reader = mocker.Mock()
+    reader.assert_called_once_with(1)
+
+
+def test_each():
+    rows = [{"name": "a"}, {"name": "b"}]
+    [_check_title(row, row["name"]) for row in rows]
+    list(_check_title({"name": name}, name) for name in NAMES)
+    {name: _check_title({"name": name}, name) for name in ("c", "d")}
+"""
+HELD_IN_A_NAME = [
+    *("outcome", "expectation", "Store(given), listed as error", "assigned", "ABSENT", "expect_error(KeyError)"),
+    *("expect_warning(UserWarning)", "renamed(KeyError)", "expect_absent()", "refusal", "each_refusal", "self.held"),
+]
+REFUSED_OF_A_HELD_CHECK: dict[str, tuple[Repair, str]] = {
+    "error-of-an-alias-changed": (("expect_error(KeyError)", "expect_error(Exception)"), CHECK_RULE),
+    "import-behind-an-alias-changed": (
+        ("from pytest import raises as expect_error", "from contextlib import suppress as expect_error"),
+        CHECK_RULE,
+    ),
+    "alias-bound-again": (("def test_built(", "expect_error = print\n\n\ndef test_built("), STRUCTURE_RULE),
+    "case-bound-again": (("    with expectation:", "    expectation = Store()\n    with expectation:"), CONSTANT_RULE),
+    "assigned-check-bound-again": (("    with assigned:", "    assigned = Store()\n    with assigned:"), CONSTANT_RULE),
+    "assigned-error-changed": (("ABSENT = pytest.raises(KeyError)", "ABSENT = pytest.raises(Exception)"), CHECK_RULE),
+    "call-in-a-held-block-replaced": (("title_of(given)", '{}["name"]'), CHECK_RULE),
+    "early-return-before-a-held-check": (("    with outcome:", "    return\n    with outcome:"), STOP_RULE),
+}
+ACCEPTED_OF_A_HELD_CHECK: dict[str, Repair] = {
+    "set-up-block-removed": ("with store:", "if store:"),
+    "set-up-of-a-held-block": ('title_of({"name": None})', 'title_of({"title": None})'),
+}
+_ONE_CHECK = '_check_title({"name": "a"}, "a")'
+_ONE_MOCK_CHECK = "reader.assert_called_once_with(1)"
+REFUSED_IN_A_COMPREHENSION: dict[str, tuple[Repair, str]] = {
+    "empty-source": ((_ONE_CHECK, f"[{_ONE_CHECK} for _ in []]"), CHECK_RULE),
+    "empty-set-source": ((_ONE_CHECK, f"{{{_ONE_CHECK} for _ in ()}}"), CHECK_RULE),
+    "empty-dict-source": ((_ONE_CHECK, f"{{1: {_ONE_CHECK} for _ in ()}}"), CHECK_RULE),
+    "generator-never-consumed": ((_ONE_CHECK, f"({_ONE_CHECK} for _ in [1])"), CHECK_RULE),
+    "generator-no-longer-consumed": (("    list(_check_title", "    (_check_title"), CHECK_RULE),
+    "generator-consumed-in-part": (("    list(_check_title", "    any(_check_title"), CHECK_RULE),
+    "filter-added": (("for row in rows]", "for row in rows if not row]"), CHECK_RULE),
+    "rows-emptied": (('rows = [{"name": "a"}, {"name": "b"}]', "rows = []"), CONSTANT_RULE),
+    "constant-rows-emptied": (('NAMES = ["a", "b"]', "NAMES = []"), CONSTANT_RULE),
+    "source-emptied": (('in ("c", "d")', "in ()"), CHECK_RULE),
+    "mock-check-with-an-empty-source": ((_ONE_MOCK_CHECK, f"[{_ONE_MOCK_CHECK} for _ in []]"), CHECK_RULE),
+    "mock-check-never-consumed": ((_ONE_MOCK_CHECK, f"({_ONE_MOCK_CHECK} for _ in [1])"), CHECK_RULE),
+}
+
+
+@pytest.mark.parametrize("held", HELD_IN_A_NAME)
+def test_a_removed_check_that_a_name_holds_is_refused(held: str) -> None:
+    repaired = _repaired((f"with {held}:", "with contextlib.nullcontext():"), HELD)
+
+    assert CHECK_RULE in {found.rule for found in weakenings(ast.parse(HELD), ast.parse(repaired))}
+
+
+@pytest.mark.parametrize(("repair", "rule"), REFUSED_OF_A_HELD_CHECK.values(), ids=REFUSED_OF_A_HELD_CHECK)
+def test_a_weaker_form_of_a_held_check_breaks_its_rule(repair: Repair, rule: str) -> None:
+    found = weakenings(ast.parse(HELD), ast.parse(_repaired(repair, HELD)))
+
+    assert rule in {weakening.rule for weakening in found}
+
+
+@pytest.mark.parametrize("repair", ACCEPTED_OF_A_HELD_CHECK.values(), ids=ACCEPTED_OF_A_HELD_CHECK)
+def test_a_set_up_repair_next_to_a_held_check_breaks_no_rule(repair: Repair) -> None:
+    assert weakenings(ast.parse(HELD), ast.parse(_repaired(repair, HELD))) == []
+
+
+@pytest.mark.parametrize(("repair", "rule"), REFUSED_IN_A_COMPREHENSION.values(), ids=REFUSED_IN_A_COMPREHENSION)
+def test_a_check_that_a_comprehension_no_longer_runs_is_refused(repair: Repair, rule: str) -> None:
+    found = weakenings(ast.parse(REPEATED), ast.parse(_repaired(repair, REPEATED)))
+
+    assert rule in {weakening.rule for weakening in found}
+
+
+def test_changed_row_data_of_a_comprehension_breaks_no_rule() -> None:
+    repair = ('rows = [{"name": "a"}, {"name": "b"}]', 'rows = [{"title": "a"}, {"title": "b"}]')
+
+    assert weakenings(ast.parse(REPEATED), ast.parse(_repaired(repair, REPEATED))) == []

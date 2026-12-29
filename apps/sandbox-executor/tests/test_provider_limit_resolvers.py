@@ -133,6 +133,10 @@ LAST_LINES_THAT_GO_ON_AS_A_SENTENCE_ABOUT_A_LIMIT = [
     'Quota exceeded errors in "client.py" are swallowed',
     "Too many requests are sent by 'poller.py'",
     "Too many requests are sent by `poller.py`",
+    "quota exceeded errors (HTTP 429) are swallowed in client.py",
+    "Too many requests to the API are sent by the poller",
+    "Quota exceeded branch (client.py:12) is untested",
+    "Rate limit and usage limit errors are swallowed in client.py",
 ]
 QUOTA_OF_A_NAMED_MODEL = "gemini-4-neon quota exceeded"
 LIMIT_THAT_RESETS_AT_NINE = "Rate limit reached. Resets 9am UTC"

@@ -37,8 +37,7 @@ _MODEL_FAMILY_LIMIT_RE = re.compile(
     rf"(?i)\b(?:(?:hit|reached)\s+your\s+(?:{_FAMILIES_PATTERN})(?:\s+{_VERSION_PATTERN})?"
     rf"|(?:{_FAMILIES_PATTERN})\s+{_VERSION_PATTERN})\s+limit\b"
 )
-_ADDED_WORDING = (_WINDOW_LIMIT_RE, _MODEL_FAMILY_LIMIT_RE, re.compile(r"\busage-limit", re.IGNORECASE))
-_ALL_WORDING = (*_ESTABLISHED_WORDING, *_ADDED_WORDING)
+_ALL_WORDING = (*_ESTABLISHED_WORDING, _WINDOW_LIMIT_RE, _MODEL_FAMILY_LIMIT_RE, re.compile(r"(?i)\busage-limit"))
 
 _EXPLICIT_MODEL_LIMIT_RE = re.compile(
     r"(?i)for\s+this\s+model|\bmodel(?:'s)?\s+(?:spend|spending|rate|usage|token)\s+limit|per-model\s+limit"
@@ -47,9 +46,8 @@ _SWITCH_MODEL_HINT_RE = re.compile(r"switch\s+to\s+(?:another|a\s+different)\s+m
 _ACCOUNT_WORDING = (
     re.compile(
         r"(?i)(?:\borg\b|\borg's|organi[sz]ation|\baccount\b|\bworkspace\b|\bbilling\b)[^\n]{0,40}?"
-        r"(?:limit|quota|spend|spending|budget)"
+        r"(?:limit|quota|spend|spending|budget)|credit\s+balance\s+is\s+too\s+low|individual\s+quota\s+reached"
     ),
-    re.compile(r"credit\s+balance\s+is\s+too\s+low|individual\s+quota\s+reached", re.IGNORECASE),
     _WINDOW_LIMIT_RE,
 )
 
@@ -266,8 +264,8 @@ def _line_statements(line: str) -> list[str]:
 
 
 def _first_wording(statement: str, wording: tuple[re.Pattern[str], ...]) -> re.Match[str] | None:
-    found = [match for match in (pattern.search(statement) for pattern in wording) if match is not None]
-    return min(found, key=lambda match: match.start()) if found else None
+    found = filter(None, (pattern.search(statement) for pattern in wording))
+    return min(found, key=re.Match.start, default=None)
 
 
 def _leads_with_wording(stated: str, wording: tuple[re.Pattern[str], ...]) -> bool:
@@ -277,12 +275,17 @@ def _leads_with_wording(stated: str, wording: tuple[re.Pattern[str], ...]) -> bo
     return first is not None and not is_copied_line(unquoted) and not only_mentions_a_limit(statement, first)
 
 
+# why: a runner error line whose payload was cut short cannot be decoded, and it is still the runner's own line.
+def _is_cut_runner_payload(line: str) -> bool:
+    is_runner_line = line.lstrip().startswith(_AGY_ERROR_PREFIX)
+    return is_runner_line and "{" in line and _unquoted_json_payload(line) is None
+
+
 def _stated_limit(text: str, wording: tuple[re.Pattern[str], ...]) -> list[str]:
     stating: list[str] = []
     beside: list[str] = []
     for line in (line for line in (text or "").splitlines() if line.strip()):
-        # why: a runner error line whose payload was cut short cannot be decoded, and it is still the runner's own line.
-        is_cut = line.lstrip().startswith(_AGY_ERROR_PREFIX) and "{" in line and _unquoted_json_payload(line) is None
+        is_cut = _is_cut_runner_payload(line)
         for stated in [line] if is_cut else _line_statements(line):
             statement = stated if is_cut else strip_quoted_spans(stated)
             found = _first_wording(statement, wording)
@@ -308,8 +311,7 @@ def limit_stop_of_turn(
     if exit_code == 0:
         return None
     if runner_error and runner_error.strip():
-        # why: an error field is the runner's whole answer, so no other stream is asked; its opening line must state
-        # why: the limit, and a limit sentence on a later line of the field is quoted text.
+        # why: an error field is the runner's whole answer, and a limit sentence behind its opening line is quoted text.
         stated = _stated_limit(_opening_statement(runner_error), _ALL_WORDING)
     else:
         stated = _stated_limit(_final_error_block(error_text), _ALL_WORDING) or _reply_limit(reply_text)
@@ -341,10 +343,8 @@ def last_lines(text: str) -> str:
 
 
 def _final_error_block(text: str) -> str:
-    lines = [line for line in (text or "").splitlines() if line.strip()]
-    last = lines[-1] if lines else ""
-    if len(lines) >= 2 and _STANDALONE_RESET_LINE_RE.match(last) and lines[-2].lstrip().startswith(_AGY_ERROR_PREFIX):
-        if len(lines) >= 3 and lines[-3].lstrip().lower().startswith(_INDIVIDUAL_QUOTA_PREFIX):
-            return "\n".join(lines[-3:])
-        return "\n".join(lines[-2:])
+    *before, last = [line for line in (text or "").splitlines() if line.strip()] or [""]
+    if before and _STANDALONE_RESET_LINE_RE.match(last) and before[-1].lstrip().startswith(_AGY_ERROR_PREFIX):
+        names_the_quota = len(before) >= 2 and before[-2].lstrip().lower().startswith(_INDIVIDUAL_QUOTA_PREFIX)
+        return "\n".join([*before[-2 if names_the_quota else -1 :], last])
     return last

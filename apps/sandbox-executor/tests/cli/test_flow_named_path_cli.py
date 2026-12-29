@@ -34,6 +34,7 @@ UNCHANGED_FILES = (
     SCRIPT,
     "src/jobs/__init__.py",
     "src/jobs/nightly.py",
+    "src/jobs/nightly_test.py",
     "config/dev.json",
     "config/live.json",
 )
@@ -162,8 +163,9 @@ def assert_open_in_stage_4_and_at_the_gate(
         Judged("The greeting is the one `jobs/nightly.py` expects", ("jobs/nightly.py",)),
         Judged("The greeting is printed when `jobs.nightly` calls the handler", ("jobs.nightly",)),
         Judged("The greeting is the same for every `config/*.json` file", ("config/*.json",)),
+        Judged("The greeting is the one every *_test.py file expects", ("*_test.py",)),
     ],
-    ids=["trigger", "read-file", "run-only-short-path", "short-path", "dotted-module", "pattern"],
+    ids=["trigger", "read-file", "run-only-short-path", "short-path", "dotted-module", "pattern", "unquoted-pattern"],
 )
 def test_a_listed_name_of_a_tracked_file_leaves_the_criterion_met(
     named: NamedPathReview, monkeypatch: pytest.MonkeyPatch, judged: Judged

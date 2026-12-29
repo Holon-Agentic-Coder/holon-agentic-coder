@@ -28,6 +28,7 @@ TRACKED_FILES = {
     "scripts/release.sh": "exit 0\n",
     "src/pkg/__init__.py": "",
     "src/pkg/runner.py": "LIMIT = 1\n",
+    "src/pkg/runner_test.py": "",
     "src/pkg/cache/json.py": "SIZE = 1\n",
     "logs/kept.log": "kept\n",
 }
@@ -105,6 +106,36 @@ def test_a_name_that_fits_a_tracked_file_is_lifted_only_when_the_judge_lists_it(
     assert _judged(repo_dir, head, _met(name)) == left_open
     assert _judged(repo_dir, head, _met(name, "scripts", "runner", "src/feature.py")) == left_open
     assert _judged(repo_dir, head, replace(_met(name), not_asked_names=None)) == left_open
+
+
+@pytest.mark.parametrize("pattern", ["*_test.py", "pkg/*_test.py", "src/*/runner_test.py", "**/runner_t?st.py"])
+@pytest.mark.parametrize("sentence", ["Every {} file passes", "The gate runs ({}, src/**).", "It reads {}, as before"])
+def test_the_tail_of_an_unquoted_pattern_is_no_name_of_its_own(
+    rule_repo: tuple[str, str, str], pattern: str, sentence: str
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+    verdict = replace(_met(pattern, pattern), criterion=sentence.format(pattern))
+
+    assert _judged(repo_dir, head, verdict) == MET_VERDICT
+    assert _judged(repo_dir, head, replace(verdict, not_asked_names=())) == (False, f"open for a person: {pattern}")
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    ["**runner.py is changed**", "*runner.py is changed.*", "(**runner.py and src/feature.py**)"],
+)
+def test_a_file_name_that_starts_an_emphasised_text_is_still_a_name_of_its_own(
+    rule_repo: tuple[str, str, str], criterion: str
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+    evidence = PullRequestEvidence(
+        changed_paths=(CHANGED, "src/other_runner.py"),
+        ci_green=True,
+        recorded={normalised_criterion(criterion): replace(_met(CHANGED), criterion=criterion)},
+        **_head_lookups(repo_dir, head),
+    )
+
+    assert criterion_verdict(criterion, False, evidence) == (False, "open for a person: runner.py")
 
 
 @pytest.mark.parametrize(

@@ -70,10 +70,12 @@ def target_branch_path_tokens(text: str) -> list[str]:
 
 
 @pytest.mark.parametrize("case", LOWER_BOUND_CASES)
-def test_the_gate_names_every_path_the_target_branch_patterns_find(case: str) -> None:
+def test_the_gate_names_every_path_the_target_branch_patterns_find_except_the_tail_of_a_glob(case: str) -> None:
     named = _extract_path_tokens(f"Update {case}")
+    unnamed = set(target_branch_path_tokens(f"Update {case}")) - set(named.paths)
 
-    assert set(target_branch_path_tokens(f"Update {case}")) <= set(named.paths)
+    assert unnamed == ({"missing.py"} if case == "src/*/missing.py" else set())
+    assert (case in named.globs) is (case == "src/*/missing.py")
 
 
 @pytest.mark.parametrize("case", LOWER_BOUND_CASES)

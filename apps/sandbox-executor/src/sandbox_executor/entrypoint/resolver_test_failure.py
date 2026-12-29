@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from sandbox_executor.entrypoint.failed_test_names import run_failing_ids
 from sandbox_executor.entrypoint.failure_comparison import (
     failure_records_match,
     failures_only,
@@ -29,7 +30,6 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     RerunResult,
     pre_existing_refusal_reason,
     rerun_result,
-    run_failing_ids,
 )
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop, measure_selection
 from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_4, record_test_failure

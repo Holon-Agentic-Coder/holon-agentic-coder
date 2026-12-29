@@ -1,0 +1,20 @@
+{
+  "kb_id": "KB-pattern-83e2891a",
+  "kb_type": "pattern",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "general",
+    "proven"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Proven approach for I-1798238617-hac-git-retry-hook-commit/P-1798241289-ANA-G4N/_",
+    "description": "Advisory: historical executions matching this context pattern succeeded consistently. Consider evaluating proven approach: 'Plan executed successfully'. Execution counts live in the action index and ledgers.",
+    "action": "Plan executed successfully"
+  }
+}

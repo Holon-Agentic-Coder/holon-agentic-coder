@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -10,7 +10,9 @@ from typing import Any
 import pytest
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
+from sandbox_executor.flow.pipeline_failed_tests import _attach_failed_tests
 from sandbox_executor.flow.review import consolidated_verification
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.consolidated_verification import (
@@ -31,8 +33,21 @@ from sandbox_executor.flow.review.streaming_dispatch import (
     _StreamingCoordinator,
 )
 from sandbox_executor.git import run_git
+from sandbox_executor.last_test_run import (
+    KIND_LOCAL,
+    NO_TEST_NAME_FOUND,
+    FailedTests,
+    SuiteRun,
+    forget_test_runs,
+    last_failed_tests,
+    record_suite_run,
+)
+from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
+
+from tests.flow.review.test_streaming_buildup_and_collection import _init_real_repo, _run_e2e_streaming
+from tests.test_failed_test_names import SECRET
 
 HYGIENE, UNIT = "Test - Hygiene", "Test - Unit"
 LINT_STEP, TEST_STEP = "uv run task lint", "uv run task test"
@@ -432,3 +447,176 @@ def test_the_consolidated_tree_run_is_logged_once_with_the_iteration_of_the_pass
     assert test_run_lines == [
         "[Review Loop] Test run: iteration 1, source consolidated_tree, test_mode=full, test_seconds=7.250."
     ]
+
+
+FAILING_SUITE_OUTPUT = (
+    "FAILED tests/test_app.py::test_a - AssertionError: assert 1 == 2\n"
+    "ERROR tests/test_app.py::test_b\n"
+    "=== 1 failed, 1 error in 0.10s ===\n"
+)
+UNNAMED_FAILURE_OUTPUT = "Timeout: the test run was killed\n"
+PASSING_SUITE_OUTPUT = "=== 2 passed in 0.10s ===\n"
+
+
+@pytest.fixture
+def scripted_suite(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None]]:
+    def install(*suite_runs: tuple[int, str]) -> None:
+        remaining = list(suite_runs)
+
+        def runner(args: Any, cwd: str, env: Any) -> subprocess.CompletedProcess[str]:
+            if " ".join(args) != TEST_STEP:
+                return subprocess.CompletedProcess(list(args), 0, stdout="", stderr="")
+            returncode, stdout = remaining.pop(0)
+            return subprocess.CompletedProcess(list(args), returncode, stdout=stdout, stderr="")
+
+        monkeypatch.setattr(consolidated_verification, "_runner", runner)
+
+    forget_test_runs()
+    yield install
+    forget_test_runs()
+
+
+def test_a_failing_full_suite_records_its_failed_tests_without_changing_the_verdict(
+    tmp_path: Path, scripted_suite: Callable[..., None]
+) -> None:
+    scripted_suite((1, FAILING_SUITE_OUTPUT))
+
+    verdict = _verify_consolidated_tree(str(tmp_path))
+
+    assert last_failed_tests() == FailedTests(("tests/test_app.py::test_a", "tests/test_app.py::test_b"), omitted=0)
+    assert verdict == _ConsolidatedTreeVerdict(False, False, TEST_STEP, bounded_output_tail(FAILING_SUITE_OUTPUT))
+
+
+def test_a_failing_full_suite_whose_output_names_no_test_says_so(
+    tmp_path: Path, scripted_suite: Callable[..., None]
+) -> None:
+    scripted_suite((1, UNNAMED_FAILURE_OUTPUT))
+
+    verdict = _verify_consolidated_tree(str(tmp_path))
+
+    recorded = last_failed_tests()
+    assert recorded is not None and recorded.names == ()
+    assert recorded.log_text() == NO_TEST_NAME_FOUND
+    assert recorded.record() == {"names": [], "omitted": 0, "no_test_name_found": True}
+    assert verdict.tests_passed is False
+
+
+def test_a_passing_full_suite_clears_the_names_of_an_earlier_failing_one(
+    tmp_path: Path, scripted_suite: Callable[..., None]
+) -> None:
+    scripted_suite((1, FAILING_SUITE_OUTPUT), (0, PASSING_SUITE_OUTPUT))
+
+    _verify_consolidated_tree(str(tmp_path))
+    verdict = _verify_consolidated_tree(str(tmp_path))
+
+    assert last_failed_tests() is None
+    assert verdict.tests_passed is True
+
+
+def test_a_token_in_a_failed_test_id_of_the_full_suite_is_redacted(
+    tmp_path: Path, scripted_suite: Callable[..., None]
+) -> None:
+    scripted_suite((1, f"FAILED tests/test_app.py::test_token[{SECRET}] - AssertionError\n"))
+
+    _verify_consolidated_tree(str(tmp_path))
+
+    recorded = last_failed_tests()
+    assert recorded is not None and len(recorded.names) == 1
+    assert SECRET not in recorded.names[0] and recorded.names[0].startswith("tests/test_app.py::test_token[")
+
+
+def test_a_lint_failure_leaves_the_recorded_names_as_they_were(
+    tmp_path: Path, scripted_suite: Callable[..., None], recorded_calls: Callable[[dict[str, int]], list[Any]]
+) -> None:
+    earlier = FailedTests(("tests/test_app.py::test_earlier",))
+    record_suite_run(SuiteRun(KIND_LOCAL, "tip", "tip", False, earlier.names))
+    calls = recorded_calls({LINT_STEP: 1})
+
+    verdict = _verify_consolidated_tree(str(tmp_path))
+
+    assert [" ".join(command) for command, _cwd, _env in calls] == [LINT_STEP]
+    assert last_failed_tests() == earlier
+    assert verdict.step == LINT_STEP
+
+
+def test_a_passing_full_suite_of_another_tree_keeps_the_names_of_a_failing_local_run(
+    tmp_path: Path, scripted_suite: Callable[..., None]
+) -> None:
+    local_run = FailedTests(("tests/test_app.py::test_local",))
+    record_suite_run(SuiteRun(KIND_LOCAL, "tip", "tip", False, local_run.names))
+    scripted_suite((0, PASSING_SUITE_OUTPUT))
+
+    verdict = _verify_consolidated_tree(str(tmp_path / "consolidated"))
+
+    assert verdict.tests_passed is True
+    assert last_failed_tests() == local_run
+
+
+PAIR_TEST_FILE = "tests/test_pair.py"
+PAIR_FILES = {
+    "one.py": "OK = True\n",
+    "two.py": "OK = True\n",
+    "red.py": "OK = True\n",
+    PAIR_TEST_FILE: (
+        "import one\nimport two\nimport red\n\n"
+        "def test_one():\n    assert one.OK\n\n"
+        "def test_two():\n    assert two.OK\n\n"
+        "def test_red():\n    assert red.OK\n\n"
+        "def test_not_both():\n    assert one.OK or two.OK\n"
+    ),
+}
+BREAKS_ONE = ("one.py", "OK = False\n")
+BREAKS_TWO = ("two.py", "OK = False\n")
+REPAIRS_RED = ("red.py", "OK = True\n")
+
+
+def _halted_payload(context: FlowContext) -> dict[str, Any]:
+    halted = StageResult(FlowStage.REVIEW, StageStatus.HALTED_FOR_HUMAN, payload={"reason": "review"})
+    _attach_failed_tests(context, FlowStage.REVIEW, halted)
+    return halted.payload
+
+
+@pytest.fixture
+def merged_buildup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Callable[[dict[str, str], dict[str, tuple[str, str]]], tuple[ResolverOutcome, FlowContext]]]:
+    def run(files: dict[str, str], edits: dict[str, tuple[str, str]]) -> tuple[ResolverOutcome, FlowContext]:
+        repo, base_sha = _init_real_repo(tmp_path, monkeypatch, files)
+        specs = [(finding_id, path) for finding_id, (path, _content) in edits.items()]
+        outcome, coordinator = _run_e2e_streaming(repo, base_sha, edits, specs)
+        return outcome, coordinator._cfg.context
+
+    forget_test_runs()
+    yield run
+    forget_test_runs()
+
+
+def test_a_buildup_in_which_every_fix_fails_halts_with_the_names_of_the_consolidated_tree(merged_buildup) -> None:
+    outcome, context = merged_buildup(PAIR_FILES, {"F1": BREAKS_ONE, "F2": BREAKS_TWO})
+
+    payload = _halted_payload(context)
+
+    assert outcome.pushed is False
+    failed = [f"{PAIR_TEST_FILE}::{name}" for name in ("test_one", "test_two", "test_not_both")]
+    assert payload["failed_tests"] == {"names": failed, "omitted": 0}
+    assert any(line.endswith(f"halted: failed tests: {', '.join(failed)}") for line in context.logs)
+
+
+def test_a_buildup_that_lands_a_part_of_the_fixes_leaves_no_names_to_a_later_halt(merged_buildup) -> None:
+    good_fix = ("two.py", "OK = True\nMORE = 1\n")
+
+    outcome, context = merged_buildup(PAIR_FILES, {"F1": BREAKS_ONE, "F2": good_fix})
+
+    assert outcome.pushed is True
+    assert last_failed_tests() == FailedTests((f"{PAIR_TEST_FILE}::test_one",))
+    assert "failed_tests" not in _halted_payload(context)
+
+
+def test_a_failing_base_tree_of_a_buildup_gives_no_names_to_a_later_halt(merged_buildup) -> None:
+    red_base = {**PAIR_FILES, "red.py": "OK = False\n"}
+
+    outcome, context = merged_buildup(red_base, {"F1": BREAKS_ONE, "F2": REPAIRS_RED})
+
+    assert outcome.pushed is True
+    assert last_failed_tests() == FailedTests((f"{PAIR_TEST_FILE}::test_one",))
+    assert "failed_tests" not in _halted_payload(context)

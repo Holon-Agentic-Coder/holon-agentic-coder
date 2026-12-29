@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -184,19 +183,6 @@ def test_digest_changes_with_any_build_input(package_dir: Path, tmp_path: Path, 
     assert after.digest != before.digest
 
 
-def test_installed_layout_gives_the_checkout_digest(package_dir: Path, tmp_path: Path) -> None:
-    checkout = assemble_image_build_context(tmp_path / "checkout-context", package_dir, UNTRACKED)
-    installed_package = tmp_path / "site/sandbox_executor"
-    shutil.copytree(package_dir, installed_package)
-    packaged_inputs = installed_package / "image_build_inputs"
-    for name in ("Dockerfile", "docker-bake.hcl", "entrypoint/role_dispatcher.sh", GUARD_PLUGIN_FILE):
-        (packaged_inputs / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(package_dir.parents[1] / name, packaged_inputs / name)
-    installed = assemble_image_build_context(tmp_path / "installed-context", installed_package, UNTRACKED)
-    assert installed.digest == checkout.digest
-    assert_dispatcher_executable(installed.directory)
-
-
 def test_non_empty_destination_is_refused(package_dir: Path, tmp_path: Path) -> None:
     destination = tmp_path / "context"
     destination.mkdir()
@@ -307,6 +293,37 @@ def test_unlistable_checkout_is_refused_without_copying(package_dir: Path, tmp_p
     assert not (tmp_path / "context").exists()
 
 
+def unanswering_git(failure: Exception):
+    def run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        raise failure
+
+    return run
+
+
+GIT_FAILURES = [subprocess.TimeoutExpired("git", 10), FileNotFoundError("git")]
+
+
+def test_checkout_with_a_corrupt_index_is_refused(tracked_package_dir: Path, tmp_path: Path) -> None:
+    (tracked_package_dir / "local_notes.json").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "tracked/.git/index").write_bytes(b"corrupt")
+    with pytest.raises(ImageContextError, match="index"):
+        assemble_image_build_context(tmp_path / "context", tracked_package_dir)
+    assert not (tmp_path / "context").exists()
+
+
+@pytest.mark.parametrize("failure", GIT_FAILURES, ids=["times out", "is not installed"])
+def test_checkout_needs_an_answer_from_git(tracked_package_dir: Path, tmp_path: Path, failure: Exception) -> None:
+    with pytest.raises(ImageContextError, match="git did not answer"):
+        assemble_image_build_context(tmp_path / "context", tracked_package_dir, unanswering_git(failure))
+    assert not (tmp_path / "context").exists()
+
+
+@pytest.mark.parametrize("run", [None, *map(unanswering_git, GIT_FAILURES)], ids=["real git", "timeout", "no git"])
+def test_sources_outside_a_repository_need_no_git(package_dir: Path, tmp_path: Path, run) -> None:
+    context = assemble_image_build_context(tmp_path / "context", package_dir, run)
+    assert assembled_files(context.directory) == EXPECTED_CONTEXT_FILES
+
+
 @pytest.mark.parametrize(
     "refused_name",
     [
@@ -331,16 +348,3 @@ def test_untracked_bake_file_is_refused(tracked_package_dir: Path, tmp_path: Pat
     checked_git(tracked_package_dir.parents[1], "rm", "-q", "--cached", "docker-bake.hcl")
     with pytest.raises(ImageContextError, match=re.escape("docker-bake.hcl")):
         assemble_image_build_context(tmp_path / "context", tracked_package_dir)
-
-
-def test_installed_package_inside_an_unrelated_repository_is_copied_whole(package_dir: Path, tmp_path: Path) -> None:
-    repository = tmp_path / "unrelated"
-    installed_package = repository / "site/sandbox_executor"
-    shutil.copytree(package_dir, installed_package)
-    shutil.copytree(package_dir.parents[1] / "entrypoint", installed_package / "image_build_inputs/entrypoint")
-    for name in ("Dockerfile", "docker-bake.hcl"):
-        shutil.copyfile(package_dir.parents[1] / name, installed_package / "image_build_inputs" / name)
-    checked_git(tmp_path, "init", "-q", str(repository))
-    checked_git(repository, "add", "site/sandbox_executor/image_build_inputs/Dockerfile")
-    context = assemble_image_build_context(tmp_path / "context", installed_package)
-    assert assembled_files(context.directory) == EXPECTED_CONTEXT_FILES

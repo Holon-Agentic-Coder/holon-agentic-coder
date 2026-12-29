@@ -122,7 +122,7 @@ show uncommitted changes and also changes when no build input did. An image has 
   `org.holon.source-commit` although the commit is known.
 
 In a checkout, the build context holds only files that git tracks, with their current content. Run `git add` for a new
-source file before you build.
+source file before you build. If git cannot list these files, the command stops with an error and builds nothing.
 
 `make build-images` and `build_all_images.sh` do not set the digest label. After either of them, the next `holon setup`
 therefore builds its images once more, mostly from the layer cache.

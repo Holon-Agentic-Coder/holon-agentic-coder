@@ -13,7 +13,6 @@ from sandbox_executor.preflight_image_commit import (
     GIT_TIMEOUT_SECONDS,
     CommandRunner,
     _run_quietly,
-    tracks_engine_dockerfile,
 )
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -32,6 +31,8 @@ SKIPPED_DIRNAMES = frozenset(
 EXECUTABLE_MODE = 0o755
 REGULAR_FILE_MODE = 0o644
 CONTEXT_TEMP_PREFIX = "holon-image-context-"
+GIT_TRACKED_EXIT_CODE = 0
+GIT_UNTRACKED_EXIT_CODE = 1
 
 
 class ImageContextError(RuntimeError):
@@ -82,12 +83,32 @@ def _copied_source_files(root: Path, suffixes: frozenset[str]) -> list[PurePosix
     return sorted(copied, key=str)
 
 
+def _unanswered_by_git(completed: subprocess.CompletedProcess[str] | None, inputs_root: Path) -> ImageContextError:
+    reason = "git did not answer" if completed is None else (completed.stderr or "").strip()
+    return ImageContextError(f"git cannot list the tracked image build inputs in {inputs_root}: {reason}")
+
+
+def _is_inside_repository(directory: Path) -> bool:
+    resolved = directory.resolve()
+    return any((candidate / ".git").exists() for candidate in (resolved, *resolved.parents))
+
+
+def _tracks_build_inputs(run: CommandRunner, inputs_root: Path) -> bool:
+    cmd = ["git", "-C", str(inputs_root), "ls-files", "--error-unmatch", "--", BUILD_FILES[0]]
+    completed = _run_quietly(run, cmd, GIT_TIMEOUT_SECONDS)
+    if completed is not None and completed.returncode in (GIT_TRACKED_EXIT_CODE, GIT_UNTRACKED_EXIT_CODE):
+        return completed.returncode == GIT_TRACKED_EXIT_CODE
+    # why: git exits with the same code for a broken repository and for no repository at all
+    if _is_inside_repository(inputs_root):
+        raise _unanswered_by_git(completed, inputs_root)
+    return False
+
+
 def _tracked_paths(run: CommandRunner, inputs_root: Path, source_dir: PurePosixPath) -> list[PurePosixPath]:
     cmd = ["git", "-C", str(inputs_root), "ls-files", "-z", "--", *BUILD_FILES, str(source_dir), ENTRYPOINT_DIRNAME]
     completed = _run_quietly(run, cmd, GIT_TIMEOUT_SECONDS)
     if completed is None or completed.returncode != 0:
-        reason = "git did not answer" if completed is None else (completed.stderr or "").strip()
-        raise ImageContextError(f"git cannot list the tracked image build inputs in {inputs_root}: {reason}")
+        raise _unanswered_by_git(completed, inputs_root)
     # why: a merge conflict lists one path once per side
     return [PurePosixPath(name) for name in dict.fromkeys(completed.stdout.split("\0")) if name]
 
@@ -133,7 +154,7 @@ def _tracked_inputs(run: CommandRunner, inputs_root: Path, package_dir: Path) ->
 
 def _selected_inputs(run: CommandRunner, inputs_root: Path, package_dir: Path) -> SelectedInputs:
     is_checkout = inputs_root != package_dir / PACKAGED_INPUTS_DIRNAME
-    if is_checkout and tracks_engine_dockerfile(run, inputs_root):
+    if is_checkout and _tracks_build_inputs(run, inputs_root):
         return _tracked_inputs(run, inputs_root, package_dir)
     return SelectedInputs(
         entrypoint_files=_copied_source_files(inputs_root / ENTRYPOINT_DIRNAME, ENTRYPOINT_SUFFIXES),

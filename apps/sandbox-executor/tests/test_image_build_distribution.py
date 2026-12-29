@@ -15,12 +15,17 @@ from sandbox_executor.image_build_commit import IMAGE_BUILD_COMMIT_STAMP, UNKNOW
 from sandbox_executor.image_build_context import assemble_image_build_context
 
 from tests.cli.test_setup_cli import RUNNER, RUNNER_TARGETS, StandInDocker, install_stand_in_docker
+from tests.process_helpers import checked_git
 from tests.test_image_build_context import (
+    EXPECTED_CONTEXT_FILES,
+    GUARD_PLUGIN_FILE,
     REAL_APP_DIR,
     UNTRACKED,
+    assembled_files,
     assert_build_references_resolve,
     assert_dispatcher_executable,
     assert_holds_no_excluded_files,
+    write_fake_package,
 )
 
 BUILD_TIMEOUT_SECONDS = 120
@@ -187,6 +192,34 @@ def plain_wheel(source_copy: Path, tmp_path_factory: pytest.TempPathFactory) -> 
     wheel = _build(source_copy, "build_wheel", tmp_path_factory.mktemp("plain-wheel"))
     assert WHEEL_STAMP not in _wheel_members(wheel)
     return wheel
+
+
+def test_installed_layout_gives_the_checkout_digest(tmp_path: Path) -> None:
+    package_dir = write_fake_package(tmp_path / "checkout")
+    checkout = assemble_image_build_context(tmp_path / "checkout-context", package_dir, UNTRACKED)
+    installed_package = tmp_path / "site/sandbox_executor"
+    shutil.copytree(package_dir, installed_package)
+    packaged_inputs = installed_package / "image_build_inputs"
+    for name in ("Dockerfile", "docker-bake.hcl", "entrypoint/role_dispatcher.sh", GUARD_PLUGIN_FILE):
+        (packaged_inputs / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(package_dir.parents[1] / name, packaged_inputs / name)
+    installed = assemble_image_build_context(tmp_path / "installed-context", installed_package, UNTRACKED)
+    assert installed.digest == checkout.digest
+    assert_dispatcher_executable(installed.directory)
+
+
+def test_installed_package_inside_an_unrelated_repository_is_copied_whole(tmp_path: Path) -> None:
+    package_dir = write_fake_package(tmp_path / "checkout")
+    repository = tmp_path / "unrelated"
+    installed_package = repository / "site/sandbox_executor"
+    shutil.copytree(package_dir, installed_package)
+    shutil.copytree(package_dir.parents[1] / "entrypoint", installed_package / "image_build_inputs/entrypoint")
+    for name in ("Dockerfile", "docker-bake.hcl"):
+        shutil.copyfile(package_dir.parents[1] / name, installed_package / "image_build_inputs" / name)
+    checked_git(tmp_path, "init", "-q", str(repository))
+    checked_git(repository, "add", "site/sandbox_executor/image_build_inputs/Dockerfile")
+    context = assemble_image_build_context(tmp_path / "context", installed_package)
+    assert assembled_files(context.directory) == EXPECTED_CONTEXT_FILES
 
 
 def test_sdist_carries_the_stamp_and_the_build_inputs(git_artifacts: GitArtifacts, head_commit: str) -> None:

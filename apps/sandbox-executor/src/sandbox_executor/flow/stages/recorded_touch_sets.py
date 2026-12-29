@@ -8,6 +8,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs_ledger import _parse_ledger_revision
 from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip, _retried_published_tips
 from sandbox_executor.flow.trusted_widenings import (
+    _read_origin_widened_paths,
     _read_plan_record,
     _record_accepted,
     _record_amended_intent,
@@ -30,6 +31,7 @@ _RECORDED = "recorded"
 _NO_STATE = "no_state"
 _ORIGIN_UNREACHABLE = "origin_unreachable"
 _UNKNOWN_RUN = "unknown-run"
+AMENDMENT_WIDENING_ORIGIN = "amendment"
 _STATE_WRITE_FAILURES = (OSError, ValueError, _TrustedStateLocationError)
 
 
@@ -167,6 +169,21 @@ def _effective_touch_set(recorded: _RecordedTouchSet) -> TouchSet | None:
     if recorded.accepted is None and not recorded.widened:
         return None
     return TouchSet(_effective_entries(recorded))
+
+
+def _without_amendment_only_paths(
+    context: FlowContext, plan_branch: str, widened: TouchSet, kept: Sequence[str]
+) -> TouchSet:
+    repo_dir, plan_id = context.target_worktree, _plan_key(plan_branch)
+    held_otherwise = _read_origin_widened_paths(repo_dir, plan_id, AMENDMENT_WIDENING_ORIGIN, other_origins=True)
+    held = set(_read_origin_widened_paths(repo_dir, plan_id, AMENDMENT_WIDENING_ORIGIN))
+    amendment_only = held.difference(held_otherwise, kept)
+    if not amendment_only:
+        return widened
+    accepted = _recorded_touch_set(context, repo_dir, plan_branch).accepted
+    listed = {entry.path for entry in accepted.entries} if accepted is not None else set()
+    dropped = amendment_only.difference(listed)
+    return TouchSet(tuple(entry for entry in widened.entries if entry.path not in dropped))
 
 
 def _run_identity(context: FlowContext) -> str:

@@ -16,11 +16,17 @@ from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStat
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import IN_PROGRESS, PROGRESS_KEY
+from sandbox_executor.flow.git_refs import _append_ledger_row
 from sandbox_executor.flow.pipeline import PipelineEngine
 from sandbox_executor.flow.stages.parent_takeover import _take_over_child_files
 from sandbox_executor.flow.stages.recorded_touch_sets import _plan_key
 from sandbox_executor.flow.stages.split_amendment import _SPLIT_AMENDMENT_KEY, _decomposition_payload
-from sandbox_executor.flow.stages.touch_set_guard import touch_set_violation
+from sandbox_executor.flow.stages.touch_set_guard import (
+    _advisory_touch_set,
+    _resolve_effective_touch_set,
+    touch_set_violation,
+)
+from sandbox_executor.flow.stages.touch_set_widening import try_preserve_passing_widening
 from sandbox_executor.flow.trusted_widenings import (
     _record_accepted,
     _record_widening,
@@ -31,6 +37,7 @@ from sandbox_executor.flow.whole_tree_ratchets import WHOLE_TREE_RATCHETS_CONFIG
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_MARKER
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
+from sandbox_executor.out_of_touch_set_evidence import OutOfTouchSetRequest, WidenDecision, widened_plan_row
 
 from tests.process_helpers import checked_git, write_json_lines
 
@@ -529,6 +536,59 @@ def test_removal_exclusion_origin_separation_and_legacy_records(env: ScopeWideni
     )
     assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
     assert _plan_key(_PLAN_BRANCH) == _PLAN_ID
+
+
+def _widen_by_passing_execution(env: ScopeWideningEnv, path: str) -> list[str]:
+    ctx = load_checkpoint(str(env.checkpoint)).context
+    ctx.checkpoint_path = str(env.checkpoint)
+    passing = {"test_pass_rate": 1.0, "touch_set_expansion_requested": True}
+    preserved, _widened, _decision = try_preserve_passing_widening(
+        ctx, _resolve_effective_touch_set(ctx), [path], passing, execution_branch=_EXEC_BRANCH
+    )
+    assert preserved
+    rows = read_merged_rows_at_ref(str(env.origin), f"refs/heads/{_PLAN_BRANCH}", "plans.jsonl")
+    newest = max(rows, key=lambda row: row["ledger_revision"])
+    assert newest["ledger_revision"] > 1
+    return [entry["path"] if isinstance(entry, dict) else entry for entry in newest["touch_set"]]
+
+
+def test_removed_file_is_refused_after_an_execution_widening_without_an_accepted_host_record(
+    env: ScopeWideningEnv,
+) -> None:
+    env.state_file().unlink()
+    assert env.run_amend(_base_fields(scope=["src/extra.py"])) == 0
+    # why: the plan lists src/app.py itself, so the entry this amendment adds for it must not take it out of the row
+    assert env.run_amend(_base_fields(scope=["src/extra.py", "src/app.py"])) == 0
+    assert _widen_by_passing_execution(env, "src/dir/mod.py") == ["src/app.py", "src/dir/mod.py"]
+    ctx = load_checkpoint(str(env.checkpoint)).context
+    assert touch_set_violation(ctx, ["src/app.py", "src/extra.py", "src/dir/mod.py"]) == []
+
+    assert env.run_amend(_base_fields(scope=["src/new.py"])) == 0
+    ctx = load_checkpoint(str(env.checkpoint)).context
+    assert touch_set_violation(ctx, ["src/app.py", "src/extra.py", "src/dir/mod.py"]) == ["src/extra.py"]
+
+
+def test_removed_file_stays_refused_when_a_review_widening_follows_an_execution_widening(
+    env: ScopeWideningEnv,
+) -> None:
+    _record_widening(str(env.host), _PLAN_ID, ["src/stray.py"], "review widening", "run-review")
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py", "src/stray.py"])) == 0
+    assert _widen_by_passing_execution(env, "src/dir/mod.py") == ["src/app.py", "src/stray.py", "src/dir/mod.py"]
+    assert env.run_amend(_base_fields(scope=["src/app.py"])) == 0
+
+    ctx = load_checkpoint(str(env.checkpoint)).context
+    plan_rows = read_merged_rows_at_ref(str(env.host), f"refs/remotes/origin/{_PLAN_BRANCH}", "plans.jsonl")
+    correction = widened_plan_row(
+        plan_rows,
+        _advisory_touch_set(ctx),
+        WidenDecision("widen", ("src/late.py",), ""),
+        OutOfTouchSetRequest(("src/late.py",), ("R1-F1",), (("src/late.py", "R1-F1"),), ()),
+        "2026-12-28T00:00:00Z",
+    )
+    assert correction is not None
+    assert _append_ledger_row(ctx, _EXEC_BRANCH, "plans.jsonl", correction, "review: widen touch set") is None
+    admitted = ["src/app.py", "src/stray.py", "src/dir/mod.py", "src/late.py"]
+    assert touch_set_violation(ctx, [*admitted, "src/extra.py"]) == ["src/extra.py"]
 
 
 @pytest.mark.parametrize(

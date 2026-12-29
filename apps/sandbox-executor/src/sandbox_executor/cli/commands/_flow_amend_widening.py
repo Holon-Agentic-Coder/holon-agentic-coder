@@ -21,6 +21,7 @@ from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.in_flight import AdmissionUnavailable, host_git
 from sandbox_executor.flow.in_flight_liveness import fetch_origin
 from sandbox_executor.flow.stages.recorded_touch_sets import (
+    AMENDMENT_WIDENING_ORIGIN,
     _effective_plan_branch,
     _effective_touch_set,
     _plan_key,
@@ -47,8 +48,6 @@ from sandbox_executor.module_budget_guard import (
 from sandbox_executor.touch_set import _GLOB_CHARS, TouchSet, TouchSetEntry, entry_matches
 
 logger = logging.getLogger(__name__)
-
-AMENDMENT_WIDENING_ORIGIN = "amendment"
 
 
 @dataclass(frozen=True)

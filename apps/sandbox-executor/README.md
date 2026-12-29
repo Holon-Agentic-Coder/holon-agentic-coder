@@ -300,7 +300,9 @@ stay in full mode) unless a switch overrides it.
 Unit step rule: when either stage runs targeted tests, the review inspection, the final head check and the terminal gate
 take a head as tested by CI only when the `Run unit tests` step of the `unit (ubuntu-latest)` job ran and passed on that
 head, or on an earlier head that differs from it only in ledger, plan, calibration or execution-notes paths. A head
-whose checks include no such job is not green in any of the three gates.
+whose checks include no such job is not green in any of the three gates. GitHub lists that job only after the
+`unit-shard` jobs it rolls up have ended, so a gate that sees ended shards without it reads the checks again until the
+job registers or the CI registration timeout (`HOLON_CI_REGISTRATION_TIMEOUT`) ends, and judges the head after that.
 
 One kind of flow is exempt from the refusal for a missing unit job: a child flow, which is a flow whose intent names a
 parent intent and whose target branch is a plan branch (`I-.../P-.../_`, nested plan branches included). When no check

@@ -28,6 +28,7 @@ from sandbox_executor.review_accounting import accounting_of
 
 from tests.cli.test_flow_terminal_gate import FakeClock
 from tests.flow.github.test_ci_unit_step import (
+    FULL_SUITE,
     LINT_PASSED,
     _assert_every_gate_goes_on,
     _assert_no_gate_goes_on,
@@ -598,3 +599,98 @@ def test_a_wait_of_zero_seconds_reads_the_checks_once_more_and_never_sleeps(
     assert (is_exempt, written) == (exempt, notes)
     assert reads == [0.0]
     assert clock.slept == []
+
+
+SHARDS = 3
+SHARDS_PASSED = [
+    _unit_check("pass", "SUCCESS", f"unit-shard (ubuntu-latest, shard {shard} of {SHARDS})")
+    for shard in range(1, SHARDS + 1)
+]
+LAST_SHARD_RUNNING = [*SHARDS_PASSED[:-1], {**SHARDS_PASSED[-1], "bucket": "pending", "state": "IN_PROGRESS"}]
+ROLLUP_PENDING = [*SHARDS_PASSED, _unit_check("pending", "QUEUED")]
+ROLLUP_PASSED = [*SHARDS_PASSED, _unit_check("pass", "SUCCESS")]
+ROLLUP_FAILED = [*SHARDS_PASSED, _unit_check("fail", "FAILURE")]
+
+
+@pytest.mark.parametrize(
+    "readings",
+    [
+        pytest.param([SHARDS_PASSED, SHARDS_PASSED, ROLLUP_PENDING, ROLLUP_PASSED], id="first-reading-in-the-gap"),
+        pytest.param([LAST_SHARD_RUNNING, SHARDS_PASSED, ROLLUP_PENDING, ROLLUP_PASSED], id="gap-after-pending-shards"),
+        pytest.param([SHARDS_PASSED, ROLLUP_PASSED], id="roll-up-ends-before-the-next-reading"),
+    ],
+)
+def test_every_gate_waits_for_the_unit_roll_up_that_registers_after_its_shards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, readings: list[list[dict[str, Any]]]
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _serve_check_readings(tmp_path, monkeypatch, readings)
+
+    outcomes = _run_three_gates(repo, head, _flow_context(repo, head), _locally_tested_doubles(pending_budget=60.0))
+
+    _assert_every_gate_goes_on(outcomes)
+
+
+def test_unit_roll_up_that_fails_after_its_shards_passed_is_green_in_no_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _serve_check_readings(tmp_path, monkeypatch, [SHARDS_PASSED, ROLLUP_PENDING, ROLLUP_FAILED])
+
+    outcomes = _run_three_gates(repo, head, _flow_context(repo, head), _locally_tested_doubles(pending_budget=60.0))
+
+    _assert_no_gate_goes_on(outcomes)
+    assert outcomes.inspection.ci_green is False
+    assert outcomes.final_head["state"] == "failed"
+    assert outcomes.terminal.reason == "checks_failed"
+
+
+def test_unit_roll_up_that_never_registers_is_not_measured_after_one_wait_per_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _serve_check_readings(tmp_path, monkeypatch, [SHARDS_PASSED])
+    doubles = _locally_tested_doubles(pending_budget=60.0)
+
+    outcomes = _run_three_gates(repo, head, _flow_context(repo, head), doubles)
+
+    _assert_no_gate_goes_on(outcomes)
+    assert outcomes.inspection.tests_not_measured is True
+    assert outcomes.terminal.reason == "checks_not_measured"
+    assert doubles.clock.slept == POLLS_OF_ONE_WAIT * 3
+
+
+def test_both_full_suite_switches_do_not_wait_for_the_unit_roll_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _serve_check_readings(tmp_path, monkeypatch, [SHARDS_PASSED])
+    doubles = _locally_tested_doubles()
+
+    outcomes = _run_three_gates(repo, head, _flow_context(repo, head, FULL_SUITE), doubles)
+
+    _assert_every_gate_goes_on(outcomes)
+    assert doubles.clock.slept == []
+
+
+@pytest.mark.parametrize("dirty", [False, True], ids=["post-review-gate", "fallback-probe"])
+def test_the_wait_for_the_unit_roll_up_is_not_charged_to_the_review_iteration(tmp_path: Path, dirty: bool) -> None:
+    clock = FakeClock()
+    timer = StageTimer("review", 100.0, clock)
+    inputs = _inputs(
+        {},
+        repo_dir=str(tmp_path),
+        probe_ci=lambda: summarise_ci_checks(ROLLUP_FAILED if clock.slept else SHARDS_PASSED),
+        ci_poll_interval=15.0,
+        clock=clock,
+        sleep=clock.sleep,
+        iteration_timer=timer,
+        is_dirty=dirty,
+    )
+
+    inspection = inspect_ci(inputs, _flow_context(tmp_path, "head"))
+
+    assert inspection.ci_green is False
+    assert clock.slept == POLLS_OF_ONE_WAIT[:1]
+    assert timer.credited_seconds == sum(clock.slept)
+    assert timer.elapsed() == 0.0

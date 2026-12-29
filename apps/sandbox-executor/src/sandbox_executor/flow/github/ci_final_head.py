@@ -53,6 +53,7 @@ from sandbox_executor.flow.github.ci_policy import code_scanning_workflow_for, c
 from sandbox_executor.flow.github.ci_timing_rerun import _retry_timing_noise
 from sandbox_executor.flow.github.ci_unit_step import (
     _await_child_unit_job,
+    _await_unit_rollup,
     _unit_job_required_after_wait,
     _unit_job_rule,
     _UnitJobWait,
@@ -268,6 +269,17 @@ def _default_policy(check: _FinalHeadCheck) -> CiWaitPolicy:
     return CiWaitPolicy(budget, check_timing=check_timing, queued_allowance_seconds=budget)
 
 
+def _pending_settled(
+    check: _FinalHeadCheck, probe: Probe, ci_status: dict[str, Any], policy: CiWaitPolicy
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    if not core_ci_registered(ci_status) or ci_status.get("pending", 0) <= 0:
+        return ci_status, None
+    ci_status, waited = wait_for_pending_ci(
+        check.context, _holding_registered_status(probe, ci_status), ci_status, policy, stop_on_failure=True
+    )
+    return ci_status, waited.as_record()
+
+
 def _settled_status(check: _FinalHeadCheck) -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
     policy = check.seams.policy or _default_policy(check)
     probe, lagged = _select_probe(check)
@@ -277,13 +289,14 @@ def _settled_status(check: _FinalHeadCheck) -> tuple[dict[str, Any], dict[str, A
         probe, ci_status = _lagged_status(check, probe, policy)
     timeout = resolve_ci_registration_timeout(check.seams.registration_timeout)
     unit_job_wait = _UnitJobWait(probe, policy.clock, policy.sleep, timeout, CI_REGISTRATION_POLL_SECONDS)
-    ci_status, exempt = _await_child_unit_job(_unit_job_rule(check.context), ci_status, unit_job_wait)
-    if not core_ci_registered(ci_status) or ci_status.get("pending", 0) <= 0:
-        return ci_status, None, exempt
-    ci_status, waited = wait_for_pending_ci(
-        check.context, _holding_registered_status(probe, ci_status), ci_status, policy, stop_on_failure=True
-    )
-    return ci_status, waited.as_record(), exempt
+    rule = _unit_job_rule(check.context)
+    ci_status, exempt = _await_child_unit_job(rule, ci_status, unit_job_wait)
+    settled, wait_record = _pending_settled(check, probe, ci_status, policy)
+    with_rollup = _await_unit_rollup(rule, settled, unit_job_wait)
+    if with_rollup is settled:
+        return settled, wait_record, exempt
+    settled, rollup_record = _pending_settled(check, probe, with_rollup, policy)
+    return settled, rollup_record or wait_record, exempt
 
 
 def _classify_settled(check: _FinalHeadCheck) -> tuple[dict[str, Any], dict[str, Any]]:

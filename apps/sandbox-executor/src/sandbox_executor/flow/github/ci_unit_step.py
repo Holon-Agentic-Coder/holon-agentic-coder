@@ -8,7 +8,7 @@ from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import parse_gh_json
-from sandbox_executor.flow.github.ci_failure_detail import parse_run_id
+from sandbox_executor.flow.github.ci_failure_detail import _is_shard_of, parse_run_id
 from sandbox_executor.flow.github.ci_final_head_rerun import BOOKKEEPING_PATH_PREFIXES
 from sandbox_executor.flow.github.ci_head_checks import (
     CHECK_RUNS_JQ,
@@ -75,14 +75,13 @@ def _child_head_lacks_unit_job(rule: _UnitJobRule, ci_status: Mapping[str, Any])
     return isinstance(checks, list) and bool(checks) and not _lists_unit_check(ci_status)
 
 
-def _unit_check_registered_within(wait: _UnitJobWait) -> dict[str, Any] | None:
+def _readings_within(wait: _UnitJobWait) -> Iterator[dict[str, Any]]:
     deadline = wait.clock() + wait.timeout_seconds
     while (remaining := deadline - wait.clock()) > 0:
         wait.sleep(max(0.0, min(wait.poll_seconds, remaining)))
         fresh = wait.probe()
-        if fresh is not None and _lists_unit_check(fresh):
-            return fresh
-    return None
+        if fresh is not None:
+            yield fresh
 
 
 def _await_child_unit_job(
@@ -90,7 +89,7 @@ def _await_child_unit_job(
 ) -> tuple[dict[str, Any], bool]:
     if not _child_head_lacks_unit_job(rule, ci_status):
         return ci_status, False
-    registered = _unit_check_registered_within(wait)
+    registered = next((fresh for fresh in _readings_within(wait) if _lists_unit_check(fresh)), None)
     if registered is not None:
         return registered, False
     fresh = wait.probe()
@@ -116,6 +115,28 @@ def _unit_check_in(ci_status: Mapping[str, Any]) -> dict[str, Any] | None:
         if isinstance(check, dict) and str(check.get("name") or "").strip() == _UNIT_JOB_NAME:
             return check
     return None
+
+
+def _unit_rollup_unregistered(rule: _UnitJobRule, ci_status: Mapping[str, Any]) -> bool:
+    if not rule.required or ci_status.get("source") != "github_cli" or _unit_check_in(ci_status) is not None:
+        return False
+    if ci_status.get("failed", 0) > 0 or ci_status.get("pending", 0) > 0:
+        return False
+    checks = ci_status.get("checks") or []
+    return any(isinstance(c, dict) and _is_shard_of(_UNIT_JOB_NAME, str(c.get("name") or "")) for c in checks)
+
+
+def _await_unit_rollup(rule: _UnitJobRule, ci_status: dict[str, Any], wait: _UnitJobWait) -> dict[str, Any]:
+    # why: GitHub lists the roll-up job only after its last shard has ended, so ended shards alone are no settled head
+    if not _unit_rollup_unregistered(rule, ci_status):
+        return ci_status
+    for fresh in _readings_within(wait):
+        if fresh.get("source") != "github_cli":
+            continue
+        ci_status = fresh
+        if _unit_check_in(fresh) is not None or fresh.get("failed", 0) > 0:
+            break
+    return ci_status
 
 
 def _gh_view(github: Any, argv: list[str], repo_dir: str) -> Any:

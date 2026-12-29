@@ -10,10 +10,12 @@ from sandbox_executor.flow.github.ci import _ci_green, resolve_ci_registration_t
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, parse_run_id
 from sandbox_executor.flow.github.ci_unit_step import (
     _await_child_unit_job,
+    _await_unit_rollup,
     _child_head_lacks_unit_job,
     _lists_unit_check,
     _unit_job_required_after_wait,
     _unit_job_rule,
+    _unit_rollup_unregistered,
     _UnitJobWait,
     _verify_unit_test_step,
 )
@@ -182,21 +184,34 @@ def _require_unit_job(ci_status: dict[str, Any], context: FlowContext, local_unm
     return unmeasured_beside_checks or _unit_job_required_after_wait(_unit_job_rule(context), ci_status, exempt)
 
 
-def _after_child_unit_job_wait(
-    inputs: CiInspectionInputs, context: FlowContext, ci_status: dict[str, Any]
-) -> tuple[dict[str, Any], bool]:
-    rule = _unit_job_rule(context)
-    if not _child_head_lacks_unit_job(rule, ci_status):
-        return ci_status, False
-    wait = _UnitJobWait(
+def _unit_job_wait(inputs: CiInspectionInputs) -> _UnitJobWait:
+    return _UnitJobWait(
         probe=inputs.probe_ci,
         clock=inputs.clock,
         sleep=inputs.sleep,
         timeout_seconds=resolve_ci_registration_timeout(inputs.ci_registration_timeout),
         poll_seconds=inputs.ci_poll_interval,
     )
+
+
+def _after_child_unit_job_wait(
+    inputs: CiInspectionInputs, context: FlowContext, ci_status: dict[str, Any]
+) -> tuple[dict[str, Any], bool]:
+    rule = _unit_job_rule(context)
+    if not _child_head_lacks_unit_job(rule, ci_status):
+        return ci_status, False
     with _excluded_iteration_ci_wait(inputs.iteration_timer, inputs.clock):
-        return _await_child_unit_job(rule, ci_status, wait)
+        return _await_child_unit_job(rule, ci_status, _unit_job_wait(inputs))
+
+
+def _after_unit_rollup_wait(
+    inputs: CiInspectionInputs, context: FlowContext, ci_status: dict[str, Any]
+) -> dict[str, Any]:
+    rule = _unit_job_rule(context)
+    if not _unit_rollup_unregistered(rule, ci_status):
+        return ci_status
+    with _excluded_iteration_ci_wait(inputs.iteration_timer, inputs.clock):
+        return _await_unit_rollup(rule, ci_status, _unit_job_wait(inputs))
 
 
 def _post_review_gate(
@@ -239,13 +254,24 @@ def _settled_ci_status(
         ci_status = initial_status
     ci_status, exempt = _after_child_unit_job_wait(inputs, context, ci_status)
     spent = False if reset_ci_wait else bool(inputs.ci_wait)
+    settled, waited = _settle_and_credit(inputs, context, ci_status, spent)
+    with_rollup = _after_unit_rollup_wait(inputs, context, settled)
+    if with_rollup is settled:
+        return settled, waited, exempt
+    settled, rollup_waited = _settle_and_credit(inputs, context, with_rollup, spent)
+    return settled, rollup_waited or waited, exempt
+
+
+def _settle_and_credit(
+    inputs: CiInspectionInputs, context: FlowContext, ci_status: dict[str, Any], spent: bool
+) -> tuple[dict[str, Any], CiWaitResult | None]:
     ci_status, waited = settle_pending_ci(context, inputs.probe_ci, ci_status, inputs.ci_policy, spent)
     if waited is not None:
         _record_ci_wait_timing(context, waited)
     if inputs.iteration_timer is not None:
         # why: the CI wait has its own budget, so it is not charged to the iteration
         inputs.iteration_timer.credit(waited.waited_seconds if waited else 0.0)
-    return ci_status, waited, exempt
+    return ci_status, waited
 
 
 def _prior_ci_wait_seconds(context: FlowContext) -> float:
@@ -297,6 +323,7 @@ def _fallback_probe(inputs: CiInspectionInputs, context: FlowContext) -> CiInspe
     blocked = inputs.infra_failed or inputs.missing_ref
     if not (blocked or inputs.effective_dry_run or inputs.defer_ci_settle):
         ci_status, exempt = _after_child_unit_job_wait(inputs, context, ci_status)
+        ci_status = _after_unit_rollup_wait(inputs, context, ci_status)
     tests_failed, unmeasured, local_unmeasured = _probe_test_evidence(
         inputs,
         ci_status,

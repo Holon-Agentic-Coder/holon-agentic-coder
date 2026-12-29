@@ -10,6 +10,7 @@ from typing import Any, Literal
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.acceptance_gate import _acceptance_criteria_of
 from sandbox_executor.flow.review.background_code_state import same_code_state
+from sandbox_executor.flow.review.background_stage_lifetime import stage_measurement
 from sandbox_executor.flow.review.background_verdict import _PASSED_WITH_FLAKY
 from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_REVIEW_LOCAL, TEST_SOURCE_STAGE_3
 from sandbox_executor.flow.review.local_test_excerpt import _LOCAL_TEST_EXCERPT_KEY
@@ -41,11 +42,11 @@ def _status_states_a_failure(ci_green: bool | None, ci_status: Mapping[str, Any]
     return any(check.get("name") == _LOCAL_TESTS_CHECK and check.get("bucket") == "fail" for check in checks)
 
 
-def _evidence_states_a_failure(source: str, ci_status: Mapping[str, Any], stage_3_exit_code: int) -> bool:
+def _evidence_states_a_failure(source: str, ci_status: Mapping[str, Any], judged_failed: bool) -> bool:
     # why: the other sources take the head as passed, and counts they carry belong to an earlier local run.
     if source not in _MEASURED_SOURCES or ci_status.get("pre_existing_test_failures"):
         return False
-    if source == TEST_SOURCE_STAGE_3 and stage_3_exit_code != 0:
+    if judged_failed:
         return True
     counts = ci_status.get("test_counts")
     failures = isinstance(counts, Mapping) and bool(counts.get("failed") or counts.get("errored"))
@@ -54,14 +55,12 @@ def _evidence_states_a_failure(source: str, ci_status: Mapping[str, Any], stage_
 
 
 def recorded_test_run(
-    head: str, ci_green: bool | None, ci_status: Mapping[str, Any], stage_3_exit_code: int = 0
+    head: str, ci_green: bool | None, ci_status: Mapping[str, Any], judged_failed: bool = False
 ) -> RecordedTestRun:
     source = str(ci_status.get("test_source") or "")
     if not source or not head or ci_status.get("test_head_sha") != head:
         return RecordedTestRun("unmeasured", source, head)
-    if _status_states_a_failure(ci_green, ci_status) or _evidence_states_a_failure(
-        source, ci_status, stage_3_exit_code
-    ):
+    if _status_states_a_failure(ci_green, ci_status) or _evidence_states_a_failure(source, ci_status, judged_failed):
         return RecordedTestRun("failed", source, head)
     return RecordedTestRun("passed" if ci_green is True else "unmeasured", source, head)
 
@@ -128,9 +127,24 @@ def recorded_run_location(context: FlowContext, head: str, ci_status: Mapping[st
     return listed or of_this_run
 
 
-def _stage_3_exit_code(context: FlowContext) -> int:
+def _stage_3_failed(context: FlowContext) -> bool:
     execute = context.stage_results.get("execute")
-    return _effective_exit_code(execute.payload) if execute and execute.payload else 0
+    return bool(execute and execute.payload) and _effective_exit_code(execute.payload) != 0
+
+
+def _background_run_failed(context: FlowContext, head: str) -> bool:
+    background = stage_measurement(context)
+    if background is None or not background.measures(head):
+        return False
+    result = background.finished_result()
+    return result is not None and not result.passed
+
+
+def _judged_failed(context: FlowContext, head: str, source: str) -> bool:
+    if source == TEST_SOURCE_STAGE_3:
+        return _stage_3_failed(context)
+    # why: the test gate fails a background run that did not finish, and such a run leaves no counts and no output.
+    return source == TEST_SOURCE_REVIEW_LOCAL and _background_run_failed(context, head)
 
 
 def recorded_test_blockers(
@@ -138,7 +152,8 @@ def recorded_test_blockers(
 ) -> tuple[str, ...]:
     if not _acceptance_criteria_of(context):
         return ()
-    run = recorded_test_run(head, ci_green, ci_status, _stage_3_exit_code(context))
+    judged_failed = _judged_failed(context, head, str(ci_status.get("test_source") or ""))
+    run = recorded_test_run(head, ci_green, ci_status, judged_failed)
     if run.state != "failed":
         return ()
     failed = f"recorded test run of {head[:9]} failed ({run.test_source})"

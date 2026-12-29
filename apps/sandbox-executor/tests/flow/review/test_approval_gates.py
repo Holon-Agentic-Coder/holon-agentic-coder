@@ -10,6 +10,7 @@ from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.ci_policy import local_tests_ci_status, summarise_ci_checks
+from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import approval_gates, local_tests, records
 from sandbox_executor.flow.review.approval_coverage import CHANGED, SAME_FINGERPRINT, ApprovalCoverage
 from sandbox_executor.flow.review.approval_gates import (
@@ -33,6 +34,8 @@ from sandbox_executor.flow.review.approval_gates import (
     record_pipeline_gate,
     reusable_approved_reviewers,
 )
+from sandbox_executor.flow.review.background_stage_lifetime import STAGE_MEASUREMENT_ATTR
+from sandbox_executor.flow.review.background_test_measurement import BackgroundTestMeasurement
 from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
 from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
@@ -47,6 +50,7 @@ from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerVerdict
 
 from tests.flow.helpers import DEFERRED_EXECUTION_BRANCH, _append_jsonl, _git, unreduced_agent_context
 from tests.flow.review.test_skip_redundant_review_tests import _inputs
+from tests.flow.test_background_test_measurement import SUITE
 from tests.review_fakes import clean_reviewer, objecting_reviewer
 
 HEAD = "a" * 40
@@ -464,6 +468,33 @@ def test_the_recorded_run_decides_on_a_conflicting_head_with_a_pending_check(tmp
 
     blocker = f"{EXECUTIONS_LEDGER_REL}:1: recorded test run of {HEAD[:9]} failed (stage_3)"
     assert (ci.ci_green, ci.tests_failed) == (False, blocks)
+    assert _gate_blockers(ctx) == ([blocker] if blocks else [])
+    assert diff_gate_of(ctx).approved is not blocks
+
+
+UNFINISHED_RUN = TestMeasurement(None, None, None, None, 1, "the background test measurement did not finish", "")
+GREEN_RUN = TestMeasurement(1.0, 10, 0, 0, 0, None, "")
+
+
+@pytest.mark.parametrize("is_dirty", [False, True], ids=["mergeable", "conflicting"])
+@pytest.mark.parametrize(("measurement", "blocks"), [(UNFINISHED_RUN, True), (GREEN_RUN, False)], ids=["red", "green"])
+def test_a_resumed_background_run_decides_beside_a_pending_check(tmp_path, monkeypatch, is_dirty, measurement, blocks):
+    ctx = asked_context(tmp_path, background_test_measurement=True)
+    row = {**RED_STAGE_3_ROW, **measurement_fields(measurement), "test_measurement": "background", "head_sha": HEAD}
+    _append_jsonl(tmp_path / EXECUTIONS_LEDGER_REL, row)
+    suite = SUITE(lambda *_a, **_k: pytest.fail("a suite started"))
+    background = BackgroundTestMeasurement(HEAD, suite, str(tmp_path))
+    background.adopt(suite.recorded(row))
+    setattr(ctx, STAGE_MEASUREMENT_ATTR, background)
+    monkeypatch.setattr("sandbox_executor.flow.review.background_stage_lifetime.git_head", lambda _repo: HEAD)
+    gate = _recorded_run_gate(ctx, monkeypatch)
+    probed = {"test_gate": gate, "is_dirty": is_dirty, "ci_policy": CiWaitPolicy(0.0)}
+    ci = inspect_ci(_inputs(summarise_ci_checks([PENDING_CHECK]), **probed), ctx)
+    _record_gates(ctx, _three_clean(), ci_green=ci.ci_green, ci_status=ci.ci_status)
+
+    blocker = f"{EXECUTIONS_LEDGER_REL}:1: recorded test run of {HEAD[:9]} failed (review_local)"
+    assert (ci.tests_failed, ci.ci_status["test_source"]) == (blocks, "review_local")
+    assert "local_test_excerpt" not in ci.ci_status
     assert _gate_blockers(ctx) == ([blocker] if blocks else [])
     assert diff_gate_of(ctx).approved is not blocks
 

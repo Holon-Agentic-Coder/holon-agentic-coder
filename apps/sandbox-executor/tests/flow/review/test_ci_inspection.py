@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.budgets import StageTimer
 from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
@@ -427,6 +428,45 @@ def test_unit_job_that_registers_only_at_the_last_read_of_the_wait_is_still_judg
 
     _assert_no_gate_goes_on(outcomes)
     assert _exemption_notes(context) == 0
+
+
+@pytest.mark.parametrize("dirty", [False, True], ids=["post-review-gate", "fallback-probe"])
+@pytest.mark.parametrize(
+    ("last_reading", "slept"),
+    [
+        pytest.param([LINT_PASSED], POLLS_OF_ONE_WAIT, id="no-unit-job"),
+        pytest.param([LINT_PASSED, _unit_check("fail", "FAILURE")], POLLS_OF_ONE_WAIT[:1], id="unit-job-registered"),
+    ],
+)
+def test_the_wait_for_a_child_unit_job_is_not_charged_to_the_review_iteration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, last_reading: list[dict[str, Any]], slept: list[float], dirty: bool
+) -> None:
+    monkeypatch.setenv(CI_REGISTRATION_TIMEOUT_ENV_VAR, str(UNIT_JOB_WAIT_SECONDS))
+    clock = FakeClock()
+    timer = StageTimer("review", 100.0, clock)
+    time_left_at_reads: list[float | None] = []
+
+    def read_checks() -> dict[str, Any]:
+        time_left_at_reads.append(timer.remaining())
+        return summarise_ci_checks(last_reading if clock.slept else [LINT_PASSED])
+
+    inputs = _inputs(
+        {},
+        repo_dir=str(tmp_path),
+        probe_ci=read_checks,
+        ci_poll_interval=15.0,
+        clock=clock,
+        sleep=clock.sleep,
+        iteration_timer=timer,
+        is_dirty=dirty,
+    )
+
+    inspect_ci(inputs, _flow_of_intent(tmp_path, "child-head", CHILD_INTENT))
+
+    assert clock.slept == slept
+    assert timer.credited_seconds == sum(slept)
+    assert timer.elapsed() == 0.0
+    assert set(time_left_at_reads) == {100.0}
 
 
 def test_child_flow_with_an_empty_or_unmeasured_local_selection_still_halts_the_review_inspection(

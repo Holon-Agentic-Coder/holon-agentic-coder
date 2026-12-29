@@ -246,7 +246,7 @@ def _judge_targeted_collection(
             _append_record(record, COLLECT_ONLY, files=files, count=len(files))
         return
     total = len(_suite_test_files(config, tree))
-    wide = total >= 2 and (len(files) >= total or len(files) / total >= _TARGETED_SUITE_RATIO)
+    wide = total > 0 and len(files) / total >= _TARGETED_SUITE_RATIO
     if wide and not _wide_targeted_run_allowed(config, files, tree, command):
         if record is not None:
             _append_record(record, REFUSED, files=files, count=len(files), total=total, command=command)

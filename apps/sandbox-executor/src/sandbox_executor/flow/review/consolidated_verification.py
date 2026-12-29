@@ -32,7 +32,9 @@ _TEMPLATE_SUFFIX = ".template"
 _README_STEM = "readme"
 _MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
 _README_SUFFIXES = _MARKDOWN_SUFFIXES | {"", ".rst", ".txt"}
-_DOCUMENTATION_TREE_SUFFIXES = _MARKDOWN_SUFFIXES | {".rst", ".png", ".jpg", ".jpeg", ".gif", ".svg"}
+_CODE_LIKE_SUFFIXES = frozenset(
+    {".py", ".pyi", ".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".conf", ".j2", ".jinja", ".jinja2", ".tmpl"}
+)
 _FULL_MODE = _TEST_MODES[1]
 _LOCK_FILE = "uv.lock"
 _FROZEN_ENV_NAME = "UV_FROZEN"
@@ -139,12 +141,13 @@ def _is_documentation(path: str) -> bool:
     if _CONFIGURATION_DIRECTORY in pure.parts or _TEMPLATE_SUFFIX in suffixes:
         return False
     suffix = pure.suffix.lower()
-    if pure.stem.lower() == _README_STEM:
-        return suffix in _README_SUFFIXES
-    if suffix in _MARKDOWN_SUFFIXES:
+    if suffix in _CODE_LIKE_SUFFIXES:
+        return False
+    # why: only the root docs/ tree holds documentation of any kind; a nested docs directory may be an application.
+    in_documentation_tree = len(pure.parts) > 1 and pure.parts[0] == _DOCUMENTATION_DIRECTORY
+    if in_documentation_tree or suffix in _MARKDOWN_SUFFIXES:
         return True
-    # why: only the listed suffixes count below docs/, so a script or a configuration file there stays code.
-    return _DOCUMENTATION_DIRECTORY in pure.parts[:-1] and suffix in _DOCUMENTATION_TREE_SUFFIXES
+    return pure.stem.lower() == _README_STEM and suffix in _README_SUFFIXES
 
 
 def _unmeasured_fix_refusal(worktree: str) -> str:

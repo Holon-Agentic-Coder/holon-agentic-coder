@@ -131,6 +131,13 @@ def _jobs_payload(step_conclusion: str) -> str:
     )
 
 
+def _head_run_routes(checks: list[dict[str, Any]], step_conclusion: str) -> dict[str, Any]:
+    return {
+        "pr_checks": {"code": 0, "out": json.dumps(checks)},
+        "run_view": {"9001": {"code": 0, "out": _jobs_payload(step_conclusion)}},
+    }
+
+
 def _commit_check_runs_line(sha: str, run_url: str, conclusion: str = "success", suite_id: int = 1) -> str:
     return json.dumps(
         {
@@ -310,14 +317,7 @@ def test_every_check_skipped_is_not_passed_and_halts_all_gates(tmp_path: Path, m
 def test_unit_job_with_passing_unit_step_passes_all_gates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, _first, head = _init_repo(tmp_path, "plans/report.md")
     checks = [{"name": _UNIT_JOB_NAME, "bucket": "pass", "state": "SUCCESS", "link": RUN_URL_HEAD}]
-    _install_fake_gh(
-        tmp_path,
-        monkeypatch,
-        {
-            "pr_checks": {"code": 0, "out": json.dumps(checks)},
-            "run_view": {"9001": {"code": 0, "out": _jobs_payload("success")}},
-        },
-    )
+    _install_fake_gh(tmp_path, monkeypatch, _head_run_routes(checks, "success"))
     adapter = GitHubAdapter(str(repo))
 
     inspection = _run_review_inspection(repo, head, adapter)
@@ -337,14 +337,7 @@ def test_skipped_unit_step_without_earlier_passing_head_is_not_measured(
 ) -> None:
     repo, _first, head = _init_repo(tmp_path, "plans/report.md")
     checks = [{"name": _UNIT_JOB_NAME, "bucket": "pass", "state": "SUCCESS", "link": RUN_URL_HEAD}]
-    _install_fake_gh(
-        tmp_path,
-        monkeypatch,
-        {
-            "pr_checks": {"code": 0, "out": json.dumps(checks)},
-            "run_view": {"9001": {"code": 0, "out": _jobs_payload("skipped")}},
-        },
-    )
+    _install_fake_gh(tmp_path, monkeypatch, _head_run_routes(checks, "skipped"))
     adapter = GitHubAdapter(str(repo))
 
     inspection = _run_review_inspection(repo, head, adapter)
@@ -629,14 +622,7 @@ def test_targeted_flow_without_a_passed_unit_step_goes_on_in_no_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checks: list[dict[str, Any]]
 ) -> None:
     repo, _first, head = _init_repo(tmp_path, "src/other.py")
-    _install_fake_gh(
-        tmp_path,
-        monkeypatch,
-        {
-            "pr_checks": {"code": 0, "out": json.dumps(checks)},
-            "run_view": {"9001": {"code": 0, "out": _jobs_payload("success")}},
-        },
-    )
+    _install_fake_gh(tmp_path, monkeypatch, _head_run_routes(checks, "success"))
 
     outcomes = _run_three_gates(repo, head, _flow_context(repo, head), _GateDoubles(test_gate=_PassedLocalTestGate()))
 
@@ -802,14 +788,7 @@ def test_failed_local_run_beside_unread_pull_request_checks_stays_a_failure(
 def test_both_full_suite_switches_look_up_no_job_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, _first, head = _init_repo(tmp_path, "src/other.py")
     unit_job_passed = [LINT_PASSED, _unit_check("pass", "SUCCESS")]
-    _install_fake_gh(
-        tmp_path,
-        monkeypatch,
-        {
-            "pr_checks": {"code": 0, "out": json.dumps(unit_job_passed)},
-            "run_view": {"9001": {"code": 0, "out": _jobs_payload("skipped")}},
-        },
-    )
+    _install_fake_gh(tmp_path, monkeypatch, _head_run_routes(unit_job_passed, "skipped"))
     doubles = _GateDoubles(test_gate=_PassedLocalTestGate())
 
     full_suite = _run_three_gates(repo, head, _flow_context(repo, head, FULL_SUITE), doubles)
@@ -869,6 +848,14 @@ def faked_pull_request_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(acceptance_mod, "recorded_verdicts", recording_judge(judged))
 
 
+class _HeadWithoutCheckRunsFakeGh(HeadFakeGh):
+    def __call__(self, cmd: list[str], **kwargs: Any) -> SimpleNamespace:
+        if cmd[1:4] == ["api", "--paginate", f"repos/{{owner}}/{{repo}}/commits/{self.head_sha}/check-runs"]:
+            self.calls.append(list(cmd))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return super().__call__(cmd, **kwargs)
+
+
 @pytest.mark.usefixtures("faked_pull_request_host")
 @pytest.mark.parametrize(
     ("targeted", "draft", "expected"),
@@ -886,7 +873,7 @@ def test_apply_terminal_gate_takes_the_unit_job_rule_from_the_test_mode_of_the_f
 ) -> None:
     context = _make_context(tmp_path)
     context.targeted_execute_tests, context.targeted_review_tests = targeted
-    gh = HeadFakeGh("abc1234")
+    gh = _HeadWithoutCheckRunsFakeGh("abc1234")
     gh.is_draft = draft
 
     exit_code, state = _apply_gate(monkeypatch, tmp_path, gh, context)

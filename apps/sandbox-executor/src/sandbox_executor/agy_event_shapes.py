@@ -4,13 +4,14 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from sandbox_executor.agy_tool_arguments import call_commands
+from sandbox_executor.agy_tool_arguments import FILE_KEYS, argument_mappings, call_commands
 from sandbox_executor.redaction import redact_command_args
 
 MASKED_KEY = "<masked>"
 MAX_EVENT_KINDS = 32
 MAX_SHAPE_DEPTH = 6
 MAX_SAMPLE_KEYS = 64
+_FILE_COLLECTIONS = ("files", "paths", "changes")
 _PLAIN_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 
@@ -98,6 +99,30 @@ def collect_agy_event_shapes(events: Sequence[Any]) -> list[dict[str, Any]]:
             }
         )
     return samples
+
+
+def _mapping_files(mapping: Mapping[str, Any]) -> list[str]:
+    found = [val for key in FILE_KEYS if isinstance(val := mapping.get(key), str) and val.strip()]
+    for key in _FILE_COLLECTIONS:
+        raw_items = mapping.get(key)
+        if isinstance(raw_items, (str, Mapping)):
+            items: Sequence[Any] = (raw_items,)
+        elif isinstance(raw_items, Sequence) and not isinstance(raw_items, (bytes, bytearray)):
+            items = raw_items
+        else:
+            items = ()
+        for item in items:
+            if isinstance(item, str) and item.strip():
+                found.append(item)
+            elif isinstance(item, Mapping):
+                found.extend(val for fk in FILE_KEYS if isinstance(val := item.get(fk), str) and val.strip())
+    return found
+
+
+def extract_tool_files(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> list[str]:
+    sources = (*argument_mappings(raw), extra) if extra else argument_mappings(raw)
+    found = [path for mapping in sources for path in _mapping_files(mapping)]
+    return list(dict.fromkeys(found))
 
 
 def agy_step_key(step: Mapping[str, Any], fallback: int) -> str:

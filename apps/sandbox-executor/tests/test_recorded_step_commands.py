@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor import agy_tool_arguments
 from sandbox_executor.flow_observability import (
     NOT_MEASURED,
     build_turn_record,
@@ -85,6 +86,32 @@ def test_an_assigned_value_of_a_list_word_is_masked_whole(name: str, rest: str) 
 
 
 @pytest.mark.parametrize(
+    "start",
+    [
+        "--env=DB_PASSWORD=",
+        "--build-arg=API_KEY=",
+        "--set=db.password=",
+        "--set=image.tag=1,db.password=",
+        "--from-literal=password=",
+        '--env="DB_PASSWORD=',
+    ],
+)
+@pytest.mark.parametrize("rest", [" {value}", ",{value}", "&{value}", "=a {value}"])
+def test_an_assigned_value_behind_an_option_is_masked_whole(start: str, rest: str) -> None:
+    value = _random_text("assigned value behind an option")
+    word = f"{start}{value}{rest.replace('{value}', value)}"
+    assert _commands(_codex_run(command=["docker", word, "ls"])) == [[f"docker '{start}{REDACTION_MARKER}' ls"]]
+
+
+def test_a_flag_in_a_setting_of_a_list_leaves_the_test_file_after_its_value() -> None:
+    value = _random_text("flag value in a setting")
+    event = _codex_run(command=["env", f"PYTEST_ADDOPTS=--token={value} tests/test_app.py", "uv", "run", "pytest"])
+    setting = f"PYTEST_ADDOPTS=--token={REDACTION_MARKER} tests/test_app.py"
+    assert _commands(event) == [[f"env '{setting}' uv run pytest"]]
+    assert scoped_refusal(event) is None
+
+
+@pytest.mark.parametrize(
     "shell", [["bash", "-lc"], ["env", "A=1", "sh", "-c"], ["bash", "-o", "pipefail", "-c"], ["eval"]]
 )
 def test_an_assigned_value_in_a_script_hides_no_run_after_it(shell: list[str]) -> None:
@@ -92,6 +119,18 @@ def test_an_assigned_value_in_a_script_hides_no_run_after_it(shell: list[str]) -
     assert _commands(event) == [[shlex.join([*shell, f"DB_PASSWORD={REDACTION_MARKER} {FULL_SUITE}"])]]
     reason = scoped_refusal(event)
     assert reason is not None and reason.startswith(f"{REFUSAL}: ")
+
+
+@pytest.mark.parametrize("words", [["{script}", "--x"], ["A=1", "{script}"], ["ls;", "{script}", ";", "ls"]])
+def test_every_word_after_eval_is_script(words: list[str]) -> None:
+    script = f"DB_PASSWORD={{}} {FULL_SUITE}"
+    spelled = [
+        ["eval", *(word.replace("{script}", script.format(value)) for word in words)]
+        for value in (_random_text("assigned for eval"), REDACTION_MARKER)
+    ]
+    event = _codex_run(command=spelled[0])
+    assert _commands(event) == [[shlex.join(spelled[1])]]
+    assert scoped_refusal(event) is not None
 
 
 @RUNNERS
@@ -317,6 +356,52 @@ def test_a_colon_key_of_a_setting_in_a_script_claims_no_test_program(
     event = _codex_run(command=["bash", "-lc", script] if listed else script)
     assert _commands(event) == [[shlex.join(["bash", "-lc", script]) if listed else script]]
     assert (scoped_refusal(event) is not None) is refused
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "echo 'a\nb'; {}",
+        'git commit -m "fix\n\nit\'s done"; {}',
+        "cat <<'EOF'\nit's text\nEOF\n{}",
+        "bash -c '{}'",
+        "ls\nbash -c 'ls\n{}'",
+        "eval '{}'",
+    ],
+)
+@pytest.mark.parametrize(("run", "refused"), [(FULL_SUITE, True), ("make test", True), (TARGETED, False)])
+def test_a_colon_key_claims_no_test_program_behind_or_inside_a_quote(
+    shape: str, run: str, refused: bool, listed: bool
+) -> None:
+    script = shape.format(f"X=auth: {run}")
+    event = _codex_run(command=["bash", "-lc", script] if listed else script)
+    assert _commands(event) == [[shlex.join(["bash", "-lc", script]) if listed else script]]
+    assert (scoped_refusal(event) is not None) is refused
+
+
+@pytest.mark.parametrize("shape", ["echo 'a\nb'; {}", "bash -c '{}'"])
+def test_a_value_after_a_colon_key_behind_or_inside_a_quote_is_masked(shape: str) -> None:
+    script = shape.format(f"make lint X=password: test{_random_text('value beside a quote')}")
+    masked = shape.format(f"make lint X=password: {REDACTION_MARKER}")
+    assert _commands(_codex_run(command=script)) == [[masked]]
+
+
+@pytest.mark.parametrize("line", ["pytest --token tests/test_a{}.py", f"X=auth: {FULL_SUITE} {{}}"])
+def test_the_scoped_check_reads_a_text_full_of_keys_only_a_few_times(
+    line: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read: list[int] = []
+    reading = agy_tool_arguments.scoped_reading
+
+    def counted(command: str) -> tuple[str | None, list[bool], list[str | bool]]:
+        read.append(len(command))
+        return reading(command)
+
+    monkeypatch.setattr(agy_tool_arguments, "scoped_reading", counted)
+    script = "\n".join(line.format(number) for number in range(200))
+    assert len(_commands(_codex_run(command=script))) == 1
+    assert 0 < sum(read) < 40 * len(script)
 
 
 @pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
@@ -722,6 +807,34 @@ def test_a_here_document_in_a_list_script_hides_no_suite_run(run: Runner, shell:
         assert reason is not None and reason.startswith(f"{REFUSAL}: ") and "more)" not in reason
     for script in (f"{TARGETED}\n{document}", f"cat {opening}\n{FULL_SUITE}\nEOF\n{TARGETED}"):
         assert scoped_refusal(run(command=[*shell, script])) is None
+
+
+@pytest.mark.parametrize(
+    ("script", "refused"),
+    [
+        (f"{FULL_SUITE}\n{{document}}\nmake lint", True),
+        (f"bash -c '{{document}}\n{FULL_SUITE}'", True),
+        (f"bash -c '{FULL_SUITE}; {{document}}'", True),
+        (f"{FULL_SUITE}; bash -c '{{document}}'", True),
+        (f"{FULL_SUITE}; sh -c task; {{document}}", True),
+        (f"env A=1 sh -c '{{document}}\n{FULL_SUITE}'", True),
+        (f"bash -c 'cat <<X\nit is\nX\nsh -c \"{{document}}\n{FULL_SUITE}\"'", True),
+        (f"bash -c '{{document}}\n{TARGETED}'", False),
+        (f"cat <<X\nbash -c '{FULL_SUITE}'\nX\nbash -c '{{document}}'", False),
+        (f"git commit -m 'fix; {FULL_SUITE}'; bash -c '{{document}}'", False),
+    ],
+)
+def test_a_here_document_in_a_script_neither_hides_nor_repeats_a_run_beside_it(script: str, refused: bool) -> None:
+    document = "cat <<EOF\nhi\nEOF"
+    reason = scoped_refusal(_codex_run(command=["bash", "-lc", script.replace("{document}", document)]))
+    assert (reason is not None) is refused
+    assert reason is None or (reason.startswith(f"{REFUSAL}: ") and "more)" not in reason)
+
+
+def test_two_suite_runs_in_one_recorded_script_are_reported_as_one_command() -> None:
+    script = f"{FULL_SUITE}\ncat <<EOF\nhi\nEOF\n{FULL_SUITE}"
+    reason = scoped_refusal(_codex_run(command=["bash", "-lc", script]))
+    assert reason is not None and "more)" not in reason
 
 
 def test_a_script_flag_of_a_later_command_in_a_text_is_no_script() -> None:

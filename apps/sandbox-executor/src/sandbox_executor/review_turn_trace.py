@@ -4,6 +4,7 @@ import contextlib
 import itertools
 import json
 import logging
+import re
 import shlex
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields
@@ -11,9 +12,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.agy_tool_arguments import call_commands, shell_script
+from sandbox_executor.agy_tool_arguments import QUOTED, call_commands, shell_script
 from sandbox_executor.redaction import TRUNCATION_MARKER, redact_command_args
-from sandbox_executor.review_command_words import is_command_call
+from sandbox_executor.review_command_words import is_command_call, program_index
 from sandbox_executor.review_ensemble_trailer import (
     _check_consistency,
     _extract_trailer_block,
@@ -23,7 +24,7 @@ from sandbox_executor.review_ensemble_trailer import (
     _parse_verdict,
 )
 from sandbox_executor.review_ensemble_types import ReviewCounts, ReviewerVerdict, TrailerError
-from sandbox_executor.review_full_suite_command import acting_segments, runs_full_suite
+from sandbox_executor.review_full_suite_command import _segments, acting_segments, runs_full_suite
 from sandbox_executor.review_request import ScopedInputs
 from sandbox_executor.review_scoped_guard import judge_scoped_turn
 from sandbox_executor.turns import TurnResult
@@ -43,6 +44,11 @@ MAX_TEXT_CHARS = 200
 MAX_LOGGED_CALLS = 60
 _OUTPUT_FORMAT_FLAG = "--output-format"
 _VERBOSE_FLAG = "--verbose"
+_HERE_DOCUMENT_SIGN = "<<"
+_HERE_DOCUMENT = re.compile(
+    rf"""(?sm)(?<!\S)\#[^\n]*|{QUOTED}|\\.|(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_][\w.-]*)\1([^\n]*)\n"""
+    r"(?:.*?\n)??[ \t]*\2[ \t]*$"
+)
 
 
 def with_event_stream(argv: list[str]) -> list[str]:
@@ -131,16 +137,36 @@ def _judged_commands(call: Any) -> list[str]:
 
 
 # why: the scoped check drops here-document lines before it reads quotes, so it can lose the script of a recorded list;
-# why: the script is judged beside its command only when that hides a part of it, so one run is not counted twice.
+# why: such a script is judged on its own and only its shell stays in the other text, so one run is not counted twice.
 def _judged_texts(command: str) -> list[str]:
     with contextlib.suppress(ValueError):
         words = shlex.split(command)
         # why: only a recorded list is one single command; in other text the words of a later command could be mixed in.
         script = shell_script(words) if shlex.join(words) == command else None
-        shown = acting_segments(command) if script else []
-        if script and any(segment not in shown for segment in acting_segments(script)):
-            return [command, script]
+        if script and (program := program_index(words)) is not None and _hides_script(command, script):
+            return [shlex.join(words[: program + 1]), *_script_texts(script)]
     return [command]
+
+
+def _hides_script(command: str, script: str) -> bool:
+    shown = acting_segments(command)
+    return _HERE_DOCUMENT_SIGN in script or any(segment not in shown for segment in acting_segments(script))
+
+
+# why: the check would drop the lines of a here-document in the script of an inner shell too, so that one is taken out.
+def _script_texts(script: str) -> list[str]:
+    inner_scripts = []
+    for segment in _segments(_HERE_DOCUMENT.sub(_without_document, script)) or ():
+        inner = shell_script(segment.words)
+        if inner and inner in segment.words:
+            shell = r"\s+".join(map(re.escape, segment.raw[: (at := segment.words.index(inner))]))
+            script = re.sub(rf"({shell}\s+){re.escape(segment.raw[at])}", r"\1:", script, count=1)
+            inner_scripts.append(inner)
+    return [script, *(text for inner in inner_scripts for text in _script_texts(inner))]
+
+
+def _without_document(found: re.Match[str]) -> str:
+    return found[3] if found[2] else found[0]
 
 
 # why: a refused report is discarded, so this line is all that says what the turn found; only numbers leave the report.

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import posixpath
 import re
+import shlex
 from collections.abc import Mapping, Sequence
 from typing import Any, TypeGuard
 
@@ -10,7 +12,6 @@ from sandbox_executor.redaction import REDACTION_MARKER, _is_secret_flag, is_sec
 from sandbox_executor.review_command_words import program_index
 from sandbox_executor.review_full_suite_command import (
     _inline_script,
-    _segments,
     acting_segments,
     kind_of_test_run,
     runs_full_suite,
@@ -20,7 +21,6 @@ from sandbox_executor.review_test_selection import SELECTION_FLAGS, narrows_test
 
 COMMAND_KEYS = ("command", "cmd", "CommandLine", "command_line")
 FILE_KEYS = ("path", "Path", "file_path", "target_file", "TargetFile", "AbsolutePath", "filename")
-_FILE_COLLECTIONS = ("files", "paths", "changes")
 _ARG_CONTAINERS = ("input", "parameters", "arguments", "args", "params", "tool_input")
 _NESTED_ENVELOPES = ("tool_info", "function", "tool_call", "call")
 _CONVERSATION_KEY = "conversation_id"
@@ -39,7 +39,11 @@ _QUOTE_SIGN = re.compile(r"""\\?["']""")
 _JOINED_QUOTE = re.compile(r"""\\?["'](?=[^\s;&|()<>])""")
 _NAMED_PART = re.compile("=|::")
 _BEFORE_SCRIPT = re.compile(r"(?:^|[\s/])(?:ba|z)?sh -[A-Za-z]*c[A-Za-z]*$")
-_ASSIGNED_NAME = re.compile(r"[\w.-]+")
+# why: an option can hold an assignment of its own (`--env=API_KEY=x`), but a flag in a setting starts a new argument.
+_ASSIGNED_NAME = re.compile(r"""(?:^[\w.-]+|(?<=[=,])\w[\w.-]*|(?<=[=,]["'])\w[\w.-]*)(?==)""")
+_ASSIGNMENTS = re.compile(r"[\w.-]+=\S*")
+_SPACED_COLON = re.compile(r":(?=[ \t])")
+_COLON_MARK = re.compile(r"\0(\d{1,9})\0\Z")
 _Span = tuple[int, int]
 # why: a comment line is skipped, because a quote in it (`# 5" wide`) pairs with nothing in the commands after it.
 _QUOTE_TOKEN = rf"""(?<!\S)#[^\n]*\n|{QUOTED}|(\\?["'])|\\."""
@@ -162,12 +166,20 @@ def quotes_before(words: Sequence[str], at: int, open_quotes: set[str]) -> set[s
     return set() if open_quotes and is_script(words, at) else open_quotes
 
 
+def _runs_as_script(words: Sequence[str], at: int) -> bool:
+    program = program_index(words[:at])
+    # why: eval runs all of its words as one script.
+    return is_script(words, at) or (program is not None and posixpath.basename(words[program]) == "eval")
+
+
 # why: the value of any other argument ends with its word, while the shared sweep stops at a space or a comma.
 def with_whole_value_masked(text: str, words: Sequence[str], at: int) -> str:
-    name, _, value = text.partition("=")
-    if value.strip("\"'") in ("", REDACTION_MARKER) or not _ASSIGNED_NAME.fullmatch(name):
+    assignments = _ASSIGNMENTS.match(text)
+    names = _ASSIGNED_NAME.finditer(assignments[0]) if assignments else ()
+    end = next((name.end() + 1 for name in names if is_secret_env_name(name[0])), len(text))
+    if text[end:].strip("\"'") in ("", REDACTION_MARKER) or _runs_as_script(words, at):
         return text
-    return f"{name}={REDACTION_MARKER}" if is_secret_env_name(name) and not is_script(words, at) else text
+    return f"{text[:end]}{REDACTION_MARKER}"
 
 
 # why: a mask may neither hide nor invent a test run, a removed test guard or a word that narrows a run; the text of
@@ -183,24 +195,39 @@ def scoped_reading(command: str) -> tuple[str | None, list[bool], list[str | boo
 # why: so all it covers and every named value is masked again in the text itself. The quote after a key can also close
 # why: a search text (`grep "token=" f`), so only the start of a named value is masked whatever the scoped check reads.
 def text_masked_like(text: str, masked: str) -> str:
-    values = named_values(text)
+    values, programs = values_and_programs(text)
     covered = [*_whole_values(text), *_covered_spans(text, masked)]
-    others = {match.span() for start, end in covered for match in _MASKABLE.finditer(text, start, end)} - {*values}
-    return _with_masks(text, _maskable_spans(text, values, sorted(others), scoped_reading(_with_masks(text, values))))
+    others = {match.span() for start, end in covered for match in _MASKABLE.finditer(text, start, end)}
+    pieces = sorted(others - {*values, *programs})
+    return _with_masks(text, _maskable_spans(text, values, pieces, scoped_reading(_with_masks(text, values))))
 
 
-def named_values(text: str) -> list[_Span]:
-    values = [match.span(1) for at in _value_places(text) if (match := _VALUE_START.match(text, at))]
-    # why: a word whose mask changes nothing for the scoped check stays a value: it can be text in a here-document.
-    harmless = {*_maskable_spans(text, [], values, scoped_reading(text))}
-    return [value for value in values if value in harmless or not _is_program_after_setting(text, value)]
+def values_and_programs(text: str) -> tuple[list[_Span], list[_Span]]:
+    colons = _colons_before_programs(text)
+    found: tuple[list[_Span], list[_Span]] = ([], [])
+    for at in _value_places(text):
+        if match := _VALUE_START.match(text, at):
+            found[bool(colons) and len(text[:at].rstrip(" \t")) in colons].append(match.span(1))
+    return found
 
 
-# why: a setting can end in a colon key (`PYTHONPATH=/src/auth: uv run ...`), and the program after it is no value.
-def _is_program_after_setting(text: str, value: _Span) -> bool:
-    segments = _segments(text[text.rfind("\n", 0, value[0]) + 1 : value[1]])
-    words = segments[-1].words if segments else []
-    return len(words) > 1 and words[-2].endswith(":") and program_index(words) in (None, len(words) - 1)
+# why: a setting can end in a colon key (`PYTHONPATH=/src/auth: uv run ...`), and the program after it is no value. The
+# why: colons are marked in the text, so the scoped check itself says which of them stand before a program it reads.
+def _colons_before_programs(text: str) -> set[int]:
+    marked = _SPACED_COLON.sub(lambda colon: f":\0{colon.end()}\0", text)
+    found: set[int] = set()
+    for words in acting_segments(marked) if marked != text else ():
+        program = program_index(words)
+        for at, word in enumerate(words[: len(words) - 1 if program is None else program]):
+            if (mark := _COLON_MARK.search(word)) and _is_read(words, at + 1):
+                found.add(int(mark[1]))
+    return found
+
+
+# why: a word whose mask changes nothing for the scoped check stays a value.
+def _is_read(words: Sequence[str], at: int) -> bool:
+    masked = [*words[:at], REDACTION_MARKER, *words[at + 1 :]]
+    return scoped_reading(shlex.join(words)) != scoped_reading(shlex.join(masked))
 
 
 def _value_places(text: str) -> list[int]:
@@ -300,30 +327,6 @@ def carries_arguments(raw: Mapping[str, Any]) -> bool:
         return True
     named = (source.get(key) for source in sources for key in (*COMMAND_KEYS, *FILE_KEYS))
     return any(value.strip() if isinstance(value, str) else value not in (None, []) for value in named)
-
-
-def _mapping_files(mapping: Mapping[str, Any]) -> list[str]:
-    found = [val for key in FILE_KEYS if isinstance(val := mapping.get(key), str) and val.strip()]
-    for key in _FILE_COLLECTIONS:
-        raw_items = mapping.get(key)
-        if isinstance(raw_items, (str, Mapping)):
-            items: Sequence[Any] = (raw_items,)
-        elif isinstance(raw_items, Sequence) and not isinstance(raw_items, (bytes, bytearray)):
-            items = raw_items
-        else:
-            items = ()
-        for item in items:
-            if isinstance(item, str) and item.strip():
-                found.append(item)
-            elif isinstance(item, Mapping):
-                found.extend(val for fk in FILE_KEYS if isinstance(val := item.get(fk), str) and val.strip())
-    return found
-
-
-def extract_tool_files(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> list[str]:
-    sources = (*argument_mappings(raw), extra) if extra else argument_mappings(raw)
-    found = [path for mapping in sources for path in _mapping_files(mapping)]
-    return list(dict.fromkeys(found))
 
 
 def extract_argument_keys(raw: Mapping[str, Any]) -> list[str]:

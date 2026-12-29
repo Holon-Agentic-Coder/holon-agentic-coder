@@ -104,7 +104,7 @@ def recorded_command(command: str | Sequence[str]) -> str:
     if not isinstance(command, str):
         return shlex.join(_masked_words(command))
     text, masked = _LINE_CONTINUATION.sub("", command), _masked_text(command)
-    values = {text[start:end] for start, end in _agy_args.named_values(text)} - {REDACTION_MARKER}
+    values = {text[start:end] for start, end in _agy_args.values_and_programs(text)[0]} - {REDACTION_MARKER}
     misses_value = any(value in masked for value in values)
     if _has_open_quote(text):
         keeps_mask = not misses_value or REDACTION_MARKER not in masked

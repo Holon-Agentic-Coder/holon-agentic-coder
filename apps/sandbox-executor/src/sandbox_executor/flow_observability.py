@@ -11,7 +11,12 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor import agy_tool_arguments as _agy_args
-from sandbox_executor.agy_event_shapes import add_step_tool_call, agy_step_key, collect_agy_event_shapes
+from sandbox_executor.agy_event_shapes import (
+    add_step_tool_call,
+    agy_step_key,
+    collect_agy_event_shapes,
+    extract_tool_files,
+)
 from sandbox_executor.flow_observability_summary import NOT_MEASURED, TOKEN_FIELDS, _as_float, _as_int, _map
 from sandbox_executor.flow_observability_summary import summarise_flow_observability as summarise_flow_observability
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
@@ -172,7 +177,7 @@ def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = No
         "kind": _call_kind(name, _agy_args.call_commands(fields)),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
         **fields,
-        "files": _agy_args.extract_tool_files(raw, extra),
+        "files": extract_tool_files(raw, extra),
         "argument_keys": sorted(set(map(recorded_command, _agy_args.extract_argument_keys(raw)))),
         "_lines": _lines_changed(comb),
         "_passed": _passed(comb),

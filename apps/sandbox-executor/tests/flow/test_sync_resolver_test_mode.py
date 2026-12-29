@@ -4,15 +4,18 @@ import argparse
 import json
 import os
 import stat
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor import calibration_follow_up
+from sandbox_executor import calibration_follow_up, cli
 from sandbox_executor.cli.commands import calibrate as calibrate_cmd
-from sandbox_executor.entrypoint import conflict_resolver
+from sandbox_executor.cli.commands import review as review_cmd
+from sandbox_executor.entrypoint import conflict_resolver, review_loop
+from sandbox_executor.entrypoint.review_loop_args import build_parser
 from sandbox_executor.flow import calibrate_target_sync, end_of_flow_sync, target_sync_hooks
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.review import cli as review_cli
@@ -266,6 +269,35 @@ def test_standalone_review_cli_sets_targeted_mode_on_flow_context(
     assert (captured[0].targeted_execute_tests, captured[0].targeted_review_tests) == (True, True)
     assert captured[0].targeted_tests_for(FlowStage.REVIEW) is True
     assert captured[0].targeted_tests_for(FlowStage.CALIBRATE) is True
+
+
+def test_standalone_review_in_the_container_builds_a_targeted_review_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launched: list[tuple[str, list[str]]] = []
+
+    def fake_container(role: str, _image: str, container_args: list[str], **_kwargs: Any) -> int:
+        launched.append((role, container_args))
+        return 0
+
+    for name in ("HOLON_ROLE", "HOLON_IN_SANDBOX"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cli, "run_docker_container", fake_container)
+    monkeypatch.setattr(cli, "detect_holon_coherence", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(review_cmd, "default_branch_worktree_allowed", lambda *_args: True)
+    monkeypatch.setattr(review_cmd, "_container_review_worktree", lambda _args: str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["holon", "review", FLOW_BRANCH, "--agent=codex", "--model=m"])
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+
+    assert exited.value.code == 0
+    [(role, container_args)] = launched
+    assert role == "review-loop"
+    parsed = build_parser().parse_args(container_args)
+    context = review_loop._build_review_context(parsed, str(tmp_path), FLOW_BRANCH, "codex", "m")
+    assert context.targeted_review_tests is True
+    assert context.targeted_tests_for(FlowStage.REVIEW) is True
 
 
 def test_standalone_calibrate_cli_sets_targeted_mode_on_flow_context(

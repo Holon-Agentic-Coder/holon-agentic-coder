@@ -12,12 +12,7 @@ from typing import Any
 
 from sandbox_executor.budgets import StageTimer, load_budgets
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
-from sandbox_executor.entrypoint.failed_test_names import (
-    checkout_identity,
-    failed_tests_of,
-    record_measurement,
-    run_failing_ids,
-)
+from sandbox_executor.entrypoint.failed_test_names import failed_tests_of, run_failing_ids
 from sandbox_executor.entrypoint.suite_budget import (
     PEAK_MEMORY_BUDGET_FRACTION,
     SUITE_DURATION_BUDGET_FRACTION,
@@ -46,8 +41,10 @@ from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAG
 from sandbox_executor.entrypoint.test_measurement import (
     TestMeasurement,
     TimedRun,
+    checkout_identity,
     configured_timeout,
     measure_from_result,
+    record_measurement,
     run_in_process_group,
     run_test_task,
 )

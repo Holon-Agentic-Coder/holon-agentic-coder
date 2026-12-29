@@ -8,7 +8,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from sandbox_executor.entrypoint.failed_test_names import checkout_identity, record_finished_run
 from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids, with_short_summary
 from sandbox_executor.entrypoint.review_verification import missing_tool_result
 from sandbox_executor.entrypoint.targeted_test_mode import (
@@ -21,6 +20,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     targeted_impacted_command,
 )
 from sandbox_executor.entrypoint.test_failure_classify import rerun_result
+from sandbox_executor.entrypoint.test_measurement import checkout_identity, record_finished_run
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, check_lockfile, frozen_env
 from sandbox_executor.git_object_retry import run_completed_with_object_retry
 from sandbox_executor.git_retry_state import subprocess_probe

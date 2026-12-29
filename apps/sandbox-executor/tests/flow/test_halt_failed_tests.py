@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.agent_runner import CONFLICT_RESOLVER_ROLE
 from sandbox_executor.entrypoint import conflict_resolver_verify, executor_test_run, test_failure_classify
 from sandbox_executor.entrypoint.executor_targeted_run import TargetedSelectionInputs, measure_targeted_executor_tests
 from sandbox_executor.entrypoint.failed_test_names import failed_tests_of
@@ -40,7 +41,7 @@ from sandbox_executor.last_test_run import (
 )
 from sandbox_executor.resolver_result import read_container_resolver_result
 
-from tests.flow.decomposition_fakes import decomposed_flow
+from tests.flow.decomposition_fakes import decomposed_flow, push_commit
 from tests.flow.helpers import BudgetRoleAgents, _budget_context
 from tests.flow.stages import test_child_parent_sync as child_sync_tests
 from tests.flow.stages.test_children import _decomposed_context, _resume_execute_stage
@@ -220,6 +221,43 @@ def test_the_child_re_test_after_the_parent_sync_names_the_failed_tests(tmp_path
     halt = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error=gate.error, payload=payload)
     forget_test_runs()
     assert_names_logged_and_saved(record_halt(tmp_path / "parent", halt), FlowStage.EXECUTE)
+
+
+RAISING_RE_TESTS = [
+    ("_create_worktree", [], None),
+    ("_remove_worktree", [(0, PASSING_OUTPUT)], None),
+    ("_remove_worktree", [(1, FAILING_OUTPUT)], {"names": [FAILED_ID, ERRORED_ID], "omitted": 0}),
+]
+
+
+@pytest.mark.parametrize(
+    ("broken_step", "outputs", "named"),
+    RAISING_RE_TESTS,
+    ids=["no-test-started", "after-a-green-run", "after-a-failed-run"],
+)
+def test_a_child_re_test_that_raises_names_only_the_tests_its_run_failed(
+    ready, test_process, broken_step, outputs, named
+):
+    def busy(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("busy")
+
+    test_process.outputs += outputs
+    with pytest.MonkeyPatch.context() as real_seam:
+        real_seam.setattr(child_parent_sync, "run_synced_head_tests", None)
+        real_seam.setattr(child_parent_sync, broken_step, busy)
+        gate = _sync_and_retest_child(ready.context, child_sync_tests.PAYLOAD, ready.entry)
+
+    assert len(test_process.commands) == len(outputs)
+    assert gate.error is not None and "OSError: busy" in gate.error
+    assert "parent_sync" not in ready.entry and ready.entry.get("failed_tests") == named
+    payload = {"decomposed": True, "children_progress": [dict(ready.entry)]}
+    halt = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error=gate.error, payload=payload)
+    recorded = record_halt(ready.origin.parent / "parent", halt)
+    if named:
+        assert_names_logged_and_saved(recorded, FlowStage.EXECUTE)
+    else:
+        assert "failed_tests" not in saved_payload(recorded, FlowStage.EXECUTE)
+        assert not any("halted: " in line for line in recorded["logs"])
 
 
 def test_a_passing_child_re_test_drops_the_names_of_an_earlier_failing_one(ready, test_process):
@@ -501,21 +539,19 @@ def test_a_parent_halt_after_a_child_run_claims_no_names_of_the_child_tests(tmp_
 
 
 @pytest.fixture
-def real_review_head(monkeypatch: pytest.MonkeyPatch) -> None:
+def git_checkout(app_repo: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(local_tests, "run_git", run_git)
-
-
-@pytest.fixture
-def git_checkout(app_repo: Path, real_review_head: None) -> SimpleNamespace:
     checked_git(app_repo, "checkout", "-q", "-b", EXECUTION_BRANCH)
     (app_repo / "app.py").write_text("VALUE = 2\n")
     checked_git(app_repo, "commit", "-q", "-am", "execute")
 
-    def run(args: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["git", *args], cwd=app_repo, capture_output=True, text=True, check=check)
-
-    head = run(["rev-parse", "HEAD"], check=True).stdout.strip()
-    return SimpleNamespace(path=str(app_repo), head=head, run=run)
+    return SimpleNamespace(
+        path=str(app_repo),
+        head=checked_git(app_repo, "rev-parse", "HEAD"),
+        run=lambda args, check=False: subprocess.run(
+            ["git", *args], cwd=app_repo, capture_output=True, text=True, check=check
+        ),
+    )
 
 
 @pytest.fixture
@@ -615,6 +651,49 @@ def test_a_failing_merge_resolution_names_the_failed_tests(tmp_path, git_checkou
     assert_names_logged_and_saved(record_halt(tmp_path, halt), FlowStage.REVIEW)
 
 
+@pytest.mark.parametrize("conflict_tests_ran", [True, False])
+def test_a_re_plan_halted_by_its_target_sync_names_only_the_tests_of_that_sync(
+    flow_repos, tmp_path, test_process, conflict_tests_ran
+):
+    host, origin = flow_repos
+    agents = BudgetRoleAgents(tmp_path, origin, plans=[(2.0, "")])
+    ctx = _budget_context(host, agents, 10.0)
+    test_process.outputs.append((1, pytest_output(FIRST_HALT_ID)))
+    failing = {"verdict": "tests_failed", "test_exit": 1, "failing_tests": failed_test_ids(FAILING_OUTPUT)}
+    verdict = failing if conflict_tests_ran else {"verdict": "lint_failed"}
+
+    def dispatch(role: str, runner: str, model: str, args: list[str], **kwargs: Any) -> int:
+        if role == CONFLICT_RESOLVER_ROLE:
+            Path(kwargs["result_file"]).write_text(json.dumps(verdict), encoding="utf-8")
+            return 0
+        exit_code = agents(role, runner, model, args, **kwargs)
+        if role == "executor":
+            work = Path(kwargs["target_worktree"])
+            (work / "src" / "outside.py").write_text("OUTSIDE = 1\n", encoding="utf-8")
+            checked_git(work, "add", "-A")
+            checked_git(work, "commit", "-q", "-m", "change a file outside the touch set")
+            push_commit(origin, "main", {"src/shared.py": "TARGET = 1\n"})
+            push_commit(origin, str(ctx.intent_branch), {"src/shared.py": "FLOW = 1\n"})
+            checked_git(host, "fetch", "-q", "origin")
+            measure_selection(str(tmp_path))
+        return exit_code
+
+    ctx.dispatcher = dispatch
+    results = PipelineEngine(ctx).run()
+
+    restored = load_checkpoint(get_default_checkpoint_path(str(host), "budget-test")).context
+    plan = restored.stage_results["plan"]
+    assert results["plan"].status == plan.status == StageStatus.FAILED
+    assert plan.payload["sync_boundary"] == "turn" and plan.payload["conflicted_paths"] == ["src/shared.py"]
+    assert restored.stage_results["execute"].payload["failed_tests"]["names"] == [FIRST_HALT_ID]
+    halt_lines = [line for line in restored.logs if "Stage 'plan' halted: " in line]
+    if conflict_tests_ran:
+        assert plan.payload["failed_tests"] == {"names": [FAILED_ID, ERRORED_ID], "omitted": 0}
+        assert len(halt_lines) == 1 and halt_lines[0].endswith(HALT_LINE)
+    else:
+        assert "failed_tests" not in plan.payload and halt_lines == []
+
+
 def test_two_parallel_resolver_passes_with_nothing_applied_are_both_named(tmp_path, git_checkout):
     both_started = threading.Barrier(2)
 
@@ -667,12 +746,12 @@ def without_failed_names(value: Any) -> Any:
     return [without_failed_names(item) for item in value] if isinstance(value, list) else value
 
 
-@pytest.mark.usefixtures("real_review_head")
 @pytest.mark.parametrize("resume_passes", [False, True])
 def test_a_resume_from_a_checkpoint_without_the_names_says_so_or_leaves_none(
     flow_repos, tmp_path, test_process, monkeypatch, resume_passes
 ):
     host, origin = flow_repos
+    monkeypatch.setattr(local_tests, "run_git", run_git)
     review_tree = tmp_path / "review-tree"
 
     def review_on_the_test_evidence(context: FlowContext) -> StageResult:

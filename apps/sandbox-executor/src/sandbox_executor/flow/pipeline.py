@@ -156,6 +156,11 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
         # why: the Stage 5 rerun happens before the result is recorded, so the checkpoint holds the refreshed result.
         return self._rerun_if_calibrate(stage, self.timed_execute_stage(stage))
 
+    def _replan_feedback(self, result: StageResult) -> str:
+        # why: the turn-boundary sync that follows belongs to Stage 2, so its halt must not name the Stage 3 tests.
+        _start_test_run_record()
+        return super()._replan_feedback(result)
+
     def _record_stage(self, stage: FlowStage, result: StageResult) -> None:
         self.after_stage(stage, result)
         self.save_checkpoint()
@@ -222,6 +227,12 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             valid = [s.value for s in self.STAGE_ORDER]
             raise ValueError(f"Invalid resumption stage '{self.from_stage}'. Must be one of: {valid}") from None
 
+    def _halt_on(self, result: StageResult) -> None:
+        # why: a target sync that blocks a flow start or a re-plan returns its result without recording it.
+        if STAGE_RUNNER_KEY not in result.payload:
+            self._record_stage(result.stage, result)
+        self.context.log(f"Pipeline halted due to failure in stage '{result.stage.value}'.")
+
     def _run_stages(self) -> dict[str, StageResult]:
         _start_test_run_record()
         start_idx = self._start_index()
@@ -241,13 +252,10 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             self.context.log(f"Pipeline halted due to failure in stage '{first_stage.value}'.")
             return self.context.stage_results
         if (start_failure := at_stage_boundary(self.context, first_stage, SyncBoundary.FLOW_START)) is not None:
-            self._record_stage(first_stage, start_failure)
-            self.context.log(f"Pipeline halted due to failure in stage '{first_stage.value}'.")
+            self._halt_on(start_failure)
             return self.context.stage_results
 
-        for i in range(start_idx, len(self.STAGE_ORDER)):
-            stage = self.STAGE_ORDER[i]
-
+        for stage in self.STAGE_ORDER[start_idx:]:
             if stage == FlowStage.CALIBRATE and self.context.skip_calibrate:
                 self._skip_calibration()
                 continue
@@ -262,8 +270,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
                 result = self._replan_after_over_budget(result)
 
             if result.status in _PIPELINE_STOP_STATUSES:
-                # why: result.stage, not stage, because a failed re-plan ends the run in Stage 2.
-                self.context.log(f"Pipeline halted due to failure in stage '{result.stage.value}'.")
+                self._halt_on(result)
                 break
 
             # why: Stage 4 ends at the consensus boundary before merge; no earlier stage halts or waits for a human.

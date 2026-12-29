@@ -9,9 +9,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint.failed_test_names import NO_COMMIT
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.entrypoint.test_measurement import NO_COMMIT, TestMeasurement
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.pipeline_failed_tests import _attach_failed_tests
 from sandbox_executor.flow.review import local_tests

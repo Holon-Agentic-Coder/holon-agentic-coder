@@ -95,8 +95,9 @@ class SuiteRun:
     failing_ids: tuple[str, ...] = ()
     selected_tests: tuple[str, ...] = ()
     full_suite: bool = False
-    not_measured: bool = False
     omitted: int = 0
+    # why: a conflict is resolved on the branch being synced, which is checked out only while the sync runs.
+    branch: str = ""
 
 
 @dataclass(frozen=True)
@@ -135,8 +136,6 @@ def _kept_after(earlier: _KeptRun | None, run: SuiteRun) -> _KeptRun:
 
 
 def record_suite_run(run: SuiteRun) -> None:
-    if run.not_measured:
-        return
     key = (run.kind, run.target)
     try:
         with _runs_lock:
@@ -145,23 +144,31 @@ def record_suite_run(run: SuiteRun) -> None:
             if kept is not earlier:
                 _kept_runs.pop(key, None)
                 _kept_runs[key] = kept
-    except Exception as exc:
+    except (AttributeError, LookupError, RuntimeError, TypeError, ValueError) as exc:
         # why: a run must keep its result when its names cannot be recorded.
         logger.warning("The tests of a %s run could not be recorded: %s: %s", run.kind, type(exc).__name__, exc)
 
 
-def last_failed_tests(is_current: Callable[[str], bool] = lambda _base: True) -> FailedTests | None:
+def _current_failing_runs(is_current: Callable[[str, str], bool]) -> list[SuiteRun]:
     with _runs_lock:
         runs = [kept.latest for kept in _kept_runs.values()]
     failing = [run for run in runs if not run.passed and run.kind != KIND_TRIAL]
-    current_bases = {base for base in dict.fromkeys(run.base for run in failing) if is_current(base)}
-    current = [run for run in failing if run.base in current_bases]
+    checkouts = dict.fromkeys((run.base, run.branch) for run in failing)
+    current = {checkout for checkout in checkouts if is_current(*checkout)}
+    return [run for run in failing if (run.base, run.branch) in current]
+
+
+def _joined_names(runs: Sequence[SuiteRun]) -> FailedTests:
+    failed = bounded_failed_tests(list(dict.fromkeys(test_id for run in runs for test_id in run.failing_ids)))
+    return replace(failed, omitted=failed.omitted + max(run.omitted for run in runs))
+
+
+def last_failed_tests(is_current: Callable[[str, str], bool] = lambda _base, _branch: True) -> FailedTests | None:
+    current = _current_failing_runs(is_current)
     if not current:
         return None
     newest = current[-1]
-    named = [run for run in current if (run.kind, run.base) == (newest.kind, newest.base)]
-    failed = bounded_failed_tests(list(dict.fromkeys(test_id for run in named for test_id in run.failing_ids)))
-    return replace(failed, omitted=failed.omitted + max(run.omitted for run in named))
+    return _joined_names([run for run in current if (run.kind, run.base) == (newest.kind, newest.base)])
 
 
 def ran_tests() -> bool:

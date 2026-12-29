@@ -16,6 +16,7 @@ from sandbox_executor.flow.child_progress import next_child_action
 from sandbox_executor.flow.review.decomposed_parent_scope import classify_parent_review_scope
 from sandbox_executor.flow.stages import child_parent_sync
 from sandbox_executor.flow.stages.child_parent_sync import _only_tested_head, _sync_and_retest_child
+from sandbox_executor.last_test_run import SuiteRun, record_suite_run
 from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.decomposition_fakes import ChildReviews, decomposed_flow, push_commit
@@ -198,6 +199,15 @@ def test_a_diff_that_cannot_be_read_halts_as_not_measured_without_starting_a_tes
     )
 
 
+def test_a_child_that_changes_no_file_halts_as_not_measured_and_says_so(ready):
+    push_commit(ready.origin, PLAN, {"src/child.py": "CHILD = 1\n"})
+
+    gate = _retest_that_selects_no_test(ready)
+
+    assert [call["request"] for call in ready.reviews.synced_tests.calls] == [{"targeted": ([], [])}]
+    _assert_halted_as_not_measured(ready, gate, "no file changed between the parent tip and this head")
+
+
 RECORD_FILES = {"NOTES.md": "notes\n", "executions/E-4.md": "# run\n", "holon-knowledge/ledger/plans.jsonl": "{}\n"}
 
 
@@ -243,8 +253,8 @@ def test_a_later_child_that_fails_records_only_its_own_failed_tests(ready):
     later = {**ready.entry, "index": 2, "slug": "later"}
 
     def record_a_failing_run() -> None:
-        run = child_parent_sync.SuiteRun("parent sync", "head", "head", False, ("tests/test_b.py::test_b",))
-        child_parent_sync.record_suite_run(run)
+        run = SuiteRun("parent sync", "head", "head", False, ("tests/test_b.py::test_b",))
+        record_suite_run(run)
 
     ready.reviews.synced_tests.while_running = record_a_failing_run
     ready.reviews.synced_tests.outcomes.append(TestMeasurement(0.5, 1, 1, 0, 1, None, ""))
@@ -313,6 +323,7 @@ def test_a_failing_or_unrunnable_run_blocks_the_child_and_records_no_pass(ready,
     assert gate.error == REFUSED_TO_SYNC + reason
     assert ready.entry["merge_error"] == reason
     assert "parent_sync" not in ready.entry
+    assert ("failed_tests" in ready.entry) is isinstance(outcome, TestMeasurement)
     assert ready.entry["status"] == "review_done"
     assert ready.reviews.gh.tips()[PLAN] == ready.parent_tip
     assert gate.gh(_merge_command(ready.reviews.gh.tips()[CHILD]), str(ready.host)).returncode == 1

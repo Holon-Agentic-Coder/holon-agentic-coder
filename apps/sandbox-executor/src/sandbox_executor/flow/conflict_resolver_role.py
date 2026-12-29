@@ -34,6 +34,7 @@ from sandbox_executor.flow.review.test_run_record import (
     _StartedTestRun,
 )
 from sandbox_executor.flow.target_probe import TargetProbe
+from sandbox_executor.flow.target_sync_branch import _checked_out_branch
 from sandbox_executor.flow.target_sync_result import CodeResolution
 from sandbox_executor.last_test_run import KIND_CONFLICT_RESOLVER as _KIND_CONFLICT_RESOLVER
 from sandbox_executor.last_test_run import SuiteRun, record_suite_run
@@ -84,7 +85,7 @@ def _read_verdict(path: str, exit_code: int) -> dict[str, Any]:
     return data
 
 
-def _record_verdict_tests(verdict: Mapping[str, Any], head_sha: str) -> None:
+def _record_verdict_tests(verdict: Mapping[str, Any], head_sha: str, branch: str = "") -> None:
     failed = verdict.get("verdict") == "tests_failed"
     if not failed and verdict.get("test_exit") != 0:
         return
@@ -92,9 +93,8 @@ def _record_verdict_tests(verdict: Mapping[str, Any], head_sha: str) -> None:
     failing_ids = tuple(test for test in reported if isinstance(test, str)) if isinstance(reported, list) else ()
     # why: only the names cross from the container, so a targeted pass cannot say that it ran an earlier failed test.
     full_suite = verdict.get("test_mode") == "full"
-    record_suite_run(
-        SuiteRun(_KIND_CONFLICT_RESOLVER, head_sha, head_sha, not failed, failing_ids, full_suite=full_suite)
-    )
+    run = SuiteRun(_KIND_CONFLICT_RESOLVER, head_sha, head_sha, not failed, failing_ids, full_suite=full_suite)
+    record_suite_run(replace(run, branch=branch))
 
 
 def _describe(verdict: dict[str, Any], reason: str = "") -> str:
@@ -181,7 +181,7 @@ class _ConflictCodeResolver:
 
     def _attempt(self, attempt: _Try, limits: _SyncLimitState | None = None) -> tuple[CodeResolution, bool]:
         verdict = self._dispatch(attempt)
-        _record_verdict_tests(verdict, attempt.probe.head_sha)
+        _record_verdict_tests(verdict, attempt.probe.head_sha, _checked_out_branch(attempt.worktree))
         run = _started_test_run(_SOURCE_CONFLICT_VERIFICATION, verdict)
         _note_test_run(self.context, run)
         if run is not None:

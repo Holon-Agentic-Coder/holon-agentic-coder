@@ -16,7 +16,7 @@ from sandbox_executor.flow.github.merge import (
     view_pr,
 )
 from sandbox_executor.flow.review import local_tests
-from sandbox_executor.flow.review.head_test_evidence import _paths_needing_a_test
+from sandbox_executor.flow.review.head_test_evidence import paths_needing_a_test
 from sandbox_executor.flow.review.streaming_consolidation import _create_worktree, _remove_worktree
 from sandbox_executor.flow.stages.stage_test_record import (
     _ParentSyncRetest,
@@ -29,11 +29,9 @@ from sandbox_executor.last_test_run import KIND_PARENT_SYNC as _KIND_PARENT_SYNC
 from sandbox_executor.last_test_run import (
     NO_FAILED_TEST_NAMED,
     FailedTests,
-    SuiteRun,
     bounded_failed_tests,
     forget_test_runs,
     last_failed_tests,
-    record_suite_run,
     suite_run_kind,
 )
 from sandbox_executor.redaction import redact_agent_secrets
@@ -160,22 +158,23 @@ def _measured_in_detached_worktree(
             _remove_worktree(repo_dir, worktree)
 
 
-def _naming_failed_tests(failure: str, failed: FailedTests) -> str:
-    return f"{failure}; {failed.log_text()}" if failed.names else failure
+def _naming_failed_tests(failure: str, failed: FailedTests | None) -> str:
+    return f"{failure}; {failed.log_text()}" if failed is not None and failed.names else failure
 
 
 def _measured_nothing(synced_head: str, request: _TestRequest | None, attempts: list[_RetestAttempt]) -> _RetestOutcome:
-    record_suite_run(SuiteRun(_KIND_PARENT_SYNC, synced_head, synced_head, False, not_measured=True))
     head, changed = synced_head[:12], request[_TARGETED][0] if request else []
-    if changed and not (untested := _paths_needing_a_test(changed)):
+    if changed and not (untested := paths_needing_a_test(changed)):
         note = f"not measured on the synced head {head}: only documentation or record files changed"
         return _RetestOutcome(_TARGETED, attempts, not_measured=note)
     if changed:
         shown = bounded_failed_tests(untested)
         more = f" (+{shown.omitted} more)" if shown.omitted else ""
         reason = f"no test was selected for the changed files {', '.join(shown.names)}{more}"
-    else:
+    elif request is None:
         reason = "no changed file between the parent tip and this head could be read"
+    else:
+        reason = "no file changed between the parent tip and this head"
     note = f"not measured on the synced head {head}: {reason}"
     return _RetestOutcome(_TARGETED, attempts, failure=f"the tests were {note}", not_measured=note)
 
@@ -198,7 +197,9 @@ def _retest(repo_dir: str, synced_head: str, request: _TestRequest | None) -> _R
             # why: no process reported seconds, and a wall clock here would count the wait for a test slot.
             source = _SOURCE_FULL if mode == _FULL else _SOURCE_TARGETED
             attempts.append(_RetestAttempt(source, mode, 0.0, failure))
-        return _RetestOutcome(mode, attempts, failure, NO_FAILED_TEST_NAMED)
+        # why: a raise before or after a green run failed no test, so only a recorded failing run may name one.
+        failed = last_failed_tests()
+        return _RetestOutcome(mode, attempts, _naming_failed_tests(failure, failed), failed)
     if request and measurement.run_error and measurement.rate is None and measurement.exit_code == 0:
         return _measured_nothing(synced_head, request, attempts)
     failed = last_failed_tests() or NO_FAILED_TEST_NAMED
@@ -252,7 +253,7 @@ def _gate_after_retest(
         entry[_NOT_MEASURED_KEY] = redact_agent_secrets(outcome.not_measured)
     elif outcome.failed is not None:
         entry[_FAILED_TESTS_KEY] = outcome.failed.record()
-    else:
+    elif outcome.failure is None:
         entry[_PARENT_SYNC_KEY] = {"head": child.head, "parent_tip": child.parent_tip, "mode": outcome.mode}
     return gate
 

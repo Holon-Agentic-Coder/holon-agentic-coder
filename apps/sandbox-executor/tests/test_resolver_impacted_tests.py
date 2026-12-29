@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import subprocess
@@ -606,32 +607,29 @@ def _failing_output(*test_ids: str, noise: str = "") -> str:
     return f"{noise}{failed}{len(test_ids)} failed in 0.1s\n"
 
 
-def _refused(_repo: str, _result: Any, _first_run: Any, **_selection: Any) -> ResolverTestVerdict:
-    return ResolverTestVerdict(False, "")
-
-
-def _pre_push(repo: Path, runner: _RecordingRunCmd, tests: ReviewTestRun | None = None, remote_ci: bool = True):
-    return review_loop_verify._verify_tests(
-        str(repo), 1, callbacks=_callbacks(runner), remote_ci_enabled=remote_ci, test_run=tests
-    )
-
-
 @pytest.mark.parametrize("path", ["targeted", "impacted", "full"])
 def test_a_failing_pre_push_run_records_its_tests_and_a_pass_of_the_same_run_clears_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
     repo = _repo_with_impacted_test(tmp_path)
-    monkeypatch.setattr(review_loop_verify, "resolver_test_verdict", _refused)
+    monkeypatch.setattr(
+        review_loop_verify, "resolver_test_verdict", lambda *_, **_selection: ResolverTestVerdict(False, "")
+    )
     runner = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=_failing_output(WIDGET_ID))
 
-    def verify() -> Any:
-        return _pre_push(repo, runner, _targeted_run() if path == "targeted" else None, remote_ci=path != "full")
+    verify = functools.partial(
+        review_loop_verify._verify_tests,
+        str(repo),
+        1,
+        callbacks=_callbacks(runner),
+        remote_ci_enabled=path != "full",
+    )
 
-    assert verify()[1] is False
+    assert verify(test_run=_targeted_run() if path == "targeted" else None)[1] is False
     assert last_failed_tests() == FailedTests((WIDGET_ID,))
 
     runner.test_returncode, runner.test_output = 0, "1 passed in 0.1s\n"
-    assert verify() == (True, True, None)
+    assert verify(test_run=_targeted_run() if path == "targeted" else None) == (True, True, None)
     assert last_failed_tests() is None
     assert runner.uv_runs() == [FULL_SUITE if path == "full" else IMPACTED_RUN] * 2
 
@@ -640,11 +638,19 @@ def test_a_pass_of_the_impacted_tests_keeps_the_name_of_another_failed_test(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _repo_with_impacted_test(tmp_path)
-    monkeypatch.setattr(review_loop_verify, "resolver_test_verdict", _refused)
+    monkeypatch.setattr(
+        review_loop_verify, "resolver_test_verdict", lambda *_, **_selection: ResolverTestVerdict(False, "")
+    )
     full = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=_failing_output(SCAN_ID))
-    _pre_push(repo, full, remote_ci=False)
+    review_loop_verify._verify_tests(str(repo), 1, callbacks=_callbacks(full), remote_ci_enabled=False, test_run=None)
 
-    assert _pre_push(repo, _RecordingRunCmd(status_output=CHANGED_STATUS)) == (True, True, None)
+    assert review_loop_verify._verify_tests(
+        str(repo),
+        1,
+        callbacks=_callbacks(_RecordingRunCmd(status_output=CHANGED_STATUS)),
+        remote_ci_enabled=True,
+        test_run=None,
+    ) == (True, True, None)
 
     assert last_failed_tests() == FailedTests((SCAN_ID,))
 
@@ -653,8 +659,16 @@ def test_a_targeted_pre_push_run_without_a_test_is_not_recorded(tmp_path: Path) 
     repo = _repo_with_impacted_test(tmp_path)
     no_test_collected = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=PYTEST_NO_TESTS_COLLECTED_EXIT)
 
-    assert _pre_push(repo, no_test_collected, _targeted_run()) == (True, True, None)
-    assert _pre_push(repo, _RecordingRunCmd(status_output=""), _targeted_run()) == (True, True, None)
+    assert review_loop_verify._verify_tests(
+        str(repo), 1, callbacks=_callbacks(no_test_collected), remote_ci_enabled=True, test_run=_targeted_run()
+    ) == (True, True, None)
+    assert review_loop_verify._verify_tests(
+        str(repo),
+        1,
+        callbacks=_callbacks(_RecordingRunCmd(status_output="")),
+        remote_ci_enabled=True,
+        test_run=_targeted_run(),
+    ) == (True, True, None)
 
     assert not ran_tests()
 
@@ -668,7 +682,9 @@ def test_a_cleared_pre_push_failure_leaves_no_name(tmp_path: Path, monkeypatch: 
     )
     runner = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=_failing_output(WIDGET_ID))
 
-    assert _pre_push(repo, runner) == (True, True, None)
+    assert review_loop_verify._verify_tests(
+        str(repo), 1, callbacks=_callbacks(runner), remote_ci_enabled=True, test_run=None
+    ) == (True, True, None)
 
     assert ran_tests() and last_failed_tests() is None
 
@@ -686,7 +702,12 @@ def test_a_repeat_that_leaves_the_failed_tests_out_does_not_clear_them(
 
     monkeypatch.setattr(review_loop_verify, "resolver_test_verdict", repeats_without_the_failure)
 
-    assert _pre_push(repo, runner)[1] is False
+    assert (
+        review_loop_verify._verify_tests(
+            str(repo), 1, callbacks=_callbacks(runner), remote_ci_enabled=True, test_run=None
+        )[1]
+        is False
+    )
 
     assert last_failed_tests() == FailedTests((WIDGET_ID,))
 
@@ -697,12 +718,16 @@ def test_a_failing_documentation_scan_keeps_its_names_when_the_output_is_cut(
     repo = _repo_with_impacted_test(tmp_path)
     (repo / SCAN_TEST).parent.mkdir(parents=True)
     (repo / SCAN_TEST).write_text("def test_scan():\n    assert True\n", encoding="utf-8")
-    monkeypatch.setattr(review_loop_verify, "resolver_test_verdict", _refused)
+    monkeypatch.setattr(
+        review_loop_verify, "resolver_test_verdict", lambda *_, **_selection: ResolverTestVerdict(False, "")
+    )
     many_ids = [f"{SCAN_ID}[page-{number}]" for number in range(MAX_NAMED_FAILURES + 5)]
     output = _failing_output(*many_ids, noise="E   a very long line\n" * 5000)
     runner = _RecordingRunCmd(status_output=" M NOTES.md\0", test_returncode=1, test_output=output)
 
-    lint_ok, tests_ok, message = _pre_push(repo, runner)
+    lint_ok, tests_ok, message = review_loop_verify._verify_tests(
+        str(repo), 1, callbacks=_callbacks(runner), remote_ci_enabled=True, test_run=None
+    )
 
     assert (lint_ok, tests_ok) == (True, False) and message is not None
     assert runner.uv_runs() == [["uv", "run", "pytest", "-q", SCAN_TEST]]

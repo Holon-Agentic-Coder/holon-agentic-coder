@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -469,3 +470,23 @@ def test_only_a_full_pass_clears_the_failed_test_of_an_earlier_attempt(work_with
 
     assert ran_tests()
     assert (last_failed_tests() is not None) is still_named
+
+
+def test_a_conflict_halt_on_a_plan_branch_ahead_of_the_execution_branch_names_its_tests(work_with, pushes):
+    work = work_with()
+    execution_branch = "I-1-x/P-2-y/E-4-older/_"
+    _git(work, "branch", execution_branch, f"{FLOW_BRANCH}~1")
+    dispatcher = FakeDispatcher([(_resolve, "tests_failed")] * 3)
+    assert _sync(work, dispatcher).status == "blocked"
+    _git(work, "checkout", "-q", execution_branch)
+    context = replace(_context(work, dispatcher), execution_branch=execution_branch)
+    halt = StageResult(stage=FlowStage.PLAN, status=StageStatus.FAILED, error="target sync blocked")
+
+    _attach_failed_tests(context, FlowStage.PLAN, halt)
+    assert halt.payload[FAILED_TESTS_KEY] == {"names": ["tests/test_app.py::test_x"], "omitted": 0}
+
+    _git(work, "checkout", "-q", FLOW_BRANCH)
+    _resolve(work)
+    _git(work, "commit", "-q", "-am", "fix")
+    _attach_failed_tests(context, FlowStage.PLAN, halt)
+    assert FAILED_TESTS_KEY not in halt.payload

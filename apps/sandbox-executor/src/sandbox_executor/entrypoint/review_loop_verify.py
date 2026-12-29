@@ -13,7 +13,6 @@ from sandbox_executor.entrypoint.executor.impacted_tests import (
     FULL_SUITE_COMMAND,
     resolve_impacted_tests,
 )
-from sandbox_executor.entrypoint.failed_test_names import checkout_identity, record_finished_run
 from sandbox_executor.entrypoint.failure_records import RecordRequest, run_command_with_records
 from sandbox_executor.entrypoint.rejected_attempt import clear_rejected_attempts
 from sandbox_executor.entrypoint.resolver_doc_only import (
@@ -42,6 +41,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
 )
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult, rerun_result
 from sandbox_executor.entrypoint.test_failure_loop import measure_selection
+from sandbox_executor.entrypoint.test_measurement import checkout_identity, record_finished_run
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, frozen_env
 from sandbox_executor.env_resolve import env_value, is_truthy

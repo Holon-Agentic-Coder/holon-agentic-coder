@@ -29,8 +29,8 @@ from tests.process_helpers import checked_git
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
 
 RECORDER_CHAIN = {
-    "record_finished_run": ("entrypoint/failed_test_names.py", "record_suite_run"),
-    "record_measurement": ("entrypoint/failed_test_names.py", "record_finished_run"),
+    "record_finished_run": ("entrypoint/test_measurement.py", "record_suite_run"),
+    "record_measurement": ("entrypoint/test_measurement.py", "record_finished_run"),
     "_record_tree_run": ("flow/review/head_test_evidence.py", "record_finished_run"),
     "_record_pre_push_run": ("entrypoint/review_loop_verify.py", "record_finished_run"),
     "_run_recorded": ("entrypoint/review_loop_verify.py", "_record_pre_push_run"),
@@ -45,7 +45,7 @@ RECORDER_CHAIN = {
     "run_measurement": ("flow/review/local_tests.py", "_measure_with_short_summary"),
 }
 RECORDED_RUNNERS = frozenset(RECORDER_CHAIN) - {"run_failing_ids"}
-RECORDED_RERUN_MODULES = frozenset({"failed_test_names", "test_measurement", "local_tests"})
+RECORDED_RERUN_MODULES = frozenset({"failed_test_names", "test_failure_loop", "local_tests"})
 UNRECORDED_COMMANDS = frozenset(
     {
         "run_command_with_records",

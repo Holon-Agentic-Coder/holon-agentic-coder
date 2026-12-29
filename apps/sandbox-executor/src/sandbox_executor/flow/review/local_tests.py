@@ -20,6 +20,7 @@ from sandbox_executor.entrypoint.test_failure_loop import (
     SelectionRun,
     TestFailureLoop,
     measure_selection,
+    run_failing_ids,
 )
 from sandbox_executor.entrypoint.test_failure_record import (
     BLOCKED_CLASSIFICATIONS,
@@ -31,7 +32,6 @@ from sandbox_executor.entrypoint.test_failure_record import (
 from sandbox_executor.entrypoint.test_measurement import (
     TestMeasurement,
     configured_timeout,
-    run_failing_ids,
     run_in_process_group,
     run_test_task,
 )

@@ -51,9 +51,10 @@ def _git_output(repo_dir: str, *args: str) -> str | None:
     return answer.stdout if answer.returncode == 0 else None
 
 
-def _is_current_base(context: FlowContext, base: str) -> bool:
+def _is_current_base(context: FlowContext, base: str, run_branch: str) -> bool:
     repo_dir = context.target_worktree
-    branch_ref = f"refs/heads/{context.execution_branch}" if context.execution_branch else "HEAD"
+    branch = run_branch or context.execution_branch
+    branch_ref = f"refs/heads/{branch}" if branch else "HEAD"
     head = _git_output(repo_dir, "rev-parse", "--verify", "--quiet", branch_ref)
     # why: a landed fix retires the names of the tree before it, a ledger commit does not, and doubt keeps them.
     changed = _git_output(repo_dir, "diff", "--name-only", "-z", "--no-renames", base, (head or "HEAD").strip(), "--")

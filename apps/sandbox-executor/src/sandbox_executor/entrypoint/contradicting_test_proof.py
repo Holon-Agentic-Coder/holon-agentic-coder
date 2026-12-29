@@ -29,7 +29,7 @@ from sandbox_executor.touch_set import TouchSet, out_of_set_files
 logger = logging.getLogger(__name__)
 
 MAX_PROVEN_FILES = 5
-_REGULAR_FILE_MODES = ("100644 ", "100755 ")
+REGULAR_FILE_MODES = ("100644 ", "100755 ")
 
 
 def remove_contradicting_test_proof(repo_dir: str) -> None:
@@ -54,7 +54,7 @@ def _named_files(
 def _regular_file_at(repo_dir: str, commit: str, path: str) -> str:
     listed = run_git(["ls-tree", commit, "--", path], cwd=repo_dir, check=False)
     entry = listed.stdout.strip() if listed.returncode == 0 else ""
-    return entry if entry.startswith(_REGULAR_FILE_MODES) else ""
+    return entry if entry.startswith(REGULAR_FILE_MODES) else ""
 
 
 def _unchanged_since(repo_dir: str, merge_base: str, path: str) -> bool:

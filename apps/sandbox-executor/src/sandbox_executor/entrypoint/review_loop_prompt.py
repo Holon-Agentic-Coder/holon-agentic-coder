@@ -9,6 +9,7 @@ from typing import Any
 from sandbox_executor.entrypoint.executor.impacted_tests import resolve_impacted_tests
 from sandbox_executor.entrypoint.targeted_test_mode import UNIT_TEST_MARKER_SELECTION as UNIT_TEST_MARKER_SELECTION
 from sandbox_executor.entrypoint.targeted_test_mode import select_targeted_tests, targeted_impacted_command
+from sandbox_executor.entrypoint.widened_test_guard import widened_test_prompt_section
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 from sandbox_executor.plan_artifact_format import own_plan_artifacts_for_branch
@@ -248,7 +249,7 @@ def _build_resolver_prompt(
         "in the working tree so the harness can verify, attach review trailers, commit, and push. "
         f"Write the JSON list of dispositions to `{dispositions_path}` "
         "with keys `id`, `disposition`, `rejection_reason` and `evidence`.\n"
-        f"{touch_section}\n"
+        f"{touch_section}{widened_test_prompt_section(repo_dir, head_branch)}\n"
         f"```json\n{json.dumps(serialized, indent=2)}\n```\n"
     )
     section = intent_section_at_head(repo_dir, head_branch)

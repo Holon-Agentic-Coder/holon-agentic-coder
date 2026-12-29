@@ -201,7 +201,7 @@ class IntentStage:
     def establish_branch(self) -> StageResult | None:
         if self.context.skip_push:
             return _stage_failure(self.context, FlowStage.INTENT, self.start_time, SKIP_PUSH_DISPATCH_ERROR)
-        if (record_error := _flow_start_record_error(self.context, self.target_branch)) is not None:
+        if (record_error := _flow_start_record_error(self.context, self.context.target_branch)) is not None:
             failure_text = f"Intent stage failed: {record_error}"
             refused = _stage_failure(self.context, FlowStage.INTENT, self.start_time, failure_text)
             return _failure_marked_record_missing(self.context, refused)

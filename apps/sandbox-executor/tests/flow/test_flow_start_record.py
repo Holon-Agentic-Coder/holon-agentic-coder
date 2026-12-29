@@ -237,6 +237,9 @@ def test_a_part_is_found_under_its_intent_id(home: Path, worktree: Path, tmp_pat
         {"context": {"target_worktree": "", "intent_data": {}}},
         {"context": {"target_worktree": "/nowhere", "intent_data": "text"}},
         {"context": {"target_worktree": "/nowhere", "intent_data": {"slug": 7, "branch": ["x"]}}},
+        {"context": {"target_worktree": "/no\x00where", "intent_data": {}}},
+        {"context": {"target_worktree": "/no\ud800where", "intent_data": {}}},
+        {"context": {"target_worktree": "/no\udc80where", "intent_data": {}}},
     ],
 )
 def test_names_that_cannot_be_used_give_no_record_and_no_error(
@@ -291,6 +294,20 @@ def test_a_new_start_records_the_target_branch_under_the_path_of_its_first_check
     assert first_checkpoint == get_default_checkpoint_path(str(host), STARTED_SLUG)
     assert _stored_records() == {_checkpoint_key(first_checkpoint): "release"}
     assert _recorded_flow_start(first_checkpoint).target_branch == "release"
+
+
+def test_an_intent_with_an_empty_target_branch_records_main_and_the_record_reads_back(
+    flow_repos: FlowRepos, tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    intent = {**default_assumptions_fields(), "slug": STARTED_SLUG, "goal": "g", "target_branch": ""}
+
+    run_intent_stage(_dispatch_context(host, agents, intent_data=intent))
+
+    checkpoint = get_default_checkpoint_path(str(host), STARTED_SLUG)
+    assert _stored_records() == {_checkpoint_key(checkpoint): "main"}
+    assert _recorded_flow_start(checkpoint).target_branch == "main"
 
 
 def test_every_part_of_a_split_flow_gets_its_own_record_with_the_plan_branch_as_target(

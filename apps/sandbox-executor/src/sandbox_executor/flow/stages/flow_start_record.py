@@ -180,7 +180,13 @@ def _named_default_key(checkpoint_data: Mapping[str, Any]) -> str | None:
     if not isinstance(worktree, str) or not worktree or not isinstance(intent_data, Mapping):
         return None
     names = {field: value for field in _INTENT_NAME_FIELDS if isinstance(value := intent_data.get(field), str)}
-    return _new_start_key(worktree, names)
+    try:
+        named_key = _new_start_key(worktree, names)
+        _record_file_name(named_key)
+    except ValueError:
+        # why: a worktree text that no path or no record file name can hold names no flow that was ever recorded
+        return None
+    return named_key
 
 
 def _recorded_flow_start(

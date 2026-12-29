@@ -72,6 +72,18 @@ def exhausted_cli(clock: SleepHookClock) -> FakeGitHubCli:
     return FakeGitHubCli(clock.now, exhausted_until=dict(BOTH_QUOTAS_EXHAUSTED))
 
 
+@pytest.fixture
+def lock_could_be_taken_at_each_save(own_plan: Path, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    probes: list[bool] = []
+
+    def save_probing_the_lock(context: FlowContext, record: dict[str, Any] | None) -> str | None:
+        probes.append(admission_lock_can_be_taken(own_plan))
+        return save_admission(context, record)
+
+    monkeypatch.setattr(admission, "save_admission", save_probing_the_lock)
+    return probes
+
+
 def _stopped_watcher() -> contextlib.AbstractContextManager[None]:
     stop_event = threading.Event()
     stop_event.set()
@@ -179,6 +191,21 @@ def test_a_refused_read_no_wait_can_answer_is_a_retryable_refusal_without_a_slee
     assert admission_lock_can_be_taken(own_plan)
 
 
+def test_a_stopped_wait_under_allow_overlap_is_an_override_recorded_under_the_hold_of_a_second_decision(
+    own_plan, clock, exhausted_cli, lock_could_be_taken_at_each_save
+):
+    context = own_context(target_worktree=str(own_plan), allow_overlap=True)
+
+    with _stopped_watcher():
+        decision = check_admission(context, rate_limited_gh(exhausted_cli, clock), no_worktrees)
+
+    assert decision.admitted and decision.overridden
+    assert clock.slept == [] and exhausted_cli.decisions == 2
+    assert lock_could_be_taken_at_each_save == [False]
+    recorded = {"state": "admitted", "override": True, "override_conflicts": []}
+    assert _default_checkpoint_admission(own_plan) == recorded
+
+
 def test_a_wait_outside_the_lock_is_credited_to_the_stage_timer(own_plan, clock, exhausted_cli):
     stage_timer = StageTimer("execute", 7200.0, clock=clock.now)
 
@@ -212,16 +239,9 @@ def test_the_lock_alone_defers_the_wait_and_the_same_call_after_the_hold_sleeps(
 
 
 def test_a_decision_is_recorded_under_the_hold_that_made_it_and_a_wait_records_nothing(
-    own_plan, clock, exhausted_cli, monkeypatch
+    own_plan, clock, exhausted_cli, lock_could_be_taken_at_each_save
 ):
-    lock_could_be_taken_at_each_save: list[bool] = []
     saves_when_the_sleep_starts: list[int] = []
-
-    def save_probing_the_lock(context: FlowContext, record: dict[str, Any] | None) -> str | None:
-        lock_could_be_taken_at_each_save.append(admission_lock_can_be_taken(own_plan))
-        return save_admission(context, record)
-
-    monkeypatch.setattr(admission, "save_admission", save_probing_the_lock)
     clock.during_sleep.append(lambda: saves_when_the_sleep_starts.append(len(lock_could_be_taken_at_each_save)))
 
     decision = check_admission(

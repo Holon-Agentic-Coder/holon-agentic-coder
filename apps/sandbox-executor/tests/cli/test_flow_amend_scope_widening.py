@@ -551,6 +551,83 @@ def test_file_of_amendment_that_failed_at_checkpoint_save_is_refused_once_droppe
     assert rows[-1]["scope"] == later_fields["scope"]
 
 
+@pytest.mark.parametrize(
+    "later_fields",
+    [
+        {"scope": ["src/app.py", "src/extra.py"]},
+        {"scope": ["src/app.py", "src/extra.py", "src/stray.py"]},
+        {"scope": ["src/app.py", "src/extra.py"], "title": "Scope widening retried"},
+    ],
+    ids=["checkpoint_scope", "other_file_added", "other_field"],
+)
+def test_file_of_removal_that_failed_at_checkpoint_save_is_taken_over_again_once_kept(
+    env: ScopeWideningEnv, capsys: pytest.CaptureFixture[str], later_fields: dict[str, Any]
+) -> None:
+    def fail_save(*_a: Any, **_kw: Any) -> None:
+        raise OSError("disk full")
+
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) == 0
+    saved = env.checkpoint.read_bytes()
+    with env.monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.cli.commands._flow_amend.save_checkpoint", fail_save)
+        assert env.run_amend(_base_fields(scope=["src/app.py"])) != 0
+    assert env.checkpoint.read_bytes() == saved
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
+
+    env.open_prs.append(_publish_other_flow(env, "src/extra.py"))
+    before = env.snapshot()
+    capsys.readouterr()
+    assert env.run_amend(_base_fields(**later_fields)) != 0
+    err = capsys.readouterr().err
+    assert "src/extra.py" in err and "pull request #99" in err
+    env.open_prs.clear()
+    assert env.run_amend(_base_fields(**later_fields), "--dry-run") == 0
+    assert env.snapshot() == before
+
+    assert env.run_amend(_base_fields(**later_fields)) == 0
+    ctx = load_checkpoint(str(env.checkpoint)).context
+    assert touch_set_violation(ctx, later_fields["scope"]) == []
+    assert touch_set_violation(ctx, ["src/dir/mod.py"]) == ["src/dir/mod.py"]
+    rows = read_merged_rows_at_ref(str(env.origin), f"refs/heads/{_INTENT_BRANCH}", "intents.jsonl")
+    assert rows[-1]["scope"] == later_fields["scope"]
+
+
+def test_amendment_that_only_lifts_an_exclusion_leaves_the_file_refused(env: ScopeWideningEnv) -> None:
+    scope = ["src/app.py", "src/extra.py"]
+    assert env.run_amend(_base_fields(scope=scope)) == 0
+    assert env.run_amend(_base_fields(scope=scope, out_of_scope=["src/excluded.py", "src/extra.py"])) == 0
+    assert env.run_amend(_base_fields(scope=scope)) == 0
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
+
+
+def test_file_that_origin_made_a_ratchet_after_the_last_local_fetch_is_not_taken_over(
+    env: ScopeWideningEnv, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    second_clone = tmp_path / "second_clone"
+    checked_git(tmp_path, "clone", "-q", str(env.origin), str(second_clone))
+    (second_clone / WHOLE_TREE_RATCHETS_CONFIG).write_text(
+        json.dumps({"scan_roots": ["src/"], "ratchet_paths": [_RATCHET_GATE, "src/extra.py"]}), encoding="utf-8"
+    )
+    _commit_all(second_clone, "make a file a ratchet")
+    checked_git(second_clone, "push", "-q", "origin", "main")
+    amended = _base_fields(scope=["src/app.py", "src/extra.py", "src/stray.py"])
+
+    before = env.snapshot()
+    assert env.run_amend(amended, "--dry-run") == 0
+    assert env.snapshot() == before
+    unreachable = env.origin.rename(tmp_path / "unreachable.git")
+    assert env.run_amend(amended) != 0
+    assert "'git fetch --prune origin' failed" in capsys.readouterr().err
+    unreachable.rename(env.origin)
+    assert env.snapshot() == before
+
+    caplog.clear()
+    assert env.run_amend(amended) == 0
+    assert "did not take over 'src/extra.py': whole-tree ratchet or gate file" in caplog.text
+    ctx = load_checkpoint(str(env.checkpoint)).context
+    assert touch_set_violation(ctx, ["src/app.py", "src/extra.py", "src/stray.py"]) == ["src/extra.py"]
+
+
 def test_dry_run_writes_nothing_and_real_run_overrides_checkpoint_dry_run(env: ScopeWideningEnv) -> None:
     ctx = load_checkpoint(str(env.checkpoint)).context
     ctx.dry_run = False
@@ -606,3 +683,6 @@ def test_retry_without_module_budget_change_withdraws_the_entry_of_the_unsaved_a
 
     assert env.run_amend(_base_fields(scope=scope)) == 0
     assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, scope) == [MODULE_BUDGET_CONFIG]
+    before = env.snapshot()
+    assert env.run_amend(_base_fields(scope=scope)) == 0
+    assert env.snapshot() == before

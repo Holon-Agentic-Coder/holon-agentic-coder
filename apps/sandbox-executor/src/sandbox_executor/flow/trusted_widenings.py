@@ -236,24 +236,31 @@ def _withdraw_widening(repo_dir: str, plan_id: str, paths: Sequence[str], origin
             _write_atomically(path, state)
 
 
-def _read_origin_widened_paths(
-    repo_dir: str, plan_id: str, origin: str, *, other_origins: bool = False
-) -> tuple[str, ...]:
+def _readable_widenings(repo_dir: str, plan_id: str) -> list[tuple[dict[str, Any], list[str]]]:
     try:
         state = _loaded_state(_state_file(repo_dir))
     except (OSError, _TrustedStateLocationError) as exc:
         _logger.warning("Ignoring trusted widening state: %s", exc)
-        return ()
+        return []
     plan = state["plans"].get(plan_id) if state is not None else None
     if not isinstance(plan, dict) or not isinstance(plan.get("widenings"), list):
-        return ()
-    widened: dict[str, None] = {}
-    for entry in plan["widenings"]:
-        if isinstance(entry, dict) and (entry.get("origin") == origin) is not other_origins:
-            active = _active_entry_paths(entry)
-            if active is not None:
-                widened.update(dict.fromkeys(active))
-    return tuple(widened)
+        return []
+    return [(entry, active) for entry in plan["widenings"] if (active := _active_entry_paths(entry)) is not None]
+
+
+def _read_origin_widened_paths(
+    repo_dir: str, plan_id: str, origin: str, *, other_origins: bool = False
+) -> tuple[str, ...]:
+    widenings = _readable_widenings(repo_dir, plan_id)
+    selected = [active for entry, active in widenings if (entry.get("origin") == origin) is not other_origins]
+    return tuple(dict.fromkeys(path for active in selected for path in active))
+
+
+def _read_origin_withdrawn_paths(repo_dir: str, plan_id: str, origin: str) -> tuple[str, ...]:
+    own = [(entry, active) for entry, active in _readable_widenings(repo_dir, plan_id) if entry.get("origin") == origin]
+    still_active = {path for _entry, active in own for path in active}
+    withdrawn = dict.fromkeys(path for entry, _active in own for path in entry.get("withdrawn_paths") or ())
+    return tuple(path for path in withdrawn if path not in still_active)
 
 
 def _snapshot_plan_widenings(repo_dir: str, plan_id: str) -> list[dict[str, Any]] | None:

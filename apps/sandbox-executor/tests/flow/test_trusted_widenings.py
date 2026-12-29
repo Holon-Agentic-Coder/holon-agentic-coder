@@ -9,6 +9,7 @@ import pytest
 from sandbox_executor.flow import trusted_widenings
 from sandbox_executor.flow.trusted_widenings import (
     _read_origin_widened_paths,
+    _read_origin_withdrawn_paths,
     _read_plan_record,
     _record_accepted,
     _record_origin_widening,
@@ -221,7 +222,10 @@ def test_add_remove_and_add_again_for_same_origin(home: Path, tmp_path: Path) ->
     assert _read_plan_record(str(repo), "P-1").widened == ("src/a.py",)
     _withdraw_widening(str(repo), "P-1", ["src/a.py"], "amendment")
     assert _read_plan_record(str(repo), "P-1").widened == ()
+    assert _read_origin_withdrawn_paths(str(repo), "P-1", "amendment") == ("src/a.py",)
+    assert _read_origin_withdrawn_paths(str(repo), "P-1", "review") == ()
     _record_origin_widening(str(repo), "P-1", ["src/a.py"], "amendment 2", ("run-2", "amendment"))
+    assert _read_origin_withdrawn_paths(str(repo), "P-1", "amendment") == ()
     assert _read_plan_record(str(repo), "P-1").widened == ("src/a.py",)
     assert _read_origin_widened_paths(str(repo), "P-1", "amendment") == ("src/a.py",)
 

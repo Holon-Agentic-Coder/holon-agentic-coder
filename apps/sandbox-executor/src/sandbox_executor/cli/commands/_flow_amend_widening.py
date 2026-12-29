@@ -19,6 +19,7 @@ from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_l
 from sandbox_executor.flow.base_files import list_base_files
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.in_flight import AdmissionUnavailable, host_git
+from sandbox_executor.flow.in_flight_liveness import fetch_origin
 from sandbox_executor.flow.stages.recorded_touch_sets import (
     _effective_plan_branch,
     _effective_touch_set,
@@ -31,7 +32,11 @@ from sandbox_executor.flow.stages.recorded_touch_sets import (
 )
 from sandbox_executor.flow.stages.touch_set_guard import _intent_declared_touch_set
 from sandbox_executor.flow.stages.touch_set_widening import widen_touch_set
-from sandbox_executor.flow.trusted_widenings import _read_origin_widened_paths, _read_plan_record
+from sandbox_executor.flow.trusted_widenings import (
+    _read_origin_widened_paths,
+    _read_origin_withdrawn_paths,
+    _read_plan_record,
+)
 from sandbox_executor.flow.whole_tree_ratchets import load_whole_tree_ratchets
 from sandbox_executor.module_budget_guard import (
     MODULE_BUDGET_CHANGE_FIELD,
@@ -89,8 +94,12 @@ def _is_directory(repo_dir: str, path: str, base_files: frozenset[str]) -> bool:
     return any(base_file.startswith(f"{path}/") for base_file in base_files)
 
 
-def _base_files_and_ratchets(context: Any) -> tuple[frozenset[str], tuple[TouchSetEntry, ...]]:
-    base = list_base_files(context.target_worktree, context.target_branch)
+def _base_files_and_ratchets(
+    args: argparse.Namespace, context: Any
+) -> tuple[frozenset[str], tuple[TouchSetEntry, ...]]:
+    # why: a file that origin made a ratchet after the last local fetch must not be taken over
+    fetched = fetch_origin(context.target_worktree, _dry_run_git if getattr(args, "dry_run", False) else None)
+    base = fetched or list_base_files(context.target_worktree, context.target_branch)
     if isinstance(base, AdmissionUnavailable):
         cause = base.reason
     else:
@@ -104,7 +113,9 @@ def _base_files_and_ratchets(context: Any) -> tuple[frozenset[str], tuple[TouchS
     )
 
 
-def _filter_added_paths(context: Any, added: Sequence[str], amended_intent: Mapping[str, Any]) -> tuple[str, ...]:
+def _filter_added_paths(
+    args: argparse.Namespace, context: Any, added: Sequence[str], amended_intent: Mapping[str, Any]
+) -> tuple[str, ...]:
     excluded = excluded_entries(amended_intent)
     candidates: list[str] = []
     for path in added:
@@ -115,7 +126,7 @@ def _filter_added_paths(context: Any, added: Sequence[str], amended_intent: Mapp
         candidates.append(path)
     if not candidates:
         return ()
-    base_files, guarded = _base_files_and_ratchets(context)
+    base_files, guarded = _base_files_and_ratchets(args, context)
     eligible: list[str] = []
     for path in candidates:
         if _is_directory(context.target_worktree, path, base_files):
@@ -141,14 +152,28 @@ def _paths_to_withdraw(
     )
 
 
+def _added_paths(context: Any, plan_branch: str, amended_intent: Mapping[str, Any]) -> list[str]:
+    checkpoint_intent = context.intent_data if isinstance(context.intent_data, dict) else {}
+    before = _listed_paths(checkpoint_intent, "scope")
+    withdrawn = _read_origin_withdrawn_paths(context.target_worktree, _plan_key(plan_branch), AMENDMENT_WIDENING_ORIGIN)
+    excluded = excluded_entries(checkpoint_intent)
+    # why: a removal that failed before its checkpoint save withdrew host entries the checkpoint scope still lists
+    lost = {path for path in withdrawn if not excluded_path_refusal(path, excluded)}
+    return [path for path in _listed_paths(amended_intent, "scope") if path not in before or path in lost]
+
+
 # why: an intent file equal to the checkpoint must still undo an amendment whose checkpoint save failed
 def fields_of_unsaved_amendment(args: argparse.Namespace, context: Any) -> list[str]:
     if not getattr(args, "amend_intent", False) or not isinstance(context.intent_data, dict):
         return []
     plan_branch = _kept_plan_branch(context, (), (None, None))
-    if plan_branch is None or not _paths_to_withdraw(context, plan_branch, context.intent_data):
+    if plan_branch is None:
         return []
-    return ["scope"]
+    if _paths_to_withdraw(context, plan_branch, context.intent_data):
+        return ["scope"]
+    lost = _added_paths(context, plan_branch, context.intent_data)
+    # why: a file that can never be taken over must not make every rerun a new amendment
+    return ["scope"] if _filter_added_paths(args, context, lost, context.intent_data) else []
 
 
 def _dry_run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
@@ -214,12 +239,8 @@ def prepare_amendment_widening(
     plan_branch = _kept_plan_branch(context, changed_fields, decision)
     if plan_branch is None:
         return AmendmentWidening()
-    checkpoint_intent = context.intent_data if isinstance(context.intent_data, dict) else {}
-    added: list[str] = []
-    if "scope" in amended_intent:
-        before_scope = _listed_paths(checkpoint_intent, "scope")
-        added = [path for path in _listed_paths(amended_intent, "scope") if path not in before_scope]
-    eligible = _filter_added_paths(context, added, amended_intent)
+    added = _added_paths(context, plan_branch, amended_intent)
+    eligible = _filter_added_paths(args, context, added, amended_intent)
     rejected = [path for path in added if path not in eligible]
     withdrawn = _paths_to_withdraw(context, plan_branch, amended_intent, rejected)
     prepared = AmendmentWidening(plan_branch=plan_branch, added_paths=eligible, withdrawn_paths=withdrawn)

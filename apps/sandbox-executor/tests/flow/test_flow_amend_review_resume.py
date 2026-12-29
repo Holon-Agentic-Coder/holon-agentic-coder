@@ -162,6 +162,7 @@ def _stub_cli_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewResumeH
         "sandbox_executor.cli.commands._flow_amend_widening.decide_admission",
         lambda *args, **kwargs: AdmissionDecision(True),
     )
+    monkeypatch.setattr("sandbox_executor.cli.commands._flow_amend_widening.fetch_origin", lambda *args: None)
     _stub_launch_gates(monkeypatch)
 
 

@@ -305,7 +305,7 @@ def _record_and_save(
         row_fields[AMENDMENT_IN_PLACE_KEY] = in_place.as_metadata()
     if split is not None:
         row_fields[_SPLIT_AMENDMENT_KEY] = split.as_metadata()
-    # why: the host widening and every ledger row come first, so a refusal leaves the checkpoint as it was.
+    # why: a refused row leaves all as it was; after a failed save the host entries tell a rerun what to repair
     with _amend_widening.host_scope_widening(context, widening):
         record_amendment_row(context, amendment_row(context.intent_branch, checkpoint_intent, row_fields, utc_now_z()))
         context.intent_data = amended_intent

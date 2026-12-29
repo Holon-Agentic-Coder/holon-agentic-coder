@@ -68,17 +68,13 @@ def _refresh_intent_from_file(context: Any, args: argparse.Namespace) -> None:
 
 
 def resolve_resumed_test_modes(context: Any, args: argparse.Namespace) -> dict[str, tuple[bool, str]]:
-    resolved: dict[str, tuple[bool, str]] = {}
-    for stage, attr in _TEST_MODE_SWITCHES:
-        given = getattr(args, attr, None)
-        if given is None:
-            mode = bool(getattr(context, attr, False))
-            resolved[stage] = (mode, "checkpoint")
-        else:
-            mode = bool(given)
-            setattr(context, attr, mode)
-            resolved[stage] = (mode, "switch")
-    return resolved
+    return {
+        stage: (
+            bool(getattr(context, attr, False)),
+            "checkpoint" if getattr(args, attr, None) is None else "switch",
+        )
+        for stage, attr in _TEST_MODE_SWITCHES
+    }
 
 
 def apply_run_switches(context: Any, args: argparse.Namespace) -> None:

@@ -690,10 +690,6 @@ def _round_repo(tmp_path: Path, fix: _FixRound) -> tuple[Path, str]:
     return repo, _commit_fix(repo, "shared.py")
 
 
-def _stub_lint(args: Sequence[str], cwd: str, **_kw: Any) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(args, int((Path(cwd) / "unlinted.py").exists()), "", "")
-
-
 @pytest.fixture
 def streamed_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[_FixRound], SimpleNamespace]:
     session = _StubPytest()
@@ -703,7 +699,11 @@ def streamed_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[
     monkeypatch.setattr(local_tests, "run_measurement", local_tests._measure_with_short_summary)
     monkeypatch.setattr(local_tests, "run_in_process_group", session)
     monkeypatch.setattr(local_tests, "run_failing_ids", functools.partial(local_tests.run_failing_ids, session=session))
-    monkeypatch.setattr(consolidated_verification, "_runner", _stub_lint)
+    monkeypatch.setattr(
+        consolidated_verification,
+        "_runner",
+        lambda args, cwd, **_kw: subprocess.CompletedProcess(args, int((Path(cwd) / "unlinted.py").exists()), "", ""),
+    )
 
     def run(fix: _FixRound) -> SimpleNamespace:
         monkeypatch.setattr(targeted_local_tests, "background_suite_deferred", lambda _context: fix.suite_deferred)

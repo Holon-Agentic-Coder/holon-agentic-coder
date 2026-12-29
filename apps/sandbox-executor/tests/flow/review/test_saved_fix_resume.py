@@ -678,6 +678,25 @@ def test_a_check_that_is_stopped_after_its_commit_keeps_the_committed_files_and_
     assert any(f"is committed as {committed[:12]} but not pushed" in line for line in run.fix_logs())
 
 
+def test_a_check_that_is_stopped_with_an_unreadable_head_claims_no_commit_and_keeps_the_record(
+    run: _Resume, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    patch = run.save_fix(ALPHA_FIX)
+    run.check.verdict = "stopped"
+    heads = iter([run.base, ""])
+    monkeypatch.setattr(saved_fix_resume, "_verified_rev", lambda _repo, _ref: next(heads))
+
+    with pytest.raises(KeyboardInterrupt):
+        _try_saved_fix_then_carried_pass(run.rt, run.state)
+
+    assert run.events == ["check"] and list(heads) == []
+    assert checked_git(run.repo, *STATUS, strip=False) == " M alpha.py\n"
+    assert run.context.review_state[RECORD_KEY] == str(patch)
+    assert patch.is_file() and run.leftovers() == []
+    assert any("the head of the worktree cannot be read" in line for line in run.fix_logs())
+    assert not any("is committed as" in line for line in run.fix_logs())
+
+
 def _assert_fix_waits(run: _Resume, patch: Path) -> None:
     assert run.check.calls == [] and run.events == [f"carried:{run.base}"]
     assert run.context.review_state[RECORD_KEY] == str(patch)

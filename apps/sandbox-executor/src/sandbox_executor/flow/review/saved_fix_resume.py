@@ -166,6 +166,13 @@ def _leave_stopped_check(context: FlowContext, fix: _AppliedFix) -> None:
         # why: the record is kept here, so the next resume must find these paths as the head has them
         _restored(context, fix.edits)
         return
+    if not local_head:
+        # why: without the head nobody knows whether these paths are committed, so a restore could delete them
+        context.log(
+            f"{_LOG} at {fix.patch_path}: the check was stopped and the head of the worktree cannot be read. "
+            f"The edits of the fix are left as they are and the fix stays recorded. {_KEPT_NOTE}."
+        )
+        return
     # why: the head now holds the files which the fix adds, so a restore would delete committed files
     context.log(
         f"{_LOG} at {fix.patch_path} is committed as {local_head[:12]} but not pushed: the check was stopped. "

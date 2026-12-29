@@ -11,21 +11,24 @@ from sandbox_executor.flow.github.ci_slowest_tests import durations_from_records
 
 from scripts.ci_timing_gate import fetch_baseline, main, safe_fetch
 from scripts.ci_timing_record import TimingRecord
+from scripts.ci_timing_shards import UBUNTU_SHARDS, junit_counts
 from tests.ci_timing_fixtures import (
+    GITHUB_RUN_VARIABLES,
+    UNIT_ARTEFACT_NAME,
     artefact,
-    clear_github_environment,
     failing_fetcher,
     fixed_clock,
     gate_args,
-    record,
+    unit_timing_record,
     write_junit,
     zipped,
 )
 
 
 @pytest.fixture(autouse=True)
-def no_step_summary(monkeypatch: pytest.MonkeyPatch) -> None:
-    clear_github_environment(monkeypatch)
+def without_github_run_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in GITHUB_RUN_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
 
 
 ORIGINAL_KEYS = ("job", "os", "workflow", "duration_seconds", "commit", "run_id", "tests")
@@ -106,7 +109,7 @@ def test_record_with_an_unreadable_junit_report_has_no_test_time(
 
 
 def test_record_in_the_original_shape_still_loads_and_fetches() -> None:
-    old = record(229.0, {"tests.m::slow": 5.0})
+    old = unit_timing_record(duration=229.0, tests={"tests.m::slow": 5.0})
     data = old.to_json()
     assert sorted(data) == sorted(ORIGINAL_KEYS)
     loaded = TimingRecord.from_json(data)
@@ -136,17 +139,18 @@ def test_record_with_test_time_round_trips_and_fetches() -> None:
         test_seconds_source="suite",
     )
     assert TimingRecord.from_json(json.loads(json.dumps(new.to_json()))) == new
+    name = "ci-timing-test-unit-unit-macos-latest"
 
     def opener(request: urllib.request.Request) -> bytes:
         if "artifacts?name=" in request.full_url:
-            return json.dumps({"artifacts": [artefact(1)]}).encode()
+            return json.dumps({"artifacts": [artefact(1, name=name)]}).encode()
         return zipped(new)
 
-    assert fetch_baseline("owner/repo", "ci-timing-test-unit-unit-macos-latest", 5, "", opener) == [new]
+    assert fetch_baseline("owner/repo", name, 5, "", opener) == [new]
 
 
 def test_malformed_test_time_degrades_to_cold_start() -> None:
-    data = {**record(229.0).to_json(), "test_seconds": "fast", "test_seconds_source": "suite"}
+    data = {**unit_timing_record(duration=229.0).to_json(), "test_seconds": "fast", "test_seconds_source": "suite"}
     with pytest.raises(ValueError, match="could not convert"):
         TimingRecord.from_json(data)
 
@@ -158,7 +162,7 @@ def test_malformed_test_time_degrades_to_cold_start() -> None:
             archive.writestr("record.json", json.dumps(data))
         return buffer.getvalue()
 
-    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", "n", 5, "", opener))
+    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", UNIT_ARTEFACT_NAME, 5, "", opener))
     assert records == []
     assert "ValueError" in warnings[0]
     assert "treating as cold start" in warnings[0]
@@ -171,7 +175,7 @@ def test_existing_readers_accept_a_record_with_test_time(tmp_path: Path) -> None
     code, data = written_record(tmp_path, 132.0, "--junit", str(junit))
     assert code == 0
     assert set(data) == {*ORIGINAL_KEYS, "test_seconds", "test_seconds_source"}
-    assert original_reader(data) == record(132.0, tests)
+    assert original_reader(data) == unit_timing_record(duration=132.0, tests=tests)
     assert durations_from_records(tmp_path, "unit (ubuntu-latest)") == tests
 
 
@@ -200,3 +204,21 @@ def test_record_ceiling_message_on_wall_clock_is_unchanged(capsys: pytest.Captur
         "'timing-regression-accepted' label; it changes only through a committed edit to the --ceiling flag in the "
         "workflow file."
     )
+
+
+def test_ubuntu_suites_run_in_three_shards() -> None:
+    assert UBUNTU_SHARDS == 3
+
+
+def test_junit_counts_of_a_mixed_report(tmp_path: Path) -> None:
+    report = tmp_path / "report.xml"
+    report.write_text(
+        "<testsuites><testsuite name='pytest'>"
+        "<testcase classname='tests.test_alpha' name='test_one' time='1.25'/>"
+        "<testcase classname='tests.test_alpha' name='test_two' time='0.75'><failure/></testcase>"
+        "<testcase classname='tests.test_beta' name='test_three' time='2.5'><skipped/></testcase>"
+        "<testcase classname='unknown.mod' name='test_four' time='1.0'><error/></testcase>"
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    assert junit_counts(report) == (4, 1, 1, 1)

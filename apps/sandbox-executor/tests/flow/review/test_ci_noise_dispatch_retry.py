@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,14 +18,12 @@ from sandbox_executor.flow.review.ci_noise_dispatch_retry import (
 )
 from sandbox_executor.flow.review.ci_noise_rerun import _dispatch, rerun_noise_once
 
+from tests.flow.github.fake_github import ci_check_row
 from tests.flow.github.test_adapter import RecordingRun
 from tests.flow.review.test_ci_noise_cancel_routing import (
     HEAD,
     NEVER_READ,
-    _cancelled,
     _ctx,
-    _passed,
-    _pending,
     _SequencePipeline,
 )
 
@@ -42,7 +40,10 @@ REFUSED = False
 
 class _RefusingThenAcceptingPipeline(_SequencePipeline):
     def __init__(self, refusals: Sequence[bool | Exception]) -> None:
-        super().__init__([_cancelled("test", RUN)], [[_pending("test", RUN)], [_passed("test", RUN)]])
+        super().__init__(
+            [ci_check_row("test", RUN, "cancel")],
+            [[ci_check_row("test", RUN, "pending")], [ci_check_row("test", RUN, "pass")]],
+        )
         self.refusals = list(refusals)
         self.attempt_moments: list[float] = []
 
@@ -64,10 +65,6 @@ def _rerun_noise(tmp_path: Path, pipeline: _RefusingThenAcceptingPipeline) -> tu
 
 def _messages(caplog: pytest.LogCaptureFixture, logger_name: str) -> list[str]:
     return [record.getMessage() for record in caplog.records if record.name == logger_name]
-
-
-def _gh_adapter(run: RecordingRun, *, gh_installed: bool = True) -> GitHubAdapter:
-    return GitHubAdapter("/repo", {}, run=run, which=lambda _: "/usr/bin/gh" if gh_installed else None)
 
 
 def _rerun_argvs(run: RecordingRun) -> list[list[str]]:
@@ -137,7 +134,7 @@ def test_the_gh_stderr_of_a_refused_dispatch_reaches_the_log_before_the_accepted
     caplog.set_level(logging.WARNING)
     run = RecordingRun((1, GH_STDOUT, GH_STDERR), (0, "", ""))
     pipeline = _RefusingThenAcceptingPipeline([])
-    inputs = pipeline.inputs(github=_gh_adapter(run))
+    inputs = pipeline.inputs(github=GitHubAdapter("/repo", {}, run=run, which=lambda _: "/usr/bin/gh"))
     assert _dispatch_with_retries(_dispatch, inputs, RUN, True) is True
     assert _rerun_argvs(run) == [["gh", "run", "rerun", RUN]] * 2
     assert pipeline.clock.now == 5.0
@@ -149,19 +146,19 @@ def test_the_gh_stderr_of_a_refused_dispatch_reaches_the_log_before_the_accepted
 
 
 @pytest.mark.parametrize(
-    ("rerun", "flags"),
-    [(GitHubAdapter.rerun_failed, ["--failed"]), (GitHubAdapter.rerun_run, [])],
-    ids=["rerun_failed", "rerun_run"],
+    ("failed_only", "flags"),
+    [(True, ["--failed"]), (False, [])],
+    ids=["failed_jobs", "whole_run"],
 )
 def test_the_adapter_keeps_its_bool_result_and_logs_the_gh_stderr_only_when_the_rerun_fails(
-    rerun: Callable[[GitHubAdapter, str], bool], flags: list[str], caplog: pytest.LogCaptureFixture
+    failed_only: bool, flags: list[str], caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.WARNING, logger=ADAPTER_LOGGER)
     run = RecordingRun((0, GH_STDOUT, ""), (1, GH_STDOUT, f"  {GH_STDERR}\n"))
-    github = _gh_adapter(run)
-    assert rerun(github, RUN) is True
+    github = GitHubAdapter("/repo", {}, run=run, which=lambda _: "/usr/bin/gh")
+    assert github.rerun_run(RUN, failed_only=failed_only) is True
     assert _messages(caplog, ADAPTER_LOGGER) == []
-    assert rerun(github, RUN) is False
+    assert github.rerun_run(RUN, failed_only=failed_only) is False
     assert _rerun_argvs(run) == [["gh", "run", "rerun", RUN, *flags]] * 2
     [reason] = _messages(caplog, ADAPTER_LOGGER)
     assert f"run rerun {RUN}" in reason and "exit 1" in reason and reason.endswith(GH_STDERR)
@@ -171,9 +168,14 @@ def test_the_adapter_keeps_its_bool_result_and_logs_the_gh_stderr_only_when_the_
 def test_the_adapter_names_a_reason_when_gh_is_missing_or_silent(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.WARNING, logger=ADAPTER_LOGGER)
     never_spawned = RecordingRun()
-    assert _gh_adapter(never_spawned, gh_installed=False).rerun_run(RUN) is False
+    assert GitHubAdapter("/repo", {}, run=never_spawned, which=lambda _: None).rerun_run(RUN) is False
     assert never_spawned.calls == []
-    assert _gh_adapter(RecordingRun((1, GH_STDOUT, ""))).rerun_failed(RUN) is False
+    assert (
+        GitHubAdapter("/repo", {}, run=RecordingRun((1, GH_STDOUT, "")), which=lambda _: "/usr/bin/gh").rerun_run(
+            RUN, failed_only=True
+        )
+        is False
+    )
     gh_missing, gh_silent = _messages(caplog, ADAPTER_LOGGER)
     assert gh_missing.endswith(GH_MISSING)
     assert not gh_silent.rstrip().endswith(":")

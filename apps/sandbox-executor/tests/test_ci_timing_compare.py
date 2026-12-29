@@ -9,20 +9,29 @@ import pytest
 from scripts.ci_timing_gate import evaluate, main
 from scripts.ci_timing_noise import Breach
 from scripts.ci_timing_record import Thresholds, TimingRecord
-from tests.ci_timing_fixtures import clear_github_environment, fake_fetcher, fixed_clock, gate_args, record, write_junit
+from tests.ci_timing_fixtures import (
+    GITHUB_RUN_VARIABLES,
+    fake_fetcher,
+    fixed_clock,
+    gate_args,
+    unit_timing_record,
+    write_junit,
+)
 
 DEFAULTS = Thresholds()
 
 
 @pytest.fixture(autouse=True)
-def no_step_summary(monkeypatch: pytest.MonkeyPatch) -> None:
-    clear_github_environment(monkeypatch)
+def without_github_run_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in GITHUB_RUN_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
 
 
 LABEL_SENTENCE = (
     "The ceiling cannot be overridden by the 'timing-regression-accepted' label; it changes only through a committed "
     "edit to the --ceiling flag in the workflow file."
 )
+NAMED_TESTS = re.compile(r"`([^`]+)`")
 OVERRIDE = "timing-regression-accepted"
 ADVICE = f"Speed the job up, or add the '{OVERRIDE}' label to accept a deliberate slow-down."
 THRESHOLDS = "(tolerance 50%, minimum delta 120 s)"
@@ -70,10 +79,6 @@ def spread(judged: float, factor: float, limit: float) -> str:
         f"concentrated in specific tests: divided by the suite-wide scale of {factor:.2f} the judged value is "
         f"{judged / factor:.1f} s, inside its limit of {limit:.1f} s."
     )
-
-
-def named_tests(line: str) -> list[str]:
-    return re.findall(r"`([^`]+)`", line)
 
 
 class NoisyRun(NamedTuple):
@@ -166,7 +171,7 @@ def test_replayed_failure_passes_while_the_baseline_records_carry_no_test_time(
 ) -> None:
     junit = tmp_path / "unit-report.xml"
     write_junit(junit, slowed(UNIT_SUITE, run.factor), suite_time=run.test_seconds)
-    baselines = [record(run.baseline_wall, UNIT_SUITE)] * 5
+    baselines = [unit_timing_record(duration=run.baseline_wall, tests=UNIT_SUITE)] * 5
     code, line = compared(capsys, junit, run.wall, baselines, "--os", run.os_name, "--min-delta", run.min_delta)
     assert code == 0
     forgiven = spread(run.old_judged, run.factor, run.old_limit)
@@ -195,7 +200,7 @@ def test_concentrated_slowdown_fails_and_names_exactly_the_slowed_tests(
     assert code == 1
     limits, reason = CONCENTRATED
     assert line == f"::error::Timing regression: {limits}. {ADVICE} {reason}"
-    assert named_tests(line) == list(SLOWED_FOUR)
+    assert NAMED_TESTS.findall(line) == list(SLOWED_FOUR)
     assert f"\n\nTiming regression: {limits}. {ADVICE} {reason}\n\nPer-test report:" in summary.read_text()
 
 
@@ -211,7 +216,7 @@ def test_label_accepts_a_concentrated_relative_slowdown_and_still_names_the_test
     assert (
         line == f"::warning::Timing regression accepted by the 'timing-regression-accepted' label: {limits}. {reason}"
     )
-    assert named_tests(line) == list(SLOWED_FOUR)
+    assert NAMED_TESTS.findall(line) == list(SLOWED_FOUR)
 
 
 @pytest.mark.parametrize("label", ["false", "true"])
@@ -231,7 +236,7 @@ def test_summed_test_time_above_the_ceiling_fails_a_concentrated_slowdown_whatev
         "`tests.even.test_mod_00::test_case` 10.0 s -> 90.0 s, `tests.even.test_mod_01::test_case` 10.0 s -> 90.0 s, "
         "`tests.even.test_mod_02::test_case` 10.0 s -> 90.0 s."
     )
-    assert named_tests(line) == list(grown)
+    assert NAMED_TESTS.findall(line) == list(grown)
 
 
 BIG_SUITE = {f"tests.big.test_mod_{i:03d}::test_case": 1.0 for i in range(300)}
@@ -252,7 +257,7 @@ def test_slowdown_of_thirty_tests_at_an_unchanged_median_fails_and_names_the_ten
         "30 offenders, offender share 100.0% of the 184.3 s per-test excess (concentrated from 50%). Offenders (top 10 "
         "of 30): `tests.big.test_mod_029::test_case` 1.0 s -> 7.3 s, "
     )
-    assert named_tests(line) == list(grown)[:19:-1]
+    assert NAMED_TESTS.findall(line) == list(grown)[:19:-1]
 
 
 @pytest.mark.parametrize(("count", "seconds", "named"), [(60, 4.0, 0), (12, 20.0, 10)])
@@ -271,7 +276,7 @@ def test_new_tests_that_lift_the_test_time_above_the_ceiling_fail_whatever_their
         f"median per-test ratio 1.00 over 40 comparable tests, {offenders} offenders, 240.0 s of new test time net of "
         "removed tests, offender and new-test share 100.0% of the 240.0 s per-test excess (concentrated from 50%)."
     )
-    assert named_tests(line) == list(added)[:named]
+    assert NAMED_TESTS.findall(line) == list(added)[:named]
     assert ("Offenders (top 10 of 12): " in line) is bool(named)
 
 
@@ -384,7 +389,7 @@ def test_relative_breach_beneath_a_forgiven_ceiling_breach_is_judged_on_wall_clo
     # why: the ceiling is held on the 625 s of test time and the relative check on the 634 s of wall clock.
     junit = tmp_path / "unit-report.xml"
     write_junit(junit, slowed(UNIT_SUITE, 1.25), suite_time=625.0)
-    code, line = compared(capsys, junit, 634.0, [record(229.0, UNIT_SUITE)] * 5)
+    code, line = compared(capsys, junit, 634.0, [unit_timing_record(duration=229.0, tests=UNIT_SUITE)] * 5)
     assert code == 1
     assert line.startswith(
         f"::error::Timing regression: job took 634 s against a baseline median of 229 s over 5 main runs {THRESHOLDS}; "
@@ -409,7 +414,8 @@ def test_wall_clock_above_the_ceiling_passes_when_the_summed_test_time_is_under_
 def mixed_baselines(tests: dict[str, float]) -> list[TimingRecord]:
     walls = (229.0, 200.0, 250.0, 210.0, 260.0)
     return [
-        record(wall, tests) if index in (1, 3) else measured(wall, wall - 9, tests) for index, wall in enumerate(walls)
+        unit_timing_record(duration=wall, tests=tests) if index in (1, 3) else measured(wall, wall - 9, tests)
+        for index, wall in enumerate(walls)
     ]
 
 
@@ -486,7 +492,7 @@ def test_cold_start_with_test_time_under_the_ceiling_passes_whatever_the_wall_cl
     )
 
 
-@pytest.mark.parametrize("baselines", [[], [measured(565.0, 547.0, {})] * 3, [record(565.0)] * 3])
+@pytest.mark.parametrize("baselines", [[], [measured(565.0, 547.0, {})] * 3, [unit_timing_record(duration=565.0)] * 3])
 def test_cold_start_with_test_time_above_the_ceiling_and_no_per_test_baseline_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], baselines: list[TimingRecord]
 ) -> None:

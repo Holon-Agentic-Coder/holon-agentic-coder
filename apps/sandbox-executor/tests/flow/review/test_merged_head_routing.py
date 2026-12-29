@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review.approval_gates import GREEN, DiffGate, pipeline_gate_of, record_diff_gate
@@ -229,7 +230,11 @@ def _never_withdrawn(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
 
 
 def _route_under_baseline(ctx: FlowContext, fakes: Fakes, baseline: BaselineSeams, **withdraw: Any) -> Any:
-    return route_merged_head_failure(ctx, START, _red(), replace(fakes.seams(), baseline=baseline), **withdraw)
+    seams = replace(fakes.seams(), baseline=baseline)
+    stopped, record = route_merged_head_failure(ctx, START, _red(), seams, **withdraw)
+    assert (stopped is None) == (record["state"] == "passed")
+    assert stopped is None or stopped.payload["merged_head_ci"] == record
+    return stopped, record
 
 
 def _routings(tmp_path: Path) -> list[tuple[str, str]]:
@@ -237,13 +242,14 @@ def _routings(tmp_path: Path) -> list[tuple[str, str]]:
     return [(routing["classification"], routing["decision"]) for routing in routings]
 
 
-def _inherited_defect_at_the_restart_cap(tmp_path: Path, restart_allowed: bool) -> None:
+@pytest.mark.parametrize("restart_allowed", [True, False], ids=["restart allowed", "at the restart cap"])
+def test_an_inherited_defect_refuses_calibration_and_keeps_the_consensus(tmp_path: Path, restart_allowed: bool) -> None:
     ctx, fakes = _ctx(tmp_path), Fakes([_check("failure")], steps=TEST_STEP)
     ctx.merged_head_restart_allowed = restart_allowed
     stopped, record = _route_under_baseline(ctx, fakes, _baseline(), withdraw=_never_withdrawn)
 
     assert stopped is not None and stopped.status == StageStatus.FAILED
-    assert stopped.payload["merged_head_ci"] == record and record["blocked_on"] == "main-baseline-failing"
+    assert record["blocked_on"] == "main-baseline-failing"
     assert record["main_baseline"]["failing_paths"] == ["pkg/tests/test_sample.py"]
     assert record["main_baseline"]["target_sha"] == "c" * 40
     assert record["reason"] == record["main_baseline"]["reason"] and record["reason"] in stopped.error
@@ -256,14 +262,6 @@ def _inherited_defect_at_the_restart_cap(tmp_path: Path, restart_allowed: bool) 
     gate = pipeline_gate_of(ctx)
     assert gate is not None and (gate.state, gate.head_sha) == ("red", MERGED)
     assert gate.classification == "main-baseline-failing"
-
-
-def test_an_inherited_defect_refuses_calibration_and_keeps_the_consensus(tmp_path: Path) -> None:
-    _inherited_defect_at_the_restart_cap(tmp_path, restart_allowed=True)
-
-
-def test_an_inherited_defect_at_the_restart_cap_is_not_withdrawn(tmp_path: Path) -> None:
-    _inherited_defect_at_the_restart_cap(tmp_path, restart_allowed=False)
 
 
 def test_noise_still_red_after_its_rerun_is_blocked_when_the_target_has_the_same_failure(tmp_path: Path) -> None:
@@ -350,7 +348,7 @@ def _kept_consensus_refuses_calibration(ctx: FlowContext, stopped: Any, record: 
         and stopped.status == StageStatus.FAILED
         and not (stopped.stage == FlowStage.CALIBRATE and stopped.payload.get("review_restart"))
     )
-    assert "review_restart" not in stopped.payload and stopped.payload["merged_head_ci"] == record
+    assert "review_restart" not in stopped.payload
     assert record["blocked_on"] == "main-baseline-failing" and record["consensus_withdrawal"]["withdrawn"] is False
     assert "the consensus was kept: main-baseline-failing" in stopped.error
     assert "nothing was calibrated or pushed" in stopped.error

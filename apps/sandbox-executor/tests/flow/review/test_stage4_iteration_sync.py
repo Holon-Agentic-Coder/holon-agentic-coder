@@ -29,10 +29,6 @@ def _ctx(work: Path) -> FlowContext:
     )
 
 
-def _target(head_sha: str) -> ReviewTarget:
-    return ReviewTarget(raw=FLOW_BRANCH, head_branch=FLOW_BRANCH, head_sha=head_sha)
-
-
 def test_sync_iteration_mergeability_merges_clean_moved_base_so_local_check_matches_merge_ref(
     tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
@@ -55,7 +51,11 @@ def test_sync_iteration_mergeability_merges_clean_moved_base_so_local_check_matc
         return dict(CLEAN_MERGEABILITY)
 
     updated, mergeability, is_dirty, sync_error = sync_iteration_mergeability(
-        _ctx(repos.work), _target(before_sha), "main", 1, mergeability_probe
+        _ctx(repos.work),
+        ReviewTarget(raw=FLOW_BRANCH, head_branch=FLOW_BRANCH, head_sha=before_sha),
+        "main",
+        1,
+        mergeability_probe,
     )
 
     assert sync_error is None
@@ -87,7 +87,9 @@ def test_sync_after_resolver_turn_and_turn_boundary_keep_deferring_clean_moved_b
         before_sha,
     )
 
-    updated, sync_error = sync_after_resolver_turn(ctx, _target(before_sha), "main", 1)
+    updated, sync_error = sync_after_resolver_turn(
+        ctx, ReviewTarget(raw=FLOW_BRANCH, head_branch=FLOW_BRANCH, head_sha=before_sha), "main", 1
+    )
 
     assert sync_error is None
     assert updated is not None and updated.head_sha == before_sha
@@ -118,7 +120,7 @@ def test_sync_iteration_mergeability_defers_when_approved_head_hits_red_main_bas
         return dict(CLEAN_MERGEABILITY)
 
     updated, _, is_dirty, sync_error = sync_iteration_mergeability(
-        ctx, _target(before_sha), "main", 1, mergeability_probe
+        ctx, ReviewTarget(raw=FLOW_BRANCH, head_branch=FLOW_BRANCH, head_sha=before_sha), "main", 1, mergeability_probe
     )
 
     assert sync_error is None
@@ -142,7 +144,11 @@ def test_sync_iteration_mergeability_is_noop_when_target_has_not_moved(
         return dict(CLEAN_MERGEABILITY)
 
     updated, _, is_dirty, sync_error = sync_iteration_mergeability(
-        _ctx(repos.work), _target(before_sha), "main", 1, mergeability_probe
+        _ctx(repos.work),
+        ReviewTarget(raw=FLOW_BRANCH, head_branch=FLOW_BRANCH, head_sha=before_sha),
+        "main",
+        1,
+        mergeability_probe,
     )
 
     assert sync_error is None

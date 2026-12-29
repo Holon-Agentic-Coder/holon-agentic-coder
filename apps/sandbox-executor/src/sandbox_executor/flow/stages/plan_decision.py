@@ -6,10 +6,19 @@ from typing import Any
 from sandbox_executor.decomposition_rule import DecompositionDecision, InvalidPlanDecisionError, should_decompose
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
-from sandbox_executor.flow.git_refs import _append_ledger_row, _git_show_text, _read_ledger_rows, _resolve_branch_ref
-from sandbox_executor.flow.stages.plan import _format_entropy
+from sandbox_executor.flow.git_refs import _append_ledger_row, _git_show_text, _resolve_branch_ref
+from sandbox_executor.flow.stages.recorded_touch_sets import _record_accepted_touch_set
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
+from sandbox_executor.ledger.plan_revisions import next_plan_revision
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
+from sandbox_executor.touch_set import TouchSet
+
+
+def _format_entropy(value: Any) -> str:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return f"{float(value):g}"
+    return str(value) if value is not None else "unknown"
 
 
 @dataclass(frozen=True)
@@ -34,7 +43,7 @@ class PlanBudget:
     def latest_row(self) -> dict[str, Any] | None:
         rows = [
             r
-            for r in _read_ledger_rows(self.context.target_worktree, self.plan_ref, "plans.jsonl")
+            for r in read_merged_rows_at_ref(self.context.target_worktree, self.plan_ref, "plans.jsonl")
             if is_row_of_plan(r, self.plan_branch)
         ]
         return rows[-1] if rows else None
@@ -69,14 +78,14 @@ def _backfill_plan_row(context: FlowContext, plan_row: dict[str, Any], decision:
         prior_revision = int(plan_row.get("ledger_revision") or 1)
     except (TypeError, ValueError):
         prior_revision = 1
+    plan_branch = str(context.plan_branch)
     row = {
         **plan_row,
         **decision.to_plan_fields(),
-        "ledger_revision": prior_revision + 1,
+        "ledger_revision": max(prior_revision + 1, _next_revision_on_branches(context, plan_branch)),
         "created_at": utc_now_z(),
         "decision_recorded_by": "flow",
     }
-    plan_branch = str(context.plan_branch)
     commit_msg = f"plan: record the decomposition decision of {row.get('plan_id')}"
     error = _append_ledger_row(context, plan_branch, "plans.jsonl", row, commit_msg)
     # why: a failed write is only logged; the decision is still the one rule applied to the same inputs.
@@ -85,6 +94,12 @@ def _backfill_plan_row(context: FlowContext, plan_row: dict[str, Any], decision:
         return error
     context.log(f"Recorded the decomposition decision '{decision.decision}' on '{plan_branch}'.")
     return None
+
+
+def _next_revision_on_branches(context: FlowContext, plan_branch: str) -> int:
+    if not context.target_worktree:
+        return 0
+    return next_plan_revision(context.target_worktree, plan_branch, context.execution_branch)
 
 
 def _over_budget_failure(
@@ -101,3 +116,10 @@ def _over_budget_failure(
         f"{_format_entropy(entropy_budget)} and the plan lists no sub-intent list.",
         **payload,
     )
+
+
+def _record_accepted_plan(context: FlowContext, plan_branch: str, plan_row: dict[str, Any]) -> None:
+    accepted = TouchSet.from_row(plan_row.get("touch_set"))
+    error = _record_accepted_touch_set(context, plan_branch, accepted)
+    if error is not None:
+        context.log(f"Warning: {error}; the scope gate reads only the plan branch row of this plan.")

@@ -22,18 +22,15 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 LAMBDA, MU = 0.3, 0.5
 
 
-def _fixture_lines() -> list[str]:
-    return FIXTURE.read_text(encoding="utf-8").splitlines(keepends=True)
-
-
 def _fixture_rows() -> list[dict[str, Any]]:
-    return [json.loads(line) for line in _fixture_lines()]
+    return [json.loads(line) for line in FIXTURE.read_text(encoding="utf-8").splitlines()]
 
 
 def _install_ledger(repo_dir: Path, line_count: int | None = None) -> None:
     ledger = repo_dir / EXECUTIONS_LEDGER_REL
     ledger.parent.mkdir(parents=True)
-    ledger.write_text("".join(_fixture_lines()[:line_count]), encoding="utf-8")
+    fixture_lines = FIXTURE.read_text(encoding="utf-8").splitlines(keepends=True)
+    ledger.write_text("".join(fixture_lines[:line_count]), encoding="utf-8")
 
 
 def _formula_residual(row: dict[str, Any]) -> float:

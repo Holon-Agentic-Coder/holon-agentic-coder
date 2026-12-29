@@ -8,10 +8,11 @@ from sandbox_executor.flow.dispatch import TEST_MEASUREMENT_KEYS, _stage_failure
 from sandbox_executor.flow.git_refs import (
     _append_superseding_execution_row,
     _latest_execution_summary,
-    _read_ledger_rows,
     _track_local_branch,
 )
 from sandbox_executor.flow.github.merge import merge_into_branch
+from sandbox_executor.flow.stages.parent_takeover import _take_over_child_files
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 
 CHILD_ROW_KEYS = (
@@ -32,6 +33,8 @@ def _superseding_row(summary_row: dict[str, Any], payload: dict[str, Any]) -> di
         prior_revision = 1
     children = [{key: entry.get(key) for key in CHILD_ROW_KEYS} for entry in payload["children_progress"]]
     row = {k: v for k, v in summary_row.items() if k not in TEST_MEASUREMENT_KEYS}
+    if payload.get("inherited_touch_set"):
+        row["inherited_touch_set"] = payload["inherited_touch_set"]
     row.update(
         {
             "status": "decomposed",
@@ -51,7 +54,7 @@ def _superseding_row(summary_row: dict[str, Any], payload: dict[str, Any]) -> di
 
 def _record_integration_row(context: FlowContext, payload: dict[str, Any]) -> str | None:
     exec_branch, exec_id = str(payload["execution_branch"]), str(payload.get("execution_id") or "")
-    rows = _read_ledger_rows(context.target_worktree, f"refs/remotes/origin/{exec_branch}", "executions.jsonl")
+    rows = read_merged_rows_at_ref(context.target_worktree, f"refs/remotes/origin/{exec_branch}", "executions.jsonl")
     latest = _latest_execution_summary(rows, exec_id, exec_branch) or {"entry_type": "summary", "execution_id": exec_id}
     # why: a resumed Stage 3 must never write a second integration row
     if latest.get("integrated"):
@@ -70,6 +73,14 @@ def integrate_children(context: FlowContext, start_time: str, payload: dict[str,
     if merged_sha is None:
         reason = f"Execute stage failed: integrating '{plan_branch}' into '{exec_branch}' failed: {error}"
         return _stage_failure(context, FlowStage.EXECUTE, start_time, reason, **payload)
+    widening_error, taken = _take_over_child_files(context, plan_branch, payload["children_progress"])
+    if widening_error:
+        reason = f"Execute stage failed: taking over the files admitted for the sub-intents failed: {widening_error}"
+        return _stage_failure(context, FlowStage.EXECUTE, start_time, reason, **payload)
+    if taken:
+        payload["inherited_touch_set"] = taken
+        listed = ", ".join(f"{item['path']} ({item['sub_intent']}, {item['rule']})" for item in taken)
+        context.log(f"Stage 3: the parent plan takes over files admitted for its sub-intents: {listed}")
     row_error = _record_integration_row(context, payload)
     if row_error:
         reason = f"Execute stage failed: recording the integrated children on '{exec_branch}' failed: {row_error}"

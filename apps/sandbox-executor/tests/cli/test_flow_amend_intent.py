@@ -113,6 +113,7 @@ def test_identical_intent_file_resumes_without_amendment(
     assert len(captured) == 1
     assert captured[0]["from_stage"] == "execute"
     assert captured[0]["context"].intent_data["goal"] == _user_fields()["goal"]
+    assert captured[0]["context"].intent_amended is False
     assert not (worktree / "holon-knowledge").exists()
 
 
@@ -493,6 +494,22 @@ def test_resume_over_engine_metadata_the_intent_file_omits_is_not_refused(
     assert intent_data["parent_intent_id"] == "I-1797263586-plan-branch"
     assert intent_data["sub_intent_depth"] == 1
     assert intent_data["repairs_base"] is True
+
+
+def test_resume_over_an_omitted_root_scope_is_not_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, worktree: Path
+) -> None:
+    root_scope = ["apps/a.py", "apps/b.py"]
+    checkpoint_path = _checkpoint_file(tmp_path, intent={**_child_checkpoint_intent(), "root_scope": root_scope})
+    intent_file = _write_json(tmp_path / "intent.json", {**_user_fields(), "goal": _AMENDED_GOAL})
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--dry-run"])
+
+    assert code == 0
+    assert len(captured) == 1
+    assert captured[0]["context"].intent_data["root_scope"] == root_scope
 
 
 def test_amend_intent_refuses_a_dropped_field_naming_it(

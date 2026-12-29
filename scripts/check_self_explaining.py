@@ -65,23 +65,12 @@ class SelfExplainingCounts:
     removed_docstrings: int
     removed_comments: int
 
-    def to_dict(self) -> dict[str, int]:
-        return asdict(self)
-
-
-def spans_any_line(finding: Finding, line_numbers: frozenset[int]) -> bool:
-    return any(line in line_numbers for line in range(finding.first_line, finding.last_line + 1))
-
-
-def is_docstring(finding: Finding) -> bool:
-    return finding.kind.endswith("docstring")
-
 
 def added_findings(changed_file: ChangedFile) -> list[Finding]:
     return [
         finding
         for finding in find_comments_and_docstrings(changed_file.path, changed_file.text)
-        if spans_any_line(finding, changed_file.added_lines)
+        if not changed_file.added_lines.isdisjoint(range(finding.first_line, finding.last_line + 1))
     ]
 
 
@@ -89,7 +78,7 @@ def removed_findings(removed_file: RemovedFile) -> list[Finding]:
     return [
         finding
         for finding in find_comments_and_docstrings(removed_file.path, removed_file.text)
-        if spans_any_line(finding, removed_file.removed_lines)
+        if not removed_file.removed_lines.isdisjoint(range(finding.first_line, finding.last_line + 1))
     ]
 
 
@@ -103,8 +92,8 @@ def violations_in(changed_file: ChangedFile) -> list[str]:
 def count_findings(changed_files: list[ChangedFile], removed: list[RemovedFile]) -> SelfExplainingCounts:
     added = [finding for changed_file in changed_files for finding in added_findings(changed_file)]
     gone = [finding for removed_file in removed for finding in removed_findings(removed_file)]
-    added_docstrings = sum(1 for finding in added if is_docstring(finding))
-    removed_docstrings = sum(1 for finding in gone if is_docstring(finding))
+    added_docstrings = sum(1 for finding in added if finding.kind.endswith("docstring"))
+    removed_docstrings = sum(1 for finding in gone if finding.kind.endswith("docstring"))
     return SelfExplainingCounts(
         files_checked=len(changed_files),
         added_docstrings=added_docstrings,
@@ -191,7 +180,7 @@ def whole_tree_violations(findings: list[tuple[str, Finding]]) -> list[str]:
 
 
 def whole_tree_counts(tracked: list[str], findings: list[tuple[str, Finding]]) -> dict[str, int]:
-    docstrings = sum(1 for _, finding in findings if is_docstring(finding))
+    docstrings = sum(1 for _, finding in findings if finding.kind.endswith("docstring"))
     return {
         "files_checked": len(tracked),
         "found_docstrings": docstrings,
@@ -242,10 +231,10 @@ def main(argv: list[str] | None = None) -> int:
     changed_files, removed = files
     counts = count_findings(changed_files, removed)
     if arguments.counts_json:
-        print(json.dumps(counts.to_dict()))
+        print(json.dumps(asdict(counts)))
         return 0
     violations_by_path = violations_by_file(changed_files)
-    append_step_summary(step_summary_markdown(counts.to_dict(), STEP_SUMMARY_ROWS, passed=not violations_by_path))
+    append_step_summary(step_summary_markdown(asdict(counts), STEP_SUMMARY_ROWS, passed=not violations_by_path))
     if violations_by_path:
         report_violations(violations_by_path)
         return 1

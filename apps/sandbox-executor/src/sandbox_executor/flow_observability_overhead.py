@@ -3,14 +3,15 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import os
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from sandbox_executor.flow_observability import (
     NOT_MEASURED,
     TURN_OBSERVABILITY_SCHEMA,
-    utc_now_iso,
 )
 
 OUTSIDE_AGENT_BUCKETS: tuple[str, ...] = (
@@ -89,7 +90,7 @@ def build_overhead_record(
         raise ValueError(f"Invalid overhead bucket {bucket!r}; expected one of: {allowed}")
     measured = _as_non_negative_float(duration_seconds)
     return {
-        "timestamp_utc": utc_now_iso() if timestamp_utc is None else timestamp_utc,
+        "timestamp_utc": datetime.now(UTC).isoformat() if timestamp_utc is None else timestamp_utc,
         "stage": stage.strip() or "turn",
         "bucket": bucket,
         "duration_seconds": measured if measured is not None else NOT_MEASURED,
@@ -102,6 +103,38 @@ def append_overhead_record(path: str | Path, record: Mapping[str, Any]) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(dict(record), separators=(",", ":")) + "\n")
+
+
+# why: the log lives inside target repositories and must never show in their git status
+def _ignore_observability_dir(directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    gitignore = directory / ".gitignore"
+    if not gitignore.exists():
+        gitignore.write_text("*\n", encoding="utf-8")
+
+
+def record_overhead_to_dir(
+    worktree: str | os.PathLike[str] | None,
+    stage: str,
+    bucket: str,
+    duration_seconds: float,
+    *,
+    detail: str = "",
+) -> None:
+    if not worktree or not os.path.isdir(worktree):
+        return
+    log_path = Path(worktree) / DEFAULT_OVERHEAD_LOG_RELPATH
+    row = build_overhead_record(stage, bucket, duration_seconds, detail=detail)
+    with contextlib.suppress(OSError):
+        _ignore_observability_dir(log_path.parent)
+        append_overhead_record(log_path, row)
+
+
+def record_overhead_timing(
+    context: object, stage: str, bucket: str, duration_seconds: float, *, detail: str = ""
+) -> None:
+    worktree = getattr(context, "target_worktree", None)
+    record_overhead_to_dir(worktree, stage, bucket, duration_seconds, detail=detail)
 
 
 def read_overhead_rows(path: str | Path) -> list[dict[str, Any]]:

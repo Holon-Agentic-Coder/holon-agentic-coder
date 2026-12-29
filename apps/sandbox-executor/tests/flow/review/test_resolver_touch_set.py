@@ -25,6 +25,7 @@ from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER
 from sandbox_executor.review_report import FindingDisposition, FindingRow, deserialize_finding_dispositions
 from sandbox_executor.review_target import ReviewTarget
 
+from tests.review_flow_repo import assert_head_commit_paths
 from tests.test_plan_artifact_format import (
     FLOW_BRANCH,
     OTHER_INTENT_PLAN,
@@ -437,10 +438,6 @@ def _init_repo_with_unformatted_plan_artifacts(tmp_path: Path) -> tuple[Path, st
     return repo, _git(repo, "rev-parse", "HEAD")
 
 
-def _paths_of_head_commit(repo: Path) -> set[str]:
-    return set(_git(repo, "show", "--name-only", "--format=", "HEAD").splitlines())
-
-
 @pytest.mark.usefixtures("passing_verify")
 def test_commit_resolution_allows_formatting_change_to_own_plan_and_calibration_report(tmp_path: Path) -> None:
     repo, initial_head = _init_repo_with_unformatted_plan_artifacts(tmp_path)
@@ -461,7 +458,7 @@ def test_commit_resolution_allows_formatting_change_to_own_plan_and_calibration_
     assert (lint_ok, tests_ok) == (True, True)
     assert head_sha != initial_head
     assert updated[0].commit_sha == head_sha
-    assert _paths_of_head_commit(repo) == {"allowed.py", OWN_PLAN, OWN_REPORT}
+    assert_head_commit_paths(repo, {"allowed.py", OWN_PLAN, OWN_REPORT})
     assert passes_ruff_format_check(OWN_PLAN, repo)
     assert passes_ruff_format_check(OWN_REPORT, repo)
 
@@ -587,7 +584,7 @@ def test_commit_resolution_allows_own_plan_and_execution_markdown_repair_with_pi
     assert (lint_ok, tests_ok) == (True, True)
     assert head_sha != initial_head
     assert updated[0].commit_sha == head_sha
-    assert _paths_of_head_commit(repo) == {OWN_PLAN, "executions/E-1.md"}
+    assert_head_commit_paths(repo, {OWN_PLAN, "executions/E-1.md"})
     assert plan_file.read_text(encoding="utf-8") == "# Plan\n"
     assert exec_file.read_text(encoding="utf-8") == "# Exec\n"
     logged_calls = log_path.read_text(encoding="utf-8").splitlines()

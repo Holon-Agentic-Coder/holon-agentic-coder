@@ -69,13 +69,10 @@ def _diff(repo: Path, edits: dict[str, str]) -> str:
     return "".join(sections)
 
 
-def _intent(scope: list[str], statements: tuple[str, ...] = ()) -> DraftIntent:
-    payload = {"assumptions": [{"id": f"A{n}", "statement": text} for n, text in enumerate(statements, 1)]}
-    return DraftIntent([ScopeEntry.parse(path) for path in scope], [], payload)
-
-
 def _reach(repo: Path, edits: dict[str, str], scope: list[str], statements: tuple[str, ...] = ()) -> PrototypeReach:
-    return prototype_reach(str(repo), "HEAD", _diff(repo, edits), _intent(scope, statements))
+    payload = {"assumptions": [{"id": f"A{n}", "statement": text} for n, text in enumerate(statements, 1)]}
+    intent = DraftIntent([ScopeEntry.parse(path) for path in scope], [], payload)
+    return prototype_reach(str(repo), "HEAD", _diff(repo, edits), intent)
 
 
 def _author_reference(repo: Path, content: str) -> None:

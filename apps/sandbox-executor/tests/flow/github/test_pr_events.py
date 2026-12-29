@@ -74,7 +74,8 @@ class StubRestClient(RestClient):
         self._responses, self._timeline = list(responses), timeline
         self.get_pr_calls: list[int] = []
 
-    def get_pr(self, number: int) -> RestResponse:
+    def get(self, repo_path: str) -> RestResponse:
+        number = int(repo_path.removeprefix("pulls/"))
         self.get_pr_calls.append(number)
         if self._timeline is not None:
             self._timeline.append(f"rest:get_pr:{number}")
@@ -93,33 +94,26 @@ def _sub_payload(
     return {"id": sub_id, "resourceUrl": url, "eventTypes": list(types), "expiresAt": expires_at}
 
 
-def _cp(stdout: Any = "", rc: int = 0, stderr: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess([], rc, stdout if isinstance(stdout, str) else json.dumps(stdout), stderr)
-
-
-def _resp(
-    state: str = "open", etag: str = '"e1"', *, status: int = 200, not_modified: bool = False, **extra: Any
-) -> RestResponse:
-    return RestResponse(status, {"state": state, **extra}, etag, not_modified)
-
-
 def _evt(event_type: str, event_id: str, **extra: Any) -> str:
     return json.dumps({"type": event_type, "id": event_id, **extra}) + "\n"
 
 
-def _make_run_stub(handlers: list[subprocess.CompletedProcess[str]]) -> tuple[Any, list[list[str]]]:
+def _make_run_stub(results: list[Any]) -> tuple[Any, list[list[str]]]:
     calls: list[list[str]] = []
-    queue = list(handlers)
+    queue = list(results)
 
     def fake_run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(list(argv))
-        return queue.pop(0)
+        result = queue.pop(0)
+        if isinstance(result, subprocess.CompletedProcess):
+            return result
+        return subprocess.CompletedProcess(argv, 0, result if isinstance(result, str) else json.dumps(result), "")
 
     return fake_run, calls
 
 
-def _mgr(handlers: list[subprocess.CompletedProcess[str]]) -> tuple[PrSubscriptionManager, list[list[str]]]:
-    run_stub, calls = _make_run_stub(handlers)
+def _mgr(results: list[Any]) -> tuple[PrSubscriptionManager, list[list[str]]]:
+    run_stub, calls = _make_run_stub(results)
     cfg = SubscriptionRunnerConfig(which=lambda _n: "/usr/bin/gh", clock=lambda: NOW_TS)
     return PrSubscriptionManager("octo", "demo", run=run_stub, config=cfg), calls
 
@@ -140,8 +134,8 @@ def _make_stream(
         popen_calls.append(list(argv))
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
-    handlers = [_cp([_sub_payload(sub_id)])] + ([_cp()] if delete_ok else [])
-    run_stub, run_calls = _make_run_stub(handlers)
+    results = [[_sub_payload(sub_id)]] + ([""] if delete_ok else [])
+    run_stub, run_calls = _make_run_stub(results)
     rest = StubRestClient(responses, timeline=timeline)
     defaults: dict[str, Any] = {
         "popen": fake_popen,
@@ -160,7 +154,7 @@ def _delete_calls(run_calls: list[list[str]]) -> list[list[str]]:
 
 
 def test_subscription_manager_reuses_active_matching_subscription():
-    mgr, calls = _mgr([_cp([_sub_payload("sub-existing")])])
+    mgr, calls = _mgr([[_sub_payload("sub-existing")]])
     sub = mgr.ensure_subscription(42)
     assert sub.id == "sub-existing"
     assert calls == [["gh", "event", "subscription", "list", "--json", "id,resourceUrl,eventTypes,expiresAt"]]
@@ -177,7 +171,7 @@ def test_subscription_manager_reuses_active_matching_subscription():
 def test_subscription_manager_creates_subscription_when_missing_incomplete_or_expired(
     existing_list: list[dict[str, Any]],
 ):
-    mgr, calls = _mgr([_cp(existing_list), _cp(_sub_payload("sub-new"))])
+    mgr, calls = _mgr([existing_list, _sub_payload("sub-new")])
     sub = mgr.ensure_subscription(42)
     assert sub.id == "sub-new"
     assert len(calls) == 2
@@ -196,7 +190,7 @@ def test_subscription_manager_creates_subscription_when_missing_incomplete_or_ex
 
 
 def test_subscription_manager_delete_and_error_redaction():
-    mgr, calls = _mgr([_cp(), _cp(rc=1, stderr=f"failed {AUTH_HEADER} {SENTINEL_TOKEN}")])
+    mgr, calls = _mgr(["", subprocess.CompletedProcess([], 1, "", f"failed {AUTH_HEADER} {SENTINEL_TOKEN}")])
     mgr.delete_subscription("sub-1")
     assert calls[0] == ["gh", "event", "subscription", "delete", "sub-1"]
     with pytest.raises(PrEventsError) as exc_info:
@@ -229,7 +223,12 @@ def test_stream_enforces_attach_then_read_and_yields_typed_events_skipping_malfo
         timeline=timeline,
     )
     stream, _rest, run_calls, popen_calls = _make_stream(
-        proc, "sub-1", [_resp(body=RAW_BODY_MARKER)], delete_ok=True, timeline=timeline, max_reconnects=0
+        proc,
+        "sub-1",
+        [RestResponse(200, {"state": "open", "body": RAW_BODY_MARKER}, '"e1"', False)],
+        delete_ok=True,
+        timeline=timeline,
+        max_reconnects=0,
     )
     events = list(stream.iter_events())
     stream.close()
@@ -259,7 +258,11 @@ def test_stream_reconnects_with_bounded_backoff_and_slow_etag_fallback():
     stream, rest, _run_calls, _popen_calls = _make_stream(
         procs,
         "sub-2",
-        [_resp(), _resp(status=304, not_modified=True), _resp(status=304, not_modified=True)],
+        [
+            RestResponse(200, {"state": "open"}, '"e1"', False),
+            RestResponse(304, {"state": "open"}, '"e1"', True),
+            RestResponse(304, {"state": "open"}, '"e1"', True),
+        ],
         sleep=fake_sleep,
         clock=lambda: now[0],
         is_attached=lambda line: "listening" in line.lower() or "READY" in line,
@@ -279,7 +282,10 @@ def test_stream_deletes_subscription_once_on_merge_via_state_event_and_no_duplic
     stream, _rest, run_calls, _popen_calls = _make_stream(
         FakePopen(["Attached\n"], [state_event]),
         "sub-merge",
-        [_resp(merged=False), _resp("closed", '"e2"', merged=True)],
+        [
+            RestResponse(200, {"state": "open", "merged": False}, '"e1"', False),
+            RestResponse(200, {"state": "closed", "merged": True}, '"e2"', False),
+        ],
         delete_ok=True,
     )
     events = list(stream.iter_events())
@@ -298,7 +304,7 @@ def test_stream_deletes_subscription_once_when_fallback_detects_closed_pr():
     stream, _rest, run_calls, _popen_calls = _make_stream(
         FakePopen(["Attached\n"], []),
         "sub-fb",
-        [_resp(), _resp("closed", '"e2"')],
+        [RestResponse(200, {"state": "open"}, '"e1"', False), RestResponse(200, {"state": "closed"}, '"e2"', False)],
         delete_ok=True,
         clock=advancing_clock,
         fallback_interval=60.0,
@@ -310,7 +316,7 @@ def test_stream_deletes_subscription_once_when_fallback_detects_closed_pr():
 
 
 def test_subscription_manager_leading_blank_stderr_line_preserves_detail():
-    mgr, _ = _mgr([_cp(rc=1, stderr="\n\nreal sub error\nmore")])
+    mgr, _ = _mgr([subprocess.CompletedProcess([], 1, "", "\n\nreal sub error\nmore")])
     with pytest.raises(PrEventsError, match="real sub error"):
         mgr.list_subscriptions()
 
@@ -330,7 +336,9 @@ def test_stream_terminates_process_and_keeps_baseline_pending_on_rest_error():
 def test_stream_terminates_process_on_early_break_and_escalates_kill_on_timeout():
     evt = _evt("com.github.pull_request.comment.created.v1", "evt-1")
     proc = FakePopen(["Attached\n"], [evt, evt], timeout=True)
-    stream, _rest, _run_calls, _popen_calls = _make_stream(proc, "sub-brk", [_resp()])
+    stream, _rest, _run_calls, _popen_calls = _make_stream(
+        proc, "sub-brk", [RestResponse(200, {"state": "open"}, '"e1"', False)]
+    )
     gen = stream.iter_events()
     first = next(gen)
     gen.close()

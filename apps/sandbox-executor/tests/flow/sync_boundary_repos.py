@@ -5,11 +5,13 @@ from pathlib import Path
 
 import pytest
 
+from tests.flow.helpers import _git
 from tests.flow_repo_templates import FlowCommit, flow_history_copy
 from tests.ledger_conflict_repos import FLOW_BRANCH
 
 LEDGER = "holon-knowledge/ledger/executions.jsonl"
 APP = "src/app.py"
+APP_RESOLVED = (lambda work: (work / APP).write_text("x = 1\ny = 2\n", encoding="utf-8"), "resolved")
 BASE_ROW = json.dumps({"execution_id": "E-base", "created_at": "2026-11-01T00:00:00Z"}) + "\n"
 BASE = {LEDGER: BASE_ROW, APP: "x = 0\n"}
 CODE_BASE = {**BASE, ".gitignore": "tmp/\n"}
@@ -40,3 +42,13 @@ def sync_work(
     base: dict[str, str] = BASE,
 ) -> Path:
     return flow_history_copy(tmp_path_factory, tmp_path, base, commits).work
+
+
+def assert_flow_branch_pushed(work: Path, origin: Path) -> None:
+    local_head = _git(work, "rev-parse", "HEAD")
+    assert _git(origin, "rev-parse", f"refs/heads/{FLOW_BRANCH}") == local_head
+
+
+def assert_commit_changes(work: Path, sha: str, paths: list[str]) -> None:
+    changed = _git(work, "diff-tree", "--no-commit-id", "--name-only", "-r", sha).splitlines()
+    assert changed == paths, f"commit {sha} changes {changed}"

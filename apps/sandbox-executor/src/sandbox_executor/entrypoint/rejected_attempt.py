@@ -1,5 +1,6 @@
 import contextlib
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -7,9 +8,13 @@ from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.pytest_summary import counts_line, summary_excerpt
 from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
+from sandbox_executor.git_object_retry import annotated_result, run_with_object_retry
+from sandbox_executor.git_retry_state import subprocess_probe
 from sandbox_executor.knowledge import CredentialRedactor
 from sandbox_executor.ledger.fragments import PENDING_EXCLUDE_PATHSPEC
 from sandbox_executor.review_paths import REJECTED_DIR
+
+logger = logging.getLogger(__name__)
 
 PATCH_MAX_CHARS = 200_000
 SUMMARY_MAX_CHARS = 2000
@@ -33,18 +38,18 @@ class RejectedAttempt:
 
 
 def _git(workspace: str, args: list[str], env: dict[str, str]) -> str | None:
-    safe_directory_flags = ["-c", f"safe.directory={os.path.abspath(workspace)}"]
+    command = ["git", "-c", f"safe.directory={os.path.abspath(workspace)}", *args]
     try:
-        proc = subprocess.run(
-            ["git", *safe_directory_flags, *args],
-            cwd=workspace,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
+        retried = run_with_object_retry(
+            command,
+            lambda: subprocess.run(command, cwd=workspace, env=env, capture_output=True, text=True, check=False),
+            subprocess_probe(workspace, env),
         )
     except OSError:
         return None
+    proc = annotated_result(retried)
+    if retried.unreadable_object_id is not None:
+        logger.warning("Rejected attempt capture could not run git %s: %s", args[0], proc.stderr.strip())
     return proc.stdout if proc.returncode == 0 else None
 
 

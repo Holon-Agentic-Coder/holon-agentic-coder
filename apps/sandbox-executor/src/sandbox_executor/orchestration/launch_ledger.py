@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -64,11 +65,54 @@ class CardMoveRecord:
         }
 
 
-class LaunchLedger:
+@dataclass(frozen=True)
+class IdleRecord:
+    slot_id: str
+    cause: str
+    timestamp: float
+
+    def to_row(self) -> dict[str, object]:
+        return {"kind": IDLE_ROW, "slot_id": self.slot_id, "cause": self.cause, "timestamp": self.timestamp}
+
+
+@dataclass(frozen=True)
+class BusyRecord:
+    slot_id: str
+    entry_id: str
+    timestamp: float
+
+    def to_row(self) -> dict[str, object]:
+        return {"kind": BUSY_ROW, "slot_id": self.slot_id, "entry_id": self.entry_id, "timestamp": self.timestamp}
+
+
+@dataclass(frozen=True)
+class ParkNotificationRecord:
+    slot_id: str
+    entry_id: str
+    timestamp: float
+
+    def to_row(self) -> dict[str, object]:
+        return {"kind": NOTIFY_ROW, "slot_id": self.slot_id, "entry_id": self.entry_id, "timestamp": self.timestamp}
+
+
+def append_jsonl_row(path: Path, row: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
+    with path.open("a+b") as handle:
+        handle.seek(0, os.SEEK_END)
+        needs_newline = False
+        if handle.tell() > 0:
+            handle.seek(-1, os.SEEK_END)
+            needs_newline = handle.read(1) != b"\n"
+        handle.write(b"\n" + payload if needs_newline else payload)
+
+
+class JsonlRowFile:
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
 
     def rows(self) -> list[dict[str, Any]]:
+        # why: ledger.merged.parse_jsonl_rows pulls runner modules into the LLM-free orchestration import graph
         try:
             lines = self._path.read_text(encoding="utf-8").splitlines()
         except OSError:
@@ -83,26 +127,12 @@ class LaunchLedger:
                 rows.append(row)
         return rows
 
-    def _append(self, row: dict[str, Any]) -> None:
+    def append_row(self, row: dict[str, Any]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        with self._path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(row, sort_keys=True) + "\n")
+        append_jsonl_row(self._path, row)
 
-    def record_launch(self, record: LaunchRecord) -> None:
-        self._append(record.to_row())
 
-    def record_idle(self, *, slot_id: str, cause: str, timestamp: float) -> None:
-        self._append({"kind": IDLE_ROW, "slot_id": slot_id, "cause": cause, "timestamp": timestamp})
-
-    def record_busy(self, *, slot_id: str, entry_id: str, timestamp: float) -> None:
-        self._append({"kind": BUSY_ROW, "slot_id": slot_id, "entry_id": entry_id, "timestamp": timestamp})
-
-    def record_park_notification(self, *, slot_id: str, entry_id: str, timestamp: float) -> None:
-        self._append({"kind": NOTIFY_ROW, "slot_id": slot_id, "entry_id": entry_id, "timestamp": timestamp})
-
-    def record_card_move(self, record: CardMoveRecord) -> None:
-        self._append(record.to_row())
-
+class LaunchLedger(JsonlRowFile):
     def card_move_rows(self) -> list[dict[str, Any]]:
         return [row for row in self.rows() if row.get("kind") == CARD_MOVE_ROW]
 

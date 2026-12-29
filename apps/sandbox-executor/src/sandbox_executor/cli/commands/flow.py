@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import logging
 import sys
 
@@ -15,11 +16,15 @@ from sandbox_executor.cli.commands._flow_context import _update_flow_context as 
 from sandbox_executor.cli.commands._flow_issue_coverage import refuse_uncovered_issue
 from sandbox_executor.cli.commands._flow_launch_admission import refuse_overlapping_launch
 from sandbox_executor.cli.commands._flow_launch_options import add_launch_gate_options
+from sandbox_executor.cli.commands._flow_measurement_options import add_background_measurement_option
+from sandbox_executor.cli.commands._flow_model_step_down import launch_model_step_down
+from sandbox_executor.cli.commands._flow_registry_launch import leased_flow_record
 from sandbox_executor.cli.commands._flow_report import _calibrated_head_line as _calibrated_head_line
 from sandbox_executor.cli.commands._flow_report import _report_flow_summary
 from sandbox_executor.cli.commands._flow_report import _report_review_outcome as _report_review_outcome
 from sandbox_executor.cli.commands._flow_resume_guard import PrMergeStopped, pr_watch_scope
 from sandbox_executor.cli.commands._flow_runner_image import refresh_stale_runner_image
+from sandbox_executor.cli.commands._flow_targeted_options import add_targeted_test_options
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_worktree import (
     TARGET_WORKTREE_HELP,
@@ -154,6 +159,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help=f"Skip Stage 5 (post-execution calibration report generation). {_RUN_ONLY}",
     )
     add_launch_gate_options(parser)
+    add_targeted_test_options(parser, _RUN_ONLY)
+    add_background_measurement_option(parser, _RUN_ONLY)
     parser.add_argument(
         "--issue",
         type=_issue_reference,
@@ -215,7 +222,10 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "--lease-dir",
         default=None,
         metavar="PATH",
-        help="Directory of the host-wide flow lease registry (default: ~/.holon/flow-leases).",
+        help=(
+            "Directory of the host-wide flow lease registry, which also records each running flow with its scope "
+            "(default: ~/.holon/flow-leases)."
+        ),
     )
     parser.add_argument(
         "--max-concurrent-flows",
@@ -310,19 +320,23 @@ def run(args: argparse.Namespace) -> int | None:
             return None
 
         context, intent_data, flow_agent, flow_model = _resolve_checkpoint_and_intent(args)
+        resumed = context is not None
         refuse_uncovered_issue(args, context)
         _check_skip_push(args, context)
         ensure_flow_worktree(args, context, intent_data)
         refuse_overlapping_launch(args, context)
         refresh_stale_runner_image(args, context, flow_agent)
-        _check_dry_run_and_preflight(args, context, flow_agent, flow_model)
+        with launch_model_step_down(args, flow_agent, flow_model) as step_down:
+            _check_dry_run_and_preflight(args, context, flow_agent, flow_model)
         redirect_default_branch_target(args, context, intent_data)
 
-        context = _build_flow_context(args, context, intent_data, flow_agent, flow_model)
+        context = _build_flow_context(args, context, intent_data, flow_agent, step_down.model)
+        step_down.write_lines_to(context)
         slug = _extract_flow_slug(args, context, intent_data)
         cap = getattr(args, "max_concurrent_flows", None)
         dry_run = bool(getattr(args, "dry_run", False))
-        with flow_lease_scope(getattr(args, "lease_dir", None), slug, cap, dry_run=dry_run):
+        lease = functools.partial(flow_lease_scope, getattr(args, "lease_dir", None), slug, cap, dry_run=dry_run)
+        with leased_flow_record(args, context, slug, resumed=resumed, lease=lease):
             sys.exit(_run_pipeline_and_report(args, context))
     except FlowLeaseRefused as refused:
         print(f"Error: {refused}", file=sys.stderr)

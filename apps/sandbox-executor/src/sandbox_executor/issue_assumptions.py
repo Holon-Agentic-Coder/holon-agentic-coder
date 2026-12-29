@@ -45,6 +45,16 @@ def _file_assumption(file: InferredFile) -> _Assumption:
     )
 
 
+def _new_file_assumption(file: InferredFile) -> _Assumption:
+    return _file_assumption(file)._replace(
+        statement={"statement": f"{file.path} is a new file this change adds: {file.reason}"},
+        validation={
+            "method": f"git ls-files lists no {file.path} on the target branch and the tests added in it pass",
+            "when": "Stage 1 for absence, Stage 3 for the tests",
+        },
+    )
+
+
 def _acceptance_assumption(number: int) -> _Assumption:
     return _Assumption(
         statement={"statement": f"Acceptance item {number} can be met by changes inside the inferred scope"},
@@ -59,7 +69,7 @@ def _acceptance_assumption(number: int) -> _Assumption:
 def issue_assumption_fields(scope_files: Sequence[InferredFile], acceptance_items: Sequence[str]) -> dict[str, Any]:
     ordered = [
         _default_assumption(),
-        *(_file_assumption(file) for file in scope_files),
+        *(_new_file_assumption(file) if file.marked_new else _file_assumption(file) for file in scope_files),
         *(_acceptance_assumption(number) for number in range(1, len(acceptance_items) + 1)),
     ]
     identified = [(f"A{index}", assumption) for index, assumption in enumerate(ordered, start=1)]

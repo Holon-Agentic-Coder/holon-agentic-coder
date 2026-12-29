@@ -95,11 +95,12 @@ def test_a_derived_template_replaces_an_earlier_copy(tmp_path_factory, tmp_path:
     )[0]
     base = flow_history_copy(tmp_path_factory, tmp_path / "base", BASE)
 
-    def scenario(root: Path) -> None:
-        commit_on(root / "work", FLOW_BRANCH, {"f.txt": "f\n"}, "derived")
-
     derived = derived_template(
-        tmp_path_factory, "flow-repo-templates-derived", base_template, ["origin.git", "work"], scenario
+        tmp_path_factory,
+        "flow-repo-templates-derived",
+        base_template,
+        ["origin.git", "work"],
+        lambda root: commit_on(root / "work", FLOW_BRANCH, {"f.txt": "f\n"}, "derived"),
     )
     replace_with_copy(derived, tmp_path / "base", ["origin.git", "work"])
 

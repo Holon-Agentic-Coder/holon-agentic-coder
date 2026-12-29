@@ -17,12 +17,11 @@ from sandbox_executor.review_target import ReviewTarget
 from tests.flow.helpers import _git
 from tests.flow.review.test_loop_out_of_touch_set import (
     PLAN_ROW,
-    _plan_rows_on_origin,
     _ScriptedResolver,
     _seed_plan_rows,
 )
 from tests.review_fakes import FakeEnsemble
-from tests.review_flow_repo import flow_worktree_copy
+from tests.review_flow_repo import flow_worktree_copy, plan_rows_on_origin
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
 
 CARRIED = FindingRow("R1-F1", "important", "src/app.py", 12, (1,), "important problem in the handler", "Fix it.")
@@ -123,10 +122,6 @@ def _resume_loop(
     return res, ctx, resolver
 
 
-def _redecisions(ctx: FlowContext) -> int:
-    return sum(REDECISION_LOG in line for line in ctx.logs)
-
-
 class TestResumedReviewRun:
     def test_a_checkpointed_block_for_the_current_head_widens_and_dispatches_the_resolver(
         self, work: Path, monkeypatch: pytest.MonkeyPatch
@@ -135,10 +130,10 @@ class TestResumedReviewRun:
 
         res, ctx, resolver = _resume_loop(work, monkeypatch, {"scope": ["src/app.py"]}, block)
 
-        assert _redecisions(ctx) == 1
+        assert sum(REDECISION_LOG in line for line in ctx.logs) == 1
         assert len(resolver.calls) == 1 and resolver.calls[0]["ids"] == ["R1-F1"]
         assert resolver.calls[0]["touch_set"] == ["src/app.py", "tests/test_app.py"]
-        rows = _plan_rows_on_origin(work)
+        rows = plan_rows_on_origin(work)
         assert len(rows) == 2
         assert rows[-1]["scope_widening"] == [
             {"path": "tests/test_app.py", "reason": rows[-1]["scope_expansion"][0]["reason"], "stage": "review"}
@@ -162,16 +157,16 @@ class TestResumedReviewRun:
         assert blocked["head_sha"] == head and blocked["paths"] == ["tests/test_app.py"]
         assert _is_out_of_touch_set_block(ctx.review_state["blocked_on"])
         assert sum("Already halted on blocked_on" in line for line in ctx.logs) == 1
-        assert _plan_rows_on_origin(work) == [PLAN_ROW]
+        assert plan_rows_on_origin(work) == [PLAN_ROW]
 
     def test_a_checkpointed_block_for_another_head_is_dropped_without_a_new_decision(
         self, work: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         res, ctx, resolver = _resume_loop(work, monkeypatch, {"scope": ["src/app.py"]}, _recorded_block("f" * 40))
 
-        assert _redecisions(ctx) == 0
+        assert sum(REDECISION_LOG in line for line in ctx.logs) == 0
         assert len(resolver.calls) == 1 and resolver.calls[0]["touch_set"] == ["src/app.py"]
-        assert _plan_rows_on_origin(work) == [PLAN_ROW]
+        assert plan_rows_on_origin(work) == [PLAN_ROW]
         assert not res.get("blocked_on")
 
     def test_a_checkpointed_block_behind_a_code_commit_is_dropped_without_a_new_decision(
@@ -184,9 +179,9 @@ class TestResumedReviewRun:
 
         res, ctx, resolver = _resume_loop(work, monkeypatch, {"scope": ["src/app.py"]}, block)
 
-        assert _redecisions(ctx) == 0
+        assert sum(REDECISION_LOG in line for line in ctx.logs) == 0
         assert len(resolver.calls) == 1 and resolver.calls[0]["touch_set"] == ["src/app.py"]
-        assert _plan_rows_on_origin(work) == [PLAN_ROW]
+        assert plan_rows_on_origin(work) == [PLAN_ROW]
         assert not res.get("blocked_on")
 
     def test_a_clean_tree_block_still_halts_with_its_recorded_reason(
@@ -200,14 +195,14 @@ class TestResumedReviewRun:
 
         res, ctx, resolver = _resume_loop(work, monkeypatch, {"scope": ["src/app.py"]}, clean_tree)
 
-        assert _redecisions(ctx) == 0 and resolver.calls == []
+        assert sum(REDECISION_LOG in line for line in ctx.logs) == 0 and resolver.calls == []
         assert res["blocked_on"]["reason"] == carried_findings._CLEAN_TREE_REASON
-        assert _plan_rows_on_origin(work) == [PLAN_ROW]
+        assert plan_rows_on_origin(work) == [PLAN_ROW]
 
     def test_a_dry_run_does_not_widen_a_checkpointed_block(self, work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         block = _recorded_block(_git(work, "rev-parse", "HEAD"))
 
         _res, ctx, resolver = _resume_loop(work, monkeypatch, {"scope": ["src/app.py"]}, block, dry_run=True)
 
-        assert _redecisions(ctx) == 0 and resolver.calls == []
-        assert _plan_rows_on_origin(work) == [PLAN_ROW]
+        assert sum(REDECISION_LOG in line for line in ctx.logs) == 0 and resolver.calls == []
+        assert plan_rows_on_origin(work) == [PLAN_ROW]

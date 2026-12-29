@@ -119,10 +119,6 @@ def utc_timestamp(moment: datetime | None = None) -> str:
     return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
-def parse_timestamp(stamp: str) -> datetime:
-    return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-
-
 def default_state_file(repo: str) -> Path:
     return Path.home() / HOLON_STATE_DIR_NAME / WATCH_MERGES_DIR_NAME / f"{repo.replace('/', '-')}.json"
 
@@ -207,23 +203,17 @@ def fetch_merge_queue_length(adapter: GitHubAdapter, repo: str) -> int:
     return int(_child(_child(answer, "repository"), "mergeQueue")["entries"]["totalCount"])
 
 
-def merged_pull_request_from_node(node: dict[str, Any]) -> MergedPullRequest:
-    return MergedPullRequest(int(node["number"]), str(node.get("title") or ""), str(node.get("mergedAt") or ""))
-
-
 def select_new_merged_pull_requests(
     nodes: Sequence[dict[str, Any]], watermark: str, seen: frozenset[int]
 ) -> tuple[MergedPullRequest, ...]:
     fresh: dict[int, MergedPullRequest] = {}
     for node in nodes:
-        pull_request = merged_pull_request_from_node(node)
+        pull_request = MergedPullRequest(
+            int(node["number"]), str(node.get("title") or ""), str(node.get("mergedAt") or "")
+        )
         if pull_request.merged_at >= watermark and pull_request.number not in seen:
             fresh.setdefault(pull_request.number, pull_request)
     return tuple(sorted(fresh.values(), key=lambda pr: (pr.merged_at, pr.number)))
-
-
-def high_water_mark(previous: str, nodes: Sequence[dict[str, Any]]) -> str:
-    return max([previous, *(str(node.get("mergedAt") or "") for node in nodes)])
 
 
 class MergeQueueWatcher:
@@ -240,10 +230,11 @@ class MergeQueueWatcher:
         seen = frozenset(state.seen_pr_numbers if state else ())
         nodes = fetch_merged_pull_request_nodes(self.adapter, self.repo, self.base, watermark)
         batch = select_new_merged_pull_requests(nodes, watermark, seen)
+        high_water = max([watermark, *(str(node.get("mergedAt") or "") for node in nodes)])
         updated = WatchState(
             self.repo,
             stamp,
-            high_water_mark(watermark, nodes),
+            high_water,
             # why: mergedAt is second-granular, so an inclusive check needs seen numbers to persist across polls.
             tuple(sorted(seen | {pull_request.number for pull_request in batch})),
             fetch_merge_queue_length(self.adapter, self.repo),
@@ -265,7 +256,8 @@ def check_watch_status(
     if state is None:
         return WatchStatusReport(False, REASON_MISSING, None, None)
     try:
-        age = (parse_timestamp(utc_timestamp(now)) - parse_timestamp(state.last_poll_at)).total_seconds()
+        polled_now = datetime.fromisoformat(utc_timestamp(now).replace("Z", "+00:00"))
+        age = (polled_now - datetime.fromisoformat(state.last_poll_at.replace("Z", "+00:00"))).total_seconds()
     except (ValueError, TypeError):
         return WatchStatusReport(False, REASON_CORRUPT, None, state)
     fresh = age <= max_age_seconds

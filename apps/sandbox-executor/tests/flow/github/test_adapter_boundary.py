@@ -71,10 +71,6 @@ def imports_spawn_gh(source: str) -> bool:
     )
 
 
-def _read(relative: str) -> str:
-    return (FLOW_DIR / relative).read_text(encoding="utf-8")
-
-
 def test_the_detector_reports_an_in_scope_argv_and_ignores_generic_spawns():
     source = 'run(["gh", "pr", "review", n, "--approve"])\nrun(("gh", "run", "rerun", i))\nrun(["gh", *args])'
     assert gh_operations(source) == {("pr", "review"), ("run", "rerun"), ()}
@@ -109,10 +105,16 @@ def test_only_the_adapter_imports_the_gh_spawn():
 
 def test_the_allowlist_names_only_operations_its_modules_still_spawn():
     for relative, operations in ALLOWLIST.items():
-        assert operations <= gh_operations(_read(relative)), relative
+        assert operations <= gh_operations((FLOW_DIR / relative).read_text(encoding="utf-8")), relative
 
 
 def test_the_review_path_asks_the_adapter_whether_gh_exists():
-    assert [relative for relative in NO_WHICH_GH if calls_which_gh(_read(relative))] == []
-    spawning = [relative for relative in ("review/loop.py", "stages/review.py") if imports_subprocess(_read(relative))]
+    assert [
+        relative for relative in NO_WHICH_GH if calls_which_gh((FLOW_DIR / relative).read_text(encoding="utf-8"))
+    ] == []
+    spawning = [
+        relative
+        for relative in ("review/loop.py", "stages/review.py")
+        if imports_subprocess((FLOW_DIR / relative).read_text(encoding="utf-8"))
+    ]
     assert spawning == []

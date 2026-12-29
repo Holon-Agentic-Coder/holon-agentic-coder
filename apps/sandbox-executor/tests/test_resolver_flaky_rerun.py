@@ -12,6 +12,8 @@ from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailure
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
 from sandbox_executor.entrypoint.test_measurement import measure_from_result
 
+from tests.process_helpers import failed_suite_run
+
 ALPHA = "tests/test_a.py::test_alpha"
 BETA = "tests/test_b.py::test_beta"
 GAMMA = "tests/test_c.py::test_gamma"
@@ -35,14 +37,10 @@ MIXED_OUTPUT = "\n".join(
 )
 
 
-def _failing(output: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["uv", "run", "task", "test"], 1, stdout=output, stderr="")
-
-
 def _install_test_output(monkeypatch, output: str) -> None:
     def fake_run(args, cwd=None, env=None, check=True):
         if args[0] == "uv" and args[-1] == "test":
-            return _failing(output)
+            return failed_suite_run(output)
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(review_loop, "run_cmd", fake_run)
@@ -74,7 +72,7 @@ def _install_loop(monkeypatch, rerun_ids, base: RerunResult, selection_output: s
         loops_built.append(repo_dir)
         return TestFailureLoop(
             LoopPorts(
-                run_selection=lambda: (measure_from_result(_failing(selection_output)), selection_output),
+                run_selection=lambda: (measure_from_result(failed_suite_run(selection_output)), selection_output),
                 rerun_ids=rerun_ids,
                 base_rerun=lambda ids: base,
                 record=record,
@@ -90,14 +88,10 @@ FAILS = RerunResult(passed=False, failing_ids=(GAMMA,), exit_code=1)
 PASSES = RerunResult(passed=True)
 
 
-def _install_flaky_loop(monkeypatch) -> list[str]:
-    return _install_loop(monkeypatch, _scripted_rerun_ids([PASSES]), PASSES)
-
-
 def test_worker_crash_only_failures_rerun_serially_and_push(tmp_path: Path, monkeypatch) -> None:
     _install_test_output(monkeypatch, CRASH_OUTPUT)
     calls = _install_serial_rerun(monkeypatch, PASSES)
-    loops_built = _install_flaky_loop(monkeypatch)
+    loops_built = _install_loop(monkeypatch, _scripted_rerun_ids([PASSES]), PASSES)
 
     assert review_loop._verify_before_push(str(tmp_path)) == (True, True, None)
     assert calls == [(str(tmp_path), (ALPHA, BETA))]
@@ -108,7 +102,7 @@ def test_worker_crash_only_failures_rerun_serially_and_push(tmp_path: Path, monk
 def test_a_crash_rerun_that_fails_again_halts_with_the_failing_names(tmp_path: Path, monkeypatch) -> None:
     _install_test_output(monkeypatch, CRASH_OUTPUT)
     calls = _install_serial_rerun(monkeypatch, RerunResult(passed=False, failing_ids=(BETA,), exit_code=1))
-    _install_flaky_loop(monkeypatch)
+    _install_loop(monkeypatch, _scripted_rerun_ids([PASSES]), PASSES)
 
     lint_ok, tests_ok, message = review_loop._verify_before_push(str(tmp_path))
 
@@ -134,7 +128,7 @@ def test_a_crash_mixed_with_an_assertion_failure_is_not_crash_only(tmp_path: Pat
 def test_a_flaky_classification_whose_serial_rerun_passes_clears_the_gate(tmp_path: Path, monkeypatch) -> None:
     _install_test_output(monkeypatch, ASSERTION_OUTPUT)
     calls = _install_serial_rerun(monkeypatch, PASSES)
-    _install_flaky_loop(monkeypatch)
+    _install_loop(monkeypatch, _scripted_rerun_ids([PASSES]), PASSES)
 
     assert review_loop._verify_before_push(str(tmp_path)) == (True, True, None)
     assert calls == [(str(tmp_path), (GAMMA,))]
@@ -178,7 +172,7 @@ def test_more_crashed_ids_than_can_be_named_are_not_rerun(tmp_path: Path, monkey
 def test_a_serial_rerun_that_could_not_run_does_not_clear(tmp_path: Path, monkeypatch) -> None:
     _install_serial_rerun(monkeypatch, NOT_RUN)
 
-    verdict = resolver_test_failure.resolver_test_verdict(str(tmp_path), _failing(CRASH_OUTPUT))
+    verdict = resolver_test_failure.resolver_test_verdict(str(tmp_path), failed_suite_run(CRASH_OUTPUT))
 
     assert verdict == resolver_test_failure.ResolverTestVerdict(False, "Serial rerun could not run.")
 
@@ -190,10 +184,10 @@ def test_a_raising_serial_rerun_keeps_the_original_verification_error(tmp_path: 
     monkeypatch.setattr(resolver_test_failure, "resolver_serial_rerun", raising)
     _install_test_output(monkeypatch, CRASH_OUTPUT)
 
-    assert not resolver_test_failure.resolver_test_verdict(str(tmp_path), _failing(CRASH_OUTPUT)).cleared
+    assert not resolver_test_failure.resolver_test_verdict(str(tmp_path), failed_suite_run(CRASH_OUTPUT)).cleared
     _, tests_ok, message = review_loop._verify_before_push(str(tmp_path))
 
     assert not tests_ok
     assert message == verification_error(
-        "test", _failing(CRASH_OUTPUT), _bounded_error_context, workspace=str(tmp_path)
+        "test", failed_suite_run(CRASH_OUTPUT), _bounded_error_context, workspace=str(tmp_path)
     )

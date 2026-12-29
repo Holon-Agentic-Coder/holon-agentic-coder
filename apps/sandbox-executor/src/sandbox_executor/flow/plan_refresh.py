@@ -3,16 +3,16 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
-from sandbox_executor.flow import admission_state
 from sandbox_executor.flow.admission_state import AdmissionRecord
-from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.checkpoint import save_admission
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
-from sandbox_executor.flow.git_refs import _append_ledger_row, _read_ledger_rows, fast_forward_local_branch
+from sandbox_executor.flow.git_refs import _append_ledger_row, fast_forward_local_branch
 from sandbox_executor.flow.github.merge import _fetched_tips, merge_branch_detailed
-from sandbox_executor.flow.target_sync_branch import _best_branch_ref, _can_sync_worktree
+from sandbox_executor.flow.target_sync_branch import _best_branch_ref, _syncable_target_sha
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_paths import REFRESH_MERGE_PREFIX
 
 PLAN_REFRESH_KIND = "plan_refresh"
@@ -32,7 +32,7 @@ def refresh_due(context: FlowContext) -> bool:
 
 
 def _plan_behind_target(repo_dir: str, target: str, plan_branch: str) -> tuple[bool, str | None]:
-    if not plan_branch or not _can_sync_worktree(repo_dir, target) or _best_branch_ref(repo_dir, plan_branch) is None:
+    if not plan_branch or not _syncable_target_sha(repo_dir, target) or _best_branch_ref(repo_dir, plan_branch) is None:
         return False, None
     tips, fetch_error = _fetched_tips(repo_dir, target, plan_branch)
     if fetch_error:
@@ -48,7 +48,7 @@ def _plan_behind_target(repo_dir: str, target: str, plan_branch: str) -> tuple[b
 
 
 def refresh_plan_branch(context: FlowContext) -> PlanRefresh:
-    repo_dir, plan_branch, target = context.target_worktree, str(context.plan_branch), base_branch_name(context)
+    repo_dir, plan_branch, target = context.target_worktree, str(context.plan_branch), context.target_branch
     plan_id = plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
     message = f"{REFRESH_MERGE_PREFIX}{plan_id} onto origin/{target}"
     merged = merge_branch_detailed(repo_dir, target, plan_branch, message)
@@ -67,7 +67,7 @@ def refresh_already_recorded(repo_dir: str, plan_branch: str, refreshed_to: str)
         row.get("kind") == PLAN_REFRESH_KIND
         and row.get("plan_branch") == plan_branch
         and row.get("refreshed_to") == refreshed_to
-        for row in _read_ledger_rows(repo_dir, f"refs/remotes/origin/{plan_branch}", "executions.jsonl")
+        for row in read_merged_rows_at_ref(repo_dir, f"refs/remotes/origin/{plan_branch}", "executions.jsonl")
     )
 
 
@@ -79,12 +79,12 @@ def _refresh_row(context: FlowContext, refresh: PlanRefresh, waited_since: str |
         "plan_id": plan_branch.removesuffix("/_").rsplit("/", 1)[-1],
         "plan_branch": plan_branch,
         "intent_id": context.intent_branch or context.intent_data.get("branch"),
-        "target_branch": base_branch_name(context),
+        "target_branch": context.target_branch,
         "refreshed_to": refresh.refreshed_to,
         "merge_commit": refresh.merge_commit,
         "waited_since": waited_since,
         "recorded_by": "flow",
-        "created_at": admission_state.utc_now(),
+        "created_at": utc_now_z(),
     }
 
 
@@ -115,7 +115,7 @@ def refresh_payload(context: FlowContext) -> dict[str, Any]:
 
 
 def _refresh_failure(context: FlowContext, start_time: str, refresh: PlanRefresh) -> StageResult:
-    plan_branch, target = context.plan_branch, base_branch_name(context)
+    plan_branch, target = context.plan_branch, context.target_branch
     if refresh.conflicts:
         message = (
             f"Stage 3 stopped before dispatch: merging origin/{target} into '{plan_branch}' "
@@ -139,7 +139,7 @@ def _dry_run_would_refresh(record: AdmissionRecord | None, due: bool, behind: bo
 
 def plan_refresh_stage_failure(context: FlowContext, start_time: str) -> StageResult | None:
     record = AdmissionRecord.from_dict(context.admission)
-    target, due = base_branch_name(context), refresh_due(context)
+    target, due = context.target_branch, refresh_due(context)
     behind, probe_error = _plan_behind_target(context.target_worktree, target, str(context.plan_branch or ""))
     if context.dry_run:
         if _dry_run_would_refresh(record, due, behind):

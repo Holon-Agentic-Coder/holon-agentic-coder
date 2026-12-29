@@ -35,10 +35,9 @@ TASKS = (
 )
 
 ANSWERS = {"task-a": "2", "task-b": "6", "task-c": "5"}
-
-
-def fixed_clock() -> datetime:
-    return datetime(2026, 12, 3, 0, 0, 0, tzinfo=UTC)
+RUN_TIME = datetime(2026, 12, 3, 0, 0, 0, tzinfo=UTC)
+TOKYO_RUN_TIME = datetime(2026, 12, 3, 9, 0, 0, tzinfo=timezone(timedelta(hours=9)))
+NAIVE_RUN_TIME = datetime(2026, 12, 3, 0, 0, 0)
 
 
 def answer_key_evaluator(answers: dict[str, str]) -> Evaluator:
@@ -49,16 +48,16 @@ def answer_key_evaluator(answers: dict[str, str]) -> Evaluator:
 
 
 def run_reference_benchmark(tasks: tuple[BenchmarkTask, ...] = TASKS) -> str:
-    report = run_pass_at_1(tasks, answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=fixed_clock)
+    report = run_pass_at_1(tasks, answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=lambda: RUN_TIME)
     return report_to_json(report)
 
 
 def test_run_pass_at_1_passes_when_evaluator_accepts() -> None:
-    assert run_pass_at_1([TASKS[0]], lambda _task: True, COMMIT_SHA, clock=fixed_clock).results[0].passed is True
+    assert run_pass_at_1([TASKS[0]], lambda _task: True, COMMIT_SHA, clock=lambda: RUN_TIME).results[0].passed is True
 
 
 def test_run_pass_at_1_fails_when_evaluator_rejects() -> None:
-    assert run_pass_at_1([TASKS[0]], lambda _task: False, COMMIT_SHA, clock=fixed_clock).results[0].passed is False
+    assert run_pass_at_1([TASKS[0]], lambda _task: False, COMMIT_SHA, clock=lambda: RUN_TIME).results[0].passed is False
 
 
 def test_run_pass_at_1_calls_evaluator_exactly_once() -> None:
@@ -68,13 +67,13 @@ def test_run_pass_at_1_calls_evaluator_exactly_once() -> None:
         evaluated_task_ids.append(task.task_id)
         return True
 
-    run_pass_at_1([TASKS[1]], counting_evaluator, COMMIT_SHA, clock=fixed_clock)
+    run_pass_at_1([TASKS[1]], counting_evaluator, COMMIT_SHA, clock=lambda: RUN_TIME)
 
     assert evaluated_task_ids == ["task-b"]
 
 
 def test_pass_at_1_is_passed_over_total() -> None:
-    report = run_pass_at_1(TASKS, answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=fixed_clock)
+    report = run_pass_at_1(TASKS, answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=lambda: RUN_TIME)
 
     assert (report.passed, report.total) == (2, 3)
     assert report.pass_at_1 == round(2 / 3, 6)
@@ -92,37 +91,31 @@ def test_repeated_runs_produce_identical_json() -> None:
 
 
 def test_report_records_commit_sha_and_utc_created_at() -> None:
-    def tokyo_clock() -> datetime:
-        return datetime(2026, 12, 3, 9, 0, 0, tzinfo=timezone(timedelta(hours=9)))
-
-    report = run_pass_at_1(TASKS, answer_key_evaluator(ANSWERS), COMMIT_SHA.upper(), clock=tokyo_clock)
+    report = run_pass_at_1(TASKS, answer_key_evaluator(ANSWERS), COMMIT_SHA.upper(), clock=lambda: TOKYO_RUN_TIME)
 
     assert report.commit_sha == COMMIT_SHA
     assert report.created_at == "2026-12-03T00:00:00+00:00"
 
 
 def test_naive_clock_rejected() -> None:
-    def naive_clock() -> datetime:
-        return datetime(2026, 12, 3, 0, 0, 0)
-
     with pytest.raises(ValueError, match="timezone-aware"):
-        run_pass_at_1(TASKS, answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=naive_clock)
+        run_pass_at_1(TASKS, answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=lambda: NAIVE_RUN_TIME)
 
 
 @pytest.mark.parametrize("commit_sha", ["", "xyz", "a" * 41])
 def test_invalid_commit_sha_rejected(commit_sha: str) -> None:
     with pytest.raises(ValueError, match="commit_sha"):
-        run_pass_at_1(TASKS, answer_key_evaluator(ANSWERS), commit_sha, clock=fixed_clock)
+        run_pass_at_1(TASKS, answer_key_evaluator(ANSWERS), commit_sha, clock=lambda: RUN_TIME)
 
 
 def test_empty_task_set_rejected() -> None:
     with pytest.raises(ValueError, match="at least one task"):
-        run_pass_at_1((), answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=fixed_clock)
+        run_pass_at_1((), answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=lambda: RUN_TIME)
 
 
 def test_duplicate_task_ids_rejected() -> None:
     with pytest.raises(ValueError, match="task-a"):
-        run_pass_at_1((*TASKS, TASKS[0]), answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=fixed_clock)
+        run_pass_at_1((*TASKS, TASKS[0]), answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=lambda: RUN_TIME)
 
 
 def test_json_has_audit_keys() -> None:
@@ -144,13 +137,13 @@ def test_json_has_audit_keys() -> None:
 
 
 def test_report_round_trips_through_json() -> None:
-    report = run_pass_at_1(TASKS, answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=fixed_clock)
+    report = run_pass_at_1(TASKS, answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=lambda: RUN_TIME)
 
     assert report_from_json(report_to_json(report)) == report
 
 
 def test_write_report_creates_parent_dirs(tmp_path: Path) -> None:
-    report = run_pass_at_1(TASKS, answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=fixed_clock)
+    report = run_pass_at_1(TASKS, answer_key_evaluator(ANSWERS), COMMIT_SHA, clock=lambda: RUN_TIME)
     report_path = tmp_path / "benchmarks" / COMMIT_SHA / "pass_at_1.json"
 
     written_path = write_report(report, report_path)
@@ -179,8 +172,8 @@ def test_evaluate_held_out_task_accepts_suite_and_rejects_unknown_or_mismatched(
 
 
 def test_run_held_out_suite_is_deterministic_and_scores_every_task() -> None:
-    first = run_held_out_suite(COMMIT_SHA, clock=fixed_clock)
-    second = run_held_out_suite(COMMIT_SHA, clock=fixed_clock)
+    first = run_held_out_suite(COMMIT_SHA, clock=lambda: RUN_TIME)
+    second = run_held_out_suite(COMMIT_SHA, clock=lambda: RUN_TIME)
 
     assert first.total == len(HELD_OUT_TASKS)
     assert first.passed == sum(1 for task in HELD_OUT_TASKS if evaluate_held_out_task(task))
@@ -199,7 +192,7 @@ def test_cli_main_writes_normalised_report_json(tmp_path: Path) -> None:
 
     exit_code = benchmark_cli.main(
         ["--commit-sha", COMMIT_SHA.upper(), "--out", str(out_path)],
-        clock=fixed_clock,
+        clock=lambda: RUN_TIME,
     )
 
     assert exit_code == 0
@@ -237,7 +230,7 @@ def test_cli_rejects_invalid_commit_sha_without_writing_output(tmp_path: Path) -
     out_path = tmp_path / "invalid_report.json"
 
     with pytest.raises(SystemExit) as exc_info:
-        benchmark_cli.main(["--commit-sha", "not-a-sha", "--out", str(out_path)], clock=fixed_clock)
+        benchmark_cli.main(["--commit-sha", "not-a-sha", "--out", str(out_path)], clock=lambda: RUN_TIME)
 
     assert exc_info.value.code == 2
     assert not out_path.exists()
@@ -250,6 +243,6 @@ def test_cli_main_enforces_missing_handler_guard(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(held_out_suite_mod, "_TASK_HANDLERS", {})
 
     with pytest.raises(RuntimeError, match="missing handlers"):
-        benchmark_cli.main(["--commit-sha", COMMIT_SHA, "--out", str(out_path)], clock=fixed_clock)
+        benchmark_cli.main(["--commit-sha", COMMIT_SHA, "--out", str(out_path)], clock=lambda: RUN_TIME)
 
     assert not out_path.exists()

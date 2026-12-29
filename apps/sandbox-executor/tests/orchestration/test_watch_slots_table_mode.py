@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.cli import build_parser
@@ -27,6 +29,15 @@ def _write_table(tmp_path: Path, rows: list[dict[str, object]] | None = None) ->
     return path
 
 
+class HubAbsentListener:
+    def __init__(self, hub: object = None, repo: str | None = None) -> None:
+        self.repo = repo
+
+    def wait(self, seconds: float, sleep: Callable[[float], None]) -> bool:
+        sleep(seconds)
+        return False
+
+
 class _RecordingOrchestrator:
     def __init__(self, **kwargs: object) -> None:
         self.kwargs = kwargs
@@ -47,6 +58,7 @@ def recording(monkeypatch: pytest.MonkeyPatch) -> list[_RecordingOrchestrator]:
         return orchestrator
 
     monkeypatch.setattr(watch_slots, "SlotOrchestrator", build)
+    monkeypatch.setattr(watch_slots, "PushWakeListener", HubAbsentListener)
     monkeypatch.setattr(watch_slots, "time", type("Clock", (), {"sleep": staticmethod(lambda seconds: None)})())
     return built
 
@@ -80,13 +92,18 @@ def test_table_mode_runs_one_pass_with_defaults_derived_from_the_table_directory
     assert "slot-1: running (card-1)" in capsys.readouterr().out
 
 
-def test_status_with_json_prints_the_payload_shape(
-    tmp_path: Path, recording: list[_RecordingOrchestrator], capsys: pytest.CaptureFixture[str]
+def test_status_with_json_prints_the_payload_shape_without_running_a_pass(
+    tmp_path: Path,
+    recording: list[_RecordingOrchestrator],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(watch_slots, "SlotStatusReader", lambda **kwargs: SimpleNamespace(read_status=lambda: PAYLOAD))
     table = _write_table(tmp_path)
     rc = _run_cli(["watch-slots", "--slot-table", str(table), "--status", "--json"])
     assert rc == 0
     assert json.loads(capsys.readouterr().out) == PAYLOAD
+    assert recording == []
 
 
 def test_watch_mode_keeps_running_passes_until_stopped(
@@ -135,6 +152,7 @@ def test_a_table_corrupted_after_startup_exits_with_the_watch_slots_message(
             return PAYLOAD
 
     monkeypatch.setattr(watch_slots, "SlotOrchestrator", _CorruptingOrchestrator)
+    monkeypatch.setattr(watch_slots, "PushWakeListener", HubAbsentListener)
     monkeypatch.setattr(watch_slots, "time", type("Clock", (), {"sleep": staticmethod(lambda seconds: None)})())
     with pytest.raises(SystemExit) as exit_info:
         _run_cli(["watch-slots", "--slot-table", str(table)])
@@ -167,7 +185,8 @@ def test_the_legacy_queue_path_is_unchanged(
 ) -> None:
     queue_path = tmp_path / "queue.json"
     queue_path.write_text(json.dumps([{"slot_id": "slot-1", "files": ["a.py"]}]), encoding="utf-8")
-    monkeypatch.setattr(watch_slots, "_launch_slot", lambda item: 0)
+    launched = SimpleNamespace(run=lambda command, check: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(watch_slots, "subprocess", launched)
     rc = _run_cli(
         [
             "watch-slots",

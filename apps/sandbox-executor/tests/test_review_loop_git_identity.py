@@ -157,14 +157,11 @@ def identityless_repo(tmp_path, monkeypatch) -> tuple[Path, Path]:
     return repo, global_config
 
 
-def _applied_disposition() -> FindingDisposition:
-    return FindingDisposition(id="F-1", severity="minor", path="file.txt", line=1, summary="fix", disposition="applied")
-
-
 def _commit_tracked_change_through_resolver(repo: Path, monkeypatch) -> tuple:
     monkeypatch.setattr(review_loop, "_verify_before_push", lambda _repo, _iteration: (True, True, None))
     monkeypatch.setattr(review_loop, "_restore_budget_config", lambda _repo, _intent: None)
-    return review_loop._commit_resolution(str(repo), "main", 1, (_applied_disposition(),), CommitOptions(dry_run=False))
+    applied = FindingDisposition("F-1", "minor", path="file.txt", line=1, summary="fix", disposition="applied")
+    return review_loop._commit_resolution(str(repo), "main", 1, (applied,), CommitOptions(dry_run=False))
 
 
 def test_resolver_commit_is_authored_as_the_review_loop_agent(identityless_repo, monkeypatch):

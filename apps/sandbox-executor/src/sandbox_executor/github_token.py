@@ -5,6 +5,8 @@ import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait
+
 logger = logging.getLogger(__name__)
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -20,7 +22,7 @@ class GhCli:
     def __call__(
         self, argv: list[str], repo_dir: str | None = None, proxy_env: Mapping[str, str] | None = None
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
+        return GitHubRateLimitWait(subprocess.run)(
             argv,
             cwd=repo_dir,
             capture_output=True,

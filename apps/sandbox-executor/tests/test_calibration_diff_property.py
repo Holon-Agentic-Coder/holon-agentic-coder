@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -18,6 +17,7 @@ from sandbox_executor.calibration_diff import (
     target_branch_refs,
 )
 
+from tests.process_helpers import checked_git
 from tests.repo_templates import copy_template, shared_template
 
 INTENT = "I-1-prop/_"
@@ -26,10 +26,6 @@ EXEC_ID = "E-3-prop"
 EXEC = f"I-1-prop/P-2-prop/{EXEC_ID}/_"
 
 set_hypothesis_home_dir(Path(tempfile.gettempdir()) / "holon-test-hypothesis")
-
-
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def _fast_import_commit(
@@ -60,31 +56,32 @@ def _fast_import_reset(ref: str, target: str) -> str:
     return f"reset {ref}\nfrom {target}\n"
 
 
-def _run_fast_import(repo: Path, parts: list[str]) -> None:
-    subprocess.run(["git", "fast-import", "--quiet"], cwd=repo, input="".join(parts), text=True, check=True)
-
-
 def _build_flow_template(root: Path) -> None:
     repo = root / "repo"
     repo.mkdir()
-    git(repo, "init", "-q", "-b", "main")
-    _run_fast_import(
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(
         repo,
-        [
-            _fast_import_commit("refs/heads/main", "base", {"base.txt": "base\n"}, mark=1),
-            _fast_import_reset(f"refs/heads/{INTENT}", ":1"),
-            _fast_import_commit(
-                f"refs/heads/{PLAN}", "plan", {"plans/I-1-prop/P-2-prop.md": "# Plan\n"}, parents=(":1",), mark=2
-            ),
-            _fast_import_reset(f"refs/heads/{EXEC}", ":2"),
-        ],
+        "fast-import",
+        "--quiet",
+        stdin="".join(
+            [
+                _fast_import_commit("refs/heads/main", "base", {"base.txt": "base\n"}, mark=1),
+                _fast_import_reset(f"refs/heads/{INTENT}", ":1"),
+                _fast_import_commit(
+                    f"refs/heads/{PLAN}", "plan", {"plans/I-1-prop/P-2-prop.md": "# Plan\n"}, parents=(":1",), mark=2
+                ),
+                _fast_import_reset(f"refs/heads/{EXEC}", ":2"),
+            ]
+        ),
     )
-    git(repo, "checkout", "-q", "-f", EXEC)
+    checked_git(repo, "checkout", "-q", "-f", EXEC)
 
 
 @pytest.fixture(scope="session")
 def flow_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return shared_template(tmp_path_factory, "cal-diff-flow-template", _build_flow_template)[0]
+    root, _ = shared_template(tmp_path_factory, "cal-diff-flow-template", _build_flow_template)
+    return root
 
 
 def make_flow(flow_template: Path, target: Path) -> Path:
@@ -171,25 +168,35 @@ def test_counted_files_are_exactly_the_pr_files(
             )
             main_parent = f":{late_mark}"
         parts.append(_fast_import_reset("refs/remotes/origin/main", main_parent))
-        _run_fast_import(repo, parts)
+        checked_git(repo, "fast-import", "--quiet", stdin="".join(parts))
         counted, _diff_base = counted_paths(repo)
         assert counted == pr_files
 
 
 def test_merged_main_is_measured_from_the_target_merge_base(flow_template: Path, tmp_path: Path) -> None:
     repo = make_flow(flow_template, tmp_path)
-    _run_fast_import(
+    checked_git(
         repo,
-        [
-            _fast_import_commit(
-                f"refs/heads/{EXEC}", "pr", {"src/own.py": "own\n"}, parents=(f"refs/heads/{EXEC}^0",), mark=1
-            ),
-            _fast_import_commit(
-                "refs/heads/main", "main other", {"main/other.py": "other\n"}, parents=("refs/heads/main^0",), mark=2
-            ),
-            _fast_import_commit(f"refs/heads/{EXEC}", "merge main", {"main/other.py": "other\n"}, parents=(":1", ":2")),
-            _fast_import_reset("refs/remotes/origin/main", ":2"),
-        ],
+        "fast-import",
+        "--quiet",
+        stdin="".join(
+            [
+                _fast_import_commit(
+                    f"refs/heads/{EXEC}", "pr", {"src/own.py": "own\n"}, parents=(f"refs/heads/{EXEC}^0",), mark=1
+                ),
+                _fast_import_commit(
+                    "refs/heads/main",
+                    "main other",
+                    {"main/other.py": "other\n"},
+                    parents=("refs/heads/main^0",),
+                    mark=2,
+                ),
+                _fast_import_commit(
+                    f"refs/heads/{EXEC}", "merge main", {"main/other.py": "other\n"}, parents=(":1", ":2")
+                ),
+                _fast_import_reset("refs/remotes/origin/main", ":2"),
+            ]
+        ),
     )
     counted, diff_base = counted_paths(repo)
     assert (counted, diff_base) == ({"src/own.py"}, DIFF_BASE_TARGET_MERGE_BASE)
@@ -197,21 +204,29 @@ def test_merged_main_is_measured_from_the_target_merge_base(flow_template: Path,
 
 def test_local_main_only_is_used_when_origin_main_is_missing(flow_template: Path, tmp_path: Path) -> None:
     repo = make_flow(flow_template, tmp_path)
-    _run_fast_import(
+    checked_git(
         repo,
-        [
-            _fast_import_commit(
-                "refs/heads/main", "main other", {"main/other.py": "other\n"}, parents=("refs/heads/main^0",), mark=1
-            ),
-            _fast_import_commit(
-                f"refs/heads/{EXEC}",
-                "merge main",
-                {"main/other.py": "other\n"},
-                parents=(f"refs/heads/{EXEC}^0", ":1"),
-                mark=2,
-            ),
-            _fast_import_commit(f"refs/heads/{EXEC}", "pr", {"src/own.py": "own\n"}, parents=(":2",)),
-        ],
+        "fast-import",
+        "--quiet",
+        stdin="".join(
+            [
+                _fast_import_commit(
+                    "refs/heads/main",
+                    "main other",
+                    {"main/other.py": "other\n"},
+                    parents=("refs/heads/main^0",),
+                    mark=1,
+                ),
+                _fast_import_commit(
+                    f"refs/heads/{EXEC}",
+                    "merge main",
+                    {"main/other.py": "other\n"},
+                    parents=(f"refs/heads/{EXEC}^0", ":1"),
+                    mark=2,
+                ),
+                _fast_import_commit(f"refs/heads/{EXEC}", "pr", {"src/own.py": "own\n"}, parents=(":2",)),
+            ]
+        ),
     )
     assert target_branch_refs("main") == ("refs/remotes/origin/main", "refs/heads/main")
     counted, diff_base = counted_paths(repo)
@@ -220,9 +235,13 @@ def test_local_main_only_is_used_when_origin_main_is_missing(flow_template: Path
 
 def test_unmerged_branch_keeps_the_plan_base(flow_template: Path, tmp_path: Path) -> None:
     repo = make_flow(flow_template, tmp_path)
-    _run_fast_import(
+    checked_git(
         repo,
-        [_fast_import_commit(f"refs/heads/{EXEC}", "pr", {"src/own.py": "own\n"}, parents=(f"refs/heads/{EXEC}^0",))],
+        "fast-import",
+        "--quiet",
+        stdin=_fast_import_commit(
+            f"refs/heads/{EXEC}", "pr", {"src/own.py": "own\n"}, parents=(f"refs/heads/{EXEC}^0",)
+        ),
     )
     counted, diff_base = counted_paths(repo)
     assert (counted, diff_base) == ({"src/own.py"}, DIFF_BASE_PLAN)
@@ -230,27 +249,35 @@ def test_unmerged_branch_keeps_the_plan_base(flow_template: Path, tmp_path: Path
 
 def test_target_that_contains_the_head_falls_back_to_the_plan(flow_template: Path, tmp_path: Path) -> None:
     repo = make_flow(flow_template, tmp_path)
-    _run_fast_import(
+    checked_git(
         repo,
-        [
-            _fast_import_commit(
-                "refs/heads/main", "main other", {"main/other.py": "other\n"}, parents=("refs/heads/main^0",), mark=1
-            ),
-            _fast_import_commit(
-                f"refs/heads/{EXEC}",
-                "merge main",
-                {"main/other.py": "other\n"},
-                parents=(f"refs/heads/{EXEC}^0", ":1"),
-                mark=2,
-            ),
-            _fast_import_commit(f"refs/heads/{EXEC}", "pr", {"src/own.py": "own\n"}, parents=(":2",), mark=3),
-            _fast_import_commit(
-                "refs/heads/main",
-                "merge exec",
-                {"plans/I-1-prop/P-2-prop.md": "# Plan\n", "src/own.py": "own\n"},
-                parents=(":1", ":3"),
-            ),
-        ],
+        "fast-import",
+        "--quiet",
+        stdin="".join(
+            [
+                _fast_import_commit(
+                    "refs/heads/main",
+                    "main other",
+                    {"main/other.py": "other\n"},
+                    parents=("refs/heads/main^0",),
+                    mark=1,
+                ),
+                _fast_import_commit(
+                    f"refs/heads/{EXEC}",
+                    "merge main",
+                    {"main/other.py": "other\n"},
+                    parents=(f"refs/heads/{EXEC}^0", ":1"),
+                    mark=2,
+                ),
+                _fast_import_commit(f"refs/heads/{EXEC}", "pr", {"src/own.py": "own\n"}, parents=(":2",), mark=3),
+                _fast_import_commit(
+                    "refs/heads/main",
+                    "merge exec",
+                    {"plans/I-1-prop/P-2-prop.md": "# Plan\n", "src/own.py": "own\n"},
+                    parents=(":1", ":3"),
+                ),
+            ]
+        ),
     )
     _base, _target, label = patch_diff_range(PLAN, EXEC, str(repo), (), target_branch_refs("main"))
     assert label == DIFF_BASE_PLAN
@@ -259,42 +286,48 @@ def test_target_that_contains_the_head_falls_back_to_the_plan(flow_template: Pat
 def test_child_flow_targets_its_parent_plan_branch(tmp_path: Path) -> None:
     parent_plan = "I-0-parent/P-0-parent/_"
     row = {"branch": "I-1-prop", "target_branch": parent_plan}
-    git(tmp_path, "init", "-q", "-b", "main")
-    _run_fast_import(
+    checked_git(tmp_path, "init", "-q", "-b", "main")
+    checked_git(
         tmp_path,
-        [
-            _fast_import_commit("refs/heads/main", "base", {"base.txt": "base\n"}, mark=1),
-            _fast_import_commit(
-                f"refs/heads/{parent_plan}",
-                "sibling merged into the parent plan",
-                {"src/sibling.py": "sibling\n"},
-                parents=(":1",),
-                mark=2,
-            ),
-            _fast_import_commit(
-                f"refs/heads/{parent_plan}",
-                "intent row",
-                {"holon-knowledge/ledger/intents.jsonl": json.dumps(row) + "\n"},
-                parents=(":2",),
-                mark=3,
-            ),
-            _fast_import_reset(f"refs/heads/{INTENT}", ":3"),
-            _fast_import_reset(f"refs/heads/{PLAN}", ":3"),
-            _fast_import_commit(f"refs/heads/{EXEC}", "child pr", {"src/child.py": "child\n"}, parents=(":3",), mark=4),
-            _fast_import_commit(
-                f"refs/heads/{parent_plan}",
-                "later sibling",
-                {"src/later_sibling.py": "later\n"},
-                parents=(":3",),
-                mark=5,
-            ),
-            _fast_import_commit(
-                f"refs/heads/{EXEC}",
-                "merge parent plan",
-                {"src/later_sibling.py": "later\n"},
-                parents=(":4", ":5"),
-            ),
-        ],
+        "fast-import",
+        "--quiet",
+        stdin="".join(
+            [
+                _fast_import_commit("refs/heads/main", "base", {"base.txt": "base\n"}, mark=1),
+                _fast_import_commit(
+                    f"refs/heads/{parent_plan}",
+                    "sibling merged into the parent plan",
+                    {"src/sibling.py": "sibling\n"},
+                    parents=(":1",),
+                    mark=2,
+                ),
+                _fast_import_commit(
+                    f"refs/heads/{parent_plan}",
+                    "intent row",
+                    {"holon-knowledge/ledger/intents.jsonl": json.dumps(row) + "\n"},
+                    parents=(":2",),
+                    mark=3,
+                ),
+                _fast_import_reset(f"refs/heads/{INTENT}", ":3"),
+                _fast_import_reset(f"refs/heads/{PLAN}", ":3"),
+                _fast_import_commit(
+                    f"refs/heads/{EXEC}", "child pr", {"src/child.py": "child\n"}, parents=(":3",), mark=4
+                ),
+                _fast_import_commit(
+                    f"refs/heads/{parent_plan}",
+                    "later sibling",
+                    {"src/later_sibling.py": "later\n"},
+                    parents=(":3",),
+                    mark=5,
+                ),
+                _fast_import_commit(
+                    f"refs/heads/{EXEC}",
+                    "merge parent plan",
+                    {"src/later_sibling.py": "later\n"},
+                    parents=(":4", ":5"),
+                ),
+            ]
+        ),
     )
     assert intent_target_branch(INTENT, EXEC, str(tmp_path)) == parent_plan
     counted, diff_base = counted_paths(tmp_path)
@@ -309,16 +342,16 @@ def test_intent_target_branch_defaults_to_main(flow_template: Path, tmp_path: Pa
 
 
 def _intents_ledger(repo: Path, *lines: str) -> None:
-    _run_fast_import(
+    checked_git(
         repo,
-        [
-            _fast_import_commit(
-                f"refs/heads/{EXEC}",
-                "intents",
-                {"holon-knowledge/ledger/intents.jsonl": "".join(f"{line}\n" for line in lines)},
-                parents=(f"refs/heads/{EXEC}^0",),
-            )
-        ],
+        "fast-import",
+        "--quiet",
+        stdin=_fast_import_commit(
+            f"refs/heads/{EXEC}",
+            "intents",
+            {"holon-knowledge/ledger/intents.jsonl": "".join(f"{line}\n" for line in lines)},
+            parents=(f"refs/heads/{EXEC}^0",),
+        ),
     )
 
 
@@ -349,18 +382,28 @@ def test_target_branch_refs_strip_qualifiers() -> None:
 
 def test_target_with_unrelated_history_is_skipped_for_the_next_target(flow_template: Path, tmp_path: Path) -> None:
     repo = make_flow(flow_template, tmp_path)
-    _run_fast_import(
+    checked_git(
         repo,
-        [
-            _fast_import_commit(
-                f"refs/heads/{EXEC}", "pr", {"src/own.py": "own\n"}, parents=(f"refs/heads/{EXEC}^0",), mark=1
-            ),
-            _fast_import_commit(
-                "refs/heads/main", "main other", {"main/other.py": "other\n"}, parents=("refs/heads/main^0",), mark=2
-            ),
-            _fast_import_commit(f"refs/heads/{EXEC}", "merge main", {"main/other.py": "other\n"}, parents=(":1", ":2")),
-            _fast_import_commit("refs/heads/unrelated", "unrelated root", {"other.txt": "other\n"}),
-        ],
+        "fast-import",
+        "--quiet",
+        stdin="".join(
+            [
+                _fast_import_commit(
+                    f"refs/heads/{EXEC}", "pr", {"src/own.py": "own\n"}, parents=(f"refs/heads/{EXEC}^0",), mark=1
+                ),
+                _fast_import_commit(
+                    "refs/heads/main",
+                    "main other",
+                    {"main/other.py": "other\n"},
+                    parents=("refs/heads/main^0",),
+                    mark=2,
+                ),
+                _fast_import_commit(
+                    f"refs/heads/{EXEC}", "merge main", {"main/other.py": "other\n"}, parents=(":1", ":2")
+                ),
+                _fast_import_commit("refs/heads/unrelated", "unrelated root", {"other.txt": "other\n"}),
+            ]
+        ),
     )
     refs = ("refs/heads/unrelated", *target_branch_refs("main"))
     base, _target, label = patch_diff_range(PLAN, EXEC, str(repo), (), refs)
@@ -373,10 +416,14 @@ def test_gone_plan_branch_keeps_a_fallback_that_contains_the_target_merge_base(
     flow_template: Path, tmp_path: Path
 ) -> None:
     repo = make_flow(flow_template, tmp_path)
-    _run_fast_import(
+    checked_git(
         repo,
-        [_fast_import_commit(f"refs/heads/{EXEC}", "pr", {"src/own.py": "own\n"}, parents=(f"refs/heads/{EXEC}^0",))],
+        "fast-import",
+        "--quiet",
+        stdin=_fast_import_commit(
+            f"refs/heads/{EXEC}", "pr", {"src/own.py": "own\n"}, parents=(f"refs/heads/{EXEC}^0",)
+        ),
     )
-    git(repo, "update-ref", "-d", f"refs/heads/{PLAN}")
+    checked_git(repo, "update-ref", "-d", f"refs/heads/{PLAN}")
     base, _target, label = patch_diff_range(PLAN, EXEC, str(repo), (INTENT, "main"), target_branch_refs("main"))
     assert (base, label) == (f"refs/heads/{INTENT}", "merge_base_fallback")

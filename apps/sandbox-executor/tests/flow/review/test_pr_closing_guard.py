@@ -112,10 +112,6 @@ class _RecordingCreate:
         return self.result
 
 
-def _context(closing_issue: str | None, target_worktree: str | None = None) -> SimpleNamespace:
-    return SimpleNamespace(closing_issue=closing_issue, target_worktree=target_worktree)
-
-
 def _pin_origin(monkeypatch, origin: str = ORIGIN) -> list[str | None]:
     seen: list[str | None] = []
 
@@ -130,7 +126,7 @@ def _pin_origin(monkeypatch, origin: str = ORIGIN) -> list[str | None]:
 def test_guard_refuses_a_foreign_body_without_calling_create(monkeypatch):
     seen = _pin_origin(monkeypatch)
     create = _RecordingCreate()
-    guarded = guard_closing_issue(create, _context(LAUNCHED, "/work/tree"))
+    guarded = guard_closing_issue(create, SimpleNamespace(closing_issue=LAUNCHED, target_worktree="/work/tree"))
 
     result = guarded("/repo", "feature/x", "main", "title", "Closes #7", None, github=None)
 
@@ -157,7 +153,7 @@ def test_guard_refuses_a_foreign_body_without_calling_create(monkeypatch):
 def test_guard_delegates_unchanged_when_nothing_foreign_is_closed(monkeypatch, closing_issue, args, kwargs):
     _pin_origin(monkeypatch)
     create = _RecordingCreate()
-    guarded = guard_closing_issue(create, _context(closing_issue, "/work/tree"))
+    guarded = guard_closing_issue(create, SimpleNamespace(closing_issue=closing_issue, target_worktree="/work/tree"))
 
     assert guarded(*args, **kwargs) is create.result
     assert create.calls == [(args, kwargs)]
@@ -166,7 +162,7 @@ def test_guard_delegates_unchanged_when_nothing_foreign_is_closed(monkeypatch, c
 def test_guard_reads_a_keyword_body_and_refuses_it(monkeypatch):
     _pin_origin(monkeypatch)
     create = _RecordingCreate()
-    guarded = guard_closing_issue(create, _context(LAUNCHED, "/work/tree"))
+    guarded = guard_closing_issue(create, SimpleNamespace(closing_issue=LAUNCHED, target_worktree="/work/tree"))
 
     result = guarded("/repo", "feature/x", body="Resolves #7")
 
@@ -178,7 +174,8 @@ def test_a_body_without_closing_keywords_resolves_no_origin(monkeypatch):
     seen = _pin_origin(monkeypatch)
     create = _RecordingCreate()
 
-    guard_closing_issue(create, _context(LAUNCHED, "/work/tree"))("/repo", "b", "main", "t", "Refs #7", None)
+    guarded = guard_closing_issue(create, SimpleNamespace(closing_issue=LAUNCHED, target_worktree="/work/tree"))
+    guarded("/repo", "b", "main", "t", "Refs #7", None)
 
     assert seen == []
     assert len(create.calls) == 1
@@ -191,7 +188,7 @@ def test_an_unreadable_origin_still_compares_bare_numbers(monkeypatch, error):
 
     monkeypatch.setattr(pr_closing_guard, "repo_from_remote", failing_repo_from_remote)
     create = _RecordingCreate()
-    guarded = guard_closing_issue(create, _context(LAUNCHED, "/work/tree"))
+    guarded = guard_closing_issue(create, SimpleNamespace(closing_issue=LAUNCHED, target_worktree="/work/tree"))
 
     refused = guarded("/repo", "b", "main", "t", "Closes #7", None)
     delegated = guarded("/repo", "b", "main", "t", "Closes #12", None)
@@ -204,7 +201,7 @@ def test_an_unreadable_origin_still_compares_bare_numbers(monkeypatch, error):
 def test_a_missing_target_worktree_never_reads_the_origin(monkeypatch):
     seen = _pin_origin(monkeypatch)
     create = _RecordingCreate()
-    guarded = guard_closing_issue(create, _context(LAUNCHED, None))
+    guarded = guard_closing_issue(create, SimpleNamespace(closing_issue=LAUNCHED, target_worktree=None))
 
     result = guarded("/repo", "b", "main", "t", "Closes #7", None)
 

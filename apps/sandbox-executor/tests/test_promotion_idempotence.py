@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -39,17 +40,18 @@ class _Workspace:
     def __init__(self, tmp_path: Path) -> None:
         self.ledger = tmp_path / "executions.jsonl"
         self.ledger.write_text("", encoding="utf-8")
-        self.db = ActionIndexDatabase(db_path=str(tmp_path / "action_index.db"))
         self.kb_dir = str(tmp_path / "holon-knowledge" / "kb")
         self.wb_dir = str(tmp_path / "holon-knowledge" / "wisdom")
+        self.open_index(tmp_path / "action_index.db")
 
     def seed(self, fingerprint: str, verdict: str, count: int, action_origin: str | None = None) -> None:
         _append_ledger(self.ledger, fingerprint, verdict, count, action_origin)
         self.db.sync_ledger(str(self.ledger))
 
-    def promote(self, dry_run: bool = False) -> list[dict]:
-        return promote_pending_candidates(
-            index_db=self.db, kb_dir=self.kb_dir, wb_dir=self.wb_dir, min_trials=2, dry_run=dry_run
+    def open_index(self, db_path: Path) -> None:
+        self.db = ActionIndexDatabase(db_path=str(db_path))
+        self.promote = partial(
+            promote_pending_candidates, index_db=self.db, kb_dir=self.kb_dir, wb_dir=self.wb_dir, min_trials=2
         )
 
     def snapshot(self) -> dict[str, tuple[bytes, int]]:
@@ -62,8 +64,10 @@ class _Workspace:
         return files
 
 
-def _ids(items: list[dict]) -> list[str]:
-    return sorted(str(item.get("kb_id") or item.get("wb_id")) for item in items)
+def _ids(*promotions: list[dict]) -> list[str]:
+    ids, *others = (sorted(str(item.get("kb_id") or item.get("wb_id")) for item in items) for items in promotions)
+    assert all(other == ids for other in others), f"the promotions differ: {ids} and {others}"
+    return ids
 
 
 def _spy_evaluate_action_promotion(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
@@ -156,7 +160,7 @@ def test_dry_run_reports_what_the_real_run_writes_without_writing(tmp_path: Path
     assert ws.snapshot() == {}
     real = ws.promote()
 
-    assert _ids(dry) == _ids(real)
+    assert _ids(dry, real)
     assert len(real) == 3
     assert ws.promote(dry_run=True) == []
 
@@ -166,7 +170,7 @@ def test_rebuilt_index_with_existing_failure_mode_records_the_veto_without_retur
     ws.seed("rebuild1_fp", "failure", 3)
     assert _ids(ws.promote()) == ["KB-failure-rebuild1"]
 
-    ws.db = ActionIndexDatabase(db_path=str(tmp_path / "fresh_index.db"))
+    ws.open_index(tmp_path / "fresh_index.db")
     ws.db.sync_ledger(str(ws.ledger))
     assert ws.promote() == []
     vetoes = {row["context_fingerprint"]: row["state"] for row in wisdom.list_vetoes(index_db=ws.db)}
@@ -222,7 +226,7 @@ def test_dry_run_counts_a_sibling_fingerprint_once(tmp_path: Path) -> None:
     assert ws.snapshot() == {}
     real = ws.promote()
 
-    assert _ids(dry) == _ids(real) == ["KB-failure-sibling2"]
+    assert _ids(dry, real) == ["KB-failure-sibling2"]
 
 
 _RUN_VARYING_KEYS = ("wilson_lower", "total_executions", "success_count", "failure_count", "ledger_refs")
@@ -250,7 +254,7 @@ def test_same_context_promotes_identical_files_across_workspaces(tmp_path: Path)
 
     items_a, items_b = ws_a.promote(), ws_b.promote()
 
-    assert _ids(items_a) == _ids(items_b) == ["KB-pattern-ascend02", "WB-heuristic-ascend02"]
+    assert _ids(items_a, items_b) == ["KB-pattern-ascend02", "WB-heuristic-ascend02"]
     for file_a, file_b in (
         (Path(ws.kb_dir, "patterns", "KB-pattern-ascend02.json") for ws in (ws_a, ws_b)),
         (Path(ws.wb_dir, "heuristics", "WB-heuristic-ascend02.json") for ws in (ws_a, ws_b)),
@@ -268,7 +272,7 @@ def test_same_failure_context_promotes_identical_files_across_workspaces(tmp_pat
 
     items_a, items_b = ws_a.promote(), ws_b.promote()
 
-    assert _ids(items_a) == _ids(items_b) == ["KB-failure-failsame"]
+    assert _ids(items_a, items_b) == ["KB-failure-failsame"]
     file_a = Path(ws_a.kb_dir, "failure_modes", "KB-failure-failsame.json")
     assert file_a.read_bytes() == Path(ws_b.kb_dir, "failure_modes", "KB-failure-failsame.json").read_bytes()
     _assert_stable_file(file_a)
@@ -298,7 +302,7 @@ def test_newer_divergent_failures_do_not_change_failure_file_bytes(tmp_path: Pat
     _append_dated_failures(ws_a, "diverge1_fp", [*shared, ("2026-11-20T00:00:00+00:00", "Retry A", "KeyError: a")])
     _append_dated_failures(ws_b, "diverge1_fp", [*shared, ("2026-11-21T00:00:00+00:00", "Retry B", "OSError: b")])
 
-    assert _ids(ws_a.promote()) == _ids(ws_b.promote()) == ["KB-failure-diverge1"]
+    assert _ids(ws_a.promote(), ws_b.promote()) == ["KB-failure-diverge1"]
     file_a = Path(ws_a.kb_dir, "failure_modes", "KB-failure-diverge1.json")
     assert file_a.read_bytes() == Path(ws_b.kb_dir, "failure_modes", "KB-failure-diverge1.json").read_bytes()
     payload = json.loads(file_a.read_text(encoding="utf-8"))["payload"]

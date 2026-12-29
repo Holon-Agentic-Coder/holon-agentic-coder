@@ -12,7 +12,6 @@ from sandbox_executor.orchestration.card_moves import (
     EVENT_LAUNCH,
     EVENT_PARK,
     EVENT_POST_MERGE,
-    CardMoveError,
     CardMoveRequest,
     column_for_event,
     move_card_for_event,
@@ -23,17 +22,9 @@ from sandbox_executor.orchestration.github_budget import (
     GitHubRequestBudget,
 )
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from tests.orchestration.slot_rigs import RecordingMover
 
-
-class RecordingMover:
-    def __init__(self, fails: bool = False) -> None:
-        self.calls: list[tuple[str, str]] = []
-        self.fails = fails
-
-    def move(self, card_id: str, column: str) -> None:
-        self.calls.append((card_id, column))
-        if self.fails:
-            raise CardMoveError("card move rejected")
+_LAUNCH = CardMoveRequest(event=EVENT_LAUNCH, card_id="card-1", slot_id="slot-1", timestamp=10.0)
 
 
 def _budget_with_remaining(remaining: int) -> GitHubRequestBudget:
@@ -43,14 +34,10 @@ def _budget_with_remaining(remaining: int) -> GitHubRequestBudget:
     return GitHubRequestBudget(read_json=read_json, remaining_calls=lambda: remaining)
 
 
-def _launch_request(timestamp: float = 10.0) -> CardMoveRequest:
-    return CardMoveRequest(event=EVENT_LAUNCH, card_id="card-1", slot_id="slot-1", timestamp=timestamp)
-
-
 def test_launch_moves_the_card_to_in_progress(tmp_path: Path) -> None:
     mover = RecordingMover()
     result = move_card_for_event(
-        request=_launch_request(),
+        request=_LAUNCH,
         mover=mover,
         budget=_budget_with_remaining(500),
         ledger=LaunchLedger(tmp_path / "launches.jsonl"),
@@ -97,7 +84,7 @@ def test_exhausted_budget_skips_the_move_and_records_the_cause(tmp_path: Path) -
     mover = RecordingMover()
     ledger = LaunchLedger(tmp_path / "launches.jsonl")
     result = move_card_for_event(
-        request=_launch_request(),
+        request=_LAUNCH,
         mover=mover,
         budget=_budget_with_remaining(0),
         ledger=ledger,
@@ -115,7 +102,7 @@ def test_backed_off_budget_skips_the_move_and_records_the_cause(tmp_path: Path) 
     mover = RecordingMover()
     ledger = LaunchLedger(tmp_path / "launches.jsonl")
     result = move_card_for_event(
-        request=_launch_request(),
+        request=_LAUNCH,
         mover=mover,
         budget=_budget_with_remaining(10),
         ledger=ledger,
@@ -133,7 +120,7 @@ def test_a_failing_mover_is_recorded_once_and_not_retried(tmp_path: Path) -> Non
     mover = RecordingMover(fails=True)
     ledger = LaunchLedger(tmp_path / "launches.jsonl")
     result = move_card_for_event(
-        request=_launch_request(),
+        request=_LAUNCH,
         mover=mover,
         budget=_budget_with_remaining(500),
         ledger=ledger,

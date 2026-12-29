@@ -8,11 +8,15 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
+from sandbox_executor.configuration_read_retry import ConfigurationUnreadableError, run_with_configuration_retry
 from sandbox_executor.entrypoint.review_loop_commit import RunCmd, _bounded_error_context
 from sandbox_executor.entrypoint.review_verification import missing_tool_result
+from sandbox_executor.git_object_retry import run_completed_with_object_retry
+from sandbox_executor.git_retry_state import subprocess_probe
 from sandbox_executor.ledger import generate_action_id, try_append_action_record
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
+from sandbox_executor.resolver_result import PREPARATION_FAILED
 from sandbox_executor.review_target import (
     ReviewTarget,
     ReviewTargetError,
@@ -20,7 +24,14 @@ from sandbox_executor.review_target import (
     is_pr_reference,
     resolve_review_target,
 )
-from sandbox_executor.worktree_head import ReattachStatus, reattach_branch
+from sandbox_executor.worktree_head import (
+    GitRunner,
+    ReattachOutcome,
+    ReattachStatus,
+    read_head_state,
+    reattach_branch,
+    stale_resolver_worktree,
+)
 
 
 # why: git's own error messages can carry the GitHub token when a remote URL embeds it
@@ -31,10 +42,7 @@ def run_cmd(
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     print(f"Running: {redact_command(args)}", file=sys.stderr)
-    try:
-        result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, check=False)
-    except OSError as exc:
-        result = missing_tool_result(args, exc)
+    result = run_completed_with_object_retry(args, lambda: _run_once(args, cwd, env), subprocess_probe(cwd, env))
     if result.returncode != 0 and check:
         print(f"Command failed with code {result.returncode}", file=sys.stderr)
         if result.stdout:
@@ -43,6 +51,13 @@ def run_cmd(
             print(f"Stderr:\n{redact_agent_secrets(result.stderr)}", file=sys.stderr)
         sys.exit(result.returncode)
     return result
+
+
+def _run_once(args: list[str], cwd: str | None, env: dict[str, str] | None) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        return missing_tool_result(args, exc)
 
 
 class ReviewPreparationError(RuntimeError):
@@ -87,6 +102,21 @@ def _resolve_mounted_head_sha(repo_dir: str, run_cmd_fn: RunCmd | None = None) -
     return sha
 
 
+def _git_runner(runner: RunCmd) -> GitRunner:
+    return lambda args, **kwargs: runner(["git", *args], check=kwargs.pop("check", False), **kwargs)
+
+
+def _stay_detached_at_review_head(repo_dir: str, branch: str, outcome: ReattachOutcome, git: GitRunner) -> None:
+    state = read_head_state(repo_dir, branch, git)
+    if not state.detached_at_tip:
+        raise ReviewPreparationError(
+            "validate",
+            f"mounted workspace is on a detached HEAD {state.sha[:12]} that is not the tip of '{branch}', and "
+            f"{outcome.message}",
+        )
+    print(outcome.message, file=sys.stderr)
+
+
 def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget, run_cmd_fn: RunCmd | None = None) -> None:
     runner = run_cmd_fn or run_cmd
     if not target.head_branch:
@@ -94,13 +124,14 @@ def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget, run_cmd_fn
     branch_proc = runner(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)
     current_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
     if not current_branch and not target.is_pr:
-        outcome = reattach_branch(
-            repo_dir,
-            target.head_branch,
-            run=lambda args, **kwargs: runner(["git", *args], check=kwargs.pop("check", False), **kwargs),
-        )
+        git = _git_runner(runner)
+        outcome = reattach_branch(repo_dir, target.head_branch, run=git)
+        if outcome.held_by:
+            _stay_detached_at_review_head(repo_dir, target.head_branch, outcome, git)
+            return
         if outcome.status is not ReattachStatus.REATTACHED:
-            raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {outcome.message}")
+            detail = stale_resolver_worktree(repo_dir, target.head_branch, git) or outcome.message
+            raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {detail}")
         print(outcome.message, file=sys.stderr)
         current_branch = target.head_branch
     if current_branch and current_branch != target.head_branch:
@@ -173,14 +204,14 @@ def _fail_preparation(
     detail = _bounded_error_context(str(error))
     ledger_file = _SCRATCH_LEDGER if result_file else None
     if not _record_preparation_failure(repo_dir, raw, error.stage, detail, ledger_file):
-        print(f"Review preparation failed ({error.stage}): {detail}", file=sys.stderr)
+        print(f"{PREPARATION_FAILED} ({error.stage}): {detail}", file=sys.stderr)
         print("No ledger row was written: the workspace has no holon-knowledge/ledger/ directory.", file=sys.stderr)
     result = {
         "target": raw,
         "consensus": {"approved": False, "status": "failed", "iterations": 0},
         "ensemble_verdict": "FAILED",
         "reviewers": [],
-        "error": f"Review preparation failed ({error.stage}): {detail}",
+        "error": f"{PREPARATION_FAILED} ({error.stage}): {detail}",
     }
     _write_json_result_file(result_file, result)
     if json_output:
@@ -197,7 +228,15 @@ def _fail_preparation(
 
 def _prepare_workspace(repo_dir: str, raw: str, run_cmd_fn: RunCmd | None = None) -> ReviewTarget:
     target = _resolve_target(repo_dir, raw)
-    return _validate_mounted_workspace(repo_dir, target, run_cmd_fn)
+    runner = run_cmd_fn or run_cmd
+    try:
+        return _validate_mounted_workspace(
+            repo_dir, target, lambda args, **options: run_with_configuration_retry(lambda: runner(args, **options))
+        )
+    except ConfigurationUnreadableError as exc:
+        raise ReviewPreparationError(
+            "validate", f"mounted workspace at '{repo_dir}' could not be checked: {exc}"
+        ) from exc
 
 
 # why: the host owns the canonical ledger and records a --result-file pass from that file, so writing it would duplicate
@@ -225,6 +264,6 @@ def _print_review_summary(
     if approved:
         print(
             "[REVIEW APPROVED] Review Loop reached consensus approval; "
-            "the PR is ready for the maintainer to merge (the flow never merges to main)."
+            "do not merge before the independent acceptance check has passed (the flow never merges to main)."
         )
         print()

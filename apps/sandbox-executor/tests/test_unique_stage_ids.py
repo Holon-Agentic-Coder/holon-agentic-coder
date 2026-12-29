@@ -23,6 +23,8 @@ from sandbox_executor.ledger import (
 from sandbox_executor.plan_paths import PLAN_FILE_PATTERN, plan_file_rel
 from sandbox_executor.ref_names import ensure_stage_segment_fits, resolve_root_intent_branch
 
+from tests.review_flow_repo import LEDGER
+
 
 class TestSameSecondIds:
     def test_plan_ids_and_file_names_differ_within_one_second(self) -> None:
@@ -56,7 +58,7 @@ class TestSameSecondIds:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from tests.review_fakes import FakeEnsemble
-        from tests.test_review_loop import _ledger, _loop
+        from tests.test_review_loop import _loop
 
         calls: list[str] = []
 
@@ -67,7 +69,7 @@ class TestSameSecondIds:
         monkeypatch.setattr("sandbox_executor.flow.review.loop_finalize.build_review_id", fake_build_review_id)
         _loop(tmp_path, FakeEnsemble())
         assert calls == ["fake-agent"]
-        assert "REV-1-deadbeef-fake-agent" in [r.get("execution_id") for r in _ledger(tmp_path)]
+        assert "REV-1-deadbeef-fake-agent" in [r.get("execution_id") for r in read_merged_rows(str(tmp_path / LEDGER))]
 
     def test_describe_id_owner_fallbacks(self) -> None:
         assert (
@@ -93,7 +95,7 @@ class TestSameSecondIds:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from tests.review_fakes import FakeEnsemble, install_fake_reviewers
-        from tests.test_review_loop import _ledger, _loop
+        from tests.test_review_loop import _loop
 
         install_fake_reviewers(monkeypatch)
         monkeypatch.setattr("sandbox_executor.flow.review.iteration_ids.time.time", lambda: 1794446836.0)
@@ -106,7 +108,7 @@ class TestSameSecondIds:
         def iteration_ids(ledger_dir: Path, run_name: str) -> list[str]:
             ids = [
                 str(row["execution_id"])
-                for row in _ledger(ledger_dir)
+                for row in read_merged_rows(str(ledger_dir / LEDGER))
                 if str(row.get("action_id", "")).startswith("ACT-REV") and "review-loop" in (row.get("labels") or [])
             ]
             assert ids, f"no review-loop ACT-REV rows found in the {run_name} run"
@@ -253,12 +255,8 @@ class TestSameSecondIds:
         assert row["target"] == cal_branch
 
 
-def _same_second_root_branch(slug: str) -> str:
-    return resolve_root_intent_branch({}, slug, intent_creator._flow_sequence(1794446836, slug), "", "")
-
-
 def _same_second_flow_ids(slug: str) -> dict[str, str]:
-    root = _same_second_root_branch(slug)
+    root = resolve_root_intent_branch({}, slug, intent_creator._flow_sequence(1794446836, slug), "", "")
     plan_id = build_plan_id(1794446836, f"{root}/_", "claude-agent", "claude-sonnet-5-5")
     plan_branch = f"{root}/{plan_id}/_"
     exec_id = build_execution_id(1794446836, plan_branch, "claude-agent", "claude-sonnet-5-5")
@@ -306,7 +304,9 @@ class TestRootIntentIds:
         again = intent_creator._flow_sequence(1794446836, "alpha")
 
         assert first == again
-        assert _same_second_root_branch("alpha") == _same_second_root_branch("alpha")
+        assert resolve_root_intent_branch({}, "alpha", first, "", "") == resolve_root_intent_branch(
+            {}, "alpha", again, "", ""
+        )
 
     def test_root_intent_ids_stay_distinct_from_plan_execution_review_and_calibration_ids(
         self, monkeypatch: pytest.MonkeyPatch

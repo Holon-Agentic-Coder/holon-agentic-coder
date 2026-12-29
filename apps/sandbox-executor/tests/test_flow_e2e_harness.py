@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -33,6 +34,8 @@ from sandbox_executor.local_llm import LocalLLMConfigError
 
 from tests.flow.helpers import FakeRoleAgents, _git
 from tests.repo_templates import copy_template, shared_template
+
+REFUSED_GH_CALL = subprocess.CompletedProcess(["gh"], 1, "", "HTTP 401: Bad credentials")
 
 
 def _build_bare_origin_and_clone(root: Path) -> None:
@@ -398,11 +401,8 @@ class TestZeroPRGuardAndNoSkipReview:
         assert fake_gh.closed_pr_numbers == [77]
 
     def test_enforce_zero_pr_guard_fails_closed_when_gh_pr_list_exits_nonzero(self, tmp_path: Path) -> None:
-        def _failing_gh(args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
-            return subprocess.CompletedProcess(["gh", *args], 1, "", "HTTP 401: Bad credentials")
-
         with pytest.raises(E2EMachineryError, match="gh pr list failed"):
-            enforce_zero_pr_guard(str(tmp_path), "I-123456-e2e-run", gh_runner=_failing_gh)
+            enforce_zero_pr_guard(str(tmp_path), "I-123456-e2e-run", gh_runner=lambda _args, cwd: REFUSED_GH_CALL)
 
     def test_enforce_zero_pr_guard_surfaces_close_failures_in_violation_error(self, tmp_path: Path) -> None:
         prefix = "I-123456-e2e-run"
@@ -447,14 +447,8 @@ class TestZeroPRGuardAndNoSkipReview:
         repo, _origin = _create_bare_origin_and_clone(tmp_path, tmp_path_factory)
         _git(repo, "remote", "set-url", "origin", "https://github.com/holon-test/example.git")
 
-        class _FailingGitHubAdapter:
-            def __init__(self, _repo_dir: str) -> None:
-                self.available = True
-
-            def gh(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
-                return subprocess.CompletedProcess(["gh", *args], 1, "", "HTTP 401: Bad credentials")
-
-        monkeypatch.setattr("sandbox_executor.e2e_guards.GitHubAdapter", _FailingGitHubAdapter)
+        refusing_adapter = SimpleNamespace(available=True, gh=lambda _args, cwd: REFUSED_GH_CALL)
+        monkeypatch.setattr("sandbox_executor.e2e_guards.GitHubAdapter", lambda _repo_dir: refusing_adapter)
 
         with pytest.raises(E2EMachineryError, match="gh pr list failed"):
             enforce_zero_pr_guard(str(repo), "I-123456-e2e-run", gh_runner=None)

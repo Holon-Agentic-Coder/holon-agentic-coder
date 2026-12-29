@@ -17,17 +17,13 @@ from sandbox_executor.flow import (
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 from sandbox_executor.ledger import parse_commit_trailers
 
-from tests.flow.github.fake_github import FakeGitHub, spawn_failure, view_for
+from tests.flow.github.fake_github import SPAWN_TIMED_OUT, FakeGitHub, view_for
 from tests.flow.helpers import _git, _init_mergeability_repo
 from tests.flow.lookup_patch import patch_lookup_sites
 from tests.flow.sleep_patch import scoped_sleep_patch
 
 # why: without gh, mergeability is decided locally by git merge-tree
 NO_GH = FakeGitHub(available=False)
-
-
-def _git_result(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
 
 
 class _CallRecorder:
@@ -98,7 +94,10 @@ class TestReviewMergeabilityGuards:
 
     def test_check_pr_mergeability_short_circuit_on_gh_error(self, monkeypatch):
         github = FakeGitHub(views=[(1, "", "no pull requests found")])
-        monkeypatch.setattr("sandbox_executor.flow.github.pr.run_git", lambda *a, **k: _git_result(0, ""))
+        monkeypatch.setattr(
+            "sandbox_executor.flow.github.pr.run_git",
+            lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""),
+        )
 
         res = check_pr_mergeability(".", "my-branch", "main", github=github)
         assert github.methods() == ["mergeability"]
@@ -115,8 +114,11 @@ class TestReviewMergeabilityGuards:
         assert (res["source"], res["mergeable"], res["pr_number"]) == ("github_cli", "MERGEABLE", 7)
 
     def test_check_pr_mergeability_falls_back_when_the_view_cannot_run(self, monkeypatch):
-        github = FakeGitHub(views=[spawn_failure()])
-        monkeypatch.setattr("sandbox_executor.flow.github.pr.run_git", lambda *a, **k: _git_result(1, ""))
+        github = FakeGitHub(views=[SPAWN_TIMED_OUT])
+        monkeypatch.setattr(
+            "sandbox_executor.flow.github.pr.run_git",
+            lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr=""),
+        )
         res = check_pr_mergeability(".", "my-branch", "main", github=github)
         assert github.methods() == ["mergeability"]
         assert res["source"] == "git_local"
@@ -136,13 +138,13 @@ class TestReviewMergeabilityGuards:
             if cmd == "rev-parse":
                 ref = args[-1]
                 if ref in resolved_refs:
-                    return _git_result(returncode=0, stdout=resolved_refs[ref])
-                return _git_result(returncode=1, stdout="")
+                    return SimpleNamespace(returncode=0, stdout=resolved_refs[ref], stderr="")
+                return SimpleNamespace(returncode=1, stdout="", stderr="")
             if cmd == "merge-tree":
                 assert args[2] == "b" * 40
                 assert args[3] == "a" * 40
-                return _git_result(returncode=0, stdout="tree-sha")
-            return _git_result(returncode=0, stdout="")
+                return SimpleNamespace(returncode=0, stdout="tree-sha", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         monkeypatch.setattr("sandbox_executor.flow.github.pr.run_git", git_side_effect)
         res = check_pr_mergeability(".", "feature-branch", "main", github=github)
@@ -192,10 +194,11 @@ class TestReviewMergeabilityGuards:
         with patch_lookup_sites(
             "sandbox_executor.flow.git_refs.run_git",
             "sandbox_executor.flow.github.pr.run_git",
+            "sandbox_executor.git_ref_helpers.run_git",
             "sandbox_executor.flow.host_remote.run_git",
             "sandbox_executor.flow.stage_conflicts.run_git",
         ) as mock_git:
-            mock_git.return_value = _git_result(returncode=0, stdout="")
+            mock_git.return_value = SimpleNamespace(returncode=0, stdout="", stderr="")
             res = run_execute_stage(ctx)
         assert len(dispatcher.calls) == 1
         assert dispatcher.calls[0][1]["token_reduce"] is True
@@ -216,14 +219,22 @@ class TestReviewMergeabilityGuards:
             payload={"test_pass_rate": 1.0, "exit_code": 0},
         )
         subproc_recorder = _CallRecorder(
-            return_value=_git_result(
+            return_value=SimpleNamespace(
                 returncode=0,
                 stdout=json.dumps({"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "number": 123}),
+                stderr="",
             )
         )
         # why: the review stage builds its own adapter, so gh is patched where the adapter spawns it
         monkeypatch.setattr("sandbox_executor.flow.github.adapter.shutil.which", lambda *a, **k: "/usr/bin/gh")
-        monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", lambda *a, **k: _git_result(0, ""))
+        monkeypatch.setattr(
+            "sandbox_executor.flow.git_refs.run_git",
+            lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""),
+        )
+        monkeypatch.setattr(
+            "sandbox_executor.git_ref_helpers.run_git",
+            lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""),
+        )
         monkeypatch.setattr("sandbox_executor.flow.github.adapter.subprocess.run", subproc_recorder)
         res_rev = run_review_stage(ctx_rev)
         assert len(subproc_recorder.calls) >= 1
@@ -254,13 +265,10 @@ class TestReviewMergeabilityGuards:
 
 class TestMergeabilityRefResolution:
     @pytest.fixture
-    def repo(self, tmp_path: Path) -> Path:
-        return _init_mergeability_repo(tmp_path / "repo")
-
-    @pytest.fixture(autouse=True)
-    def _no_gh(self, monkeypatch):
+    def repo(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         # why: the loop-level tests build their own adapter, so gh is hidden to keep them off GitHub
         monkeypatch.setattr("sandbox_executor.flow.github.adapter.shutil.which", lambda *a, **k: None)
+        return _init_mergeability_repo(tmp_path / "repo")
 
     def test_missing_branch_ref_yields_missing_ref(self, repo: Path):
         res = check_pr_mergeability(str(repo), "does-not-exist", "main", github=NO_GH)
@@ -362,6 +370,7 @@ class TestMergeabilityRefResolution:
             },
         }
         # why: scripted seam, a missing branch ref in a real repo never resolves to the origin/ candidate named here
+        monkeypatch.setattr("sandbox_executor.flow.github.adapter.shutil.which", lambda *a, **k: None)
         monkeypatch.setattr(
             "sandbox_executor.flow.stages.review.GitHubAdapter", lambda *a, **k: FakeGitHub(available=False)
         )

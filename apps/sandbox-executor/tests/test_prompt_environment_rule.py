@@ -1,11 +1,12 @@
 import pathlib
 from collections.abc import Callable
+from functools import partial
 
 import pytest
 from sandbox_executor.entrypoint.planner import render_placeholders
 from sandbox_executor.review_ensemble import ReviewRequest, build_reviewer_prompt
 
-from tests.test_prompt_templates import PLANNER_KEYS, normalised
+from tests.test_prompt_templates import PLANNER_KEYS, missing_phrases
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 PROMPTS_DIR = REPO_ROOT / "holon-config" / "prompts"
@@ -63,19 +64,7 @@ REVIEW_SENTINELS = {
 PLANNER_SENTINELS = {name: f"sentinel-{name}" for name in PLANNER_PLACEHOLDER_COUNTS}
 
 
-def planner_text() -> str:
-    return PLANNER_TEMPLATE_PATH.read_text(encoding="utf-8")
-
-
-def review_text() -> str:
-    return REVIEW_TEMPLATE_PATH.read_text(encoding="utf-8")
-
-
-def rendered_planner_with_sentinels() -> str:
-    return render_placeholders(planner_text(), {name: f"sentinel-{name}" for name in PLANNER_KEYS})
-
-
-def rendered_review_with_sentinels() -> str:
+def rendered_review_with_sentinels(template_text: str) -> str:
     request = ReviewRequest(
         repo_dir="sentinel-repo_dir",
         head_sha="sentinel-head_sha",
@@ -85,50 +74,54 @@ def rendered_review_with_sentinels() -> str:
         diff_text="sentinel-diff_text",
         iteration=REVIEW_ITERATION,
     )
-    return build_reviewer_prompt(review_text(), request, "tmp/review/sentinel/report.md")
-
-
-def missing_phrases(text: str, phrases: tuple[str, ...]) -> list[str]:
-    flat = normalised(text)
-    return [phrase for phrase in phrases if phrase not in flat]
+    return build_reviewer_prompt(template_text, request, "tmp/review/sentinel/report.md")
 
 
 def test_planner_template_requires_child_processes_and_environment_test() -> None:
-    missing = missing_phrases(planner_text(), ENVIRONMENT_RULE_PHRASES + PLANNER_CONSEQUENCE_PHRASES)
-    assert not missing, f"planner template lacks environment overlay rule phrases: {missing}"
+    text = PLANNER_TEMPLATE_PATH.read_text(encoding="utf-8")
+    assert missing_phrases(text, *ENVIRONMENT_RULE_PHRASES, *PLANNER_CONSEQUENCE_PHRASES) == [], (
+        "the planner template misses required phrases"
+    )
 
 
 def test_review_template_blocks_missing_child_processes_or_environment_test() -> None:
-    missing = missing_phrases(review_text(), ENVIRONMENT_RULE_PHRASES + REVIEW_CONSEQUENCE_PHRASES)
-    assert not missing, f"review template lacks environment overlay rule phrases: {missing}"
+    text = REVIEW_TEMPLATE_PATH.read_text(encoding="utf-8")
+    assert missing_phrases(text, *ENVIRONMENT_RULE_PHRASES, *REVIEW_CONSEQUENCE_PHRASES) == [], (
+        "the review template misses required phrases"
+    )
 
 
 def test_environment_rule_sits_outside_the_plan_format_block() -> None:
-    flat = normalised(planner_text())
+    flat = " ".join(PLANNER_TEMPLATE_PATH.read_text(encoding="utf-8").split()).lower()
     rule_at = flat.index(ENVIRONMENT_RULE_PHRASES[0])
     assert rule_at < flat.index("the plan format is as below.")
 
 
 def test_environment_rule_is_a_reviewer_turn_contract_item() -> None:
-    flat = normalised(review_text())
+    flat = " ".join(REVIEW_TEMPLATE_PATH.read_text(encoding="utf-8").split()).lower()
     contract_at = flat.index("## reviewer turn contract")
     data_block_at = flat.index("### reviewer data block")
     assert contract_at < flat.index(ENVIRONMENT_RULE_PHRASES[0]) < data_block_at
 
 
 @pytest.mark.parametrize(
-    ("template", "render", "counts", "sentinels"),
+    ("template_path", "render", "counts", "sentinels"),
     [
-        (planner_text, rendered_planner_with_sentinels, PLANNER_PLACEHOLDER_COUNTS, PLANNER_SENTINELS),
-        (review_text, rendered_review_with_sentinels, REVIEW_PLACEHOLDER_COUNTS, REVIEW_SENTINELS),
+        (
+            PLANNER_TEMPLATE_PATH,
+            partial(render_placeholders, values={name: f"sentinel-{name}" for name in PLANNER_KEYS}),
+            PLANNER_PLACEHOLDER_COUNTS,
+            PLANNER_SENTINELS,
+        ),
+        (REVIEW_TEMPLATE_PATH, rendered_review_with_sentinels, REVIEW_PLACEHOLDER_COUNTS, REVIEW_SENTINELS),
     ],
     ids=["planner", "review"],
 )
 def test_placeholders_that_rendered_before_still_render(
-    template: Callable[[], str], render: Callable[[], str], counts: dict[str, int], sentinels: dict[str, str]
+    template_path: pathlib.Path, render: Callable[[str], str], counts: dict[str, int], sentinels: dict[str, str]
 ) -> None:
-    raw = template()
-    rendered = render()
+    raw = template_path.read_text(encoding="utf-8")
+    rendered = render(raw)
     for name, count in counts.items():
         assert raw.count(f"{{{name}}}") == count, name
         assert f"{{{name}}}" not in rendered, name

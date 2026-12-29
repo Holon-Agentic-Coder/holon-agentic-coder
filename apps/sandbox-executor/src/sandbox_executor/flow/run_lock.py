@@ -4,12 +4,13 @@ import atexit
 import contextlib
 import fcntl
 import glob
+import json
 import logging
 import os
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import sandbox_executor.flow.process_reaper as process_reaper
 from sandbox_executor.exit_errors import FlowRunLockRefused
@@ -80,13 +81,9 @@ def _read_text(descriptor: int) -> str:
     return b"".join(chunks).decode("utf-8", errors="replace")
 
 
-def _read_holder(descriptor: int) -> RunLockHolder | None:
-    return RunLockHolder.from_text(_read_text(descriptor))
-
-
 def _write_holder(descriptor: int, holder: RunLockHolder) -> None:
     os.ftruncate(descriptor, 0)
-    os.pwrite(descriptor, holder.to_json().encode("utf-8"), 0)
+    os.pwrite(descriptor, json.dumps(asdict(holder), sort_keys=True).encode("utf-8"), 0)
     os.fsync(descriptor)
 
 
@@ -127,7 +124,7 @@ def _log_takeover(path: str, stale: RunLockHolder, why: str) -> None:
 def _locked(descriptor: int, path: str, holder: RunLockHolder, stale: RunLockHolder | None) -> HeldRunLock:
     # why: a clean release removes the file, so a non-empty record under a free lock still means the holder died
     # why: without releasing
-    unreleased = _read_holder(descriptor)
+    unreleased = RunLockHolder.from_text(_read_text(descriptor))
     if unreleased is not None:
         _log_takeover(path, unreleased, "the holder exited without releasing it")
         stale = unreleased
@@ -188,7 +185,7 @@ def _attempt(slug: str, path: str, holder: RunLockHolder, stale: RunLockHolder |
             raise FlowRunLockHeld(slug, path, None)
     # why: a fork that inherited the flock keeps it held after its recorded holder dies; only a dead local holder is
     # why: taken over, never a live, remote or unidentified one
-    current = _read_holder(descriptor)
+    current = RunLockHolder.from_text(_read_text(descriptor))
     dead = current is not None and current.is_dead_here() and _same_file(descriptor, path)
     os.close(descriptor)
     if current is None or not dead:
@@ -270,7 +267,7 @@ def _unlink_if_empty_past_grace(descriptor: int, path: str, empty_grace_seconds:
 def _unlink_held_lock_of_dead_local_holder(descriptor: int, path: str) -> bool:
     # why: a fork that inherited the flock keeps it held after the recorded holder dies, so the sweep takes it
     # why: over only under the same guard acquire_flow_run_lock uses, letting concurrent contenders serialise
-    holder = _read_holder(descriptor)
+    holder = RunLockHolder.from_text(_read_text(descriptor))
     if holder is None or not holder.is_dead_here():
         return False
     guard = os.open(f"{path}.takeover", os.O_RDWR | os.O_CREAT, 0o644)

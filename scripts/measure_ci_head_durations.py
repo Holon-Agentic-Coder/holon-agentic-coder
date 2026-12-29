@@ -15,11 +15,11 @@ from typing import Any
 
 try:
     from scripts.ci_bookkeeping_gate import is_bookkeeping_path
-    from scripts.ci_durations_collect import job_key, runner_os, seconds_between
+    from scripts.ci_durations_collect import MATRIX_SUFFIX, runner_os, seconds_between_stamps
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from scripts.ci_bookkeeping_gate import is_bookkeeping_path
-    from scripts.ci_durations_collect import job_key, runner_os, seconds_between
+    from scripts.ci_durations_collect import MATRIX_SUFFIX, runner_os, seconds_between_stamps
 
 GhRunner = Callable[[Sequence[str]], Any]
 
@@ -158,14 +158,14 @@ def normalise_head_job(head: HeadCommit, run: dict[str, Any], job: dict[str, Any
         return None
     name = str(job.get("name") or "")
     attempt = int(job.get("run_attempt") or run.get("run_attempt") or 1)
-    dur = seconds_between(str(started), str(completed))
+    (dur,) = seconds_between_stamps(str(started), str(completed))
     return HeadJobTiming(
         head.pr_number,
         head.head_sha,
         head.head_kind,
         str(run.get("name") or ""),
         name,
-        job_key(name),
+        MATRIX_SUFFIX.sub("", name),
         runner_os(job),
         int(run["id"]),
         attempt,

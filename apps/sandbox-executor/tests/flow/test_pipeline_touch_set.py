@@ -9,8 +9,17 @@ from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS
 from sandbox_executor.cli import build_parser
 from sandbox_executor.cli import main as cli_main
 from sandbox_executor.cli.commands._flow_context import _update_flow_context
-from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, pipeline
+from sandbox_executor.flow import (
+    FlowContext,
+    FlowStage,
+    PipelineEngine,
+    StageResult,
+    StageStatus,
+    pipeline,
+    pipeline_replan,
+)
 from sandbox_executor.launcher.coherence import FlowProxyChoice
+from sandbox_executor.replan_touch_set import violated_files_in_feedback
 
 
 class TestAllowOverlapCLI:
@@ -126,17 +135,66 @@ class TestTouchSetViolationReturnsToStage2SharingReplanCounter:
         assert len(feedback) == 2
         assert "replan_feedback" not in ctx.intent_data
 
-    def test_excluded_halt_runs_no_replan(self, monkeypatch: pytest.MonkeyPatch):
-        excluded_halt = StageResult(
+    @staticmethod
+    def _excluded_change(**summary: Any) -> StageResult:
+        return StageResult(
             stage=FlowStage.EXECUTE,
             status=StageStatus.FAILED,
             error="Execute stage failed: lib/extra.py matched the intent's reserved list; excluded by the intent",
-            payload={"touch_set_widening_excluded": ["lib/extra.py"], "failure_reason": "touch_set_widening_excluded"},
+            payload={
+                "touch_set_widening_excluded": ["lib/extra.py"],
+                "failure_reason": "touch_set_widening_excluded",
+                **summary,
+            },
         )
-        ctx, results, feedback = self._run(monkeypatch, [excluded_halt])
-        assert results["execute"] is excluded_halt
+
+    def test_excluded_change_replans_with_do_the_work_without_it_feedback(self, monkeypatch: pytest.MonkeyPatch):
+        ok = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS)
+        ctx, results, feedback = self._run(monkeypatch, [self._excluded_change(), ok])
+        assert results["execute"].status == StageStatus.SUCCESS
+        assert ctx.replan_attempts == 1 and len(feedback) == 2 and feedback[0] is None
+        assert "I-1-parent/P-1-a-b/_" in feedback[1] and "lib/extra.py" in feedback[1]
+        assert "excluded by the intent" in feedback[1]
+        assert f"Re-plan attempt 1 of {MAX_REPLAN_ATTEMPTS}" in feedback[1]
+        assert "Do not list them in the '## Touch Set' section of the new plan" in feedback[1]
+        assert "have the executor do the work without changing them" in feedback[1]
+        assert "scope expansion" not in feedback[1]
+        assert violated_files_in_feedback(feedback[1]) == []
+        assert "scope_expansion" not in ctx.intent_data and "replan_feedback" not in ctx.intent_data
+
+    def test_exhausted_excluded_change_halts_naming_the_file(self, monkeypatch: pytest.MonkeyPatch):
+        excluded = [self._excluded_change() for _ in range(MAX_REPLAN_ATTEMPTS + 1)]
+        _ctx, results, feedback = self._run(monkeypatch, excluded)
+        execute = results["execute"]
+        assert len(feedback) == 1 + MAX_REPLAN_ATTEMPTS
+        assert execute.error == (
+            "Execute stage failed: the execution changed file(s) the intent excludes (lib/extra.py) after "
+            f"{MAX_REPLAN_ATTEMPTS} re-plan attempts; the flow halts because the intent excludes the changed file(s)."
+        )
+        assert execute.payload["replan_attempts"] == MAX_REPLAN_ATTEMPTS
+
+    def test_module_budget_refusal_still_halts_without_a_replan(self, monkeypatch: pytest.MonkeyPatch):
+        budget_refusal = StageResult(
+            stage=FlowStage.EXECUTE,
+            status=StageStatus.FAILED,
+            error="Execute stage failed: module budget change refused",
+            payload={"failure_reason": "module_budget_change_refused"},
+        )
+        ctx, results, feedback = self._run(monkeypatch, [budget_refusal])
+        assert results["execute"] is budget_refusal
         assert ctx.replan_attempts == 0
         assert feedback == [None]
+
+    def test_passing_excluded_change_is_never_preserved(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(
+            pipeline_replan,
+            "try_preserve_passing_widening",
+            lambda *_args, **_kwargs: pytest.fail("an excluded change must never be preserved"),
+        )
+        ok = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS)
+        _ctx, results, _feedback = self._run(monkeypatch, [self._excluded_change(test_pass_rate=1.0), ok])
+        assert results["execute"] is ok
+        assert "execution_branch_preserved" not in results["execute"].payload
 
     def test_exhausted_violation_names_the_files(self, monkeypatch: pytest.MonkeyPatch):
         _ctx, results, feedback = self._run(monkeypatch, [self._violation() for _ in range(MAX_REPLAN_ATTEMPTS + 1)])

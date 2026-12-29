@@ -2,17 +2,12 @@ from __future__ import annotations
 
 import ast
 import os
-import subprocess
 import sys
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-CommandRunner = Callable[[str, tuple[str, ...]], int]
-
-UV_LOCK_COMMAND: tuple[str, ...] = ("uv", "lock")
-
 _TOP_LEVEL_DEFINITION = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+_IMPORT_LINE_PREFIXES = ("from ", "import ")
 
 _REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "delete_file": ("path",),
@@ -131,10 +126,6 @@ def _reexport_module(target_path: str) -> str:
     return stem.replace(os.sep, ".").replace("/", ".")
 
 
-def _is_import(line: str) -> bool:
-    return line.startswith(("from ", "import "))
-
-
 def _imported_module(line: str) -> str:
     head = "from " if line.startswith("from ") else "import "
     clause = line[len(head) :].strip().split(" import ")[0]
@@ -158,16 +149,20 @@ def _import_sort_key(line: str) -> tuple[int, str]:
 
 
 def _sorted_insert_at(lines: list[str], key: tuple[int, str]) -> int:
-    import_positions = [index for index, line in enumerate(lines) if _is_import(line)]
+    import_positions = [index for index, line in enumerate(lines) if line.startswith(_IMPORT_LINE_PREFIXES)]
     insert_at = import_positions[-1] + 1 if import_positions else 0
     # why: ruff isort I001 flags unsorted blocks and blanks inside a section, so the re-export lands sorted, not last
-    while insert_at > 0 and _is_import(lines[insert_at - 1]) and _import_sort_key(lines[insert_at - 1]) > key:
+    while (
+        insert_at > 0
+        and lines[insert_at - 1].startswith(_IMPORT_LINE_PREFIXES)
+        and _import_sort_key(lines[insert_at - 1]) > key
+    ):
         insert_at -= 1
     return insert_at
 
 
 def _blank_before(lines: list[str], insert_at: int, rank: int) -> bool:
-    if insert_at == 0 or not _is_import(lines[insert_at - 1]):
+    if insert_at == 0 or not lines[insert_at - 1].startswith(_IMPORT_LINE_PREFIXES):
         return False
     return _import_section_rank(_imported_module(lines[insert_at - 1])) != rank
 
@@ -178,7 +173,7 @@ def _blank_after(lines: list[str], insert_at: int, rank: int) -> bool:
     line = lines[insert_at]
     if _is_blank(line):
         return False
-    return not _is_import(line) or _import_section_rank(_imported_module(line)) != rank
+    return not line.startswith(_IMPORT_LINE_PREFIXES) or _import_section_rank(_imported_module(line)) != rank
 
 
 def _with_reexport_line(lines: list[str], target_path: str, symbol_name: str) -> list[str]:
@@ -253,9 +248,8 @@ def _duplicate_target_refusal(
     return None
 
 
-def _apply_move_symbol(
-    repo_dir: str, source_path: str, target_path: str, symbol_name: str, reexport: bool = False
-) -> str | None:
+def _apply_move_symbol(repo_dir: str, codemod: _Codemod) -> str | None:
+    source_path, target_path, symbol_name = codemod.path, codemod.target, codemod.symbol
     source_abs = os.path.join(repo_dir, source_path)
     source_lines = _read_lines(source_abs)
     matches, parse_refusal = _safe_definition_matches(source_lines, symbol_name, source_path)
@@ -274,21 +268,9 @@ def _apply_move_symbol(
     span = _definition_span(node)
     block = source_lines[span.start : span.stop]
     remaining = _trailing_content(_collapse_splice(source_lines, span))
-    if reexport:
+    if codemod.reexport:
         remaining = _with_reexport_line(remaining, target_path, symbol_name)
     _write_lines(source_abs, remaining)
     os.makedirs(os.path.dirname(target_abs) or repo_dir, exist_ok=True)
     _write_lines(target_abs, _append_definition(target_lines, block))
-    return None
-
-
-def _subprocess_runner(repo_dir: str, argv: tuple[str, ...]) -> int:
-    result = subprocess.run(argv, cwd=repo_dir, capture_output=True, text=True, check=False)
-    return result.returncode
-
-
-def _apply_uv_lock(repo_dir: str, runner: CommandRunner | None = None) -> str | None:
-    exit_code = (runner or _subprocess_runner)(repo_dir, UV_LOCK_COMMAND)
-    if exit_code != 0:
-        return f"uv lock failed with exit code {exit_code}"
     return None

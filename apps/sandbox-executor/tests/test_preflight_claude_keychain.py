@@ -136,7 +136,7 @@ def test_a_failed_import_with_no_other_credential_fails_closed_and_keeps_the_fil
     assert fake_keychain.entry is None
     for wording in ("was not imported", "was left untouched", "is no longer read"):
         assert wording in res.output_excerpt
-    assert claude_keychain.store_command() in res.output_excerpt
+    assert claude_keychain.secret_store().store_command in res.output_excerpt
     assert "could not be verified" in capsys.readouterr().err
 
 

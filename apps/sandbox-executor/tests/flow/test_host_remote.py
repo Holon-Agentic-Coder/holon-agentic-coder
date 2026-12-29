@@ -9,7 +9,6 @@ from sandbox_executor.flow.host_remote import (
     HostRemoteError,
     fetch_base,
     publish_new_child_branches,
-    push_branch,
     push_commit,
     remote_error,
 )
@@ -51,17 +50,17 @@ def test_fetch_failure_names_the_operation_branch_and_remote(flow_repos):
     assert "fetch of 'no-such-branch' through remote 'origin' failed" in str(error)
 
 
-def test_push_branch_publishes_the_local_branch_and_refuses_a_non_fast_forward(flow_repos, tmp_path):
+def test_push_commit_publishes_the_local_branch_and_refuses_a_non_fast_forward(flow_repos, tmp_path):
     host, origin = flow_repos
     tip = _commit_on(host, "work/_", "first")
 
-    push_branch(str(host), "work/_")
+    push_commit(str(host), "refs/heads/work/_", "work/_")
 
     assert _git(origin, "rev-parse", "refs/heads/work/_") == tip
     _git(host, "reset", "-q", "--hard", "main")
     _commit_on(host, "work/_", "diverged")
     with pytest.raises(HostRemoteError) as raised:
-        push_branch(str(host), "work/_")
+        push_commit(str(host), "refs/heads/work/_", "work/_")
     assert (raised.value.operation, raised.value.branch, raised.value.remote) == ("push", "work/_", "origin")
     assert _git(origin, "rev-parse", "refs/heads/work/_") == tip
 
@@ -75,18 +74,19 @@ def test_push_commit_publishes_an_exact_commit_under_the_branch_name(flow_repos)
     assert _git(origin, "rev-parse", "refs/heads/remote-name") == tip
 
 
-def test_a_failed_push_through_a_tokenised_remote_leaks_no_credential(flow_repos, monkeypatch):
+def test_a_failed_push_through_a_tokenised_remote_leaks_no_credential(flow_repos, monkeypatch, host_push_waits):
     host, _origin = flow_repos
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
     _commit_on(host, "work/_", "first")
     _git(host, "remote", "set-url", "origin", TOKENISED_URL)
 
     with pytest.raises(HostRemoteError) as raised:
-        push_branch(str(host), "work/_")
+        push_commit(str(host), "refs/heads/work/_", "work/_")
 
     assert "s3cretTOKENvalue99" not in str(raised.value)
     assert "s3cretTOKENvalue99" not in raised.value.detail
     assert "through remote 'origin'" in str(raised.value)
+    assert host_push_waits == [1.0, 2.0]
 
 
 def test_remote_error_returns_the_message_or_none(flow_repos):
@@ -193,7 +193,7 @@ def test_push_commit_refuses_a_hostile_remote_name(flow_repos, remote, no_git):
 def test_push_commit_never_force_pushes_a_non_descendant_commit(flow_repos):
     host, origin = flow_repos
     tip = _commit_on(host, "work/_", "first")
-    push_branch(str(host), "work/_")
+    push_commit(str(host), "refs/heads/work/_", "work/_")
     _git(host, "reset", "-q", "--hard", "main")
     diverged = _commit_on(host, "other", "diverged")
 

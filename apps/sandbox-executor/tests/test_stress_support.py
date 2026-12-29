@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import textwrap
 from pathlib import Path
@@ -12,18 +13,19 @@ from tests.hermetic_fixtures import (
     TESTS_DIR,
     UV,
     knowledge_index_snapshot,
-    uv_available,
 )
 from tests.stress_support import (
+    SURVIVAL_CHILD_JUNIT_VAR,
+    SURVIVAL_SHARD_FILES_VAR,
     ChildContext,
     ChildRun,
     canary_violations,
     child_context,
     child_env,
     child_suite_command,
-    git_head,
     run_child,
     seed_canary_workspace,
+    survival_suite_command,
     survival_violations,
 )
 
@@ -49,6 +51,14 @@ SURVIVAL_HAZARDS = {
         f"subprocess.run(['git', 'commit', '-q', '--allow-empty', '-m', 'moved'], cwd={_WORKSPACE}, check=True)",
         "The workspace commit history changed",
     ),
+    "canary-changed": (
+        f"({_WORKSPACE} / 'canary-executor-workspace.txt').write_text('overwritten')",
+        "A file inside the workspace changed",
+    ),
+    "canary-removed": (
+        f"({_WORKSPACE} / 'canary-executor-workspace.txt').unlink()",
+        "A file inside the workspace was deleted",
+    ),
 }
 
 SURVIVAL_CANARY_CONTENT = "canary-must-survive-suite-run"
@@ -65,7 +75,7 @@ GIT_IDENTITY = {
 def run_generated_child(
     context: ChildContext, body: str, tmp_path: Path, extra_env: dict[str, str] | None = None
 ) -> ChildRun:
-    if not uv_available():
+    if not shutil.which(UV):
         pytest.skip(f"{UV} is not available; the generated child runs only under '{UV} run pytest'.")
     child_dir = tmp_path / "generated-child"
     child_dir.mkdir()
@@ -109,7 +119,9 @@ def _survival_check(body: str, tmp_path: Path) -> list[str]:
         Path(canary).write_text(SURVIVAL_CANARY_CONTENT)
         _git("add", "-A", cwd=workspace)
         _git("commit", "-q", "-m", "seed", cwd=workspace)
-        head_sha = git_head(workspace).stdout.strip()
+        head_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=workspace, capture_output=True, text=True, timeout=60, check=False
+        ).stdout.strip()
         run_generated_child(context, body, tmp_path, GIT_IDENTITY)
         return survival_violations(workspace, canary, SURVIVAL_CANARY_CONTENT, head_sha)
 
@@ -204,3 +216,44 @@ def test_child_suite_command_targets_replace_the_suite_directory() -> None:
     assert TESTS_DIR not in narrowed
     assert {"a/test_x.py", "a/test_y.py"} <= set(narrowed)
     assert narrowed[narrowed.index("-m") + 1] == whole[whole.index("-m") + 1]
+
+
+def test_survival_command_without_shard_variables_runs_the_whole_suite() -> None:
+    with child_context("survival") as context:
+        assert survival_suite_command(context, {}) == child_suite_command(context)
+
+
+def test_survival_command_runs_exactly_the_listed_files_and_writes_the_report(tmp_path: Path) -> None:
+    listed = ["a/test_x.py", "a/test_y.py"]
+    shard_files = tmp_path / "shard-files.txt"
+    shard_files.write_text("a/test_x.py\n\n  a/test_y.py  \n", encoding="utf-8")
+    report = tmp_path / "child-report.xml"
+    with child_context("survival") as context:
+        whole = child_suite_command(context)
+        narrowed = survival_suite_command(context, {SURVIVAL_SHARD_FILES_VAR: str(shard_files)})
+        reported = survival_suite_command(context, {SURVIVAL_CHILD_JUNIT_VAR: str(report)})
+    at = whole.index(TESTS_DIR)
+    assert narrowed == [*whole[:at], *listed, *whole[at + 1 :]]
+    assert reported == [*whole, f"--junitxml={report}"]
+
+
+@pytest.mark.parametrize("content", [None, "", "\n  \n"], ids=["missing", "empty", "blank-lines"])
+def test_survival_command_refuses_a_shard_list_without_files(content: str | None, tmp_path: Path) -> None:
+    shard_files = tmp_path / "shard-files.txt"
+    if content is not None:
+        shard_files.write_text(content, encoding="utf-8")
+    with child_context("survival") as context, pytest.raises(ValueError, match=SURVIVAL_SHARD_FILES_VAR):
+        survival_suite_command(context, {SURVIVAL_SHARD_FILES_VAR: str(shard_files)})
+
+
+def test_survival_command_refuses_an_empty_shard_list_variable() -> None:
+    with child_context("survival") as context, pytest.raises(ValueError, match=SURVIVAL_SHARD_FILES_VAR):
+        survival_suite_command(context, {SURVIVAL_SHARD_FILES_VAR: ""})
+
+
+def test_generated_child_sees_no_survival_shard_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    names = [SURVIVAL_SHARD_FILES_VAR, SURVIVAL_CHILD_JUNIT_VAR]
+    for name in names:
+        monkeypatch.setenv(name, str(tmp_path / name))
+    with child_context("survival") as context:
+        run_generated_child(context, f"assert not set({names!r}) & set(os.environ)", tmp_path)

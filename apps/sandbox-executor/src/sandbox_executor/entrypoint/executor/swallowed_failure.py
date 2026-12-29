@@ -1,1 +1,0 @@
-from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure as log_swallowed_failure

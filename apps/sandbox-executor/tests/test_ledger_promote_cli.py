@@ -27,11 +27,8 @@ def _run(argv: list[str]) -> int:
     return int(exc.value.code or 0)
 
 
-def _promote(root: Path, *options: str) -> int:
-    return _run(["ledger", "promote", "--target-worktree", str(root), *options])
-
-
-def _fragments(root: Path) -> list[Path]:
+def _promote(root: Path, *options: str, exit_code: int = 0) -> list[Path]:
+    assert _run(["ledger", "promote", "--target-worktree", str(root), *options]) == exit_code
     return sorted((root / LEDGER_REL / "pending").rglob("*.jsonl"))
 
 
@@ -43,16 +40,16 @@ def test_help_parses(capsys: pytest.CaptureFixture[str]) -> None:
 
 def test_check_only_reports_and_changes_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _seed(tmp_path)
-    assert _promote(tmp_path, "--check-only") == 0
+    remaining = _promote(tmp_path, "--check-only")
     assert capsys.readouterr().out.strip() == "root intents with fragments: 2 / 10 (threshold not met)"
-    assert len(_fragments(tmp_path)) == 2
+    assert len(remaining) == 2
 
 
 def test_below_threshold_message(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _seed(tmp_path)
-    assert _promote(tmp_path) == 0
+    remaining = _promote(tmp_path)
     assert "below threshold, nothing promoted (2 / 10); use --force to promote now" in capsys.readouterr().out
-    assert len(_fragments(tmp_path)) == 2
+    assert len(remaining) == 2
 
 
 @pytest.mark.parametrize("options", [("--force",), ("--every", "1"), ("--every", "2")])
@@ -60,17 +57,17 @@ def test_promotes_when_forced_or_threshold_met(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], options: tuple[str, ...]
 ) -> None:
     _seed(tmp_path)
-    assert _promote(tmp_path, *options) == 0
+    remaining = _promote(tmp_path, *options)
     out = capsys.readouterr().out
     assert "plans.jsonl: appended 2 row(s)" in out and "deleted 2 promoted fragment(s)" in out
-    assert _fragments(tmp_path) == []
+    assert remaining == []
 
 
 def test_environment_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed(tmp_path)
     monkeypatch.setenv("HOLON_LEDGER_PROMOTE_EVERY", "1")
-    assert _promote(tmp_path) == 0
-    assert _fragments(tmp_path) == []
+    remaining = _promote(tmp_path)
+    assert remaining == []
 
 
 @pytest.mark.parametrize("options", [(), ("--check-only",)])
@@ -79,16 +76,16 @@ def test_invalid_environment_threshold_exits_two(
 ) -> None:
     _seed(tmp_path)
     monkeypatch.setenv("HOLON_LEDGER_PROMOTE_EVERY", "zero")
-    assert _promote(tmp_path, *options) == 2
+    remaining = _promote(tmp_path, *options, exit_code=2)
     assert "HOLON_LEDGER_PROMOTE_EVERY" in capsys.readouterr().err
-    assert len(_fragments(tmp_path)) == 2
+    assert len(remaining) == 2
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "two"])
 def test_invalid_every_is_a_usage_error(tmp_path: Path, value: str) -> None:
     _seed(tmp_path)
-    assert _promote(tmp_path, "--every", value) == 2
-    assert len(_fragments(tmp_path)) == 2
+    remaining = _promote(tmp_path, "--every", value, exit_code=2)
+    assert len(remaining) == 2
 
 
 def test_json_output(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -96,7 +93,7 @@ def test_json_output(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None
     bad = tmp_path / LEDGER_REL / "pending" / "intents" / "I-0-r.jsonl"
     bad.parent.mkdir(parents=True)
     bad.write_text("{oops\n", encoding="utf-8")
-    assert _promote(tmp_path, "--force", "--json") == 0
+    _promote(tmp_path, "--force", "--json")
     captured = capsys.readouterr()
     result = json.loads(captured.out)
     assert result["root_intents"] == 2 and result["every"] == 10
@@ -114,15 +111,15 @@ def test_an_identity_duplicate_fragment_is_held_with_a_warning(
     duplicate = tmp_path / LEDGER_REL / "pending" / "plans" / "I-0-r.jsonl"
     with duplicate.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"plan_id": "P-1", "intent_branch": "I-0-r/_", "note": "re-recorded"}) + "\n")
-    assert _promote(tmp_path, "--force") == 0
+    remaining = _promote(tmp_path, "--force")
     path = f"{LEDGER_REL}/pending/plans/I-0-r.jsonl"
     assert f"Warning: held fragment {path}; it was neither promoted nor deleted" in capsys.readouterr().err
-    assert _fragments(tmp_path) == [duplicate]
+    assert remaining == [duplicate]
 
 
 def test_check_only_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _seed(tmp_path)
-    assert _promote(tmp_path, "--check-only", "--json", "--every", "2") == 0
+    _promote(tmp_path, "--check-only", "--json", "--every", "2")
     assert json.loads(capsys.readouterr().out) == {"root_intents": 2, "every": 2, "threshold_met": True}
 
 
@@ -132,7 +129,7 @@ def test_race_exits_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys:
 
     monkeypatch.setattr("sandbox_executor.cli.commands.ledger_promote.promote", racing_promote)
     _seed(tmp_path)
-    assert _promote(tmp_path, "--force") == 1
+    _promote(tmp_path, "--force", exit_code=1)
     assert "fragment changed" in capsys.readouterr().err
 
 

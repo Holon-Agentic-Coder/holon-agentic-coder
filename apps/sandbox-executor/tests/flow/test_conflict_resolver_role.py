@@ -1,18 +1,24 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.exit_errors import MissingAntigravitySessionError
 from sandbox_executor.flow import conflict_resolver_role, host_remote
 from sandbox_executor.flow.conflict_resolver_attempt import ARTEFACT_DIR
 from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
-from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.pipeline_failed_tests import _attach_failed_tests
+from sandbox_executor.flow.review.test_run_record import _recording_test_runs
+from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
-from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest
+from sandbox_executor.flow.target_sync_result import CodeResolution, CodeResolver, SyncBoundary, SyncRequest
 from sandbox_executor.git import run_git
+from sandbox_executor.last_test_run import FAILED_TESTS_KEY, forget_test_runs, last_failed_tests, ran_tests
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 
@@ -25,20 +31,18 @@ FRAGMENT = "holon-knowledge/ledger/pending/executions/I-1-x.jsonl"
 APP = "src/app.py"
 HAIKU, SONNET, OPUS = "claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-5-5"
 Edit = Callable[[Path], None]
+ScriptedAttempt = tuple[Edit | None, str | dict]
 
 
-def _resolve(work: Path) -> None:
-    (work / APP).write_text("x = 1\ny = 2\n", encoding="utf-8")
-
-
-def _edit_outside(work: Path) -> None:
-    _resolve(work)
-    (work / "src/other.py").write_text("o = 9\n", encoding="utf-8")
+def _resolve(work: Path, *more_edits: tuple[str, str]) -> None:
+    for path, text in ((APP, "x = 1\ny = 2\n"), *more_edits):
+        (work / path).write_text(text, encoding="utf-8")
 
 
 class FakeDispatcher:
-    def __init__(self, script: list[tuple[Edit | None, str]]) -> None:
+    def __init__(self, script: list[ScriptedAttempt], test_run: dict | None = None) -> None:
         self.script = list(script)
+        self.test_run = test_run or {}
         self.calls: list[dict] = []
 
     def __call__(self, role, runner, model, positional_args, **kwargs) -> int:
@@ -51,8 +55,9 @@ class FakeDispatcher:
         if edit is not None:
             edit(work)
         failing = ["tests/test_app.py::test_x"] if verdict == "tests_failed" else []
-        result = {"verdict": verdict, "reason": f"{verdict} reason", "failing_tests": failing}
-        Path(kwargs["result_file"]).write_text(json.dumps(result), encoding="utf-8")
+        result = {"verdict": verdict, "reason": f"{verdict} reason", "failing_tests": failing, **self.test_run}
+        whole_verdict = verdict if isinstance(verdict, dict) else result
+        Path(kwargs["result_file"]).write_text(json.dumps(whole_verdict), encoding="utf-8")
         return 0
 
     def tiers(self) -> list[str]:
@@ -74,15 +79,7 @@ APP_CONFLICT = (FlowCommit("main", {APP: "y = 2\n"}, "target"), FlowCommit(FLOW_
 
 @pytest.fixture
 def work_with(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Callable[..., Path]:
-    def make(*commits: FlowCommit, base: dict[str, str] = BASE_FILES) -> Path:
-        return flow_history_copy(tmp_path_factory, tmp_path, base, (*APP_CONFLICT, *commits)).work
-
-    return make
-
-
-@pytest.fixture
-def work(work_with) -> Path:
-    return work_with()
+    return lambda *commits: flow_history_copy(tmp_path_factory, tmp_path, BASE_FILES, (*APP_CONFLICT, *commits)).work
 
 
 @pytest.fixture
@@ -98,8 +95,17 @@ def pushes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
-def _sync(work: Path, dispatcher: FakeDispatcher, agent: str = "claude-agent", intent: dict | None = None):
-    context = FlowContext(
+@pytest.fixture(autouse=True)
+def _no_earlier_test_run() -> Iterator[None]:
+    forget_test_runs()
+    yield
+    forget_test_runs()
+
+
+def _context(
+    work: Path, dispatcher: FakeDispatcher, agent: str = "claude-agent", intent: dict | None = None
+) -> FlowContext:
+    return FlowContext(
         target_worktree=str(work),
         agent=agent,
         model="claude-opus-5-5" if agent == "claude-agent" else "codex",
@@ -108,6 +114,15 @@ def _sync(work: Path, dispatcher: FakeDispatcher, agent: str = "claude-agent", i
         dispatcher=dispatcher,
         token_reduce=False,
     )
+
+
+def _sync(
+    work: Path,
+    dispatcher: FakeDispatcher,
+    agent: str = "claude-agent",
+    intent: dict | None = None,
+    code_resolver: CodeResolver | None = None,
+):
     request = SyncRequest(
         str(work),
         FLOW_BRANCH,
@@ -116,7 +131,7 @@ def _sync(work: Path, dispatcher: FakeDispatcher, agent: str = "claude-agent", i
         SyncBoundary.STAGE_START,
         str(work / LEDGER),
         "E-3-z",
-        code_resolver=_ConflictCodeResolver(context),
+        code_resolver=code_resolver or _ConflictCodeResolver(_context(work, dispatcher, agent, intent)),
     )
     return sync_with_target(request)
 
@@ -129,7 +144,8 @@ def _merging(work: Path) -> bool:
     return run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=str(work), check=False).returncode == 0
 
 
-def test_first_tier_success_merges_with_one_dispatch(work, pushes):
+def test_first_tier_success_merges_with_one_dispatch(work_with, pushes):
+    work = work_with()
     dispatcher = FakeDispatcher([(_resolve, "resolved")])
     result = _sync(work, dispatcher)
     assert result.status == "merged" and (result.resolver_tier, result.attempts) == (HAIKU, 1)
@@ -142,7 +158,8 @@ def test_first_tier_success_merges_with_one_dispatch(work, pushes):
     assert len(pushes) == 1
 
 
-def test_lint_failure_then_success_escalates_once(work, pushes):
+def test_lint_failure_then_success_escalates_once(work_with, pushes):
+    work = work_with()
     dispatcher = FakeDispatcher([(None, "lint_failed"), (_resolve, "resolved")])
     result = _sync(work, dispatcher)
     assert result.status == "merged" and dispatcher.tiers() == [HAIKU, SONNET] and result.attempts == 2
@@ -150,7 +167,8 @@ def test_lint_failure_then_success_escalates_once(work, pushes):
     assert models_dispatched_per_attempt_tier == [HAIKU, SONNET]
 
 
-def test_each_failure_kind_escalates_in_ladder_order(work, pushes):
+def test_each_failure_kind_escalates_in_ladder_order(work_with, pushes):
+    work = work_with()
     script = [(_resolve, "tests_failed"), (None, "cannot_decide"), (_resolve, "resolved")]
     dispatcher = FakeDispatcher(script)
     result = _sync(work, dispatcher)
@@ -159,15 +177,19 @@ def test_each_failure_kind_escalates_in_ladder_order(work, pushes):
     assert "<<<<<<< " in app_after_tests_failed_reset
 
 
-def test_an_out_of_set_edit_is_reverted_and_the_next_tier_sees_markers(work, pushes):
-    dispatcher = FakeDispatcher([(_edit_outside, "resolved"), (_resolve, "resolved")])
+def test_an_out_of_set_edit_is_reverted_and_the_next_tier_sees_markers(work_with, pushes):
+    work = work_with()
+    dispatcher = FakeDispatcher(
+        [(lambda work: _resolve(work, ("src/other.py", "o = 9\n")), "resolved"), (_resolve, "resolved")]
+    )
     result = _sync(work, dispatcher)
     assert result.status == "merged" and dispatcher.tiers() == [HAIKU, SONNET]
     assert "<<<<<<< " in dispatcher.calls[1]["app"]
     assert (work / "src/other.py").read_text(encoding="utf-8") == "o = 0\n"
 
 
-def test_tampering_stops_after_one_dispatch(work, pushes):
+def test_tampering_stops_after_one_dispatch(work_with, pushes):
+    work = work_with()
     head_before_agent_commit = _git(work, "rev-parse", "HEAD")
 
     def commit(work: Path) -> None:
@@ -183,7 +205,8 @@ def test_tampering_stops_after_one_dispatch(work, pushes):
     assert result.head_after == _git(work, "rev-parse", "HEAD")
 
 
-def test_exhaustion_fails_closed_without_a_push(work, pushes):
+def test_exhaustion_fails_closed_without_a_push(work_with, pushes):
+    work = work_with()
     head = _git(work, "rev-parse", "HEAD")
     dispatcher = FakeDispatcher([(_resolve, "tests_failed"), (_resolve, "lint_failed"), (_resolve, "tests_failed")])
     result = _sync(work, dispatcher)
@@ -210,13 +233,16 @@ def test_the_module_budget_file_blocks_before_any_dispatch(work_with, pushes):
     assert result.test_result == "module budget file in conflict set" and not _merging(work)
 
 
-def test_a_one_tier_ladder_fails_closed_after_one_attempt(work, pushes):
+def test_a_one_tier_ladder_fails_closed_after_one_attempt(work_with, pushes):
+    work = work_with()
     dispatcher = FakeDispatcher([(_resolve, "lint_failed")])
     result = _sync(work, dispatcher, agent="codex-agent")
     assert result.status == "blocked" and dispatcher.tiers() == ["gpt-5-codex"] and result.attempts == 1
 
 
-def test_a_container_without_a_verdict_counts_as_agent_failure(work, pushes):
+def test_a_container_without_a_verdict_counts_as_agent_failure(work_with, pushes):
+    work = work_with()
+
     class Silent(FakeDispatcher):
         def __call__(self, role, runner, model, positional_args, **kwargs) -> int:
             self.calls.append({"tier": positional_args[2]})
@@ -245,7 +271,8 @@ class RaisingDispatcher(FakeDispatcher):
         (RuntimeError("boom"), "dispatch failed: boom"),
     ],
 )
-def test_a_launcher_abort_counts_as_agent_failure(work, pushes, monkeypatch, error, reason):
+def test_a_launcher_abort_counts_as_agent_failure(work_with, pushes, monkeypatch, error, reason):
+    work = work_with()
     verdicts: list[dict] = []
     describe = conflict_resolver_role._describe
     monkeypatch.setattr(conflict_resolver_role, "_describe", lambda v, r="": verdicts.append(v) or describe(v, r))
@@ -256,7 +283,8 @@ def test_a_launcher_abort_counts_as_agent_failure(work, pushes, monkeypatch, err
     assert verdicts == [{"verdict": "agent_failed", "reason": reason}] * 3
 
 
-def test_a_keyboard_interrupt_is_never_swallowed(work, pushes):
+def test_a_keyboard_interrupt_is_never_swallowed(work_with, pushes):
+    work = work_with()
     dispatcher = RaisingDispatcher(KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         _sync(work, dispatcher)
@@ -275,12 +303,198 @@ def test_resolver_test_edits_propagate_to_sync_result(tmp_path, pushes):
     ]
     work = build_flow_history(tmp_path, {**files, ".gitignore": "tmp/\n"}, commits).work
 
-    def resolve_with_test_edit(w: Path) -> None:
-        _resolve(w)
-        (w / "tests/test_app.py").write_text("assert 1 == 1\n", encoding="utf-8")
-
-    result = _sync(work, FakeDispatcher([(resolve_with_test_edit, "resolved")]))
+    test_edit = ("tests/test_app.py", "assert 1 == 1\n")
+    result = _sync(work, FakeDispatcher([(lambda work: _resolve(work, test_edit), "resolved")]))
     assert result.status == "merged"
     assert result.code_paths == (APP,)
     assert result.resolver_test_edits == ("tests/test_app.py",)
     assert "src/target_only.py" in result.changed_paths
+
+
+class _RecordingResolver:
+    def __init__(self, context: FlowContext) -> None:
+        self.context = context
+        self.resolutions: list[CodeResolution] = []
+
+    def __call__(self, worktree: str, code_paths: list[str], probe: TargetProbe) -> CodeResolution:
+        self.resolutions.append(_ConflictCodeResolver(self.context)(worktree, code_paths, probe))
+        return self.resolutions[-1]
+
+    def test_run_lines(self) -> list[str]:
+        return [line.split("] ", 1)[1] for line in self.context.logs if "[Test Run]" in line]
+
+
+@pytest.mark.parametrize(
+    ("test_run", "measured", "lines"),
+    [
+        (
+            {"test_mode": "targeted", "test_seconds": 3.4567},
+            ("targeted", 3.457),
+            ["[Test Run] source conflict_verification, test_mode=targeted, test_seconds=3.457."],
+        ),
+        ({}, ("", None), []),
+        ({"test_mode": "", "test_seconds": None}, ("", None), []),
+    ],
+)
+def test_a_reported_verification_run_reaches_the_resolution_the_sync_row_and_one_flow_log_line(
+    work_with, pushes, test_run, measured, lines
+):
+    work = work_with()
+    dispatcher = FakeDispatcher([(_resolve, "resolved")], test_run)
+    resolver = _RecordingResolver(_context(work, dispatcher))
+
+    result = _sync(work, dispatcher, code_resolver=resolver)
+
+    assert result.status == "merged"
+    assert [(found.test_mode, found.test_seconds) for found in resolver.resolutions] == [measured]
+    assert (result.test_mode, result.test_seconds) == measured
+    row_run = {key: value for key, value in _rows(work)[-1].items() if key in ("test_mode", "test_seconds")}
+    assert row_run == ({"test_mode": measured[0], "test_seconds": measured[1]} if lines else {})
+    assert resolver.test_run_lines() == lines
+
+
+@pytest.mark.parametrize(("last_verdict", "outcome"), [("resolved", "success"), ("tests_failed", "blocked")])
+def test_every_attempt_that_ran_tests_logs_its_own_run_and_the_sync_row_lists_the_earlier_ones_apart(
+    work_with, pushes, last_verdict, outcome
+):
+    work = work_with()
+    script = [(_resolve, "tests_failed"), (_resolve, "tests_failed"), (_resolve, last_verdict)]
+    dispatcher = FakeDispatcher(script, {"test_mode": "full", "test_seconds": 12})
+    resolver = _RecordingResolver(_context(work, dispatcher))
+
+    _sync(work, dispatcher, code_resolver=resolver)
+
+    assert dispatcher.tiers() == [HAIKU, SONNET, OPUS]
+    assert (
+        resolver.test_run_lines()
+        == ["[Test Run] source conflict_verification, test_mode=full, test_seconds=12.000."] * 3
+    )
+    earlier = {"source": "conflict_verification", "test_mode": "full", "test_seconds": 12.0}
+    assert [(found.test_mode, found.test_seconds) for found in resolver.resolutions] == [("full", 12.0)]
+    assert resolver.resolutions[0].test_runs == (earlier, earlier)
+    row = _rows(work)[-1]
+    assert (row["outcome"], row["attempts"], row["test_mode"], row["test_seconds"]) == (outcome, 3, "full", 12.0)
+    assert row["test_runs"] == [earlier, earlier]
+
+
+def test_a_verification_run_inside_a_review_iteration_is_counted_in_its_own_row_and_not_in_the_sync_row(
+    work_with, pushes, tmp_path
+):
+    work = work_with()
+    dispatcher = FakeDispatcher([(_resolve, "resolved")], {"test_mode": "full", "test_seconds": 30.25})
+    context = _context(work, dispatcher)
+    review_ledger = tmp_path / "review-executions.jsonl"
+    rt = SimpleNamespace(
+        context=context, exec_file=str(review_ledger), review_target="feature", effective_dry_run=False
+    )
+
+    with _recording_test_runs(rt, 4):
+        result = _sync(work, dispatcher, code_resolver=_ConflictCodeResolver(context))
+        assert result.status == "merged" and not review_ledger.exists()
+
+    assert (result.test_mode, result.test_seconds) == ("", None)
+    assert not {"test_mode", "test_seconds"} & set(_rows(work)[-1])
+    rows = read_merged_rows(str(review_ledger))
+    assert [
+        (row["test_run_source"], row["test_mode"], row["test_seconds"], row["review_iteration"]) for row in rows
+    ] == [("conflict_verification", "full", 30.25, 4)]
+    assert [line.split("] ", 1)[1] for line in context.logs if "Test run:" in line] == [
+        "[Review Loop] Test run: iteration 4, source conflict_verification, test_mode=full, test_seconds=30.250."
+    ]
+
+
+PLANS = "holon-knowledge/ledger/plans.jsonl"
+PENDING_PLANS = "holon-knowledge/ledger/pending/plans/I-1-x.jsonl"
+PLAN_ROW_TEXT = json.dumps({"intent_branch": "I-1-x/_", "plan_id": "P-2-y", "touch_set": [APP]}) + "\n"
+FORGED_PLAN_ROW = json.dumps({"intent_branch": "I-1-x/_", "plan_id": "P-2-y", "ledger_revision": 9, "touch_set": ["*"]})
+
+
+@pytest.mark.parametrize("ledger_path", [PLANS, PENDING_PLANS])
+def test_a_plans_ledger_row_written_by_the_agent_is_tampering_and_is_restored(work_with, pushes, ledger_path):
+    work = work_with(FlowCommit(FLOW_BRANCH, {PLANS: PLAN_ROW_TEXT}, "plan row"))
+
+    def forge(work: Path) -> None:
+        _resolve(work)
+        (work / ledger_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(work / ledger_path, "a", encoding="utf-8") as handle:
+            handle.write(FORGED_PLAN_ROW + "\n")
+
+    dispatcher = FakeDispatcher([(forge, "resolved"), (_resolve, "resolved")])
+    result = _sync(work, dispatcher)
+
+    assert result.status == "blocked" and dispatcher.tiers() == [HAIKU]
+    assert result.test_result.startswith("tampered: plan_ledger_agent_edit") and pushes == []
+    assert (work / PLANS).read_text(encoding="utf-8") == PLAN_ROW_TEXT
+    assert not (work / PENDING_PLANS).exists()
+
+
+def _halt_after_sync(work: Path, dispatcher: FakeDispatcher) -> tuple[StageResult, list[str]]:
+    result = _sync(work, dispatcher)
+    context = _context(work, dispatcher)
+    halt = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.HALTED_FOR_HUMAN, error=result.error)
+    _attach_failed_tests(context, FlowStage.EXECUTE, halt)
+    return halt, context.logs
+
+
+@pytest.mark.parametrize("test_mode", ["full", "targeted"])
+def test_a_conflict_halt_carries_the_failed_tests_of_the_verification_run(work_with, pushes, test_mode):
+    verification = {"test_mode": test_mode, "test_seconds": 1.5, "test_exit": 1}
+    halt, logs = _halt_after_sync(work_with(), FakeDispatcher([(_resolve, "tests_failed")] * 3, verification))
+
+    assert halt.payload[FAILED_TESTS_KEY] == {"names": ["tests/test_app.py::test_x"], "omitted": 0}
+    assert any("halted: failed tests: tests/test_app.py::test_x" in line for line in logs)
+
+
+@pytest.mark.parametrize(("left_out", "omitted"), [(100, 100), (None, 0), ("100", 0), (True, 0), (-1, 0)])
+def test_a_conflict_halt_counts_the_failed_tests_that_the_verdict_left_out(work_with, pushes, left_out, omitted):
+    verification = {"test_mode": "full", "test_exit": 1, "failing_tests_omitted": left_out}
+    halt, _logs = _halt_after_sync(work_with(), FakeDispatcher([(_resolve, "tests_failed")] * 3, verification))
+
+    assert halt.payload[FAILED_TESTS_KEY] == {"names": ["tests/test_app.py::test_x"], "omitted": omitted}
+
+
+def test_a_conflict_halt_whose_failing_run_named_no_test_says_so(work_with, pushes):
+    unnamed = {"verdict": "tests_failed", "reason": "crashed", "failing_tests": None, "test_exit": 3}
+    halt, logs = _halt_after_sync(work_with(), FakeDispatcher([(_resolve, unnamed)] * 3))
+
+    assert halt.payload[FAILED_TESTS_KEY]["no_test_name_found"] is True
+    assert any("no test name was found" in line for line in logs)
+
+
+def test_a_conflict_halt_without_a_test_run_names_no_test(work_with, pushes):
+    halt, _logs = _halt_after_sync(work_with(), FakeDispatcher([(_resolve, "lint_failed")] * 3))
+
+    assert not ran_tests()
+    assert FAILED_TESTS_KEY not in halt.payload
+
+
+@pytest.mark.parametrize(("test_mode", "still_named"), [("full", False), ("targeted", True)])
+def test_only_a_full_pass_clears_the_failed_test_of_an_earlier_attempt(work_with, pushes, test_mode, still_named):
+    passed = {"verdict": "resolved", "test_exit": 0, "test_mode": test_mode, "failing_tests": []}
+    work = work_with()
+    dispatcher = FakeDispatcher([(_resolve, "tests_failed"), (_resolve, passed)])
+
+    assert _sync(work, dispatcher).status == "merged"
+
+    assert ran_tests()
+    assert (last_failed_tests() is not None) is still_named
+
+
+def test_a_conflict_halt_on_a_plan_branch_ahead_of_the_execution_branch_names_its_tests(work_with, pushes):
+    work = work_with()
+    execution_branch = "I-1-x/P-2-y/E-4-older/_"
+    _git(work, "branch", execution_branch, f"{FLOW_BRANCH}~1")
+    dispatcher = FakeDispatcher([(_resolve, "tests_failed")] * 3)
+    assert _sync(work, dispatcher).status == "blocked"
+    _git(work, "checkout", "-q", execution_branch)
+    context = replace(_context(work, dispatcher), execution_branch=execution_branch)
+    halt = StageResult(stage=FlowStage.PLAN, status=StageStatus.FAILED, error="target sync blocked")
+
+    _attach_failed_tests(context, FlowStage.PLAN, halt)
+    assert halt.payload[FAILED_TESTS_KEY] == {"names": ["tests/test_app.py::test_x"], "omitted": 0}
+
+    _git(work, "checkout", "-q", FLOW_BRANCH)
+    _resolve(work)
+    _git(work, "commit", "-q", "-am", "fix")
+    _attach_failed_tests(context, FlowStage.PLAN, halt)
+    assert FAILED_TESTS_KEY not in halt.payload

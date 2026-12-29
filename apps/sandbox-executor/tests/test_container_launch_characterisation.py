@@ -117,16 +117,13 @@ def _check(name: str, launch: Launch) -> None:
     assert launch == EXPECTED[name]
 
 
-def _argv(command: str) -> list[str]:
-    return command.split(" ")
-
-
 def _executing(command: str) -> str:
     return f"Executing: {command}\n"
 
 
 _PLANNER_CLAUDE_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i --memory=3584m --cpus=2 --pids-limit=4096 -e DOCKER_CLI_HINTS=false -e "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --init --memory=3584m --cpus=2 --pids-limit=4096 "
+    "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
     "-v /work/flow-x:/home/holon/.holon-sandbox/workspace --cap-drop=ALL --security-opt=no-new-privileges --add-host "
@@ -135,7 +132,8 @@ _PLANNER_CLAUDE_ARGV = (
 )
 
 _EXECUTOR_RESULT_FILE_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i --memory=3584m --cpus=2 --pids-limit=4096 -e DOCKER_CLI_HINTS=false -e "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --init --memory=3584m --cpus=2 --pids-limit=4096 "
+    "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
     "-v <TMP>/result.json:/tmp/review_result.json -v /work/flow-x:/home/holon/.holon-sandbox/workspace --cap-drop=ALL "
@@ -145,7 +143,8 @@ _EXECUTOR_RESULT_FILE_ARGV = (
 )
 
 _INTENT_CREATOR_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i --memory=3584m --cpus=2 --pids-limit=4096 -e DOCKER_CLI_HINTS=false -e "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --init --memory=3584m --cpus=2 --pids-limit=4096 "
+    "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
     "-v <TMP>/intent.json:/tmp/intent.json:ro -v /work/flow-x:/home/holon/.holon-sandbox/workspace --cap-drop=ALL "
@@ -154,7 +153,8 @@ _INTENT_CREATOR_ARGV = (
 )
 
 _PI_LOCAL_LLM_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i --memory=3584m --cpus=2 --pids-limit=4096 -e DOCKER_CLI_HINTS=false -e "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --init --memory=3584m --cpus=2 --pids-limit=4096 "
+    "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
     "-v <TMP>/home/.holon/tmp/holon-pi-agent-<ID>:/home/holon/.holon-pi-agent:rw -e "
@@ -165,7 +165,8 @@ _PI_LOCAL_LLM_ARGV = (
 )
 
 _TOKEN_REDUCE_ATTACH_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i --memory=3584m --cpus=2 --pids-limit=4096 -e DOCKER_CLI_HINTS=false -e "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --init --memory=3584m --cpus=2 --pids-limit=4096 "
+    "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
     "-v <TMP>/home/.holon/certs/ca.crt:/usr/local/share/ca-certificates/ca.crt:ro -e "
@@ -181,7 +182,7 @@ _TOKEN_REDUCE_ATTACH_ARGV = (
 EXPECTED: dict[str, Launch] = {
     "planner_claude": Launch(
         code=0,
-        docker_runs=[_argv(_PLANNER_CLAUDE_ARGV)],
+        docker_runs=[_PLANNER_CLAUDE_ARGV.split(" ")],
         env_file_lines=[
             f"ANTHROPIC_API_KEY={CLAUDE_API_KEY}",
             f"GITHUB_TOKEN={GITHUB_TOKEN}",
@@ -189,6 +190,7 @@ EXPECTED: dict[str, Launch] = {
             "HOLON_AGENT_ID=claude",
             "HOLON_CONFIG_RESOLVED=1",
             f"HOLON_MIRROR_URL=https://holon:{URL_PASSWORD}@mirror.example/repo",
+            "HOLON_MODEL=opus",
             "HOLON_ROLE=planner",
             "HOLON_SKIP_PREFLIGHT=1",
             "HOLON_STAGE_BUDGET_SECONDS=540",
@@ -200,7 +202,7 @@ EXPECTED: dict[str, Launch] = {
     ),
     "executor_result_file": Launch(
         code=0,
-        docker_runs=[_argv(_EXECUTOR_RESULT_FILE_ARGV)],
+        docker_runs=[_EXECUTOR_RESULT_FILE_ARGV.split(" ")],
         env_file_lines=[
             f"GITHUB_TOKEN={GITHUB_TOKEN}",
             "HOLON_AGENT=codex",
@@ -216,7 +218,7 @@ EXPECTED: dict[str, Launch] = {
     ),
     "intent_creator": Launch(
         code=0,
-        docker_runs=[_argv(_INTENT_CREATOR_ARGV)],
+        docker_runs=[_INTENT_CREATOR_ARGV.split(" ")],
         env_file_lines=[
             "HOLON_AGENT=antigravity",
             "HOLON_AGENT_ID=antigravity",
@@ -259,7 +261,7 @@ EXPECTED: dict[str, Launch] = {
     ),
     "pi_local_llm": Launch(
         code=0,
-        docker_runs=[_argv(_PI_LOCAL_LLM_ARGV)],
+        docker_runs=[_PI_LOCAL_LLM_ARGV.split(" ")],
         env_file_lines=[
             f"GITHUB_TOKEN={GITHUB_TOKEN}",
             "HOLON_AGENT=pi",
@@ -271,6 +273,7 @@ EXPECTED: dict[str, Launch] = {
             "HOLON_LOCAL_LLM=1",
             "HOLON_LOCAL_MODELS=qwen3:test",
             "HOLON_LOCAL_PROVIDER=vmlx",
+            "HOLON_MODEL=qwen3:test",
             "HOLON_ROLE=executor",
             "HOLON_SKIP_PREFLIGHT=1",
             "HOLON_STAGE_BUDGET_SECONDS=540",
@@ -295,7 +298,7 @@ EXPECTED: dict[str, Launch] = {
     ),
     "token_reduce_attach": Launch(
         code=0,
-        docker_runs=[_argv(_TOKEN_REDUCE_ATTACH_ARGV)],
+        docker_runs=[_TOKEN_REDUCE_ATTACH_ARGV.split(" ")],
         env_file_lines=[
             "HOLON_AGENT=codex",
             "HOLON_AGENT_ID=codex",
@@ -377,7 +380,7 @@ def test_a_launch_during_a_flow_run_is_named_and_labelled(launch_env, capsys, mo
         run_tracking.end_run()
     identity = "--name holon-x-executor-abc123-1 --label holon.flow.run=abc123"
     expected = _EXECUTOR_RESULT_FILE_ARGV.replace("--rm -i ", f"--rm -i {identity} ")
-    assert launch.docker_runs == [_argv(expected)]
+    assert launch.docker_runs == [expected.split(" ")]
     assert launch.docker_runs[0][2] == "--env-file"
     assert launch.stdout == _executing(expected)
 
@@ -548,6 +551,7 @@ def test_host_proxy_envs_and_coherence(launch_env, monkeypatch):
     assert cli.detect_holon_coherence(token_reduce=True) is False
 
 
+@pytest.mark.usefixtures("real_coherence_install_probe")
 def test_coherence_probe_order_when_nothing_answers(launch_env, monkeypatch):
     calls: list[str] = []
 

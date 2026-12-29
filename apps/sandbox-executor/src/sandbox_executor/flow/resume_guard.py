@@ -4,15 +4,15 @@ import json
 import os
 from typing import Any
 
-from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names, get_default_checkpoint_path
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.stage_status import (
     StageStatus,
+    _branch_leaf_id,
     _context_intent_id,
-    _context_plan_id,
     _stage_payload_id,
 )
+from sandbox_executor.flow.stale_worktree import _recover_stale_worktree
 from sandbox_executor.flow.target_sync_merge import merge_in_progress
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest
 from sandbox_executor.flow.target_sync_resume import adopt_merge_in_progress
@@ -46,7 +46,7 @@ def _resume_sync_request(context: FlowContext, start_stage: FlowStage) -> SyncRe
     segments = segments or [part for part in branch.split("/") if part != "_"] or [branch]
     execution_id = next((part for part in reversed(segments) if part.startswith("E-")), segments[-1])
     ledger_path = os.path.join(worktree, "holon-knowledge", "ledger", "executions.jsonl")
-    target = base_branch_name(context)
+    target = context.target_branch
     return SyncRequest(worktree, branch, target, start_stage.value, SyncBoundary.FLOW_START, ledger_path, execution_id)
 
 
@@ -71,11 +71,15 @@ def _resume_context_error(
     if start_stage is None:
         return None
     # why: the branch check runs first, so a resume it refuses never adopts (merges, records and pushes) a merge.
-    return (
+    error = (
         _missing_branch_error(context, start_stage, checkpoint_path)
         or _discard_halt_resume_error(context, start_stage, checkpoint_path)
         or resume_merge_error(context, start_stage)
     )
+    if error is None:
+        # why: a stale index left by a branch moved under the flow worktree would halt the target sync
+        _recover_stale_worktree(context.target_worktree, context.dry_run, context.log)
+    return error
 
 
 def _discard_halt_resume_error(
@@ -124,7 +128,7 @@ def _recut_changes_ids(context: FlowContext, payload: dict[str, Any]) -> bool:
     recorded_plan = _stage_payload_id(payload, "plan_id")
     if recorded_intent is None or recorded_plan is None:
         return False
-    return recorded_intent != _context_intent_id(context) or recorded_plan != _context_plan_id(context)
+    return recorded_intent != _context_intent_id(context) or recorded_plan != _branch_leaf_id(context.plan_branch)
 
 
 def _missing_branch_error(context: FlowContext, start_stage: FlowStage, checkpoint_path: str | None) -> str | None:

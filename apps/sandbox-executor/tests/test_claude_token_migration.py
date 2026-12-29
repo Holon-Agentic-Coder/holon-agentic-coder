@@ -11,7 +11,6 @@ OAUTH_PREFIX = "sk-ant-" + "oat"
 PLATFORMS = ("darwin", "linux")
 FILE_DISPLAY = "~/.holon/secrets/claude-oauth-token"
 DELETE_BY_HAND = "then delete the plaintext file by hand."
-REAL_LEGACY_TOKEN_FILE_PATH = claude_token_migration.legacy_token_file_path
 
 
 def _sample(label: str = "m") -> str:
@@ -49,9 +48,7 @@ def nothing_shows(fake_keychain, capsys, caplog):
 
 
 def test_the_legacy_path_is_under_the_current_home(home):
-    expected = os.path.join(str(home), ".holon", "secrets", "claude-oauth-token")
-    assert REAL_LEGACY_TOKEN_FILE_PATH() == expected
-    assert claude_token_migration.legacy_token_file_path() == expected
+    assert claude_token_migration.is_legacy_token_file(str(home / ".holon" / "secrets" / "claude-oauth-token"))
     assert claude_token_migration.LEGACY_TOKEN_FILE_DISPLAY == FILE_DISPLAY
 
 
@@ -86,7 +83,7 @@ def test_the_file_is_imported_then_deleted_and_the_output_says_so(home, fake_key
     assert not path.exists() and path.parent.is_dir()
     err = nothing_shows(sample, outcome)
     assert err == outcome.message + "\n"
-    for expected in (FILE_DISPLAY, claude_keychain.store_name(), "'holon'", "'claude-oauth-token'", "Imported"):
+    for expected in (FILE_DISPLAY, claude_keychain.secret_store().name, "'holon'", "'claude-oauth-token'", "Imported"):
         assert expected in err
     assert "deleted" in err and "HOLON_AGENT_OAUTH_TOKEN_FILE" in err
 
@@ -109,7 +106,7 @@ def test_an_unverified_write_keeps_the_file_untouched(home, fake_keychain, nothi
     assert err.count("\n") == 1
     assert FILE_DISPLAY in err and "could not be verified" in err
     assert "left untouched" in err and "no longer read" in err
-    assert err.endswith(claude_keychain.store_command() + "\n") and DELETE_BY_HAND not in err
+    assert err.endswith(claude_keychain.secret_store().store_command + "\n") and DELETE_BY_HAND not in err
 
 
 @pytest.mark.parametrize("platform", [*PLATFORMS, "unsupported"])
@@ -132,7 +129,7 @@ def test_without_a_usable_store_the_file_is_kept_and_no_write_is_attempted(
     if platform == "unsupported":
         assert fake_keychain.calls == [] and claude_keychain.store_commands_text() in err
     else:
-        assert claude_keychain.store_command() in err
+        assert claude_keychain.secret_store().store_command in err
 
 
 def test_without_a_file_nothing_happens_and_no_tool_is_started(home, fake_keychain, capsys):
@@ -190,8 +187,8 @@ def test_a_different_stored_entry_is_never_overwritten(home, fake_keychain, noth
     err = nothing_shows(sample, outcome)
     assert_no_leak(stored, err, outcome.message)
     assert "already holds a different claude credential" in err and "left untouched" in err
-    assert err.endswith(DELETE_BY_HAND + "\n") and claude_keychain.store_command() in err
-    assert f"if {claude_keychain.store_name()} does not hold it" in err
+    assert err.endswith(DELETE_BY_HAND + "\n") and claude_keychain.secret_store().store_command in err
+    assert f"if {claude_keychain.secret_store().name} does not hold it" in err
 
 
 @pytest.mark.parametrize("content", ["", "  \n", "two words\n", "first\nsecond\n"])
@@ -205,7 +202,7 @@ def test_a_file_without_a_single_token_is_kept_and_no_tool_is_started(home, fake
     assert _state(path) == before and fake_keychain.calls == []
     err = capsys.readouterr().err
     assert "does not hold a single token" in err and "left untouched" in err
-    assert err.endswith(DELETE_BY_HAND + "\n") and claude_keychain.store_command() in err
+    assert err.endswith(DELETE_BY_HAND + "\n") and claude_keychain.secret_store().store_command in err
 
 
 @pytest.mark.parametrize("damage", ["'", '"', "\\", ";", "$(x)"])
@@ -290,16 +287,17 @@ def test_a_loose_file_mode_does_not_block_the_import(home, fake_keychain, nothin
 @pytest.mark.parametrize("platform", PLATFORMS)
 def test_the_missing_credential_message_tells_no_entry_from_no_store(home, fake_keychain, platform):
     fake_keychain.platform = platform
+    store_name = claude_keychain.secret_store().name
     no_entry = claude_token_migration.claude_missing_credential_message()
     fake_keychain.available = False
     no_store = claude_token_migration.claude_missing_credential_message()
 
-    assert f"{claude_keychain.store_name()} has no entry for service 'holon', account 'claude-oauth-token'" in no_entry
+    assert f"{store_name} has no entry for service 'holon', account 'claude-oauth-token'" in no_entry
     assert "no usable OS secret store was found" in no_store and "has no entry" not in no_store
     for message in (no_entry, no_store):
         assert "neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set" in message
         assert "claude setup-token" in message
-        assert message.endswith(claude_keychain.store_command())
+        assert message.endswith(claude_keychain.secret_store().store_command)
         assert ".holon/secrets" not in message and "HOLON_AGENT_KEY" not in message
         assert len(message) < 700
 
@@ -345,7 +343,7 @@ def test_the_missing_credential_message_reports_a_legacy_file_that_is_still_ther
 @pytest.mark.parametrize("platform", [*PLATFORMS, "unsupported"])
 def test_the_hint_orders_the_keychain_before_the_explicit_variables(home, fake_keychain, platform):
     fake_keychain.platform = platform
-    command = claude_keychain.store_command() or claude_keychain.store_commands_text()
+    command = claude_keychain.secret_store().store_command
 
     hint = claude_token_migration.claude_not_logged_in_hint()
 

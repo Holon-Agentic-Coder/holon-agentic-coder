@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import re
 
-BRANCH_TIP_SUFFIX = "/_"
-EXECUTION_BRANCH_MARKER = "/E-"
+from sandbox_executor.git_ref_helpers import BRANCH_TIP_SUFFIX as BRANCH_TIP_SUFFIX
+from sandbox_executor.git_ref_helpers import EXECUTION_BRANCH_MARKER as EXECUTION_BRANCH_MARKER
+from sandbox_executor.git_ref_helpers import _execution_parent_plan_branch as _execution_parent_plan_branch
 
 EXECUTOR_GIT_ENV: dict[str, str] = {
     "GIT_AUTHOR_NAME": "Holon Executor Agent",
@@ -16,10 +17,3 @@ EXECUTOR_GIT_ENV: dict[str, str] = {
 def _matches_dispatch_suffix(branch: str, preferred_suffix: str) -> bool:
     bare = branch.removesuffix(BRANCH_TIP_SUFFIX)
     return bare.endswith(preferred_suffix) or re.sub(r"-\d+$", "", bare).endswith(preferred_suffix)
-
-
-def _execution_parent_plan_branch(execution_branch: str) -> str | None:
-    clean = execution_branch.strip()
-    if EXECUTION_BRANCH_MARKER not in clean:
-        return None
-    return clean.split(EXECUTION_BRANCH_MARKER, 1)[0] + BRANCH_TIP_SUFFIX

@@ -5,7 +5,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import cast
 
-from sandbox_executor import local_llm
+from sandbox_executor import agent_capabilities, local_llm
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.local_llm import (
     CONTAINER_AGENT_DIR,
@@ -28,9 +28,9 @@ from sandbox_executor.local_llm import (
     _providers,
     check_text_settings,
     host_local_allow_list,
-    host_local_pi_requested,
+    listed_model_ids,
+    local_llm_requested,
     logger,
-    model_ids,
     rewrite_authority,
     shown_authority,
 )
@@ -272,17 +272,20 @@ def build_envelope_config(
     return config, apply_model_envelope(config, env)
 
 
-def host_local_models_config() -> dict:
+def host_local_models() -> tuple[dict, list[str]]:
+    host_config = cast("dict | None", local_llm.host_models_json())
     # why: doctor, flow and launcher must judge the providers the container will see, not the raw host file.
-    return build_envelope_config(cast("dict | None", local_llm.host_models_json()), host_local_allow_list())[0]
+    config, _ = build_envelope_config(host_config, host_local_allow_list())
+    listed = listed_model_ids(config)
+    return config, list(dict.fromkeys(model_id for ids in listed.values() for model_id in ids))
 
 
 def listable_host_local_model_ids(agent_id: str) -> list[str]:
-    if not host_local_pi_requested(agent_id):
+    if not agent_capabilities.supports_local_llm(agent_id) or not local_llm_requested():
         return []
     # why: a broken host-local config is reported by model resolution; a supported-model hint lists what it can.
     try:
-        return model_ids(host_local_models_config())
+        return host_local_models()[1]
     except LocalLLMConfigError:
         return []
 

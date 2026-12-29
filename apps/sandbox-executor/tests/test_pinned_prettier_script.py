@@ -42,12 +42,6 @@ class StubPrettierInstall:
         self.bin_dir.mkdir()
         (self.bin_dir / "prettier").symlink_to(entry_point)
 
-    def recorded_invocation(self) -> list[str]:
-        return self.invocation_record.read_text(encoding="utf-8").splitlines()
-
-    def was_started(self) -> bool:
-        return self.invocation_record.exists()
-
 
 @pytest.fixture
 def caller_dir(tmp_path: Path) -> Path:
@@ -88,7 +82,8 @@ def test_runs_the_installed_pinned_prettier_in_the_callers_directory(tmp_path: P
 
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
-    assert install.recorded_invocation() == [str(caller_dir.resolve()), "--check", "docs/a.md", "b c.md"]
+    invocation = install.invocation_record.read_text(encoding="utf-8").splitlines()
+    assert invocation == [str(caller_dir.resolve()), "--check", "docs/a.md", "b c.md"]
 
 
 @pytest.mark.parametrize("exit_code", [1, 2])
@@ -98,7 +93,7 @@ def test_returns_the_exit_code_of_the_pinned_prettier(tmp_path: Path, caller_dir
     result = _run_script(tmp_path, caller_dir, install.bin_dir, "--check", "a.md")
 
     assert result.returncode == exit_code
-    assert install.was_started()
+    assert install.invocation_record.exists()
 
 
 def _assert_reports_missing_pinned_install(result: subprocess.CompletedProcess[str]) -> None:
@@ -124,7 +119,7 @@ def test_never_starts_an_installed_prettier_of_another_version(tmp_path: Path, c
     result = _run_script(tmp_path, caller_dir, drifted.bin_dir, "--check", "a.md")
 
     _assert_reports_missing_pinned_install(result)
-    assert not drifted.was_started()
+    assert not drifted.invocation_record.exists()
 
 
 def test_checkout_source_wins_over_an_older_package_copy_on_pythonpath(tmp_path: Path, caller_dir: Path) -> None:
@@ -136,7 +131,8 @@ def test_checkout_source_wins_over_an_older_package_copy_on_pythonpath(tmp_path:
     result = _run_script(tmp_path, caller_dir, install.bin_dir, "--check", "a.md", pythonpath=older_copy.parent.parent)
 
     assert result.returncode == 0, result.stderr
-    assert install.recorded_invocation() == [str(caller_dir.resolve()), "--check", "a.md"]
+    invocation = install.invocation_record.read_text(encoding="utf-8").splitlines()
+    assert invocation == [str(caller_dir.resolve()), "--check", "a.md"]
 
 
 def _forbid_starting_a_process(monkeypatch: pytest.MonkeyPatch) -> None:

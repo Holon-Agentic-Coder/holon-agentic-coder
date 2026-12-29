@@ -91,16 +91,11 @@ def positive_int(text: str) -> int:
     return value
 
 
-def warn_unreadable(path: Path | str, error: OSError) -> None:
-    print(f"warning: cannot read {path}: {error.strerror or error}", file=sys.stderr)
-
-
-def warn_unlistable(error: OSError) -> None:
-    warn_unreadable(error.filename, error)
-
-
 def directory_log_files(directory: Path) -> list[Path] | None:
-    listings = [(Path(parent), names) for parent, _, names in os.walk(directory, onerror=warn_unlistable)]
+    unlistable: list[OSError] = []
+    listings = [(Path(parent), names) for parent, _, names in os.walk(directory, onerror=unlistable.append)]
+    for error in unlistable:
+        print(f"warning: cannot read {error.filename}: {error.strerror or error}", file=sys.stderr)
     # why: os.walk yields the top directory first whenever it can be listed, so no listing at all means it could not
     if not listings:
         return None
@@ -111,7 +106,7 @@ def read_lines(path: Path) -> list[str] | None:
     try:
         return path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as error:
-        warn_unreadable(path, error)
+        print(f"warning: cannot read {path}: {error.strerror or error}", file=sys.stderr)
         return None
 
 

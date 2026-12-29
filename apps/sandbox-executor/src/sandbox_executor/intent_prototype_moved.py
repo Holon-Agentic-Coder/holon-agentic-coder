@@ -28,10 +28,6 @@ class _MovedTarget:
     names: frozenset[str]
 
 
-def _is_dunder(name: str) -> bool:
-    return name.startswith("__") and name.endswith("__")
-
-
 def _target_names(target: ast.expr) -> list[str]:
     if isinstance(target, ast.Name):
         return [target.id]
@@ -60,7 +56,7 @@ def _defined_names(module: ast.Module | None) -> set[str]:
 def moved_names(patched: PatchedFile) -> set[str]:
     before = _defined_names(parse_source(patched.before))
     after = _defined_names(parse_source(patched.after))
-    return {name for name in before - after if not _is_dunder(name)}
+    return {name for name in before - after if not (name.startswith("__") and name.endswith("__"))}
 
 
 def re_exported_names(patched: PatchedFile) -> set[str]:

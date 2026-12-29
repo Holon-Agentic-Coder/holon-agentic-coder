@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from sandbox_executor.benchmark.held_out_suite import run_held_out_suite
-from sandbox_executor.benchmark.pass_at_1 import Clock, utc_now, write_report
+from sandbox_executor.benchmark.pass_at_1 import Clock, utc_clock, write_report
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -15,7 +15,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None, *, clock: Clock = utc_now) -> int:
+def main(argv: Sequence[str] | None = None, *, clock: Clock = utc_clock) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

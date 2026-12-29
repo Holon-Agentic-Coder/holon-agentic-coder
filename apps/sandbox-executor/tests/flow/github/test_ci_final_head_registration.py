@@ -192,19 +192,19 @@ def test_matching_heads_without_registered_checks_report_no_checks(
     assert "success" not in format_final_head_ci(record)
 
 
-def _codeql_only_status() -> dict:
-    return summarise_ci_checks(
-        [{"name": "Analyze (python)", "workflow": "CodeQL", "bucket": "pass", "state": "SUCCESS"}]
-    )
-
-
 def test_matching_heads_with_only_codeql_checks_wait_and_report_unknown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scenario = Scenario(pr_heads=[PUSHED])
     wait_calls: list[tuple[tuple, dict]] = []
     monkeypatch.setattr(ci_final_head, "_wait_for_ci_registration", lambda *a, **kw: wait_calls.append((a, kw)))
-    record = _check(tmp_path, scenario, probe=_codeql_only_status)
+    record = _check(
+        tmp_path,
+        scenario,
+        probe=lambda: summarise_ci_checks(
+            [{"name": "Analyze (python)", "workflow": "CodeQL", "bucket": "pass", "state": "SUCCESS"}]
+        ),
+    )
     assert len(wait_calls) == 1
     assert record["state"] == "unknown"
     assert NO_CHECKS in record["reason"]
@@ -216,7 +216,10 @@ def test_codeql_only_first_probe_settles_to_success_once_core_checks_pass(
 ) -> None:
     scenario = Scenario(pr_heads=[PUSHED])
     core = {"name": "unit", "workflow": "Test - Unit", "bucket": "pass", "state": "SUCCESS"}
-    statuses = [_codeql_only_status(), summarise_ci_checks([core])]
+    statuses = [
+        summarise_ci_checks([{"name": "Analyze (python)", "workflow": "CodeQL", "bucket": "pass", "state": "SUCCESS"}]),
+        summarise_ci_checks([core]),
+    ]
 
     def probe() -> dict:
         return statuses.pop(0) if len(statuses) > 1 else statuses[0]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -42,8 +43,9 @@ _SAMPLE_TURN_ROW: dict[str, Any] = {
 }
 
 
-def _namespace(*argv: str) -> Any:
-    return cli.build_parser().parse_args(["flow-timing", *argv])
+def _flow_timing_output(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
+    assert flow_timing.run(cli.build_parser().parse_args(["flow-timing", *argv])) == 0
+    return capsys.readouterr().out
 
 
 def _write_turn_log(path: Path) -> Path:
@@ -80,7 +82,10 @@ def test_classify_overhead_bucket_maps_known_and_rejects_unknown(step_name: str,
 
 
 def test_build_overhead_record_validates_rounds_and_uses_clock_stub(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(flow_observability_overhead, "utc_now_iso", lambda: "2026-12-20T18:00:00+00:00")
+    class _FrozenDatetime(datetime):
+        now = classmethod(lambda cls, tz=None: cls(2026, 12, 20, 18, 0, 0, tzinfo=tz))
+
+    monkeypatch.setattr(flow_observability_overhead, "datetime", _FrozenDatetime)
     record = build_overhead_record("  execute ", "git_sync_push", 1.23456789, detail="push branch")
     assert record == {
         "timestamp_utc": "2026-12-20T18:00:00+00:00",
@@ -192,11 +197,9 @@ def test_combined_observability_schema_includes_turn_and_overhead_schemas() -> N
 
 
 def test_flow_timing_cli_schema_and_overhead_schema_flags(capsys: pytest.CaptureFixture[str]) -> None:
-    assert flow_timing.run(_namespace("--overhead-schema")) == 0
-    assert json.loads(capsys.readouterr().out) == OVERHEAD_OBSERVABILITY_SCHEMA
+    assert json.loads(_flow_timing_output(capsys, "--overhead-schema")) == OVERHEAD_OBSERVABILITY_SCHEMA
 
-    assert flow_timing.run(_namespace("--schema")) == 0
-    assert json.loads(capsys.readouterr().out) == TURN_OBSERVABILITY_SCHEMA
+    assert json.loads(_flow_timing_output(capsys, "--schema")) == TURN_OBSERVABILITY_SCHEMA
 
 
 def test_flow_timing_cli_explicit_overhead_log_json_and_text(
@@ -213,15 +216,15 @@ def test_flow_timing_cli_explicit_overhead_log_json_and_text(
         build_overhead_record("execute", "ci_wait", 1.0, timestamp_utc="2026-12-20T18:00:01+00:00"),
     )
 
-    assert flow_timing.run(_namespace("--log", str(turns_path), "--overhead-log", str(overhead_path), "--json")) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = json.loads(
+        _flow_timing_output(capsys, "--log", str(turns_path), "--overhead-log", str(overhead_path), "--json")
+    )
     outside = payload["stages"]["execute"]["outside_agent"]
     assert outside["outside_agent_seconds"] == 4.0
     assert outside["largest_overhead_bucket"] == "git_sync_push"
     assert outside["buckets"]["git_sync_push"] == {"seconds": 3.0, "percent": 75.0}
 
-    assert flow_timing.run(_namespace("--log", str(turns_path), "--overhead-log", str(overhead_path))) == 0
-    text = capsys.readouterr().out
+    text = _flow_timing_output(capsys, "--log", str(turns_path), "--overhead-log", str(overhead_path))
     assert "  outside_agent: total 4.0s, largest git_sync_push," in text
     assert "git_sync_push 3.0s (75.0%)" in text
     assert "ci_wait 1.0s (25.0%)" in text
@@ -233,12 +236,10 @@ def test_flow_timing_cli_sibling_discovery_and_backward_compatibility(
 ) -> None:
     turns_path = _write_turn_log(tmp_path / "turns.jsonl")
 
-    assert flow_timing.run(_namespace("--log", str(turns_path), "--json")) == 0
-    baseline_payload = json.loads(capsys.readouterr().out)
+    baseline_payload = json.loads(_flow_timing_output(capsys, "--log", str(turns_path), "--json"))
     assert baseline_payload == summarise_flow_observability(read_observability_rows(turns_path))
 
-    assert flow_timing.run(_namespace("--log", str(turns_path))) == 0
-    baseline_text = capsys.readouterr().out
+    baseline_text = _flow_timing_output(capsys, "--log", str(turns_path))
     assert "outside_agent:" not in baseline_text
 
     sibling_overhead = tmp_path / "overhead.jsonl"
@@ -247,8 +248,7 @@ def test_flow_timing_cli_sibling_discovery_and_backward_compatibility(
         build_overhead_record("execute", "slot_wait", 2.0, timestamp_utc="2026-12-20T18:00:00+00:00"),
     )
 
-    assert flow_timing.run(_namespace("--log", str(turns_path), "--json")) == 0
-    discovered_payload = json.loads(capsys.readouterr().out)
+    discovered_payload = json.loads(_flow_timing_output(capsys, "--log", str(turns_path), "--json"))
     assert discovered_payload["stages"]["execute"]["outside_agent"]["largest_overhead_bucket"] == "slot_wait"
 
 

@@ -12,7 +12,7 @@ from sandbox_executor.entrypoint.execution_args import ExecutionArgs
 from sandbox_executor.entrypoint.executor import run as executor_run
 from sandbox_executor.entrypoint.executor import sub_intents
 from sandbox_executor.entrypoint.planner_helpers import PlanContext
-from sandbox_executor.flow import admission, admission_state
+from sandbox_executor.flow import admission
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import (
     approval_carry_over,
@@ -39,6 +39,7 @@ from sandbox_executor.ledger.order import parse_created_at
 from sandbox_executor.resolver_evidence import OPEN
 from sandbox_executor.review_report_dispositions import FindingDisposition
 
+from tests.flow.helpers import _git
 from tests.test_intent_creator import _run_intent_creator
 
 
@@ -64,7 +65,7 @@ def test_touch_set_guard_failure_row_stamps_z() -> None:
     _assert_z_stamp(row["created_at"])
 
 
-def test_plan_decision_backfill_row_stamps_z(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_plan_decision_backfill_row_stamps_z(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, object]] = []
 
     def fake_append(context: FlowContext, branch: str, file_name: str, row: dict[str, object], message: str) -> None:
@@ -72,7 +73,8 @@ def test_plan_decision_backfill_row_stamps_z(monkeypatch: pytest.MonkeyPatch) ->
         return None
 
     monkeypatch.setattr(plan_decision, "_append_ledger_row", fake_append)
-    context = FlowContext(plan_branch="I-1/P-1/_")
+    _git(tmp_path, "init", "-q", "-b", "main")
+    context = FlowContext(plan_branch="I-1/P-1/_", target_worktree=str(tmp_path))
     decision = DecompositionDecision(DECISION_EXECUTE)
     plan_decision._backfill_plan_row(context, {"plan_id": "P-1", "ledger_revision": 1}, decision)
     _assert_z_stamp(str(captured[0]["created_at"]))
@@ -118,10 +120,9 @@ def test_consensus_withdrawal_row_stamps_z() -> None:
 def test_loop_finalize_summary_row_stamps_z(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, object]] = []
 
-    def fake_append_line(file_path: str, entry: dict[str, object], **kwargs: object) -> None:
-        captured.append(entry)
-
-    monkeypatch.setattr(loop_finalize, "try_append_ledger_line", fake_append_line)
+    monkeypatch.setattr(
+        loop_finalize, "try_append_ledger_line", lambda file_path, entry, **kwargs: captured.append(entry)
+    )
     monkeypatch.setattr(loop_finalize, "append_action_event", lambda *args, **kwargs: None)
     runtime = SimpleNamespace(
         context=FlowContext(plan_branch="I-1/P-1/_"),
@@ -277,10 +278,6 @@ def test_sub_intent_recorder_restamps_z(tmp_path: Path, monkeypatch: pytest.Monk
     recorder = sub_intents.SubIntentRecorder(stub_run)
     assert recorder.record_decision() is False
     _assert_z_stamp(stub_run.timestamp_str)
-
-
-def test_admission_state_utc_now_stamps_z() -> None:
-    _assert_z_stamp(admission_state.utc_now())
 
 
 def test_admission_override_row_stamps_z(monkeypatch: pytest.MonkeyPatch) -> None:

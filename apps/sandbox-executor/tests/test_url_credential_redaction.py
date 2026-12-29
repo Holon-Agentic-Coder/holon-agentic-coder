@@ -1,4 +1,6 @@
+import argparse
 import contextlib
+import functools
 import io
 import itertools
 import logging
@@ -20,7 +22,7 @@ from sandbox_executor.launcher import proxy_readiness, root_ca
 
 from tests import seeded_secrets
 from tests.doctor_replay import replayed_configuration_section, replayed_direct_report, replayed_environment_report
-from tests.url_redaction_matrix import HEALTH_TIGHT_BYTES, doctor_args, probe_stand_in
+from tests.url_redaction_matrix import DOCTOR_ARGS, HEALTH_TIGHT_BYTES, probe_stand_in
 
 FRAGMENT_LEN = 4
 # why: no message the code builds holds these letters, so a 4-character match is a real leak
@@ -40,24 +42,24 @@ SUFFIXES = {"none": "", "path": "/v1", "double-slash-path": "//v1"}
 USERINFO = {"user-password": "alice:{c}", "token-only": "{c}"}
 
 
-def _letters(rng: random.Random, n: int = 12) -> str:
-    return "".join(rng.choice(_LETTERS) for _ in range(n))
+def _drawn(rng: random.Random, n: int = 12, alphabet: str = _LETTERS, first: str = "") -> str:
+    head = rng.choice(first) if first else ""
+    return head + "".join(rng.choice(alphabet) for _ in range(n - len(head)))
 
 
-def _digit_head(rng: random.Random, n: int) -> str:
-    # why: the first digit keeps every head of 5 digits or fewer inside the valid port range
-    return rng.choice("234") + "".join(rng.choice(_DIGITS) for _ in range(n - 1))
+# why: the first digit keeps every head of 5 digits or fewer inside the valid port range
+_digit_head = functools.partial(_drawn, alphabet=_DIGITS, first="234")
 
 
 def _credential_shapes() -> dict[str, Callable[[random.Random], str]]:
     shapes: dict[str, Callable[[random.Random], str]] = {
-        "plain": _letters,
-        "double-slash": lambda rng: _letters(rng, 6) + "//" + _letters(rng, 6),
-        "percent-encoded": lambda rng: _letters(rng, 6) + "%2F" + _letters(rng, 6),
+        "plain": _drawn,
+        "double-slash": lambda rng: _drawn(rng, 6) + "//" + _drawn(rng, 6),
+        "percent-encoded": lambda rng: _drawn(rng, 6) + "%2F" + _drawn(rng, 6),
     }
     for n in range(1, 8):
         for name, delim in (("slash", "/"), ("query", "?"), ("fragment", "#"), ("colon", ":")):
-            shapes[f"digits{n}-{name}"] = lambda rng, n=n, d=delim: _digit_head(rng, n) + d + _letters(rng)
+            shapes[f"digits{n}-{name}"] = lambda rng, n=n, d=delim: _digit_head(rng, n) + d + _drawn(rng)
     return shapes
 
 
@@ -79,9 +81,7 @@ class _Capture(logging.Handler):
     def __init__(self) -> None:
         super().__init__(level=logging.DEBUG)
         self.lines: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.lines.append(record.getMessage())
+        self.emit = lambda record: self.lines.append(record.getMessage())
 
 
 @contextlib.contextmanager
@@ -205,7 +205,7 @@ def _doctor(value: str) -> list[str]:
                     inner.setattr(local_llm, "host_models_json", lambda *_a, host_config=host_config, **_k: host_config)
                     cli_doctor.report_budgets_and_envelope(fetch=fetch)
                     for as_json in (False, True):
-                        cli.run_doctor(doctor_args(as_json), fetch=fetch)
+                        cli.run_doctor(argparse.Namespace(**DOCTOR_ARGS, json=as_json), fetch=fetch)
     texts.extend(out)
     return texts
 
@@ -395,5 +395,8 @@ def _invalid_value_doctor(out: list[str]) -> list[int]:
         env_out = io.StringIO()
         codes = [cli_doctor.report_budgets_and_envelope(fetch=_empty_health, out=env_out)]
         out.append(env_out.getvalue())
-        codes.extend(cli.run_doctor(doctor_args(as_json), fetch=_empty_health) for as_json in (False, True))
+        codes.extend(
+            cli.run_doctor(argparse.Namespace(**DOCTOR_ARGS, json=as_json), fetch=_empty_health)
+            for as_json in (False, True)
+        )
     return codes

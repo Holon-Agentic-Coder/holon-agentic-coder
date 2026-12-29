@@ -11,7 +11,7 @@ from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
 from tests.review_flow_repo import append_row, flow_worktree_copy
-from tests.review_loop_stubs import EXEC_TARGET
+from tests.review_loop_stubs import EXEC_TARGET, execution_context
 
 OUT_OF_SCOPE = "docs/out_of_scope.md"
 ADDED_LINE = "refused resolver line"
@@ -34,16 +34,14 @@ def _refuse_scope(monkeypatch, refusal: str | None) -> None:
     monkeypatch.setattr(refused_head_rollback, "_resolver_historical_plan_refusal", lambda *_: None)
 
 
-def _context(work) -> FlowContext:
-    return FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET)
-
-
-def _target(reviewed: str) -> ReviewTarget:
-    return ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=reviewed)
-
-
-def _refused_outcome(refused: str, error: str = GUARD_ERROR) -> ResolverOutcome:
-    return ResolverOutcome(head_sha=refused, pushed=False, error=error)
+def _roll_back(
+    work, reviewed: str, refused: str, *, iteration: int = 1, error: str = GUARD_ERROR
+) -> tuple[FlowContext, ResolverOutcome, ResolverOutcome]:
+    context = execution_context(repo_dir=str(work))
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=reviewed)
+    original = ResolverOutcome(head_sha=refused, pushed=False, error=error)
+    outcome = refused_head_rollback._roll_back_refused_resolver_head(context, target, iteration, original)
+    return context, original, outcome
 
 
 def _rejected_patches(work) -> list[str]:
@@ -55,9 +53,7 @@ def test_a_scope_refused_head_is_saved_as_a_patch_and_reset_to_the_reviewed_head
     _, work, reviewed, refused = flow_repo
     _refuse_scope(monkeypatch, f"touch_set_violation: {OUT_OF_SCOPE}")
 
-    outcome = refused_head_rollback._roll_back_refused_resolver_head(
-        _context(work), _target(reviewed), 2, _refused_outcome(refused)
-    )
+    _, _, outcome = _roll_back(work, reviewed, refused, iteration=2)
 
     patch = os.path.join(REJECTED_DIR, f"iter-2-{refused[:12]}-out-of-scope.patch")
     assert f"+{ADDED_LINE}" in (work / patch).read_text(encoding="utf-8")
@@ -70,8 +66,7 @@ def test_a_scope_refused_head_is_saved_as_a_patch_and_reset_to_the_reviewed_head
 def test_the_ledger_commit_pushes_on_the_reviewed_head_after_the_rollback(flow_repo, monkeypatch):
     origin, work, reviewed, refused = flow_repo
     _refuse_scope(monkeypatch, f"touch_set_violation: {OUT_OF_SCOPE}")
-    context = _context(work)
-    refused_head_rollback._roll_back_refused_resolver_head(context, _target(reviewed), 1, _refused_outcome(refused))
+    context, _, _ = _roll_back(work, reviewed, refused)
     append_row(work, {"execution_id": "E-review"})
 
     commit = ledger_commit._commit_pending_ledger_rows(context, 1, "resolver failed")
@@ -84,9 +79,8 @@ def test_the_ledger_commit_pushes_on_the_reviewed_head_after_the_rollback(flow_r
 def test_a_head_no_scope_guard_refuses_stays_in_place(flow_repo, monkeypatch):
     _, work, reviewed, refused = flow_repo
     _refuse_scope(monkeypatch, None)
-    original = _refused_outcome(refused, "Resolver push failed: remote rejected")
 
-    outcome = refused_head_rollback._roll_back_refused_resolver_head(_context(work), _target(reviewed), 1, original)
+    _, original, outcome = _roll_back(work, reviewed, refused, error="Resolver push failed: remote rejected")
 
     assert outcome is original
     assert _git(work, "rev-parse", "HEAD") == refused
@@ -97,9 +91,8 @@ def test_a_worktree_with_a_local_edit_stays_in_place(flow_repo, monkeypatch):
     _, work, reviewed, refused = flow_repo
     _refuse_scope(monkeypatch, f"touch_set_violation: {OUT_OF_SCOPE}")
     (work / "src" / "app.py").write_text("x = 99\n", encoding="utf-8")
-    original = _refused_outcome(refused)
 
-    outcome = refused_head_rollback._roll_back_refused_resolver_head(_context(work), _target(reviewed), 1, original)
+    _, original, outcome = _roll_back(work, reviewed, refused)
 
     assert outcome is original
     assert _git(work, "rev-parse", "HEAD") == refused
@@ -112,9 +105,8 @@ def test_a_branch_that_moved_past_the_refused_head_stays_in_place(flow_repo, mon
     _refuse_scope(monkeypatch, f"touch_set_violation: {OUT_OF_SCOPE}")
     _git(work, "commit", "-q", "--allow-empty", "-m", "later")
     moved = _git(work, "rev-parse", "HEAD")
-    original = _refused_outcome(refused)
 
-    outcome = refused_head_rollback._roll_back_refused_resolver_head(_context(work), _target(reviewed), 1, original)
+    _, original, outcome = _roll_back(work, reviewed, refused)
 
     assert outcome is original
     assert _git(work, "rev-parse", "HEAD") == moved
@@ -124,9 +116,8 @@ def test_a_branch_that_moved_past_the_refused_head_stays_in_place(flow_repo, mon
 def test_an_unchanged_head_stays_in_place(flow_repo, monkeypatch):
     _, work, _, refused = flow_repo
     _refuse_scope(monkeypatch, f"touch_set_violation: {OUT_OF_SCOPE}")
-    original = _refused_outcome(refused)
 
-    outcome = refused_head_rollback._roll_back_refused_resolver_head(_context(work), _target(refused), 1, original)
+    _, original, outcome = _roll_back(work, refused, refused)
 
     assert outcome is original
     assert _git(work, "rev-parse", "HEAD") == refused

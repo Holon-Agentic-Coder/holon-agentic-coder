@@ -9,6 +9,8 @@ import pytest
 from sandbox_executor.calibration import PredictedMetrics, actual_evidence, generate_calibration, parse_actual_metrics
 from sandbox_executor.calibration_touch_set import touch_set_metrics, touch_set_report_lines
 
+from tests.process_helpers import checked_git
+
 _EXEC_BRANCH = "I-1-ts/P-2/E-3/_"
 _NONE = {"precision": None, "recall": None, "unpredicted_paths": [], "unused_entries": []}
 
@@ -109,28 +111,25 @@ def touch_set_repo(tmp_path, monkeypatch):
         monkeypatch.setenv(f"GIT_{key}_NAME", "Touch Set Test")
         monkeypatch.setenv(f"GIT_{key}_EMAIL", "touch-set-test@example.invalid")
 
-    def git(*args: str) -> None:
-        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True, text=True)
-
     def write(rel: str, text: str) -> None:
         path = Path(tmp_path, rel)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    git("init", "-q", "-b", "main")
+    checked_git(tmp_path, "init", "-q", "-b", "main")
     plan_row = {"plan_id": "P-2", "intent_branch": "I-1-ts", "touch_set": [{"path": "src/a.py"}, {"path": "docs/"}]}
     write("holon-knowledge/ledger/plans.jsonl", json.dumps(plan_row) + "\n")
     summary = {"execution_id": "E-3", "plan_branch": "I-1-ts/P-2/_", "entry_type": "summary", "exit_code": 0}
     write("holon-knowledge/ledger/executions.jsonl", json.dumps(summary) + "\n")
-    git("add", "-A")
-    git("commit", "-q", "-m", "base")
-    git("checkout", "-q", "-b", "I-1-ts/P-2/_")
-    git("checkout", "-q", "-b", _EXEC_BRANCH)
+    checked_git(tmp_path, "add", "-A")
+    checked_git(tmp_path, "commit", "-q", "-m", "base")
+    checked_git(tmp_path, "checkout", "-q", "-b", "I-1-ts/P-2/_")
+    checked_git(tmp_path, "checkout", "-q", "-b", _EXEC_BRANCH)
     write("src/a.py", "print('a')\n")
     write("src/extra.py", "print('extra')\n")
     write("executions/E-3.md", "# notes\n")
-    git("add", "-A")
-    git("commit", "-q", "-m", "feature")
+    checked_git(tmp_path, "add", "-A")
+    checked_git(tmp_path, "commit", "-q", "-m", "feature")
     return tmp_path
 
 

@@ -16,8 +16,10 @@ def _rev_sha(worktree: str, ref: str) -> str:
     return res.stdout.strip() if res.returncode == 0 and isinstance(res.stdout, str) else ""
 
 
-def _can_sync_worktree(worktree: str, target_branch: str) -> bool:
-    return bool(worktree and os.path.isdir(worktree) and _rev_sha(worktree, f"origin/{target_branch}"))
+def _syncable_target_sha(worktree: str, target_branch: str) -> str:
+    if not worktree or not os.path.isdir(worktree):
+        return ""
+    return _rev_sha(worktree, f"origin/{target_branch}")
 
 
 def _best_branch_ref(worktree: str, branch: str) -> str | None:

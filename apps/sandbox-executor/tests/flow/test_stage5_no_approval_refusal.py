@@ -31,11 +31,6 @@ def execution_repos_template(tmp_path_factory: pytest.TempPathFactory, hermetic_
     return SimpleNamespace(root=root, repos=built)
 
 
-@pytest.fixture
-def repos(execution_repos_template: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    return own_copy(execution_repos_template, tmp_path)
-
-
 def _branch_heads(repos: SimpleNamespace) -> tuple[str, str]:
     local = run_sync_git(repos.host, "rev-parse", f"refs/heads/{SYNC_EXEC}")
     return local, run_sync_git(repos.origin, "rev-parse", f"refs/heads/{SYNC_EXEC}")
@@ -54,19 +49,16 @@ def _run_stage5(ctx: FlowContext, monkeypatch: pytest.MonkeyPatch) -> tuple[Stag
     return calibrate_stage.run_calibrate_stage(ctx), calls
 
 
-def _execution_ctx(repos: SimpleNamespace) -> FlowContext:
-    return FlowContext(target_worktree=str(repos.host), execution_branch=SYNC_EXEC, agent="a", model="m")
-
-
-def _review(**consensus: Any) -> StageResult:
-    return StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload={"consensus": consensus})
-
-
 def test_stage5_without_an_approval_calibrates_commits_and_pushes_nothing(
-    repos: SimpleNamespace, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    execution_repos_template: SimpleNamespace,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     caplog.set_level(logging.INFO)
-    ctx, heads_before = _execution_ctx(repos), _branch_heads(repos)
+    repos = own_copy(execution_repos_template, tmp_path)
+    ctx = FlowContext(target_worktree=str(repos.host), execution_branch=SYNC_EXEC, agent="a", model="m")
+    heads_before = _branch_heads(repos)
 
     result, calls = _run_stage5(ctx, monkeypatch)
 
@@ -81,9 +73,10 @@ def test_stage5_without_an_approval_calibrates_commits_and_pushes_nothing(
 
 
 def test_stage5_with_an_approval_at_the_execution_head_still_calibrates(
-    repos: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    execution_repos_template: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ctx = _execution_ctx(repos)
+    repos = own_copy(execution_repos_template, tmp_path)
+    ctx = FlowContext(target_worktree=str(repos.host), execution_branch=SYNC_EXEC, agent="a", model="m")
     approve_execution_head(ctx, repos.host, SYNC_EXEC)
 
     result, calls = _run_stage5(ctx, monkeypatch)
@@ -125,7 +118,9 @@ def test_a_pending_withdrawal_or_scoped_restart_still_reenters_stage4(
     tmp_path: Path, consensus: dict[str, Any]
 ) -> None:
     ctx = FlowContext(repo_dir=str(tmp_path), execution_branch=SYNC_EXEC)
-    ctx.stage_results["review"] = _review(**consensus)
+    ctx.stage_results["review"] = StageResult(
+        stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload={"consensus": consensus}
+    )
 
     stopped, _ = stage5_merged_head_gate(ctx)
 
@@ -136,7 +131,11 @@ def test_a_pending_withdrawal_or_scoped_restart_still_reenters_stage4(
 
 def test_an_approval_at_the_execution_head_relies_on_stage4_ci(tmp_path: Path) -> None:
     ctx = FlowContext(repo_dir=str(tmp_path), execution_branch=SYNC_EXEC)
-    ctx.stage_results["review"] = _review(approved=True, target_commit=APPROVED)
+    ctx.stage_results["review"] = StageResult(
+        stage=FlowStage.REVIEW,
+        status=StageStatus.APPROVED,
+        payload={"consensus": {"approved": True, "target_commit": APPROVED}},
+    )
 
     stopped, record = stage5_merged_head_gate(ctx, MergedHeadSeams(head_reader=lambda: APPROVED))
 

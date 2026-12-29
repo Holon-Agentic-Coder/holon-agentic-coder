@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from dataclasses import asdict
 
 import pytest
 from sandbox_executor.calibration import (
@@ -74,9 +75,9 @@ def _report_dict(accounting=None):
         "agent_id": "claude-agent",
         "model_name": "claude-opus-5-5",
         "timestamp": "2026-11-26T09:00:00.000Z",
-        "predicted": pred.to_dict(),
-        "actual": act.to_dict(),
-        "deltas": deltas.to_dict(),
+        "predicted": asdict(pred),
+        "actual": asdict(act),
+        "deltas": asdict(deltas),
         "entropy_factors": EntropyFactors().to_dict(),
         "accuracy_ratings": ratings,
         "bias_directions": biases,

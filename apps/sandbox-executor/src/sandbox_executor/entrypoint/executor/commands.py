@@ -33,12 +33,8 @@ def is_action_logging_enabled(intent_data: dict[str, Any] | None = None) -> bool
     return "PYTEST_CURRENT_TEST" not in os.environ
 
 
-def _get_repo(repo_dir: str) -> GitRepository:
-    return GitRepository(repo_dir, runner=seams.run_cmd)
-
-
 def _entrypoint_git_runner(repo_dir: str) -> Callable[[list[str]], str]:
-    repo = _get_repo(repo_dir)
+    repo = GitRepository(repo_dir, runner=seams.run_cmd)
 
     def _run(args: list[str]) -> str:
         res = repo.run(args, check=False)

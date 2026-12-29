@@ -589,7 +589,8 @@ class _StubIndexDB:
 
 class _TelemetryFailConnProxy:
     def __init__(self, real_conn: sqlite3.Connection, exc: Exception) -> None:
-        self._real = real_conn
+        self.cursor = real_conn.cursor
+        self.close = real_conn.close
         self._exc = exc
 
     def __enter__(self) -> _TelemetryFailConnProxy:
@@ -598,14 +599,8 @@ class _TelemetryFailConnProxy:
     def __exit__(self, *_args: object) -> None:
         return None
 
-    def cursor(self) -> sqlite3.Cursor:
-        return self._real.cursor()
-
     def execute(self, *_args: object, **_kwargs: object) -> None:
         raise self._exc
-
-    def close(self) -> None:
-        self._real.close()
 
 
 @pytest.mark.parametrize("exc", [sqlite3.OperationalError("db locked"), OSError("disk full")])

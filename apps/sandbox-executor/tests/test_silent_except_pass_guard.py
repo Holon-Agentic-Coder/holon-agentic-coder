@@ -22,10 +22,6 @@ _GUARDED_ROOTS = (
 )
 
 
-def _guarded_python_files() -> list[Path]:
-    return sorted(path for root in _GUARDED_ROOTS for path in root.rglob("*.py") if "__pycache__" not in path.parts)
-
-
 def _is_silent_noop_handler(handler: ast.ExceptHandler) -> bool:
     if len(handler.body) != 1:
         return False
@@ -38,7 +34,7 @@ def _is_silent_noop_handler(handler: ast.ExceptHandler) -> bool:
 
 
 def test_src_and_scripts_have_no_silent_except_pass() -> None:
-    files = _guarded_python_files()
+    files = sorted(path for root in _GUARDED_ROOTS for path in root.rglob("*.py") if "__pycache__" not in path.parts)
     relative_paths = {path.relative_to(_REPO_ROOT).as_posix() for path in files}
     assert "apps/sandbox-executor/src/sandbox_executor/turns.py" in relative_paths
     assert "scripts/pre_commit_check.py" in relative_paths
@@ -113,7 +109,7 @@ def test_unrecorded_salvage_commit_logs_debug_on_malformed_timestamp(
         raise AssertionError(f"Unexpected git command: {args}")
 
     monkeypatch.setattr(partial_salvage, "run_git", fake_run_git)
-    monkeypatch.setattr(partial_salvage, "_read_ledger_rows", lambda *_args, **_kwargs: [recorded_summary])
+    monkeypatch.setattr(partial_salvage, "read_merged_rows_at_ref", lambda *_args, **_kwargs: [recorded_summary])
     monkeypatch.setattr(partial_salvage, "_latest_execution_summary", lambda *_args, **_kwargs: recorded_summary)
 
     with caplog.at_level(logging.DEBUG, logger=partial_salvage.__name__):
@@ -202,10 +198,11 @@ def test_process_name_logs_debug_and_falls_back_to_ps_when_proc_missing(
 ) -> None:
     missing_proc = tmp_path / "no-proc"
 
-    def fake_ps(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(cmd, 0, stdout="/usr/local/bin/very-long-process-name\n", stderr="")
-
-    monkeypatch.setattr(turns.subprocess, "run", fake_ps)
+    monkeypatch.setattr(
+        turns.subprocess,
+        "run",
+        lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 0, "/usr/local/bin/very-long-process-name\n", ""),
+    )
 
     with caplog.at_level(logging.DEBUG, logger=turns.__name__):
         name = turns.process_name(12345, proc_root=str(missing_proc))

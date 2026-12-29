@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,8 +38,8 @@ def iter_fragment_files(canonical_path: str) -> list[str]:
         names = os.listdir(layout.pending_dir)
     except OSError:
         return []
-    paths = (os.path.join(layout.pending_dir, name) for name in sorted(names))
-    return [path for path in paths if layout.holds_fragment(path) and os.path.isfile(path)]
+    paths = (os.path.join(layout.pending_dir, name) for name in sorted(names) if name.endswith(FRAGMENT_SUFFIX))
+    return [path for path in paths if os.path.isfile(path)]
 
 
 def root_intent_id(row: Mapping[str, Any]) -> str:
@@ -66,9 +66,6 @@ class LedgerFragmentLayout:
         stem = ledger_name.removesuffix(FRAGMENT_SUFFIX)
         return cls(canonical_path, stem, os.path.join(ledger_dir, "pending", stem))
 
-    def holds_fragment(self, path: str) -> bool:
-        return os.path.dirname(path) == self.pending_dir and path.endswith(FRAGMENT_SUFFIX)
-
     def fragment_path(self, row: Mapping[str, Any] | None, fallback_root: str | None = None) -> str:
         root = UNSCOPED_ROOT if row is None else root_intent_id(row)
         # why: an unparseable line stays unscoped and never takes the checked-out branch's root
@@ -90,5 +87,6 @@ def ledger_commit_paths(repo_dir: str, *ledger_names: str) -> list[str]:
     return paths
 
 
-def is_ledger_commit_path(path: str) -> bool:
-    return path in {f"{LEDGER_DIR_REL}/{name}" for name in LEDGER_NAMES} or path.startswith(f"{PENDING_DIR_REL}/")
+def select_ledger_commit_paths(paths: Iterable[str]) -> list[str]:
+    canonical_paths = {f"{LEDGER_DIR_REL}/{name}" for name in LEDGER_NAMES}
+    return [path for path in paths if path in canonical_paths or path.startswith(f"{PENDING_DIR_REL}/")]

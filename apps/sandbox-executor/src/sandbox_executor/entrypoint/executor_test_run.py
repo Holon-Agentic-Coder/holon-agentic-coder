@@ -7,11 +7,12 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sandbox_executor.budgets import StageTimer, load_budgets
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
+from sandbox_executor.entrypoint.failed_test_names import failed_tests_of, run_failing_ids
 from sandbox_executor.entrypoint.suite_budget import (
     PEAK_MEMORY_BUDGET_FRACTION,
     SUITE_DURATION_BUDGET_FRACTION,
@@ -20,11 +21,11 @@ from sandbox_executor.entrypoint.suite_budget import (
     peak_memory_over_budget,
     suite_budget_fields,
 )
+from sandbox_executor.entrypoint.targeted_test_mode import TEST_MODE_TARGETED
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     ShortSummaryRunner,
     pre_existing_untouched,
-    run_failing_ids,
 )
 from sandbox_executor.entrypoint.test_failure_loop import (
     FixRequest,
@@ -39,12 +40,17 @@ from sandbox_executor.entrypoint.test_failure_loop import (
 from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_3, record_test_failure
 from sandbox_executor.entrypoint.test_measurement import (
     TestMeasurement,
+    TimedRun,
+    checkout_identity,
     configured_timeout,
     measure_from_result,
+    record_measurement,
     run_in_process_group,
     run_test_task,
 )
+from sandbox_executor.entrypoint.test_run_entries import mode_and_seconds, printed_test_runs, run_entry
 from sandbox_executor.env_resolve import env_value
+from sandbox_executor.last_test_run import KIND_STAGE_3, bounded_failed_tests, suite_run_kind
 from sandbox_executor.model_tiers import start_tier, tier_ladder
 
 TEST_SOURCE_STAGE_3 = "stage_3"
@@ -62,9 +68,14 @@ def measurement_fields(measurement: TestMeasurement) -> dict[str, Any]:
         "tests_errored": measurement.errored,
         "test_exit_code": measurement.exit_code,
         "test_source": TEST_SOURCE_STAGE_3,
+        "test_mode": measurement.mode,
     }
     if measurement.run_error:
         fields["test_run_error"] = measurement.run_error
+    if measurement.seconds is not None:
+        fields["test_seconds"] = round(measurement.seconds, 3)
+    if measurement.failed_names is not None:
+        fields["test_failed_names"] = measurement.failed_names.record()
     return fields
 
 
@@ -120,7 +131,11 @@ def _fix_turn(workspace: str, repo: Any, fixer: FixRunner, branch: str, clock: _
 
 
 def default_failure_loop(
-    workspace: str, repo: Any, fixer: FixRunner | None = None, first_run_seconds: float = 0.0
+    workspace: str,
+    repo: Any,
+    fixer: FixRunner | None = None,
+    first_run_seconds: float = 0.0,
+    run_selection: Callable[[], tuple[TestMeasurement, str]] | None = None,
 ) -> TestFailureLoop:
     branch = _git_output(repo, "rev-parse", "--abbrev-ref", "HEAD")
     execution_id = next((part for part in branch.split("/") if part.startswith("E-")), "")
@@ -128,7 +143,9 @@ def default_failure_loop(
     clock = _StageClock(fixer.stage_timer if fixer else None)
     clock.longest_run = first_run_seconds
     ports = LoopPorts(
-        run_selection=functools.partial(clock.timed_run, functools.partial(measure_selection, workspace)),
+        run_selection=functools.partial(
+            clock.timed_run, run_selection or functools.partial(measure_selection, workspace)
+        ),
         rerun_ids=functools.partial(run_failing_ids, cwd=workspace),
         base_rerun=BaseSnapshot(workspace, env_value("HOLON_TARGET_BRANCH") or "main"),
         record=functools.partial(
@@ -144,11 +161,13 @@ def default_failure_loop(
     return TestFailureLoop(ports)
 
 
+@suite_run_kind(KIND_STAGE_3)
 def run_impacted_precheck(
     workspace: str,
     touched_paths: Sequence[str],
     session: Callable[[list[str], str, float], subprocess.CompletedProcess[str]] = run_in_process_group,
     timeout: float | None = None,
+    precheck_runs: list[dict[str, Any]] | None = None,
 ) -> TestMeasurement | None:
     # why: the leaf import stays function-level so importing this module never pulls in the executor package
     from sandbox_executor.entrypoint.executor_impacted_tests import resolve_impacted_tests
@@ -157,28 +176,34 @@ def run_impacted_precheck(
     if selection.runs_full_suite:
         return None
     limit = timeout if timeout is not None else configured_timeout()
+    timed = TimedRun(session)
+    checkout = checkout_identity(workspace)
     try:
-        result = session(list(selection.command), workspace, limit)
+        result = timed(list(selection.command), workspace, limit)
     except (OSError, subprocess.SubprocessError) as exc:
         print(
             f"Warning: the impacted-test pre-check could not run: {type(exc).__name__}: {exc}; running the full suite.",
             file=sys.stderr,
         )
+        # why: an attempt that timed out or could not start still cost its seconds, so the summary row lists it.
+        if precheck_runs is not None:
+            precheck_runs.append(run_entry("impacted_precheck", TEST_MODE_TARGETED, timed.seconds))
         return None
-    return measure_from_result(result)
+    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    measured = replace(measure_from_result(result), mode=TEST_MODE_TARGETED, seconds=timed.seconds)
+    measurement = record_measurement(checkout, measured, output, selection.files)
+    print(f"Impacted-test pre-check: {mode_and_seconds(measurement)}; exit code {measurement.exit_code}")
+    return measurement
 
 
 def _report_measurement(measurement: TestMeasurement, started: float) -> None:
-    measured_in = f"{time.monotonic() - started:.1f} s"
+    run = f"{mode_and_seconds(measurement)}; exit code {measurement.exit_code}; {time.monotonic() - started:.1f} s"
     if measurement.rate is None:
-        print(
-            f"Test measurement: not measured ({measurement.run_error}); "
-            f"exit code {measurement.exit_code}; {measured_in}"
-        )
+        print(f"Test measurement: not measured ({measurement.run_error}); {run}")
     else:
         print(
             f"Test measurement: rate {measurement.rate:.3f} ({measurement.passed} passed, {measurement.failed} failed, "
-            f"{measurement.errored} errored); exit code {measurement.exit_code}; {measured_in}"
+            f"{measurement.errored} errored); {run}"
         )
 
 
@@ -245,6 +270,25 @@ def _run_failure_loop(
     return outcome, marked
 
 
+def failed_names_fields(
+    measurement: TestMeasurement, first: tuple[TestMeasurement, str], outcome: LoopOutcome | None
+) -> dict[str, Any]:
+    output = first[1]
+    # why: once the loop ends on a later run, the first run's names are stale even when that run named no test.
+    if outcome is not None and outcome.measurement is not first[0]:
+        output = outcome.selection_output or ""
+    if (printed := failed_tests_of(measurement, output)) is None:
+        return {}
+    failed = printed
+    if outcome is not None and outcome.failing_ids:
+        # why: the loop caps its ids, so the output of the run it ended on tells how many tests failed.
+        named = bounded_failed_tests(outcome.failing_ids)
+        left_out = len(printed.names) + printed.omitted - len(named.names)
+        failed = replace(named, omitted=max(named.omitted, left_out))
+    return {"test_failed_names": failed.record()}
+
+
+@suite_run_kind(KIND_STAGE_3)
 def measure_executor_tests(
     workspace: str,
     repo: Any,
@@ -272,5 +316,6 @@ def measure_executor_tests(
     if stray:
         logged_paths = "; ".join(stray[:_MAX_LOGGED_STRAY_PATHS])
         print(f"Warning: the test run changed {len(stray)} path(s) in the worktree: {logged_paths}")
-    extra = loop_fields(outcome, marked) if outcome is not None else {}
-    return {**measurement_fields(measurement), **extra, **budget}
+    extra = {**loop_fields(outcome, marked), **printed_test_runs(outcome.test_runs)} if outcome is not None else {}
+    failed_names = failed_names_fields(measurement, first, outcome)
+    return {**measurement_fields(measurement), **extra, **failed_names, **budget}

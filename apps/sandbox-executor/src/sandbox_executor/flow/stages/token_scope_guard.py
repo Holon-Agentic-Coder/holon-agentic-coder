@@ -9,6 +9,7 @@ from sandbox_executor.flow.github import token_scopes
 from sandbox_executor.flow.host_remote import DEFAULT_REMOTE
 from sandbox_executor.flow.in_flight import read_plan_touch_set
 from sandbox_executor.git import run_git
+from sandbox_executor.intent_scope_bound import intent_scope_bound
 from sandbox_executor.redaction import redact_agent_secrets
 
 
@@ -20,9 +21,7 @@ def declared_paths(context: FlowContext) -> list[str]:
         touch_set = None
     if touch_set is not None:
         paths.extend(entry.path for entry in touch_set.entries)
-    scope = context.intent_data.get("scope")
-    if isinstance(scope, list):
-        paths.extend(item for item in scope if isinstance(item, str))
+    paths.extend(item for item in intent_scope_bound(context.intent_data) or [] if isinstance(item, str))
     return paths
 
 

@@ -4,7 +4,9 @@ import ast
 import json
 import sqlite3
 import subprocess
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 from sandbox_executor.entrypoint.sync_conflict import record_sync_failure
 from sandbox_executor.knowledge import ActionIndexDatabase, append_action_event, reconcile_records
@@ -43,21 +45,14 @@ def _seed_repo(root: Path) -> dict[str, bytes]:
     return {name: (ledger_dir / name).read_bytes() for name in LEDGER_NAMES}
 
 
-def _action(action_id: str) -> ActionRecord:
-    return ActionRecord(
-        action_id=action_id, execution_id="E-1", action="ran", category="code", target="x", outcome="success"
-    )
+_action = partial(ActionRecord, execution_id="E-1", action="ran", category="code", target="x", outcome="success")
 
 
-class _NoopGitRepo:
-    def add(self, paths: object, *, check: bool = True) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(["git", "add"], 0, "", "")
-
-    def run(self, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(["git", *args], 1, "", "")
-
-    def commit(self, message: str, *, check: bool = True) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(["git", "commit", "-m", message], 0, "", "")
+_NOOP_GIT_REPO = SimpleNamespace(
+    add=lambda paths, *, check=True: subprocess.CompletedProcess(["git", "add"], 0, "", ""),
+    run=lambda args, *, check=True: subprocess.CompletedProcess(["git", *args], 1, "", ""),
+    commit=lambda message, *, check=True: subprocess.CompletedProcess(["git", "commit", "-m", message], 0, "", ""),
+)
 
 
 def _drive_every_append_api(root: Path) -> None:
@@ -73,7 +68,7 @@ def _drive_every_append_api(root: Path) -> None:
     with atomic_ledger_append(intents) as f:
         f.write(json.dumps({"branch": f"{INTENT}/_", "intent_id": INTENT}) + "\n")
     exec_entry = {"execution_id": "E-1", "plan_branch": f"{INTENT}/P-1/_", "status": "failure"}
-    record_sync_failure(_NoopGitRepo(), exec_entry, "E-1", str(ledger_dir), "network down")
+    record_sync_failure(_NOOP_GIT_REPO, exec_entry, "E-1", str(ledger_dir), "network down")
 
 
 def test_every_append_api_leaves_canonical_bytes_unchanged(tmp_path: Path) -> None:

@@ -25,11 +25,11 @@ SEAM_FAILURES = (OSError, RuntimeError)
 
 @dataclass(frozen=True)
 class ClosingSeams:
-    comment_on: Callable[[int, str], None]
-    close: Callable[[int], None]
+    comment_on: Callable[[int, str], object]
+    close: Callable[[int], object]
     prune: Callable[[int], None]
-    park_card: Callable[[str, str], None]
-    notify: Callable[[str], None]
+    park_card: Callable[[str, str], object]
+    notify: Callable[[str], object]
 
 
 @dataclass(frozen=True)
@@ -93,7 +93,7 @@ def settle_replacement(request: SettleRequest, seams: ClosingSeams) -> tuple[Clo
     raise ValueError(f"unknown replacement state: {request.state!r}")
 
 
-def _attempt(action: str, subject: int | str, call: Callable[[], None]) -> bool:
+def _attempt(action: str, subject: int | str, call: Callable[[], object]) -> bool:
     try:
         call()
     except SEAM_FAILURES as error:

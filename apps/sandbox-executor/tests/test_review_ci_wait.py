@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import logging
 import shutil
-import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from sandbox_executor import review_target
@@ -18,7 +16,6 @@ from sandbox_executor.flow.github.ci_policy import CORE_WORKFLOWS_PENDING_CHECK_
 from sandbox_executor.flow.github.ci_wait import (
     CI_WAIT_POLL_CEILING_SECONDS,
     CiWaitPolicy,
-    next_poll_interval,
     wait_for_pending_ci,
 )
 from sandbox_executor.flow.review import loop as loop_module
@@ -27,7 +24,8 @@ from sandbox_executor.flow.review.ci_outcome import NO_BLOCKER_RECORDED, describ
 from sandbox_executor.flow.stages import review as review_stage
 from sandbox_executor.review_target import DiffVerdict
 
-from tests.flow.github.fake_github import FakeGitHub, checks_for, view_for
+from tests.flow.github.fake_github import FakeGitHub
+from tests.process_helpers import ProcessResult
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers
 
 EXEC_TARGET = "I-100-intent/P-200-plan/E-300-exec/_"
@@ -69,9 +67,7 @@ class FakeTime:
 class RecordingContext:
     def __init__(self) -> None:
         self.lines: list[str] = []
-
-    def log(self, message: str) -> None:
-        self.lines.append(message)
+        self.log = self.lines.append
 
 
 class CallRecorder:
@@ -91,10 +87,6 @@ class CallRecorder:
         return dict(self._default) if isinstance(self._default, dict) else self._default
 
 
-def git_result(returncode: int = 0, stdout: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout)
-
-
 def _context(tmp_path: Path, payload: dict | None = None) -> FlowContext:
     (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True, exist_ok=True)
     ctx = FlowContext(
@@ -106,16 +98,6 @@ def _context(tmp_path: Path, payload: dict | None = None) -> FlowContext:
         payload=payload or {"head_sha": "stage3-head", "test_pass_rate": 1.0, "exit_code": 0},
     )
     return ctx
-
-
-def _github(*probes: dict, merge: dict = CLEAN_MERGE, head_sha: str | None = None) -> FakeGitHub:
-    return FakeGitHub(
-        checks_sequence=[checks_for(probe) for probe in probes], standing_view=view_for(merge), head_sha=head_sha
-    )
-
-
-def _missing_ref_repo(tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
 
 
 def _probe(*buckets: tuple[str, str]) -> dict:
@@ -147,7 +129,7 @@ def _run_loop(tmp_path: Path, monkeypatch, probes: list[dict], fake: FakeTime, p
         run_ensemble_fn=FakeEnsemble(),
         clock=fake.clock,
         sleep=fake.sleep,
-        github=_github(*probes, head_sha=head_sha),
+        github=FakeGitHub(probes=probes, merge=CLEAN_MERGE, head_sha=head_sha),
         **kwargs,
     )
 
@@ -177,11 +159,22 @@ def test_back_off_grows_to_its_ceiling_and_no_further():
     wait_for_pending_ci(RecordingContext(), CallRecorder(default=PENDING), dict(PENDING), policy_clamped)
     assert fake_clamped.sleeps == [15.0, 15.0, 5.0]
 
-    assert next_poll_interval(5.0) == 10.0
-    assert next_poll_interval(10.0) == 15.0
-    assert next_poll_interval(15.0) == 15.0
-    assert next_poll_interval(120.0) == 15.0
-    assert next_poll_interval(500.0, 120.0) == 120.0
+
+@pytest.mark.parametrize(
+    ("poll_interval", "ceiling", "second_sleep"),
+    [
+        (5.0, CI_WAIT_POLL_CEILING_SECONDS, 10.0),
+        (10.0, CI_WAIT_POLL_CEILING_SECONDS, 15.0),
+        (15.0, CI_WAIT_POLL_CEILING_SECONDS, 15.0),
+        (120.0, CI_WAIT_POLL_CEILING_SECONDS, 15.0),
+        (500.0, 120.0, 120.0),
+    ],
+)
+def test_each_poll_doubles_the_interval_up_to_the_ceiling(poll_interval, ceiling, second_sleep):
+    fake = FakeTime()
+    policy = CiWaitPolicy(1800.0, poll_interval, ceiling, clock=fake.clock, sleep=fake.sleep)
+    wait_for_pending_ci(RecordingContext(), CallRecorder(dict(PENDING), dict(PASSED)), dict(PENDING), policy)
+    assert fake.sleeps == [min(poll_interval, ceiling), second_sleep]
 
 
 def test_wait_ends_as_soon_as_nothing_is_pending():
@@ -253,7 +246,7 @@ def test_stage_error_reports_pending_after_the_wait_budget(tmp_path, monkeypatch
         "ci_wait": {"state": "pending", "budget_seconds": 1800.0, "waited_seconds": 1800.0, "pending_checks": ["x"]},
         "tests_failed": False,
     }
-    monkeypatch.setattr(review_stage, "run_git", lambda *_args, **_kwargs: git_result(0, ""))
+    monkeypatch.setattr(review_stage, "run_git", lambda *_args, **_kwargs: ProcessResult())
     monkeypatch.setattr(review_stage, "_checkout_execution_branch", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(review_stage, "at_stage_boundary", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loop_module, "run_review_loop", lambda *_args, **_kwargs: loop_res)
@@ -360,17 +353,13 @@ CODEQL_CHECKS = [
 CORE_UNIT_CHECK = {"name": "unit", "workflow": "Test - Unit", "bucket": "pass", "state": "SUCCESS"}
 
 
-def _codeql_only_status() -> dict:
-    return summarise_ci_checks([dict(c) for c in CODEQL_CHECKS])
-
-
 def test_codeql_only_status_stays_pending_until_core_checks_arrive():
     fake = FakeTime()
     context = RecordingContext()
     core_arrived = summarise_ci_checks([*(dict(c) for c in CODEQL_CHECKS), dict(CORE_UNIT_CHECK)])
-    probe = CallRecorder(_codeql_only_status(), _codeql_only_status(), core_arrived)
+    start, *still_codeql_only = [summarise_ci_checks([dict(c) for c in CODEQL_CHECKS]) for _ in range(3)]
+    probe = CallRecorder(*still_codeql_only, core_arrived)
     policy = CiWaitPolicy(1800.0, 15.0, clock=fake.clock, sleep=fake.sleep)
-    start = _codeql_only_status()
     status, result = wait_for_pending_ci(context, probe, start, policy)
 
     assert start["all_passed"] is False
@@ -383,9 +372,8 @@ def test_codeql_only_status_stays_pending_until_core_checks_arrive():
 def test_exhausted_wait_on_codeql_only_names_the_core_workflows_as_pending():
     fake = FakeTime()
     policy = CiWaitPolicy(60.0, 15.0, clock=fake.clock, sleep=fake.sleep)
-    status, result = wait_for_pending_ci(
-        RecordingContext(), CallRecorder(default=_codeql_only_status()), _codeql_only_status(), policy
-    )
+    start, probed = [summarise_ci_checks([dict(c) for c in CODEQL_CHECKS]) for _ in range(2)]
+    status, result = wait_for_pending_ci(RecordingContext(), CallRecorder(default=probed), start, policy)
 
     assert result.exhausted is True
     assert status["all_passed"] is False

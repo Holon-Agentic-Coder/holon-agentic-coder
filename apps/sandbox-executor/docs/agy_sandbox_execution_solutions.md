@@ -86,12 +86,12 @@ _Provides clean sandbox quarantine without touching the host's macOS Keychain._
   `/home/holon/.gemini` inside the container.
 - **One-Time Onboarding**: The developer authenticates once inside an interactive container:
   ```bash
-  docker run -it -v ~/.holon/sessions/antigravity:/home/holon/.gemini:rw holon/agent-antigravity agy
+  docker run --pull=never -it -v ~/.holon/sessions/antigravity:/home/holon/.gemini:rw holon/agent-antigravity agy
   ```
   This creates the Linux-native token file `/home/holon/.gemini/antigravity-cli/antigravity-oauth-token`.
 - **Autonomous Execution**: All subsequent headless agent runs bind-mount the directory:
   ```bash
-  docker run --rm \
+  docker run --pull=never --rm \
     -v ~/.holon/sessions/antigravity:/home/holon/.gemini:rw \
     holon/agent-antigravity \
     agy --dangerously-skip-permissions -p "Your prompt here"
@@ -183,7 +183,7 @@ _Applicable for native Linux development hosts._
 - **Architecture**: Bind-mount the active user D-Bus session socket into the container:
 
   ```bash
-  docker run --rm \
+  docker run --pull=never --rm \
     -v /run/user/${UID}/bus:/run/user/1000/bus \
     -e DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus" \
     -v ~/.gemini:/home/holon/.gemini:rw \
@@ -202,7 +202,7 @@ _Applicable for native Linux development hosts._
 | **Security & Sandbox Purity**   | 🔒 **Strict Isolation**: Container credentials live in an isolated directory. Zero access to the host's macOS `login.keychain-db`. | ⚠️ **Host Keychain Access**: Calls `/usr/bin/security` on the host to query system keychain items.                              |
 | **Blast Radius & Containment**  | 🛡️ **Contained**: If an autonomous agent or sandbox container behaves unexpectedly, it cannot access other host credentials.       | ⚠️ **Expanded Surface**: Tightly couples container bootstrap to host-level security enclaves.                                   |
 | **Stability & Upstream Safety** | ✅ **High**: Relies on official Linux file-based storage formats natively supported by `agy`.                                      | ⚠️ **Brittle**: Depends on internal encoding prefix (`go-keyring-base64:`) and service/account labels (`gemini`/`antigravity`). |
-| **Developer Ergonomics**        | ⚠️ **One-Time Bootstrap**: Requires running `docker run -it` once during initial setup on a new machine.                           | ⚡ **Zero-Touch**: Transparently extracts credentials from the active host session.                                             |
+| **Developer Ergonomics**        | ⚠️ **One-Time Bootstrap**: Requires running `docker run --pull=never -it` once during initial setup on a new machine.              | ⚡ **Zero-Touch**: Transparently extracts credentials from the active host session.                                             |
 | **Architectural Parity**        | ✅ **Uniform**: Follows the identical pattern used by other agents (`~/.config/claude`, `~/.codex`, `~/.config/pi`).               | ⚠️ **Platform-Specific**: macOS-only implementation requiring separate code paths for Linux/Windows.                            |
 
 ---

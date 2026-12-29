@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.flow.github.ci_failure_detail import STEP_LOOKUP_TIMEOUT_SECONDS, parse_run_id
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait
 from sandbox_executor.knowledge import CredentialRedactor
 
 logger = logging.getLogger(__name__)
@@ -69,7 +70,7 @@ def gh_slowest_lookup(
     env = {**os.environ, **proxy_env, "DOCKER_CLI_HINTS": "false"}
 
     def call(args: list[str]) -> Any:
-        return run(
+        return GitHubRateLimitWait(run)(
             ["gh", *args],
             cwd=repo_dir,
             capture_output=True,

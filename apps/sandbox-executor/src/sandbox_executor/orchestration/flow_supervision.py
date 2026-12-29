@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import signal
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 from sandbox_executor.orchestration.flow_lease import flow_slot_id, parse_owner, pid_alive
@@ -25,9 +25,6 @@ class SupervisedFlow:
     runtime: str
     host: str
     alive: bool
-
-    def to_dict(self) -> dict[str, object]:
-        return asdict(self)
 
 
 @dataclass(frozen=True)

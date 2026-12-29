@@ -105,35 +105,40 @@ class PostMergeRunner:
         if not self._referenced(awaited):
             return False
         self._store({**self._awaiting(), card_id: awaited})
-        return self._settle(awaited)
+        merged = self._check(awaited)
+        if merged:
+            self._stop_awaiting(card_id)
+        return merged
 
     def check_awaiting(self) -> tuple[str, ...]:
-        return tuple(awaited.card_id for awaited in self._awaiting().values() if self._settle(awaited))
+        settled: list[str] = []
+        for awaited in self._awaiting().values():
+            if self._check(awaited):
+                self._stop_awaiting(awaited.card_id)
+                settled.append(awaited.card_id)
+        return tuple(settled)
 
-    def _settle(self, awaited: AwaitedMerge) -> bool:
-        if not self._check(awaited):
-            return False
+    def _stop_awaiting(self, card_id: str) -> None:
         remaining = self._awaiting()
-        remaining.pop(awaited.card_id, None)
+        remaining.pop(card_id, None)
         self._store(remaining)
-        return True
 
     def _referenced(self, awaited: AwaitedMerge) -> bool:
         if awaited.pr_ref:
             return True
-        self._log.append(self._record(awaited, OUTCOME_STOPPED, REASON_NO_PR_REFERENCE), self._now())
+        self._log_outcome(awaited, OUTCOME_STOPPED, REASON_NO_PR_REFERENCE, self._now())
         return False
 
     def _check(self, awaited: AwaitedMerge) -> bool:
         now = self._now()
         if not self._merged(awaited.pr_ref):
-            self._log.append(self._record(awaited, OUTCOME_STOPPED, REASON_NOT_MERGED), now)
+            self._log_outcome(awaited, OUTCOME_STOPPED, REASON_NOT_MERGED, now)
             return False
         moved = self._card_moves.record(EVENT_POST_MERGE, awaited.card_id, awaited.slot_id, now)
         if moved is not None and not moved.moved:
-            self._log.append(self._record(awaited, OUTCOME_STOPPED, moved.cause or REASON_MOVE_FAILED), now)
+            self._log_outcome(awaited, OUTCOME_STOPPED, moved.cause or REASON_MOVE_FAILED, now)
             return False
-        self._log.append(self._record(awaited, OUTCOME_ADVANCED), now)
+        self._log_outcome(awaited, OUTCOME_ADVANCED, "", now)
         return True
 
     def _merged(self, pr_ref: str) -> bool:
@@ -143,7 +148,7 @@ class PostMergeRunner:
         pr_number, url_repo = parsed
         if self._event_client is not None:
             try:
-                snapshot = self._event_client.get_pr(pr_number, repo=url_repo or self._repo)
+                snapshot = self._event_client.read_prs(pr_number, repo=url_repo or self._repo)
             except EventHubClientError:
                 snapshot = None
             if isinstance(snapshot, Mapping):
@@ -153,11 +158,11 @@ class PostMergeRunner:
         payload = gh_payload(self._gh, ["pr", "view", pr_ref, "--json", "state"])
         return isinstance(payload, dict) and payload.get("state") == MERGED_STATE
 
-    @staticmethod
-    def _record(awaited: AwaitedMerge, outcome: str, detail: str = "") -> StageRecord:
-        return StageRecord(
+    def _log_outcome(self, awaited: AwaitedMerge, outcome: str, detail: str, now: float) -> None:
+        record = StageRecord(
             awaited.slot_id, awaited.card_id, STAGE_POST_MERGE, awaited.agent, awaited.model, outcome, detail
         )
+        self._log.append(record, now)
 
     def _awaiting(self) -> dict[str, AwaitedMerge]:
         try:

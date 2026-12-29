@@ -8,6 +8,7 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ REPO = "holon-org/holon"
 PULL_REQUEST = 42
 TOKEN = "ghs_secretTokenValue123"
 ARGUMENTS = ["--pr", str(PULL_REQUEST), "--repo", REPO, "--base", "base-sha", "--head", "head-sha"]
+WITH_TOKEN = {"GITHUB_TOKEN": TOKEN}
 EVENTS_PATH = f"/repos/{REPO}/issues/{PULL_REQUEST}/events"
 AUTHORISED_INTENT_LINE = json.dumps({"slug": "raise-budget", INTENT_FIELD: "Maintainer: raise the cap to 450."})
 PENDING_INTENT = "holon-knowledge/ledger/pending/intents/I-1-budget.jsonl"
@@ -50,7 +52,7 @@ def github_actor(login: str, kind: str = "User") -> dict:
     }
 
 
-def issue_event(event_id: int, event: str, login: str, label: str | None = None, kind: str = "User") -> dict:
+def issue_event(event_id: int, login: str, event: str, label: str | None = None, kind: str = "User") -> dict:
     answer = {
         "id": event_id,
         "node_id": f"LE_kwDO{event_id}",
@@ -67,19 +69,13 @@ def issue_event(event_id: int, event: str, login: str, label: str | None = None,
     return answer
 
 
+labeled = partial(issue_event, event="labeled", label=BUDGET_CHANGE_LABEL)
+unlabeled = partial(issue_event, event="unlabeled", label=BUDGET_CHANGE_LABEL)
 UNRELATED_EVENTS = [
-    issue_event(1, "labeled", "maintainer", "enhancement"),
-    issue_event(2, "review_requested", "maintainer"),
-    issue_event(3, "head_ref_force_pushed", "contributor"),
+    issue_event(1, "maintainer", "labeled", "enhancement"),
+    issue_event(2, "maintainer", "review_requested"),
+    issue_event(3, "contributor", "head_ref_force_pushed"),
 ]
-
-
-def labeled(event_id: int, login: str, kind: str = "User") -> dict:
-    return issue_event(event_id, "labeled", login, BUDGET_CHANGE_LABEL, kind)
-
-
-def unlabeled(event_id: int, login: str) -> dict:
-    return issue_event(event_id, "unlabeled", login, BUDGET_CHANGE_LABEL)
 
 
 def permission_answer(login: str, permission: str) -> dict:
@@ -114,16 +110,12 @@ def config_changed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(actor_check, "added_intent_lines", lambda base, head: [AUTHORISED_INTENT_LINE])
 
 
-def run_check(github: FakeGitHub, token: str = TOKEN) -> int:
-    return main(ARGUMENTS, {"GITHUB_TOKEN": token}, github)
-
-
 @pytest.mark.usefixtures("config_changed")
 def test_a_label_applied_by_a_user_with_write_permission_fails_naming_the_file_and_the_label(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     github = FakeGitHub([[*UNRELATED_EVENTS, labeled(4, "triager")]], {"triager": "write"})
-    assert run_check(github) == 1
+    assert main(ARGUMENTS, WITH_TOKEN, github) == 1
     stderr = capsys.readouterr().err
     assert BUDGET_CONFIG in stderr
     assert BUDGET_CHANGE_LABEL in stderr
@@ -134,7 +126,7 @@ def test_a_label_applied_by_a_user_with_write_permission_fails_naming_the_file_a
 @pytest.mark.usefixtures("config_changed")
 def test_a_label_applied_by_an_admin_user_passes(capsys: pytest.CaptureFixture[str]) -> None:
     github = FakeGitHub([[*UNRELATED_EVENTS, labeled(4, "maintainer")]], {"maintainer": "admin"})
-    assert run_check(github) == 0
+    assert main(ARGUMENTS, WITH_TOKEN, github) == 0
     assert "maintainer" in capsys.readouterr().out
     assert github.paths[-1] == f"/repos/{REPO}/collaborators/maintainer/permission"
 
@@ -146,7 +138,7 @@ def test_a_label_removed_after_it_was_applied_fails_without_a_permission_request
     github = FakeGitHub(
         [[labeled(4, "maintainer"), *UNRELATED_EVENTS, unlabeled(5, "maintainer")]], {"maintainer": "admin"}
     )
-    assert run_check(github) == 1
+    assert main(ARGUMENTS, WITH_TOKEN, github) == 1
     assert "removed" in capsys.readouterr().err
     assert github.paths == [EVENTS_PATH]
 
@@ -155,13 +147,13 @@ def test_a_label_removed_after_it_was_applied_fails_without_a_permission_request
 def test_a_label_re_applied_by_an_admin_after_its_removal_passes() -> None:
     events = [labeled(4, "triager"), unlabeled(5, "maintainer"), labeled(6, "maintainer")]
     github = FakeGitHub([events], {"maintainer": "admin", "triager": "triage"})
-    assert run_check(github) == 0
+    assert main(ARGUMENTS, WITH_TOKEN, github) == 0
 
 
 @pytest.mark.usefixtures("config_changed")
 def test_a_label_applied_by_a_bot_fails_without_a_permission_request(capsys: pytest.CaptureFixture[str]) -> None:
-    github = FakeGitHub([[labeled(4, "github-actions[bot]", "Bot")]], {"github-actions[bot]": "admin"})
-    assert run_check(github) == 1
+    github = FakeGitHub([[labeled(4, "github-actions[bot]", kind="Bot")]], {"github-actions[bot]": "admin"})
+    assert main(ARGUMENTS, WITH_TOKEN, github) == 1
     stderr = capsys.readouterr().err
     assert "github-actions[bot]" in stderr
     assert "Bot" in stderr
@@ -170,7 +162,7 @@ def test_a_label_applied_by_a_bot_fails_without_a_permission_request(capsys: pyt
 
 @pytest.mark.usefixtures("config_changed")
 def test_no_label_at_all_fails(capsys: pytest.CaptureFixture[str]) -> None:
-    assert run_check(FakeGitHub([UNRELATED_EVENTS])) == 1
+    assert main(ARGUMENTS, WITH_TOKEN, FakeGitHub([UNRELATED_EVENTS])) == 1
     stderr = capsys.readouterr().err
     assert "never applied" in stderr
     assert BUDGET_CONFIG in stderr
@@ -178,22 +170,22 @@ def test_no_label_at_all_fails(capsys: pytest.CaptureFixture[str]) -> None:
 
 @pytest.mark.usefixtures("config_changed")
 def test_an_actor_who_is_not_a_collaborator_counts_as_without_permission(capsys: pytest.CaptureFixture[str]) -> None:
-    assert run_check(FakeGitHub([[labeled(4, "outsider")]])) == 1
+    assert main(ARGUMENTS, WITH_TOKEN, FakeGitHub([[labeled(4, "outsider")]])) == 1
     assert "'none'" in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("config_changed")
 def test_the_active_label_on_a_later_page_is_found() -> None:
-    filler = [issue_event(100 + index, "review_requested", "maintainer") for index in range(PAGE_SIZE)]
+    filler = [issue_event(100 + index, "maintainer", "review_requested") for index in range(PAGE_SIZE)]
     github = FakeGitHub([filler, [labeled(4, "maintainer")]], {"maintainer": "admin"})
-    assert run_check(github) == 0
+    assert main(ARGUMENTS, WITH_TOKEN, github) == 0
     assert github.paths.count(EVENTS_PATH) == 2
 
 
 @pytest.mark.usefixtures("config_changed")
 def test_the_token_never_appears_in_the_output(capsys: pytest.CaptureFixture[str]) -> None:
-    run_check(FakeGitHub([[labeled(4, "triager")]], {"triager": "write"}))
-    run_check(FakeGitHub([[labeled(4, "maintainer")]], {"maintainer": "admin"}))
+    main(ARGUMENTS, WITH_TOKEN, FakeGitHub([[labeled(4, "triager")]], {"triager": "write"}))
+    main(ARGUMENTS, WITH_TOKEN, FakeGitHub([[labeled(4, "maintainer")]], {"maintainer": "admin"}))
     output = capsys.readouterr()
     assert TOKEN not in output.out + output.err
 
@@ -201,7 +193,7 @@ def test_the_token_never_appears_in_the_output(capsys: pytest.CaptureFixture[str
 @pytest.mark.usefixtures("config_changed")
 def test_the_token_travels_only_as_an_unredirected_authorization_header() -> None:
     github = FakeGitHub([[labeled(4, "maintainer")]], {"maintainer": "admin"})
-    run_check(github)
+    main(ARGUMENTS, WITH_TOKEN, github)
     for request in github.requests:
         assert TOKEN not in request.full_url
         assert request.unredirected_hdrs["Authorization"] == f"Bearer {TOKEN}"
@@ -211,7 +203,7 @@ def test_the_token_travels_only_as_an_unredirected_authorization_header() -> Non
 @pytest.mark.usefixtures("config_changed")
 def test_a_missing_token_fails_when_the_config_may_change(capsys: pytest.CaptureFixture[str]) -> None:
     github = FakeGitHub([[labeled(4, "maintainer")]], {"maintainer": "admin"})
-    assert run_check(github, token="") == 1
+    assert main(ARGUMENTS, {"GITHUB_TOKEN": ""}, github) == 1
     assert "GITHUB_TOKEN" in capsys.readouterr().err
     assert github.requests == []
 
@@ -232,7 +224,7 @@ def test_a_git_failure_counts_as_a_changed_config(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(actor_check, "changed_paths", lambda base, head: None)
     monkeypatch.setattr(actor_check, "added_intent_lines", lambda base, head: [AUTHORISED_INTENT_LINE])
     github = FakeGitHub([UNRELATED_EVENTS])
-    assert run_check(github) == 1
+    assert main(ARGUMENTS, WITH_TOKEN, github) == 1
     assert github.paths == [EVENTS_PATH]
 
 
@@ -251,7 +243,11 @@ def test_active_label_event_picks_the_last_labeled_event_without_a_later_removal
     [
         (labeled(1, "maintainer"), "admin", None),
         (labeled(1, "maintainer"), "maintain", "applied by maintainer, whose permission is 'maintain', not 'admin'"),
-        (labeled(1, "renovate[bot]", "Bot"), "admin", "applied by renovate[bot], an actor of type Bot, not a User"),
+        (
+            labeled(1, "renovate[bot]", kind="Bot"),
+            "admin",
+            "applied by renovate[bot], an actor of type Bot, not a User",
+        ),
     ],
 )
 def test_label_actor_refusal_requires_an_admin_user(event: dict, permission: str, expected: str | None) -> None:
@@ -321,10 +317,6 @@ def budget_change_repository(
     return base, commit_all(repository, "head")
 
 
-def admin_labelled_github() -> FakeGitHub:
-    return FakeGitHub([[labeled(4, "maintainer")]], {"maintainer": "admin"})
-
-
 def run_real_check(base: str, head: str, github: FakeGitHub) -> int:
     arguments = ["--pr", str(PULL_REQUEST), "--repo", REPO, "--base", base, "--head", head]
     return main(arguments, {"GITHUB_TOKEN": TOKEN}, github)
@@ -339,7 +331,7 @@ def test_a_budget_change_whose_intent_lacks_the_field_fails_despite_an_admin_lab
 ) -> None:
     base, head = budget_change_repository(tmp_path, ledger_intent_row())
     monkeypatch.chdir(tmp_path)
-    assert run_real_check(base, head, admin_labelled_github()) == 1
+    assert run_real_check(base, head, FakeGitHub([[labeled(4, "maintainer")]], {"maintainer": "admin"})) == 1
     stderr = capsys.readouterr().err
     assert INTENT_FIELD in stderr
     assert BUDGET_CONFIG in stderr
@@ -352,7 +344,7 @@ def test_a_budget_change_whose_intent_field_is_empty_or_not_a_string_fails(
 ) -> None:
     base, head = budget_change_repository(tmp_path, ledger_intent_row(**{INTENT_FIELD: value}))
     monkeypatch.chdir(tmp_path)
-    assert run_real_check(base, head, admin_labelled_github()) == 1
+    assert run_real_check(base, head, FakeGitHub([[labeled(4, "maintainer")]], {"maintainer": "admin"})) == 1
     assert INTENT_FIELD in capsys.readouterr().err
 
 
@@ -363,7 +355,7 @@ def test_a_budget_change_with_the_field_and_an_admin_label_passes(
     row = ledger_intent_row(**{INTENT_FIELD: "Maintainer: raise the default budget to 450 lines."})
     base, head = budget_change_repository(tmp_path, row)
     monkeypatch.chdir(tmp_path)
-    assert run_real_check(base, head, admin_labelled_github()) == 0
+    assert run_real_check(base, head, FakeGitHub([[labeled(4, "maintainer")]], {"maintainer": "admin"})) == 0
     output = capsys.readouterr().out
     assert INTENT_FIELD in output
     assert "maintainer" in output
@@ -394,7 +386,7 @@ def test_only_rows_the_pull_request_adds_to_the_canonical_ledger_count(
         ledger.write(json.dumps(appended) + "\n")
     head = commit_all(tmp_path, "head")
     monkeypatch.chdir(tmp_path)
-    assert run_real_check(base, head, admin_labelled_github()) == expected
+    assert run_real_check(base, head, FakeGitHub([[labeled(4, "maintainer")]], {"maintainer": "admin"})) == expected
 
 
 @requires_git
@@ -421,7 +413,7 @@ def test_added_intent_lines_skips_headers_and_fails_closed_on_an_unknown_commit(
     monkeypatch.chdir(tmp_path)
     assert added_intent_lines(base, head) == [json.dumps(row)]
     assert added_intent_lines("0" * 40, head) is None
-    github = admin_labelled_github()
+    github = FakeGitHub([[labeled(4, "maintainer")]], {"maintainer": "admin"})
     assert run_real_check("0" * 40, head, github) == 1
     assert INTENT_FIELD in capsys.readouterr().err
     assert github.requests == []

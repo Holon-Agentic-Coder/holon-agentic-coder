@@ -252,8 +252,8 @@ def test_a_found_lookup_and_the_wording_helpers_show_no_value(fake_keychain, pla
         sample,
         repr(found),
         str(found),
-        claude_keychain.store_name(),
-        claude_keychain.store_command(),
+        claude_keychain.secret_store().name,
+        claude_keychain.secret_store().store_command,
         claude_keychain.store_commands_text(),
     )
     assert "FOUND" in repr(found)
@@ -266,11 +266,11 @@ def test_the_operator_one_liners_prompt_for_the_value(fake_keychain):
     assert macos in claude_keychain.store_commands_text() and linux in claude_keychain.store_commands_text()
 
     fake_keychain.platform = "darwin"
-    assert (claude_keychain.store_command(), claude_keychain.store_name()) == (macos, "the macOS keychain")
+    assert claude_keychain.secret_store() == ("the macOS keychain", macos)
     fake_keychain.platform = "linux"
-    assert (claude_keychain.store_command(), claude_keychain.store_name()) == (linux, "the Secret Service keyring")
+    assert claude_keychain.secret_store() == ("the Secret Service keyring", linux)
     fake_keychain.platform = "unsupported"
-    assert (claude_keychain.store_command(), claude_keychain.store_name()) == ("", "the OS secret store")
+    assert claude_keychain.secret_store() == ("the OS secret store", claude_keychain.store_commands_text())
 
 
 @pytest.mark.parametrize("role", ["executor", "planner"])

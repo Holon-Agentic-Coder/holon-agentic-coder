@@ -15,7 +15,7 @@ from sandbox_executor.flow.intent_questions import (
     validate_intent_questions,
 )
 from sandbox_executor.flow.stages.intent import IntentStage, run_intent_stage
-from sandbox_executor.harness_reference_patterns import find_references, sample_reference
+from sandbox_executor.harness_reference_patterns import SAMPLE_REFERENCES, find_references
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.intent_payload_rules import check_intent_payload
 
@@ -175,7 +175,7 @@ def test_a_glob_scope_entry_is_an_unresolved_intent_rule():
 
 
 def test_a_harness_reference_in_the_rationale_is_refused_without_echoing_it():
-    sample = sample_reference("scratch directory")
+    sample = SAMPLE_REFERENCES["scratch directory"]
     valid, items = validate_intent_questions({**_clean_intent(), "rationale": f"Copied from {sample}"})
     assert not valid
     assert items == [

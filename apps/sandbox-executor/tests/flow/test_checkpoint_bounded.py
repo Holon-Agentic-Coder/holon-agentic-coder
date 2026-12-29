@@ -4,7 +4,12 @@ import json
 from pathlib import Path
 
 from sandbox_executor.flow import FlowContext, FlowStage
-from sandbox_executor.flow.checkpoint import _CHECKPOINT_LOG_TAIL_LINES, FlowCheckpoint, save_checkpoint
+from sandbox_executor.flow.checkpoint import (
+    _CHECKPOINT_LOG_TAIL_LINES,
+    FlowCheckpoint,
+    load_checkpoint,
+    save_checkpoint,
+)
 
 
 def _context_with_log_count(log_count: int, worktree: str) -> FlowContext:
@@ -70,7 +75,7 @@ def test_legacy_checkpoint_with_nested_admission_still_loads(tmp_path):
         encoding="utf-8",
     )
 
-    loaded = FlowCheckpoint.load(legacy_path)
+    loaded = load_checkpoint(legacy_path)
 
     assert loaded.context.admission == {"state": "blocked"}
     assert loaded.context.target_worktree == str(tmp_path)
@@ -91,6 +96,6 @@ def test_top_level_admission_wins_over_a_nested_one(tmp_path):
         encoding="utf-8",
     )
 
-    loaded = FlowCheckpoint.load(legacy_path)
+    loaded = load_checkpoint(legacy_path)
 
     assert loaded.context.admission == {"state": "admitted"}

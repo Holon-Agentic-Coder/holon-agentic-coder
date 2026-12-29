@@ -13,11 +13,13 @@ from sandbox_executor.decomposition_rule import (
 from sandbox_executor.entrypoint.executor import OVER_BUDGET_EXIT_CODE
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, run_execute_stage
 from sandbox_executor.flow.host_remote import HostRemoteError
+from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
 from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON, EMPTY_DIFF_STATUS
 from sandbox_executor.knowledge import ActionIndexDatabase, compute_context_fingerprint
 
 from tests.flow.lookup_patch import _CallSpy
+from tests.process_helpers import checked_git
 
 
 class TestStage3PartialResumeDispatch:
@@ -64,7 +66,7 @@ class TestStage3PartialResumeDispatch:
                 "sandbox_executor.flow.stages.execute._snapshot_child_branches",
                 lambda *_, **__: {self.FAILED, self.OLDER},
             )
-            mp.setattr("sandbox_executor.flow.partial_head._read_ledger_rows", self._rows(with_partial_head))
+            mp.setattr("sandbox_executor.flow.partial_head.read_merged_rows_at_ref", self._rows(with_partial_head))
             mp.setattr("sandbox_executor.flow.stages.execute._dispatch_role", dispatch)
             if from_stage is None:
                 run_execute_stage(ctx)
@@ -91,14 +93,14 @@ class TestStage3PartialResumeDispatch:
             status = "success" if exec_id.startswith("E-100") else "failure"
             return [{"entry_type": "summary", "execution_id": exec_id, "status": status, "partial_head": "b" * 40}]
 
-        monkeypatch.setattr("sandbox_executor.flow.partial_head._read_ledger_rows", read_rows)
+        monkeypatch.setattr("sandbox_executor.flow.partial_head.read_merged_rows_at_ref", read_rows)
         branch = flow_module._resumable_partial_branch(str(tmp_path), {self.FAILED, self.OLDER})
         assert branch == self.OLDER
 
     @pytest.mark.parametrize("status", ["failure", EMPTY_DIFF_STATUS])
     def test_failed_partial_head_accepts_both_failure_statuses(self, tmp_path, monkeypatch, status):
         row = {"entry_type": "summary", "execution_id": "E-100", "status": status, "partial_head": "c" * 40}
-        monkeypatch.setattr("sandbox_executor.flow.partial_head._read_ledger_rows", lambda *_, **__: [row])
+        monkeypatch.setattr("sandbox_executor.flow.partial_head.read_merged_rows_at_ref", lambda *_, **__: [row])
         assert flow_module.failed_partial_head(str(tmp_path), "refs/remotes/origin/x", "E-100") == "c" * 40
 
     def test_resumable_partial_branch_resumes_an_empty_diff_failed_row(self, tmp_path, monkeypatch):
@@ -113,7 +115,7 @@ class TestStage3PartialResumeDispatch:
                 }
             ]
 
-        monkeypatch.setattr("sandbox_executor.flow.partial_head._read_ledger_rows", read_rows)
+        monkeypatch.setattr("sandbox_executor.flow.partial_head.read_merged_rows_at_ref", read_rows)
         branch = flow_module._resumable_partial_branch(str(tmp_path), {self.FAILED, self.OLDER})
         assert branch == self.FAILED
 
@@ -124,8 +126,8 @@ OUTCOME = "sandbox_executor.flow.stages.execute_outcome"
 OUTCOME_STUB_NAMES = frozenset(
     {
         "_discover_child_branch",
-        "_fetch_branch_prefix_error",
-        "_read_ledger_rows",
+        "_fetch_refspecs_error",
+        "read_merged_rows_at_ref",
         "_resolve_branch_ref",
         "_run_decomposed_plan",
         "_track_local_branch",
@@ -170,10 +172,10 @@ def stage3_stubs(**overrides: dict[str, Any]) -> dict[str, dict[str, Any]]:
         "_dispatch_role": {"return_value": 0},
         "hold_unrecorded_executions": {"side_effect": lambda _ctx, _prefix, before: set(before)},
         "publish_new_child_branches": {"return_value": None},
-        "_fetch_branch_prefix_error": {"return_value": None},
+        "_fetch_refspecs_error": {"return_value": None},
         "_discover_child_branch": {"return_value": (EXEC_BRANCH, None)},
         "_track_local_branch": {"return_value": None},
-        "_read_ledger_rows": {"return_value": [summary_row()]},
+        "read_merged_rows_at_ref": {"return_value": [summary_row()]},
         "_resolve_branch_ref": {"return_value": "plan-sha"},
         "changed_paths": {"return_value": ["src/app.py"]},
         "touch_set_violation_result": {"return_value": None},
@@ -288,7 +290,7 @@ class TestStage3ExitsBeforeDispatch:
 
     def test_an_over_deep_sub_intent_list_fails_undispatched(self, tmp_path, monkeypatch):
         decision = DecompositionDecision(DECISION_DECOMPOSED, sub_intents=[SUB_INTENT])
-        monkeypatch.setattr(f"{EXECUTE}._sub_intent_depth_error", lambda *_, **__: "Execute stage failed: too deep.")
+        monkeypatch.setattr(PlanDecomposition, "depth_error", lambda *_, **__: "Execute stage failed: too deep.")
         result, mocks = run_stage3(stage3_context(tmp_path), _plan_budget_decision={"return_value": decision})
         assert result.error == "Execute stage failed: too deep." and result.payload == {"dispatched": False}
         mocks["_dispatch_role"].assert_not_called()
@@ -334,7 +336,7 @@ class TestStage3ExitsAfterDispatch:
         result, mocks = run_stage3(stage3_context(tmp_path), hold_unrecorded_executions={"return_value": {EXEC_BRANCH}})
         assert_failed(result, f"'{EXEC_BRANCH}' carries no executions.jsonl summary row", "kept local and not pushed")
         assert result.payload["execution_branch"] == EXEC_BRANCH
-        mocks["_fetch_branch_prefix_error"].assert_not_called()
+        mocks["_fetch_refspecs_error"].assert_not_called()
 
     def test_a_failed_exit_is_reported_before_a_push_error(self, tmp_path):
         result, _ = run_stage3(
@@ -351,10 +353,10 @@ class TestStage3ExitsAfterDispatch:
         )
         assert result.error == f"Execute stage failed: {REMOTE_FAILURE}. {NOTHING_KEPT}"
         assert result.payload == {"exit_code": 0, "recovery_refs": [], "recovery_pushed": False}
-        mocks["_fetch_branch_prefix_error"].assert_not_called()
+        mocks["_fetch_refspecs_error"].assert_not_called()
 
     def test_an_unfetchable_prefix_fails(self, tmp_path):
-        result, _ = run_stage3(stage3_context(tmp_path), _fetch_branch_prefix_error={"return_value": "boom"})
+        result, _ = run_stage3(stage3_context(tmp_path), _fetch_refspecs_error={"return_value": "boom"})
         assert_failed(result, "the executor agent exited 0 but origin branches under", "could not be fetched", "boom")
         assert result.payload == {"exit_code": 0}
 
@@ -372,7 +374,7 @@ class TestStage3ExitsAfterDispatch:
         result, _ = run_stage3(
             stage3_context(tmp_path),
             _dispatch_role={"return_value": OVER_BUDGET_EXIT_CODE},
-            _read_ledger_rows={"return_value": [row]},
+            read_merged_rows_at_ref={"return_value": [row]},
         )
         assert_failed(result, "exceeds the entropy budget")
         assert result.payload["dispatched"] is True and result.payload["over_budget"] is True
@@ -392,7 +394,7 @@ class TestStage3ExitsAfterDispatch:
 
     def test_a_decomposed_report_the_plan_row_disagrees_with_fails(self, tmp_path):
         result, mocks = run_stage3(
-            stage3_context(tmp_path), _read_ledger_rows={"return_value": [summary_row(DECISION_DECOMPOSED)]}
+            stage3_context(tmp_path), read_merged_rows_at_ref={"return_value": [summary_row(DECISION_DECOMPOSED)]}
         )
         assert_failed(result, "the executor reported 'decomposed' but the plan row records 'no readable decision'.")
         assert result.payload["execution_branch"] == EXEC_BRANCH
@@ -401,11 +403,11 @@ class TestStage3ExitsAfterDispatch:
     def test_a_decomposed_report_runs_the_sub_intent_list(self, tmp_path, monkeypatch):
         decision = DecompositionDecision(DECISION_DECOMPOSED, sub_intents=[SUB_INTENT])
         done = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS)
-        monkeypatch.setattr(f"{EXECUTE}._sub_intent_depth_error", lambda *_, **__: None)
+        monkeypatch.setattr(PlanDecomposition, "depth_error", lambda *_, **__: None)
         result, mocks = run_stage3(
             stage3_context(tmp_path),
             _plan_budget_decision={"return_value": decision},
-            _read_ledger_rows={"return_value": [summary_row(DECISION_DECOMPOSED)]},
+            read_merged_rows_at_ref={"return_value": [summary_row(DECISION_DECOMPOSED)]},
             _run_decomposed_plan={"return_value": done},
         )
         assert result is done
@@ -414,7 +416,7 @@ class TestStage3ExitsAfterDispatch:
 
     def test_a_sync_conflict_row_resolves_and_completes_for_review(self, tmp_path):
         row = summary_row("sync_conflict", conflicted_paths=["src/app.py"])
-        result, mocks = run_stage3(stage3_context(tmp_path), _read_ledger_rows={"return_value": [row]})
+        result, mocks = run_stage3(stage3_context(tmp_path), read_merged_rows_at_ref={"return_value": [row]})
         assert result.status == StageStatus.SUCCESS
         assert result.payload["sync_conflict_resolved"] is True
         assert result.payload["conflicted_paths"] == ["src/app.py"]
@@ -424,7 +426,7 @@ class TestStage3ExitsAfterDispatch:
         row = summary_row("sync_conflict", conflicted_paths=["src/app.py"])
         blocked = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="Execute stage failed: blocked")
         monkeypatch.setattr("sandbox_executor.flow.stages.sync_conflict.at_stage_boundary", lambda *_, **__: blocked)
-        result, mocks = run_stage3(stage3_context(tmp_path), _read_ledger_rows={"return_value": [row]})
+        result, mocks = run_stage3(stage3_context(tmp_path), read_merged_rows_at_ref={"return_value": [row]})
         assert result.status == StageStatus.FAILED
         assert result.payload["sync_conflict"] is True
         assert result.payload["conflicted_paths"] == ["src/app.py"]
@@ -441,7 +443,7 @@ class TestStage3ExitsAfterDispatch:
         assert_failed(result, "could not verify the execution diff", "git timed out")
 
     def test_a_non_empty_diff_without_a_summary_row_fails(self, tmp_path):
-        result, _ = run_stage3(stage3_context(tmp_path), _read_ledger_rows={"return_value": []})
+        result, _ = run_stage3(stage3_context(tmp_path), read_merged_rows_at_ref={"return_value": []})
         assert (
             result.error
             == f"Execute stage failed: '{EXEC_BRANCH}' carries no executions.jsonl summary row for {EXEC_ID}."
@@ -449,7 +451,9 @@ class TestStage3ExitsAfterDispatch:
         assert result.payload["status"] is None
 
     def test_a_non_success_status_fails(self, tmp_path):
-        result, _ = run_stage3(stage3_context(tmp_path), _read_ledger_rows={"return_value": [summary_row("failure")]})
+        result, _ = run_stage3(
+            stage3_context(tmp_path), read_merged_rows_at_ref={"return_value": [summary_row("failure")]}
+        )
         assert result.error == "Execute stage failed: executor agent recorded status 'failure': did it"
         assert result.payload["status"] == "failure"
 
@@ -462,7 +466,7 @@ class TestStage3ExitsAfterDispatch:
     def test_success_records_the_stage_result(self, tmp_path):
         ctx = stage3_context(tmp_path, admission={})
         row = summary_row(tests_passed=3, tests_failed=0)
-        result, _ = run_stage3(ctx, _read_ledger_rows={"return_value": [row]})
+        result, _ = run_stage3(ctx, read_merged_rows_at_ref={"return_value": [row]})
         assert result.status == StageStatus.SUCCESS and result.error is None
         assert ctx.stage_results["execute"] is result and ctx.execution_branch == EXEC_BRANCH
         assert result.payload["changed_files"] == 1 and result.payload["execution_id"] == EXEC_ID
@@ -478,19 +482,19 @@ class TestStage3RunnerTokenUsage:
     def test_the_summary_row_usage_lands_under_the_execution_scope_once(self, tmp_path):
         ctx = stage3_context(tmp_path)
         rows = {"return_value": [summary_row(**RUNNER_USAGE)]}
-        run_stage3(ctx, _read_ledger_rows=rows)
-        run_stage3(ctx, _read_ledger_rows=rows)
+        run_stage3(ctx, read_merged_rows_at_ref=rows)
+        run_stage3(ctx, read_merged_rows_at_ref=rows)
         assert ctx.token_usage == {f"execute:{EXEC_ID}": RUNNER_USAGE}
 
     def test_a_later_attempt_with_a_new_execution_id_adds_a_second_scope(self, tmp_path):
         ctx = stage3_context(tmp_path)
-        run_stage3(ctx, _read_ledger_rows={"return_value": [summary_row(**RUNNER_USAGE)]})
+        run_stage3(ctx, read_merged_rows_at_ref={"return_value": [summary_row(**RUNNER_USAGE)]})
         later_id = "E-4-claude-agent-claude-opus-5-5"
         later_row = {**summary_row(input_tokens=7, output_tokens=2), "execution_id": later_id}
         run_stage3(
             ctx,
             _discover_child_branch={"return_value": (f"{PLAN.removesuffix('/_')}/{later_id}/_", None)},
-            _read_ledger_rows={"return_value": [later_row]},
+            read_merged_rows_at_ref={"return_value": [later_row]},
         )
         assert ctx.token_usage == {
             f"execute:{EXEC_ID}": RUNNER_USAGE,
@@ -501,7 +505,7 @@ class TestStage3RunnerTokenUsage:
 class TestStage3EmptyDiffGuard:
     def test_without_a_summary_row_no_row_is_recorded(self, tmp_path):
         result, mocks = run_stage3(
-            stage3_context(tmp_path), _read_ledger_rows={"return_value": []}, changed_paths={"return_value": []}
+            stage3_context(tmp_path), read_merged_rows_at_ref={"return_value": []}, changed_paths={"return_value": []}
         )
         assert_failed(
             result, f"carries no executions.jsonl summary row for {EXEC_ID}, so no superseding row was recorded"
@@ -514,7 +518,7 @@ class TestStage3EmptyDiffGuard:
     def test_an_already_failed_container_row_is_not_superseded(self, tmp_path):
         result, mocks = run_stage3(
             stage3_context(tmp_path),
-            _read_ledger_rows={"return_value": [summary_row("failure")]},
+            read_merged_rows_at_ref={"return_value": [summary_row("failure")]},
             changed_paths={"return_value": []},
         )
         assert_failed(result, "the container already recorded status 'failure': did it; no superseding row was written")
@@ -538,10 +542,6 @@ class TestStage3EmptyDiffGuard:
             assert any("could not record the empty-diff failure row" in line for line in ctx.logs)
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-
-
 def _make_stage3_refresh_repo(
     tmp_path: Path, *, plan_files: dict[str, str] | None = None, main_files: dict[str, str] | None = None
 ) -> tuple[Path, str]:
@@ -550,30 +550,30 @@ def _make_stage3_refresh_repo(
     repo = tmp_path / "host"
     subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
     for key, value in (("user.email", "t@holon.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
-        _git(repo, "config", key, value)
-    _git(repo, "checkout", "-q", "-b", "main")
+        checked_git(repo, "config", key, value)
+    checked_git(repo, "checkout", "-q", "-b", "main")
     (repo / "src").mkdir(parents=True, exist_ok=True)
     (repo / "src/app.py").write_text("APP = 1\n", encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "base")
-    _git(repo, "push", "-q", "origin", "main")
-    _git(repo, "checkout", "-q", "-b", PLAN, "origin/main")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "push", "-q", "origin", "main")
+    checked_git(repo, "checkout", "-q", "-b", PLAN, "origin/main")
     for rel, text in (plan_files or {"plans/P-2.md": "# plan\n"}).items():
         target = repo / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
-        _git(repo, "add", rel)
-    _git(repo, "commit", "-q", "-m", "plan commit")
-    _git(repo, "push", "-q", "origin", PLAN)
-    _git(repo, "checkout", "-q", "main")
+        checked_git(repo, "add", rel)
+    checked_git(repo, "commit", "-q", "-m", "plan commit")
+    checked_git(repo, "push", "-q", "origin", PLAN)
+    checked_git(repo, "checkout", "-q", "main")
     for rel, text in (main_files or {"docs/new.md": "advanced\n"}).items():
         target = repo / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
-        _git(repo, "add", rel)
-    _git(repo, "commit", "-q", "-m", "main advances")
-    _git(repo, "push", "-q", "origin", "main")
-    return repo, _git(repo, "rev-parse", "origin/main")
+        checked_git(repo, "add", rel)
+    checked_git(repo, "commit", "-q", "-m", "main advances")
+    checked_git(repo, "push", "-q", "origin", "main")
+    return repo, checked_git(repo, "rev-parse", "origin/main")
 
 
 def _stage3_engine_context(repo: Path, prior_execution_branch: str | None = None) -> FlowContext:
@@ -602,13 +602,13 @@ class TestStage3FromStagePlanRefresh:
         prior_branch: str | None = None
         if with_prior_execution:
             prior_branch = "I-1-x/P-2-claude-agent-claude-opus-5-5/E-1-claude-agent-claude-opus-5-5/_"
-            _git(repo, "push", "-q", "origin", f"refs/remotes/origin/{PLAN}:refs/heads/{prior_branch}")
-            _git(repo, "fetch", "-q", "origin")
+            checked_git(repo, "push", "-q", "origin", f"refs/remotes/origin/{PLAN}:refs/heads/{prior_branch}")
+            checked_git(repo, "fetch", "-q", "origin")
         ctx = _stage3_engine_context(repo, prior_execution_branch=prior_branch)
         seen_tips: list[str] = []
 
         def dispatch(_ctx, _role, _args):
-            seen_tips.append(_git(repo, "rev-parse", f"origin/{PLAN}"))
+            seen_tips.append(checked_git(repo, "rev-parse", f"origin/{PLAN}"))
             return 1
 
         monkeypatch.setattr(f"{EXECUTE}._plan_budget_decision", lambda *_, **__: None)
@@ -620,7 +620,7 @@ class TestStage3FromStagePlanRefresh:
         assert len(seen_tips) == 1
         assert subprocess.run(["git", "merge-base", "--is-ancestor", main_sha, seen_tips[0]], cwd=repo).returncode == 0
         if prior_branch is not None:
-            prior_tip = _git(repo, "rev-parse", f"origin/{prior_branch}")
+            prior_tip = checked_git(repo, "rev-parse", f"origin/{prior_branch}")
             assert subprocess.run(["git", "merge-base", "--is-ancestor", main_sha, prior_tip], cwd=repo).returncode != 0
 
     def test_from_stage_execute_conflict_halts_fail_closed_before_dispatch(self, tmp_path: Path, monkeypatch):
@@ -629,7 +629,7 @@ class TestStage3FromStagePlanRefresh:
             plan_files={"src/app.py": "APP = 2\n"},
             main_files={"src/app.py": "APP = 3\n"},
         )
-        old_plan_tip = _git(repo, "rev-parse", f"origin/{PLAN}")
+        old_plan_tip = checked_git(repo, "rev-parse", f"origin/{PLAN}")
         ctx = _stage3_engine_context(repo)
         dispatched: list[list[str]] = []
 
@@ -639,7 +639,7 @@ class TestStage3FromStagePlanRefresh:
 
         assert dispatched == []
         assert ctx.stage_results["execute"].status == StageStatus.FAILED
-        assert _git(repo, "rev-parse", f"origin/{PLAN}") == old_plan_tip
+        assert checked_git(repo, "rev-parse", f"origin/{PLAN}") == old_plan_tip
         assert subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=repo).returncode != 0
 
 
@@ -653,7 +653,7 @@ def test_unknown_model_failure_retries_stage3_on_the_next_rung(tmp_path, monkeyp
     unknown_row = summary_row(
         "failure", summary=UNKNOWN_MODEL_SUMMARY, agent="antigravity-agent", model="gemini-4-carbon"
     )
-    result, mocks = run_stage3(context, _read_ledger_rows={"side_effect": [[unknown_row], [summary_row()]]})
+    result, mocks = run_stage3(context, read_merged_rows_at_ref={"side_effect": [[unknown_row], [summary_row()]]})
 
     assert result.status == StageStatus.SUCCESS, result.error
     assert [call.args[2][2] for call in mocks["_dispatch_role"].call_args_list] == [

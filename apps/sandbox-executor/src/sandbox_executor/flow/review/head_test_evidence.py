@@ -1,13 +1,23 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+import subprocess
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.entrypoint.test_measurement import (
+    TestMeasurement,
+    checkout_identity,
+    paths_needing_a_test,
+    record_finished_run,
+)
+from sandbox_executor.flow.review.local_test_excerpt import _pre_existing_detail
+from sandbox_executor.flow.test_evidence import _recorded_failed_names
+from sandbox_executor.last_test_run import KIND_STAGE_3, SuiteRun, record_suite_run
 from sandbox_executor.resolver_evidence import names_checked_code
 
+_paths_needing_a_test = paths_needing_a_test
 TEST_SOURCE_STAGE_3 = "stage_3"
 TEST_SOURCE_CI_HEAD = "ci_head"
 TEST_SOURCE_REVIEW_LOCAL = "review_local"
@@ -17,10 +27,37 @@ _CI_WAIT_EXHAUSTED_KEY = "ci_wait_exhausted"
 
 
 @dataclass(frozen=True)
+class _MeasurementWithOutput(TestMeasurement):
+    full_output: str = ""
+
+
+@dataclass(frozen=True)
 class _LocalTestOutcome:
     rate: float | None
     failed: bool
     measurement: TestMeasurement
+
+
+def _record_tree_run(worktree: str, result: subprocess.CompletedProcess[str]) -> None:
+    output = "\n".join(part for part in (result.stderr, result.stdout) if part)
+    record_finished_run(checkout_identity(worktree), result.returncode == 0, output)
+
+
+def _record_diagnosed_run(repo_dir: str, outcome: Any, failed: bool) -> None:
+    if outcome is None or not outcome.failing_ids or outcome.measurement.run_error:
+        return
+    # why: the diagnosis decides, so its last re-run neither retires the names of a head it blocks nor keeps the rest.
+    checkout, ids = checkout_identity(repo_dir), outcome.failing_ids
+    judged = SuiteRun(checkout.kind, checkout.target, checkout.base, not failed, ids if failed else (), ids)
+    record_suite_run(judged)
+
+
+def _record_stage_3_failure(head: str, stage_3: Mapping[str, Any], failed: bool) -> None:
+    if not failed:
+        return
+    stored = _recorded_failed_names(stage_3.get("test_failed_names")) or {"names": [], "omitted": 0}
+    names, omitted = tuple(stored["names"]), stored["omitted"]
+    record_suite_run(SuiteRun(KIND_STAGE_3, head, head, False, names, full_suite=True, omitted=omitted))
 
 
 def _failed(measurement: TestMeasurement) -> bool:
@@ -28,6 +65,14 @@ def _failed(measurement: TestMeasurement) -> bool:
     if measurement.run_error:
         return False
     return measurement.exit_code != 0 or (measurement.rate is not None and measurement.rate < 1.0)
+
+
+def _measured_failed(settled: Any, measurement: TestMeasurement, pre_existing: dict[str, Any], head: str) -> bool:
+    if settled is None:
+        return False if head in pre_existing else _failed(measurement)
+    # why: a background result is judged by its verdict alone, so a pre-existing class neither exempts nor labels it.
+    pre_existing.pop(head, None)
+    return not settled.passed
 
 
 @dataclass(frozen=True)
@@ -38,6 +83,7 @@ class HeadEvidenceDecisionInput:
     current_head: str
     pr_head_sha: str | None = None
     resolver_heads: frozenset[str] = frozenset()
+    background_current: bool = False
 
 
 def _is_ci_head_passing(ci_status: dict[str, Any], current_head: str, pr_head_sha: str | None) -> bool:
@@ -59,10 +105,6 @@ def _is_ci_head_pending_undecided(ci_status: dict[str, Any], current_head: str, 
     return ci_status.get("pending", 0) > 0 and ci_status.get("failed", 0) == 0
 
 
-def _ci_wait_bound_spent(ci_status: dict[str, Any]) -> bool:
-    return bool(ci_status.get(_CI_WAIT_EXHAUSTED_KEY))
-
-
 def _is_stage_3_measured(stage_3_evidence: tuple[float | None, bool], stage_3_head: str, current_head: str) -> bool:
     rate, failed = stage_3_evidence
     if rate is None and not failed:
@@ -78,17 +120,6 @@ def _needs_pr_head(ci_status: dict[str, Any], current_head: str, resolver_heads:
     if ci_status.get("pending", 0) > 0 and ci_status.get("failed", 0) == 0:
         return True
     return bool(ci_status.get("all_passed")) and ci_status.get("pending", 0) == 0
-
-
-def _needs_ci_registration(
-    stage_3_evidence: tuple[float | None, bool],
-    stage_3_head: str,
-    current_head: str,
-    resolver_heads: frozenset[str] | set[str],
-) -> bool:
-    if current_head and current_head in resolver_heads:
-        return False
-    return not _is_stage_3_measured(stage_3_evidence, stage_3_head, current_head)
 
 
 def _attach_local_counts(ci_status: dict[str, Any], outcome: _LocalTestOutcome) -> None:
@@ -107,8 +138,70 @@ def _attach_stage_3_counts(ci_status: dict[str, Any], stage_3: dict[str, Any] | 
         }
 
 
+def attach_stage_3_evidence(
+    ci_status: dict[str, Any], stage_3: dict[str, Any], evidence: tuple[float | None, bool], pre_existing: list[str]
+) -> str:
+    rate, failed = evidence
+    _attach_stage_3_counts(ci_status, stage_3)
+    if not pre_existing:
+        return f"rate {rate}, failed={failed}"
+    ci_status["pre_existing_test_failures"] = list(pre_existing)
+    return _pre_existing_detail(rate, pre_existing)
+
+
+def _attach_failure_outcome(
+    blocked_classifications: Collection[str],
+    ci_status: dict[str, Any],
+    outcome: Any,
+    *,
+    checkpoint_path: str | None = None,
+) -> None:
+    if outcome is None:
+        return
+    payload: dict[str, Any] = {
+        "classification": outcome.classification,
+        "status": outcome.status,
+        "failing_ids": list(outcome.failing_ids),
+        "excerpts": dict(outcome.excerpts),
+        "signature": outcome.signature,
+        "rows": [row.get("action_id") for row in outcome.rows],
+    }
+    if outcome.status == "blocked" and outcome.classification in blocked_classifications:
+        payload["blocked_evidence"] = outcome.evidence_text
+    if outcome.parked and (record := outcome.parked_record()) is not None:
+        record["checkpoint_path"] = record.get("checkpoint_path") or checkpoint_path
+        payload["blocked_on"] = record["blocked_on"]
+        payload["parked_record"] = record
+    ci_status["test_failure"] = payload
+
+
+class PrHeadLookup:
+    def __init__(self, read: Callable[[str], str | None], target: str) -> None:
+        self._read = read
+        self._target = target
+        self._matched: dict[str, str | None] = {}
+
+    def __call__(self, local_head: str) -> str | None:
+        if local_head and self._matched.get(local_head) == local_head:
+            return local_head
+        # why: only a lookup matched to the local head is cached, so stale or failed lookups retry.
+        if (sha := self._read(self._target)) == local_head and local_head:
+            self._matched[local_head] = sha
+        return sha
+
+
+def require_green_head_ci(ci_status: dict[str, Any], current_head: str, pr_head_sha: str | None) -> None:
+    # why: a pass judged from re-runs of the failing ids never stands in for green CI checks of this head.
+    if ci_status.get("all_passed") and not _is_ci_head_passing(ci_status, current_head, pr_head_sha):
+        ci_status["measured"] = False
+
+
 def choose_evidence(inp: HeadEvidenceDecisionInput) -> str:
     current_head = inp.current_head
+    # why: the background suite run of this code state gates it even over green CI, so a pending run is waited for.
+    if current_head and inp.background_current:
+        return TEST_SOURCE_REVIEW_LOCAL
+
     if current_head and current_head in inp.resolver_heads:
         return TEST_SOURCE_RESOLVER_EVIDENCE
 
@@ -117,8 +210,8 @@ def choose_evidence(inp: HeadEvidenceDecisionInput) -> str:
 
     # why: after the loop's bounded wait the bound is spent, so a still-pending head takes the host-run fallback
     # why: even when measured stage-3 evidence exists; before the wait, pending just falls through to stage-3.
-    if _is_ci_head_pending_undecided(inp.ci_status, current_head, inp.pr_head_sha) and _ci_wait_bound_spent(
-        inp.ci_status
+    if _is_ci_head_pending_undecided(inp.ci_status, current_head, inp.pr_head_sha) and bool(
+        inp.ci_status.get(_CI_WAIT_EXHAUSTED_KEY)
     ):
         return TEST_SOURCE_REVIEW_LOCAL
 
@@ -126,6 +219,36 @@ def choose_evidence(inp: HeadEvidenceDecisionInput) -> str:
         return TEST_SOURCE_STAGE_3
 
     return TEST_SOURCE_REVIEW_LOCAL
+
+
+def stage_3_pre_existing_ids(stage_3: Mapping[str, Any], pre_existing_classification: str) -> list[str]:
+    ids = stage_3.get("test_pre_existing_failures")
+    failed, errored = stage_3.get("tests_failed"), stage_3.get("tests_errored")
+    if stage_3.get("test_failure_classification") != pre_existing_classification:
+        return []
+    if not isinstance(ids, list) or not ids or not all(isinstance(test_id, str) and test_id for test_id in ids):
+        return []
+    if not isinstance(failed, int) or isinstance(failed, bool):
+        return []
+    if not isinstance(errored, int) or isinstance(errored, bool):
+        return []
+    if failed + errored != len(ids):
+        return []
+    return list(ids)
+
+
+def head_pre_existing_ids(
+    repo_dir: str, loop: Any, outcome: Any, untouched: Callable[[str, str, str, tuple[str, ...], Any], bool]
+) -> tuple[str, ...]:
+    base_rerun = getattr(getattr(loop, "ports", None), "base_rerun", None)
+    target_ref = getattr(base_rerun, "target_ref", None) or "main"
+    failing_ids = outcome.failing_ids
+    if not untouched(repo_dir, target_ref, outcome.classification, failing_ids, outcome.diagnosis):
+        return ()
+    failed, errored = outcome.measurement.failed, outcome.measurement.errored
+    if failed is None or errored is None or failed + errored != len(failing_ids):
+        return ()
+    return failing_ids
 
 
 def _discard_stale_github_pass(ci_status: dict[str, Any], source: str | None = None) -> None:

@@ -30,10 +30,6 @@ def is_network_failure(output: str) -> bool:
     return any(marker in lowered for marker in _NETWORK_FAILURE_MARKERS)
 
 
-def _returncode_of(result: Any) -> int:
-    return getattr(result, "returncode", getattr(result, "exit_code", 0))
-
-
 def _output_of(result: Any) -> str:
     return f"{getattr(result, 'stdout', '') or ''}\n{getattr(result, 'stderr', '') or ''}"
 
@@ -44,7 +40,11 @@ def run_turn_retrying_network_failures(
 ) -> Any:
     result = run()
     repeats = 0
-    while _returncode_of(result) != 0 and is_network_failure(_output_of(result)) and repeats < retries:
+    while (
+        getattr(result, "returncode", getattr(result, "exit_code", 0)) != 0
+        and is_network_failure(_output_of(result))
+        and repeats < retries
+    ):
         repeats += 1
         result = run()
     return result

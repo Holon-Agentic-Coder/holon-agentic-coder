@@ -3,7 +3,7 @@ from __future__ import annotations
 # why: workflows run this gate with the runner's system python3, so keep stdlib-only imports and Python 3.9 syntax
 import statistics
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 REPORT_LIMIT = 10
 REPORT_GROWTH = 0.5
@@ -261,9 +261,6 @@ class Verdict:
     breach: Breach | None = None
     beneath: Verdict | None = None
 
-    def with_reason(self, reason: str) -> Verdict:
-        return Verdict(self.passed, (f"{self.lines[0]} {reason}",), self.breach, self.beneath)
-
 
 def describe_scale(evidence: NoiseEvidence, breach: Breach) -> str:
     rescaled = breach.seconds / evidence.scale
@@ -289,7 +286,7 @@ def forgive(verdict: Verdict, breach: Breach, evidence: NoiseEvidence, basis: st
             f"Runner variance does not account for the breach: {relative}. It accounts only for the ceiling breach, "
             f"which is forgiven: {breach.words}, and {describe_scale(evidence, breach)}."
         )
-        return hidden.with_reason(f"{unexplained} {basis}{offenders}")
+        return replace(hidden, lines=(f"{hidden.lines[0]} {unexplained} {basis}{offenders}",))
     both = f"{forgiven} The relative breach is forgiven with it: {hidden.breach.words}, and {relative}. {basis}"
     return Verdict(True, (both,), breach)
 
@@ -300,15 +297,17 @@ def rejudge(verdict: Verdict, current: dict[str, float], baselines: Sequence[dic
         return verdict
     evidence = gather_evidence(current, baselines)
     if evidence is None:
-        return verdict.with_reason(f"Runner variance could not be assessed: {insufficient_reason(current, baselines)}.")
+        unassessed = f"Runner variance could not be assessed: {insufficient_reason(current, baselines)}."
+        return replace(verdict, lines=(f"{verdict.lines[0]} {unassessed}",))
     basis = (
         f"Evidence against each test's median over the main baseline records ({sum(1 for b in baselines if b)} with "
         f"per-test times): {describe_evidence(evidence)}."
     )
     offenders = name_offenders(evidence.offenders)
     if evidence.concentrated:
-        return verdict.with_reason(f"The slowdown is concentrated in specific tests. {basis}{offenders}")
+        concentrated = f"The slowdown is concentrated in specific tests. {basis}{offenders}"
+        return replace(verdict, lines=(f"{verdict.lines[0]} {concentrated}",))
     if breach.seconds / evidence.scale > breach.limit:
         unexplained = f"Runner variance does not account for the breach: {describe_scale(evidence, breach)}."
-        return verdict.with_reason(f"{unexplained} {basis}{offenders}")
+        return replace(verdict, lines=(f"{verdict.lines[0]} {unexplained} {basis}{offenders}",))
     return forgive(verdict, breach, evidence, basis, offenders)

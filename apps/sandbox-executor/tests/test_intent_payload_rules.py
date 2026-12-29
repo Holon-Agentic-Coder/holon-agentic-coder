@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.harness_reference_patterns import HARNESS_PATTERNS, find_references, sample_reference
+from sandbox_executor.harness_reference_patterns import HARNESS_PATTERNS, SAMPLE_REFERENCES, find_references
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.intent_payload_rules import (
     check_intent_payload,
@@ -110,8 +110,8 @@ def test_the_derived_lazy_export_map_is_not_a_hub(entry: str) -> None:
 
 
 def test_reconstructed_intent_with_harness_reference_is_refused() -> None:
-    task_directory = sample_reference("task-tracking directory")
-    task_id = sample_reference("task id")
+    task_directory = SAMPLE_REFERENCES["task-tracking directory"]
+    task_id = SAMPLE_REFERENCES["task id"]
     payload = {
         **_clean_intent(),
         "description": f"Follow up on {task_directory}.",
@@ -133,13 +133,13 @@ def test_reconstructed_intent_with_harness_reference_is_refused() -> None:
 @pytest.mark.parametrize("label", [pattern.label for pattern in HARNESS_PATTERNS])
 def test_every_pattern_is_refused_in_every_text_field(label: str) -> None:
     for name in ("goal", "description", "rationale"):
-        violations = harness_reference_violations({name: sample_reference(label)})
+        violations = harness_reference_violations({name: SAMPLE_REFERENCES[label]})
         assert len(violations) == 1
         assert label in violations[0]
 
 
 def test_scope_entry_with_harness_reference_is_not_echoed() -> None:
-    entry = sample_reference("task-tracking directory").split()[-1].rsplit("/", 1)[0] + "/"
+    entry = SAMPLE_REFERENCES["task-tracking directory"].split()[-1].rsplit("/", 1)[0] + "/"
 
     findings = check_intent_payload({**_clean_intent(), "scope": [entry]})
 
@@ -165,7 +165,7 @@ def test_clean_intent_passes(tmp_path: Path) -> None:
 @pytest.mark.parametrize("label", ["task-tracking directory", "scratch directory"])
 @pytest.mark.parametrize("punctuation", [".", ",", ";", ":", "!", "?", ".)"])
 def test_directory_names_followed_by_punctuation_are_found(label: str, punctuation: str) -> None:
-    name = sample_reference(label).split()[-1].split("/")[0]
+    name = SAMPLE_REFERENCES[label].split()[-1].split("/")[0]
 
     assert find_references(f"see {name}{punctuation}") == [label]
     assert find_references(f"see {name}{punctuation} then more") == [label]
@@ -173,7 +173,7 @@ def test_directory_names_followed_by_punctuation_are_found(label: str, punctuati
 
 @pytest.mark.parametrize("label", ["task-tracking directory", "scratch directory"])
 def test_directory_names_with_a_suffix_are_not_found(label: str) -> None:
-    name = sample_reference(label).split()[-1].split("/")[0]
+    name = SAMPLE_REFERENCES[label].split()[-1].split("/")[0]
 
     assert find_references(f"see {name}.json and {name}_old") == []
 

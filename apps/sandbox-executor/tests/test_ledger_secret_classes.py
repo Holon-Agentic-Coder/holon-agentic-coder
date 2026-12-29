@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -84,22 +85,14 @@ def test_stage5_reconciliation_warning_masks_the_class(
             return subprocess.CompletedProcess(args, 1, stdout="", stderr=text)
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
-    class Context:
-        calibrated_branch = branch
-
-        def __init__(self) -> None:
-            self.lines: list[str] = []
-
-        def log(self, message: str) -> None:
-            self.lines.append(message)
-
-    context = Context()
+    lines: list[str] = []
+    context = SimpleNamespace(calibrated_branch=branch, log=lines.append)
     monkeypatch.setattr(calibrate, "run_git", fake_git)
     ledger = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
     ledger.parent.mkdir(parents=True)
     ledger.write_text("", encoding="utf-8")
     calibrate._commit_stage5_reconciliation(context, str(tmp_path))
 
-    (line,) = context.lines
+    (line,) = lines
     assert "reconciliation rows failed" in line
     assert_no_fragment(line, secret)

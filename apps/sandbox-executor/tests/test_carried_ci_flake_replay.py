@@ -16,11 +16,11 @@ from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.review.test_streaming_resolvers import (
+    STREAMING_TARGET,
     _check,
     _ci_inputs,
     _init_git_repo,
     _status,
-    _target,
 )
 from tests.test_review_carried_findings import _carried_pass
 from tests.test_review_dispatch import _make_context
@@ -195,12 +195,11 @@ def test_carried_flake_with_an_out_of_touch_set_marker_records_a_non_blocking_ob
     assert not any("out-of-touch-set" in blocker for blocker in state.blockers)
 
 
-def _no_diff_resolver(**_kwargs: Any) -> ResolverOutcome:
-    return ResolverOutcome(head_sha=HEAD_B, pushed=False, error="nothing to commit (working tree clean)")
+NO_DIFF = ResolverOutcome(head_sha=HEAD_B, pushed=False, error="nothing to commit (working tree clean)")
 
 
 def test_pre_pass_replaces_the_clean_tree_halt_with_a_flaky_observation(tmp_path: Path) -> None:
-    run = _carried_pass(tmp_path, _no_diff_resolver, head_sha=HEAD_B)
+    run = _carried_pass(tmp_path, lambda **_kwargs: NO_DIFF, head_sha=HEAD_B)
     run.recorder.all_dispositions.append(UNREPRODUCED_REJECTION)
 
     pre = _run_pre_iteration_carried_pass(
@@ -216,7 +215,7 @@ def test_pre_pass_replaces_the_clean_tree_halt_with_a_flaky_observation(tmp_path
 
 
 def test_pre_pass_still_halts_on_a_clean_tree_when_the_same_check_still_fails(tmp_path: Path) -> None:
-    run = _carried_pass(tmp_path, _no_diff_resolver, head_sha=HEAD_B)
+    run = _carried_pass(tmp_path, lambda **_kwargs: NO_DIFF, head_sha=HEAD_B)
     run.recorder.all_dispositions.append(UNREPRODUCED_REJECTION)
 
     pre = _run_pre_iteration_carried_pass(
@@ -247,7 +246,7 @@ def test_streaming_pass_drops_the_carried_flake_and_logs_a_flaky_observation(tmp
     inputs = _ci_inputs(probe, steps={"pytest": ["Run tests"]})
     state = _ReviewLoopState.create(1, 3, False, review_target="feature/streaming")
     state.iteration = 1
-    state.resolved_target = _target(base_sha)
+    state.resolved_target = replace(STREAMING_TARGET, head_sha=base_sha)
     state.last_ci_status = initial
     state.carried_rows = [FLAKE_ROW]
     state.iter_findings = [FLAKE_ROW]

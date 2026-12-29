@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sandbox_executor.flow.git_refs import _read_ledger_rows
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
 ADMISSION_OVERRIDE_KIND = "admission_override"
 
@@ -9,7 +9,7 @@ ADMISSION_OVERRIDE_KIND = "admission_override"
 def override_already_recorded(repo_dir: str, plan_branch: str) -> bool:
     plan_id = plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
     for ref in (f"refs/remotes/origin/{plan_branch}", f"refs/heads/{plan_branch}"):
-        rows = _read_ledger_rows(repo_dir, ref, "executions.jsonl")
+        rows = read_merged_rows_at_ref(repo_dir, ref, "executions.jsonl")
         if any(
             row.get("kind") == ADMISSION_OVERRIDE_KIND
             and row.get("plan_id") == plan_id

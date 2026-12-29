@@ -3,7 +3,6 @@ import logging
 import os
 import subprocess
 import sys
-import time
 
 import pytest
 from sandbox_executor import claude_keychain, preflight, preflight_image_commit
@@ -19,7 +18,17 @@ from sandbox_executor.preflight_output import classify_probe_output
 from sandbox_executor.preflight_probe_cmd import PROBE_PROMPT
 from sandbox_executor.preflight_secret_args import reference_secret_args
 
+from tests.flow.sleep_patch import time_with_sleep
 from tests.leak_assertions import CREDENTIAL_FREE_URLS, assert_no_leak, make_probe, make_url_probe, url_userinfo_cases
+from tests.test_provider_limits import (
+    DAILY_LIMIT,
+    FABLE_LIMIT,
+    MONTHLY_SPEND_LIMIT,
+    ORG_SPEND_LIMIT,
+    SESSION_LIMIT,
+    UNRELATED_PROBE_ERROR,
+    WEEKLY_LIMIT,
+)
 
 _CLI_PROBE = "sandbox_executor.cli.preflight.run_preflight_probe"
 
@@ -98,6 +107,24 @@ def _result(status: PreflightStatus, agent: str = "antigravity-agent") -> Prefli
         (1, "HTTP 401", PreflightStatus.EXPIRED_KEY),
         (1, "status code: 429", PreflightStatus.QUOTA_EXHAUSTED),
         (1, "OK", PreflightStatus.UNKNOWN),
+        (1, FABLE_LIMIT, PreflightStatus.QUOTA_EXHAUSTED),
+        (1, SESSION_LIMIT, PreflightStatus.QUOTA_EXHAUSTED),
+        (1, DAILY_LIMIT, PreflightStatus.QUOTA_EXHAUSTED),
+        (1, WEEKLY_LIMIT, PreflightStatus.QUOTA_EXHAUSTED),
+        (1, MONTHLY_SPEND_LIMIT, PreflightStatus.QUOTA_EXHAUSTED),
+        (1, ORG_SPEND_LIMIT, PreflightStatus.QUOTA_EXHAUSTED),
+        (None, f"starting the runner\n{SESSION_LIMIT}\n", PreflightStatus.QUOTA_EXHAUSTED),
+        # why: a probe that answered is never a quota answer, whatever limit sentence its output quotes
+        (0, f"OK\n{SESSION_LIMIT}", PreflightStatus.OK),
+        (0, f"OK\nthe log said: {FABLE_LIMIT}", PreflightStatus.OK),
+        (0, f"I would quote it as: {SESSION_LIMIT}", PreflightStatus.OK),
+        # why: quoted limit sentences above an unrelated final error line never classify as quota exhaustion
+        (1, f"{SESSION_LIMIT}\n{UNRELATED_PROBE_ERROR}", PreflightStatus.UNKNOWN),
+        (1, f"the log said: {FABLE_LIMIT}\n{UNRELATED_PROBE_ERROR}\n", PreflightStatus.UNKNOWN),
+        (1, f"status code: 429\n{UNRELATED_PROBE_ERROR}", PreflightStatus.UNKNOWN),
+        (1, f"Error: 429 Too Many Requests\n{UNRELATED_PROBE_ERROR}\n", PreflightStatus.UNKNOWN),
+        (None, f"{ORG_SPEND_LIMIT}\n{UNRELATED_PROBE_ERROR}", PreflightStatus.UNKNOWN),
+        (0, f"rate limit exceeded\n{UNRELATED_PROBE_ERROR}", PreflightStatus.OK),
     ],
 )
 def test_classifier_truth_table(exit_code, output, expected):
@@ -378,18 +405,34 @@ def test_probe_ok(probe_env):
     assert res.image == "holon/agent-claude"
 
 
-class _ScopedTime:
-    # why: patching preflight.time instead of time.sleep avoids leaking into subprocess, threading, and ledger locks
-    def __init__(self, sleep):
-        self.sleep = sleep
+def _probe_answer(stdout, stderr=""):
+    runner_fn = _CallRecorder(return_value=subprocess.CompletedProcess([], 1, stdout=stdout, stderr=stderr))
+    return run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=runner_fn)
 
-    def __getattr__(self, name):
-        return getattr(time, name)
+
+def test_a_limit_answer_keeps_only_the_text_of_the_stream_that_states_the_limit(probe_env):
+    result = _probe_answer(f"starting\n{SESSION_LIMIT}\n", "warning: cleanup failed\n")
+
+    assert result.status is PreflightStatus.QUOTA_EXHAUSTED
+    assert result.output_excerpt == SESSION_LIMIT
+
+
+def test_a_limit_answer_in_a_long_json_result_still_opens_with_the_limit(probe_env):
+    payload = {"type": "result", "is_error": True, "result": SESSION_LIMIT, "usage": {"notes": "x" * 2000}}
+
+    result = _probe_answer(json.dumps(payload), "warning: cleanup failed\n")
+
+    assert result.status is PreflightStatus.QUOTA_EXHAUSTED
+    assert result.output_excerpt == SESSION_LIMIT
+
+
+def test_a_named_scope_on_one_stream_outranks_an_unnamed_limit_on_the_other(probe_env):
+    assert _probe_answer(SESSION_LIMIT, "HTTP 429 Too Many Requests").output_excerpt == SESSION_LIMIT
 
 
 def _patch_preflight_sleep(monkeypatch):
     sleeps = []
-    monkeypatch.setattr(preflight, "time", _ScopedTime(sleeps.append))
+    monkeypatch.setattr(preflight, "time", time_with_sleep(sleeps.append))
     return sleeps
 
 
@@ -401,7 +444,7 @@ def test_probe_without_any_credential_reports_not_logged_in_without_calling(prob
     res = run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=runner_fn)
     assert res.status is PreflightStatus.NOT_LOGGED_IN
     for text in (res.hint, res.output_excerpt):
-        assert claude_keychain.store_command() in text
+        assert claude_keychain.secret_store().store_command in text
         assert "claude setup-token" in text
         assert ".holon/secrets" not in text
     assert "HOLON_AGENT_KEY" not in res.hint
@@ -623,7 +666,7 @@ def test_plan_uses_harness_runner_and_explicit_model(probe_env, monkeypatch, hos
     assert docker.calls == [
         (
             ("planner", "holon/agent-claude", ["I-1/_", "claude-agent", "claude-opus-5-5"]),
-            {"agent_id": "claude", "token_reduce": False, "target_worktree": "/wt"},
+            {"agent_id": "claude", "token_reduce": False, "model": "claude-opus-5-5", "target_worktree": "/wt"},
         )
     ]
     prepare, push = host_publish
@@ -654,7 +697,7 @@ def test_run_docker_container_disables_nested_preflight(probe_env, monkeypatch):
     run = _CallRecorder(side_effect=_record_probe(seen))
     monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/docker")
     monkeypatch.setattr("sandbox_executor.cli.git_flow.sandbox_worktree_mounts", lambda *_, **__: [])
-    monkeypatch.setattr("sandbox_executor.launcher.mounts.find_github_token", lambda *_, **__: None)
+    monkeypatch.setattr("sandbox_executor.launcher.mounts.resolve_github_token", lambda *_, **__: (None, "none"))
     monkeypatch.setattr("subprocess.run", run)
     from sandbox_executor.cli import run_docker_container
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 from sandbox_executor import cli
@@ -57,25 +56,24 @@ def _write_log(tmp_path: Path) -> str:
     return str(path)
 
 
-def _namespace(*argv: str) -> Any:
-    return cli.build_parser().parse_args(["flow-timing", *argv])
+def _timing_output(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
+    assert flow_timing.run(cli.build_parser().parse_args(["flow-timing", *argv])) == 0
+    return capsys.readouterr().out
 
 
 def test_flow_timing_command_is_discovered_and_wired_into_parser() -> None:
     names = [module.__name__.rsplit(".", 1)[-1] for module in discover()]
     assert "flow_timing" in names
-    assert _namespace("--schema")._run is flow_timing.run
+    assert cli.build_parser().parse_args(["flow-timing", "--schema"])._run is flow_timing.run
 
 
 def test_schema_flag_prints_turn_observability_schema_without_log(capsys: pytest.CaptureFixture[str]) -> None:
-    assert flow_timing.run(_namespace("--schema")) == 0
-    assert json.loads(capsys.readouterr().out) == TURN_OBSERVABILITY_SCHEMA
+    assert json.loads(_timing_output(capsys, "--schema")) == TURN_OBSERVABILITY_SCHEMA
 
 
 def test_json_flag_matches_summarise_flow_observability(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     log_path = _write_log(tmp_path)
-    assert flow_timing.run(_namespace("--log", log_path, "--json")) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = json.loads(_timing_output(capsys, "--log", log_path, "--json"))
     assert payload == summarise_flow_observability(read_observability_rows(log_path))
 
 
@@ -83,8 +81,7 @@ def test_text_output_prints_stage_breakdown_largest_bucket_not_measured_and_cycl
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     log_path = _write_log(tmp_path)
-    assert flow_timing.run(_namespace("--log", log_path)) == 0
-    output = capsys.readouterr().out
+    output = _timing_output(capsys, "--log", log_path)
     assert "stage plan: turns 1, wall 4.0s, tokens in 120 out 40, largest bucket model_wait" in output
     assert "model_wait 3.0s (75.0%)" in output
     assert (
@@ -99,5 +96,4 @@ def test_missing_log_file_returns_empty_summary_with_zero_exit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     missing = str(tmp_path / "missing.jsonl")
-    assert flow_timing.run(_namespace("--log", missing, "--json")) == 0
-    assert json.loads(capsys.readouterr().out) == summarise_flow_observability([])
+    assert json.loads(_timing_output(capsys, "--log", missing, "--json")) == summarise_flow_observability([])

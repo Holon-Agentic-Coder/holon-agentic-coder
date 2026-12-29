@@ -13,9 +13,9 @@ from sandbox_executor.flow.github.adapter_runner import GhResult
 from tests.flow.github.fake_github import (
     ci_checks_payload,
     merge_view,
-    spawn_failure,
 )
 from tests.flow.lookup_patch import patch_lookup_sites
+from tests.process_helpers import checked_git
 from tests.review_loop_stubs import (
     _GREEN_CI,
     EXEC_TARGET,
@@ -25,18 +25,19 @@ from tests.review_loop_stubs import (
     _LoopStubs,
     _posts,
     _rows,
+    ledger_rows,
 )
-from tests.test_review_loop import (  # noqa: F401 - _sandboxed_clean_reviewers is an autouse fixture
-    _ledger_rows,
+from tests.test_review_loop import (
     _loop,
     _prepared,
-    _sandboxed_clean_reviewers,
 )
+
+pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
 
 
 @pytest.mark.parametrize(
     "failure",
-    [GhResult(True, 1, "", "HTTP 403"), spawn_failure("HTTP 403")],
+    [GhResult(True, 1, "", "HTTP 403"), GhResult(True, 127, "", "HTTP 403", error="HTTP 403")],
     ids=["returned-failure", "raised"],
 )
 def test_failed_post_makes_the_loop_non_approved(tmp_path, failure):
@@ -52,7 +53,7 @@ def test_failed_post_makes_the_loop_non_approved(tmp_path, failure):
     assert res["consensus"]["score"] == 0.0
     assert res["halted_for_human"] is False
     assert "HTTP 403" in res["error"]
-    rows = _ledger_rows(tmp_path)
+    rows = ledger_rows(tmp_path)
     posts = [r for r in rows if str(r.get("action_id", "")).startswith("ACT-POST")]
     assert len(posts) == 1
     assert posts[0]["outcome"] == "failure"
@@ -291,15 +292,15 @@ def test_cli_exits_zero_only_for_the_clean_ensemble(tmp_path, capsys, monkeypatc
 def _blocking_cases():
     from sandbox_executor.review_ensemble import ReviewerVerdict
 
-    from tests.review_fakes import clean_reviewer, failed_reviewer, objecting_reviewer
+    from tests.review_fakes import clean_reviewer, failed_reviewers, objecting_reviewer
 
     return {
         "zero-reviewers": [],
-        "failed-reviewer": [clean_reviewer(1), failed_reviewer(2), clean_reviewer(3)],
+        "failed-reviewer": [clean_reviewer(1), *failed_reviewers(2), clean_reviewer(3)],
         "unparseable-reviewer": [
             clean_reviewer(1),
             clean_reviewer(2),
-            failed_reviewer(3, "invalid review trailer: the closing marker is not the last line"),
+            *failed_reviewers(3, reason="invalid review trailer: the closing marker is not the last line"),
         ],
         "changes-requested": [clean_reviewer(1), objecting_reviewer(2, "important"), clean_reviewer(3)],
         "approved-with-a-nit": [
@@ -425,6 +426,73 @@ def test_host_run_dispatches_review_loop_container_when_unsandboxed(tmp_path, mo
     assert len(stubs.posts()) == 1
     assert len(_rows(tmp_path, "ACT-REV")) >= 3
     assert len(_rows(tmp_path, "ACT-POST")) == 1
+    assert "review_copy_worktree" not in ctx.step_timings
+
+
+def test_host_container_dispatch_records_copy_seconds_in_step_timings_and_logs(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from sandbox_executor.flow import run_review_loop
+    from sandbox_executor.review_ensemble import (
+        ConsensusVerdict,
+        ParsedTrailer,
+        ReviewCounts,
+        ReviewerResult,
+        ReviewerVerdict,
+        serialize_review_outcome,
+    )
+
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+
+    def fake_dispatch(role, runner, model, args, **kwargs):
+        result_file = kwargs.get("result_file")
+        assert result_file is not None
+        p1 = ParsedTrailer(ReviewerVerdict.APPROVED, ReviewCounts(), ())
+        reviewers = [
+            replace(ReviewerResult.completed(1, "fake-agent", "fake-model", "r1.md", "", p1), copy_seconds=0.5),
+            replace(ReviewerResult.completed(2, "fake-agent", "fake-model", "r2.md", "", p1), copy_seconds=0.75),
+            replace(ReviewerResult.completed(3, "fake-agent", "fake-model", "r3.md", "", p1), copy_seconds=1.0),
+        ]
+        payload = serialize_review_outcome(reviewers, ConsensusVerdict.APPROVED)
+        with open(result_file, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        return 0
+
+    ctx = _ensemble_ctx(tmp_path, dispatcher=fake_dispatch)
+    logged: list[str] = []
+    ctx.log = logged.append
+    with _LoopStubs(), monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.review.loop_iteration.run_ensemble", _forbid_host_reviewer)
+        res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1)
+
+    assert res["consensus"]["approved"] is True
+    timing = ctx.step_timings["review_copy_worktree"]
+    assert timing["wall_seconds"] == 2.25
+    assert timing["stage"] == "review"
+    assert timing["metadata"] == {"iteration": 1, "per_reviewer_seconds": {"1": 0.5, "2": 0.75, "3": 1.0}}
+    assert any("Reviewer copy times" in line and "total 2.250s" in line for line in logged)
+
+
+def test_in_process_ensemble_records_copy_seconds_in_step_timings(tmp_path):
+    from dataclasses import replace
+
+    from sandbox_executor.flow import run_review_loop
+
+    from tests.review_fakes import FakeEnsemble, clean_reviewer
+
+    reviewers = [replace(clean_reviewer(i), copy_seconds=0.25 * i) for i in (1, 2, 3)]
+    ctx = _ensemble_ctx(tmp_path)
+    logged: list[str] = []
+    ctx.log = logged.append
+    with _LoopStubs():
+        res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1, run_ensemble_fn=FakeEnsemble(reviewers))
+
+    assert res["consensus"]["approved"] is True
+    timing = ctx.step_timings["review_copy_worktree"]
+    assert timing["wall_seconds"] == 1.5
+    assert timing["metadata"]["per_reviewer_seconds"] == {"1": 0.25, "2": 0.5, "3": 0.75}
+    assert any("Reviewer copy times" in line for line in logged)
 
 
 def test_stage4_on_the_host_fails_closed_when_container_dispatch_fails(tmp_path, monkeypatch):
@@ -474,9 +542,9 @@ def test_stage4_threads_the_flow_ensemble_size_and_reports_reviewer_objections(t
 def test_stage4_reports_an_incomplete_ensemble_rather_than_failed_tests(tmp_path, monkeypatch):
     from sandbox_executor.flow import StageStatus, run_review_stage
 
-    from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewer
+    from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewers
 
-    ensemble = FakeEnsemble([clean_reviewer(1), failed_reviewer(2, "runner exited token=ghp_" + "a" * 36)])
+    ensemble = FakeEnsemble([clean_reviewer(1), *failed_reviewers(2, reason="runner exited token=ghp_" + "a" * 36)])
     ctx = _ensemble_ctx(tmp_path, review_ensemble_size=2)
     with _LoopStubs(), monkeypatch.context() as mp:
         mp.setattr("sandbox_executor.flow.review.loop_iteration.run_ensemble", ensemble)
@@ -556,20 +624,17 @@ def test_build_review_request_diffs_base_to_head_without_metadata_paths(tmp_path
     from sandbox_executor.review_ensemble import build_review_request
     from sandbox_executor.review_target import ReviewTarget
 
-    def git(*args: str) -> str:
-        return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
-
-    git("init", "-q", "-b", "main")
+    checked_git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "README.md").write_text("base\n")
-    git("add", "-A")
-    git("commit", "-q", "-m", "base")
-    git("checkout", "-q", "-b", "feature")
+    checked_git(tmp_path, "add", "-A")
+    checked_git(tmp_path, "commit", "-q", "-m", "base")
+    checked_git(tmp_path, "checkout", "-q", "-b", "feature")
     (tmp_path / "src.py").write_text("print('changed')\n")
     (tmp_path / "plans").mkdir()
     (tmp_path / "plans" / "P-1.md").write_text("plan\n")
-    git("add", "-A")
-    git("commit", "-q", "-m", "change")
-    head = git("rev-parse", "HEAD")
+    checked_git(tmp_path, "add", "-A")
+    checked_git(tmp_path, "commit", "-q", "-m", "change")
+    head = checked_git(tmp_path, "rev-parse", "HEAD")
 
     target = ReviewTarget(raw="feature", head_branch="feature", head_sha=head, title="Real title", body="Real body")
     request = build_review_request(target, "main", 2, "fallback title", "fallback body", str(tmp_path))

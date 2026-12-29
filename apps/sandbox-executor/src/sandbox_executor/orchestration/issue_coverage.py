@@ -5,8 +5,9 @@ import re
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import NamedTuple, TypeGuard
+from typing import NamedTuple
 
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait
 from sandbox_executor.redaction import redact_agent_secrets
 
 ACCEPTANCE_SECTIONS = ("acceptance", "check", "gaps to close", "next step", "done when")
@@ -15,6 +16,28 @@ GH_TIMEOUT_SECONDS = 30
 NO_ACCEPTANCE_SECTION = "the issue has no acceptance section"
 NO_FULL_SUITE = "the coverage record carries no passing full-suite run"
 FULL_SUITE_DEFERRED = "full suite deferred to Stage 3"
+# why: the value declares that no run happened before launch, so it is never read as a run result
+FULL_SUITE_DECLARED_DEFERRED = "deferred"
+RATCHET_AND_BUDGET_FILES = (
+    "apps/sandbox-executor/tests/test_complexity_gate.py",
+    "apps/sandbox-executor/tests/test_library_sys_exit_guard.py",
+    "apps/sandbox-executor/tests/test_no_init_logic.py",
+    "apps/sandbox-executor/tests/test_import_cycle_ratchet.py",
+    "apps/sandbox-executor/tests/test_broad_except_ratchet.py",
+    "apps/sandbox-executor/tests/test_module_budget_guard.py",
+    "apps/sandbox-executor/tests/test_silent_except_pass_guard.py",
+    "apps/sandbox-executor/tests/test_direct_env_reads_guard.py",
+    "apps/sandbox-executor/tests/test_gh_write_guard.py",
+    "apps/sandbox-executor/tests/test_holon_dir_guard.py",
+    "apps/sandbox-executor/tests/test_review_loop_budget_guard.py",
+    "apps/sandbox-executor/tests/test_sandbox_hermetic_guard.py",
+    "scripts/check_module_budgets.py",
+    "scripts/check_self_explaining.py",
+    "scripts/check_shallow_wrappers.py",
+    "scripts/check_no_harness_references.py",
+    "holon-config/hygiene/module_budgets.json",
+    "holon-config/hygiene/whole_tree_ratchets.json",
+)
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+(?:\[(?P<mark>[ xX])\]\s*)?(?P<text>.*)$")
@@ -22,6 +45,10 @@ _LEADING_MARKER_RE = re.compile(r"^(?:(?:[-*]|\d+[.)])\s+)?(?:\[[ xX]\]\s*)?")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})")
 _BASE_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _ISSUE_REF_RE = re.compile(r"^(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(?P<number>[1-9][0-9]*)$")
+_RATCHET_OR_BUDGET_FILE_NAME_RES = {
+    path: re.compile(rf"(?<![\w.-]){re.escape(Path(path).name)}(?![\w-]|\.\w)", re.IGNORECASE)
+    for path in RATCHET_AND_BUDGET_FILES
+}
 _MIN_ACCEPTANCE_HEADING_LEVEL = 2
 _MAX_ACCEPTANCE_HEADING_LEVEL = 4
 _TICKED_MARKS = ("x", "X")
@@ -179,22 +206,20 @@ def coverage_errors(items: Sequence[str], record: Mapping[str, object]) -> list[
     ]
 
 
-def _is_strict_int(value: object) -> TypeGuard[int]:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 _FULL_SUITE_FIELD_CHECKS: tuple[tuple[str, Callable[[object], bool], str], ...] = (
     ("base_sha", lambda v: isinstance(v, str) and _BASE_SHA_RE.fullmatch(v) is not None, "a 7 to 40 hex commit sha"),
-    ("exit_code", lambda v: _is_strict_int(v) and v == 0, "0"),
-    ("failed", lambda v: _is_strict_int(v) and v == 0, "0"),
-    ("passed", lambda v: _is_strict_int(v) and v > 0, "a positive integer"),
+    ("exit_code", lambda v: isinstance(v, int) and not isinstance(v, bool) and v == 0, "0"),
+    ("failed", lambda v: isinstance(v, int) and not isinstance(v, bool) and v == 0, "0"),
+    ("passed", lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0, "a positive integer"),
 )
 
 
-def full_suite_errors(record: Mapping[str, object]) -> list[str]:
+def full_suite_errors(record: Mapping[str, object], *, missing_run_excused: bool = False) -> list[str]:
     if "full_suite" not in record:
-        return [NO_FULL_SUITE]
+        return [] if missing_run_excused else [NO_FULL_SUITE]
     full_suite = record["full_suite"]
+    if full_suite == FULL_SUITE_DECLARED_DEFERRED:
+        return []
     if not isinstance(full_suite, dict):
         return ["full_suite is not an object"]
     return [
@@ -208,11 +233,15 @@ def ratchet_errors(items: Sequence[str], record: Mapping[str, object]) -> list[s
     instruction = record.get("maintainer_instruction")
     if isinstance(instruction, str) and instruction.strip():
         return []
-    return [
-        f"ratchet or budget acceptance item needs a recorded maintainer instruction: {item}"
-        for item in items
-        if "ratchet" in item.lower() or "budget" in item.lower()
-    ]
+    errors: list[str] = []
+    for item in items:
+        named_files = [path for path, name_re in _RATCHET_OR_BUDGET_FILE_NAME_RES.items() if name_re.search(item)]
+        if named_files:
+            errors.append(
+                "ratchet or budget acceptance item needs a recorded maintainer instruction for "
+                f"{', '.join(named_files)}: {item}"
+            )
+    return errors
 
 
 def _gh_issue_view_argv(ref: str) -> list[str]:
@@ -229,7 +258,9 @@ def _gh_issue_view_argv(ref: str) -> list[str]:
 def fetch_issue_markdown(ref: str, *, run: IssueRunner = subprocess.run) -> str:
     argv = _gh_issue_view_argv(ref)
     try:
-        completed = run(argv, capture_output=True, text=True, timeout=GH_TIMEOUT_SECONDS, check=False)
+        completed = GitHubRateLimitWait(run)(
+            argv, capture_output=True, text=True, timeout=GH_TIMEOUT_SECONDS, check=False
+        )
     except FileNotFoundError as exc:
         raise CoverageRecordError(f"gh is not installed; cannot fetch issue {ref}") from exc
     except subprocess.TimeoutExpired as exc:
@@ -243,7 +274,7 @@ def fetch_issue_markdown(ref: str, *, run: IssueRunner = subprocess.run) -> str:
 def issue_coverage_errors(
     issue_markdown: str, record: Mapping[str, object], *, defer_full_suite: bool = False
 ) -> list[str]:
-    suite_errors = [] if defer_full_suite else full_suite_errors(record)
+    suite_errors = full_suite_errors(record, missing_run_excused=defer_full_suite)
     items = _collect_acceptance_items(issue_markdown)
     if not items:
         return [NO_ACCEPTANCE_SECTION, *suite_errors]

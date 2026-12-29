@@ -10,19 +10,15 @@ from sandbox_executor.flow.admission import AdmissionDecision, check_admission, 
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.stages.children import _child_context
 
+from tests.flow.admission_scenarios import OTHER_PULL_REQUEST, OWN_PLAN
 from tests.flow.helpers import OTHER_HEAD, FakeGh, _git, make_plan_branch, no_worktrees
 from tests.flow_repo_templates import derived_template, replace_with_copy, template_name
 
 OWN_INTENT_BRANCH = "I-100-own/_"
-OWN_PLAN = "I-100-own/P-101-cccccccc-claude-agent-claude-opus-5-5/_"
 SLUG = "resume-overlap-admission"
 TOUCH_SET = [{"path": "src/app.py"}]
 OVERLAP_DIFF = ["src/app.py"]
 REPO_NAMES = ("origin.git", "host")
-
-
-def other_pull_request(diff: list[str]) -> FakeGh:
-    return FakeGh([{"number": 7, "headRefName": OTHER_HEAD, "baseRefName": "main"}], {7: diff})
 
 
 def checkpoint_of(host: Path, *, allow_overlap: bool) -> FlowContext:
@@ -43,10 +39,10 @@ def resumed_context(host: Path, *, allow_overlap_passed: bool) -> FlowContext:
     return resumed
 
 
-def decision_after_a_resume_of(host: Path, *, allow_overlap_passed: bool) -> AdmissionDecision:
-    return check_admission(
-        resumed_context(host, allow_overlap_passed=allow_overlap_passed), other_pull_request(OVERLAP_DIFF), no_worktrees
-    )
+def decide_after_a_resume(host: Path, *, allow_overlap_passed: bool) -> AdmissionDecision:
+    resumed = resumed_context(host, allow_overlap_passed=allow_overlap_passed)
+    overlapping = FakeGh([OTHER_PULL_REQUEST], {7: OVERLAP_DIFF})
+    return check_admission(resumed, overlapping, no_worktrees)
 
 
 @pytest.fixture
@@ -65,17 +61,17 @@ def own_plan_host(flow_repos, tmp_path, tmp_path_factory, _flow_repos_template) 
 
 
 def test_a_resume_without_the_flag_is_refused_where_the_stored_override_would_have_admitted(own_plan_host: Path):
-    decision = decision_after_a_resume_of(own_plan_host, allow_overlap_passed=False)
+    decision = decide_after_a_resume(own_plan_host, allow_overlap_passed=False)
     assert not decision.admitted and not decision.overridden
     message = format_refusal(decision)
     assert OTHER_HEAD in message and "src/app.py" in message
 
-    kept = decision_after_a_resume_of(own_plan_host, allow_overlap_passed=True)
+    kept = decide_after_a_resume(own_plan_host, allow_overlap_passed=True)
     assert kept.admitted and kept.overridden
 
 
 def test_the_same_resume_with_the_flag_passed_again_is_admitted_as_an_override(own_plan_host: Path):
-    decision = decision_after_a_resume_of(own_plan_host, allow_overlap_passed=True)
+    decision = decide_after_a_resume(own_plan_host, allow_overlap_passed=True)
     assert decision.admitted and decision.overridden
 
 

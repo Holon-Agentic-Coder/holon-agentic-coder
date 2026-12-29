@@ -11,8 +11,9 @@ from sandbox_executor.flow.review import ensemble, local_tests, loop_finalize
 from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.review_target import DiffVerdict
 
-from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewer
-from tests.test_review_ci_wait import EXEC_TARGET, CallRecorder, FakeTime, _context, _github
+from tests.flow.github.fake_github import FakeGitHub
+from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewers
+from tests.test_review_ci_wait import CLEAN_MERGE, EXEC_TARGET, CallRecorder, FakeTime, _context
 
 SPEND_LIMIT = "the reviewer exited with code 1 (quota: You've hit your monthly spend limit.)"
 NAMED_RESET = "the reviewer exited with code 1 (quota (resets 2026-12-09T18:00Z): You've hit your usage limit.)"
@@ -42,13 +43,9 @@ def _run_one_iteration(tmp_path, monkeypatch, reviewers, fake: FakeTime):
         run_ensemble_fn=FakeEnsemble(reviewers),
         clock=fake.clock,
         sleep=fake.sleep,
-        github=_github(PENDING_CI, PENDING_CI, PENDING_CI, head_sha="stage3-head"),
+        github=FakeGitHub(probes=[PENDING_CI, PENDING_CI, PENDING_CI], merge=CLEAN_MERGE, head_sha="stage3-head"),
     )
     return ctx, result
-
-
-def _logged_quota_line(ctx) -> bool:
-    return any(line.endswith(QUOTA_LOG_LINE) for line in ctx.logs)
 
 
 @pytest.mark.parametrize("reason", [SPEND_LIMIT, NAMED_RESET])
@@ -61,36 +58,36 @@ def test_every_reviewer_on_quota_ends_iteration_without_ci_wait_or_tests(tmp_pat
     monkeypatch.setattr(local_tests, "run_measurement", _refuse_measurement)
     fake = FakeTime()
 
-    ctx, result = _run_one_iteration(tmp_path, monkeypatch, [failed_reviewer(i, reason) for i in (1, 2, 3)], fake)
+    ctx, result = _run_one_iteration(tmp_path, monkeypatch, failed_reviewers(1, 2, 3, reason=reason), fake)
 
     assert result["consensus"]["approved"] is False
     assert result["ensemble_verdict"] == "FAILED"
     assert result.get("error") is None
     assert fake.sleeps == []
     assert fake.now <= 60.0
-    assert _logged_quota_line(ctx)
+    assert any(line.endswith(QUOTA_LOG_LINE) for line in ctx.logs)
 
 
 def test_one_approved_reviewer_keeps_ci_and_test_evidence_path(tmp_path, monkeypatch):
     measurement = CallRecorder(default=TestMeasurement(None, None, None, None, 127, "not run", ""))
     monkeypatch.setattr(local_tests, "run_measurement", measurement)
-    reviewers = [failed_reviewer(1, SPEND_LIMIT), failed_reviewer(2, SPEND_LIMIT), clean_reviewer(3)]
+    reviewers = [*failed_reviewers(1, 2, reason=SPEND_LIMIT), clean_reviewer(3)]
 
     ctx, _result = _run_one_iteration(tmp_path, monkeypatch, reviewers, FakeTime())
 
     assert measurement.call_count >= 1
-    assert not _logged_quota_line(ctx)
+    assert not any(line.endswith(QUOTA_LOG_LINE) for line in ctx.logs)
 
 
 def test_non_quota_failure_is_not_treated_as_all_quota(tmp_path, monkeypatch):
     measurement = CallRecorder(default=TestMeasurement(None, None, None, None, 127, "not run", ""))
     monkeypatch.setattr(local_tests, "run_measurement", measurement)
-    reviewers = [failed_reviewer(1, SPEND_LIMIT), failed_reviewer(2, SPEND_LIMIT), failed_reviewer(3)]
+    reviewers = [*failed_reviewers(1, 2, reason=SPEND_LIMIT), *failed_reviewers(3)]
 
     ctx, _result = _run_one_iteration(tmp_path, monkeypatch, reviewers, FakeTime())
 
     assert measurement.call_count >= 1
-    assert not _logged_quota_line(ctx)
+    assert not any(line.endswith(QUOTA_LOG_LINE) for line in ctx.logs)
 
 
 def test_empty_or_shapeless_reviewers_are_not_quota_stopped():

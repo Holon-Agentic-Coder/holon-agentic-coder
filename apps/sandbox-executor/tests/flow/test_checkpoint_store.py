@@ -79,7 +79,7 @@ def test_flow_checkpoint_persistence_with_store(tmp_path: Path) -> None:
     assert saved_path == custom_path
     assert str(custom_path) in store.storage
 
-    loaded_checkpoint = FlowCheckpoint.load(custom_path, store=store)
+    loaded_checkpoint = load_checkpoint(custom_path, store=store)
     assert loaded_checkpoint.intent_slug == "custom-store-test"
     assert loaded_checkpoint.current_stage == FlowStage.PLAN
     assert loaded_checkpoint.completed_stages == ["intent"]

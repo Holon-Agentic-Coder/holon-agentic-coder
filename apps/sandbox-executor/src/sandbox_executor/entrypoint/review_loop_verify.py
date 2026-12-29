@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import logging
+import subprocess
+import time
 from collections.abc import Callable
+from typing import Any
 
 from sandbox_executor.entrypoint.executor.impacted_tests import (
     FULL_SUITE_COMMAND,
     resolve_impacted_tests,
 )
+from sandbox_executor.entrypoint.failure_records import RecordRequest, run_command_with_records
 from sandbox_executor.entrypoint.rejected_attempt import clear_rejected_attempts
 from sandbox_executor.entrypoint.resolver_doc_only import (
     _changed_paths,
@@ -16,18 +21,31 @@ from sandbox_executor.entrypoint.resolver_doc_only import (
     _register_untracked,
     _repo_wide_scan_tests,
 )
-from sandbox_executor.entrypoint.resolver_test_failure import resolver_test_verdict
+from sandbox_executor.entrypoint.resolver_test_failure import FirstRun, resolver_test_verdict
 from sandbox_executor.entrypoint.review_failure_detail import clear_full_output, with_short_summary
 from sandbox_executor.entrypoint.review_loop_commit import (
     _RESOLVER_PATHSPEC,
     RunCmd,
     _bounded_error_context,
 )
-from sandbox_executor.entrypoint.review_loop_prompt import targeted_impacted_command
 from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
 from sandbox_executor.entrypoint.review_verification import verification_error
+from sandbox_executor.entrypoint.targeted_test_mode import (
+    NO_TARGETED_TESTS_REASON,
+    PYTEST_NO_TESTS_COLLECTED_EXIT,
+    TEST_MODE_FULL,
+    TEST_MODE_TARGETED,
+    ReviewTestRun,
+    select_targeted_tests,
+    targeted_impacted_command,
+)
+from sandbox_executor.entrypoint.test_failure_classify import RerunResult, rerun_result
+from sandbox_executor.entrypoint.test_failure_loop import measure_selection
+from sandbox_executor.entrypoint.test_measurement import checkout_identity, record_finished_run
+from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, frozen_env
 from sandbox_executor.env_resolve import env_value, is_truthy
+from sandbox_executor.last_test_run import KIND_RESOLVER_PRE_PUSH, suite_run_kind
 from sandbox_executor.test_slots import full_suite_slot
 
 logger = logging.getLogger("holon.entrypoint.review_loop")
@@ -40,8 +58,22 @@ class VerifyCallbacks:
     run_markdown_gate: Callable[..., MarkdownGateOutcome]
 
 
+@dataclasses.dataclass(frozen=True)
+class _PrePushTests:
+    command: tuple[str, ...]
+    env: dict[str, str]
+    mode: str = TEST_MODE_FULL
+    rerun: dict[str, Any] = dataclasses.field(default_factory=dict)
+    empty_run_passes: bool = False
+
+    @property
+    def selected_tests(self) -> tuple[str, ...] | None:
+        # why: every other command names its test files as arguments, and no option can match a test name.
+        return None if self.command == FULL_SUITE_COMMAND else self.command
+
+
 def _verify_before_push(
-    repo_dir: str, iteration: int | None = None, *, callbacks: VerifyCallbacks
+    repo_dir: str, iteration: int | None = None, *, callbacks: VerifyCallbacks, test_run: ReviewTestRun | None = None
 ) -> tuple[bool, bool, str | None]:
     try:
         lock_problem = callbacks.check_lockfile(repo_dir)
@@ -59,7 +91,7 @@ def _verify_before_push(
         return False, False, f"Resolver pre-push markdown formatting failed: {_bounded_error_context(markdown.error)}"
     if markdown.formatted:
         logger.info("Resolver formatted Markdown files: %s", ", ".join(markdown.formatted))
-    return _verify_tests(repo_dir, iteration, callbacks=callbacks)
+    return _verify_tests(repo_dir, iteration, callbacks=callbacks, test_run=test_run)
 
 
 def _remote_covers_pushed_head(remote_ci_enabled: bool | None) -> bool:
@@ -87,14 +119,90 @@ def _slot_for(repo_dir: str, test_command: tuple[str, ...]) -> contextlib.Abstra
     return full_suite_slot(repo_dir) if test_command == FULL_SUITE_COMMAND else contextlib.nullcontext()
 
 
+def _targeted_not_measured(tests: ReviewTestRun, seconds: float = 0.0) -> tuple[bool, bool, str | None]:
+    # why: an empty targeted selection is recorded as not measured and never widens to the full suite.
+    logger.info("Resolver pre-push: %s; every test is left to merge-request CI.", NO_TARGETED_TESTS_REASON)
+    tests.record_not_measured(seconds)
+    return True, True, None
+
+
+def _record_pre_push_run(repo_dir: str, planned: _PrePushTests, request: RecordRequest, run: RerunResult) -> None:
+    part_of_the_selection = bool(request.only or request.left_out)
+    measured_nothing = run.exit_code == PYTEST_NO_TESTS_COLLECTED_EXIT
+    # why: a pass that left tests out did not run every test of the selection, so it must not clear their names.
+    if (measured_nothing and (planned.empty_run_passes or part_of_the_selection)) or (run.passed and request.left_out):
+        return
+    selected = request.only or planned.selected_tests
+    record_finished_run(checkout_identity(repo_dir), run.passed, run.output, selected, run.records)
+
+
+def _run_recorded(
+    repo_dir: str, run_cmd: RunCmd, planned: _PrePushTests, request: RecordRequest
+) -> tuple[subprocess.CompletedProcess[str], RerunResult]:
+    with _slot_for(repo_dir, planned.command):
+        started = time.monotonic()
+        result, records = run_command_with_records(
+            lambda env: run_cmd(list(planned.command), cwd=repo_dir, env=env, check=False), planned.env, request
+        )
+        run = rerun_result(result, time.monotonic() - started, repo_dir, records)
+    _record_pre_push_run(repo_dir, planned, request, run)
+    return result, run
+
+
+@suite_run_kind(KIND_RESOLVER_PRE_PUSH)
+def _run_pre_push_tests(
+    repo_dir: str, iteration: int | None, run_cmd: RunCmd, planned: _PrePushTests, tests: ReviewTestRun
+) -> tuple[bool, bool, str | None]:
+    test_res, first = _run_recorded(repo_dir, run_cmd, planned, RecordRequest())
+    if planned.empty_run_passes and test_res.returncode == PYTEST_NO_TESTS_COLLECTED_EXIT:
+        return _targeted_not_measured(tests, first.seconds or 0.0)
+    first_run = FirstRun(first, lambda request: _run_recorded(repo_dir, run_cmd, planned, request)[1], planned.mode)
+    verdict = None if first.passed else resolver_test_verdict(repo_dir, test_res, first_run, **planned.rerun)
+    tests.record(planned.mode, first.seconds)
+    if verdict is not None:
+        RESOLVER_PRE_PUSH_RUNS.extend(verdict.test_runs)
+    if verdict is not None and not verdict.cleared:
+        error = verification_error("test", test_res, _bounded_error_context, workspace=repo_dir, iteration=iteration)
+        return True, False, f"{error}\n{verdict.note}" if verdict.note else error
+    if verdict is not None:
+        logger.info("Resolver pre-push test failure cleared: %s", verdict.note)
+        record_finished_run(checkout_identity(repo_dir), True, "", planned.selected_tests)
+    clear_full_output(repo_dir, "test")
+    clear_rejected_attempts(repo_dir)
+    return True, True, None
+
+
+def _verify_targeted_tests(
+    repo_dir: str, iteration: int | None, run_cmd: RunCmd, tests: ReviewTestRun
+) -> tuple[bool, bool, str | None]:
+    targeted = (list(_changed_worktree_paths(repo_dir, run_cmd)), list(tests.named_paths))
+    files = select_targeted_tests(repo_dir, *targeted)
+    if not files:
+        return _targeted_not_measured(tests)
+    logger.info("Resolver pre-push: running %d targeted test file(s); every test is left to CI.", len(files))
+    planned = _PrePushTests(
+        targeted_impacted_command(files),
+        with_short_summary(frozen_env(cwd=repo_dir)),
+        TEST_MODE_TARGETED,
+        # why: a flaky-suspect re-run repeats the same targeted selection, never the full suite.
+        {"run_selection": functools.partial(measure_selection, repo_dir, targeted=targeted)},
+        empty_run_passes=True,
+    )
+    return _run_pre_push_tests(repo_dir, iteration, run_cmd, planned, tests)
+
+
 def _verify_tests(
     repo_dir: str,
     iteration: int | None,
     *,
     callbacks: VerifyCallbacks,
     remote_ci_enabled: bool | None = None,
+    test_run: ReviewTestRun | None = None,
 ) -> tuple[bool, bool, str | None]:
     run_cmd = callbacks.run_cmd
+    tests = test_run or ReviewTestRun()
+    if tests.targeted:
+        return _verify_targeted_tests(repo_dir, iteration, run_cmd, tests)
     documentation = _documentation_only_change(repo_dir, run_cmd, _RESOLVER_PATHSPEC)
     test_env = with_short_summary(frozen_env(cwd=repo_dir))
     if documentation:
@@ -108,19 +216,13 @@ def _verify_tests(
         if register_error:
             detail = _bounded_error_context(register_error)
             return True, False, f"Resolver pre-push could not register new files: {detail}"
-        scan_res = run_cmd(["uv", "run", "pytest", "-q", *scans], cwd=repo_dir, env=test_env, check=False)
-        if scan_res.returncode != 0:
-            return True, False, verification_error("test", scan_res, _bounded_error_context)
-        return True, True, None
-    test_command = _pre_push_test_command(repo_dir, run_cmd, remote_ci_enabled)
-    with _slot_for(repo_dir, test_command):
-        test_res = run_cmd(list(test_command), cwd=repo_dir, env=test_env, check=False)
-    verdict = resolver_test_verdict(repo_dir, test_res) if test_res.returncode != 0 else None
-    if verdict is not None and not verdict.cleared:
-        error = verification_error("test", test_res, _bounded_error_context, workspace=repo_dir, iteration=iteration)
-        return True, False, f"{error}\n{verdict.note}" if verdict.note else error
-    if verdict is not None:
-        logger.info("Resolver pre-push test failure cleared: %s", verdict.note)
-    clear_full_output(repo_dir, "test")
-    clear_rejected_attempts(repo_dir)
-    return True, True, None
+        planned = _PrePushTests(
+            ("uv", "run", "pytest", "-q", *scans),
+            test_env,
+            TEST_MODE_TARGETED,
+            # why: the scan runs a chosen set of test files, never the whole suite.
+            {"run_selection": functools.partial(measure_selection, repo_dir, targeted=([], scans))},
+        )
+        return _run_pre_push_tests(repo_dir, iteration, run_cmd, planned, tests)
+    planned = _PrePushTests(_pre_push_test_command(repo_dir, run_cmd, remote_ci_enabled), test_env)
+    return _run_pre_push_tests(repo_dir, iteration, run_cmd, planned, tests)

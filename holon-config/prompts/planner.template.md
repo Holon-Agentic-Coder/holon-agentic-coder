@@ -144,6 +144,13 @@ You will be eliminated from the selection process if you:
   - When the intent asks for a stated outcome (a cause, a seed, a measurement), the pull request description states it.
   - Run lint and the tests of the touched area before ending the turn.
 
+## Event Hub (read-only)
+
+Cached GitHub state is available read-only inside this container through `holon events pr <N> --json`,
+`holon events wait <N> --until ci-settled`, `holon events stream <N>`, `holon events open-prs` and
+`holon events health`. These commands cannot open or close subscriptions. When no hub runs they report a connection
+error; carry on without them.
+
 The plan format is as below.
 
 ```markdown

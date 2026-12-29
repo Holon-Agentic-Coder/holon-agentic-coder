@@ -5,7 +5,7 @@ import subprocess
 import pytest
 from sandbox_executor.review_report import FindingDisposition
 
-from tests.test_review_loop import _isolate_git_global_config, _real_git, _seed_local_remote
+from tests.test_review_loop import _real_git, _seed_local_remote
 
 BUDGET_CONFIG = "holon-config/hygiene/module_budgets.json"
 BUDGET_FINDING = FindingDisposition(
@@ -14,7 +14,7 @@ BUDGET_FINDING = FindingDisposition(
 
 
 def _seed_with_budget_config(tmp_path, monkeypatch):
-    _isolate_git_global_config(monkeypatch, tmp_path)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     _remote, seed = _seed_local_remote(tmp_path)
     (seed / BUDGET_CONFIG).parent.mkdir(parents=True)
     (seed / BUDGET_CONFIG).write_text('{"default_max_lines": 200}\n', encoding="utf-8")

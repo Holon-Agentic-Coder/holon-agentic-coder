@@ -169,13 +169,13 @@ def test_line_budget_gate_blocks_a_module_over_budget() -> None:
 @pytest.fixture
 def fake_probes(monkeypatch: pytest.MonkeyPatch) -> list[GateProbes]:
     chosen = [_probes()]
-
-    def evaluate_with_fake_probes(
-        intent: Mapping[str, Any], static_report: StaticLaunchReport, repo_root: str, agent: str | None
-    ) -> tuple[LaunchGate, ...]:
-        return evaluate_launch_gates(intent, static_report, repo_root, agent, chosen[0])
-
-    monkeypatch.setattr(launch_check, "evaluate_launch_gates", evaluate_with_fake_probes)
+    monkeypatch.setattr(
+        launch_check,
+        "evaluate_launch_gates",
+        lambda intent, static_report, repo_root, agent: evaluate_launch_gates(
+            intent, static_report, repo_root, agent, chosen[0]
+        ),
+    )
     return chosen
 
 

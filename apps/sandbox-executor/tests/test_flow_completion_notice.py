@@ -140,7 +140,7 @@ def test_role_container_environment_withholds_the_ntfy_variables(
     monkeypatch.setenv(ENV_NTFY_TOPIC_FILE, str(path))
     monkeypatch.setenv(ENV_NTFY_SERVER, _SERVER)
     monkeypatch.setenv("HOLON_AGENT_LOG_BYTES", "4096")
-    monkeypatch.setattr(container_env.mounts, "find_github_token", lambda: None)
+    monkeypatch.setattr(container_env.mounts, "resolve_github_token", lambda: (None, "none"))
 
     forwarded = container_env.forwarded_env("executor", "antigravity-agent", pin_workspace=False)
 

@@ -1,4 +1,5 @@
 import logging
+from functools import partial
 
 import pytest
 from sandbox_executor.cli.preflight import preflight_gate
@@ -31,6 +32,7 @@ class _FakeTime:
     def __init__(self) -> None:
         self.now = 1000.0
         self.sleeps: list[float] = []
+        self.gate = partial(preflight_gate, "claude-agent", "m", sleep=self.sleep, clock=self.clock)
 
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
@@ -69,14 +71,10 @@ def stub_probe(monkeypatch: pytest.MonkeyPatch):
     return _install
 
 
-def _gate(fake: _FakeTime, skip: bool = False) -> PreflightResult | None:
-    return preflight_gate("claude-agent", "m", skip, sleep=fake.sleep, clock=fake.clock)
-
-
 def test_ok_first_probe_returns_unchanged_without_sleep(fake_time, stub_probe):
     ok = _result(PreflightStatus.OK, output="OK", exit_code=0)
     probe = stub_probe(ok)
-    assert _gate(fake_time) is ok
+    assert fake_time.gate() is ok
     assert probe.call_count == 1
     assert fake_time.sleeps == []
 
@@ -86,7 +84,7 @@ def test_connectivity_then_ok_waits_30_then_60_and_logs_each_wait(fake_time, stu
     results = [_result(output="getaddrinfo ENOTFOUND api.anthropic.com"), _result(output="EAI_AGAIN"), ok]
     probe = stub_probe(results)
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.preflight_outage"):
-        assert _gate(fake_time) is ok
+        assert fake_time.gate() is ok
     assert fake_time.sleeps == [30, 60]
     assert probe.call_count == 3
     messages = [r.getMessage() for r in caplog.records if r.name == "sandbox_executor.preflight_outage"]
@@ -99,7 +97,7 @@ def test_connectivity_then_ok_waits_30_then_60_and_logs_each_wait(fake_time, stu
 def test_persistent_outage_gives_up_after_60_minutes(fake_time, stub_probe, capsys):
     down = _result(output="Cannot connect to the Docker daemon at unix:///var/run/docker.sock.", exit_code=125)
     probe = stub_probe(down)
-    assert _gate(fake_time) is down
+    assert fake_time.gate() is down
     sleeps = fake_time.sleeps
     assert sum(sleeps) == 3600
     assert max(sleeps) <= 300
@@ -126,7 +124,7 @@ def test_persistent_outage_gives_up_after_60_minutes(fake_time, stub_probe, caps
 )
 def test_non_connectivity_failure_returns_on_first_probe(fake_time, stub_probe, capsys, result):
     probe = stub_probe(result)
-    assert _gate(fake_time) is result
+    assert fake_time.gate() is result
     assert probe.call_count == 1
     assert fake_time.sleeps == []
     assert "Connectivity outage lasted" not in capsys.readouterr().err
@@ -180,7 +178,7 @@ def test_skip_bypasses_probe_and_wait(fake_time, stub_probe, monkeypatch, bypass
     if bypass == "env":
         monkeypatch.setenv("HOLON_SKIP_PREFLIGHT", "1")
     probe = stub_probe()
-    assert _gate(fake_time, skip=bypass == "flag") is None
+    assert fake_time.gate(skip=bypass == "flag") is None
     assert probe.call_count == 0
     assert fake_time.sleeps == []
 
@@ -191,7 +189,7 @@ def test_preflight_gate_records_cooldown_and_short_circuits_next_call(
     monkeypatch.setenv("HOME", str(tmp_path))
     exhausted = _result(PreflightStatus.QUOTA_EXHAUSTED, output="Organization spend limit reached")
     first_probe = stub_probe(exhausted)
-    first = _gate(fake_time)
+    first = fake_time.gate()
     assert first is exhausted
     assert first_probe.call_count == 1
     assert fake_time.sleeps == []
@@ -199,7 +197,7 @@ def test_preflight_gate_records_cooldown_and_short_circuits_next_call(
     capsys.readouterr()
 
     second_probe = stub_probe()
-    second = _gate(fake_time)
+    second = fake_time.gate()
     assert second is not None
     assert second.status is PreflightStatus.QUOTA_EXHAUSTED
     assert second.hint.startswith(COOLDOWN_HINT_PREFIX)

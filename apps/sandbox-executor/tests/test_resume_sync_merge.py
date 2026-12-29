@@ -13,11 +13,11 @@ from tests.test_resume_tip import (
     NEW_EXEC,
     PLAN,
     PREFIX,
+    RECORDED_HEAD,
     _build_resume_repos,
     commit_file,
     git,
     move_main,
-    recorded_head,
     resume,
 )
 
@@ -45,12 +45,8 @@ def merge_main_into_plan(repo: Path, subject_prefix: str, *, extra: str | None =
     return git(repo, "rev-parse", f"refs/remotes/origin/{PLAN}")
 
 
-def plan_tip_subject(repo: Path) -> str:
-    return git(repo, "log", "-1", "--format=%s", f"refs/remotes/origin/{PLAN}")
-
-
 def assert_resumed_onto_plan_tip(repo: Path, plan_tip: str) -> None:
-    assert resume(repo) == recorded_head(repo)
+    assert resume(repo) == git(repo, "rev-parse", RECORDED_HEAD)
     git(repo, "merge-base", "--is-ancestor", plan_tip, NEW_EXEC)
     assert "PARTIAL = 2" in (repo / "src/app.py").read_text(encoding="utf-8")
     assert (repo / "docs/main.md").exists()
@@ -59,7 +55,7 @@ def assert_resumed_onto_plan_tip(repo: Path, plan_tip: str) -> None:
 def test_partial_work_forked_before_a_clean_sync_merge_resumes(host: Path) -> None:
     move_main(host)
     plan_tip = merge_main_into_plan(host, SYNC_MERGE_PREFIX)
-    assert plan_tip_subject(host).startswith(SYNC_MERGE_PREFIX)
+    assert git(host, "log", "-1", "--format=%s", plan_tip).startswith(SYNC_MERGE_PREFIX)
 
     assert_resumed_onto_plan_tip(host, plan_tip)
 
@@ -75,7 +71,7 @@ def test_a_sync_merge_that_also_edits_code_is_refused(host: Path) -> None:
 def test_a_refresh_merge_lineage_still_resumes(host: Path) -> None:
     move_main(host)
     plan_tip = merge_main_into_plan(host, REFRESH_MERGE_PREFIX)
-    assert plan_tip_subject(host).startswith(REFRESH_MERGE_PREFIX)
+    assert git(host, "log", "-1", "--format=%s", plan_tip).startswith(REFRESH_MERGE_PREFIX)
 
     assert_resumed_onto_plan_tip(host, plan_tip)
 

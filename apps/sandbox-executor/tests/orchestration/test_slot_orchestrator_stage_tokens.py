@@ -11,7 +11,8 @@ from sandbox_executor.orchestration.card_moves import COLUMN_READY
 from sandbox_executor.orchestration.flow_exit import flow_state_path
 from sandbox_executor.orchestration.slot_stage_budgets import BUDGETS_FILE, METRICS_FILE, PARK_FILE
 from sandbox_executor.orchestration.stage_metrics import StageMetricsLog
-from tests.orchestration.test_slot_orchestrator_card_moves import CardMoveRig, StubMover, _card
+from tests.orchestration.slot_rigs import RecordingMover
+from tests.orchestration.test_slot_orchestrator_card_moves import CardMoveRig, _card
 from tests.orchestration.test_slot_orchestrator_stage_budgets import _notify_ids, _payload_entry_ids
 
 _SLUG = "stage-tokens"
@@ -50,7 +51,7 @@ def _rows_of(path: Path, **match: object) -> list[dict[str, object]]:
 def test_a_card_over_its_execute_token_limit_is_parked_and_reported_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mover = StubMover()
+    mover = RecordingMover()
     orchestrator = CardMoveRig([_card("card-1")], mover=mover).start(tmp_path)
     orchestrator.run_pass()
     _write_execute_limit(tmp_path)

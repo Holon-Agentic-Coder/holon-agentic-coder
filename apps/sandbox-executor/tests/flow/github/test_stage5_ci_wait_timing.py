@@ -68,20 +68,18 @@ class FakeCi:
     def sleep(self, seconds: float) -> None:
         self.now += seconds
 
-    def policy(self, lookup: FakeTimingLookup | None) -> CiWaitPolicy:
-        return CiWaitPolicy(600.0, clock=lambda: self.now, sleep=self.sleep, check_timing=lookup)
-
-
-def _context(tmp_path: Path) -> FlowContext:
-    return FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent="a", model="m")
-
 
 def _settled_merged_head(tmp_path: Path, lookup: FakeTimingLookup | None) -> dict[str, Any]:
     ci = FakeCi([PENDING_HEAD_CHECK], [PASSED_HEAD_CHECK])
     seams = MergedHeadSeams(
-        policy=ci.policy(lookup), probe=ci.next_poll, rerun_dispatcher=lambda _run_id: True, registration_timeout=0.0
+        policy=CiWaitPolicy(600.0, clock=lambda: ci.now, sleep=ci.sleep, check_timing=lookup),
+        probe=ci.next_poll,
+        rerun_dispatcher=lambda _run_id: True,
+        registration_timeout=0.0,
     )
-    return gate_merged_head_ci(_context(tmp_path), str(tmp_path), MERGED, seams)
+    return gate_merged_head_ci(
+        FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent="a", model="m"), str(tmp_path), MERGED, seams
+    )
 
 
 def test_settled_merged_head_line_names_check_that_queued_longer_than_it_ran(tmp_path: Path) -> None:
@@ -128,17 +126,16 @@ def test_merged_head_default_policy_reads_timing_only_with_the_real_probe(monkey
     assert injected_probe_policy.check_timing is None
 
 
-def _final_head_check(tmp_path: Path, seams: FinalHeadSeams) -> _FinalHeadCheck:
-    return _FinalHeadCheck(_context(tmp_path), str(tmp_path), BRANCH, seams, FakeGitHub())
-
-
 def test_final_head_default_policy_reads_timing_only_with_the_real_probe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv(ENV_REVIEW_CI_WAIT, raising=False)
 
-    real_probe_policy = ci_final_head._default_policy(_final_head_check(tmp_path, FinalHeadSeams()))
-    injected_probe_policy = ci_final_head._default_policy(_final_head_check(tmp_path, FinalHeadSeams(probe=lambda: {})))
+    context = FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent="a", model="m")
+    real_probe_policy, injected_probe_policy = (
+        ci_final_head._default_policy(_FinalHeadCheck(context, str(tmp_path), BRANCH, seams, FakeGitHub()))
+        for seams in (FinalHeadSeams(), FinalHeadSeams(probe=lambda: {}))
+    )
 
     assert real_probe_policy.check_timing is not None
     assert injected_probe_policy.check_timing is None
@@ -160,12 +157,12 @@ def _pr_checks_status(bucket: str) -> dict[str, Any]:
 def test_settled_final_head_wait_line_names_the_slowest_check(tmp_path: Path) -> None:
     ci = FakeCi(_pr_checks_status("pending"), _pr_checks_status("pass"))
     seams = FinalHeadSeams(
-        policy=ci.policy(FakeTimingLookup(RUN_VIEW)),
+        policy=CiWaitPolicy(600.0, clock=lambda: ci.now, sleep=ci.sleep, check_timing=FakeTimingLookup(RUN_VIEW)),
         probe=ci.next_poll,
         registration_timeout=0,
         pushed_head=lambda: None,
     )
-    context = _context(tmp_path)
+    context = FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent="a", model="m")
 
     record = check_final_head_ci(context, str(tmp_path), BRANCH, seams)
 

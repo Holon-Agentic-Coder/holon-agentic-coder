@@ -235,14 +235,13 @@ def test_halted_result_bypasses_step_down_and_quota_park(tmp_path: Path, monkeyp
         lambda args, cwd=None, check=False, **_kwargs: subprocess.CompletedProcess(args, 0, _DISCARD_RECORD, ""),
     )
     context = _flow_context(tmp_path)
-    stage = ExecuteStage(context)
     halted = empty_diff_failure(context, START_TIME, EXEC_BRANCH, None, _base_payload())
-    stage.steps = lambda: (lambda: halted,)
+    monkeypatch.setattr(ExecuteStage, "steps", lambda _self: (lambda: halted,))
     forbidden: list[str] = []
     monkeypatch.setattr(execute_module, "execution_step_down", lambda *_a, **_k: forbidden.append("step_down"))
     monkeypatch.setattr(execute_module, "park_execution", lambda *_a, **_k: forbidden.append("park"))
 
-    result = stage.run()
+    result = execute_module.run_execute_stage(context)
 
     assert result.status is StageStatus.HALTED_NEEDS_RECUT
     assert forbidden == []

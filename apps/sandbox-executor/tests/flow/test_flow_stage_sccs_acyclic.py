@@ -18,6 +18,8 @@ from sandbox_executor.flow.stages import (
     review,
 )
 
+from tests.flow.decomposition_fakes import UNSYNCED_GATE
+
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "sandbox_executor"
 
 REVIEW_CALIBRATE_MODULES = {
@@ -168,6 +170,7 @@ def test_run_children_and_resume_children_use_injected_runner(tmp_path: Path, mo
     monkeypatch.setattr(children, "reconcile_with_origin", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(children, "_fetch_refspecs_error", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(children, "save_checkpoint", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(children, "_sync_and_retest_child", lambda *_args: UNSYNCED_GATE)
     monkeypatch.setattr(
         children,
         "merge_child_pr",

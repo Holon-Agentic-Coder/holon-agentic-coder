@@ -10,9 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 try:
-    from scripts.self_explaining_comments import ENCODING_DECLARATION, MACHINE_DIRECTIVE, comment_body
+    from scripts.self_explaining_comments import COMMENT_DELIMITERS, ENCODING_DECLARATION, MACHINE_DIRECTIVE
 except ImportError:
-    from self_explaining_comments import ENCODING_DECLARATION, MACHINE_DIRECTIVE, comment_body
+    from self_explaining_comments import COMMENT_DELIMITERS, ENCODING_DECLARATION, MACHINE_DIRECTIVE
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 EXCLUDED_ROOTS = frozenset({"plans", "executions", "holon-knowledge"})
@@ -112,14 +112,14 @@ def extract_hash_comment(line: str) -> str | None:
     raw_comment = line[start:].strip()
     if raw_comment.startswith("#!") or ENCODING_DECLARATION.search(raw_comment):
         return None
-    body = comment_body(raw_comment)
+    body = COMMENT_DELIMITERS.sub("", raw_comment).strip()
     if not body or MACHINE_DIRECTIVE.match(body) is not None:
         return None
     return raw_comment
 
 
 def has_reason_indicator(comment: str) -> bool:
-    return REASON_INDICATOR_PATTERN.search(comment_body(comment)) is not None
+    return REASON_INDICATOR_PATTERN.search(COMMENT_DELIMITERS.sub("", comment).strip()) is not None
 
 
 def strip_diff_prefix(raw_path: str, prefix: str) -> str:
@@ -154,7 +154,7 @@ def process_hunk_line(hunk: HunkState, line: str) -> None:
         return
     if line.startswith("+"):
         comment = extract_hash_comment(line[1:])
-        if comment is not None and comment_body(comment).lower().startswith("why:"):
+        if comment is not None and COMMENT_DELIMITERS.sub("", comment).strip().lower().startswith("why:"):
             hunk.added_why_count += 1
         return
     hunk.old_line += 1

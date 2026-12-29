@@ -3,12 +3,14 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import os
+import subprocess
 from datetime import UTC, datetime
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.git import run_git
-from sandbox_executor.ledger.fragments import is_ledger_commit_path
+from sandbox_executor.git_object_retry import is_unreadable_object_text
+from sandbox_executor.ledger.fragments import select_ledger_commit_paths
 
 _PARTIAL_DIR_NAME = "holon-resolver-partial"
 
@@ -24,18 +26,28 @@ class _SavedPartialEdits:
     new: list[str]
 
 
+def _git_failure_line(res: subprocess.CompletedProcess[str]) -> str:
+    lines = [line.strip() for line in (res.stderr or res.stdout or "").splitlines() if line.strip()]
+    if not lines:
+        return f"exit {res.returncode}"
+    for line in lines:
+        if is_unreadable_object_text(line):
+            return line
+    return lines[-1]
+
+
 def _git_or_raise(args: list[str], repo: str, env: dict[str, str] | None = None) -> str:
     res = run_git(args, cwd=repo, check=False, env=env)
     if res.returncode != 0:
-        detail = (res.stderr or res.stdout or "").strip().splitlines()
-        raise _PartialEditsError(f"git {args[0]} failed: {detail[-1] if detail else f'exit {res.returncode}'}")
+        raise _PartialEditsError(f"git {args[0]} failed: {_git_failure_line(res)}")
     return res.stdout or ""
 
 
 def _uncommitted_resolver_paths(repo: str) -> list[str]:
     status = _git_or_raise(["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"], repo)
-    paths = (record[3:] for record in status.split("\0") if len(record) >= 4)
-    return [path for path in paths if not is_ledger_commit_path(path)]
+    paths = [record[3:] for record in status.split("\0") if len(record) >= 4]
+    ledger_paths = select_ledger_commit_paths(paths)
+    return [path for path in paths if path not in ledger_paths]
 
 
 def _partial_patch_dir(repo: str) -> str:
@@ -125,6 +137,10 @@ def _partial_note(count: int, patch_path: str) -> str:
     return f"partial resolver edits to {count} file(s) saved at {patch_path} (git apply restores them)"
 
 
+def _worktree_edits_note(repo: str, reason: Exception) -> str:
+    return f"could not write partial resolver edits patch ({reason}); edits are still in the worktree at {repo}"
+
+
 def _preserve_partial_resolver_edits(context: FlowContext, iteration: int, outcome: ResolverOutcome) -> ResolverOutcome:
     if not outcome.error:
         return outcome
@@ -134,6 +150,8 @@ def _preserve_partial_resolver_edits(context: FlowContext, iteration: int, outco
         saved = _save_partial_edits(repo, iteration, paths) if paths else None
     except (_PartialEditsError, OSError, UnicodeError) as exc:
         context.log(f"[Review Loop] Could not save partial resolver edits: {exc}; worktree left as it was.")
+        if isinstance(exc, _PartialEditsError) and os.path.exists(os.path.join(repo, ".git")):
+            return dataclasses.replace(outcome, error=f"{_worktree_edits_note(repo, exc)}; {outcome.error}")
         return outcome
     if saved is None:
         return outcome
@@ -143,6 +161,13 @@ def _preserve_partial_resolver_edits(context: FlowContext, iteration: int, outco
         context.log(
             f"[Review Loop] Saved partial resolver edits at {saved.patch_path} "
             f"but could not restore them to HEAD: {exc}."
+        )
+        return dataclasses.replace(
+            outcome,
+            error=(
+                f"{_partial_note(len(paths), saved.patch_path)}; "
+                f"edits are still in the worktree at {repo}; {outcome.error}"
+            ),
         )
     else:
         context.log(

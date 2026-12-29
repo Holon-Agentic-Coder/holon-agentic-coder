@@ -52,9 +52,9 @@ def test_get_pr_200_and_304_etag_caching_preserves_etag_and_payload():
     ]
     client, calls = _make_client(responses)
 
-    first = client.get_pr(42)
-    second = client.get_pr(42)
-    third = client.get_pr(42)
+    first = client.get("pulls/42")
+    second = client.get("pulls/42")
+    third = client.get("pulls/42")
 
     assert first == RestResponse(status=200, data=pr_payload, etag='W/"abc123"', not_modified=False)
     assert second == RestResponse(status=304, data=pr_payload, etag='W/"abc123"', not_modified=True)
@@ -71,8 +71,8 @@ def test_lf_separator_and_lowercase_etag_header_supported():
     ]
     client, calls = _make_client(responses)
 
-    first = client.get_issue(7)
-    second = client.get_issue(7)
+    first = client.get("issues/7")
+    second = client.get("issues/7")
 
     assert first.etag == '"lower-1"'
     assert second.not_modified is True
@@ -80,16 +80,16 @@ def test_lf_separator_and_lowercase_etag_header_supported():
     assert "-H" in calls[1] and 'If-None-Match: "lower-1"' in calls[1]
 
 
-def test_all_six_reader_methods_target_rest_endpoints_with_zero_graphql():
+def test_reads_target_rest_endpoints_of_the_client_repo_with_zero_graphql():
     responses = [subprocess.CompletedProcess([], 0, _http_response(200, {"ok": idx}), "") for idx in range(6)]
     client, calls = _make_client(responses)
 
-    client.get_pr(12)
-    client.list_open_prs(per_page=50)
-    client.get_pr_files(12, per_page=25)
-    client.get_check_runs("deadbeef", per_page=30)
-    client.get_pr_reviews(12, per_page=40)
-    client.get_issue(99)
+    client.get("pulls/12")
+    client.get("pulls?state=open&per_page=50")
+    client.get("pulls/12/files?per_page=25")
+    client.get("commits/deadbeef/check-runs?per_page=30")
+    client.get("pulls/12/reviews?per_page=40")
+    client.get("issues/99")
 
     expected_endpoints = [
         "repos/octo/demo/pulls/12",
@@ -107,7 +107,7 @@ def test_all_six_reader_methods_target_rest_endpoints_with_zero_graphql():
 def test_missing_gh_raises_rest_client_error():
     client, calls = _make_client([], which_gh=None)
     with pytest.raises(RestClientError) as exc_info:
-        client.get_pr(5)
+        client.get("pulls/5")
     assert exc_info.value.endpoint == "repos/octo/demo/pulls/5"
     assert exc_info.value.status is None
     assert "gh CLI not found" in exc_info.value.message
@@ -117,13 +117,13 @@ def test_missing_gh_raises_rest_client_error():
 def test_timeout_and_os_error_raise_rest_client_error():
     client_timeout, _ = _make_client([subprocess.TimeoutExpired(["gh"], 15.0)])
     with pytest.raises(RestClientError) as timeout_exc:
-        client_timeout.get_pr(1)
+        client_timeout.get("pulls/1")
     assert timeout_exc.value.status is None
     assert "timed out" in timeout_exc.value.message
 
     client_os, _ = _make_client([OSError(f"boom {SENTINEL_TOKEN}")])
     with pytest.raises(RestClientError) as os_exc:
-        client_os.get_pr(2)
+        client_os.get("pulls/2")
     assert os_exc.value.status is None
     assert SENTINEL_TOKEN not in os_exc.value.message
 
@@ -138,7 +138,7 @@ def test_nonzero_exit_with_http_error_extracts_status_and_redacts_secrets(
     client, _ = _make_client([subprocess.CompletedProcess([], 1, stdout, stderr)])
 
     with pytest.raises(RestClientError) as exc_info:
-        client.get_pr(10)
+        client.get("pulls/10")
 
     err = exc_info.value
     assert err.endpoint == "repos/octo/demo/pulls/10"
@@ -153,13 +153,13 @@ def test_304_without_cache_and_malformed_json_raise_without_leaking_body(caplog:
     caplog.set_level(logging.DEBUG)
     client_304, _ = _make_client([subprocess.CompletedProcess([], 0, _http_response(304, ""), "")])
     with pytest.raises(RestClientError) as exc_304:
-        client_304.get_pr(3)
+        client_304.get("pulls/3")
     assert exc_304.value.status == 304
 
     bad_body = f"not-json {RAW_BODY_MARKER} {SENTINEL_TOKEN}"
     client_json, _ = _make_client([subprocess.CompletedProcess([], 0, _http_response(200, bad_body), "")])
     with pytest.raises(RestClientError) as exc_json:
-        client_json.get_pr(4)
+        client_json.get("pulls/4")
     assert exc_json.value.status == 200
     for text in (exc_json.value.message, caplog.text):
         assert RAW_BODY_MARKER not in text
@@ -171,7 +171,7 @@ def test_successful_response_never_logs_raw_payload_or_tokens(caplog: pytest.Log
     payload = {"number": 8, "body": f"{RAW_BODY_MARKER} {AUTH_HEADER} {SENTINEL_TOKEN}"}
     client, _ = _make_client([subprocess.CompletedProcess([], 0, _http_response(200, payload, {"ETag": '"e1"'}), "")])
 
-    response = client.get_pr(8)
+    response = client.get("pulls/8")
 
     assert response.data == payload
     assert RAW_BODY_MARKER not in caplog.text
@@ -182,5 +182,5 @@ def test_successful_response_never_logs_raw_payload_or_tokens(caplog: pytest.Log
 def test_nonzero_exit_with_leading_blank_stderr_line_extracts_first_non_empty_line():
     client, _ = _make_client([subprocess.CompletedProcess([], 1, "", "\n\nreal error detail\nignored")])
     with pytest.raises(RestClientError) as exc_info:
-        client.get_pr(11)
+        client.get("pulls/11")
     assert "real error detail" in exc_info.value.message

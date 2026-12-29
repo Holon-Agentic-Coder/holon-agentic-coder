@@ -7,12 +7,14 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import run_review_loop
+from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.flow.review.posting import PostFacts, decide_post
+from sandbox_executor.ledger import read_merged_rows
 
-from tests.flow.github.fake_github import spawn_failure
-from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewer, objecting_reviewer
+from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewers, objecting_reviewer
+from tests.review_flow_repo import LEDGER
 from tests.test_review_dispatch import EXEC_TARGET
-from tests.test_review_loop import _ensemble_ctx, _ledger, _LoopStubs, _rows
+from tests.test_review_loop import _ensemble_ctx, _LoopStubs, _rows
 
 
 def _rejecting_resolver(target, iteration, findings, action_ids, rejected_findings):
@@ -85,8 +87,8 @@ def test_stopping_before_the_cap_without_a_resolver_pass_posts_nothing(tmp_path)
 
 def test_a_post_that_raises_writes_one_failure_row_and_fails_closed(tmp_path):
     stubs = _LoopStubs()
-    stubs.github.review_results = [spawn_failure("gh exploded")]
-    stubs.github.comment_result = spawn_failure("gh exploded")
+    exploded = GhResult(True, 127, "", "gh exploded", error="gh exploded")
+    stubs.github.review_results, stubs.github.comment_result = [exploded], exploded
     res, stubs, _ = _run(tmp_path, FakeEnsemble(), ensemble_size=3, stubs=stubs)
 
     assert len(stubs.posts()) == 1
@@ -113,14 +115,14 @@ def test_skip_post_posts_nothing(tmp_path):
 
 
 def test_no_completed_reviewer_posts_nothing(tmp_path):
-    _, stubs, ctx = _run(tmp_path, FakeEnsemble([failed_reviewer(1)]), max_iterations=1)
+    _, stubs, ctx = _run(tmp_path, FakeEnsemble(failed_reviewers(1)), max_iterations=1)
 
     _not_posted(tmp_path, stubs, ctx, "")
 
 
 @pytest.mark.parametrize("reason", ["reviewer crashed", "reviewer turn timed out", "reviewer stalled"])
 def test_a_failed_reviewer_turn_at_the_cap_posts_nothing(tmp_path, reason):
-    ensemble = FakeEnsemble([clean_reviewer(1), failed_reviewer(2, reason)])
+    ensemble = FakeEnsemble([clean_reviewer(1), *failed_reviewers(2, reason=reason)])
     res, stubs, ctx = _run(tmp_path, ensemble, max_iterations=1, ensemble_size=2)
 
     assert res["ensemble_verdict"] == "FAILED"
@@ -131,7 +133,7 @@ def test_a_failed_reviewer_turn_at_the_cap_posts_nothing(tmp_path, reason):
 
 
 def test_a_resumed_pass_with_a_failed_reviewer_turn_posts_nothing(tmp_path):
-    ensemble = FakeEnsemble([clean_reviewer(1), failed_reviewer(2, "reviewer turn timed out")])
+    ensemble = FakeEnsemble([clean_reviewer(1), *failed_reviewers(2, reason="reviewer turn timed out")])
     _, stubs, ctx = _run(tmp_path, ensemble, max_iterations=1, ensemble_size=2, first_iteration=3)
 
     _not_posted(tmp_path, stubs, ctx, "failed verdict")
@@ -171,7 +173,7 @@ def _init_repo_without_target(path: Path) -> None:
 
 
 def _summary_row(tmp_path: Path) -> dict[str, Any]:
-    (row,) = [r for r in _ledger(tmp_path) if r.get("entry_type") == "summary"]
+    (row,) = [r for r in read_merged_rows(str(tmp_path / LEDGER)) if r.get("entry_type") == "summary"]
     return row
 
 

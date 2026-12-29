@@ -1,0 +1,20 @@
+{
+  "kb_id": "KB-pattern-2b9561cb",
+  "kb_type": "pattern",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "code",
+    "proven"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Proven approach for feature/container-acceptance",
+    "description": "Advisory: historical executions matching this context pattern succeeded consistently. Consider evaluating proven approach: 'Review Loop iteration 1 evaluation for feature/container-acceptance'. Execution counts live in the action index and ledgers.",
+    "action": "Review Loop iteration 1 evaluation for feature/container-acceptance"
+  }
+}

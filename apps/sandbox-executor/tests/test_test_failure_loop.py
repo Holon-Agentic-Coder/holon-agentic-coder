@@ -27,6 +27,8 @@ from sandbox_executor.entrypoint.test_failure_record import STAGE_3, TestFailure
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.knowledge.wisdom import promote_repeated_failure_signatures
 
+from tests.process_helpers import checked_git
+
 ALPHA = "tests/test_a.py::test_alpha"
 BETA = "tests/test_a.py::test_beta"
 LADDER = ("haiku-x", "sonnet-x", "opus-x")
@@ -283,21 +285,17 @@ def test_rerun_command_selects_only_the_failing_ids_without_syncing() -> None:
     assert command[-2:] == [ALPHA, BETA]
 
 
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
-
-
 @pytest.fixture
 def base_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     (repo / "apps" / "demo" / "src").mkdir(parents=True)
     (repo / "apps" / "demo" / "src" / "marker.py").write_text("BASE = True\n")
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "add", ".")
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     (repo / "apps" / "demo" / "src" / "marker.py").write_text("BASE = False\n")
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-am", "change")
+    checked_git(repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-am", "change")
     return repo
 
 
@@ -507,3 +505,43 @@ def test_loop_outcome_exposes_diagnosis_when_diagnosed_and_none_when_passed() ->
     assert outcome.diagnosis is not None
     assert outcome.diagnosis.same_env == same_env
     assert outcome.diagnosis.base == base
+
+
+def _timed(measurement: tuple[TestMeasurement, str], seconds: float) -> tuple[TestMeasurement, str]:
+    return dataclasses.replace(measurement[0], mode="targeted", seconds=seconds), measurement[1]
+
+
+def test_flaky_reruns_and_the_selection_rerun_are_entries_and_the_outcome_keeps_the_first_seconds() -> None:
+    timed_pass = dataclasses.replace(PASS, seconds=2.0)
+    suite, rerun = FakeSuite(_timed(_passing(), 7.0)), FakeRerun(timed_pass, timed_pass, timed_pass)
+
+    outcome = _loop(suite, rerun).run(*_timed(_failing(), 30.0))
+
+    assert outcome.status == "flaky_passed"
+    assert (outcome.measurement.mode, outcome.measurement.seconds, outcome.measurement.rate) == ("targeted", 30.0, 1.0)
+    assert outcome.test_runs == [
+        {"source": "rerun_same_env", "test_mode": "targeted", "test_seconds": 2.0},
+        {"source": "flaky_rerun", "test_mode": "targeted", "test_seconds": 2.0},
+        {"source": "flaky_rerun", "test_mode": "targeted", "test_seconds": 2.0},
+        {"source": "selection_rerun", "test_mode": "targeted", "test_seconds": 7.0},
+    ]
+
+
+def test_an_introduced_failure_reports_each_diagnosis_rerun_as_its_own_entry() -> None:
+    same_env, scrubbed = dataclasses.replace(FAIL, seconds=1.0), dataclasses.replace(FAIL, seconds=2.0)
+    base = dataclasses.replace(PASS, seconds=4.0)
+
+    outcome = _loop(FakeSuite(), FakeRerun(same_env, scrubbed), base=base).run(*_timed(_failing(), 30.0))
+
+    assert outcome.measurement.seconds == 30.0
+    assert [(entry["source"], entry["test_seconds"]) for entry in outcome.test_runs] == [
+        ("rerun_same_env", 1.0),
+        ("rerun_scrubbed_env", 2.0),
+        ("rerun_base_snapshot", 4.0),
+    ]
+
+
+def test_a_rerun_that_was_never_attempted_is_no_entry() -> None:
+    outcome = _loop(FakeSuite(), FakeRerun(FAIL, FAIL), base=NOT_RUN).run(*_failing())
+
+    assert outcome.test_runs == []

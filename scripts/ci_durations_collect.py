@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
+from itertools import pairwise
 from pathlib import Path
 
 from scripts.ci_durations_api import ApiClient, list_jobs, list_runs
@@ -11,7 +12,7 @@ from scripts.ci_timing_gate import BASELINE_BRANCH, FETCH_ERRORS
 PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
 DROPPED_CONCLUSIONS = ("skipped",)
 SAMPLE_FAILURES = 5
-_MATRIX_SUFFIX = re.compile(r"\s*\(([^()]*)\)\s*$")
+MATRIX_SUFFIX = re.compile(r"\s*\(([^()]*)\)\s*$")
 _SHA = re.compile(r"[0-9a-f]{7,64}")
 
 
@@ -44,7 +45,7 @@ class JobDuration:
 
     @property
     def job_key(self) -> str:
-        return job_key(self.job)
+        return MATRIX_SUFFIX.sub("", self.job)
 
     @property
     def series_key(self) -> tuple[str, str, str]:
@@ -70,20 +71,17 @@ def parse_time(text: str) -> datetime:
     return stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
 
 
-def seconds_between(start: str, end: str) -> float:
+def seconds_between_stamps(*stamps: str) -> list[float]:
+    times = [parse_time(stamp) for stamp in stamps]
     # why: clamping at 0 guards against clock skew yielding negative durations
-    return max(0.0, (parse_time(end) - parse_time(start)).total_seconds())
-
-
-def job_key(name: str) -> str:
-    return _MATRIX_SUFFIX.sub("", name)
+    return [max(0.0, (later - earlier).total_seconds()) for earlier, later in pairwise(times)]
 
 
 def runner_os(job: dict[str, object]) -> str:
     labels = job.get("labels") or []
     if isinstance(labels, list) and labels:
         return str(labels[0])
-    suffix = _MATRIX_SUFFIX.search(str(job.get("name", "")))
+    suffix = MATRIX_SUFFIX.search(str(job.get("name", "")))
     if suffix and suffix.group(1).strip():
         return suffix.group(1).split(",")[0].strip()
     return str(job.get("runner_name") or "unknown")
@@ -133,6 +131,7 @@ def normalise_job(client: ApiClient, run: dict[str, object], job: dict[str, obje
     if job.get("conclusion") in DROPPED_CONCLUSIONS or not started or not completed or not job.get("conclusion"):
         return None
     created = str(job.get("created_at") or run.get("created_at") or started)
+    queue_seconds, duration_seconds = seconds_between_stamps(created, str(started), str(completed))
     number = pr_number(run, client.repo)
     return JobDuration(
         workflow=str(run.get("name", "")),
@@ -149,8 +148,8 @@ def normalise_job(client: ApiClient, run: dict[str, object], job: dict[str, obje
         created_at=created,
         started_at=str(started),
         completed_at=str(completed),
-        duration_seconds=seconds_between(str(started), str(completed)),
-        queue_seconds=seconds_between(created, str(started)),
+        duration_seconds=duration_seconds,
+        queue_seconds=queue_seconds,
         conclusion=str(job["conclusion"]),
         **_links(client, run, job, number),
     )

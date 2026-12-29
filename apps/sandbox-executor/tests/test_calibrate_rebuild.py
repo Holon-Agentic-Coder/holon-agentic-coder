@@ -23,12 +23,6 @@ REPORT = ("plans/P-2-y_calibration.md", "chore(calibration): add calibration rep
 
 
 @pytest.fixture(scope="session")
-def sync_repos_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> SimpleNamespace:
-    root, built = shared_template(tmp_path_factory, "calibrate-sync-repos", build_sync_repos)
-    return SimpleNamespace(root=root, repos=built)
-
-
-@pytest.fixture(scope="session")
 def sync_repos_ahead_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> SimpleNamespace:
     root, built = shared_template(tmp_path_factory, "calibrate-sync-repos-ahead", build_sync_repos_ahead)
     return SimpleNamespace(root=root, repos=built.repos, origin_head=built.origin_head)
@@ -43,8 +37,9 @@ def rebuild_stale_template(tmp_path_factory: pytest.TempPathFactory, hermetic_gi
 
 
 @pytest.fixture
-def repos(sync_repos_template: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    return own_copy(sync_repos_template, tmp_path)
+def repos(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str, tmp_path: Path) -> SimpleNamespace:
+    root, built = shared_template(tmp_path_factory, "calibrate-sync-repos", build_sync_repos)
+    return own_copy(SimpleNamespace(root=root, repos=built), tmp_path)
 
 
 @pytest.fixture
@@ -85,13 +80,13 @@ def sync_stage5_ran_template(
 
 @pytest.fixture
 def foreign_notes_failed_template(
-    sync_repos_template: SimpleNamespace,
+    hermetic_git_config: str,
     tmp_path_factory: pytest.TempPathFactory,
     gh_write_guard: list[str],
     network_guard_fixture: list[str],
 ) -> SimpleNamespace:
     def build(root: Path) -> SimpleNamespace:
-        own = own_copy(sync_repos_template, root)
+        own = build_sync_repos(root)
         old = calibrated_on_origin(own, "notes.txt", "add notes")
         push_ahead(own)
         ctx, result = run_stage(own)
@@ -118,10 +113,6 @@ def calibrated_on_origin(repos: SimpleNamespace, path: str, subject: str) -> str
     git(host, "push", "-q", "origin", CALIBRATED)
     git(host, "checkout", "-q", "operator-work")
     return sha
-
-
-def origin_sha(repos: SimpleNamespace, ref: str) -> str:
-    return git(repos.origin, "rev-parse", f"refs/heads/{ref}")
 
 
 def test_own_diverged_calibrated_branch_is_rebuilt_from_the_origin_head(rebuild_stale: SimpleNamespace) -> None:
@@ -162,7 +153,7 @@ def test_foreign_commit_still_stops_and_changes_nothing(
     assert result.status == StageStatus.FAILED
     assert "does not contain the execution head" in result.error and "git branch -D" in result.error
     assert git(own.host, "rev-parse", CALIBRATED) == old
-    assert origin_sha(own, CALIBRATED) == old
+    assert git(own.origin, "rev-parse", f"refs/heads/{CALIBRATED}") == old
     assert result.payload["calibrated_head"] is None
 
 
@@ -186,7 +177,7 @@ def test_skip_push_rebuilds_locally_and_leaves_origin_untouched(rebuild_stale: S
     _, result = run_stage(rebuild_stale, skip_push=True)
     assert result.status == StageStatus.SUCCESS
     git(rebuild_stale.host, "merge-base", "--is-ancestor", head, CALIBRATED)
-    assert origin_sha(rebuild_stale, CALIBRATED) == old
+    assert git(rebuild_stale.origin, "rev-parse", f"refs/heads/{CALIBRATED}") == old
 
 
 def test_origin_only_stale_calibrated_branch_is_replaced_with_a_lease(rebuild_stale: SimpleNamespace) -> None:
@@ -208,8 +199,12 @@ def test_stale_local_with_current_origin_calibrated_follows_origin(rebuild_stale
     _, result = run_stage(rebuild_stale)
     assert result.status == StageStatus.SUCCESS
     git(rebuild_stale.host, "merge-base", "--is-ancestor", ahead, CALIBRATED)
-    assert origin_sha(rebuild_stale, CALIBRATED) == git(rebuild_stale.host, "rev-parse", CALIBRATED)
-    assert origin_sha(rebuild_stale, EXEC) == origin_sha(rebuild_stale, CALIBRATED)
+    assert git(rebuild_stale.origin, "rev-parse", f"refs/heads/{CALIBRATED}") == git(
+        rebuild_stale.host, "rev-parse", CALIBRATED
+    )
+    assert git(rebuild_stale.origin, "rev-parse", f"refs/heads/{EXEC}") == git(
+        rebuild_stale.origin, "rev-parse", f"refs/heads/{CALIBRATED}"
+    )
 
 
 def test_flow_summary_names_the_calibrated_head(

@@ -12,10 +12,7 @@ from tests.leak_assertions import assert_no_leak, make_gh_probe
 
 
 def _runner(stdout: str = "", returncode: int = 0, stderr: str = ""):
-    def run(argv, cwd, timeout):
-        return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr=stderr)
-
-    return run
+    return lambda argv, cwd, timeout: subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr=stderr)
 
 
 def _raising(exc: BaseException):

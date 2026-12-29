@@ -11,6 +11,7 @@ from pathlib import Path
 from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.flow.github import watch_merges
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.orchestration import budget_recheck_trigger
 
 ORDER = 76
 
@@ -18,7 +19,10 @@ ORDER = 76
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     parser = subparsers.add_parser(
         "watch-merges",
-        help="Poll merged pull requests and merge-queue length read-only via gh api graphql.",
+        help=(
+            "Poll merged pull requests and merge-queue length via gh api graphql; unless --no-budget-recheck is given, "
+            "also comment on open flow pull requests that fail the module budget after a lint or hygiene config merge."
+        ),
     )
     parser.add_argument(
         "--repo", default=None, help="Repository as OWNER/NAME (default: derived from the origin remote)."
@@ -41,6 +45,11 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     parser.add_argument("--interval", type=int, default=240, help="Seconds between polls when looping (default: 240).")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
+    parser.add_argument(
+        "--no-budget-recheck",
+        action="store_true",
+        help="Keep the poll read-only; without this flag the command may comment on pull requests.",
+    )
     add_target_worktree_option(parser, default=".", help="Repository worktree used to derive OWNER/NAME and run gh.")
     parser.set_defaults(_run=run)
 
@@ -80,11 +89,46 @@ def _print_poll(outcome: watch_merges.PollOutcome, args: argparse.Namespace) -> 
     print(f"merge queue length: {outcome.state.merge_queue_length}")
 
 
-def _poll_loop(watcher: watch_merges.MergeQueueWatcher, args: argparse.Namespace) -> int:
+def _budget_recheck_trigger(
+    args: argparse.Namespace, adapter: GitHubAdapter, repo: str, state_file: Path
+) -> budget_recheck_trigger.RecheckTrigger | None:
+    if args.no_budget_recheck:
+        return None
+    try:
+        origin_repo = watch_merges.repo_from_remote(args.target_worktree) if args.repo else repo
+    except watch_merges.MergeWatchError as error:
+        print(f"budget re-check disabled: {error}", file=sys.stderr)
+        return None
+    # why: heads are fetched from origin, so commenting on another repository would judge the wrong commits.
+    if origin_repo.casefold() != repo.casefold():
+        print(f"budget re-check disabled: origin is {origin_repo}, the watched repository is {repo}", file=sys.stderr)
+        return None
+    return budget_recheck_trigger.RecheckTrigger(
+        adapter,
+        adapter.repo_dir,
+        origin_repo,
+        args.base,
+        state_file.with_name(state_file.stem + budget_recheck_trigger.STATE_FILE_SUFFIX),
+    )
+
+
+def _report_budget_recheck(trigger: budget_recheck_trigger.RecheckTrigger | None) -> None:
+    if trigger is None:
+        return
+    for line in budget_recheck_trigger.run_budget_recheck(trigger).lines:
+        print(line, file=sys.stderr)
+
+
+def _poll_loop(
+    watcher: watch_merges.MergeQueueWatcher,
+    args: argparse.Namespace,
+    trigger: budget_recheck_trigger.RecheckTrigger | None,
+) -> int:
     try:
         with contextlib.suppress(KeyboardInterrupt):
             while True:
                 _print_poll(watcher.poll_once(), args)
+                _report_budget_recheck(trigger)
                 if args.once:
                     break
                 time.sleep(args.interval)
@@ -105,7 +149,7 @@ def run(args: argparse.Namespace) -> int:
             return _report_status(args, state_file)
         adapter = GitHubAdapter(args.target_worktree or ".")
         watcher = watch_merges.MergeQueueWatcher(adapter, repo, base=args.base, state_file=state_file)
-        return _poll_loop(watcher, args)
+        return _poll_loop(watcher, args, _budget_recheck_trigger(args, adapter, repo, state_file))
     except watch_merges.MergeWatchError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

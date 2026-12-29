@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -86,9 +87,7 @@ def build(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Build:
     def make(
         child_files: dict[str, str] | None, row: dict[str, Any] | None, squash: bool = False, into: Path = tmp_path
     ) -> Path:
-        def build_template(root: Path) -> None:
-            _build_into(root, child_files, row, squash)
-
+        build_template = partial(_build_into, child_files=child_files, row=row, squash=squash)
         name = template_name("combined-base", child_files, row, squash)
         copy_template(shared_template(tmp_path_factory, name, build_template)[0], into)
         return into / "seed"
@@ -100,24 +99,15 @@ def _host(tmp_path: Path) -> Path:
     return tmp_path / "host"
 
 
-def _merge_base(seed: Path) -> str:
-    return _git(seed, "merge-base", "main", EXEC)
-
-
-@pytest.fixture(autouse=True)
-def unmounted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HOLON_TARGET_WORKTREE", raising=False)
-
-
 def test_combined_execution_with_merged_children_passes(build: Build, tmp_path: Path) -> None:
     for squash in (False, True):
         root = tmp_path / f"squash-{squash}"
         seed = build({"src/feature.py": "f = 1\n"}, _integrated_row(), squash=squash, into=root)
-        host = _host(root)
+        host, merge_base = _host(root), _git(seed, "merge-base", "main", EXEC)
         has_diff, detail = _execution_effective_diff(str(host), EXEC, target_branch="main")
         assert has_diff is True, squash
         assert detail == (
-            f"1 changed path(s) against main@{_merge_base(seed)[:12]} (merge base of '{EXEC}' with main) on origin"
+            f"1 changed path(s) against main@{merge_base[:12]} (merge base of '{EXEC}' with main) on origin"
         ), squash
         assert detail.endswith("on origin")
         for branch in (PLAN, EXEC, "main"):
@@ -129,7 +119,7 @@ def test_combined_execution_with_only_bookkeeping_is_refused(build: Build, tmp_p
     has_diff, detail = _execution_effective_diff(str(_host(tmp_path)), EXEC, target_branch="main")
     assert has_diff is False
     assert detail.startswith(f"{EMPTY_PREFIX}main@")
-    assert _merge_base(seed)[:12] in detail
+    assert _git(seed, "merge-base", "main", EXEC)[:12] in detail
     assert EXEC in detail
     assert detail.endswith("(compared on origin)")
 
@@ -166,7 +156,7 @@ def test_mounted_container_without_target_ref_is_unverifiable(
     host = _host(tmp_path)
     _git(host, "fetch", "-q", "origin", f"+refs/heads/{PLAN}:refs/remotes/origin/{PLAN}")
     _git(host, "fetch", "-q", "origin", f"+refs/heads/{EXEC}:refs/remotes/origin/{EXEC}")
-    monkeypatch.setattr("sandbox_executor.flow.git_refs.workspace_mounted", lambda: True)
+    monkeypatch.setattr("sandbox_executor.git_ref_helpers.workspace_mounted", lambda: True)
     has_diff, reason = _execution_effective_diff(str(host), EXEC, target_branch="main")
     assert has_diff is None
     assert reason == "'main' is not fetched from origin; the host must fetch it before dispatch"

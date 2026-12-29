@@ -12,7 +12,7 @@ from sandbox_executor.orchestration.superseded_pr_gh import (
     pull_request_actions,
     read_open_pull_requests,
     read_replacement,
-    run_git,
+    worktree_runner,
 )
 from sandbox_executor.orchestration.superseded_pr_settlement import (
     REPLACEMENT_CLOSED_UNMERGED,
@@ -38,11 +38,13 @@ class ScriptedRunner:
         self.calls: list[list[str]] = []
         self.responses: dict[tuple[str, ...], tuple[int, str, str]] = {}
 
-    def respond(self, prefix: Sequence[str], stdout: str = "", returncode: int = 0, stderr: str = "") -> None:
-        self.responses[tuple(prefix)] = (returncode, stdout, stderr)
+    def respond(self, prefix: Sequence[str], stdout: object = "", returncode: int = 0, stderr: str = "") -> None:
+        text = stdout if isinstance(stdout, str) else json.dumps(stdout)
+        self.responses[tuple(prefix)] = (returncode, text, stderr)
 
-    def respond_json(self, prefix: Sequence[str], payload: object) -> None:
-        self.respond(prefix, json.dumps(payload))
+    def respond_worktrees(self, *worktrees: tuple[str, str]) -> None:
+        entries = [f"worktree {path}\nHEAD abc123\nbranch refs/heads/{branch}\n\n" for path, branch in worktrees]
+        self.respond(["worktree", "list"], "".join(entries))
 
     def __call__(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         argv = list(args)
@@ -55,13 +57,9 @@ class ScriptedRunner:
         return [call for call in self.calls if tuple(call[: len(prefix)]) == prefix]
 
 
-def porcelain(*worktrees: tuple[str, str]) -> str:
-    return "".join(f"worktree {path}\nHEAD abc123\nbranch refs/heads/{branch}\n\n" for path, branch in worktrees)
-
-
 def test_open_pull_requests_map_to_headed_pull_requests() -> None:
     gh = ScriptedRunner()
-    gh.respond_json(
+    gh.respond(
         ["pr", "list"],
         [
             {
@@ -124,7 +122,7 @@ def test_open_pull_requests_are_none_on_invalid_json() -> None:
 )
 def test_replacement_states_map_to_settlement_states(gh_state: str, state: str) -> None:
     gh = ScriptedRunner()
-    gh.respond_json(["pr", "view", "9"], {"state": gh_state, "url": "https://x/pull/9", "mergeCommit": {"oid": "f00"}})
+    gh.respond(["pr", "view", "9"], {"state": gh_state, "url": "https://x/pull/9", "mergeCommit": {"oid": "f00"}})
     assert read_replacement(gh, 9) == ReplacementSnapshot(state=state, url="https://x/pull/9", merge_commit="f00")
     assert gh.calls == [["pr", "view", "9", "--json", "state,url,mergeCommit,comments"]]
 
@@ -132,7 +130,7 @@ def test_replacement_states_map_to_settlement_states(gh_state: str, state: str) 
 def test_a_replacement_closed_against_a_later_one_names_it() -> None:
     gh = ScriptedRunner()
     comments = [{"body": "unrelated"}, {"body": f"{closed_by_marker(4)}\nClosed because superseded"}]
-    gh.respond_json(["pr", "view"], {"state": "CLOSED", "url": "u", "mergeCommit": None, "comments": comments})
+    gh.respond(["pr", "view"], {"state": "CLOSED", "url": "u", "mergeCommit": None, "comments": comments})
     snapshot = read_replacement(gh, 3)
     assert snapshot is not None
     assert snapshot.closed_by == 4
@@ -140,7 +138,7 @@ def test_a_replacement_closed_against_a_later_one_names_it() -> None:
 
 def test_a_replacement_without_merge_commit_has_an_empty_one() -> None:
     gh = ScriptedRunner()
-    gh.respond_json(["pr", "view"], {"state": "CLOSED", "url": "u", "mergeCommit": None})
+    gh.respond(["pr", "view"], {"state": "CLOSED", "url": "u", "mergeCommit": None})
     assert read_replacement(gh, 9) == ReplacementSnapshot(state=REPLACEMENT_CLOSED_UNMERGED, url="u", merge_commit="")
 
 
@@ -173,10 +171,7 @@ def test_a_failing_close_raises_with_the_stderr() -> None:
 
 def test_prune_deletes_the_branch_and_removes_only_its_worktree() -> None:
     git = ScriptedRunner()
-    git.respond(
-        ["worktree", "list"],
-        porcelain(("/repo", "feature/four"), ("/wt/four", "feature/four"), ("/wt/other", "feature/four-b")),
-    )
+    git.respond_worktrees(("/repo", "feature/four"), ("/wt/four", "feature/four"), ("/wt/other", "feature/four-b"))
     pull_request_actions(ScriptedRunner(), git, {4: "feature/four"}).prune(4)
     assert git.calls == [
         ["push", "origin", "--delete", "feature/four"],
@@ -188,7 +183,10 @@ def test_prune_deletes_the_branch_and_removes_only_its_worktree() -> None:
 
 def test_prune_handles_a_porcelain_listing_without_a_trailing_blank_line() -> None:
     git = ScriptedRunner()
-    git.respond(["worktree", "list"], porcelain(("/repo", "main"), ("/wt/four", "four")).rstrip("\n"))
+    listing = (
+        "worktree /repo\nHEAD abc123\nbranch refs/heads/main\n\nworktree /wt/four\nHEAD abc123\nbranch refs/heads/four"
+    )
+    git.respond(["worktree", "list"], listing)
     pull_request_actions(ScriptedRunner(), git, {4: "four"}).prune(4)
     assert git.calls_starting_with("worktree", "remove") == [["worktree", "remove", "/wt/four"]]
 
@@ -209,9 +207,9 @@ def test_a_failing_branch_delete_raises_and_removes_no_worktree() -> None:
     assert git.calls == [["push", "origin", "--delete", "four"]]
 
 
-def test_run_git_runs_in_the_given_worktree(tmp_path: Path) -> None:
+def test_the_git_worktree_runner_runs_in_the_given_worktree(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    completed = run_git(["worktree", "list", "--porcelain"], worktree=repo)
+    completed = worktree_runner("git", repo)(["worktree", "list", "--porcelain"])
     assert completed.returncode == 0
     assert f"worktree {repo.resolve()}" in completed.stdout

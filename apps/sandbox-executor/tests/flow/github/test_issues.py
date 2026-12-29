@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from sandbox_executor.flow.stages import intent as intent_module
 from sandbox_executor.flow.stages.intent import IntentStage, release_flow_work_item
 
 OPEN_ISSUE = {"state": "OPEN", "title": "Add work_item support", "body": "Drive issue #815 from the flow."}
+repo_issues = partial(GitHubIssues, "/tmp/repo", which=lambda name: "/usr/bin/gh")
 
 
 class _ScriptedGh:
@@ -56,14 +58,6 @@ class _IssueOnGitHub:
         return ""
 
 
-def _view_result(state: str = "OPEN") -> GhResult:
-    return GhResult(True, 0, json.dumps({**OPEN_ISSUE, "state": state}), "")
-
-
-def _issues(run: _ScriptedGh | _IssueOnGitHub) -> GitHubIssues:
-    return GitHubIssues("/tmp/repo", run=run, which=lambda name: "/usr/bin/gh")
-
-
 @pytest.mark.parametrize(
     ("value", "invalid"),
     [
@@ -86,20 +80,22 @@ def test_work_item_validation_accepts_only_positive_integers(value: Any, invalid
 def test_blocked_by_reads_the_dependency_list_through_the_gh_api() -> None:
     run = _ScriptedGh(GhResult(True, 0, "[]", ""))
 
-    _issues(run).blocked_by(7)
+    repo_issues(run=run).blocked_by(7)
 
     assert run.calls == [["gh", "api", "repos/{owner}/{repo}/issues/7/dependencies/blocked_by?per_page=100"]]
 
 
 def test_load_open_issue_returns_the_title_and_body_of_an_open_issue() -> None:
-    context, failure = load_open_issue(_issues(_ScriptedGh(_view_result())), 815)
+    context, failure = load_open_issue(repo_issues(run=_ScriptedGh(GhResult(True, 0, json.dumps(OPEN_ISSUE), ""))), 815)
 
     assert failure is None
     assert context == {"number": 815, "title": OPEN_ISSUE["title"], "body": OPEN_ISSUE["body"]}
 
 
 def test_load_open_issue_fails_hard_on_a_closed_issue_naming_the_number() -> None:
-    context, failure = load_open_issue(_issues(_ScriptedGh(_view_result("CLOSED"))), 815)
+    context, failure = load_open_issue(
+        repo_issues(run=_ScriptedGh(GhResult(True, 0, json.dumps({**OPEN_ISSUE, "state": "CLOSED"}), ""))), 815
+    )
 
     assert context is None
     assert failure is not None and "#815" in failure
@@ -108,7 +104,7 @@ def test_load_open_issue_fails_hard_on_a_closed_issue_naming_the_number() -> Non
 def test_load_open_issue_fails_hard_on_a_missing_issue_naming_the_number() -> None:
     missing = GhResult(True, 1, "", "could not resolve to an issue with number: 815")
 
-    context, failure = load_open_issue(_issues(_ScriptedGh(missing)), 815)
+    context, failure = load_open_issue(repo_issues(run=_ScriptedGh(missing)), 815)
 
     assert context is None
     assert failure is not None and "#815" in failure
@@ -157,7 +153,7 @@ def test_column_status_labels_are_the_five_board_columns_in_both_spellings() -> 
 def test_release_work_item_removes_every_stale_column_label_and_never_closes_the_issue() -> None:
     issue = _IssueOnGitHub(["in-progress", "type:task", "In review", "priority:P2"])
 
-    assert release_work_item(_issues(issue), 815) is True
+    assert release_work_item(repo_issues(run=issue), 815) is True
     assert issue.calls == [
         ["gh", "issue", "view", "815", "--json", "labels"],
         ["gh", "issue", "edit", "815", "--remove-label", "in-progress"],
@@ -170,7 +166,7 @@ def test_release_work_item_removes_every_stale_column_label_and_never_closes_the
 def test_release_work_item_with_no_stale_label_only_reads_the_labels() -> None:
     issue = _IssueOnGitHub(["type:task"])
 
-    assert release_work_item(_issues(issue), 815) is True
+    assert release_work_item(repo_issues(run=issue), 815) is True
     assert issue.calls == [["gh", "issue", "view", "815", "--json", "labels"]]
 
 
@@ -178,12 +174,12 @@ def test_release_work_item_with_no_stale_label_only_reads_the_labels() -> None:
 def test_label_failures_are_reported_without_raising(failing_flag: str) -> None:
     issue = _IssueOnGitHub(["in-progress"], failing=frozenset({failing_flag}))
 
-    assert release_work_item(_issues(issue), 815) is False
+    assert release_work_item(repo_issues(run=issue), 815) is False
     assert all("close" not in call for call in issue.calls)
 
 
 def test_an_unparsable_label_read_is_reported_without_raising() -> None:
-    assert release_work_item(_issues(_ScriptedGh(GhResult(True, 0, "not json", ""))), 815) is False
+    assert release_work_item(repo_issues(run=_ScriptedGh(GhResult(True, 0, "not json", ""))), 815) is False
 
 
 def _launched_flow(tmp_path: Path, issue: _IssueOnGitHub) -> IntentStage:
@@ -191,7 +187,7 @@ def _launched_flow(tmp_path: Path, issue: _IssueOnGitHub) -> IntentStage:
         target_worktree=str(tmp_path), token_reduce=False, intent_data={"goal": "g", "work_item": 815}
     )
     stage = IntentStage(context, "2026-12-16T15:46:51Z", context.intent_data or {})
-    assert stage.load_work_item(_issues(issue)) is None
+    assert stage.load_work_item(repo_issues(run=issue)) is None
     return stage
 
 
@@ -212,7 +208,7 @@ def test_abandoning_a_flow_sweeps_column_labels_left_by_older_runs(
     issue = _IssueOnGitHub([stale_label])
     stage = _launched_flow(tmp_path, issue)
     assert issue.labels == [stale_label]
-    monkeypatch.setattr(intent_module, "GitHubIssues", lambda repo_dir, proxy_env: _issues(issue))
+    monkeypatch.setattr(intent_module, "GitHubIssues", lambda repo_dir, proxy_env: repo_issues(run=issue))
 
     assert release_flow_work_item(stage.context) is True
     assert issue.labels == []

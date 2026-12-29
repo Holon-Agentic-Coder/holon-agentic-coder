@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 SERVICE = "holon"
 ACCOUNT = "claude-oauth-token"
@@ -36,6 +36,11 @@ class LookupStatus(enum.Enum):
 class KeychainLookup:
     status: LookupStatus
     token: str = field(default="", repr=False)
+
+
+class SecretStore(NamedTuple):
+    name: str
+    store_command: str
 
 
 def current_platform() -> str:
@@ -105,13 +110,12 @@ def store_token(token: str) -> bool:
     return stored.status is LookupStatus.FOUND and stored.token == token
 
 
-def store_name() -> str:
-    return _STORE_NAMES.get(current_platform(), "the OS secret store")
-
-
-def store_command() -> str:
-    return STORE_COMMANDS.get(current_platform(), "")
-
-
 def store_commands_text() -> str:
     return f"macOS: {STORE_COMMANDS['darwin']}; Linux: {STORE_COMMANDS['linux']}"
+
+
+def secret_store() -> SecretStore:
+    platform = current_platform()
+    # why: on a platform without a known store the operator is shown the command of every supported platform
+    command = STORE_COMMANDS.get(platform) or store_commands_text()
+    return SecretStore(_STORE_NAMES.get(platform, "the OS secret store"), command)

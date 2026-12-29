@@ -28,10 +28,6 @@ def _unpinned_images(dockerfile: str) -> list[str]:
     return [image for image in _external_images(dockerfile) if not DIGEST_PIN.search(image)]
 
 
-def _stage_image(dockerfile: str, alias: str) -> str:
-    return next(image for image, stage_alias in _stages(dockerfile) if stage_alias == alias)
-
-
 def test_every_external_base_image_is_digest_pinned() -> None:
     dockerfile = DOCKERFILE_PATH.read_text(encoding="utf-8")
     assert _external_images(dockerfile)
@@ -46,9 +42,9 @@ def test_dockerfile_pulls_exactly_the_uv_and_python_images() -> None:
 
 
 def test_pinned_base_images_keep_their_tags() -> None:
-    dockerfile = DOCKERFILE_PATH.read_text(encoding="utf-8")
-    assert _stage_image(dockerfile, "uv-bin").startswith("ghcr.io/astral-sh/uv:${UV_VERSION}@sha256:")
-    assert re.fullmatch(r"python:\d+\.\d+-slim@sha256:[0-9a-f]{64}", _stage_image(dockerfile, "holon-base"))
+    image_by_alias = {alias: image for image, alias in _stages(DOCKERFILE_PATH.read_text(encoding="utf-8"))}
+    assert image_by_alias["uv-bin"].startswith("ghcr.io/astral-sh/uv:${UV_VERSION}@sha256:")
+    assert re.fullmatch(r"python:\d+\.\d+-slim@sha256:[0-9a-f]{64}", image_by_alias["holon-base"])
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -38,10 +39,6 @@ CHILD_REPORT = "plans/I-1-demo/P-1--2-child/P-3_calibration.md"
 
 def python_fence(body: str) -> str:
     return f"```python\n{body}\n```\n"
-
-
-def python_fence_body(markdown: str) -> str:
-    return markdown.split("```python\n", 1)[1].split("```", 1)[0]
 
 
 UNFORMATTED_ARTIFACT = PROSE + python_fence(OVERLONG_STATEMENT) + "\n" + UNLABELLED_FENCE
@@ -78,11 +75,11 @@ def repo(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def no_ruff_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail_on_ruff_process(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("a ruff process was started")
-
-    monkeypatch.setattr(plan_artifact_format, "_run_ruff_format", fail_on_ruff_process)
+def no_ruff_process(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    ruff_runs: list[tuple[object, ...]] = []
+    monkeypatch.setattr(plan_artifact_format, "_run_ruff_format", lambda *args, **_kwargs: ruff_runs.append(args))
+    yield
+    assert ruff_runs == [], "a ruff process was started"
 
 
 def test_formats_an_overlong_python_fence_with_the_real_ruff(repo: Path) -> None:
@@ -94,7 +91,8 @@ def test_formats_an_overlong_python_fence_with_the_real_ruff(repo: Path) -> None
     formatted = artifact.read_text(encoding="utf-8")
     assert (outcome.artifact, outcome.status, outcome.reason) == (OWN_PLAN, FenceFormatStatus.FORMATTED, "")
     assert OVERLONG_STATEMENT not in formatted
-    assert len(python_fence_body(formatted).splitlines()) > 1
+    fence_body = formatted.split("```python\n", 1)[1].split("```", 1)[0]
+    assert len(fence_body.splitlines()) > 1
     assert passes_ruff_format_check(OWN_PLAN, repo)
     assert formatted.startswith(PROSE)
     assert formatted.endswith("\n" + UNLABELLED_FENCE)
@@ -228,10 +226,14 @@ def _skip_outcome_when_subprocess_run_is(
 def test_ruff_failure_is_a_skip_with_a_redacted_warning(
     repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def failing_ruff(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(command, 2, stdout="", stderr=f"error: token {SECRET_SHAPED_TOKEN} " * 40)
+    error_text = f"error: token {SECRET_SHAPED_TOKEN} " * 40
 
-    outcome = _skip_outcome_when_subprocess_run_is(failing_ruff, repo, monkeypatch, caplog)
+    outcome = _skip_outcome_when_subprocess_run_is(
+        lambda command, **_kwargs: subprocess.CompletedProcess(command, 2, stdout="", stderr=error_text),
+        repo,
+        monkeypatch,
+        caplog,
+    )
 
     assert outcome.reason.startswith("ruff exited 2: error: token")
     assert len(outcome.reason) <= plan_artifact_format.WARNING_ERROR_TEXT_LIMIT

@@ -13,10 +13,7 @@ HEAD, TARGET = "a" * 40, "c" * 40
 FLAKY = "pkg/tests/test_flaky.py"
 UNIT = FailedRun("unit", "11", "failure")
 OFF_SLICE = "noise_off_slice"
-
-
-def _ctx(tmp_path: Path) -> FlowContext:
-    return FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-1-A/E-1-A/_", agent="a", model="m")
+EXECUTION_BRANCH = "I-1-x/P-1-A/E-1-A/_"
 
 
 def _target_checks(conclusion: str = "success", status: str = "completed", name: str = "unit") -> Any:
@@ -45,13 +42,18 @@ NEVER_READ = BaselineSeams(
 def test_a_lone_defect_in_a_file_the_slice_does_not_change_on_a_green_target_is_an_off_slice_flake(
     tmp_path: Path,
 ) -> None:
-    ctx = _ctx(tmp_path)
+    ctx = FlowContext(repo_dir=str(tmp_path), execution_branch=EXECUTION_BRANCH, agent="a", model="m")
     assert _off_slice_class(ctx, HEAD, [UNIT], DEFECT, _seams()) == OFF_SLICE
     assert any("off-slice flake" in line and FLAKY in line and "unit" in line for line in ctx.logs)
 
 
 def test_a_single_defect_entry_is_reclassed_as_an_off_slice_flake(tmp_path: Path) -> None:
-    assert _off_slice_classes(_ctx(tmp_path), HEAD, [(UNIT, DEFECT)], _seams()) == [(UNIT, OFF_SLICE)]
+    assert _off_slice_classes(
+        FlowContext(repo_dir=str(tmp_path), execution_branch=EXECUTION_BRANCH, agent="a", model="m"),
+        HEAD,
+        [(UNIT, DEFECT)],
+        _seams(),
+    ) == [(UNIT, OFF_SLICE)]
 
 
 @pytest.mark.parametrize(
@@ -84,7 +86,7 @@ def test_a_single_defect_entry_is_reclassed_as_an_off_slice_flake(tmp_path: Path
     ],
 )
 def test_an_unreadable_or_disqualifying_input_keeps_the_defect(tmp_path: Path, overrides: dict[str, Any]) -> None:
-    ctx = _ctx(tmp_path)
+    ctx = FlowContext(repo_dir=str(tmp_path), execution_branch=EXECUTION_BRANCH, agent="a", model="m")
     assert _off_slice_class(ctx, HEAD, [UNIT], DEFECT, _seams(**overrides)) == DEFECT
     assert not any("off-slice flake" in line for line in ctx.logs)
 
@@ -92,8 +94,25 @@ def test_an_unreadable_or_disqualifying_input_keeps_the_defect(tmp_path: Path, o
 def test_two_failing_jobs_keep_every_class(tmp_path: Path) -> None:
     second = FailedRun("unit (macos-latest)", "12", "failure")
     classes = [(UNIT, DEFECT), (second, DEFECT)]
-    assert _off_slice_classes(_ctx(tmp_path), HEAD, classes, NEVER_READ) == classes
-    assert _off_slice_class(_ctx(tmp_path), HEAD, [UNIT, second], DEFECT, NEVER_READ) == DEFECT
+    assert (
+        _off_slice_classes(
+            FlowContext(repo_dir=str(tmp_path), execution_branch=EXECUTION_BRANCH, agent="a", model="m"),
+            HEAD,
+            classes,
+            NEVER_READ,
+        )
+        == classes
+    )
+    assert (
+        _off_slice_class(
+            FlowContext(repo_dir=str(tmp_path), execution_branch=EXECUTION_BRANCH, agent="a", model="m"),
+            HEAD,
+            [UNIT, second],
+            DEFECT,
+            NEVER_READ,
+        )
+        == DEFECT
+    )
 
 
 @pytest.mark.parametrize(
@@ -102,14 +121,32 @@ def test_two_failing_jobs_keep_every_class(tmp_path: Path) -> None:
     ids=["unguarded-check", "no-run-id"],
 )
 def test_a_run_the_check_does_not_cover_never_reads_the_seams(tmp_path: Path, run: FailedRun) -> None:
-    assert _off_slice_class(_ctx(tmp_path), HEAD, [run], DEFECT, NEVER_READ) == DEFECT
+    assert (
+        _off_slice_class(
+            FlowContext(repo_dir=str(tmp_path), execution_branch=EXECUTION_BRANCH, agent="a", model="m"),
+            HEAD,
+            [run],
+            DEFECT,
+            NEVER_READ,
+        )
+        == DEFECT
+    )
 
 
 def test_a_missing_head_never_reads_the_seams(tmp_path: Path) -> None:
-    assert _off_slice_class(_ctx(tmp_path), "", [UNIT], DEFECT, NEVER_READ) == DEFECT
+    assert (
+        _off_slice_class(
+            FlowContext(repo_dir=str(tmp_path), execution_branch=EXECUTION_BRANCH, agent="a", model="m"),
+            "",
+            [UNIT],
+            DEFECT,
+            NEVER_READ,
+        )
+        == DEFECT
+    )
 
 
 def test_a_noise_class_passes_through_without_reading_the_seams(tmp_path: Path) -> None:
-    ctx = _ctx(tmp_path)
+    ctx = FlowContext(repo_dir=str(tmp_path), execution_branch=EXECUTION_BRANCH, agent="a", model="m")
     assert _off_slice_class(ctx, HEAD, [UNIT], NOISE_TIMING, NEVER_READ) == NOISE_TIMING
     assert _off_slice_classes(ctx, HEAD, [(UNIT, NOISE_TIMING)], NEVER_READ) == [(UNIT, NOISE_TIMING)]

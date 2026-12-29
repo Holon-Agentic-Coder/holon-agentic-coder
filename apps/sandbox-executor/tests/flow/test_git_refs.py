@@ -19,7 +19,7 @@ from sandbox_executor.flow import (
     run_review_loop,
     run_review_stage,
 )
-from sandbox_executor.flow.git_refs import _append_ledger_row
+from sandbox_executor.flow.git_refs import _append_ledger_row, _list_child_branches
 from sandbox_executor.git import run_git as real_run_git
 
 from tests.calibrate_scenarios import approved_at_execution_head
@@ -127,16 +127,13 @@ def stage3_on_main(
     )
     ctx.target_worktree = str(host)
     ctx.dispatcher = FakeRoleAgents(tmp_path, origin)
+    # why: forcing the local git path keeps every test off GitHub and the network
+    monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
     return host, origin, ctx
 
 
 # why: Stages 1-3 no longer move the operator's checkout, so later stages must name their branch explicitly
 class TestStageTargetsIgnoreOperatorHead:
-    @pytest.fixture(autouse=True)
-    def _no_gh(self, monkeypatch):
-        # why: forcing the local git path keeps every test off GitHub and the network
-        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
-
     @staticmethod
     def _run_loop_capturing_consensus(ctx: FlowContext, target: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         captured: dict[str, Any] = {}
@@ -181,6 +178,7 @@ class TestStageTargetsIgnoreOperatorHead:
         assert consensus["target_commit"] == new_tip
 
     def test_head_target_still_reads_the_checkout(self, flow_repos, monkeypatch):
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
         host, _origin = flow_repos
         ctx = FlowContext(repo_dir=str(host), dry_run=False)
 
@@ -266,7 +264,8 @@ class TestStageTargetsIgnoreOperatorHead:
         assert _git(host, "rev-parse", "--abbrev-ref", "HEAD") == "main"
         assert _git(host, "status", "--porcelain") == status_before
 
-    def test_conflict_probe_inspects_named_branch_not_head(self, tmp_path_factory, tmp_path):
+    def test_conflict_probe_inspects_named_branch_not_head(self, tmp_path_factory, tmp_path, monkeypatch):
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
         template, _ = shared_template(tmp_path_factory, "git-refs-mergeability", _build_mergeability_template)
         copy_template(template, tmp_path, names=("repo",))
         repo = tmp_path / "repo"
@@ -279,10 +278,11 @@ class TestStageTargetsIgnoreOperatorHead:
         assert clean["status"] == "clean"
         assert _git(repo, "status", "--porcelain") == ""
 
-    def test_stage_conflict_probes_name_each_stage_branch(self, flow_repos, tmp_path):
+    def test_stage_conflict_probes_name_each_stage_branch(self, flow_repos, tmp_path, monkeypatch):
         from sandbox_executor.flow.target_sync_hooks import _branch_candidates, at_stage_boundary
         from sandbox_executor.flow.target_sync_result import SyncBoundary
 
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
         host, origin = flow_repos
         ctx = _dispatch_context(host, FakeRoleAgents(tmp_path, origin))
         branches: dict[str, str] = {}
@@ -305,7 +305,8 @@ class TestStageTargetsIgnoreOperatorHead:
         assert results["execute"].status == StageStatus.SUCCESS
         assert branches == {"intent": ctx.intent_branch, "plan": ctx.intent_branch, "execute": ctx.plan_branch}
 
-    def test_intent_temp_file_is_world_readable_for_the_container_user(self, flow_repos, tmp_path):
+    def test_intent_temp_file_is_world_readable_for_the_container_user(self, flow_repos, tmp_path, monkeypatch):
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
         host, origin = flow_repos
         agents = FakeRoleAgents(tmp_path, origin)
         modes: list[int] = []
@@ -348,7 +349,7 @@ def test_the_ledger_step_runs_its_whole_worktree_lifecycle_through_the_git_refs_
 
 
 def test_pr_head_review_ref_resolves_through_git_refs_gh_seam(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sandbox_executor.flow import git_refs
+    from sandbox_executor import git_ref_helpers
 
     payload = {"number": 90, "headRefName": "feature", "headRefOid": "abc123", "baseRefName": "main"}
     calls: list[list[str]] = []
@@ -357,16 +358,71 @@ def test_pr_head_review_ref_resolves_through_git_refs_gh_seam(tmp_path: Path, mo
         calls.append(argv)
         return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload), stderr="")
 
-    monkeypatch.setattr(git_refs, "_default_run_gh", _fake_gh)
-    assert git_refs._resolve_non_head_review_ref(str(tmp_path), "90", fetch=False) == "abc123"
+    monkeypatch.setattr(git_ref_helpers, "_default_run_gh", _fake_gh)
+    assert git_ref_helpers._resolve_non_head_review_ref(str(tmp_path), "90", fetch=False) == "abc123"
     assert calls and calls[0][:4] == ["gh", "pr", "view", "90"]
 
 
 def test_pr_head_review_ref_falls_back_to_head_when_gh_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sandbox_executor.flow import git_refs
+    from sandbox_executor import git_ref_helpers
 
-    def _failing_gh(argv: list[str], cwd: str | None) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="no pull requests found")
+    no_pull_request = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="no pull requests found")
+    monkeypatch.setattr(git_ref_helpers, "_default_run_gh", lambda argv, cwd: no_pull_request)
+    assert git_ref_helpers._resolve_non_head_review_ref(str(tmp_path), "90", fetch=False) == "HEAD"
 
-    monkeypatch.setattr(git_refs, "_default_run_gh", _failing_gh)
-    assert git_refs._resolve_non_head_review_ref(str(tmp_path), "90", fetch=False) == "HEAD"
+
+def test_child_listing_stops_at_direct_children_in_both_branch_forms(tmp_path: Path) -> None:
+    parent = "I-1-root/P-10-CLA-CO5.5"
+    child, grandchild = f"{parent}/P-20-CLA-CS5.5", f"{parent}/P-20-CLA-CS5.5/P-30-CLA-CS5.5"
+    old_child = f"{parent}--1-parser"
+    branches = [
+        parent,
+        f"{parent}/E-11-CLA-CO5.5",
+        child,
+        f"{child}/E-21-CLA-CS5.5",
+        grandchild,
+        f"{grandchild}/E-31-CLA-CS5.5",
+        old_child,
+        f"{old_child}/P-40-CLA-CS5.5",
+    ]
+    _git(tmp_path, "init", "-q", "-b", "main")
+    stream = "".join(
+        _fast_import_commit(f"refs/remotes/origin/{branch}/_", branch, {"a.txt": branch}) for branch in branches
+    )
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=tmp_path, input=stream, text=True, check=True)
+
+    direct_children = {
+        (parent, "P"): {f"{child}/_"},
+        (parent, "E"): {f"{parent}/E-11-CLA-CO5.5/_"},
+        (child, "E"): {f"{child}/E-21-CLA-CS5.5/_"},
+        (child, "P"): {f"{grandchild}/_"},
+        (old_child, "P"): {f"{old_child}/P-40-CLA-CS5.5/_"},
+    }
+    assert {key: _list_child_branches(str(tmp_path), *key) for key in direct_children} == direct_children
+
+
+def test_an_engine_plans_row_commits_only_itself_and_leaves_a_foreign_fragment_unstaged(flow_repos):
+    host, origin = flow_repos
+    branch = "I-1-x/P-2-y/E-3-z/_"
+    main_sha = _git(host, "rev-parse", "main")
+    _git(origin, "update-ref", f"refs/heads/{branch}", main_sha)
+    _git(host, "update-ref", f"refs/remotes/origin/{branch}", main_sha)
+    foreign = host / "holon-knowledge" / "ledger" / "pending" / "plans" / "forged.jsonl"
+    foreign.parent.mkdir(parents=True, exist_ok=True)
+    foreign.write_text(json.dumps({"plan_id": "P-2-y", "touch_set": [{"path": "src/stray.py"}]}) + "\n")
+    _git(host, "add", str(foreign))
+    row = {"plan_id": "P-2-y", "intent_branch": "I-1-x/_", "ledger_revision": 2, "touch_set": [{"path": "src/a.py"}]}
+    context = FlowContext(repo_dir=str(host), token_reduce=False)
+
+    assert _append_ledger_row(context, branch, "plans.jsonl", row, "review: widen touch set") is None
+
+    pushed = _git(origin, "show", "--name-only", "--format=", f"refs/heads/{branch}").splitlines()
+    assert all("forged" not in path for path in pushed)
+    pushed_rows = [
+        {key: value for key, value in json.loads(line).items() if key != "created_at"}
+        for path in pushed
+        for line in _git(origin, "show", f"refs/heads/{branch}:{path}").splitlines()
+        if line.strip()
+    ]
+    assert pushed_rows == [row]
+    assert "A  holon-knowledge/ledger/pending/plans/forged.jsonl" in _git(host, "status", "--porcelain")

@@ -15,10 +15,6 @@ VALID_WAIT_CONDITIONS: frozenset[str] = frozenset(
 )
 
 
-def utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
-
-
 def _copy_list(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [dict(item) for item in items]
 
@@ -43,9 +39,6 @@ class EventRecord:
     summary: dict[str, Any]
     occurred_at: str
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True)
 class PrSnapshot:
@@ -55,10 +48,7 @@ class PrSnapshot:
     checks: list[dict[str, Any]] = field(default_factory=list)
     reviews: list[dict[str, Any]] = field(default_factory=list)
     files: list[dict[str, Any]] = field(default_factory=list)
-    updated_at: str = field(default_factory=utc_now_iso)
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+    updated_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 
 @dataclass(frozen=True)
@@ -96,14 +86,12 @@ class WaitQuery:
     repo: str | None = None
 
 
-def _checks_are_settled(checks: Sequence[Mapping[str, Any]]) -> bool:
-    return bool(checks) and all(
-        str(c.get("status", "")).lower() == "completed" or bool(c.get("conclusion")) for c in checks
-    )
-
-
 def _check_ci_settled(snapshot: PrSnapshot | None, events: Sequence[EventRecord]) -> bool:
-    if snapshot is not None and _checks_are_settled(snapshot.checks):
+    if (
+        snapshot is not None
+        and snapshot.checks
+        and all(str(c.get("status", "")).lower() == "completed" or bool(c.get("conclusion")) for c in snapshot.checks)
+    ):
         return True
     return any(
         "check_suite" in e.event_type.lower()
@@ -184,7 +172,7 @@ class EventHubStore:
                 repo=event.repo,
                 pr_number=event.pr_number,
                 summary=dict(event.summary),
-                occurred_at=event.occurred_at or utc_now_iso(),
+                occurred_at=event.occurred_at or datetime.now(UTC).isoformat(),
             )
             self._events.append(record)
             self._condition.notify_all()
@@ -210,7 +198,7 @@ class EventHubStore:
             checks=_copy_list(snapshot.checks),
             reviews=_copy_list(snapshot.reviews),
             files=_copy_list(snapshot.files),
-            updated_at=snapshot.updated_at or utc_now_iso(),
+            updated_at=snapshot.updated_at or datetime.now(UTC).isoformat(),
         )
         with self._condition:
             self._pr_snapshots[(stored.repo, stored.pr_number)] = stored
@@ -241,21 +229,23 @@ class EventHubStore:
             merged_files = dict(existing.files_by_pr) if existing is not None else {}
             if files_by_pr is not None:
                 merged_files = {int(num): _copy_list(items) for num, items in files_by_pr.items()}
-            stored = OpenPrsSnapshot(repo=repo, prs=_copy_list(prs), files_by_pr=merged_files, updated_at=utc_now_iso())
+            stored = OpenPrsSnapshot(
+                repo=repo, prs=_copy_list(prs), files_by_pr=merged_files, updated_at=datetime.now(UTC).isoformat()
+            )
             self._open_prs[repo] = stored
             self._condition.notify_all()
             return stored
 
     def update_pr_files(self, repo: str, pr_number: int, files: Sequence[Mapping[str, Any]]) -> None:
-        copied = _copy_list(files)
+        copied, updated_at = _copy_list(files), datetime.now(UTC).isoformat()
         with self._condition:
             existing_pr = self._pr_snapshots.get((repo, pr_number))
             if existing_pr is not None:
-                self._pr_snapshots[(repo, pr_number)] = replace(existing_pr, files=copied, updated_at=utc_now_iso())
+                self._pr_snapshots[(repo, pr_number)] = replace(existing_pr, files=copied, updated_at=updated_at)
             existing_open = self._open_prs.get(repo)
             if existing_open is not None:
                 updated_map = {**existing_open.files_by_pr, pr_number: copied}
-                self._open_prs[repo] = replace(existing_open, files_by_pr=updated_map, updated_at=utc_now_iso())
+                self._open_prs[repo] = replace(existing_open, files_by_pr=updated_map, updated_at=updated_at)
             self._condition.notify_all()
 
     def get_open_prs(self, repo: str | None = None) -> OpenPrsSnapshot | None:
@@ -265,7 +255,7 @@ class EventHubStore:
             return next(iter(self._open_prs.values())) if len(self._open_prs) == 1 else None
 
     def update_board_snapshot(self, repo: str, snapshot: Mapping[str, Any]) -> BoardSnapshot:
-        stored = BoardSnapshot(repo=repo, snapshot=dict(snapshot), updated_at=utc_now_iso())
+        stored = BoardSnapshot(repo=repo, snapshot=dict(snapshot), updated_at=datetime.now(UTC).isoformat())
         with self._condition:
             self._boards[repo] = stored
             self._condition.notify_all()
@@ -297,8 +287,8 @@ class EventHubStore:
         return {
             "matched": matched,
             "condition": query.condition,
-            "snapshot": snapshot.to_dict() if snapshot is not None else None,
-            "events": [event.to_dict() for event in events],
+            "snapshot": asdict(snapshot) if snapshot is not None else None,
+            "events": [asdict(event) for event in events],
             "last_seq": self.latest_seq(),
         }
 

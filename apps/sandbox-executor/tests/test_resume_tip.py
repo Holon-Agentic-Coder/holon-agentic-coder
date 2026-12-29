@@ -33,6 +33,7 @@ PREFIX = "I-1-x/P-2-claude-agent-claude-opus-5-5"
 PLAN = f"{PREFIX}/_"
 EXEC_ID = "E-100-claude-agent-claude-opus-5-5"
 FAILED = f"{PREFIX}/{EXEC_ID}/_"
+RECORDED_HEAD = f"{FAILED}~2"
 NEW_EXEC = f"{PREFIX}/E-200-claude-agent-claude-opus-5-5/_"
 LEDGER = "holon-knowledge/ledger/executions.jsonl"
 
@@ -80,22 +81,10 @@ def _build_resume_repos(root: Path) -> None:
     git(repo, "checkout", "-q", "main")
 
 
-@pytest.fixture(scope="session")
-def resume_repos_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> Path:
-    return shared_template(tmp_path_factory, "resume-repos-template", _build_resume_repos)[0]
-
-
 @pytest.fixture
-def host(resume_repos_template: Path, tmp_path: Path) -> Path:
-    return copy_template(resume_repos_template, tmp_path) / "host"
-
-
-def recorded_head(repo: Path) -> str:
-    return git(repo, "rev-parse", f"{FAILED}~2")
-
-
-def push_failed(repo: Path, *, force: bool = False) -> None:
-    git(repo, "push", "-q", *(["--force"] if force else []), "origin", FAILED)
+def host(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, hermetic_git_config: str) -> Path:
+    template = shared_template(tmp_path_factory, "resume-repos-template", _build_resume_repos)[0]
+    return copy_template(template, tmp_path) / "host"
 
 
 def resume(repo: Path, merge: Callable[[str], str | None] | None = None) -> str | None:
@@ -122,8 +111,8 @@ def test_resume_under_a_repeated_override_continues_the_partial_head(host: Path,
     plan_tip = git(host, "rev-parse", f"refs/remotes/origin/{PLAN}")
     assert git(host, "rev-parse", f"{plan_tip}~1") == git(host, "rev-parse", f"{FAILED}~3")
 
-    assert resume(host) == recorded_head(host)
-    assert git(host, "rev-parse", f"{NEW_EXEC}^1") == recorded_head(host)
+    assert resume(host) == git(host, "rev-parse", RECORDED_HEAD)
+    assert git(host, "rev-parse", f"{NEW_EXEC}^1") == git(host, "rev-parse", RECORDED_HEAD)
     git(host, "merge-base", "--is-ancestor", plan_tip, NEW_EXEC)
     assert "PARTIAL = 2" in (host / "src/app.py").read_text(encoding="utf-8")
 
@@ -136,7 +125,7 @@ def test_a_resume_in_a_linked_worktree_clears_an_abandoned_index_lock(host: Path
     stale_age = time.time() - 3600
     os.utime(abandoned, (stale_age, stale_age))
 
-    assert resume(linked) == recorded_head(host)
+    assert resume(linked) == git(host, "rev-parse", RECORDED_HEAD)
     assert not abandoned.exists()
     assert git(linked, "rev-parse", "--abbrev-ref", "HEAD") == NEW_EXEC
 
@@ -153,7 +142,7 @@ def test_a_resume_right_after_a_timed_out_run_clears_a_young_pre_run_index_lock(
 
     clear_abandoned_locks(str(linked), run_started_at=run_started_at)
 
-    assert resume(linked) == recorded_head(host)
+    assert resume(linked) == git(host, "rev-parse", RECORDED_HEAD)
     assert not abandoned.exists()
     assert git(linked, "rev-parse", "--abbrev-ref", "HEAD") == NEW_EXEC
 
@@ -175,7 +164,7 @@ def test_a_partial_head_forked_on_the_intent_branch_is_refused(host: Path) -> No
     git(host, "reset", "-q", "--hard", f"origin/{INTENT}")
     partial_head = commit_file(host, "src/app.py", "OFF_PLAN = 3\n", "agent work off the plan")
     commit_file(host, LEDGER, failure_row(EXEC_ID, partial_head), "failure row")
-    push_failed(host, force=True)
+    git(host, "push", "-q", "--force", "origin", FAILED)
     git(host, "checkout", "-q", "main")
     plan_tip = git(host, "rev-parse", f"refs/remotes/origin/{PLAN}")
     start = resolve_partial_head(GitRepository(host), FAILED, plan_tip, PREFIX)
@@ -196,7 +185,7 @@ def test_partial_work_forked_before_a_refresh_merge_resumes(host: Path) -> None:
     plan_tip = git(host, "rev-parse", f"refs/remotes/origin/{PLAN}")
     assert git(host, "log", "-1", "--format=%s", f"{plan_tip}~1").startswith(REFRESH_MERGE_PREFIX)
 
-    assert resume(host) == recorded_head(host)
+    assert resume(host) == git(host, "rev-parse", RECORDED_HEAD)
     git(host, "merge-base", "--is-ancestor", plan_tip, NEW_EXEC)
     assert "PARTIAL = 2" in (host / "src/app.py").read_text(encoding="utf-8")
     assert (host / "docs/main.md").exists()
@@ -223,7 +212,7 @@ def test_resume_starts_from_a_merge_commit_on_the_branch_tip(host: Path) -> None
     git(host, "checkout", "-q", FAILED)
     git(host, "merge", "-q", "--no-edit", "upstream")
     merge_commit = git(host, "rev-parse", "HEAD")
-    push_failed(host)
+    git(host, "push", "-q", "origin", FAILED)
     git(host, "checkout", "-q", "main")
 
     plan_tip = git(host, "rev-parse", f"refs/remotes/origin/{PLAN}")
@@ -236,12 +225,12 @@ def test_resume_starts_from_a_merge_commit_on_the_branch_tip(host: Path) -> None
 
 
 def test_a_tip_that_lost_the_recorded_head_falls_back_and_says_why(host: Path, capsys) -> None:
-    head = recorded_head(host)
+    head = git(host, "rev-parse", RECORDED_HEAD)
     git(host, "checkout", "-q", FAILED)
     git(host, "reset", "-q", "--hard", f"origin/{PLAN}")
     commit_file(host, "src/other.py", "REWRITTEN = 1\n", "rewritten work")
     tip = commit_file(host, LEDGER, failure_row(EXEC_ID, head), "failure row")
-    push_failed(host, force=True)
+    git(host, "push", "-q", "--force", "origin", FAILED)
     git(host, "checkout", "-q", "main")
 
     assert resume(host) == head
@@ -254,7 +243,7 @@ def test_a_tip_that_lost_the_recorded_head_falls_back_and_says_why(host: Path, c
 def test_a_tip_with_only_the_failure_commit_resumes_the_recorded_head(host: Path) -> None:
     plan_tip = git(host, "rev-parse", f"refs/remotes/origin/{PLAN}")
     start = resolve_partial_head(GitRepository(host), FAILED, plan_tip, PREFIX)
-    assert (start.head, start.reason) == (recorded_head(host), RESUMED)
+    assert (start.head, start.reason) == (git(host, "rev-parse", RECORDED_HEAD), RESUMED)
 
 
 def move_plan_by_a_ledger_row(repo: Path) -> str:
@@ -267,18 +256,20 @@ def move_plan_by_a_ledger_row(repo: Path) -> str:
 
 
 def test_a_ledger_conflict_with_the_plan_tip_is_reconciled(host: Path) -> None:
-    head = recorded_head(host)
+    head = git(host, "rev-parse", RECORDED_HEAD)
     git(host, "checkout", "-q", FAILED)
     commit_file(host, "src/later.py", "LATER = 1\n", "human fix after the failure")
-    push_failed(host)
+    git(host, "push", "-q", "origin", FAILED)
     git(host, "checkout", "-q", "main")
     plan_tip = move_plan_by_a_ledger_row(host)
     plan_ledger = git(host, "show", f"{plan_tip}:{LEDGER}")
 
     assert resume(host) == git(host, "rev-parse", FAILED)
     git(host, "merge-base", "--is-ancestor", plan_tip, NEW_EXEC)
-    merged = git(host, "show", f"{NEW_EXEC}:{LEDGER}")
-    assert merged.startswith(plan_ledger) and f'"partial_head": "{head}"' in merged
+    merged_rows = git(host, "show", f"{NEW_EXEC}:{LEDGER}").splitlines()
+    plan_rows = plan_ledger.splitlines()
+    assert [row for row in merged_rows if row in plan_rows] == plan_rows
+    assert sum(f'"partial_head": "{head}"' in row for row in merged_rows) == 1
 
 
 def test_a_failed_plan_tip_merge_falls_back_to_the_plan_tip(host: Path, capsys) -> None:

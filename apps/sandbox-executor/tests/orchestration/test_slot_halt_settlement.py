@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from sandbox_executor.orchestration.card_moves import COLUMN_IN_PROGRESS, COLUMN_READY
@@ -10,17 +11,20 @@ from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.launch_ledger import (
     BUSY_ROW,
     LAUNCHED_OUTCOME,
+    BusyRecord,
     CardMoveRecord,
     LaunchLedger,
     LaunchRecord,
+    ParkNotificationRecord,
 )
-from sandbox_executor.orchestration.slot_exit_settlement import halt_cause_from_state
+from sandbox_executor.orchestration.slot_exit_settlement import ALREADY_APPLIED_CAUSE, halt_cause_from_state
 from sandbox_executor.orchestration.slot_keeper import active_leases
 from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_STOPPED
-from sandbox_executor.orchestration.slot_model_jobs import JobResult, ModelJob, ModelJobDispatcher
+from sandbox_executor.orchestration.slot_model_jobs import JobResult, ModelJobDispatcher
 from sandbox_executor.orchestration.slot_orchestrator import LaunchedChild, OrchestratorSeams, SlotOrchestrator
-from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, SlotStageRunner, StageLog
+from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner
 from sandbox_executor.orchestration.slot_table import SlotRow
+from tests.orchestration.slot_rigs import RecordingMover, SlotRig
 
 _SLOT = "slot-1"
 
@@ -35,22 +39,6 @@ class _Clock:
     def advance(self, seconds: float) -> float:
         self.value += seconds
         return self.value
-
-
-class _StubMover:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str]] = []
-
-    def move(self, card_id: str, column: str) -> None:
-        self.calls.append((card_id, column))
-
-
-class _StubQueue:
-    def submit(self, job: ModelJob) -> str:
-        return f"job:{job.card_id}"
-
-    def wait(self, job_id: str, timeout_seconds: float) -> JobResult | None:
-        return JobResult(ok=True, written_paths=())
 
 
 class _ControllableLauncher:
@@ -74,18 +62,17 @@ class _ControllableLauncher:
         return exited
 
 
-class _SettlementRig:
+class _SettlementRig(SlotRig):
     def __init__(self, tmp_path: Path, cards: list[dict[str, object]]) -> None:
-        self.state_dir = tmp_path / "state"
-        self.lease_dir = tmp_path / "leases"
-        self.table = tmp_path / "slots.json"
-        row = {"slot_id": _SLOT, "agent": "agent-1", "model": "model-1", "runner_class": "local", "env_var_names": []}
-        self.table.write_text(json.dumps([row]), encoding="utf-8")
+        super().__init__(tmp_path, cards)
         self.clock = _Clock()
-        self.mover = _StubMover()
+        self.mover = RecordingMover()
         self.launcher = _ControllableLauncher(self.state_dir)
-        self.cards = cards
-        runner = SlotStageRunner(ModelJobDispatcher(_StubQueue()), lambda entry: (f"intents/{entry.entry_id}.md",))
+        queue = SimpleNamespace(
+            submit=lambda job: f"job:{job.card_id}",
+            wait=lambda job_id, timeout_seconds: JobResult(ok=True, written_paths=()),
+        )
+        runner = SlotStageRunner(ModelJobDispatcher(queue), lambda entry: (f"intents/{entry.entry_id}.md",))
         seams = OrchestratorSeams(
             launcher=self.launcher,
             now=self.clock.now,
@@ -109,12 +96,6 @@ class _SettlementRig:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload), encoding="utf-8")
 
-    def stage_rows(self) -> list[dict[str, Any]]:
-        return StageLog(self.state_dir / STAGE_LOG_FILE).rows()
-
-    def ledger_rows(self, kind: str) -> list[dict[str, Any]]:
-        return [row for row in LaunchLedger(self.state_dir / "launch-ledger.jsonl").rows() if row["kind"] == kind]
-
 
 def _card(entry_id: str) -> dict[str, object]:
     return {"entry_id": entry_id, "files": [], "launch_ready": True}
@@ -130,7 +111,7 @@ def test_halted_flow_with_state_file_records_stage_log_parks_card_and_resumes_pi
     rig.write_state({"status": "parked", "stage": "execute", "error": "budget exceeded\non retry"})
     rig.orchestrator.run_pass()
 
-    halt_rows = [row for row in rig.stage_rows() if row["stage"] == "execute"]
+    halt_rows = rig.stage_rows("execute")
     assert len(halt_rows) == 1
     assert halt_rows[0]["slot_id"] == _SLOT
     assert halt_rows[0]["card_id"] == "card-1"
@@ -155,7 +136,7 @@ def test_exited_flow_without_state_file_settles_releases_lease_and_resumes_picki
     rig.launcher.mark_exited(_SLOT, 137)
     rig.orchestrator.run_pass()
 
-    halt_rows = [row for row in rig.stage_rows() if row["stage"] == "flow"]
+    halt_rows = rig.stage_rows("flow")
     assert len(halt_rows) == 1
     assert halt_rows[0]["slot_id"] == _SLOT
     assert halt_rows[0]["card_id"] == "card-10"
@@ -202,18 +183,18 @@ def test_running_slot_emits_periodic_busy_rows_until_exit(tmp_path: Path) -> Non
 
 def test_launch_ledger_record_busy_preserves_existing_readers(tmp_path: Path) -> None:
     ledger = LaunchLedger(tmp_path / "launch-ledger.jsonl")
-    ledger.record_launch(
+    ledger.append_row(
         LaunchRecord(
             slot_id=_SLOT,
             entry_id="card-30",
             entry_class="ready",
             outcome=LAUNCHED_OUTCOME,
             timestamp=100.0,
-        )
+        ).to_row()
     )
-    ledger.record_busy(slot_id=_SLOT, entry_id="card-30", timestamp=130.0)
-    ledger.record_park_notification(slot_id=_SLOT, entry_id="park:slot-1", timestamp=160.0)
-    ledger.record_card_move(
+    ledger.append_row(BusyRecord(_SLOT, "card-30", 130.0).to_row())
+    ledger.append_row(ParkNotificationRecord(_SLOT, "park:slot-1", 160.0).to_row())
+    ledger.append_row(
         CardMoveRecord(
             slot_id=_SLOT,
             card_id="card-30",
@@ -221,7 +202,7 @@ def test_launch_ledger_record_busy_preserves_existing_readers(tmp_path: Path) ->
             moved=True,
             cause=None,
             timestamp=160.0,
-        )
+        ).to_row()
     )
 
     busy_rows = [row for row in ledger.rows() if row["kind"] == BUSY_ROW]
@@ -238,4 +219,35 @@ def test_halt_cause_from_state_collapses_whitespace_and_falls_back() -> None:
     assert halt_cause_from_state({"halt_cause": "first\n  line", "error": "ignored"}, classification) == "first line"
     assert halt_cause_from_state({"error": "  boom  "}, classification) == "boom"
     assert halt_cause_from_state({"detail": "from detail"}, classification) == "from detail"
+    assert halt_cause_from_state({}, classification) == "parked (exit_code=2)"
+
+
+def test_halt_cause_from_state_reads_the_engine_cause_after_every_older_key() -> None:
+    classification = FlowExitClassification(flow_class="halted", action="requeue_resume", status="halted", exit_code=0)
+    assert halt_cause_from_state({"cause": "review\n  blocked"}, classification) == "review blocked"
+    for older_key in ("halt_cause", "error", "reason", "detail"):
+        assert halt_cause_from_state({"cause": "engine text", older_key: "older text"}, classification) == "older text"
+
+
+def test_halt_cause_from_state_names_a_no_changes_halt_already_applied() -> None:
+    classification = FlowExitClassification(
+        flow_class="parked", action="park_and_notify_once", status="parked", exit_code=0
+    )
+    halt_text = "Execution produced no changes outside holon-knowledge/ledger/, plans/ and executions/ relative to main"
+    assert halt_cause_from_state({"halt_cause": halt_text}, classification) == ALREADY_APPLIED_CAUSE
+    assert (
+        halt_cause_from_state({"halt_cause": "EXECUTION   PRODUCED\nNO CHANGES outside ledger/"}, classification)
+        == ALREADY_APPLIED_CAUSE
+    )
+
+
+def test_halt_cause_from_state_leaves_every_other_cause_unchanged() -> None:
+    classification = FlowExitClassification(
+        flow_class="parked", action="park_and_notify_once", status="parked", exit_code=2
+    )
+    assert halt_cause_from_state({"halt_cause": "runner died", "error": "ignored"}, classification) == "runner died"
+    assert halt_cause_from_state({"error": "timeout waiting for stage"}, classification) == "timeout waiting for stage"
+    assert halt_cause_from_state({"reason": "budget exhausted"}, classification) == "budget exhausted"
+    assert halt_cause_from_state({"detail": "killed by signal"}, classification) == "killed by signal"
+    assert halt_cause_from_state({"halt_cause": "first\n  line", "error": "ignored"}, classification) == "first line"
     assert halt_cause_from_state({}, classification) == "parked (exit_code=2)"

@@ -29,7 +29,7 @@ def _wait_for_rerun_start(probe: Callable[[], dict[str, Any]], names: list[str],
 
 def _dispatch_rerun(github: GitForge, run_id: str) -> bool:
     try:
-        return github.rerun_failed(run_id, timeout=STEP_LOOKUP_TIMEOUT_SECONDS)
+        return github.rerun_run(run_id, timeout=STEP_LOOKUP_TIMEOUT_SECONDS, failed_only=True)
     except Exception as exc:
         logger.warning("Timing rerun dispatch for run %s failed (%s)", run_id, type(exc).__name__)
         return False

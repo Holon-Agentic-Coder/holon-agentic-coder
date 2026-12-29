@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, GitHubAdapter
 from sandbox_executor.flow.github.ci_policy import _ci_green as _ci_green
 from sandbox_executor.flow.github.ci_policy import (
     _extract_failed_ci_check_names as _extract_failed_ci_check_names,
@@ -31,7 +31,7 @@ def probe_ci_checks(
     github = github or GitHubAdapter(repo_dir, proxy_env)
     if clean_target and github.available:
         try:
-            proc = github.ci_checks(clean_target, timeout)
+            proc = github.gh_result(["pr", "checks", clean_target, "--json", CI_CHECK_FIELDS], timeout)
             if proc.ok and proc.stdout.strip():
                 raw_checks = json.loads(proc.stdout)
                 if isinstance(raw_checks, list):

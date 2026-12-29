@@ -16,10 +16,6 @@ IMPORTED_NAMES_CALLERS_REACH_THROUGH_FLOW = (
 )
 
 
-def binding_in_defining_module(name: str) -> object:
-    return getattr(importlib.import_module(DEFINITIONS[name]), name)
-
-
 FLOW_PACKAGE_DIR = Path(flow.__file__).resolve().parent
 
 
@@ -66,10 +62,6 @@ def names_listed_in_package_all(package_dir: Path) -> set[str]:
     return names
 
 
-def names_missing_from_all(definitions: dict[str, str], listed: set[str]) -> list[str]:
-    return sorted(set(definitions) - listed)
-
-
 try:
     DEFINITIONS = public_definitions_by_owning_module(FLOW_PACKAGE_DIR, "sandbox_executor.flow")
     DEFINITIONS_ERROR = None
@@ -84,20 +76,20 @@ def test_public_definitions_are_unambiguous():
 
 def test_every_public_definition_is_listed_in_all():
     assert DEFINITIONS_ERROR is None, DEFINITIONS_ERROR
-    assert names_missing_from_all(DEFINITIONS, set(flow.__all__)) == []
+    assert sorted(set(DEFINITIONS) - set(flow.__all__)) == []
 
 
 @pytest.mark.parametrize("name", sorted(DEFINITIONS))
 def test_package_reexports_each_definition_from_its_module(name):
     assert name in flow.__all__
-    assert getattr(flow, name) is binding_in_defining_module(name)
+    assert getattr(flow, name) is getattr(importlib.import_module(DEFINITIONS[name]), name)
 
 
 def test_every_definition_listed_in_all_resolves_to_its_owning_module():
     stale = [
         name
         for name in flow.__all__
-        if name in DEFINITIONS and getattr(flow, name) is not binding_in_defining_module(name)
+        if name in DEFINITIONS and getattr(flow, name) is not getattr(importlib.import_module(DEFINITIONS[name]), name)
     ]
     assert stale == []
 
@@ -111,7 +103,7 @@ def test_the_check_reports_a_definition_added_without_being_re_exported(tmp_path
         'from fakepkg.engine import Engine, run\n\n__all__ = ["Engine", "run"]\n', encoding="utf-8"
     )
     listed = names_listed_in_package_all(package)
-    assert names_missing_from_all(public_definitions_by_owning_module(package, "fakepkg"), listed) == []
+    assert sorted(set(public_definitions_by_owning_module(package, "fakepkg")) - listed) == []
 
     module.write_text(
         module.read_text(encoding="utf-8")
@@ -119,7 +111,7 @@ def test_the_check_reports_a_definition_added_without_being_re_exported(tmp_path
         + "\n\nclass Engine2:\n    def method(self):\n        pass\n",
         encoding="utf-8",
     )
-    assert names_missing_from_all(public_definitions_by_owning_module(package, "fakepkg"), listed) == [
+    assert sorted(set(public_definitions_by_owning_module(package, "fakepkg")) - listed) == [
         "Engine2",
         "added",
     ]

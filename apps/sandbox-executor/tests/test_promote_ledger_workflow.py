@@ -8,6 +8,7 @@ import pytest
 
 from scripts.self_explaining_comments import find_comments_and_docstrings
 from tests.git_global_isolation import isolate_git_global_config
+from tests.process_helpers import checked_git
 from tests.test_workflow_triggers import parse_triggers
 
 _KEY = re.compile(r"^([A-Za-z0-9_-]+):\s*(.*)$")
@@ -96,16 +97,9 @@ def _text(node: dict[str, Node], key: str) -> str:
     return value
 
 
-def _workflow() -> dict[str, Node]:
-    return mapping(_WORKFLOW.read_text(encoding="utf-8").splitlines())
-
-
-def _job() -> dict[str, Node]:
-    return _child(_child(_workflow(), "jobs"), "promote")
-
-
 def _steps() -> list[dict[str, Node]]:
-    steps = _job()["steps"]
+    jobs = _child(mapping(_WORKFLOW.read_text(encoding="utf-8").splitlines()), "jobs")
+    steps = _child(jobs, "promote")["steps"]
     assert isinstance(steps, list)
     return items(steps)
 
@@ -117,10 +111,11 @@ def _step(prefix: str) -> tuple[int, dict[str, Node]]:
 
 
 def test_triggers_are_daily_schedule_and_dispatch_only() -> None:
-    triggers = parse_triggers(_WORKFLOW.read_text(encoding="utf-8"))
+    text = _WORKFLOW.read_text(encoding="utf-8")
+    triggers = parse_triggers(text)
     assert set(triggers) == {"schedule", "workflow_dispatch"}
     assert "push" not in triggers
-    on = _child(_workflow(), "on")
+    on = _child(mapping(text.splitlines()), "on")
     schedule = on["schedule"]
     assert isinstance(schedule, list)
     crons = [_text(entry, "cron") for entry in items(schedule)]
@@ -130,7 +125,7 @@ def test_triggers_are_daily_schedule_and_dispatch_only() -> None:
 
 
 def test_runs_are_serialised_and_the_default_token_is_read_only() -> None:
-    workflow = _workflow()
+    workflow = mapping(_WORKFLOW.read_text(encoding="utf-8").splitlines())
     concurrency = _child(workflow, "concurrency")
     assert _text(concurrency, "group")
     assert concurrency["cancel-in-progress"] == "false"
@@ -138,7 +133,8 @@ def test_runs_are_serialised_and_the_default_token_is_read_only() -> None:
 
 
 def test_a_missing_token_warns_with_pending_backlog_and_every_later_step_requires_it() -> None:
-    assert _child(_job(), "env") == {_TOKEN: f"${{{{ secrets.{_TOKEN} }}}}"}
+    jobs = _child(mapping(_WORKFLOW.read_text(encoding="utf-8").splitlines()), "jobs")
+    assert _child(_child(jobs, "promote"), "env") == {_TOKEN: f"${{{{ secrets.{_TOKEN} }}}}"}
     steps = _steps()
     sparse_checkout, warning = steps[0], steps[1]
     assert sparse_checkout["if"] == f"env.{_TOKEN} == ''"
@@ -221,10 +217,6 @@ def test_the_readme_describes_the_workflow_and_its_secret() -> None:
     assert "no ruleset bypass" in ledger_section
 
 
-def _ledger_promotion_section(text: str) -> str:
-    return text.partition("\n## Ledger Promotion\n")[2].partition("\n## ")[0]
-
-
 def _workflow_bullet(text: str) -> str:
     lines = text.splitlines()
     start = next(i for i, line in enumerate(lines) if line.startswith("- `promote-ledger.yml`: "))
@@ -238,7 +230,7 @@ def _workflow_bullet(text: str) -> str:
 
 def test_the_readme_names_the_promotion_pull_requests_and_the_optional_fallback() -> None:
     text = _README.read_text(encoding="utf-8")
-    section = _ledger_promotion_section(text).lower()
+    section = text.partition("\n## Ledger Promotion\n")[2].partition("\n## ")[0].lower()
     workflow_bullet = _workflow_bullet(text)
     assert _PROMOTION_PATH in workflow_bullet
     assert _PROMOTION_PATH in section
@@ -246,10 +238,6 @@ def test_the_readme_names_the_promotion_pull_requests_and_the_optional_fallback(
     for demand in _OLD_DEMANDS:
         assert demand not in section
         assert demand not in workflow_bullet.lower()
-
-
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture
@@ -296,16 +284,16 @@ def _gh_calls(env: dict[str, str]) -> list[str]:
 
 def _promoted_clone(tmp_path: Path) -> tuple[Path, Path]:
     remote = tmp_path / "origin.git"
-    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    checked_git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
     clone = tmp_path / "clone"
-    _git(tmp_path, "clone", "-q", str(remote), str(clone))
+    checked_git(tmp_path, "clone", "-q", str(remote), str(clone))
     fragment = clone / _LEDGER / "pending" / "plans" / "I-1-a.jsonl"
     fragment.parent.mkdir(parents=True)
     fragment.write_text('{"plan_id": "P-1"}\n', encoding="utf-8")
     (clone / _LEDGER / "plans.jsonl").write_text('{"plan_id": "P-0"}\n', encoding="utf-8")
-    _git(clone, "add", "-A")
-    _git(clone, "commit", "-qm", "seed")
-    _git(clone, "push", "-q", "origin", "HEAD:refs/heads/main")
+    checked_git(clone, "add", "-A")
+    checked_git(clone, "commit", "-qm", "seed")
+    checked_git(clone, "push", "-q", "origin", "HEAD:refs/heads/main")
     fragment.unlink()
     (clone / _LEDGER / "plans.jsonl").write_text('{"plan_id": "P-0"}\n{"plan_id": "P-1"}\n', encoding="utf-8")
     return remote, clone
@@ -313,13 +301,13 @@ def _promoted_clone(tmp_path: Path) -> tuple[Path, Path]:
 
 def test_the_commit_step_opens_one_pull_request_and_leaves_main_alone(tmp_path: Path, step_env: dict[str, str]) -> None:
     remote, clone = _promoted_clone(tmp_path)
-    main_before = _git(remote, "rev-parse", "refs/heads/main")
+    main_before = checked_git(remote, "rev-parse", "refs/heads/main")
     _run_step(_COMMIT_STEP, clone, step_env)
-    assert _git(remote, "rev-parse", "refs/heads/main") == main_before
+    assert checked_git(remote, "rev-parse", "refs/heads/main") == main_before
     branch = "refs/heads/holon-ledger-promote/run-42"
-    assert "[ledger-promote]" in _git(remote, "log", "-1", "--format=%s", branch)
-    assert _git(remote, "log", "-1", "--format=%an", branch) == "holon-ledger-bot"
-    assert _git(remote, "rev-parse", f"{branch}~1") == main_before
+    assert "[ledger-promote]" in checked_git(remote, "log", "-1", "--format=%s", branch)
+    assert checked_git(remote, "log", "-1", "--format=%an", branch) == "holon-ledger-bot"
+    assert checked_git(remote, "rev-parse", f"{branch}~1") == main_before
     creates = [call for call in _gh_calls(step_env) if call.startswith("pr create")]
     assert len(creates) == 1
     assert "--base main --head holon-ledger-promote/run-42" in creates[0]

@@ -39,10 +39,6 @@ def write_plans_row(tmp_path: pathlib.Path, ev: float) -> pathlib.Path:
     return path
 
 
-def overall_ev(path: pathlib.Path) -> float | None:
-    return overall_plan_metrics(path.read_text(encoding="utf-8")).get("ev")
-
-
 def test_the_ev_is_computed_once_and_rounded_once() -> None:
     metrics = PlanMetrics(p_success=0.8, impact=10.0, learning_value=0.5, entropy=2.5, cost=0.5)
     assert rounded_plan_ev(metrics, ev_lambda=0.3, ev_mu=0.5) == COMPUTED_EV
@@ -56,8 +52,9 @@ def test_the_markdown_value_uses_the_plans_row_number_form(tmp_path: pathlib.Pat
 
     write_plan_ev(str(plan), ev)
 
-    assert f"| {json.dumps(ev)} " in plan.read_text(encoding="utf-8")
-    assert overall_ev(plan) == ev
+    content = plan.read_text(encoding="utf-8")
+    assert f"| {json.dumps(ev)} " in content
+    assert overall_plan_metrics(content).get("ev") == ev
 
 
 def test_an_agent_written_ev_that_differs_is_rewritten_to_the_computed_value(tmp_path: pathlib.Path) -> None:
@@ -66,7 +63,7 @@ def test_an_agent_written_ev_that_differs_is_rewritten_to_the_computed_value(tmp
     assert write_plan_ev(str(plan), COMPUTED_EV) is True
 
     content = plan.read_text(encoding="utf-8")
-    assert overall_ev(plan) == COMPUTED_EV
+    assert overall_plan_metrics(content).get("ev") == COMPUTED_EV
     assert "| ev_pred             | 7.0   |" in content
     assert content == PLAN_WITH_MATCHING_EV
 
@@ -77,7 +74,7 @@ def test_a_plan_without_an_ev_row_gets_one_in_the_overall_table(tmp_path: pathli
     assert write_plan_ev(str(plan), COMPUTED_EV) is True
 
     content = plan.read_text(encoding="utf-8")
-    assert overall_ev(plan) == COMPUTED_EV
+    assert overall_plan_metrics(content).get("ev") == COMPUTED_EV
     assert "| learning_value_pred | 0.5   |\n| ev_pred             | 7.0   |\n\n### Strategy Rationale" in content
     assert content.count("ev_pred") == 1
 
@@ -89,7 +86,7 @@ def test_an_agent_written_bare_ev_row_is_rewritten_in_place(tmp_path: pathlib.Pa
     assert write_plan_ev(str(plan), COMPUTED_EV) is True
 
     content = plan.read_text(encoding="utf-8")
-    assert overall_ev(plan) == COMPUTED_EV
+    assert overall_plan_metrics(content).get("ev") == COMPUTED_EV
     assert "| ev                  | 7.0   |" in content
     assert "ev_pred" not in content.split("### Strategy Rationale")[0]
 
@@ -115,7 +112,7 @@ def test_an_inserted_row_wider_than_the_table_still_parses_and_checks(tmp_path: 
     plan = write_plan(tmp_path, PLAN_WITHOUT_EV_ROW)
     write_plan_ev(str(plan), 1234.5678)
 
-    assert overall_ev(plan) == 1234.5678
+    assert overall_plan_metrics(plan.read_text(encoding="utf-8")).get("ev") == 1234.5678
     check_plan_ev(str(plan), str(write_plans_row(tmp_path, 1234.5678)), PLAN_ID, INTENT_BRANCH)
 
 
@@ -153,10 +150,10 @@ def test_stage2_writes_the_same_ev_to_the_plans_row_and_the_plan_markdown(planne
 
     assert planner_run.exit_code == 0
     row = planner_run.ledger_lines("plans.jsonl")[0]
-    plan = pathlib.Path(planner_run.repo_dir) / row["plan_file"]
+    content = (pathlib.Path(planner_run.repo_dir) / row["plan_file"]).read_text(encoding="utf-8")
     assert row["ev"] == COMPUTED_EV
-    assert overall_ev(plan) == row["ev"]
-    assert f"| ev_pred             | {json.dumps(row['ev'])}   |" in plan.read_text(encoding="utf-8")
+    assert overall_plan_metrics(content).get("ev") == row["ev"]
+    assert f"| ev_pred             | {json.dumps(row['ev'])}   |" in content
 
 
 def test_stage2_fails_the_attempt_when_the_reread_values_differ(

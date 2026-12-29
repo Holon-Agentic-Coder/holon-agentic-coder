@@ -1,12 +1,16 @@
 # why: standard library only and Python 3.9 syntax, so the gate runs on the runner's own python3.
 from __future__ import annotations
 
+import logging
+
 from scripts.ci_bookkeeping_api import GateClient, GateContext, compare
 from scripts.ci_bookkeeping_chain import Decision
 
 RULE_SUPERSEDED = "main-push-superseded"
 SUPERSEDED_SKIP_RULES = (RULE_SUPERSEDED,)
 MAIN_TIP_REF = "git/ref/heads/main"
+
+logger = logging.getLogger(__name__)
 
 
 def main_tip(client: GateClient) -> str:
@@ -25,8 +29,10 @@ def superseded_check(context: GateContext, client: GateClient) -> Decision | Non
         if tip == context.sha:
             return None
         comparison = compare(client, context.sha, tip)
-    except Exception:
+    except Exception as error:
         # why: any doubt keeps the existing rules, which decide on their own reads.
+        # why: an error's text may quote an API answer, so only its class name reaches the log.
+        logger.warning("main-push supersede check failed with %s; the existing gate rules decide", type(error).__name__)
         return None
     if comparison.status != "ahead":
         return None

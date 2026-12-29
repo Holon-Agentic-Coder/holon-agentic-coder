@@ -67,8 +67,9 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "--full-suite",
         choices=("required", "deferred"),
         default="required",
-        help="Whether --coverage must carry a passing full-suite run (default: required); deferred skips the passing "
-        "full-suite run requirement and leaves it to Stage 3.",
+        help="Whether --coverage must carry a passing full-suite run (default: required); deferred excuses a record "
+        "with no full_suite run and leaves the run to Stage 3. A record that declares full_suite as deferred is "
+        "accepted with either value, and a recorded failing run is always refused.",
     )
     add_runner_options(parser)
     parser.set_defaults(_run=run)

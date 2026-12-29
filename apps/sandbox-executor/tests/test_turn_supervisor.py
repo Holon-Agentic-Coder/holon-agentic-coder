@@ -99,6 +99,8 @@ class FakeProc:
         self.ignores_sigterm = script.ignores_sigterm
         self.returncode = None
         self.popen_kwargs = {}
+        self.send_signal = self.signal
+        self.wait = lambda timeout=None: self.poll()
 
     def poll(self):
         if self.returncode is None and self.exit_at is not None and self.clock() >= self.exit_at:
@@ -111,12 +113,6 @@ class FakeProc:
         self.returncode = -sig
         if isinstance(self.stdout, TickStream):
             self.stdout.close()
-
-    def send_signal(self, sig):
-        self.signal(sig)
-
-    def wait(self, timeout=None):
-        return self.poll()
 
 
 class Harness:
@@ -176,15 +172,13 @@ class FakeProcFs:
     def __init__(self, tmp_path, monkeypatch):
         self._root = os.fspath(tmp_path)
         monkeypatch.setattr(turn_process_table.os, "sysconf", lambda _name: 100)
+        self.sampler = lambda pid: turns.descendant_cpu_seconds(pid, lambda: turn_process_table._proc_table(self._root))
 
     def write(self, pid, ppid, pgid, own_seconds, reaped_seconds):
         os.makedirs(os.path.join(self._root, str(pid)), exist_ok=True)
         own, reaped = int(own_seconds * 100), int(reaped_seconds * 100)
         with open(os.path.join(self._root, str(pid), "stat"), "w") as f:
             f.write(f"{pid} (sh) S {ppid} {pgid} {pgid} 0 -1 0 0 0 0 0 {own} 0 {reaped} 0 20 0 1 0 0 0 0\n")
-
-    def sampler(self, pid):
-        return turns.descendant_cpu_seconds(pid, lambda: turn_process_table._proc_table(self._root))
 
 
 VALID_PLAN = (

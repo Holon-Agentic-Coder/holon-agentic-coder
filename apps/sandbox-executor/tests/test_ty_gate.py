@@ -4,30 +4,19 @@ import re
 import subprocess
 import tomllib
 from pathlib import Path
-from typing import Any
 
 from ty import find_ty_bin
 
 from tests.test_ci_bookkeeping_wiring import GUARD, Step, steps_of
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-PYPROJECT = REPO_ROOT / "pyproject.toml"
+PYPROJECT = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+TY_SETTINGS = PYPROJECT["tool"]["ty"]
+TASKIPY_TASKS = PYPROJECT["tool"]["taskipy"]["tasks"]
 TY_PIN = "ty==1.4.0"
 INSTALL_STEP = "Install dependencies"
 TY_STEP = "Type check with ty"
 RUFF_STEP = "Lint with Ruff"
-
-
-def pyproject() -> dict[str, Any]:
-    return tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
-
-
-def ty_settings() -> dict[str, Any]:
-    return pyproject()["tool"]["ty"]
-
-
-def taskipy_tasks() -> dict[str, str]:
-    return pyproject()["tool"]["taskipy"]["tasks"]
 
 
 def hygiene_step_names() -> list[str]:
@@ -40,15 +29,15 @@ def ty_step() -> Step:
 
 
 def test_mypy_is_absent_from_the_dev_group() -> None:
-    assert not [spec for spec in pyproject()["dependency-groups"]["dev"] if re.match(r"mypy\b", spec)]
+    assert not [spec for spec in PYPROJECT["dependency-groups"]["dev"] if re.match(r"mypy\b", spec)]
 
 
 def test_mypy_is_absent_from_the_tool_configuration() -> None:
-    assert "mypy" not in pyproject()["tool"]
+    assert "mypy" not in PYPROJECT["tool"]
 
 
 def test_mypy_is_absent_from_every_taskipy_task() -> None:
-    assert not [name for name, command in taskipy_tasks().items() if re.search(r"mypy\b", command)]
+    assert not [name for name, command in TASKIPY_TASKS.items() if re.search(r"mypy\b", command)]
 
 
 def test_mypy_is_absent_from_the_hygiene_workflow() -> None:
@@ -57,34 +46,34 @@ def test_mypy_is_absent_from_the_hygiene_workflow() -> None:
 
 
 def test_ty_is_pinned_exactly_once_in_the_dev_group() -> None:
-    pins = [spec for spec in pyproject()["dependency-groups"]["dev"] if re.match(r"ty\b", spec)]
+    pins = [spec for spec in PYPROJECT["dependency-groups"]["dev"] if re.match(r"ty\b", spec)]
     assert pins == [TY_PIN]
 
 
 def test_ty_checks_the_sandbox_executor_package_on_every_python_platform() -> None:
-    environment = ty_settings()["environment"]
+    environment = TY_SETTINGS["environment"]
     assert environment["python-version"] == "3.13"
     assert environment["python-platform"] == "all"
     assert environment["extra-paths"] == ["apps/sandbox-executor/src"]
-    assert ty_settings()["src"]["include"] == ["apps/sandbox-executor/src/sandbox_executor"]
+    assert TY_SETTINGS["src"]["include"] == ["apps/sandbox-executor/src/sandbox_executor"]
 
 
 def test_ty_warnings_fail_the_check() -> None:
-    assert ty_settings()["terminal"]["error-on-warning"] is True
+    assert TY_SETTINGS["terminal"]["error-on-warning"] is True
 
 
 def test_ty_has_no_rule_severities_or_overrides() -> None:
-    assert "rules" not in ty_settings()
-    assert "overrides" not in ty_settings()
+    assert "rules" not in TY_SETTINGS
+    assert "overrides" not in TY_SETTINGS
 
 
 def test_lint_task_ends_with_ty_check() -> None:
-    commands = [command.strip() for command in taskipy_tasks()["lint"].split("&&")]
+    commands = [command.strip() for command in TASKIPY_TASKS["lint"].split("&&")]
     assert commands[-1] == "ty check"
 
 
 def test_typecheck_task_runs_ty() -> None:
-    assert taskipy_tasks()["typecheck-ty"] == "ty check"
+    assert TASKIPY_TASKS["typecheck-ty"] == "ty check"
 
 
 def test_hygiene_job_type_checks_between_install_and_ruff() -> None:

@@ -51,8 +51,14 @@ REVIEW_ACTION_ID_PREFIXES = ("ACT-REV-", "ACT-FIND-")
 _INTENT_SEGMENT = re.compile(r"(?:^|/)(I-\d+(?:-[^/]*)?)")
 
 
-def classify(rules: tuple[LadderRule, ...], evidence: LadderEvidence, default: str) -> str:
-    return next((rule.state for rule in rules if rule.applies(evidence)), default)
+def ladder_states(evidence: LadderEvidence) -> tuple[str, str]:
+    failure_state = next(
+        (rule.state for rule in FAILURE_LADDER_RULES if rule.applies(evidence)), FAILURE_LADDER_DEFAULT
+    )
+    success_state = next(
+        (rule.state for rule in SUCCESS_LADDER_RULES if rule.applies(evidence)), SUCCESS_LADDER_DEFAULT
+    )
+    return failure_state, success_state
 
 
 def veto_decay_weight(updated_at: str | None, now: datetime | None = None) -> float:

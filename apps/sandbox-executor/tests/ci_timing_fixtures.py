@@ -4,17 +4,17 @@ import io
 import json
 import urllib.error
 import zipfile
+from functools import partial
 from pathlib import Path
-
-import pytest
 
 from scripts.ci_timing_record import TimingRecord
 
 START = 1_000_000.0
+GITHUB_RUN_VARIABLES = ("GITHUB_STEP_SUMMARY", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_TOKEN")
 
+UNIT_ARTEFACT_NAME = "ci-timing-test-unit-unit-ubuntu-latest"
 
-def record(duration: float, tests: dict[str, float] | None = None) -> TimingRecord:
-    return TimingRecord(job="unit", os="ubuntu-latest", workflow="test-unit", duration=duration, tests=tests or {})
+unit_timing_record = partial(TimingRecord, job="unit", os="ubuntu-latest", workflow="test-unit")
 
 
 def fixed_clock(duration: float):
@@ -53,11 +53,6 @@ def gate_args(mode: str, *extra: str) -> list[str]:
     ]
 
 
-def clear_github_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("GITHUB_STEP_SUMMARY", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
-
-
 def write_junit(path: Path, cases: dict[str, float], suite_time: float | None = None) -> None:
     body = "".join(
         f'<testcase classname="{test_id.split("::")[0]}" name="{test_id.split("::")[1]}" time="{t}"/>'
@@ -74,9 +69,12 @@ def zipped(rec: TimingRecord) -> bytes:
     return buffer.getvalue()
 
 
-def artefact(index: int, branch: str = "main", expired: bool = False, head_repo: int = 1) -> dict[str, object]:
+def artefact(
+    index: int, branch: str = "main", expired: bool = False, head_repo: int = 1, name: str = UNIT_ARTEFACT_NAME
+) -> dict[str, object]:
     return {
         "id": index,
+        "name": name,
         "expired": expired,
         "created_at": f"2026-10-{index:02d}T00:00:00Z",
         "archive_download_url": f"https://api.github.com/download/{index}",

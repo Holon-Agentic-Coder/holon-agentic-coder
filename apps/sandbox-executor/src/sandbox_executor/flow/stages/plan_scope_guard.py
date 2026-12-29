@@ -5,10 +5,10 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from sandbox_executor.excluded_paths import excluded_entries, excluded_file_refusals
 from sandbox_executor.flow.stages.plan_scope_exclusion import _scope_violations
 from sandbox_executor.git import is_generated_path, is_metadata_path
 from sandbox_executor.intent_payload_rules import scope_path
-from sandbox_executor.out_of_touch_set_evidence import excluded_intent_entries
 from sandbox_executor.touch_set import (
     TouchSet,
     TouchSetEntry,
@@ -186,12 +186,12 @@ def _out_of_scope_touch_set_paths(
 ) -> list[str]:
     intent = intent_data or {}
     scope_entries = _normalised_entries(_coerce_raw_items(intent.get("scope")))
-    excluded = excluded_intent_entries(intent)
-    if not scope_entries and not excluded:
+    if not scope_entries and not excluded_entries(intent):
         return []
     expansion_entries = _scope_expansion_entries(intent, plan_content, plan_row or {})
     # why: directory entries prefix-match post-snapshot files; only an entry covering the directory may accept them
     touch_set_paths = _plan_touch_set_paths(plan_content, plan_row or {})
+    excluded = excluded_file_refusals(intent, touch_set_paths)
     return _scope_violations(touch_set_paths, scope_entries, expansion_entries, excluded)
 
 

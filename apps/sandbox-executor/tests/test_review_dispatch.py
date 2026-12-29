@@ -1,4 +1,5 @@
 import json
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -83,6 +84,32 @@ def test_dispatch_review_ensemble_success(tmp_path: Path) -> None:
     assert "--no-auto-pr" in calls[0]["args"]
     assert "--skip-post" in calls[0]["args"]
     assert "--result-file=/tmp/review_result.json" in calls[0]["args"]
+
+
+@pytest.mark.parametrize(
+    ("agent", "intent_data", "expected"),
+    [
+        ("claude-agent", {}, "--reviewer-concurrency=3"),
+        ("local", {}, "--reviewer-concurrency=1"),
+        ("claude-agent", {"reviewer_concurrency": 1}, "--reviewer-concurrency=1"),
+    ],
+)
+def test_review_container_receives_the_resolved_concurrency(
+    tmp_path: Path, agent: str, intent_data: dict[str, Any], expected: str
+) -> None:
+    dispatched: list[str] = []
+
+    def fake_dispatcher(_role, _runner, _model, positional_args, **_kwargs):
+        dispatched.extend(positional_args)
+        return 1
+
+    ctx = _make_context(tmp_path, dispatcher=fake_dispatcher, intent_data=intent_data)
+    ctx.agent = agent
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="abc1234")
+
+    _dispatch_review_ensemble(ctx, target, iteration=1, ensemble_size=3)
+
+    assert [arg for arg in dispatched if arg.startswith("--reviewer-concurrency")] == [expected]
 
 
 def test_dispatch_review_ensemble_nonzero_exit_without_results(tmp_path: Path) -> None:
@@ -226,44 +253,24 @@ def test_stage4_canonical_ledger_records_verified_results(tmp_path: Path, monkey
     assert len(act_post) == 1
 
 
-class _AttrPatch:
-    def __init__(self, target: str, value: Any) -> None:
-        self._target = target
-        self._value = value
-        self._mp = pytest.MonkeyPatch()
-
-    def start(self) -> Any:
-        self._mp.setattr(self._target, self._value)
-        return self._value
-
-    def stop(self) -> None:
-        self._mp.undo()
-
-    def __enter__(self) -> Any:
-        return self.start()
-
-    def __exit__(self, *exc: object) -> None:
-        self.stop()
-
-
-def _host_loop_patches():
+def _host_loop_patches() -> list[SimpleNamespace]:
     github = FakeGitHub(standing_view=merge_view(), checks=ci_checks_payload(passed=1), head_sha="a" * 40)
-    return (
-        _AttrPatch("shutil.which", lambda *_a, **_kw: None),
-        _AttrPatch("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_kw: github),
-        _AttrPatch(
-            "sandbox_executor.flow.review.ensemble.resolve_review_target",
-            lambda *_a, **_kw: ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="a" * 40),
+    replacements = {
+        "shutil.which": lambda *_a, **_kw: None,
+        "sandbox_executor.flow.review.loop.GitHubAdapter": lambda *_a, **_kw: github,
+        "sandbox_executor.flow.review.ensemble.resolve_review_target": lambda *_a, **_kw: ReviewTarget(
+            raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="a" * 40
         ),
-        _AttrPatch(
-            "sandbox_executor.flow.review.local_tests.run_git",
-            lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
+        "sandbox_executor.flow.review.local_tests.run_git": lambda *_a, **_kw: SimpleNamespace(
+            returncode=0, stdout="a" * 40 + "\n"
         ),
-        _AttrPatch(
-            "sandbox_executor.review_target.verify_review_diff",
-            lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 path"),
-        ),
-    )
+        "sandbox_executor.review_target.verify_review_diff": lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 path"),
+    }
+    patches = pytest.MonkeyPatch()
+    return [
+        SimpleNamespace(start=partial(patches.setattr, target, replacement), stop=patches.undo)
+        for target, replacement in replacements.items()
+    ]
 
 
 def _objecting_then_approving_dispatcher(calls: list[dict]):

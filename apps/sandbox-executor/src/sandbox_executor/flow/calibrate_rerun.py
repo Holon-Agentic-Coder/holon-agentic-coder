@@ -6,7 +6,6 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from sandbox_executor.calibration import parse_evaluated_commit_sha
-from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.calibrate_stale_warning import (
     StaleRange,
     WarningSeams,
@@ -74,7 +73,7 @@ def report_staleness(context: FlowContext, seams: RerunSeams | None = None) -> H
     evaluated = parse_evaluated_commit_sha(content)
     if not evaluated:
         return HeadMoveCheck(False, current_head=current, reason=f"no evaluated commit SHA in {report_rel}")
-    target = base_branch_name(context)
+    target = context.target_branch
     # why: a target ref that is behind reads as stale, never as fresh
     _fetch_tolerantly(context.target_worktree, target)
     return head_move_since_calibration(context.target_worktree, evaluated, current, target)

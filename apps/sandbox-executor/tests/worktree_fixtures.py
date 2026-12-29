@@ -12,3 +12,8 @@ def init_feature_worktree(path: str | os.PathLike[str], branch: str = FEATURE_BR
     Path(path).mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q", "-b", branch, str(path)], check=True, capture_output=True)
     return str(path)
+
+
+def assert_flow_siblings(directory: Path, *expected: str) -> None:
+    siblings = sorted(entry.name for entry in directory.iterdir() if entry.name.startswith("flow-"))
+    assert siblings == list(expected)

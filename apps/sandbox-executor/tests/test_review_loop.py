@@ -11,33 +11,21 @@ import pytest
 from sandbox_executor.entrypoint.review_loop import main as review_loop_main
 from sandbox_executor.entrypoint.review_loop_args import build_parser, require_agent_and_model
 from sandbox_executor.entrypoint.review_loop_prepare import run_cmd
-from sandbox_executor.ledger import read_merged_rows
 
 from tests.flow.github.fake_github import (
     FakeGitHub,
 )
 from tests.leak_assertions import assert_no_fragment, make_gh_probe
-from tests.review_fakes import install_fake_reviewers
-from tests.review_loop_stubs import (  # noqa: F401  (_CLEAN_MERGE and _ledger are re-exported for other test modules)
-    _CLEAN_MERGE,
-    _GREEN_CI,
+from tests.review_loop_stubs import (  # noqa: F401  (_green_loop_patches and _loop_ctx are re-exported for other test modules)
     EXEC_TARGET,
     _ensemble_ctx,
-    _green_github,
     _green_loop_patches,
-    _green_patches,
-    _ledger,
     _loop_ctx,
     _LoopStubs,
-    _posts,
-    _pr_opens,
     _rows,
 )
 
-
-@pytest.fixture(autouse=True)
-def _sandboxed_clean_reviewers(monkeypatch):
-    install_fake_reviewers(monkeypatch)
+pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
 
 
 def _raise_effect(effect):
@@ -587,10 +575,6 @@ def _fake_gh(head_branch: str = "feature/x"):
     return _run, calls
 
 
-def _ledger_rows(repo_dir: Path) -> list[dict]:
-    return read_merged_rows(str(repo_dir / "holon-knowledge" / "ledger" / "executions.jsonl"))
-
-
 def _run_entrypoint(repo_dir: Path, target: str, fake_git: FakeGitCommands, *extra: str):
     run_gh, gh_calls = _fake_gh()
     github = FakeGitHub()
@@ -782,10 +766,6 @@ def test_standalone_review_command_forwards_its_own_limit_and_no_label():
 def _real_git(cwd, *args) -> str:
     res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)
     return (res.stdout or "").strip()
-
-
-def _isolate_git_global_config(monkeypatch, tmp_path):
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
 
 
 def _seed_local_remote(tmp_path):

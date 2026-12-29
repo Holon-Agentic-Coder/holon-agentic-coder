@@ -5,6 +5,7 @@ import subprocess
 from collections.abc import Mapping
 
 import pytest
+from sandbox_executor.flow.github.adapter import MERGEABILITY_FIELDS
 from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.flow.github.ci_head_checks import HeadCheck
 from sandbox_executor.flow.github.ci_head_reruns import CancelledReruns
@@ -47,27 +48,16 @@ class _StubForge:
     def open_or_update(self, branch: str, base: str, title: str, body: str) -> tuple[str, int | None, GhResult]:
         raise NotImplementedError(f"{branch}:{base}:{title}:{body}")
 
-    def ci_checks(self, target: str, timeout: float) -> GhResult:
-        raise NotImplementedError(f"{target}:{timeout}")
-
-    def mergeability(self, branch: str) -> GhResult:
-        self.branches.append(branch)
+    def gh_result(self, args: list[str], timeout: float = 60.0) -> GhResult:
+        assert args == ["pr", "view", args[2], "--json", MERGEABILITY_FIELDS]
+        self.branches.append(args[2])
         if self._error is not None:
             raise self._error
         assert self._result is not None
         return self._result
 
-    def post_review(self, target: str, flag: str, body: str) -> GhResult:
-        raise NotImplementedError(f"{target}:{flag}:{body}")
-
-    def post_comment(self, target: str, body: str) -> GhResult:
-        raise NotImplementedError(f"{target}:{body}")
-
-    def rerun_failed(self, run_id: str, timeout: float = 0.0) -> bool:
-        raise NotImplementedError(f"{run_id}:{timeout}")
-
-    def rerun_run(self, run_id: str, timeout: float = 0.0) -> bool:
-        raise NotImplementedError(f"{run_id}:{timeout}")
+    def rerun_run(self, run_id: str, timeout: float | None = None, *, failed_only: bool = False) -> bool:
+        raise NotImplementedError(f"{run_id}:{timeout}:{failed_only}")
 
     def gh(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
         raise NotImplementedError(f"{args}:{cwd}")

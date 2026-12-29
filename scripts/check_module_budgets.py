@@ -90,12 +90,15 @@ def module_line_counts(root: Path, modules: Iterable[str]) -> tuple[dict[str, in
 
 
 def limit_violations(counts: dict[str, int], config: BudgetConfig) -> list[str]:
-    return [
-        f"{module}: {lines} lines exceeds its limit of {config.limit_for(module)}; split the module into smaller "
-        "modules - the budget is frozen and may not be changed"
-        for module, lines in counts.items()
-        if lines > config.limit_for(module)
-    ]
+    violations = []
+    for module, lines in counts.items():
+        limit = config.overrides.get(module, config.default_max_lines)
+        if lines > limit:
+            violations.append(
+                f"{module}: {lines} lines exceeds its limit of {limit}; split the module into smaller "
+                "modules - the budget is frozen and may not be changed"
+            )
+    return violations
 
 
 def test_limit_violations(counts: dict[str, int]) -> list[str]:
@@ -125,7 +128,7 @@ def _override_warning(module: str, limit: int, counts: dict[str, int], config: B
     warnings = []
     if not is_source_module(module):
         warnings.append(f"override {module} is not a discovered source module")
-    elif config.is_excluded(module):
+    elif any(entry.matches(module) for entry in config.exclude):
         warnings.append(f"override {module} names an excluded path")
     elif module not in counts:
         warnings.append(f"override {module} names a missing module")
@@ -182,8 +185,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"::error::module budget configuration {args.config}: {exc}")
         return 1
     discovered, discovered_tests, discovery_notice = tracked_source_and_test_modules(args.root)
-    excluded = [module for module in discovered if config.is_excluded(module)]
-    counts, read_errors = module_line_counts(args.root, (m for m in discovered if not config.is_excluded(m)))
+    excluded = {module for module in discovered if any(entry.matches(module) for entry in config.exclude)}
+    counts, read_errors = module_line_counts(args.root, (m for m in discovered if m not in excluded))
     test_counts, test_read_errors = module_line_counts(args.root, discovered_tests)
     base_text, base_notice = _base_text(args, args.root, args.config)
     freeze_errors, freeze_notices = freeze_messages(head_text, base_text, str(args.config))

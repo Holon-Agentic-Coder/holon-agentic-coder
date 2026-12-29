@@ -458,14 +458,16 @@ which is what ledger rows and plan ids record. A runner without a container imag
 supported runners and the name of the flag or variable that supplied the bad value.
 
 Recognised model aliases (for example `fable` or `claude-fable` -> `claude-fable-5-2`, `opus` or `claude-opus` ->
-`claude-opus-5-5`, `sonnet` or `claude-sonnet` -> `claude-sonnet-5-5`, `haiku` or `claude-haiku` -> `claude-haiku-5-5`,
+`claude-opus-5-6`, `sonnet` or `claude-sonnet` -> `claude-sonnet-5-5`, `haiku` or `claude-haiku` -> `claude-haiku-5-5`,
 and `flash` -> `gemini-3.8-flash`) are normalised to their canonical model ID. The claude runner asks the Anthropic
 models endpoint once per process with the credential it resolves and lists every served model newest first within each
 family; each family alias resolves to the newest served member that is not deprecated, and older ids (for example
 `claude-sonnet-4-6`) stay listed and valid. With no credential, or on any error, it falls back to its declared table:
-`claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-4-6` and `claude-haiku-4-5`. When an alias is supplied via
-`--model` or `HOLON_MODEL`, both the resolved-model log line and `holon doctor` display the canonical model ID and name
-the alias it resolved from (for example `Model resolved to claude-fable-5-2 (source: flag, --model (alias 'fable'))`).
+`claude-fable-5-2`, `claude-opus-5-6`, `claude-opus-5-5`, `claude-sonnet-4-6` and `claude-haiku-4-5`. `claude-opus-5-5`
+stays a declared model without an alias: it is the default model and is named by its full id. When an alias is supplied
+via `--model` or `HOLON_MODEL`, both the resolved-model log line and `holon doctor` display the canonical model ID and
+name the alias it resolved from (for example
+`Model resolved to claude-fable-5-2 (source: flag, --model (alias 'fable'))`).
 
 `holon plan`, `holon execute`, `holon review-loop` and `holon flow` log every decision to stderr with its source (the
 CLI routes Holon's own INFO log messages there, leaving stdout untouched), for example

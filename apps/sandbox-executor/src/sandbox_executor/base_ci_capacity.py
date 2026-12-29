@@ -24,16 +24,13 @@ class CapacityRerun:
     rerun: Callable[[str], bool]
 
 
-def _run_id_of(check: Mapping[str, Any]) -> str:
-    return str(check.get("run_id") or "")
-
-
 def _attempt_of(check: Mapping[str, Any]) -> _CheckAttempt:
     return (str(check.get("name")), check.get("check_run_id"))
 
 
 def _with_name_suffix(check: HeadCheck, suffix: str) -> HeadCheck:
-    return {**check, "name": f"{check.get('name')}{suffix.format(run_id=_run_id_of(check))}"}
+    run_id = str(check.get("run_id") or "")
+    return {**check, "name": f"{check.get('name')}{suffix.format(run_id=run_id)}"}
 
 
 @dataclass
@@ -50,7 +47,7 @@ class _CapacityRerunMemory:
         return [c for c in checks if self.is_cancelled(c) and _attempt_of(c) not in self.superseded_attempts]
 
     def _has_untried_run(self, check: HeadCheck) -> bool:
-        run_id = _run_id_of(check)
+        run_id = str(check.get("run_id") or "")
         return bool(run_id) and run_id not in self.rerun_runs and run_id not in self.refused_runs
 
     def _only_capacity_cancels(self, checks: list[HeadCheck], fresh_cancelled: list[HeadCheck]) -> bool:
@@ -62,11 +59,13 @@ class _CapacityRerunMemory:
         return all(self.capacity.no_step_ran(check) for check in fresh_cancelled)
 
     def _rerun_once(self, checks: list[HeadCheck], fresh_cancelled: list[HeadCheck]) -> None:
-        run_ids = list(dict.fromkeys(_run_id_of(check) for check in fresh_cancelled))
+        run_ids = list(dict.fromkeys(str(check.get("run_id") or "") for check in fresh_cancelled))
         for run_id in run_ids:
             (self.rerun_runs if self.capacity.rerun(run_id) else self.refused_runs).add(run_id)
         # why: a re-run restarts every check of the run, so a sibling still pending now may land cancelled later
-        self.superseded_attempts.update(_attempt_of(check) for check in checks if _run_id_of(check) in self.rerun_runs)
+        self.superseded_attempts.update(
+            _attempt_of(check) for check in checks if str(check.get("run_id") or "") in self.rerun_runs
+        )
         names = ", ".join(str(check.get("name")) for check in fresh_cancelled)
         refused = [run_id for run_id in run_ids if run_id in self.refused_runs]
         refused_note = f"; re-run of run {', '.join(refused)} could not be dispatched" if refused else ""
@@ -80,9 +79,10 @@ class _CapacityRerunMemory:
             return {**check, "status": _PENDING_STATUS, "conclusion": ""}
         if not self.is_cancelled(check):
             return check
-        if _run_id_of(check) in self.rerun_runs:
+        run_id = str(check.get("run_id") or "")
+        if run_id in self.rerun_runs:
             return _with_name_suffix(check, _CANCELLED_AGAIN_SUFFIX)
-        if _run_id_of(check) in self.refused_runs:
+        if run_id in self.refused_runs:
             return _with_name_suffix(check, _DISPATCH_REFUSED_SUFFIX)
         return check
 

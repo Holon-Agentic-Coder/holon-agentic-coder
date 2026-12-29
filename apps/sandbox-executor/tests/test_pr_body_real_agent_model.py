@@ -63,38 +63,39 @@ def _context_with_plan_from_file(
     return ctx
 
 
-def _metadata_line(body: str, label: str) -> str:
-    return next(line for line in body.splitlines() if line.startswith(f"- **{label}:**"))
-
-
-def _rendered_runner_lines(ctx: FlowContext) -> tuple[str, str]:
-    _, body = _semantic_pr_text(ctx)
-    return _metadata_line(body, "Agent"), _metadata_line(body, "Model")
+def _assert_metadata_lines(body: str, *expected: str) -> None:
+    lines = body.splitlines()
+    for expected_line in expected:
+        label = expected_line.partition(":**")[0]
+        assert next(line for line in lines if line.startswith(f"{label}:**")) == expected_line
 
 
 def test_body_from_a_real_plan_file_names_the_planning_runner(tmp_path):
     ctx = _context_with_plan_from_file(tmp_path)
     _, body = _semantic_pr_text(ctx)
-    assert _metadata_line(body, "Agent") == RUNNER_AGENT_LINE
-    assert _metadata_line(body, "Model") == RUNNER_MODEL_LINE
-    assert _metadata_line(body, "Plan ID") == "- **Plan ID:** `P-1795742153-CLA-CO5.5`"
-    assert _metadata_line(body, "Expected Value (EV)") == "- **Expected Value (EV):** `38.72`"
+    _assert_metadata_lines(
+        body,
+        RUNNER_AGENT_LINE,
+        RUNNER_MODEL_LINE,
+        "- **Plan ID:** `P-1795742153-CLA-CO5.5`",
+        "- **Expected Value (EV):** `38.72`",
+    )
 
 
 def test_placeholder_plan_payload_does_not_hide_the_runner(tmp_path):
     ctx = _context_with_plan_from_file(tmp_path, payload_overrides=PLACEHOLDER_RUNNER)
-    assert _rendered_runner_lines(ctx) == (RUNNER_AGENT_LINE, RUNNER_MODEL_LINE)
+    _assert_metadata_lines(_semantic_pr_text(ctx)[1], RUNNER_AGENT_LINE, RUNNER_MODEL_LINE)
 
 
 @pytest.mark.parametrize("placeholder", ["n/a", "", "  ", None, "unknown", "None"])
 def test_placeholder_variants_in_the_plan_payload_do_not_hide_the_runner(tmp_path, placeholder):
     ctx = _context_with_plan_from_file(tmp_path, payload_overrides={"agent": placeholder, "model": placeholder})
-    assert _rendered_runner_lines(ctx) == (RUNNER_AGENT_LINE, RUNNER_MODEL_LINE)
+    _assert_metadata_lines(_semantic_pr_text(ctx)[1], RUNNER_AGENT_LINE, RUNNER_MODEL_LINE)
 
 
 def test_real_plan_payload_values_win_over_the_runner(tmp_path):
     ctx = _context_with_plan_from_file(tmp_path, payload_overrides={"agent": "plan-agent", "model": "plan-model"})
-    assert _rendered_runner_lines(ctx) == ("- **Agent:** `plan-agent`", "- **Model:** `plan-model`")
+    _assert_metadata_lines(_semantic_pr_text(ctx)[1], "- **Agent:** `plan-agent`", "- **Model:** `plan-model`")
 
 
 def test_intent_supplies_the_value_when_plan_and_runner_lack_it(tmp_path):
@@ -102,7 +103,7 @@ def test_intent_supplies_the_value_when_plan_and_runner_lack_it(tmp_path):
     ctx = _context_with_plan_from_file(
         tmp_path, agent="", model="", intent=intent, payload_overrides=PLACEHOLDER_RUNNER
     )
-    assert _rendered_runner_lines(ctx) == ("- **Agent:** `intent-agent`", "- **Model:** `intent-model`")
+    _assert_metadata_lines(_semantic_pr_text(ctx)[1], "- **Agent:** `intent-agent`", "- **Model:** `intent-model`")
 
 
 @pytest.mark.parametrize("intent", [{}, {"agent": "N/A", "model": "n/a"}])
@@ -110,7 +111,7 @@ def test_na_only_when_plan_runner_and_intent_all_lack_the_value(tmp_path, intent
     ctx = _context_with_plan_from_file(
         tmp_path, agent="", model="N/A", intent=intent, payload_overrides=PLACEHOLDER_RUNNER
     )
-    assert _rendered_runner_lines(ctx) == ("- **Agent:** `N/A`", "- **Model:** `N/A`")
+    _assert_metadata_lines(_semantic_pr_text(ctx)[1], "- **Agent:** `N/A`", "- **Model:** `N/A`")
 
 
 def _open_or_update_calls(github: FakeGitHub) -> list[tuple[str, tuple]]:
@@ -144,5 +145,4 @@ def test_review_loop_create_and_edit_write_the_runner(tmp_path, monkeypatch, ope
     bodies = _bodies_written_by_review_loop(ctx, github, monkeypatch)
     assert bodies
     for body in bodies:
-        assert _metadata_line(body, "Agent") == RUNNER_AGENT_LINE
-        assert _metadata_line(body, "Model") == RUNNER_MODEL_LINE
+        _assert_metadata_lines(body, RUNNER_AGENT_LINE, RUNNER_MODEL_LINE)

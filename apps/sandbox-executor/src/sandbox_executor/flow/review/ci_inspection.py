@@ -177,6 +177,7 @@ def _record_ci_wait_timing(context: FlowContext, waited: CiWaitResult) -> None:
         total_seconds,
         stage="review",
         metadata={"exhausted": waited.exhausted, "pending_checks": pending_checks},
+        overhead_seconds=float(waited.waited_seconds),
     )
 
 

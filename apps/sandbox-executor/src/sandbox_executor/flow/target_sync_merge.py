@@ -14,6 +14,7 @@ from sandbox_executor.flow.target_sync_record import append_sync_row
 from sandbox_executor.flow.target_sync_result import SyncRequest, SyncResult
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import ledger_commit_paths
+from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused
 from sandbox_executor.plan_paths import SYNC_MERGE_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,11 @@ def abort_merge(worktree: str) -> None:
 
 def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> SyncResult:
     conflicted = unmerged_paths(request.worktree)
-    outcome = resolve_mechanical(request.worktree, classify_merge_conflicts(request.worktree, conflicted))
+    try:
+        outcome = resolve_mechanical(request.worktree, classify_merge_conflicts(request.worktree, conflicted))
+    except PromotedFragmentRefused as exc:
+        abort_merge(request.worktree)
+        return replace(result, status="blocked", error=str(exc), conflicted_paths=tuple(conflicted))
     resolutions = tuple((path, cls.value, "mechanical") for path, cls in outcome.resolved)
     result = replace(result, conflicted_paths=tuple(conflicted), resolutions=resolutions)
     if not outcome.code_paths:
@@ -59,6 +64,9 @@ def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> Sy
         resolver_tier=code.tier,
         attempts=code.attempts,
         test_result=code.test_result,
+        test_mode=code.test_mode,
+        test_seconds=code.test_seconds,
+        test_runs=code.test_runs,
     )
     if not code.resolved:
         return replace(result, status="blocked", error=f"code conflicts unresolved: {', '.join(outcome.code_paths)}")
@@ -90,7 +98,10 @@ def _commit_and_push(request: SyncRequest, probe: TargetProbe, result: SyncResul
             push_commit(request.worktree, head_after, request.branch)
     except Exception as exc:
         logger.warning("Target sync of %s merged locally but was not pushed: %s", request.branch, exc)
-        return replace(result, status="blocked", error=str(exc) or f"push failed: {type(exc).__name__}")
+        detail = str(exc) or f"push failed: {type(exc).__name__}"
+        error = f"push of the target sync merge commit of '{request.branch}' to origin failed: {detail}"
+        # why: the row written before the push keeps the resolved paths; the blocked result describes only the push
+        return replace(result, status="blocked", error=error, conflicted_paths=(), code_paths=())
     return result
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -27,11 +28,17 @@ OLD_WORDING = (
 
 
 class Thread:
-    def __init__(self, *bodies: str) -> None:
+    def __init__(self, tmp_path: Path, *bodies: str) -> None:
         self.records = [CommentRecord(f"IC_{n}", body) for n, body in enumerate(bodies)]
         self.listings = 0
         self.posted: list[str] = []
         self.edited: list[str] = []
+        self.context = FlowContext(
+            target_worktree=str(tmp_path), execution_branch="I-1-x/P-2-y/E-3-z/_", agent="a", model="m"
+        )
+        seams = WarningSeams(comments=self._comments, poster=self._post, editor=self._edit)
+        self.warn = partial(warn_stale, self.context, "7", seams=seams)
+        self.resolve = partial(resolve_stale, self.context, "7", seams=seams)
 
     def _comments(self, pr_number: str) -> list[CommentRecord]:
         self.listings += 1
@@ -48,17 +55,8 @@ class Thread:
         self.records[index] = CommentRecord(comment_id, body)
         return True
 
-    @property
-    def seams(self) -> WarningSeams:
-        return WarningSeams(comments=self._comments, poster=self._post, editor=self._edit)
-
     def bodies(self) -> list[str]:
         return [record.body for record in self.records]
-
-
-@pytest.fixture
-def ctx(tmp_path: Path) -> FlowContext:
-    return FlowContext(target_worktree=str(tmp_path), execution_branch="I-1-x/P-2-y/E-3-z/_", agent="a", model="m")
 
 
 def test_the_stale_text_says_the_flow_reruns_stage5_and_gives_the_reader_no_instruction() -> None:
@@ -72,11 +70,11 @@ def test_the_stale_text_says_the_flow_reruns_stage5_and_gives_the_reader_no_inst
     assert body.endswith(STALE_MARKER) and SUPERSEDED_MARKER_PREFIX not in body
 
 
-def test_warn_stale_posts_once_and_a_newer_head_edits_the_same_comment_in_place(ctx: FlowContext) -> None:
-    thread = Thread("an unrelated review comment")
-    first = warn_stale(ctx, "7", STALE, thread.seams)
-    again = warn_stale(ctx, "7", STALE, thread.seams)
-    newer = warn_stale(ctx, "7", StaleRange(EVALUATED, NEWER_HEAD, REASON), thread.seams)
+def test_warn_stale_posts_once_and_a_newer_head_edits_the_same_comment_in_place(tmp_path: Path) -> None:
+    thread = Thread(tmp_path, "an unrelated review comment")
+    first = thread.warn(STALE)
+    again = thread.warn(STALE)
+    newer = thread.warn(StaleRange(EVALUATED, NEWER_HEAD, REASON))
 
     assert first == {"posted": True, "edited": 0, "reason": "posted"}
     assert again == {"posted": False, "edited": 0, "reason": "already current"}
@@ -85,17 +83,17 @@ def test_warn_stale_posts_once_and_a_newer_head_edits_the_same_comment_in_place(
     assert thread.bodies() == ["an unrelated review comment", stale_body(StaleRange(EVALUATED, NEWER_HEAD, REASON))]
 
 
-def test_resolve_stale_supersedes_the_open_warning_naming_the_fresh_sha_and_never_posts(ctx: FlowContext) -> None:
-    thread = Thread()
-    assert resolve_stale(ctx, "7", FRESH, thread.seams) == {
+def test_resolve_stale_supersedes_the_open_warning_naming_the_fresh_sha_and_never_posts(tmp_path: Path) -> None:
+    thread = Thread(tmp_path)
+    assert thread.resolve(FRESH) == {
         "posted": False,
         "edited": 0,
         "reason": "no open stale warning",
     }
-    warn_stale(ctx, "7", STALE, thread.seams)
+    thread.warn(STALE)
 
-    resolved = resolve_stale(ctx, "7", FRESH, thread.seams)
-    repeated = resolve_stale(ctx, "7", FRESH, thread.seams)
+    resolved = thread.resolve(FRESH)
+    repeated = thread.resolve(FRESH)
 
     assert resolved == {"posted": False, "edited": 1, "reason": "superseded"}
     assert repeated == {"posted": False, "edited": 0, "reason": "no open stale warning"}
@@ -107,39 +105,39 @@ def test_resolve_stale_supersedes_the_open_warning_naming_the_fresh_sha_and_neve
     assert (len(thread.posted), thread.edited) == (1, ["IC_0"])
 
 
-def test_warn_stale_after_a_superseded_warning_reopens_the_same_comment(ctx: FlowContext) -> None:
-    thread = Thread()
-    warn_stale(ctx, "7", STALE, thread.seams)
-    resolve_stale(ctx, "7", FRESH, thread.seams)
+def test_warn_stale_after_a_superseded_warning_reopens_the_same_comment(tmp_path: Path) -> None:
+    thread = Thread(tmp_path)
+    thread.warn(STALE)
+    thread.resolve(FRESH)
 
-    reopened = warn_stale(ctx, "7", StaleRange(FRESH, NEWER_HEAD, REASON), thread.seams)
+    reopened = thread.warn(StaleRange(FRESH, NEWER_HEAD, REASON))
 
     assert reopened == {"posted": False, "edited": 1, "reason": "updated in place"}
     assert thread.bodies() == [stale_body(StaleRange(FRESH, NEWER_HEAD, REASON))]
     assert (len(thread.posted), thread.edited) == (1, ["IC_0", "IC_0"])
 
 
-def test_a_comment_with_the_old_wording_is_adopted_and_edited_not_duplicated(ctx: FlowContext) -> None:
-    thread = Thread(OLD_WORDING)
+def test_a_comment_with_the_old_wording_is_adopted_and_edited_not_duplicated(tmp_path: Path) -> None:
+    thread = Thread(tmp_path, OLD_WORDING)
 
-    signal = warn_stale(ctx, "7", StaleRange(EVALUATED, NEWER_HEAD, REASON), thread.seams)
+    signal = thread.warn(StaleRange(EVALUATED, NEWER_HEAD, REASON))
 
     assert signal == {"posted": False, "edited": 1, "reason": "updated in place"}
     (warning,) = thread.bodies()
     assert "The flow reruns Stage 5" in warning and "do not merge" not in warning
     assert (thread.posted, thread.edited) == ([], ["IC_0"])
 
-    adopted = Thread(OLD_WORDING)
-    assert resolve_stale(ctx, "7", FRESH, adopted.seams)["edited"] == 1
+    adopted = Thread(tmp_path, OLD_WORDING)
+    assert adopted.resolve(FRESH)["edited"] == 1
     assert f"{SUPERSEDED_MARKER_PREFIX}{FRESH} -->" in adopted.bodies()[0] and adopted.posted == []
 
 
 @pytest.mark.parametrize("flag", ["dry_run", "skip_push"])
-def test_a_dry_run_and_a_skipped_push_post_and_edit_nothing(ctx: FlowContext, flag: str) -> None:
-    setattr(ctx, flag, True)
-    thread = Thread(stale_body(STALE))
+def test_a_dry_run_and_a_skipped_push_post_and_edit_nothing(tmp_path: Path, flag: str) -> None:
+    thread = Thread(tmp_path, stale_body(STALE))
+    setattr(thread.context, flag, True)
 
-    assert warn_stale(ctx, "7", StaleRange(EVALUATED, NEWER_HEAD, REASON), thread.seams) == NO_PULL_REQUEST
-    assert resolve_stale(ctx, "7", FRESH, thread.seams) == NO_PULL_REQUEST
+    assert thread.warn(StaleRange(EVALUATED, NEWER_HEAD, REASON)) == NO_PULL_REQUEST
+    assert thread.resolve(FRESH) == NO_PULL_REQUEST
     assert (thread.listings, thread.posted, thread.edited) == (0, [], [])
     assert thread.bodies() == [stale_body(STALE)]

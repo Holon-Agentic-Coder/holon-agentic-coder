@@ -8,14 +8,7 @@ from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStat
 from tests.flow.github.fake_github import FakeGitHub, merge_view
 from tests.flow.helpers import _verified_diff
 
-
-@pytest.fixture(autouse=True)
-def isolated_cooldown_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-
-
-def _git_ok(stdout: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+GIT_OK = SimpleNamespace(returncode=0, stdout="", stderr="")
 
 
 class _CallRecorder:
@@ -112,7 +105,7 @@ class TestStage4TestEvidence:
     def test_review_package_test_results_reflect_recorded_evidence(self, tmp_path, monkeypatch, payload, expected):
         ctx = self._ctx(tmp_path, payload)
         loop_res = {"consensus": {"approved": False}, "mergeability": {"is_dirty": False}}
-        monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: _git_ok())
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: GIT_OK)
         monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
         monkeypatch.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_a, **_k: loop_res)
         res = run_review_stage(ctx)
@@ -128,7 +121,7 @@ class TestStage4TestEvidence:
             "mergeability": {"is_dirty": False},
             "reviewers": [{"status": "COMPLETED", "verdict": "APPROVED"}],
         }
-        monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: _git_ok())
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: GIT_OK)
         monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
         monkeypatch.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_k: None)
         monkeypatch.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_a, **_k: loop_res)
@@ -153,7 +146,7 @@ class TestStage4TestEvidence:
             "mergeability": {"is_dirty": False},
             "reviewers": [{"status": "COMPLETED", "verdict": "APPROVED"}],
         }
-        monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: _git_ok())
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: GIT_OK)
         monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
         monkeypatch.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_a, **_k: loop_res)
         res = run_review_stage(ctx)
@@ -171,7 +164,7 @@ def test_the_review_stage_builds_one_adapter_and_hands_it_to_the_loop(tmp_path, 
     github = FakeGitHub()
     adapter = _CallRecorder(return_value=github)
     loop = _CallRecorder(return_value=loop_res)
-    monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: _git_ok())
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: GIT_OK)
     monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
     monkeypatch.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_k: None)
     monkeypatch.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", adapter)
@@ -185,7 +178,7 @@ def test_the_review_stage_builds_one_adapter_and_hands_it_to_the_loop(tmp_path, 
 
 def _approved_stage(ctx: FlowContext, loop_res: dict[str, Any]) -> StageResult:
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: _git_ok())
+        mp.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: GIT_OK)
         mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
         mp.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_k: None)
         mp.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_a, **_k: loop_res)
@@ -365,7 +358,7 @@ def _claude_review(
 
     loop = _CallRecorder(side_effect=review_loop)
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: _git_ok())
+        mp.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: GIT_OK)
         mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
         mp.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_k: None)
         mp.setattr("sandbox_executor.flow.review.loop.run_review_loop", loop)
@@ -535,8 +528,8 @@ def test_diff_summary_sums_non_metadata_numstat_and_excludes_metadata_paths(tmp_
 
     def fake_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
         if args[:2] == ["diff", "--numstat"]:
-            return _git_ok(numstat)
-        return _git_ok("true\n")
+            return SimpleNamespace(returncode=0, stdout=numstat, stderr="")
+        return SimpleNamespace(returncode=0, stdout="true\n", stderr="")
 
     loop_res = {
         "consensus": {"approved": True, "status": "approved"},
@@ -572,7 +565,7 @@ def _record_prepare_seams(monkeypatch, *, checkout_err=None, sync_result=None) -
     )
     monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", recorder("sync", sync_result))
     monkeypatch.setattr("sandbox_executor.flow.stages.review.repair_flow_markdown", recorder("repair", []))
-    monkeypatch.setattr("sandbox_executor.flow.stages.review.push_branch", recorder("push", None))
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.push_commit", recorder("push", None))
     return calls
 
 
@@ -602,7 +595,7 @@ def test_repair_push_pushes_the_execution_branch_from_the_worktree(tmp_path, mon
     calls[-1][2]["push"]()
 
     _, push_args, push_kwargs = calls[-1]
-    assert push_args == (ctx.target_worktree, ctx.execution_branch)
+    assert push_args == (ctx.target_worktree, f"refs/heads/{ctx.execution_branch}", ctx.execution_branch)
     assert push_kwargs["log"] == ctx.log
 
 

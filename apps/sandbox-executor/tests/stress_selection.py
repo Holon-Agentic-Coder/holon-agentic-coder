@@ -22,10 +22,6 @@ TESTS_PACKAGE = "tests"
 EXCLUDED_DIRS = frozenset({"e2e", "__pycache__"})
 
 
-def has_hazard_token(source: str) -> bool:
-    return any(token in source for token in HAZARD_TOKENS)
-
-
 def _module_names(root: Path, prefix: str) -> dict[str, Path]:
     names: dict[str, Path] = {}
     for path in sorted(root.rglob("*.py")):
@@ -56,18 +52,21 @@ def referenced_names(source: str) -> set[str]:
 
 def hazard_modules(source_root: Path, tests_root: Path) -> set[str]:
     candidates = _module_names(source_root, "") | _module_names(tests_root, TESTS_PACKAGE)
-    return {
-        name
-        for name, path in candidates.items()
-        if not path.name.startswith("test_") and path.name != "conftest.py" and has_hazard_token(path.read_text())
-    }
+    hazards: set[str] = set()
+    for name, path in candidates.items():
+        if path.name.startswith("test_") or path.name == "conftest.py":
+            continue
+        source = path.read_text()
+        if any(token in source for token in HAZARD_TOKENS):
+            hazards.add(name)
+    return hazards
 
 
 def select_modules(test_files: Iterable[Path], hazards: set[str]) -> list[Path]:
     selected = []
     for path in test_files:
         source = path.read_text()
-        if has_hazard_token(source) or referenced_names(source) & hazards:
+        if any(token in source for token in HAZARD_TOKENS) or referenced_names(source) & hazards:
             selected.append(path)
     return selected
 

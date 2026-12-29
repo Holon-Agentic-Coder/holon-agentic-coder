@@ -9,6 +9,7 @@ from sandbox_executor.cli import build_parser
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 CONCEPTS_DOC_PATH = REPOSITORY_ROOT / "docs" / "holon_flow_concepts.md"
+CONCEPTS_DOC_TEXT = CONCEPTS_DOC_PATH.read_text(encoding="utf-8")
 README_PATH = REPOSITORY_ROOT / "README.md"
 SECTION_HEADINGS = (
     "## 1. What the Holon Flow is",
@@ -26,14 +27,6 @@ CODE_FENCE = "```"
 COMMAND_LINE_PREFIXES = ("holon ", "./holon ")
 CONCEPTS_DOC_LINK = "](docs/holon_flow_concepts.md)"
 HIDDEN_FLOW_GUIDE_LINK = "](.agents/holon_flow.md)"
-
-
-def _concepts_doc_text() -> str:
-    return CONCEPTS_DOC_PATH.read_text(encoding="utf-8")
-
-
-def _command_names(text: str) -> set[str]:
-    return set(COMMAND_MENTION.findall(text))
 
 
 def _is_registered_command(name: str) -> bool:
@@ -75,34 +68,35 @@ def _resolves_to_repository_file(link_target: str) -> bool:
 
 
 def test_level_two_headings_are_exactly_the_six_sections_in_order() -> None:
-    level_two_headings = tuple(line for line in _concepts_doc_text().splitlines() if line.startswith("## "))
+    level_two_headings = tuple(line for line in CONCEPTS_DOC_TEXT.splitlines() if line.startswith("## "))
     assert level_two_headings == SECTION_HEADINGS
 
 
 def test_every_named_command_is_registered_in_the_cli() -> None:
-    unregistered = sorted(name for name in _command_names(_concepts_doc_text()) if not _is_registered_command(name))
+    command_names = set(COMMAND_MENTION.findall(CONCEPTS_DOC_TEXT))
+    unregistered = sorted(name for name in command_names if not _is_registered_command(name))
     assert unregistered == []
 
 
 @pytest.mark.parametrize("command", PLAYBOOK_COMMANDS)
 def test_each_playbook_command_is_named(command: str) -> None:
-    assert command in _command_names(_concepts_doc_text())
+    assert command in COMMAND_MENTION.findall(CONCEPTS_DOC_TEXT)
 
 
 def test_command_detection_reports_a_name_the_cli_does_not_register() -> None:
-    assert _command_names("Run `holon frobnicate` before the review.") == {"frobnicate"}
+    assert set(COMMAND_MENTION.findall("Run `holon frobnicate` before the review.")) == {"frobnicate"}
     assert not _is_registered_command("frobnicate")
 
 
 def test_every_fenced_command_line_parses_with_the_cli_parser() -> None:
-    command_lines = _fenced_command_lines(_concepts_doc_text())
+    command_lines = _fenced_command_lines(CONCEPTS_DOC_TEXT)
     assert command_lines
     rejected = [command_line for command_line in command_lines if not _parser_accepts(command_line)]
     assert rejected == []
 
 
 def test_every_link_resolves_to_a_file_inside_the_repository() -> None:
-    link_targets = _relative_link_targets(_concepts_doc_text())
+    link_targets = _relative_link_targets(CONCEPTS_DOC_TEXT)
     assert link_targets
     unresolved = [target for target in link_targets if not _resolves_to_repository_file(target)]
     assert unresolved == []

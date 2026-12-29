@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,37 +32,27 @@ from tests.test_calibrate_rerun import (
 from tests.test_calibrate_sync import EXEC, commit_file, git
 
 
-@pytest.fixture(scope="session")
-def predicate_repo_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> Path:
+@pytest.fixture
+def repo(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str, tmp_path: Path) -> Path:
     root, _ = shared_template(tmp_path_factory, "calibrate-predicate-repo", build_predicate_repo)
-    return root
+    return own_path_copy(root, tmp_path, "predicate")
 
 
-@pytest.fixture(scope="session")
-def sync_repos_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> SimpleNamespace:
+@pytest.fixture
+def repos(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str, tmp_path: Path) -> SimpleNamespace:
     root, built = shared_template(tmp_path_factory, "calibrate-sync-repos", build_sync_repos)
-    return SimpleNamespace(root=root, repos=built)
-
-
-@pytest.fixture
-def repo(predicate_repo_template: Path, tmp_path: Path) -> Path:
-    return own_path_copy(predicate_repo_template, tmp_path, "predicate")
-
-
-@pytest.fixture
-def repos(sync_repos_template: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    return own_copy(sync_repos_template, tmp_path)
+    return own_copy(SimpleNamespace(root=root, repos=built), tmp_path)
 
 
 @pytest.fixture
 def pr258_repos_template(
-    sync_repos_template: SimpleNamespace,
+    hermetic_git_config: str,
     tmp_path_factory: pytest.TempPathFactory,
     gh_write_guard: list[str],
     network_guard_fixture: list[str],
 ) -> SimpleNamespace:
     def build(root: Path) -> SimpleNamespace:
-        own = own_copy(sync_repos_template, root)
+        own = build_sync_repos(root)
         return SimpleNamespace(repos=own, history=pr258_history(own))
 
     root, built = run_guarded_template(
@@ -177,7 +168,10 @@ def test_the_pr_own_fingerprint_is_unchanged_across_a_pr258_shaped_history(pr258
 
 
 def predicate(repos: SimpleNamespace, evaluated: str, target: str | None = "main") -> HeadMoveCheck:
-    return head_move_since_calibration(str(repos.other), evaluated, git(repos.other, "rev-parse", "HEAD"), target)
+    head = git(repos.other, "rev-parse", "HEAD")
+    check = head_move_since_calibration(str(repos.other), evaluated, head, target)
+    assert (check.evaluated_sha, check.current_head) == (evaluated, head)
+    return check
 
 
 def test_a_clean_merge_of_a_target_that_touched_other_files_is_unmoved(clean_merge_repos: SimpleNamespace) -> None:
@@ -222,6 +216,18 @@ def test_a_review_ledger_row_commit_after_the_evaluated_commit_is_unmoved(repos:
         False,
         "only calibration and ledger commits landed after the evaluated commit",
     )
+
+
+@pytest.mark.parametrize(("status", "moved"), [("amended", True), ("review", False)])
+def test_only_a_ledger_commit_that_amends_the_intent_is_a_move(
+    repos: SimpleNamespace, status: str, moved: bool
+) -> None:
+    evaluated = commit_file(repos.other, "feature.py")
+    row = json.dumps({"intent_id": "I-1", "status": status}) + "\n"
+    commit_file(repos.other, "holon-knowledge/ledger/intents.jsonl", row)
+    check = predicate(repos, evaluated)
+    assert check.moved is moved
+    assert ("amended the intent after the evaluated commit" in check.reason) is moved
 
 
 def test_a_calibration_commit_after_the_evaluated_commit_is_unmoved(repos: SimpleNamespace) -> None:

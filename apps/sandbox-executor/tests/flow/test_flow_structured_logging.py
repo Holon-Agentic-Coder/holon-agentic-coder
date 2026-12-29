@@ -45,16 +45,13 @@ def _print_call_lines_in_source(source: str) -> list[int]:
     )
 
 
-def _flow_modules() -> list[str]:
-    return sorted(
+def test_no_non_cli_print_calls_in_flow_package() -> None:
+    flow_modules = sorted(
         path.relative_to(_FLOW_ROOT).as_posix() for path in _FLOW_ROOT.rglob("*.py") if "__pycache__" not in path.parts
     )
-
-
-def test_no_non_cli_print_calls_in_flow_package() -> None:
     offenders = [
         f"{relative_path}:{line}"
-        for relative_path in _flow_modules()
+        for relative_path in flow_modules
         if relative_path not in _EXCLUDED_CLI_MODULES
         for line in _print_call_lines_in_source((_FLOW_ROOT / relative_path).read_text(encoding="utf-8"))
     ]
@@ -139,10 +136,11 @@ def test_consolidated_verification_logs_instead_of_printing(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def fake_run(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(consolidated_verification.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        consolidated_verification.subprocess,
+        "run",
+        lambda args, **_kwargs: subprocess.CompletedProcess(args, 0, stdout="", stderr=""),
+    )
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
     handler.setFormatter(logging.Formatter("%(message)s"))

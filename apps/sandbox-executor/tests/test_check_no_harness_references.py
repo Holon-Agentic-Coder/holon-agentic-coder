@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 import pytest
-from sandbox_executor.harness_reference_patterns import HARNESS_PATTERNS, find_references, sample_reference
+from sandbox_executor.harness_reference_patterns import HARNESS_PATTERNS, SAMPLE_REFERENCES, find_references
 
 from scripts.check_no_harness_references import DiffUnreadable, added_lines, main
+from tests.process_helpers import checked_git
 
 REPO = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO / ".github" / "workflows" / "test-no-harness-references.yml"
@@ -27,24 +27,20 @@ TOUCH_SET = (
 )
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-
-
 def _commit(repo: Path, files: dict[str, str]) -> str:
     for rel, text in files.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(text, encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "change")
-    return _git(repo, "rev-parse", "HEAD")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "change")
+    return checked_git(repo, "rev-parse", "HEAD")
 
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     path = tmp_path / "repo"
     path.mkdir()
-    _git(path, "init", "-b", "main", "-q")
+    checked_git(path, "init", "-b", "main", "-q")
     _commit(path, {"docs/guide.txt": "one\ntwo\n"})
     return path
 
@@ -58,8 +54,8 @@ def _scan(repo: Path, head: str, monkeypatch: pytest.MonkeyPatch, body: str = ""
 def test_added_line_with_a_reference_fails_without_echoing_it(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], label: str
 ) -> None:
-    sample = sample_reference(label)
-    _git(repo, "checkout", "-q", "-b", "feature")
+    sample = SAMPLE_REFERENCES[label]
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     head = _commit(repo, {"docs/guide.txt": f"one\n{sample}\ntwo\n", "src/clean.py": "VALUE = 1\n"})
 
     assert _scan(repo, head, monkeypatch) == 1
@@ -72,8 +68,8 @@ def test_added_line_with_a_reference_fails_without_echoing_it(
 def test_pull_request_body_with_a_reference_fails(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    sample = sample_reference("task id")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    sample = SAMPLE_REFERENCES["task id"]
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     head = _commit(repo, {"src/clean.py": "VALUE = 1\n"})
 
     assert _scan(repo, head, monkeypatch, body=f"Closes {sample}") == 1
@@ -83,16 +79,16 @@ def test_pull_request_body_with_a_reference_fails(
 
 
 def test_clean_diff_and_body_pass(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     head = _commit(repo, {"src/clean.py": "HOME_DIR = '~/.config/tool'\nYEAR = 2026\n"})
 
     assert _scan(repo, head, monkeypatch, body="Adds a clean module.") == 0
 
 
 def test_removed_reference_lines_are_not_findings(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sample = sample_reference("scratch directory")
+    sample = SAMPLE_REFERENCES["scratch directory"]
     _commit(repo, {"docs/old.txt": f"{sample}\n"})
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     (repo / "docs" / "old.txt").unlink()
     head = _commit(repo, {})
 
@@ -172,7 +168,7 @@ def test_added_lines_yields_numbered_content_of_every_hunk_and_no_header(monkeyp
 
 def test_added_lines_of_a_real_two_hunk_edit_and_a_new_file(repo: Path) -> None:
     _commit(repo, {"docs/guide.txt": "one\ntwo\nthree\nfour\nfive\n"})
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     head = _commit(
         repo,
         {

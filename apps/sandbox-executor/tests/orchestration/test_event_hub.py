@@ -14,7 +14,17 @@ import pytest
 from sandbox_executor.flow.github.pr_events import PrEvent, PrEventsError, PrSubscription
 from sandbox_executor.flow.github.rest_client import RestResponse
 from sandbox_executor.orchestration.event_hub import EventHubConfig, EventHubDaemon
-from sandbox_executor.orchestration.event_hub_client import EventHubClient, EventHubClientError
+from sandbox_executor.orchestration.event_hub_client import (
+    BOARD,
+    HEALTH,
+    SHUTDOWN,
+    UNWATCH,
+    UPDATE_BOARD,
+    WATCH,
+    EventHubClient,
+    EventHubClientError,
+    HubEndpoint,
+)
 from sandbox_executor.orchestration.event_hub_webhook import WebhookEvent
 
 
@@ -29,31 +39,30 @@ class _FakeRestClient:
         self.reviews: dict[int, list[dict[str, Any]]] = {42: []}
         self.files: dict[int, list[dict[str, Any]]] = {42: [{"filename": "src/a.py"}]}
 
-    def get_pr(self, number: int) -> RestResponse:
-        return RestResponse(200, self.prs.get(number, {"number": number, "state": "open"}), "etag-1", False)
-
-    def list_open_prs(self) -> RestResponse:
-        open_list = [p for p in self.prs.values() if p.get("state") == "open"]
-        return RestResponse(200, open_list, "etag-2", False)
-
-    def get_pr_files(self, number: int) -> RestResponse:
-        return RestResponse(200, self.files.get(number, []), "etag-3", False)
-
-    def get_check_runs(self, ref: str) -> RestResponse:
-        return RestResponse(200, {"check_runs": self.checks.get(ref, [])}, "etag-4", False)
-
-    def get_pr_reviews(self, number: int) -> RestResponse:
-        return RestResponse(200, self.reviews.get(number, []), "etag-5", False)
+    def get(self, repo_path: str) -> RestResponse:
+        resource, _, query = repo_path.partition("?")
+        match resource.split("/"):
+            case ["pulls"]:
+                assert query == "state=open&per_page=100"
+                open_list = [pr for pr in self.prs.values() if pr.get("state") == "open"]
+                return RestResponse(200, open_list, "etag-2", False)
+            case ["pulls", number]:
+                pr = self.prs.get(int(number), {"number": int(number), "state": "open"})
+                return RestResponse(200, pr, "etag-1", False)
+            case ["pulls", number, "files"]:
+                return RestResponse(200, self.files.get(int(number), []), "etag-3", False)
+            case ["commits", ref, "check-runs"]:
+                return RestResponse(200, {"check_runs": self.checks.get(ref, [])}, "etag-4", False)
+            case ["pulls", number, "reviews"]:
+                return RestResponse(200, self.reviews.get(int(number), []), "etag-5", False)
+        raise AssertionError(f"unexpected REST path {repo_path}")
 
 
 class _FakeSubManager:
     def __init__(self, subs: list[PrSubscription] | None = None, fail_ids: set[str] | None = None) -> None:
-        self._subs = list(subs or [])
+        self.list_subscriptions = list(subs or []).copy
         self._fail_ids = set(fail_ids or ())
         self.deleted: list[str] = []
-
-    def list_subscriptions(self) -> list[PrSubscription]:
-        return list(self._subs)
 
     def delete_subscription(self, sub_id: str) -> None:
         if sub_id in self._fail_ids:
@@ -64,10 +73,8 @@ class _FakeSubManager:
 class _FakePrStream:
     def __init__(self) -> None:
         self._queue: queue.Queue[PrEvent | None] = queue.Queue()
+        self.push = self._queue.put
         self.closed = False
-
-    def push(self, event: PrEvent) -> None:
-        self._queue.put(event)
 
     def iter_events(self) -> Iterator[PrEvent]:
         while not self.closed:
@@ -140,7 +147,7 @@ def test_daemon_sockets_permissions_and_read_only_enforcement(sock_dir: Path) ->
         assert sub_mgr.deleted == ["sub-stale"]
 
         client = EventHubClient(read_socket=str(read_sock), ctl_socket=str(ctl_sock))
-        health = client.get_health()
+        health = client.call(HEALTH)
         assert health["ok"] is True
         assert health["webhook"]["mode"] == "disabled"
 
@@ -193,22 +200,22 @@ def test_watch_unwatch_board_refresh_wait_and_sse_stream(sock_dir: Path) -> None
     client = EventHubClient(read_socket=str(read_sock), ctl_socket=str(ctl_sock))
     try:
         assert webhook_holder and webhook_holder[0].started is True
-        first_watch = client.watch("org/repo", 42)
-        second_watch = client.watch("org/repo", 42)
+        first_watch = client.call(WATCH, repo="org/repo", pr=42)
+        second_watch = client.call(WATCH, repo="org/repo", pr=42)
         assert first_watch["already_watching"] is False
         assert second_watch["already_watching"] is True
 
-        pr_snap = client.get_pr(42, repo="org/repo")
+        pr_snap = client.read_prs(42, repo="org/repo")
         assert pr_snap["pr"]["number"] == 42
         assert pr_snap["files"][0]["filename"] == "src/a.py"
 
         assert client.refresh(repo="org/repo")["refreshed"] is True
-        open_prs = client.list_open_prs(repo="org/repo")
+        open_prs = client.read_prs(repo="org/repo")
         assert len(open_prs["prs"]) == 1
         assert open_prs["files_by_pr"]["42"][0]["filename"] == "src/a.py"
 
-        assert client.update_board("org/repo", {"columns": ["Ready"]})["updated"] is True
-        assert client.get_board("org/repo")["snapshot"]["columns"] == ["Ready"]
+        assert client.call(UPDATE_BOARD, repo="org/repo", snapshot={"columns": ["Ready"]})["updated"] is True
+        assert client.call(BOARD, repo="org/repo")["snapshot"]["columns"] == ["Ready"]
 
         def _settle_ci() -> None:
             time.sleep(0.05)
@@ -232,7 +239,7 @@ def test_watch_unwatch_board_refresh_wait_and_sse_stream(sock_dir: Path) -> None
         streamed = list(client.stream_events(since=0, max_events=2))
         assert len(streamed) == 2
 
-        assert client.unwatch("org/repo", 42)["unwatched"] is True
+        assert client.call(UNWATCH, repo="org/repo", pr=42)["unwatched"] is True
         assert streams[42].closed is True
     finally:
         daemon.stop()
@@ -256,12 +263,12 @@ def test_auto_unwatch_on_pr_merge_and_control_shutdown(sock_dir: Path) -> None:
     daemon.start()
     client = EventHubClient(read_socket=str(read_sock), ctl_socket=str(ctl_sock))
     try:
-        client.watch("org/repo", 42)
+        client.call(WATCH, repo="org/repo", pr=42)
         rest.prs[42] = {"number": 42, "state": "closed", "merged": True, "head": {"sha": "abc123"}}
         stream.push(PrEvent("com.github.pull_request.state.changed.v1", "ev-close", 42))
-        assert _wait_until(lambda: stream.closed and client.get_health()["watched_prs"] == [])
+        assert _wait_until(lambda: stream.closed and client.call(HEALTH)["watched_prs"] == [])
 
-        assert client.shutdown()["shutting_down"] is True
+        assert client.call(SHUTDOWN)["shutting_down"] is True
         assert _wait_until(lambda: not read_sock.exists() and not ctl_sock.exists())
     finally:
         daemon.stop()
@@ -294,6 +301,24 @@ def test_sweep_filters_by_repo_and_continues_on_delete_error(sock_dir: Path) -> 
         daemon.stop()
 
 
+@pytest.mark.parametrize(
+    ("endpoint", "params"),
+    [
+        (BOARD, {"repository": "org/repo"}),
+        (BOARD, {"repo": "org/repo", "pr": 42}),
+        (BOARD, {}),
+        (WATCH, {"repo": "org/repo"}),
+        (HEALTH, {"repo": "org/repo"}),
+    ],
+)
+def test_call_rejects_parameters_that_differ_from_the_endpoint_fields(
+    endpoint: HubEndpoint, params: dict[str, Any], sock_dir: Path
+) -> None:
+    client = EventHubClient(read_socket=str(sock_dir / "r.sock"), ctl_socket=str(sock_dir / "c.sock"))
+    with pytest.raises(TypeError, match=endpoint.path):
+        client.call(endpoint, **params)
+
+
 def test_control_invalid_repo_returns_400_and_idle_sse_survives_timeout(sock_dir: Path) -> None:
     read_sock, ctl_sock = sock_dir / "r.sock", sock_dir / "c.sock"
     cfg = EventHubConfig(
@@ -309,7 +334,7 @@ def test_control_invalid_repo_returns_400_and_idle_sse_survives_timeout(sock_dir
     client = EventHubClient(read_socket=str(read_sock), ctl_socket=str(ctl_sock), timeout=0.2)
     try:
         with pytest.raises(EventHubClientError) as exc_watch:
-            client.watch("invalid-repo", 1)
+            client.call(WATCH, repo="invalid-repo", pr=1)
         assert exc_watch.value.status == 400
 
         with pytest.raises(EventHubClientError) as exc_refresh:
@@ -373,11 +398,18 @@ def test_lifecycle_races_stop_during_sweep_and_unwatch_during_refresh(sock_dir: 
     refresh_release = threading.Event()
     stream = _FakePrStream()
 
-    class _SlowRest(_FakeRestClient):
-        def get_pr(self, number: int) -> RestResponse:
-            refresh_entered.set()
-            refresh_release.wait(timeout=2.0)
-            return super().get_pr(number)
+    def _slow_rest(_o: str, _n: str) -> _FakeRestClient:
+        rest = _FakeRestClient()
+        read = rest.get
+
+        def read_after_release(repo_path: str) -> RestResponse:
+            if repo_path == "pulls/42":
+                refresh_entered.set()
+                refresh_release.wait(timeout=2.0)
+            return read(repo_path)
+
+        rest.get = read_after_release
+        return rest
 
     cfg2 = EventHubConfig(
         repo="org/repo",
@@ -385,7 +417,7 @@ def test_lifecycle_races_stop_during_sweep_and_unwatch_during_refresh(sock_dir: 
         ctl_socket=str(ctl_sock),
         enable_webhook=False,
         sweep_stale_subscriptions=False,
-        rest_client_factory=lambda _o, _n: _SlowRest(),
+        rest_client_factory=_slow_rest,
         pr_stream_factory=lambda _o, _n, _pr, _c, _iv: stream,
     )
     daemon2 = EventHubDaemon(cfg2)

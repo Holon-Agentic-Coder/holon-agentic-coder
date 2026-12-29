@@ -37,10 +37,6 @@ def dissenting_finding_paths(prior_reviewers: Sequence[ReviewerResult]) -> tuple
     return tuple(sorted({finding.path for reviewer in dissenting for finding in reviewer.findings}))
 
 
-def _full_pass(reason: str) -> SelectiveRereviewPlan:
-    return SelectiveRereviewPlan(False, (), (), reason)
-
-
 def _split_prior(prior_reviewers: Sequence[ReviewerResult]) -> tuple[tuple, tuple]:
     kept = tuple(reviewer for reviewer in prior_reviewers if is_carriable_approval(reviewer))
     dissenting = tuple(reviewer for reviewer in prior_reviewers if not is_carriable_approval(reviewer))
@@ -91,7 +87,7 @@ def decide_selective_rereview(
     kept, dissenting = _split_prior(prior_reviewers)
     fallback = _fallback_reason(iteration, kept, dissenting, scope, max_delta_lines)
     if fallback:
-        return _full_pass(fallback)
+        return SelectiveRereviewPlan(False, (), (), fallback)
     return SelectiveRereviewPlan(
         True,
         kept,

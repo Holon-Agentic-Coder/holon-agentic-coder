@@ -42,20 +42,19 @@ from tests.test_calibrate_rerun import (
     move_head,
     pr258_repos,
     pr258_repos_template,
-    pr_context,
     push_bookkeeping,
     realistic_calibrate,
     recording_seams,
     recording_thread,
     refreshed_notes,
-    rerun_repos_template,
     stage5_resolve_stale,
     stage_runner,
-    stale_check,
     stale_warnings,
     standalone_context,
 )
 from tests.test_calibrate_sync import EXEC, git
+
+MOVE_REASON = "non-calibration commits landed"
 
 __all__ = [
     "calibrated",
@@ -68,7 +67,6 @@ __all__ = [
     "calibrated_rerun_template",
     "pr258_repos",
     "pr258_repos_template",
-    "rerun_repos_template",
 ]
 
 
@@ -79,7 +77,7 @@ def test_the_stale_signal_is_superseded_by_the_rerun_and_no_second_comment_is_po
     ctx, result, _, run = calibrated_flow(calibrated_moved)
     approve_pr(ctx)
     thread = FakeThread(stale_body(StaleRange("a" * 40, "b" * 40, "an earlier flow")))
-    seams = thread.seams()
+    seams = thread.seams
     refreshed = rerun_calibration(ctx, result, run, seams=seams)
     assert refreshed.status == StageStatus.SUCCESS
     assert refreshed.payload["stale_warning"] == {"posted": False, "edited": 0, "reason": "no open stale warning"}
@@ -99,7 +97,7 @@ def test_stage5_supersedes_the_warning_right_after_the_push_and_before_the_final
     ctx, _, _, _ = calibrated_flow(calibrated_moved, thread)
     approve_pr(ctx)
     new_head = calibrated_moved.new_head
-    post_stale_signal(ctx, report_staleness(ctx), thread.seams(), pr_number="7")
+    post_stale_signal(ctx, report_staleness(ctx), thread.seams, pr_number="7")
     assert len(stale_warnings(thread.stale_bodies())) == 1
     seen_at_ci_check: list[str] = []
 
@@ -132,7 +130,7 @@ def test_a_failed_publish_leaves_the_warning_open_and_records_no_supersession(
     thread = FakeThread()
     ctx, _, _, _ = calibrated_flow(calibrated_moved, thread)
     approve_pr(ctx)
-    post_stale_signal(ctx, report_staleness(ctx), thread.seams(), pr_number="7")
+    post_stale_signal(ctx, report_staleness(ctx), thread.seams, pr_number="7")
     hook_calls: list[tuple[object, ...]] = []
     ci_calls: list[tuple[object, ...]] = []
     real_resolve = stage5_resolve_stale(thread)
@@ -175,8 +173,8 @@ def test_a_rerun_adds_the_refreshed_note_only_when_no_warning_was_superseded(cal
 
     second_head = move_head(calibrated_rerun, "second-fix.txt")
     approve_pr(ctx)
-    post_stale_signal(ctx, report_staleness(ctx), thread.seams(), pr_number="7")
-    second = rerun_calibration(ctx, first, run, seams=thread.seams())
+    post_stale_signal(ctx, report_staleness(ctx), thread.seams, pr_number="7")
+    second = rerun_calibration(ctx, first, run, seams=thread.seams)
     assert (len(calls), second.payload["calibrated_head"]) == (3, second_head)
     assert second.payload["stale_warning"] == {"posted": False, "edited": 1, "reason": "superseded"}
     (warning,) = thread.stale_bodies()
@@ -200,7 +198,7 @@ def test_stage5_supersedes_on_the_reviewed_pull_request_approved_or_not(
     pr_number: str | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ctx = pr_context(tmp_path)
+    ctx = FlowContext(target_worktree=str(tmp_path), execution_branch=EXEC, agent="a", model="m")
     if review_payload is not None:
         ctx.stage_results["review"] = StageResult(
             stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN, payload=review_payload
@@ -230,7 +228,7 @@ def test_a_still_stale_head_never_duplicates_the_stale_comment(calibrated_outran
     assert calibrated_outran.posted_at_attempt == [0, 0]
     (warning,) = thread.stale_bodies()
     assert "Calibration report is stale" in warning and calibrated_outran.new_head[:7] in warning
-    rerun_calibration(ctx, result, lambda context: result, seams=thread.seams())
+    rerun_calibration(ctx, result, lambda context: result, seams=thread.seams)
     assert (len(thread.posted), len(thread.edits)) == (1, 0)
 
 
@@ -268,8 +266,8 @@ def test_a_failed_stage5_result_with_a_current_report_or_a_dry_run_posts_nothing
 def test_a_stale_warning_followed_by_a_fresh_calibration_is_superseded_naming_the_evaluated_sha(
     tmp_path: Path,
 ) -> None:
-    ctx, thread = pr_context(tmp_path), FakeThread()
-    post_stale_signal(ctx, stale_check("a" * 40, "b" * 40), thread.seams(), pr_number="7")
+    ctx, thread = FlowContext(target_worktree=str(tmp_path), execution_branch=EXEC, agent="a", model="m"), FakeThread()
+    post_stale_signal(ctx, HeadMoveCheck(True, "a" * 40, "b" * 40, MOVE_REASON), thread.seams, pr_number="7")
     fresh = "c" * 40
 
     seams = WarningSeams(comments=thread.comments, poster=thread.poster, editor=thread.editor)
@@ -285,10 +283,10 @@ def test_a_stale_warning_followed_by_a_fresh_calibration_is_superseded_naming_th
 
 
 def test_a_stale_warning_followed_by_more_commits_leaves_exactly_one_updated_warning(tmp_path: Path) -> None:
-    ctx, thread = pr_context(tmp_path), FakeThread()
-    first = post_stale_signal(ctx, stale_check("a" * 40, "b" * 40), thread.seams(), pr_number="7")
-    second = post_stale_signal(ctx, stale_check("a" * 40, "d" * 40), thread.seams(), pr_number="7")
-    third = post_stale_signal(ctx, stale_check("a" * 40, "d" * 40), thread.seams(), pr_number="7")
+    ctx, thread = FlowContext(target_worktree=str(tmp_path), execution_branch=EXEC, agent="a", model="m"), FakeThread()
+    first = post_stale_signal(ctx, HeadMoveCheck(True, "a" * 40, "b" * 40, MOVE_REASON), thread.seams, pr_number="7")
+    second = post_stale_signal(ctx, HeadMoveCheck(True, "a" * 40, "d" * 40, MOVE_REASON), thread.seams, pr_number="7")
+    third = post_stale_signal(ctx, HeadMoveCheck(True, "a" * 40, "d" * 40, MOVE_REASON), thread.seams, pr_number="7")
 
     assert (first["posted"], second["edited"], third["edited"]) == (True, 1, 0)
     (warning,) = thread.stale_bodies()
@@ -299,9 +297,12 @@ def test_a_stale_warning_followed_by_more_commits_leaves_exactly_one_updated_war
 
 def test_a_legacy_per_pair_warning_is_edited_in_place_not_duplicated(tmp_path: Path) -> None:
     legacy = f"## ⚠️ Calibration report is stale\n\nold\n\n<!-- holon-calibration-stale:{'a' * 40}:{'b' * 40} -->"
-    ctx, thread = pr_context(tmp_path), FakeThread("unrelated review comment", legacy)
+    ctx, thread = (
+        FlowContext(target_worktree=str(tmp_path), execution_branch=EXEC, agent="a", model="m"),
+        FakeThread("unrelated review comment", legacy),
+    )
 
-    signal = post_stale_signal(ctx, stale_check("a" * 40, "e" * 40), thread.seams(), pr_number="7")
+    signal = post_stale_signal(ctx, HeadMoveCheck(True, "a" * 40, "e" * 40, MOVE_REASON), thread.seams, pr_number="7")
 
     assert (signal["posted"], signal["edited"]) == (False, 1)
     assert thread.posted == []
@@ -323,7 +324,7 @@ def test_a_current_report_supersedes_a_leftover_warning(calibrated: SimpleNamesp
     thread = FakeThread(stale_body(StaleRange("a" * 40, "b" * 40, "an earlier flow")))
     evaluated = report_staleness(ctx).evaluated_sha
 
-    assert review_calibration_freshness(ctx, "7", run_stage=run, seams=thread.seams()) is None
+    assert review_calibration_freshness(ctx, "7", run_stage=run, seams=thread.seams) is None
 
     (warning,) = thread.stale_bodies()
     assert f"{SUPERSEDED_MARKER_PREFIX}{evaluated} -->" in warning
@@ -338,12 +339,12 @@ def test_a_leftover_warning_on_a_covered_pr258_shaped_head_is_superseded_and_not
     ctx = standalone_context(pr258_repos)
     thread = FakeThread(stale_body(StaleRange(history.evaluated, history.merge, "an earlier flow")))
     if trigger_site == "review gate":
-        assert review_calibration_freshness(ctx, "7", seams=thread.seams()) is None
+        assert review_calibration_freshness(ctx, "7", seams=thread.seams) is None
     else:
         calibrated_result = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
         calls: list[str] = []
         assert (
-            rerun_calibration(ctx, calibrated_result, stage_runner(calls), thread.seams(), pr_number="7")
+            rerun_calibration(ctx, calibrated_result, stage_runner(calls), thread.seams, pr_number="7")
             is calibrated_result
         )
         assert calls == []

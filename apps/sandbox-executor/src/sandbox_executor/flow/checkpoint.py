@@ -181,12 +181,6 @@ class FlowCheckpoint:
         self.context.log(f"Checkpoint saved to {target}")
         return target
 
-    @classmethod
-    def load(cls, path: Path | str, store: CheckpointStore | None = None) -> FlowCheckpoint:
-        s = store if store is not None else FileCheckpointStore()
-        data = s.load(path)
-        return cls.from_dict(data)
-
 
 def _reject_stage_outside_the_in_flight_order(in_flight_stage: FlowStage | None) -> None:
     if in_flight_stage is None:
@@ -241,5 +235,7 @@ def save_admission(context: FlowContext, admission: dict[str, Any] | None) -> st
     return None
 
 
-def load_checkpoint(filepath: str) -> FlowCheckpoint:
-    return FlowCheckpoint.load(filepath)
+def load_checkpoint(filepath: Path | str, store: CheckpointStore | None = None) -> FlowCheckpoint:
+    checkpoint_store = store if store is not None else FileCheckpointStore()
+    data = checkpoint_store.load(filepath)
+    return FlowCheckpoint.from_dict(data)

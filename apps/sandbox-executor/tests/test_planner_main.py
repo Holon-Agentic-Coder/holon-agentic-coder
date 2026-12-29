@@ -3,6 +3,7 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -32,16 +33,6 @@ from tests.test_planner import (
 )
 
 
-def committed_plan(h):
-    row = h.ledger_lines("plans.jsonl")[0]
-    return row, (pathlib.Path(h.repo_dir) / row["plan_file"]).read_text(encoding="utf-8")
-
-
-@pytest.fixture(autouse=True)
-def _agent_key(monkeypatch):
-    monkeypatch.setenv("HOLON_AGENT_KEY", "dummy")
-
-
 @pytest.fixture
 def make_harness():
     created = []
@@ -64,13 +55,6 @@ def run_harness(make_harness):
     return lambda turns, **kwargs: make_harness(turns, **kwargs).run()
 
 
-def _assert_budget(run_harness, intent, expected):
-    h = run_harness([write_file(VALID_PLAN)], intent=intent, template="Budget is {budget_from_intent}.")
-    assert h.exit_code == 0, h.stderr
-    assert f"Budget is {expected}." in h.turn_prompts[0]
-    assert h.ledger_lines("plans.jsonl")[0]["entropy_budget"] == expected
-
-
 class TestPlannerMain:
     def test_partial_fixture_lacks_only_the_rationale(self):
         assert PARTIAL_PLAN != VALID_PLAN
@@ -89,18 +73,39 @@ class TestPlannerMain:
         assert remote_git_cmds(h.git_cmds) == []
         assert re.search(r"plan: ok \(\d+\.\d min / 35 min\)", h.stdout)
 
-    def test_plan_row_persists_the_budget_shown_to_the_agent(self, run_harness):
-        _assert_budget(run_harness, {**INTENT, "entropy_budget": 16.0}, 16.0)
-
-    def test_missing_intent_budget_uses_the_shared_default(self, run_harness):
-        _assert_budget(run_harness, {k: v for k, v in INTENT.items() if k != "entropy_budget"}, DEFAULT_ENTROPY_BUDGET)
-
-    @pytest.mark.parametrize("budget", [None, -1, "lots"])
-    def test_invalid_intent_budget_shows_and_persists_the_shared_default(self, run_harness, budget):
-        _assert_budget(run_harness, {**INTENT, "entropy_budget": budget}, DEFAULT_ENTROPY_BUDGET)
-
-    def test_integer_intent_budget_is_shown_as_the_resolved_float(self, run_harness):
-        _assert_budget(run_harness, {**INTENT, "entropy_budget": 7}, 7.0)
+    @pytest.mark.parametrize(
+        ("intent", "expected"),
+        [
+            pytest.param(
+                {**INTENT, "entropy_budget": 16.0},
+                16.0,
+                id="plan_row_persists_the_budget_shown_to_the_agent",
+            ),
+            pytest.param(
+                {k: v for k, v in INTENT.items() if k != "entropy_budget"},
+                DEFAULT_ENTROPY_BUDGET,
+                id="missing_intent_budget_uses_the_shared_default",
+            ),
+            *(
+                pytest.param(
+                    {**INTENT, "entropy_budget": budget},
+                    DEFAULT_ENTROPY_BUDGET,
+                    id=f"invalid_intent_budget_shows_and_persists_the_shared_default-{budget}",
+                )
+                for budget in (None, -1, "lots")
+            ),
+            pytest.param(
+                {**INTENT, "entropy_budget": 7},
+                7.0,
+                id="integer_intent_budget_is_shown_as_the_resolved_float",
+            ),
+        ],
+    )
+    def test_resolved_intent_budget_is_shown_to_the_agent_and_persisted(self, run_harness, intent, expected):
+        h = run_harness([write_file(VALID_PLAN)], intent=intent, template="Budget is {budget_from_intent}.")
+        assert h.exit_code == 0, h.stderr
+        assert f"Budget is {expected}." in h.turn_prompts[0]
+        assert h.ledger_lines("plans.jsonl")[0]["entropy_budget"] == expected
 
     def test_replan_feedback_reaches_the_prompt_but_never_the_row(self, run_harness):
         feedback = "The previous plan has entropy 12.6, above the entropy budget 5."
@@ -358,7 +363,7 @@ class TestPlannerMain:
     def test_in_budget_plan_row_records_the_execute_decision(self, run_harness):
         h = run_harness([write_file(VALID_PLAN)])
         assert h.exit_code == 0, h.stderr
-        row, _ = committed_plan(h)
+        row, _ = h.committed_plan()
         assert row["decomposition_decision"] == DECISION_EXECUTE
         assert "sub_intents" not in row
         assert (row["entropy"], row["entropy_budget"]) == (2.5, 15.0)
@@ -367,7 +372,7 @@ class TestPlannerMain:
         listed = VALID_PLAN + "\n## Sub-intent list\n\n- Add the validator module\n- Document the write protocol\n"
         h = run_harness([write_file(listed)])
         assert h.exit_code == 0, h.stderr
-        row, plan_content = committed_plan(h)
+        row, plan_content = h.committed_plan()
         assert row["decomposition_decision"] == DECISION_DECOMPOSED
         assert row["sub_intents"] == parse_sub_intent_list(plan_content)
         assert [item["slug"] for item in row["sub_intents"]] == [
@@ -389,14 +394,14 @@ class TestPlannerMain:
         h.prettier_side_effect = rewrap
         h.run()
         assert h.exit_code == 0, h.stderr
-        row, plan_content = committed_plan(h)
+        row, plan_content = h.committed_plan()
         assert row["sub_intents"] == parse_sub_intent_list(plan_content)
         assert row["sub_intents"][0]["description"] == "Add the validator\nmodule"
 
     def test_over_budget_plan_without_a_list_is_still_recorded(self, run_harness):
         h = run_harness([write_file(VALID_PLAN)], intent={**INTENT, "entropy_budget": 1.0})
         assert h.exit_code == 0, h.stderr
-        row, _ = committed_plan(h)
+        row, _ = h.committed_plan()
         assert row["decomposition_decision"] == DECISION_OVER_BUDGET
         assert "sub_intents" not in row
         assert h.committed()
@@ -465,10 +470,9 @@ class TestPlannerMain:
     def test_api_error_on_stderr_is_redacted_in_the_detail(self, run_harness):
         secret = "sk-ant-api03-" + "A" * 40
 
-        def turn(cmd, watch_path):
-            return TurnResult(returncode=1, stderr=f"API Error: 401 bad key {secret}")
+        failed_turn = TurnResult(returncode=1, stderr=f"API Error: 401 bad key {secret}")
 
-        h = run_harness([turn])
+        h = run_harness([lambda cmd, watch_path: failed_turn])
         assert h.exit_code == 1
         detail = (pathlib.Path(h.repo_dir) / PLAN_FAILURE_DETAIL_REL).read_text()
         assert "API Error: 401" in detail
@@ -518,3 +522,61 @@ class TestPlannerMain:
         h._seed_workspace = seed_with_stale_detail
         h.run()
         assert h.exit_code == 0, h.stderr
+
+
+REVISED_BRANCH = "I-12345/P-2-CLA-CO5.5/_"
+AMENDED_INTENT = {**INTENT, "amendment_in_place": {"amended_fields": ["acceptance_criteria"]}}
+
+
+def _run_revising(harness, revised_branch):
+    planner_main = planner.main
+
+    def main_with_revise_token():
+        sys.argv.append(f"--revise-plan={revised_branch}")
+        planner_main()
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(planner, "main", main_with_revise_token)
+        return harness.run()
+
+
+class TestPlannerRevisesInPlace:
+    def test_the_token_is_split_from_the_positional_arguments(self):
+        argv = ["planner.py", "--revise-plan=I-1/P-1-CLA-CO5.5/_", "I-1/_", "agent", f"--revise-plan={REVISED_BRANCH}"]
+
+        assert planner._split_revise_token(argv) == (["planner.py", "I-1/_", "agent"], REVISED_BRANCH)
+        assert planner._split_revise_token(["planner.py", "I-1/_"]) == (["planner.py", "I-1/_"], None)
+
+    def test_the_plan_is_written_on_the_named_branch_without_minting_an_id(self, make_harness):
+        h = _run_revising(make_harness([write_file(VALID_PLAN)], intent=AMENDED_INTENT), REVISED_BRANCH)
+
+        assert h.exit_code == 0, h.stderr
+        assert h.branch_args == (h.repo_dir, REVISED_BRANCH, REVISED_BRANCH)
+        assert not [cmd for cmd in h.git_cmds if "update-ref" in cmd]
+        (row,) = h.ledger_lines("plans.jsonl")
+        assert (row["plan_id"], row["intent_branch"]) == ("P-2-CLA-CO5.5", "I-12345/_")
+        assert row["plan_file"] == "plans/I-12345/P-2-CLA-CO5.5.md"
+        assert f"The intent was amended after the plan on '{REVISED_BRANCH}' was written." in h.turn_prompts[0]
+        assert "Amended intent field(s): acceptance_criteria." in h.turn_prompts[0]
+        assert f"Plan branch '{REVISED_BRANCH}' successfully created and committed." in h.stdout
+
+    @pytest.mark.parametrize(
+        "revised_branch",
+        ["I-99999/P-2-CLA-CO5.5/_", "I-12345/P-two/_", "I-12345/_", "main"],
+        ids=["other-intent", "malformed-id", "intent-branch", "base-branch"],
+    )
+    def test_a_token_outside_the_plan_branches_of_the_intent_is_refused(self, make_harness, revised_branch):
+        h = _run_revising(make_harness([write_file(VALID_PLAN)]), revised_branch)
+
+        assert h.exit_code == 1
+        assert f"Error: '{revised_branch}' is not a plan branch of the intent 'I-12345/_'" in h.stderr
+        assert (h.git_cmds, h.turn_prompts) == ([], [])
+        assert not hasattr(h, "branch_args")
+
+    def test_without_the_token_a_plan_id_is_minted_and_no_notice_is_written(self, run_harness):
+        h = run_harness([write_file(VALID_PLAN)], intent=AMENDED_INTENT)
+
+        assert h.exit_code == 0, h.stderr
+        assert h.branch_args[1] == "I-12345/_" != h.branch_args[2]
+        assert [cmd for cmd in h.git_cmds if "update-ref" in cmd]
+        assert "The intent was amended" not in h.turn_prompts[0]

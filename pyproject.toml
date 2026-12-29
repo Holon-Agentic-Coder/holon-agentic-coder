@@ -15,6 +15,8 @@ dev = [
     "ruff==0.15.20",
     "hypothesis==6.170.17",
     "ty==1.4.0",
+    "hatchling==1.33.0",
+    "editables==0.5",
 ]
 
 [workspace]
@@ -52,6 +54,8 @@ markers = [
     "stress: marks long-running checks that re-run the unit suite in a child process (workspace survival, hermetic canary)",
     "e2e: marks opt-in end-to-end flow tests against a host-local model endpoint",
 ]
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 
 [tool.ty.environment]
 python-version = "3.13"

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, admission_state
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.admission import check_admission
 from sandbox_executor.flow.admission_order import blocker_is_clear, older_ready_waiter
 from sandbox_executor.flow.admission_state import AdmissionRecord, BlockedBy
@@ -58,7 +58,8 @@ def two_waiters(flow_repos, tmp_path, monkeypatch):
     second_worktree = tmp_path / "second"
     _git(host, "worktree", "add", "-q", "--detach", str(second_worktree), "main")
     readings = iter(f"2026-11-20T01:{minute:02d}:00.000Z" for minute in range(60))
-    monkeypatch.setattr(admission_state, "utc_now", lambda: next(readings))
+    monkeypatch.setattr("sandbox_executor.flow.admission.utc_now_z", lambda: next(readings))
+    monkeypatch.setattr("sandbox_executor.flow.admission_order.utc_now_z", lambda: next(readings))
     older, newer = (
         _saved_stage3_flow(host, OLDER_PLAN, "older"),
         _saved_stage3_flow(second_worktree, NEWER_PLAN, "newer"),
@@ -80,7 +81,13 @@ def _local_blockers(recorded: dict) -> list[tuple[str, str]]:
 
 def test_newer_flow_retrying_while_older_waiter_is_parked_is_admitted(two_waiters):
     _older, newer = two_waiters
-    assert _retry_as_resumed_flow(newer, MERGED) == {"state": "admitted", "waited_since": "2026-11-20T01:01:00.000Z"}
+    admitted = _retry_as_resumed_flow(newer, MERGED)
+    assert isinstance(admitted.get("waited_until"), str) and admitted["waited_until"]
+    assert admitted == {
+        "state": "admitted",
+        "waited_since": "2026-11-20T01:01:00.000Z",
+        "waited_until": admitted["waited_until"],
+    }
 
 
 def test_newer_flow_retrying_first_defers_to_live_older_waiter(two_waiters):
@@ -93,9 +100,12 @@ def test_newer_flow_retrying_first_defers_to_live_older_waiter(two_waiters):
         assert newer_state["state"] == "blocked" and _local_blockers(newer_state) == [("local_flow", OLDER_PLAN)]
         assert newer_state["blocked_since"] == first_refusal_time
         assert Path(newer_state["blocked_by"][0]["worktree"]).resolve() == Path(older.target_worktree).resolve()
-        assert _retry_as_resumed_flow(older, MERGED) == {
+        admitted = _retry_as_resumed_flow(older, MERGED)
+        assert isinstance(admitted.get("waited_until"), str) and admitted["waited_until"]
+        assert admitted == {
             "state": "admitted",
             "waited_since": "2026-11-20T01:00:00.000Z",
+            "waited_until": admitted["waited_until"],
         }
         again = _retry_as_resumed_flow(newer, MERGED)
         assert again["state"] == "blocked" and _local_blockers(again) == [("local_flow", OLDER_PLAN)]
@@ -108,9 +118,12 @@ def test_older_flow_retrying_first_is_admitted_and_blocks_the_newer(two_waiters)
     older_lock = acquire_flow_run_lock(older.target_worktree, "older", "live-older")
     assert older_lock is not None
     try:
-        assert _retry_as_resumed_flow(older, MERGED) == {
+        admitted = _retry_as_resumed_flow(older, MERGED)
+        assert isinstance(admitted.get("waited_until"), str) and admitted["waited_until"]
+        assert admitted == {
             "state": "admitted",
             "waited_since": "2026-11-20T01:00:00.000Z",
+            "waited_until": admitted["waited_until"],
         }
         newer_state = _retry_as_resumed_flow(newer, MERGED)
         assert newer_state["state"] == "blocked" and _local_blockers(newer_state) == [("local_flow", OLDER_PLAN)]
@@ -118,19 +131,21 @@ def test_older_flow_retrying_first_is_admitted_and_blocks_the_newer(two_waiters)
         release_flow_run_lock(older_lock.path)
 
 
-def _reload(context: FlowContext) -> FlowContext:
-    return load_checkpoint(get_default_checkpoint_path(context.target_worktree, context.intent_data["slug"])).context
+def _overwrite_saved_admission(context: FlowContext, admission: dict) -> None:
+    saved = load_checkpoint(get_default_checkpoint_path(context.target_worktree, context.intent_data["slug"])).context
+    assert save_admission(saved, admission) is None
 
 
 def test_an_admitted_flow_resuming_stage_3_does_not_defer_to_a_ready_older_waiter(two_waiters):
     older, newer = two_waiters
-    older_waiting_on_pr_7_alone = _reload(older).admission
+    older_checkpoint = get_default_checkpoint_path(older.target_worktree, "older")
+    older_waiting_on_pr_7_alone = load_checkpoint(older_checkpoint).context.admission
     older_waiting_on_pr_7_alone["blocked_by"] = [
         entry for entry in older_waiting_on_pr_7_alone["blocked_by"] if entry["kind"] == "pull_request"
     ]
-    assert save_admission(_reload(older), older_waiting_on_pr_7_alone) is None
+    _overwrite_saved_admission(older, older_waiting_on_pr_7_alone)
     admitted_earlier_under_allow_overlap = {"state": "admitted"}
-    assert save_admission(_reload(newer), admitted_earlier_under_allow_overlap) is None
+    _overwrite_saved_admission(newer, admitted_earlier_under_allow_overlap)
     older_lock = acquire_flow_run_lock(older.target_worktree, "older", "live-older")
     assert older_lock is not None
     try:

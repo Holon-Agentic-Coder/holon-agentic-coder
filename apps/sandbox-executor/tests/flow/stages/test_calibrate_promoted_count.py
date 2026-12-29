@@ -1,5 +1,4 @@
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -7,7 +6,9 @@ from sandbox_executor.flow import FlowContext, StageStatus, run_calibrate_stage
 from sandbox_executor.flow.stages import calibrate
 from sandbox_executor.knowledge import ActionIndexDatabase
 
-from tests.flow.helpers import _append_jsonl, _configure_identity
+from tests.calibrate_scenarios import patch_stage5_calibration
+from tests.flow.helpers import _configure_identity
+from tests.process_helpers import checked_git
 
 EXECUTION_BRANCH = "I-100-intent/P-200-plan/E-300-exec/_"
 CALIBRATED_BRANCH = "I-100-intent/P-200-plan/E-300-exec/calibrated"
@@ -16,23 +17,19 @@ OLD_FINGERPRINTS = [f"oldfail{i}_fp" for i in range(3)]
 NEW_FINGERPRINTS = [f"newfail{i}_fp" for i in range(2)]
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
-
-
 def _setup_repo(repo: Path) -> None:
-    _git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "init", "-q", "-b", "main")
     _configure_identity(repo)
     (repo / ".gitignore").write_text("holon-knowledge/.index/\n", encoding="utf-8")
     ledger = repo / "holon-knowledge" / "ledger" / "executions.jsonl"
     ledger.parent.mkdir(parents=True)
     ledger.write_text("", encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "initial")
-    _git(repo, "checkout", "-q", "-b", EXECUTION_BRANCH)
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", "initial")
+    checked_git(repo, "checkout", "-q", "-b", EXECUTION_BRANCH)
     (repo / "src.py").write_text("x = 1\n", encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "execution change")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", "execution change")
 
 
 def _seed_index(repo: Path, fingerprints: list[str]) -> None:
@@ -52,8 +49,8 @@ def _commit_failure_modes(repo: Path, fingerprints: list[str]) -> None:
     target.mkdir(parents=True, exist_ok=True)
     for fp in fingerprints:
         (target / f"KB-failure-{fp[:8]}.json").write_text(json.dumps({"kb_id": f"KB-failure-{fp[:8]}"}) + "\n")
-    _git(repo, "add", "holon-knowledge/kb")
-    _git(repo, "commit", "-q", "-m", "earlier promotions")
+    checked_git(repo, "add", "holon-knowledge/kb")
+    checked_git(repo, "commit", "-q", "-m", "earlier promotions")
 
 
 class _FakeCalibrationReport:
@@ -67,15 +64,12 @@ class _FakeCalibrationReport:
 def _run_stage(monkeypatch: pytest.MonkeyPatch, repo: Path, run_number: int = 1) -> tuple[FlowContext, object]:
 
     def fake_run_calibrate(**_kwargs):
-        _git(repo, "checkout", "-q", "-B", CALIBRATED_BRANCH)
+        checked_git(repo, "checkout", "-q", "-B", CALIBRATED_BRANCH)
         (repo / "plans").mkdir(exist_ok=True)
         (repo / "plans" / "P-200-plan_calibration.md").write_text(f"# Calibration {run_number}\n", encoding="utf-8")
-        _git(repo, "add", "plans")
-        _git(repo, "commit", "-q", "-m", "calibration report")
+        checked_git(repo, "add", "plans")
+        checked_git(repo, "commit", "-q", "-m", "calibration report")
         return _FakeCalibrationReport(CALIBRATED_BRANCH)
-
-    def fake_reconcile(**kwargs):
-        _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": f"ACT-RECON-{run_number}"})
 
     ctx = FlowContext(
         repo_dir=str(repo),
@@ -84,19 +78,14 @@ def _run_stage(monkeypatch: pytest.MonkeyPatch, repo: Path, run_number: int = 1)
         dry_run=False,
         skip_push=True,
     )
-    monkeypatch.setattr(calibrate, "run_calibrate", fake_run_calibrate)
-    monkeypatch.setattr(calibrate, "reconcile_records", fake_reconcile)
+    patch_stage5_calibration(monkeypatch, fake_run_calibrate, action_id=f"ACT-RECON-{run_number}")
     res = run_calibrate_stage(ctx)
     return ctx, res
 
 
-def _logged(ctx: FlowContext, message: str) -> bool:
-    return any(msg.endswith(f"] {message}") for msg in ctx.logs)
-
-
 def _promoted_commit_files(repo: Path) -> list[str]:
-    assert _git(repo, "log", "-1", "--format=%s", CALIBRATED_BRANCH).strip() == PROMOTED_COMMIT
-    return _git(repo, "show", "--name-only", "--format=", CALIBRATED_BRANCH).split()
+    assert checked_git(repo, "log", "-1", "--format=%s", CALIBRATED_BRANCH) == PROMOTED_COMMIT
+    return checked_git(repo, "show", "--name-only", "--format=", CALIBRATED_BRANCH, strip=False).split()
 
 
 def test_stage5_logs_only_the_candidates_this_run_promoted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -108,12 +97,12 @@ def test_stage5_logs_only_the_candidates_this_run_promoted(tmp_path: Path, monke
 
     assert res.status == StageStatus.SUCCESS
     m, total = len(NEW_FINGERPRINTS), len(OLD_FINGERPRINTS) + len(NEW_FINGERPRINTS)
-    assert _logged(ctx, f"Stage 5 promoted {m} new knowledge/wisdom candidate(s) this run.")
+    assert any(msg.endswith(f"] Stage 5 promoted {m} new knowledge/wisdom candidate(s) this run.") for msg in ctx.logs)
     assert not any(f"promoted {total}" in msg for msg in ctx.logs)
     assert len(res.payload["promoted_candidates"]) == m
-    assert _git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH).count(PROMOTED_COMMIT) == 0
-    committed_failure_modes = _git(
-        tmp_path, "ls-tree", "-r", "--name-only", CALIBRATED_BRANCH, "holon-knowledge/kb/failure_modes"
+    assert checked_git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH, strip=False).count(PROMOTED_COMMIT) == 0
+    committed_failure_modes = checked_git(
+        tmp_path, "ls-tree", "-r", "--name-only", CALIBRATED_BRANCH, "holon-knowledge/kb/failure_modes", strip=False
     ).splitlines()
     assert sorted(committed_failure_modes) == sorted(
         f"holon-knowledge/kb/failure_modes/KB-failure-{fp[:8]}.json" for fp in OLD_FINGERPRINTS
@@ -124,14 +113,14 @@ def test_stage5_second_run_promotes_and_commits_nothing(tmp_path: Path, monkeypa
     _setup_repo(tmp_path)
     _seed_index(tmp_path, NEW_FINGERPRINTS)
     _run_stage(monkeypatch, tmp_path, run_number=1)
-    assert _git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH).count(PROMOTED_COMMIT) == 0
+    assert checked_git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH, strip=False).count(PROMOTED_COMMIT) == 0
 
     ctx, res = _run_stage(monkeypatch, tmp_path, run_number=2)
 
     assert res.status == StageStatus.SUCCESS
-    assert _logged(ctx, "Stage 5 promoted no new knowledge/wisdom candidates this run.")
+    assert any(msg.endswith("] Stage 5 promoted no new knowledge/wisdom candidates this run.") for msg in ctx.logs)
     assert res.payload["promoted_candidates"] == []
-    assert _git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH).count(PROMOTED_COMMIT) == 0
+    assert checked_git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH, strip=False).count(PROMOTED_COMMIT) == 0
     assert not any("zero modifications to commit" in msg for msg in ctx.logs)
 
 
@@ -149,5 +138,5 @@ def test_stage5_commits_straggler_artifacts_when_nothing_is_new(
     ctx, res = _run_stage(monkeypatch, tmp_path)
 
     assert res.status == StageStatus.SUCCESS
-    assert _logged(ctx, "Stage 5 promoted no new knowledge/wisdom candidates this run.")
+    assert any(msg.endswith("] Stage 5 promoted no new knowledge/wisdom candidates this run.") for msg in ctx.logs)
     assert _promoted_commit_files(tmp_path) == ["holon-knowledge/wisdom/straggler.json"]

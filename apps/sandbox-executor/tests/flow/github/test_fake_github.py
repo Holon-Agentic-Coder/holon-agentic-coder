@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, GitHubAdapter
 
 from tests.flow.github import fake_github
 from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload
@@ -47,7 +47,7 @@ def test_fake_carries_a_proxy_env_defaulting_to_empty():
 
 def test_checks_sequence_answers_in_order_and_repeats_the_last_payload():
     github = FakeGitHub(checks=[], checks_sequence=[None, ci_checks_payload(pending=1), ci_checks_payload(passed=1)])
-    answers = [github.ci_checks("7", 5) for _ in range(4)]
+    answers = [github.gh_result(["pr", "checks", "7", "--json", CI_CHECK_FIELDS], 5) for _ in range(4)]
     assert answers[0].returncode == 1
     assert [check["bucket"] for check in json.loads(answers[1].stdout)] == ["pending"]
     assert [json.loads(answer.stdout)[0]["bucket"] for answer in answers[2:]] == ["pass", "pass"]
@@ -64,12 +64,12 @@ def test_ci_checks_payload_orders_buckets_and_names_checks():
     assert payload[1]["link"] == "https://github.com/o/r/actions/runs/101/job/1"
 
 
-def test_rerun_failed_answers_from_rerun_ok_and_records_the_call():
+def test_rerun_run_answers_from_rerun_ok_and_records_the_call():
     github = FakeGitHub()
-    assert github.rerun_failed("9", 10) is True
-    assert FakeGitHub(rerun_ok=False).rerun_failed("9") is False
-    assert FakeGitHub(available=False).rerun_failed("9") is False
-    assert github.calls == [("rerun_failed", ("9", 10))]
+    assert github.rerun_run("9", 10, failed_only=True) is True
+    assert FakeGitHub(rerun_ok=False).rerun_run("9") is False
+    assert FakeGitHub(available=False).rerun_run("9") is False
+    assert github.calls == [("rerun_run", ("9", 10, True))]
 
 
 def test_pr_head_sha_honours_its_timeout_and_target():

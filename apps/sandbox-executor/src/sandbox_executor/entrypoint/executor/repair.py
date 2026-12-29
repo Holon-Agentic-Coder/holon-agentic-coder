@@ -4,9 +4,9 @@ import subprocess
 import sys
 
 import sandbox_executor.entrypoint.executor.seams as seams
-from sandbox_executor.entrypoint.executor.commands import _CLEAN_GIT_ENV_VARS, _FALLBACK_SAFE_DIRECTORIES, _get_repo
+from sandbox_executor.entrypoint.executor.commands import _CLEAN_GIT_ENV_VARS, _FALLBACK_SAFE_DIRECTORIES
 from sandbox_executor.entrypoint.git_locks import _resolve_local_ref, clear_abandoned_locks
-from sandbox_executor.git import GitRunnerCallable
+from sandbox_executor.git import GitRepository, GitRunnerCallable
 from sandbox_executor.git_paths import index_lock_path
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.submodule_gitfile import find_broken_submodule_gitfiles, repair_submodule_gitfiles
@@ -19,7 +19,7 @@ def _repo_git_runner(repo_dir: str) -> GitRunnerCallable:
         check: bool = True,
         **_kwargs: object,
     ) -> subprocess.CompletedProcess[str]:
-        return _get_repo(cwd or repo_dir).run(args, check=check)
+        return GitRepository(cwd or repo_dir, runner=seams.run_cmd).run(args, check=check)
 
     return _run
 
@@ -49,7 +49,7 @@ def _needs_head_restore(repo_dir: str, probe_err: str) -> bool:
 
 
 def _probe_git_repo(repo_dir: str) -> tuple[bool, str]:
-    repo = _get_repo(repo_dir)
+    repo = GitRepository(repo_dir, runner=seams.run_cmd)
     res = repo.rev_parse("--is-inside-work-tree")
     if res.returncode != 0:
         err = (res.stderr or res.stdout).strip()
@@ -124,7 +124,7 @@ def _repair_git_repo(
 
 
 def _persist_safe_directory(repo_dir: str) -> None:
-    res = _get_repo(repo_dir).run(
+    res = GitRepository(repo_dir, runner=seams.run_cmd).run(
         ["-c", f"safe.directory={repo_dir}", "config", "--local", "--add", "safe.directory", repo_dir],
         check=False,
     )
@@ -158,7 +158,7 @@ def _restore_head(repo_dir: str, target_branch: str, plan_branch: str | None) ->
             rf.write(f"{tip_sha}\n")
     with contextlib.suppress(Exception), open(head_path, "w") as f:
         f.write(f"ref: refs/heads/{target_branch}\n")
-    repo = _get_repo(repo_dir)
+    repo = GitRepository(repo_dir, runner=seams.run_cmd)
     verify = repo.run(["symbolic-ref", "HEAD"], check=False)
     if verify.returncode != 0 or verify.stdout.strip() != f"refs/heads/{target_branch}":
         repo.run(["symbolic-ref", "HEAD", f"refs/heads/{target_branch}"], check=False)
@@ -166,6 +166,6 @@ def _restore_head(repo_dir: str, target_branch: str, plan_branch: str | None) ->
 
 def _configure_executor_identity(repo_dir: str) -> None:
     scope = "--global" if seams.workspace_mounted() else "--local"
-    repo = _get_repo(repo_dir)
+    repo = GitRepository(repo_dir, runner=seams.run_cmd)
     repo.run(["config", scope, "user.email", seams.EXECUTOR_GIT_EMAIL], check=False)
     repo.run(["config", scope, "user.name", seams.EXECUTOR_GIT_NAME], check=False)

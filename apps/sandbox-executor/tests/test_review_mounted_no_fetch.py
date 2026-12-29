@@ -5,13 +5,18 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import git as git_module
+from sandbox_executor import git_ref_helpers
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
-from sandbox_executor.flow import _execution_effective_diff, git_refs
+from sandbox_executor.flow import _execution_effective_diff
 from sandbox_executor.review_target import DiffVerdict, classify_review_diff
 
 PLAN = "I-1-x/P-2-y/_"
 EXEC = "I-1-x/P-2-y/E-3-z/_"
 NETWORK_SUBCOMMANDS = {"fetch", "pull", "ls-remote", "clone"}
+
+pytestmark = pytest.mark.usefixtures("target_worktree")
+mounted = pytest.mark.parametrize("target_worktree", [SANDBOX_WORKSPACE_MOUNT], ids=["mounted"], indirect=True)
+unmounted = pytest.mark.parametrize("target_worktree", [None], ids=["unmounted"], indirect=True)
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -62,16 +67,13 @@ def fetch_attempts(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
 
 @pytest.fixture
-def mounted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOLON_TARGET_WORKTREE", SANDBOX_WORKSPACE_MOUNT)
-
-
-@pytest.fixture
-def unmounted(monkeypatch: pytest.MonkeyPatch) -> None:
+def target_worktree(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HOLON_TARGET_WORKTREE", raising=False)
+    if request.param is not None:
+        monkeypatch.setenv("HOLON_TARGET_WORKTREE", request.param)
 
 
-@pytest.mark.usefixtures("mounted")
+@mounted
 def test_mounted_compares_prefetched_refs_without_fetching(
     repo_with_host_fetched_refs: Path, fetch_attempts: list[list[str]]
 ):
@@ -81,7 +83,7 @@ def test_mounted_compares_prefetched_refs_without_fetching(
     assert fetch_attempts == []
 
 
-@pytest.mark.usefixtures("mounted")
+@mounted
 @pytest.mark.parametrize("missing", [PLAN, EXEC])
 def test_mounted_missing_ref_names_branch_and_host(
     repo_with_host_fetched_refs: Path, fetch_attempts: list[list[str]], missing: str
@@ -95,7 +97,7 @@ def test_mounted_missing_ref_names_branch_and_host(
     assert fetch_attempts == []
 
 
-@pytest.mark.usefixtures("mounted")
+@mounted
 def test_mounted_reports_plan_branch_first_when_both_missing(
     repo_with_host_fetched_refs: Path, fetch_attempts: list[list[str]]
 ):
@@ -106,7 +108,7 @@ def test_mounted_reports_plan_branch_first_when_both_missing(
     assert fetch_attempts == []
 
 
-@pytest.mark.usefixtures("mounted")
+@mounted
 def test_mounted_without_origin_keeps_local_fallback(tmp_path: Path):
     solo_repo = tmp_path / "solo"
     solo_repo.mkdir()
@@ -120,7 +122,7 @@ def test_mounted_without_origin_keeps_local_fallback(tmp_path: Path):
     assert "no 'origin' remote" in detail
 
 
-@pytest.mark.usefixtures("unmounted")
+@unmounted
 def test_host_still_fetches_plan_and_execution(repo_with_host_fetched_refs: Path, fetch_attempts: list[list[str]]):
     has_diff, _detail = _execution_effective_diff(str(repo_with_host_fetched_refs), EXEC)
     assert has_diff is True
@@ -129,7 +131,7 @@ def test_host_still_fetches_plan_and_execution(repo_with_host_fetched_refs: Path
     assert f"+refs/heads/{EXEC}:refs/remotes/origin/{EXEC}" in fetch_attempts[0]
 
 
-@pytest.mark.usefixtures("unmounted")
+@unmounted
 def test_host_failed_fetch_is_unverifiable(repo_with_host_fetched_refs: Path):
     _git(
         repo_with_host_fetched_refs, "remote", "set-url", "origin", str(repo_with_host_fetched_refs / "does-not-exist")
@@ -139,18 +141,18 @@ def test_host_failed_fetch_is_unverifiable(repo_with_host_fetched_refs: Path):
     assert "from origin failed" in detail
 
 
-@pytest.mark.usefixtures("mounted")
+@mounted
 def test_review_entry_path_in_mounted_workspace_never_fetches(
     repo_with_host_fetched_refs: Path, fetch_attempts: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ):
     reached: list[str] = []
-    real = git_refs._origin_refs_error
+    real = git_ref_helpers._origin_refs_error
 
     def spy(repo_dir, plan_branch, execution_branch):
         reached.append(execution_branch)
         return real(repo_dir, plan_branch, execution_branch)
 
-    monkeypatch.setattr(git_refs, "_origin_refs_error", spy)
+    monkeypatch.setattr(git_ref_helpers, "_origin_refs_error", spy)
     verdict, _detail = classify_review_diff(str(repo_with_host_fetched_refs), EXEC, base_branch="main")
     assert verdict is DiffVerdict.VERIFIED
     assert reached == [EXEC]
@@ -158,7 +160,7 @@ def test_review_entry_path_in_mounted_workspace_never_fetches(
 
 
 # why: negative control proving the fetch guard records fetches on the host path
-@pytest.mark.usefixtures("unmounted")
+@unmounted
 def test_review_entry_path_on_host_does_fetch(repo_with_host_fetched_refs: Path, fetch_attempts: list[list[str]]):
     verdict, _detail = classify_review_diff(str(repo_with_host_fetched_refs), EXEC, base_branch="main")
     assert verdict is DiffVerdict.VERIFIED

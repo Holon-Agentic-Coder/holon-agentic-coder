@@ -28,12 +28,6 @@ class BudgetConfig:
     exclude: tuple[ExcludeEntry, ...]
     overrides: dict[str, int]
 
-    def limit_for(self, module: str) -> int:
-        return self.overrides.get(module, self.default_max_lines)
-
-    def is_excluded(self, module: str) -> bool:
-        return any(entry.matches(module) for entry in self.exclude)
-
 
 def _is_relative_path(path: str) -> bool:
     return not path.startswith("/") and ".." not in path.split("/")

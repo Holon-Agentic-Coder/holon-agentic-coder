@@ -5,6 +5,8 @@ import io
 import json
 import os
 import subprocess
+from dataclasses import asdict
+from functools import partial
 
 import pytest
 from sandbox_executor.calibration import (
@@ -30,16 +32,11 @@ from sandbox_executor.calibration.deltas import _absolute_errors, _accuracy_rati
 from sandbox_executor.calibration_diff import parse_patch_numstat
 from sandbox_executor.git import EMPTY_DIFF_EXCLUDES
 
-
-def _completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
-    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
+_completed = partial(subprocess.CompletedProcess, [], stdout="", stderr="")
 
 
 def _fake_open(content: str):
-    def _open(*_args, **_kwargs):
-        return io.StringIO(content)
-
-    return _open
+    return lambda *_args, **_kwargs: io.StringIO(content)
 
 
 def _raise_on_open(exc: Exception):
@@ -204,7 +201,7 @@ def test_parse_actual_metrics_from_ledger_and_git(monkeypatch):
     assert actual.deletions == 5
     assert actual.impact == 35.0
     assert actual.test_pass_rate is None
-    assert actual.to_dict()["test_pass_rate"] is None
+    assert asdict(actual)["test_pass_rate"] is None
 
 
 @pytest.mark.parametrize(
@@ -259,7 +256,7 @@ def test_parse_actual_metrics_reads_the_measured_rate_from_the_stage_3_summary_r
     monkeypatch.setattr(subprocess, "run", _numstat_or_shortstat("1 file changed, 1 insertion(+)\n"))
     actual, _meta = parse_actual_metrics("E-test-measured", "I-test/P-test/_", predicted)
     assert actual.test_pass_rate == expected
-    assert actual.to_dict()["test_pass_rate"] == expected
+    assert asdict(actual)["test_pass_rate"] == expected
 
 
 def test_parse_actual_metrics_selects_highest_ledger_revision_when_superseded(monkeypatch):
@@ -429,9 +426,9 @@ def test_parse_actual_metrics_excludes_merged_history(monkeypatch):
         "agent_id": "antigravity-agent",
         "model_name": "gemini-3.8-flash-medium",
         "timestamp": "2026-10-12T00:00:00.000Z",
-        "predicted": predicted.to_dict(),
-        "actual": actual.to_dict(),
-        "deltas": deltas.to_dict(),
+        "predicted": asdict(predicted),
+        "actual": asdict(actual),
+        "deltas": asdict(deltas),
         "accuracy_ratings": ratings,
         "bias_directions": biases,
         "entropy_factors": EntropyFactors().to_dict(),

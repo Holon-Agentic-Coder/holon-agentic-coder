@@ -106,21 +106,17 @@ def parse_triggers(text: str) -> Triggers:
     return triggers
 
 
-def _read_triggers(path: Path) -> Triggers:
-    return parse_triggers(path.read_text(encoding="utf-8"))
-
-
 def test_workflow_files_are_found() -> None:
     # why: a moved or renamed workflow directory must not make the guards below pass vacuously
     files = _workflow_files()
     assert files, "no workflow files found under .github/workflows"
-    assert any(_PULL_REQUEST_EVENTS[0] in _read_triggers(path) for path in files)
+    assert any(_PULL_REQUEST_EVENTS[0] in parse_triggers(path.read_text(encoding="utf-8")) for path in files)
 
 
 # why: stacked sub-intent pull requests target a plan branch; a base filter leaves them unchecked and halts Stage 4
 @pytest.mark.parametrize("path", _workflow_files(), ids=lambda path: path.name)
 def test_pull_request_trigger_has_no_base_branch_filter(path: Path) -> None:
-    triggers = _read_triggers(path)
+    triggers = parse_triggers(path.read_text(encoding="utf-8"))
     for event in _PULL_REQUEST_EVENTS:
         filters = sorted(set(triggers.get(event, {})) & set(_BASE_FILTERS))
         assert not filters, (
@@ -131,7 +127,7 @@ def test_pull_request_trigger_has_no_base_branch_filter(path: Path) -> None:
 
 @pytest.mark.parametrize("path", _workflow_files(), ids=lambda path: path.name)
 def test_push_trigger_stays_on_main(path: Path) -> None:
-    push = _read_triggers(path).get("push", {})
+    push = parse_triggers(path.read_text(encoding="utf-8")).get("push", {})
     if "branches" in push:
         assert push["branches"] == ["main"], (
             f"{path.name}: push runs on {push['branches']}; it must stay on main so that a commit on an intent branch "

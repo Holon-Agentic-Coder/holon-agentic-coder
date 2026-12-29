@@ -32,6 +32,7 @@ from sandbox_executor.flow.review.ci_noise_objection import _without_timing_find
 from sandbox_executor.flow.review.ci_noise_registration import _rerun_registered
 from sandbox_executor.flow.review.ci_noise_run_wait import _await_cancelled_runs_end
 from sandbox_executor.flow.review.ci_timing_finding import MAX_JOBS_DESCRIBED
+from sandbox_executor.flow.review.ci_wait_exclusion import _excluded_iteration_ci_wait
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams, inherited_failure, record_baseline_block
 from sandbox_executor.flow.review.off_slice_flake import _off_slice_classes
 
@@ -51,10 +52,6 @@ class _Routing:
     labels: str
     baseline: BaselineSeams
     lookup: DetailLookup
-
-
-def _detail_lookup_of(inputs: CiInspectionInputs) -> DetailLookup:
-    return inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
 
 
 def _classes_by_run(runs: Sequence[FailedRun], lookup: DetailLookup) -> list[ClassifiedRun]:
@@ -133,7 +130,7 @@ def _dispatch(inputs: CiInspectionInputs, run_id: str, whole_run: bool) -> bool:
     try:
         if inputs.rerun_failed is not None:
             return bool(inputs.rerun_failed(run_id))
-        return bool(inputs.github.rerun_run(run_id) if whole_run else inputs.github.rerun_failed(run_id))
+        return bool(inputs.github.rerun_run(run_id, failed_only=not whole_run))
     except Exception as exc:
         logger.warning("CI noise rerun dispatch for run %s failed (%s)", run_id, type(exc).__name__)
         return False
@@ -150,18 +147,15 @@ def _dispatch_all(inputs: CiInspectionInputs, runs: Sequence[FailedRun]) -> tupl
 
 
 def _wait_for_rerun_start(inputs: CiInspectionInputs, names: set[str]) -> tuple[bool, dict[str, Any]]:
-    start = inputs.clock()
-    deadline = start + resolve_ci_registration_timeout(inputs.ci_registration_timeout)
-    registered, status = False, inputs.probe_ci()
-    while not (registered := _rerun_registered(status, names)):
-        remaining = deadline - inputs.clock()
-        if remaining <= 0:
-            break
-        inputs.sleep(max(0.0, min(RERUN_START_POLL_SECONDS, remaining)))
-        status = inputs.probe_ci()
-    if inputs.iteration_timer is not None:
-        # why: the CI wait has its own budget, so it is not charged to the iteration
-        inputs.iteration_timer.credit(max(0.0, inputs.clock() - start))
+    with _excluded_iteration_ci_wait(inputs.iteration_timer, inputs.clock) as start:
+        deadline = start + resolve_ci_registration_timeout(inputs.ci_registration_timeout)
+        registered, status = False, inputs.probe_ci()
+        while not (registered := _rerun_registered(status, names)):
+            remaining = deadline - inputs.clock()
+            if remaining <= 0:
+                break
+            inputs.sleep(max(0.0, min(RERUN_START_POLL_SECONDS, remaining)))
+            status = inputs.probe_ci()
     return registered, status
 
 
@@ -314,7 +308,7 @@ def _route_approved(
     if not runs:
         retire_baseline_block(context)
         return ci
-    lookup = _detail_lookup_of(inputs)
+    lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
     if (recovered := _rerun_budget_label_hygiene(context, inputs, head, runs, lookup)) is not None:
         if recovered.ci_green is not False:
             return recovered
@@ -341,7 +335,8 @@ def rerun_noise_once(
         return ci
     baseline = baseline or BaselineSeams(proxy_env=inputs.proxy_env)
     if inputs.reviewer_objected:
-        classes = _classes_by_run(runs, _detail_lookup_of(inputs))
+        lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
+        classes = _classes_by_run(runs, lookup)
         dropped = _without_timing_finding(
             context, ci, head, classes, rerun=lambda: _rerun_noise_beside_defects(context, inputs, head, classes)
         )

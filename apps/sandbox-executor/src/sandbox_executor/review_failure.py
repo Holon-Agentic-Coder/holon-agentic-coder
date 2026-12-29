@@ -5,14 +5,18 @@ import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, tzinfo
-from zoneinfo import ZoneInfo
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
+from sandbox_executor.claude_json_output import decode_claude_json_output
 from sandbox_executor.preflight import PreflightStatus
 from sandbox_executor.preflight_output import matching_statuses
-from sandbox_executor.preflight_quota_scope import is_account_wide_quota
+from sandbox_executor.provider_limits import JUDGED_TAIL_LINES, limit_stop_of_turn
+from sandbox_executor.provider_limits import parse_reset_time as parse_reset_time
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.turns import TurnResult
+
+if TYPE_CHECKING:
+    from sandbox_executor.turns import TurnResult
 
 EXCERPT_CHARS = 600
 EXCERPT_LINES = 8
@@ -24,45 +28,11 @@ _WAIT_MARGIN_SECONDS = 5.0
 _REDACTED_PLACEHOLDER = "[REDACTED]"
 _UTC_RESET_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%MZ"
 _ANTHROPIC_TOKEN_RE = re.compile(r"sk-ant-[A-Za-z0-9_\-]*")
-_QUOTA_STATUSES = {PreflightStatus.QUOTA_EXHAUSTED}
 _AUTH_STATUSES = {PreflightStatus.NOT_LOGGED_IN, PreflightStatus.EXPIRED_KEY}
-_STATUS_PRIORITY = (
-    PreflightStatus.NOT_LOGGED_IN,
-    PreflightStatus.EXPIRED_KEY,
-    PreflightStatus.QUOTA_EXHAUSTED,
-)
-_RETRY_AFTER_RE = re.compile(r"retry-after\W+(\d{1,6})\b", re.IGNORECASE)
-_RELATIVE_RE = re.compile(
-    r"\b(?:in|after)\s+(?:(\d{1,3})\s*(?:h|hours?|hrs?))?\s*(?:(\d{1,3})\s*(?:m|mins?|minutes?))?\s*"
-    r"(?:(\d{1,3})\s*(?:s|secs?|seconds?))?\b",
-    re.IGNORECASE,
-)
-_ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?")
 ACCOUNT_WIDE_MARKER = "account-wide"
-_MONTH_NUMBERS = {
-    "jan": 1,
-    "feb": 2,
-    "mar": 3,
-    "apr": 4,
-    "may": 5,
-    "jun": 6,
-    "jul": 7,
-    "aug": 8,
-    "sep": 9,
-    "oct": 10,
-    "nov": 11,
-    "dec": 12,
-}
-_MONTH_NAMES_PATTERN = (
-    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
-    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
-)
-_CLOCK_RE = re.compile(
-    rf"resets?\s+(?:(?:on\s+)?(?P<month>{_MONTH_NAMES_PATTERN})\.?\s+(?P<day>\d{{1,2}})(?:,\s*|\s+))?"
-    r"(?:at\s+)?(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?"
-    r"(?:\s*\((?P<zone>[A-Za-z_/]+)\))?",
-    re.IGNORECASE,
-)
+# why: a decoded turn ends its error text with the runner's error result: the result text, which is then the reply
+# why: as well, or a bare subtype such as error_max_turns, which states no message and must not hide the line above.
+_BARE_SUBTYPE_LINE_RE = re.compile(r"(?:^|\n)error_[a-z_]+\s*\Z")
 
 
 class FailureCause(enum.StrEnum):
@@ -80,6 +50,7 @@ class ReviewerFailure:
     reset_at: datetime | None = None
     wait_seconds: float | None = None
     account_wide: bool = False
+    unknown_zone: str | None = None
 
 
 def redacted_excerpt(stderr: str, stdout: str, limit: int = EXCERPT_CHARS) -> str:
@@ -90,106 +61,42 @@ def redacted_excerpt(stderr: str, stdout: str, limit: int = EXCERPT_CHARS) -> st
     return "\n".join(excerpt_lines)[-limit:]
 
 
+def _runner_error_and_error_text(result: TurnResult) -> tuple[str | None, str]:
+    decoded = decode_claude_json_output(result.stdout)
+    if decoded is not None:
+        return decoded.stated_error, result.stderr
+    error_text = _BARE_SUBTYPE_LINE_RE.sub("", result.stderr or "")
+    reply = (result.stdout or "").strip()
+    return (reply if reply and error_text.rstrip().endswith(reply) else None), error_text
+
+
 def classify_failure(result: TurnResult, now: datetime) -> ReviewerFailure:
     excerpt = redacted_excerpt(result.stderr, result.stdout)
     if result.breach is not None:
         return ReviewerFailure(FailureCause.TIMEOUT, excerpt)
     if not excerpt:
         return ReviewerFailure(FailureCause.UNKNOWN)
-    status = _status(excerpt)
-    if status in _AUTH_STATUSES:
+    # why: a sign-in failure in the error text outranks a limit named beside it, as in the calibration retry; a reply
+    # why: that only mentions a sign-in must not hide a limit stop, so the whole excerpt is asked after the limit.
+    last_error_lines = "\n".join((result.stderr or "").strip().splitlines()[-JUDGED_TAIL_LINES:])
+    if matching_statuses(last_error_lines) & _AUTH_STATUSES:
         return ReviewerFailure(FailureCause.AUTHENTICATION, excerpt)
-    if status in _QUOTA_STATUSES:
-        reset_at = parse_reset_time(excerpt, now)
+    runner_error, error_text = _runner_error_and_error_text(result)
+    limit_stop = limit_stop_of_turn(result.returncode, error_text, result.stdout, now, runner_error=runner_error)
+    if limit_stop is not None:
+        reset_at = limit_stop.reset_at
         wait_seconds = (reset_at - now).total_seconds() if reset_at else None
-        account_wide = is_account_wide_quota(excerpt)
-        return ReviewerFailure(FailureCause.QUOTA, excerpt, reset_at, wait_seconds, account_wide)
+        return ReviewerFailure(
+            FailureCause.QUOTA,
+            excerpt,
+            reset_at,
+            wait_seconds,
+            limit_stop.account_wide,
+            limit_stop.unknown_zone,
+        )
+    if matching_statuses(excerpt) & _AUTH_STATUSES:
+        return ReviewerFailure(FailureCause.AUTHENTICATION, excerpt)
     return ReviewerFailure(FailureCause.OTHER, excerpt)
-
-
-def _status(text: str) -> PreflightStatus | None:
-    matched_statuses = matching_statuses(text)
-    for status in _STATUS_PRIORITY:
-        if status in matched_statuses:
-            return status
-    return None
-
-
-def parse_reset_time(text: str, now: datetime) -> datetime | None:
-    for candidate_reset in (_relative_reset(text, now), _iso_reset(text, now), _clock_reset(text, now)):
-        if candidate_reset is not None and candidate_reset > now:
-            return candidate_reset
-    return None
-
-
-def _relative_reset(text: str, now: datetime) -> datetime | None:
-    retry_after_match = _RETRY_AFTER_RE.search(text)
-    if retry_after_match:
-        return now + timedelta(seconds=int(retry_after_match.group(1)))
-    for candidate in _RELATIVE_RE.finditer(text):
-        hours, minutes, seconds = (int(part or 0) for part in candidate.groups())
-        if hours or minutes or seconds:
-            return now + timedelta(hours=hours, minutes=minutes, seconds=seconds)
-    return None
-
-
-def _iso_reset(text: str, now: datetime) -> datetime | None:
-    for match in _ISO_RE.finditer(text):
-        try:
-            parsed = datetime.fromisoformat(match.group(0).replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        parsed = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
-        if parsed > now:
-            return parsed
-    return None
-
-
-def _zone_or_utc(zone: str | None) -> tzinfo:
-    if not zone:
-        return UTC
-    try:
-        return ZoneInfo(zone)
-    except (KeyError, ValueError, OSError):
-        return UTC
-
-
-def _dated_clock_target(local_now: datetime, month_name: str, day_text: str, hour: int, minute: int) -> datetime | None:
-    month = _MONTH_NUMBERS.get(month_name[:3].lower())
-    if month is None:
-        return None
-    day = int(day_text)
-    try:
-        candidate = datetime(local_now.year, month, day, hour, minute, tzinfo=local_now.tzinfo)
-    except ValueError:
-        return None
-    if candidate > local_now:
-        return candidate
-    try:
-        return datetime(local_now.year + 1, month, day, hour, minute, tzinfo=local_now.tzinfo)
-    except ValueError:
-        return None
-
-
-def _clock_reset(text: str, now: datetime) -> datetime | None:
-    match = _CLOCK_RE.search(text)
-    if not match:
-        return None
-    hour = int(match.group("hour"))
-    minute = int(match.group("minute") or 0)
-    meridiem = match.group("meridiem")
-    if meridiem:
-        hour = hour % 12 + (12 if meridiem.lower() == "pm" else 0)
-    if hour > 23 or minute > 59:
-        return None
-    local_now = now.astimezone(_zone_or_utc(match.group("zone")))
-    month_name, day_text = match.group("month"), match.group("day")
-    if month_name and day_text:
-        dated_reset = _dated_clock_target(local_now, month_name, day_text, hour, minute)
-        return dated_reset.astimezone(UTC) if dated_reset is not None else None
-    same_day_reset = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    next_reset = same_day_reset if same_day_reset > local_now else same_day_reset + timedelta(days=1)
-    return next_reset.astimezone(UTC)
 
 
 def describe(failure: ReviewerFailure) -> str:
@@ -199,6 +106,8 @@ def describe(failure: ReviewerFailure) -> str:
     if failure.reset_at is not None:
         reset_timestamp = failure.reset_at.astimezone(UTC).strftime(_UTC_RESET_TIMESTAMP_FORMAT)
         quota = f"{quota} (resets {reset_timestamp})"
+    elif failure.unknown_zone is not None:
+        quota = f"{quota} (unknown timezone: {failure.unknown_zone})"
     return f"{quota}: {ACCOUNT_WIDE_MARKER}" if failure.account_wide else quota
 
 

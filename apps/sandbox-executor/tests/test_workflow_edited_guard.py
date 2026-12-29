@@ -49,10 +49,6 @@ def workflow_lists_edited_without_guard(text: str) -> bool:
     return lists_edited and not guards_event_changes
 
 
-def _read_self_doc_behavior() -> str:
-    return (WORKFLOWS / SELF_DOC_BEHAVIOR_WORKFLOW).read_text(encoding="utf-8")
-
-
 def _job_guard_value(text: str) -> str:
     lines = text.splitlines()
     job_line = lines.index("  self-doc-behavior:")
@@ -68,15 +64,16 @@ def _job_guard_value(text: str) -> str:
 
 
 def test_self_doc_behavior_skips_a_body_only_edit() -> None:
-    guard = _job_guard_value(_read_self_doc_behavior())
+    guard = _job_guard_value((WORKFLOWS / SELF_DOC_BEHAVIOR_WORKFLOW).read_text(encoding="utf-8"))
     positions = [guard.index(operand) for operand in GUARD_OPERANDS]
     assert positions == sorted(positions)
 
 
 def test_self_doc_behavior_still_runs_for_title_base_and_label_changes() -> None:
-    triggers = parse_triggers(_read_self_doc_behavior())
+    text = (WORKFLOWS / SELF_DOC_BEHAVIOR_WORKFLOW).read_text(encoding="utf-8")
+    triggers = parse_triggers(text)
     assert triggers["pull_request"]["types"] == SELF_DOC_PULL_REQUEST_TYPES
-    guard = _job_guard_value(_read_self_doc_behavior())
+    guard = _job_guard_value(text)
     assert "github.event.changes.title" in guard
     assert "github.event.changes.base" in guard
 

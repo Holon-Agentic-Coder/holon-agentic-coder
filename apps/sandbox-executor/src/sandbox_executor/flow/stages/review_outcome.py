@@ -51,8 +51,12 @@ def build_review_stage_outcome(
         )
     else:
         verdicts = render_final_verdicts(outcome.reviewers)
+        flaky_ids = outcome.consensus_info.get("flaky_test_ids") or []
+        flaky_note = (
+            f"Passed with flaky tests {', '.join(flaky_ids)}; green CI is still required. " if flaky_ids else ""
+        )
         context.log(
-            f"Stage 4 approved: Review Loop reached consensus approval (final verdicts: {verdicts}). "
+            f"Stage 4 approved: Review Loop reached consensus approval (final verdicts: {verdicts}). {flaky_note}"
             "Stage 5 now calibrates the PR and checks its final-head CI; "
             "the PR is not ready to merge until Stage 5 succeeds, and the flow never merges to main."
         )
@@ -73,6 +77,7 @@ def build_review_stage_outcome(
                 "posting": outcome.loop_res.get("posting"),
                 "pr": outcome.loop_res.get("pr"),
                 "review_accounting": outcome.loop_res.get("accounting"),
+                **({"flaky_test_ids": list(flaky_ids)} if flaky_ids else {}),
             },
             error=None,
         )

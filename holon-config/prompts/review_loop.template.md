@@ -41,8 +41,8 @@ consensus model and post one short consensus review built only from what the rev
    `sandbox_executor.flow.record_review_action()` (or, without a `FlowContext`, the context-free
    `sandbox_executor.ledger.try_append_action_record(..., preserve_shape=True)`), never by writing to the file directly.
 10. **Human-only merging**: never run `gh pr merge`, enable auto-merge or add the PR to a merge queue. Merging remains
-    with the human maintainer; on consensus approval, complete with `APPROVED` and leave the PR ready for maintainer
-    merge.
+    with the human maintainer; on consensus approval, complete with `APPROVED` and leave the PR for the independent
+    acceptance check; do not merge before it has passed.
 11. **Resolver discipline**: when the resolver container runs on `CHANGES_REQUESTED`, it adjudicates every finding to
     `applied` or `rejected` (enforcing the Nit scope and docstring/comment rules in invariant 4), runs
     `uv run task lint` and `uv run task test` before pushing, commits applied fixes with the finding ids in the commit
@@ -244,6 +244,13 @@ The final lines of a report with no findings:
 ```
 
 ---
+
+## Event Hub (read-only)
+
+Cached GitHub state is available read-only inside this container through `holon events pr <N> --json`,
+`holon events wait <N> --until ci-settled`, `holon events stream <N>`, `holon events open-prs` and
+`holon events health`. These commands cannot open or close subscriptions. When no hub runs they report a connection
+error; carry on without them.
 
 ## Evaluation Context
 

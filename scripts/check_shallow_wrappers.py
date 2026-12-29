@@ -6,7 +6,7 @@ import ast
 import json
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -17,18 +17,10 @@ DEFAULT_SCAN_ROOTS = (
     REPO_ROOT / "integration_test",
 )
 MAX_WRAPPER_LINES = 5
-DEFAULT_MAX_WRAPPER_COUNT = 310
-DEFAULT_MAX_WRAPPER_RATIO = 0.0765
+DEFAULT_MAX_WRAPPER_COUNT = 0
+DEFAULT_MAX_WRAPPER_RATIO = 0.0
 
-_EXCLUDED_DECORATORS = frozenset(
-    {
-        "property",
-        "overload",
-        "typing.overload",
-        "abstractmethod",
-        "abc.abstractmethod",
-    }
-)
+_EXCLUDED_DECORATORS = frozenset({"property", "overload", "typing.overload", "abstractmethod", "abc.abstractmethod"})
 
 
 @dataclass(frozen=True)
@@ -38,15 +30,6 @@ class WrapperFinding:
     end_lineno: int
     name: str
     line_count: int
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "path": self.path,
-            "lineno": self.lineno,
-            "end_lineno": self.end_lineno,
-            "name": self.name,
-            "line_count": self.line_count,
-        }
 
 
 @dataclass(frozen=True)
@@ -88,7 +71,7 @@ class RatchetReport:
             "max_count": self.max_count,
             "max_ratio": self.max_ratio,
             "passed": self.passed,
-            "wrappers": [finding.to_dict() for finding in self.wrappers],
+            "wrappers": [asdict(finding) for finding in self.wrappers],
         }
 
 
@@ -184,10 +167,7 @@ def scan_file(path: Path, root: Path) -> tuple[int, list[WrapperFinding]]:
 
 
 def scan_directory(root: Path) -> tuple[int, int, tuple[WrapperFinding, ...]]:
-    if not root.exists():
-        raise FileNotFoundError(f"Scan root does not exist: {root}")
-    if not root.is_dir():
-        raise NotADirectoryError(f"Scan root is not a directory: {root}")
+    _validate_root(root, skip_missing=False)
     files = sorted(path for path in root.rglob("*.py") if path.is_file())
     total_functions = 0
     all_findings: list[WrapperFinding] = []
@@ -283,31 +263,23 @@ def _emit_failure(report: RatchetReport) -> None:
 def _resolve_cli_target(
     roots: list[Path] | None,
 ) -> tuple[Path | Sequence[Path], Path | None, bool] | None:
-    if roots is not None:
-        invalid = next((root for root in roots if not root.is_dir()), None)
-        if invalid is not None:
-            print(
-                f"Shallow wrapper ratchet error: scan root does not exist or is not a directory: {invalid}",
-                file=sys.stderr,
-            )
-            return None
-        target: Path | Sequence[Path] = roots[0] if len(roots) == 1 else tuple(roots)
-        return target, None, False
-    existing = [root for root in DEFAULT_SCAN_ROOTS if root.exists()]
-    if not existing:
+    candidates = [root for root in DEFAULT_SCAN_ROOTS if root.exists()] if roots is None else roots
+    if roots is None and not candidates:
         print(
             f"Shallow wrapper ratchet error: no default scan roots exist: {DEFAULT_SCAN_ROOTS}",
             file=sys.stderr,
         )
         return None
-    invalid = next((root for root in existing if not root.is_dir()), None)
+    invalid = next((root for root in candidates if not root.is_dir()), None)
     if invalid is not None:
         print(
             f"Shallow wrapper ratchet error: scan root does not exist or is not a directory: {invalid}",
             file=sys.stderr,
         )
         return None
-    return DEFAULT_SCAN_ROOTS, REPO_ROOT, True
+    if roots is None:
+        return DEFAULT_SCAN_ROOTS, REPO_ROOT, True
+    return roots[0] if len(roots) == 1 else tuple(roots), None, False
 
 
 def main(argv: list[str] | None = None) -> int:

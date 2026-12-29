@@ -3,9 +3,13 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from sandbox_executor.issue_scope import InferredFile, infer_scope, scope_fields, tracked_paths
+from sandbox_executor.intent_payload_rules import scope_path
+from sandbox_executor.intent_scope_check import ScopeEntry
+from sandbox_executor.issue_scope import NEW_FILE_MARKER, InferredFile, infer_scope, scope_fields, tracked_paths
 
 TRACKED = ["src/widget.py", "src/util/helper.py", "docs/readme.md"]
+EXISTING_FILE = InferredFile("src/widget.py", "named in the issue text as src/widget.py")
+NEW_FILE = InferredFile("tests/test_widget.py", "new test file for widget", marked_new=True)
 
 
 def _repository(tmp_path: Path, files: dict[str, str]) -> str:
@@ -71,6 +75,25 @@ def test_scope_fields_returns_the_scope_and_one_reason_per_file():
         "scope": ["src/widget.py"],
         "scope_reasons": {"src/widget.py": "named in the issue text as src/widget.py"},
     }
+
+
+def test_scope_fields_marks_a_new_file_in_the_scope_and_in_its_reason_key():
+    assert NEW_FILE_MARKER == " (new)"
+    assert scope_fields([EXISTING_FILE, NEW_FILE]) == {
+        "scope": ["src/widget.py", "tests/test_widget.py (new)"],
+        "scope_reasons": {
+            "src/widget.py": "named in the issue text as src/widget.py",
+            "tests/test_widget.py (new)": "new test file for widget",
+        },
+    }
+
+
+def test_the_marked_scope_entry_is_read_back_as_the_bare_path_by_the_marker_readers():
+    marked_entry = scope_fields([NEW_FILE])["scope"][0]
+    assert ScopeEntry.parse(marked_entry) == ScopeEntry(path="tests/test_widget.py", marked_new=True)
+    assert scope_path(marked_entry) == "tests/test_widget.py"
+    unmarked_entry = scope_fields([EXISTING_FILE])["scope"][0]
+    assert ScopeEntry.parse(unmarked_entry) == ScopeEntry(path="src/widget.py", marked_new=False)
 
 
 def test_tracked_paths_lists_the_index_of_a_temporary_repository(tmp_path):

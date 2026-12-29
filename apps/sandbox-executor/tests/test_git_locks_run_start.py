@@ -30,10 +30,6 @@ def run_start_reason(run_started_at: float) -> str:
     return f" (modified before this run started at {started} and no git process is running)"
 
 
-def listing_that_must_not_be_read() -> bool | None:
-    pytest.fail("the process listing was read")
-
-
 def test_a_young_lock_from_before_the_run_start_is_removed_when_no_git_process_runs(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -68,7 +64,7 @@ def test_a_lock_modified_after_the_run_start_is_kept_without_reading_the_listing
     lock = write_lock(repo, "index.lock", run_started_at + 1)
 
     removed, still_held = _remove_abandoned_locks(
-        str(repo), run_started_at=run_started_at, git_running=listing_that_must_not_be_read
+        str(repo), run_started_at=run_started_at, git_running=lambda: pytest.fail("the process listing was read")
     )
 
     assert removed == []
@@ -78,7 +74,9 @@ def test_a_lock_modified_after_the_run_start_is_kept_without_reading_the_listing
 def test_without_a_run_start_a_ten_second_old_lock_is_kept(repo: Path) -> None:
     lock = write_lock(repo, "index.lock", time.time() - 10)
 
-    removed, still_held = _remove_abandoned_locks(str(repo), git_running=listing_that_must_not_be_read)
+    removed, still_held = _remove_abandoned_locks(
+        str(repo), git_running=lambda: pytest.fail("the process listing was read")
+    )
 
     assert removed == []
     assert still_held == [lock]
@@ -149,16 +147,12 @@ def test_the_proc_table_with_a_git_process_reads_true(tmp_path: Path) -> None:
     assert git_process_running(proc_root) is True
 
 
-def completed_ps(stdout: str, returncode: int = 0) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["ps"], returncode, stdout=stdout, stderr="")
-
-
 @pytest.mark.parametrize(
     ("result", "expected"),
     [
-        (completed_ps("bash\n/usr/bin/git\n"), True),
-        (completed_ps("bash\npython3\ngit-remote-https\n"), False),
-        (completed_ps("", returncode=1), None),
+        (subprocess.CompletedProcess(["ps"], 0, stdout="bash\n/usr/bin/git\n", stderr=""), True),
+        (subprocess.CompletedProcess(["ps"], 0, stdout="bash\npython3\ngit-remote-https\n", stderr=""), False),
+        (subprocess.CompletedProcess(["ps"], 1, stdout="", stderr=""), None),
     ],
 )
 def test_without_proc_the_ps_listing_decides(

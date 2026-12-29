@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -32,13 +33,13 @@ def mounted_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return repo
 
 
-def _request_intent(tmp_path: Path, branch: str) -> None:
+def _request_intent(tmp_path: Path, branch: str, id_key: str = "branch") -> None:
     payload = {
         **default_assumptions_fields(),
         "slug": branch.rsplit("-", 1)[-1],
         "goal": "g",
         "description": "d",
-        "branch": branch,
+        id_key: branch,
         "target_branch": "main",
     }
     (tmp_path / "intent.json").write_text(json.dumps(payload), encoding="utf-8")
@@ -52,12 +53,13 @@ def _row_line(branch: str, created_at: str) -> str:
     return json.dumps({"branch": branch, "status": "proposed", "created_at": created_at}) + "\n"
 
 
+@pytest.mark.parametrize("id_key", ["branch", "intent_id"])
 def test_a_rerun_after_an_interrupted_commit_records_the_intent_once(
-    mounted_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    mounted_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, id_key: str
 ) -> None:
     branch = "I-200-rerun"
     fragment_rel = f"{PENDING_INTENTS_REL}/{branch}.jsonl"
-    _request_intent(tmp_path, branch)
+    _request_intent(tmp_path, branch, id_key)
     real_start = intent_creator.start_branch_from_host_fetch
 
     # why: a stale index.lock right after the checkout is how the observed run failed between its append and commit
@@ -125,3 +127,38 @@ def test_a_rerun_keeps_rows_of_a_fragment_whose_committed_rows_were_edited(mount
     assert committed.startswith(before_append)
     child_rows = [row for row in _committed_rows(mounted_repo, fragment_rel) if row["branch"] == child]
     assert len(child_rows) == 2
+
+
+def _new_shape_row_line(branch: str, created_at: str) -> str:
+    row = {"branch": branch, "intent_id": branch, "intent_branch": f"{branch}/_"}
+    return json.dumps({**row, "status": "proposed", "created_at": created_at}) + "\n"
+
+
+@pytest.mark.parametrize("leftover_line_of", [_row_line, _new_shape_row_line])
+@pytest.mark.parametrize("id_key", ["branch", "intent_id"])
+def test_a_rerun_drops_a_leftover_row_of_either_shape_and_never_rewrites_committed_rows(
+    mounted_repo: Path, tmp_path: Path, leftover_line_of: Callable[[str, str], str], id_key: str
+) -> None:
+    fragment_rel = f"{PENDING_INTENTS_REL}/I-400-root.jsonl"
+    fragment = mounted_repo / fragment_rel
+    fragment.parent.mkdir(parents=True)
+    committed_rows = _row_line("I-400-root", "2026-01-01T00:00:00.000Z") + _new_shape_row_line(
+        "I-400-root--2-sibling", "2026-01-01T00:00:30.000Z"
+    )
+    fragment.write_bytes(committed_rows.encode("utf-8"))
+    _commit_all(mounted_repo, "intent: parent and sibling")
+    _git(mounted_repo, "update-ref", "refs/remotes/origin/main", "main")
+    child = "I-400-root--1-child"
+    with fragment.open("a", encoding="utf-8", newline="") as f:
+        f.write(leftover_line_of(child, "2026-01-01T00:01:00.000Z"))
+    _request_intent(tmp_path, child, id_key)
+
+    intent_creator.main()
+
+    after_run = fragment.read_bytes()
+    assert after_run.startswith(committed_rows.encode("utf-8"))
+    child_rows = [row for row in _committed_rows(mounted_repo, fragment_rel) if row["branch"] == child]
+    assert len(child_rows) == 1 and len(after_run.splitlines()) == 3
+    assert child_rows[0]["created_at"] != "2026-01-01T00:01:00.000Z"
+    assert (child_rows[0]["intent_id"], child_rows[0]["intent_branch"]) == (child, f"{child}/_")
+    assert _git(mounted_repo, "status", "--porcelain") == ""

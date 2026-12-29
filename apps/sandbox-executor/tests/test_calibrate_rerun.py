@@ -41,23 +41,14 @@ from tests.calibrate_scenarios import (
 from tests.repo_templates import shared_template
 from tests.test_calibrate_sync import CALIBRATED, EXEC, commit_file, git, make_repos
 
+EXEC_LEDGER = f"{EXEC}:{LEDGER_REL}"
+
 __all__ = ["TARGET_REF", "advance_main", "commit_calibration", "ledger_row", "merge_main", "pr258_history"]
 
 
-@pytest.fixture(scope="session")
-def rerun_repos_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> SimpleNamespace:
-    root, built = shared_template(tmp_path_factory, "calibrate-rerun-template", make_repos)
-    return SimpleNamespace(root=root, repos=built)
-
-
-@pytest.fixture
-def repos(rerun_repos_template: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    return own_copy(rerun_repos_template, tmp_path)
-
-
 # why: a template built from a run a guard refused a call of would hide that call from every later test
-def calibrate_a_copy(template: SimpleNamespace, root: Path, blocked: Sequence[list[str]]) -> SimpleNamespace:
-    built = own_copy(template, root)
+def calibrate_new_repos(root: Path, blocked: Sequence[list[str]]) -> SimpleNamespace:
+    built = make_repos(root)
     ctx = FlowContext(target_worktree=str(built.host), execution_branch=EXEC, agent="a", model="m")
     approve_execution_head(ctx, built.host, EXEC, pr_number="")
     result = stage_runner([])(ctx)
@@ -70,17 +61,18 @@ def calibrate_a_copy(template: SimpleNamespace, root: Path, blocked: Sequence[li
 
 @pytest.fixture
 def calibrated_repos_template(
-    rerun_repos_template: SimpleNamespace,
+    hermetic_git_config: str,
     tmp_path_factory: pytest.TempPathFactory,
     gh_write_guard: list[str],
     network_guard_fixture: list[str],
 ) -> SimpleNamespace:
     # why: function-scoped so the one real Stage 5 run happens under the first asking test's autouse guards
     # why: (gh writes, network, credentials, configuration), not before them as a session fixture would run it
-    def build(root: Path) -> SimpleNamespace:
-        return calibrate_a_copy(rerun_repos_template, root, (gh_write_guard, network_guard_fixture))
-
-    root, calibrated = shared_template(tmp_path_factory, "calibrated-template", build)
+    root, calibrated = shared_template(
+        tmp_path_factory,
+        "calibrated-template",
+        lambda root: calibrate_new_repos(root, (gh_write_guard, network_guard_fixture)),
+    )
     return SimpleNamespace(root=root, repos=calibrated.repos, first_run=calibrated.first_run)
 
 
@@ -101,7 +93,9 @@ def calibrated_moved_template(
     def build(root: Path) -> SimpleNamespace:
         own = own_copy(calibrated_repos_template, root)
         first_run = clone_flow_pair(calibrated_repos_template.root, calibrated_repos_template.first_run, own.host)
-        return SimpleNamespace(repos=own, first_run=first_run, ledger_before=exec_ledger(own), new_head=move_head(own))
+        return SimpleNamespace(
+            repos=own, first_run=first_run, ledger_before=git(own.host, "show", EXEC_LEDGER), new_head=move_head(own)
+        )
 
     root, moved = run_guarded_template(
         tmp_path_factory, "calibrated-moved-template", build, (gh_write_guard, network_guard_fixture)
@@ -129,7 +123,7 @@ def calibrated_rerun_template(
         ctx, result = clone_flow_pair(calibrated_moved_template.root, calibrated_moved_template.first_run, own.host)
         approve_pr(ctx)
         calls, thread = ["stage"], FakeThread()
-        refreshed = rerun_calibration(ctx, result, stage_runner(calls, thread), seams=thread.seams())
+        refreshed = rerun_calibration(ctx, result, stage_runner(calls, thread), seams=thread.seams)
         return SimpleNamespace(
             repos=own,
             first_run=(ctx, result),
@@ -180,7 +174,7 @@ def calibrated_outran_template(
             posted_at_attempt.append(len(thread.posted))
             return result
 
-        stale = rerun_calibration(ctx, result, never_catching_up, seams=thread.seams())
+        stale = rerun_calibration(ctx, result, never_catching_up, seams=thread.seams)
         return SimpleNamespace(
             repos=own,
             first_run=(ctx, result),
@@ -214,13 +208,13 @@ def calibrated_outran(calibrated_outran_template: SimpleNamespace, tmp_path: Pat
 
 @pytest.fixture
 def pr258_repos_template(
-    rerun_repos_template: SimpleNamespace,
+    hermetic_git_config: str,
     tmp_path_factory: pytest.TempPathFactory,
     gh_write_guard: list[str],
     network_guard_fixture: list[str],
 ) -> SimpleNamespace:
     def build(root: Path) -> SimpleNamespace:
-        own = own_copy(rerun_repos_template, root)
+        own = make_repos(root)
         return SimpleNamespace(repos=own, history=pr258_history(own))
 
     root, built = run_guarded_template(
@@ -306,16 +300,12 @@ def approve_pr(ctx: FlowContext, number: str = "7") -> None:
 
 def recording_thread() -> tuple[RerunSeams, FakeThread]:
     thread = FakeThread()
-    return thread.seams(), thread
+    return thread.seams, thread
 
 
 def recording_seams() -> tuple[RerunSeams, list[str]]:
     seams, thread = recording_thread()
     return seams, thread.posted
-
-
-def exec_ledger(repos: SimpleNamespace) -> str:
-    return git(repos.host, "show", f"{EXEC}:{LEDGER_REL}")
 
 
 def stale_warnings(bodies: list[str]) -> list[str]:
@@ -343,14 +333,6 @@ def standalone_context(repos: SimpleNamespace) -> FlowContext:
     return ctx
 
 
-def stale_check(evaluated: str, head: str) -> HeadMoveCheck:
-    return HeadMoveCheck(True, evaluated, head, "non-calibration commits landed")
-
-
-def pr_context(tmp_path: Path) -> FlowContext:
-    return FlowContext(target_worktree=str(tmp_path), execution_branch=EXEC, agent="a", model="m")
-
-
 def test_a_head_move_after_calibration_reruns_stage5_and_the_report_names_the_new_head(
     calibrated_rerun: SimpleNamespace,
 ) -> None:
@@ -362,14 +344,14 @@ def test_a_head_move_after_calibration_reruns_stage5_and_the_report_names_the_ne
     assert "Stage 5 rerun refreshed the report to" in refreshed.payload["ci_verdict"]["report"]
     report = git(calibrated_rerun.host, "show", f"{EXEC}:{CAL_REPORT_REL}")
     assert parse_evaluated_commit_sha(report) == new_head
-    ledger_after = exec_ledger(calibrated_rerun)
+    ledger_after = git(calibrated_rerun.host, "show", EXEC_LEDGER)
     assert ledger_after.startswith(calibrated_rerun.ledger_before)
     act_cal = [line for line in ledger_after.splitlines() if '"ACT-CAL-' in line]
     assert len(act_cal) == 2
 
 
 def test_no_calibrated_template_is_built_from_a_run_a_guard_blocked(
-    rerun_repos_template: SimpleNamespace,
+    hermetic_git_config: str,
     tmp_path: Path,
     gh_write_guard: list[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -381,19 +363,19 @@ def test_no_calibrated_template_is_built_from_a_run_a_guard_blocked(
 
     monkeypatch.setattr(f"{__name__}.stage_runner", lambda *_args, **_kwargs: stage5_with_a_swallowed_gh_write)
     with pytest.raises(AssertionError, match="made calls a guard blocked"):
-        calibrate_a_copy(rerun_repos_template, tmp_path, (gh_write_guard, []))
+        calibrate_new_repos(tmp_path, (gh_write_guard, []))
     # why: the blocked call was this test's own
     gh_write_guard.clear()
 
 
 def test_an_unmoved_head_is_a_no_op_with_no_new_ledger_rows(calibrated: SimpleNamespace) -> None:
     ctx, result, calls, run = calibrated_flow(calibrated)
-    refs_before, ledger_before = git(calibrated.host, "for-each-ref"), exec_ledger(calibrated)
+    refs_before, ledger_before = git(calibrated.host, "for-each-ref"), git(calibrated.host, "show", EXEC_LEDGER)
     unchanged = rerun_calibration(ctx, result, run)
     assert unchanged is result
     assert len(calls) == 1
     assert git(calibrated.host, "for-each-ref") == refs_before
-    assert exec_ledger(calibrated) == ledger_before
+    assert git(calibrated.host, "show", EXEC_LEDGER) == ledger_before
 
 
 def test_a_rerun_does_not_loop_on_its_own_calibration_commits(calibrated_rerun: SimpleNamespace) -> None:
@@ -430,7 +412,7 @@ def test_a_review_restart_result_posts_nothing_and_is_not_checked(calibrated_mov
     restart = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SKIPPED, payload={"review_restart": True})
     assert rerun_calibration(ctx, restart, run, seams=seams) is restart
     assert (thread.posted, thread.edits, head_lookups, len(calls)) == ([], [], [], 1)
-    assert rerun_calibration(ctx, result, lambda context: restart, seams=thread.seams()) is restart
+    assert rerun_calibration(ctx, result, lambda context: restart, seams=thread.seams) is restart
     assert (thread.posted, thread.edits) == ([], [])
 
 
@@ -533,7 +515,8 @@ def test_the_review_gate_refuses_the_rerun_without_an_approved_consensus(calibra
     assert (len(stale_warnings(posted)), len(refreshed_notes(posted))) == (1, 0)
 
 
-def test_the_review_gate_is_silent_without_a_report_or_a_pr(repos: SimpleNamespace) -> None:
+def test_the_review_gate_is_silent_without_a_report_or_a_pr(hermetic_git_config: str, tmp_path: Path) -> None:
+    repos = make_repos(tmp_path)
     ctx = FlowContext(target_worktree=str(repos.host), execution_branch=EXEC, agent="a", model="m")
     seams, posted = recording_seams()
     assert review_calibration_freshness(ctx, "7", seams=seams) is None
@@ -545,7 +528,7 @@ def test_both_trigger_sites_firing_on_one_move_cause_exactly_one_rerun(calibrate
     ctx, calls, thread = calibrated_rerun.ctx, calibrated_rerun.calls, calibrated_rerun.thread
     run = stage_runner(calls, thread)
     assert len(calls) == 2
-    assert review_calibration_freshness(ctx, "7", run_stage=run, seams=thread.seams()) is None
+    assert review_calibration_freshness(ctx, "7", run_stage=run, seams=thread.seams) is None
     assert len(calls) == 2
     assert (len(stale_warnings(thread.posted)), len(refreshed_notes(thread.posted)), len(thread.posted)) == (0, 1, 1)
 
@@ -559,14 +542,12 @@ def test_the_review_gate_stores_the_refreshed_stage5_result_for_the_checkpoint(
         stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS, payload={"calibrated_head": superseded}
     )
 
-    def rerun(_ctx: FlowContext) -> StageResult:
-        return StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS, payload={"calibrated_head": final})
-
+    rerun = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS, payload={"calibrated_head": final})
     moved = HeadMoveCheck(True, superseded, final, "a resolver push")
     checks = iter([moved, moved, HeadMoveCheck(False, final, final)])
     seams, _ = recording_seams()
     monkeypatch.setattr(calibrate_rerun_module, "report_staleness", lambda *_args, **_kwargs: next(checks))
-    record = review_calibration_freshness(ctx, "7", run_stage=rerun, seams=seams)
+    record = review_calibration_freshness(ctx, "7", run_stage=lambda _ctx: rerun, seams=seams)
 
     assert (record["rerun"], record["rerun_status"]) == (True, "success")
     assert ctx.stage_results["calibrate"].payload["calibrated_head"] == final

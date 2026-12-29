@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Sequence
 from typing import Any
 
 from sandbox_executor.flow.github.issues import GitHubIssues
-
-logger = logging.getLogger(__name__)
 
 _OPEN_BLOCKER_STATE = "open"
 
@@ -45,14 +42,7 @@ def open_blockers(payload: str) -> list[str]:
 
 def load_open_blockers(issues: GitHubIssues, number: int) -> list[str]:
     result = issues.blocked_by(number)
-    if not result.ok:
-        logger.warning(
-            "GitHub was unreachable while reading the blocked-by links of issue #%s; continuing: %s",
-            number,
-            result.output,
-        )
-        return []
-    return open_blockers(result.stdout)
+    return open_blockers(result.stdout) if result.ok else []
 
 
 def blockers_refusal(qualified: str, blockers: Sequence[str]) -> str | None:

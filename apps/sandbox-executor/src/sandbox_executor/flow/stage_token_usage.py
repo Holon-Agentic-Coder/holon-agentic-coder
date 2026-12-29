@@ -10,14 +10,14 @@ class _UsageContext(Protocol):
     token_usage: dict[str, Any]
 
 
-def _is_integer_count(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def usage_of_summary_row(row: Mapping[str, Any] | None) -> dict[str, int]:
     if row is None:
         return {}
-    return {field: row[field] for field in _RUNNER_USAGE_FIELDS if _is_integer_count(row.get(field))}
+    return {
+        field: row[field]
+        for field in _RUNNER_USAGE_FIELDS
+        if isinstance(count := row.get(field), int) and not isinstance(count, bool)
+    }
 
 
 def record_runner_usage(

@@ -6,7 +6,6 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_failure_detail import short_sha
 from sandbox_executor.flow.github.ci_head_checks import (
@@ -152,7 +151,7 @@ def _git_lines(repo_dir: str, args: list[str]) -> tuple[str, ...] | None:
 def _target_head(context: FlowContext, seams: BaselineSeams) -> str | None:
     if seams.target_head is not None:
         return seams.target_head()
-    target_ref = f"refs/remotes/origin/{base_branch_name(context)}^{{commit}}"
+    target_ref = f"refs/remotes/origin/{context.target_branch}^{{commit}}"
     resolved = _git_lines(context.target_worktree, ["rev-parse", "--verify", "-q", target_ref])
     return resolved[0] if resolved else None
 
@@ -253,7 +252,7 @@ def _inherited_from(
     head_paths = _failing_paths_of_runs([run.run_id for run in runs], reader)
     if head_paths is None or not set(head_paths) <= set(verdict.failing_paths):
         return None
-    return replace(verdict, target_ref=f"origin/{base_branch_name(context)}")
+    return replace(verdict, target_ref=f"origin/{context.target_branch}")
 
 
 def inherited_failure(

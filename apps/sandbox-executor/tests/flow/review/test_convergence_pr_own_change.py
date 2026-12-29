@@ -23,10 +23,6 @@ def _commit_file(repo: Path, relative_path: str, content: str) -> str:
     return _git(repo, "rev-parse", "HEAD")
 
 
-def _publish_main(repo: Path) -> None:
-    _git(repo, "update-ref", "refs/remotes/origin/main", _git(repo, "rev-parse", "main"))
-
-
 def _pull_request_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -34,14 +30,14 @@ def _pull_request_repo(tmp_path: Path) -> Path:
     _commit_file(repo, "src/app.py", "print('app')\n")
     _git(repo, "checkout", "-q", "-b", "feat/pr")
     _commit_file(repo, "src/feature.py", "FEATURE = 1\n")
-    _publish_main(repo)
+    _git(repo, "update-ref", "refs/remotes/origin/main", "main")
     return repo
 
 
 def _merge_main_with_unrelated_change(repo: Path) -> None:
     _git(repo, "checkout", "-q", "main")
     _commit_file(repo, "src/other.py", "OTHER = 1\n")
-    _publish_main(repo)
+    _git(repo, "update-ref", "refs/remotes/origin/main", "main")
     _git(repo, "checkout", "-q", "feat/pr")
     _git(repo, "merge", "-q", "--no-edit", "main")
 

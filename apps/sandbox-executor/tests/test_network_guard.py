@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.network_guard import NetworkBlockedError, git_network_violation, is_local_url
+from tests.process_helpers import checked_git
 
 NON_LOCAL_URLS = [
     "ssh://git@github.com/o/r.git",
@@ -71,14 +72,10 @@ def test_non_network_and_local_commands_are_ignored(argv):
     assert git_network_violation(argv) is None
 
 
-def _init_repo(path: Path, *flags: str) -> None:
-    subprocess.run(["git", "init", "-q", *flags, str(path)], check=True)
-
-
 def test_a_fetch_from_a_named_non_local_remote_is_refused_and_recorded(
     tmp_path: Path, network_guard_fixture: list[str]
 ):
-    _init_repo(tmp_path)
+    checked_git(tmp_path, "init", "-q")
     subprocess.run(["git", "remote", "add", "origin", "ssh://git@example.invalid/r.git"], cwd=tmp_path, check=True)
 
     with pytest.raises(NetworkBlockedError, match="non-local remote"):
@@ -89,7 +86,7 @@ def test_a_fetch_from_a_named_non_local_remote_is_refused_and_recorded(
 
 
 def test_an_insteadof_rewrite_to_a_real_remote_is_refused(tmp_path: Path, network_guard_fixture: list[str]):
-    _init_repo(tmp_path)
+    checked_git(tmp_path, "init", "-q")
     subprocess.run(["git", "remote", "add", "origin", "local-alias"], cwd=tmp_path, check=True)
     subprocess.run(
         ["git", "config", "url.ssh://git@example.invalid/.insteadOf", "local-alias"], cwd=tmp_path, check=True
@@ -103,8 +100,8 @@ def test_an_insteadof_rewrite_to_a_real_remote_is_refused(tmp_path: Path, networ
 
 def test_a_fetch_from_a_local_bare_remote_succeeds(tmp_path: Path, network_guard_fixture: list[str]):
     origin, work = tmp_path / "origin.git", tmp_path / "work"
-    _init_repo(origin, "--bare")
-    _init_repo(work)
+    checked_git(tmp_path, "init", "-q", "--bare", str(origin))
+    checked_git(tmp_path, "init", "-q", str(work))
     subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=work, check=True)
 
     for argv in (["git", "fetch", "origin"], ["git", "ls-remote", "origin"]):

@@ -6,6 +6,8 @@ import argparse
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE, ENSEMBLE_SIZE_HELP
 from sandbox_executor.review_ensemble_parallel import DEFAULT_REVIEWER_CONCURRENCY
 
+TARGETED_REVIEW_TESTS_FLAG = "--targeted-review-tests"
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -51,6 +53,17 @@ def build_parser() -> argparse.ArgumentParser:
             "Run in resolver mode: read findings from --findings-file (or --result-file), adjudicate every finding "
             "to applied or rejected, verify with lint and tests before pushing, and write the resolver outcome JSON."
         ),
+    )
+    parser.add_argument(
+        "--acceptance-check",
+        action="store_true",
+        default=False,
+        help="Judge the criteria of --acceptance-request-file against its diff; write the verdicts to --result-file.",
+    )
+    parser.add_argument(
+        "--acceptance-request-file",
+        default=None,
+        help="Path to the acceptance request JSON (criteria, diff, head_sha) for --acceptance-check mode.",
     )
     parser.add_argument(
         "--findings-file",
@@ -133,6 +146,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated or repeated repository paths to scope a conflict-resolution re-review.",
     )
     parser.add_argument(
+        TARGETED_REVIEW_TESTS_FLAG,
+        action="store_true",
+        default=False,
+        help=(
+            "Run only the tests the findings name plus the tests that import the changed modules in every test "
+            "run of the review iteration; merge-request CI stays the full-suite gate."
+        ),
+    )
+    parser.add_argument(
         "--delta-request",
         default=None,
         help="Worktree-relative JSON file of the host's scoped delta-review decision for this pass.",
@@ -140,15 +162,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _first_non_blank(*values: str | None) -> str:
-    return next((value.strip() for value in values if value and value.strip()), "")
-
-
 def require_agent_and_model(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple[str, str]:
-    agent_name = _first_non_blank(args.agent, args.pos_agent)
+    agent_name = next((value.strip() for value in (args.agent, args.pos_agent) if value and value.strip()), "")
     if not agent_name:
         parser.error("Agent runner is mandatory: pass --agent or the positional runner; there is no default.")
-    model_name = _first_non_blank(args.model, args.pos_model)
+    model_name = next((value.strip() for value in (args.model, args.pos_model) if value and value.strip()), "")
     if not model_name:
         parser.error("Model is mandatory: pass --model or the positional model; there is no default.")
     return agent_name, model_name

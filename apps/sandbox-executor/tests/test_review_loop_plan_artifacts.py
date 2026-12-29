@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -10,14 +11,15 @@ from sandbox_executor import plan_artifact_format
 from sandbox_executor.entrypoint import review_loop, review_markdown_gate
 from sandbox_executor.entrypoint.review_loop import CommitOptions, _commit_resolution, _touch_set_commit_refusal
 from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
+from sandbox_executor.prettier_config_guard import NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG
 from sandbox_executor.review_report import FindingDisposition
 
 from tests.flow.review.test_resolver_touch_set import (
     _applied_disposition,
     _git,
     _init_repo_with_unformatted_plan_artifacts,
-    _paths_of_head_commit,
 )
+from tests.review_flow_repo import assert_head_commit_paths
 from tests.test_plan_artifact_format import (
     FLOW_BRANCH,
     OTHER_INTENT_PLAN,
@@ -92,7 +94,7 @@ def test_own_plan_fence_is_formatted_before_the_pre_push_lint(
     assert (lint_ok, tests_ok) == (True, True)
     assert head_sha == _git(repo, "rev-parse", "HEAD") != initial_head
     assert updated[0].commit_sha == head_sha
-    assert _paths_of_head_commit(repo) == {"allowed.py", OWN_PLAN, OWN_REPORT}
+    assert_head_commit_paths(repo, {"allowed.py", OWN_PLAN, OWN_REPORT})
     assert _git(repo, "status", "--porcelain") == ""
     assert passes_ruff_format_check(OWN_PLAN, repo)
     assert passes_ruff_format_check(OWN_REPORT, repo)
@@ -141,10 +143,12 @@ def test_markdown_gate_checks_the_formatted_own_artifacts_and_they_are_committed
 
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
-    assert prettier_commands == [[str(INSTALLED_PRETTIER), "--check", "--", OWN_PLAN, OWN_REPORT]]
+    assert prettier_commands == [
+        [str(INSTALLED_PRETTIER), NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--check", "--", OWN_PLAN, OWN_REPORT]
+    ]
     assert fences_were_formatted_at_the_gate == [True, True]
     assert head_sha == _git(repo, "rev-parse", "HEAD") != initial_head
-    assert _paths_of_head_commit(repo) == {"allowed.py", OWN_PLAN, OWN_REPORT}
+    assert_head_commit_paths(repo, {"allowed.py", OWN_PLAN, OWN_REPORT})
     assert _git(repo, "status", "--porcelain") == ""
 
 
@@ -163,7 +167,7 @@ def test_formatting_only_change_to_own_artifacts_is_not_refused(
 
     assert err is None
     assert head_sha != initial_head
-    assert _paths_of_head_commit(repo) == {"allowed.py", OWN_PLAN, OWN_REPORT}
+    assert_head_commit_paths(repo, {"allowed.py", OWN_PLAN, OWN_REPORT})
 
 
 def test_other_out_of_set_path_is_still_refused_next_to_an_own_plan_change(
@@ -194,16 +198,21 @@ def test_other_out_of_set_path_is_still_refused_next_to_an_own_plan_change(
     assert (repo / OWN_REPORT).read_text(encoding="utf-8") == UNFORMATTED_ARTIFACT
 
 
-def _no_ruff_found(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(plan_artifact_format, "_ruff_command_prefix", lambda: ())
-
-
 def _ruff_exits_non_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     failed_run = plan_artifact_format._RuffRun(succeeded=False, error_text="ruff exited 2: error: Failed to format")
     monkeypatch.setattr(plan_artifact_format, "_run_ruff_format", lambda *_args, **_kwargs: failed_run)
 
 
-@pytest.mark.parametrize("break_ruff", [_no_ruff_found, _ruff_exits_non_zero])
+@pytest.mark.parametrize(
+    "break_ruff",
+    [
+        pytest.param(
+            lambda monkeypatch: monkeypatch.setattr(plan_artifact_format, "_ruff_command_prefix", lambda: ()),
+            id="_no_ruff_found",
+        ),
+        _ruff_exits_non_zero,
+    ],
+)
 def test_ruff_failure_on_own_artifacts_is_not_a_halt(
     flow_repo: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, break_ruff: Any
 ) -> None:
@@ -224,7 +233,7 @@ def test_ruff_failure_on_own_artifacts_is_not_a_halt(
     assert len(verify_calls) == 1
     assert head_sha == _git(repo, "rev-parse", "HEAD") != initial_head
     assert updated[0].commit_sha == head_sha
-    assert _paths_of_head_commit(repo) == {"allowed.py"}
+    assert_head_commit_paths(repo, {"allowed.py"})
     warnings = [record.getMessage() for record in caplog.records if record.name == plan_artifact_format.__name__]
     assert len(warnings) == 2
     assert f"skipped for {OWN_PLAN}:" in warnings[0]
@@ -244,11 +253,7 @@ def test_other_plan_files_are_left_alone_by_the_resolver(
     assert head_sha != initial_head
     assert OVERLONG_STATEMENT not in (repo / OWN_PLAN).read_text(encoding="utf-8")
     assert (repo / OTHER_INTENT_PLAN).read_text(encoding="utf-8") == UNFORMATTED_ARTIFACT
-    assert OTHER_INTENT_PLAN not in _paths_of_head_commit(repo)
-
-
-def _dry_run(repo: Path, initial_head: str) -> CommitResult:
-    return _commit_applied_resolution(repo, initial_head, dry_run=True)
+    assert_head_commit_paths(repo, forbidden=(OTHER_INTENT_PLAN,))
 
 
 def _no_applied_disposition(repo: Path, initial_head: str) -> CommitResult:
@@ -262,7 +267,10 @@ def _no_applied_disposition(repo: Path, initial_head: str) -> CommitResult:
     return _commit_resolution(str(repo), FLOW_BRANCH, 1, open_dispositions, options)
 
 
-@pytest.mark.parametrize("commit_without_effect", [_dry_run, _no_applied_disposition])
+@pytest.mark.parametrize(
+    "commit_without_effect",
+    [pytest.param(partial(_commit_applied_resolution, dry_run=True), id="_dry_run"), _no_applied_disposition],
+)
 def test_nothing_is_formatted_when_no_commit_will_be_made(
     flow_repo: tuple[Path, str],
     commit_without_effect: Any,

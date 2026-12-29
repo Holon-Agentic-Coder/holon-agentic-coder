@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 from pathlib import Path
-from typing import Any
 
 import pytest
 from sandbox_executor import cli
@@ -15,6 +13,8 @@ from sandbox_executor.flow.admission_decision import AdmissionConflict, Admissio
 from sandbox_executor.flow.github.pr_links import parse_issue_reference
 from sandbox_executor.flow.in_flight_liveness import FOUND_ON_REMOTE, BlockerProvenance
 from sandbox_executor.orchestration import StaticLaunchReport
+
+from tests.process_helpers import checked_git
 
 _ORIGIN_URL = "https://github.com/acme/demo.git"
 _ISSUE_BODY = "Update `src/pkg/core.py`.\n\n## Acceptance\n- [ ] `src/pkg/core.py` reports readiness\n"
@@ -43,26 +43,18 @@ _REFUSED = AdmissionDecision(
 )
 
 
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
-
-
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     path = tmp_path / "repo"
     path.mkdir()
-    _git(path, "init", "-b", "main", "-q")
-    _git(path, "remote", "add", "origin", _ORIGIN_URL)
+    checked_git(path, "init", "-b", "main", "-q")
+    checked_git(path, "remote", "add", "origin", _ORIGIN_URL)
     target = path / "src/pkg/core.py"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("VALUE = 1\n", encoding="utf-8")
-    _git(path, "add", "src/pkg/core.py")
-    _git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+    checked_git(path, "add", "src/pkg/core.py")
+    checked_git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
     return path
-
-
-def _stub_issue(monkeypatch: pytest.MonkeyPatch, context: dict[str, Any] | None, failure: str | None = None) -> None:
-    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda _issues, _number: (context, failure))
 
 
 def _launch_args(
@@ -103,7 +95,7 @@ def _admission_args(
 def test_launch_check_issue_only_reports_ready_human_and_json(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _stub_issue(monkeypatch, _ISSUE_CONTEXT)
+    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda *_args: (_ISSUE_CONTEXT, None))
     monkeypatch.setattr(
         launch_check,
         "run_static_launch_check",
@@ -130,7 +122,7 @@ def test_launch_check_issue_only_reports_ready_human_and_json(
 def test_launch_check_issue_only_reports_blocked_gate(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _stub_issue(monkeypatch, _ISSUE_CONTEXT)
+    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda *_args: (_ISSUE_CONTEXT, None))
     monkeypatch.setattr(
         launch_check,
         "run_static_launch_check",
@@ -158,7 +150,7 @@ def test_launch_check_missing_intent_and_issue_exits_two(repo: Path, capsys: pyt
 def test_launch_check_unreadable_issue_exits_two(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _stub_issue(monkeypatch, None, failure="issue #42 is closed")
+    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda *_args: (None, "issue #42 is closed"))
     assert launch_check.run(_launch_args(repo, issue="#42")) == 2
     assert "issue #42 is closed" in capsys.readouterr().err
 
@@ -187,7 +179,7 @@ def test_launch_check_intent_file_with_issue_still_requires_coverage(
 def test_admission_check_issue_only_admitted_human_and_json(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _stub_issue(monkeypatch, _ISSUE_CONTEXT)
+    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda *_args: (_ISSUE_CONTEXT, None))
     monkeypatch.setattr(admission_check, "decide_admission", lambda *_args, **_kwargs: _ADMITTED)
 
     assert admission_check.run(_admission_args(repo, issue="#42")) == 0
@@ -200,7 +192,7 @@ def test_admission_check_issue_only_admitted_human_and_json(
 def test_admission_check_issue_only_refused_names_overlap_blocker(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _stub_issue(monkeypatch, _ISSUE_CONTEXT)
+    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda *_args: (_ISSUE_CONTEXT, None))
     monkeypatch.setattr(admission_check, "decide_admission", lambda *_args, **_kwargs: _REFUSED)
 
     assert admission_check.run(_admission_args(repo, issue="#42")) == 1
@@ -222,7 +214,7 @@ def test_admission_check_missing_intent_and_issue_exits_two(repo: Path, capsys: 
 def test_admission_check_issue_without_inferred_scope_exits_two(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _stub_issue(monkeypatch, _NO_SCOPE_ISSUE)
+    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda *_args: (_NO_SCOPE_ISSUE, None))
     assert admission_check.run(_admission_args(repo, issue="#43")) == 2
     assert "no 'scope' list" in capsys.readouterr().err
 

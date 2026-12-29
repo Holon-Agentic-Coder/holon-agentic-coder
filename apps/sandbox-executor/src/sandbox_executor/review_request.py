@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.configuration_read_retry import run_with_configuration_retry
 from sandbox_executor.git import EMPTY_DIFF_EXCLUDES, run_git
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -48,6 +49,14 @@ _CAP_RULE = (
 )
 
 
+@dataclass(frozen=True)
+class ScopedInputs:
+    files_in_full: tuple[str, ...] = ()
+    files_truncated: tuple[str, ...] = ()
+    files_in_diff_only: tuple[str, ...] = ()
+    finding_ids: tuple[str, ...] = ()
+
+
 # why: nothing in a request comes from another reviewer, so each reviewer judges independently.
 @dataclass(frozen=True)
 class ReviewRequest:
@@ -58,6 +67,8 @@ class ReviewRequest:
     pr_body: str
     diff_text: str
     iteration: int
+    # why: None marks a full review.
+    scoped_inputs: ScopedInputs | None = None
 
 
 def build_scoped_diff(
@@ -70,12 +81,13 @@ def build_scoped_diff(
     scoped = [str(p).strip() for p in (review_paths or ()) if str(p).strip()]
     pathspec = ["--", *scoped, *excludes] if scoped else ["--", ".", *excludes]
     try:
-        proc = run_git(["diff", f"{base_ref}...{head_sha}", *pathspec], cwd=repo_dir, check=True, timeout=120)
+        proc = run_with_configuration_retry(
+            lambda: run_git(["diff", f"{base_ref}...{head_sha}", *pathspec], cwd=repo_dir, check=True, timeout=120)
+        )
         diff_text = proc.stdout or ""
         if scoped and not diff_text.strip():
-            fallback = run_git(
-                ["diff", f"{base_ref}...{head_sha}", "--", ".", *excludes], cwd=repo_dir, check=True, timeout=120
-            )
+            whole = ["diff", f"{base_ref}...{head_sha}", "--", ".", *excludes]
+            fallback = run_with_configuration_retry(lambda: run_git(whole, cwd=repo_dir, check=True, timeout=120))
             diff_text, scoped = fallback.stdout or "", []
     except TimeoutError as exc:
         raise RuntimeError(f"git diff timed out: {redact_agent_secrets(str(exc))}") from exc

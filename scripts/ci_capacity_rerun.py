@@ -42,10 +42,6 @@ def is_macos_capacity_cancel(job: Mapping[str, object]) -> bool:
     return bool(labels) and _shows_nothing(job.get("runner_name")) and _shows_nothing(job.get("steps"))
 
 
-def _job_names(jobs: Sequence[Mapping[str, object]]) -> str:
-    return ", ".join(str(job.get("name") or "unnamed job") for job in jobs)
-
-
 def _is_green(job: Mapping[str, object]) -> bool:
     return job.get("conclusion") in GREEN_CONCLUSIONS
 
@@ -69,9 +65,10 @@ def decide_rerun(run: Mapping[str, object], jobs: Sequence[Mapping[str, object]]
         return RerunDecision(False, NOTHING_FAILED_RULE, "every job passed or was skipped")
     # why: a rerun of failed jobs also reruns a real failure beside the capacity cancel, so main would stay red anyway.
     blocked_by = [job for job in unsuccessful if not is_macos_capacity_cancel(job)]
+    job_names = ", ".join(str(job.get("name") or "unnamed job") for job in blocked_by or unsuccessful)
     if blocked_by:
-        return RerunDecision(False, OTHER_FAILURE_RULE, _job_names(blocked_by))
-    return RerunDecision(True, CAPACITY_RERUN_RULE, _job_names(unsuccessful))
+        return RerunDecision(False, OTHER_FAILURE_RULE, job_names)
+    return RerunDecision(True, CAPACITY_RERUN_RULE, job_names)
 
 
 def run_jobs(client: GateClient, run_id: int) -> list[dict[str, object]]:

@@ -79,8 +79,4 @@ class PrivateTestDirs:
         return self._allocate(root, "t")
 
 
-_private_test_dirs = PrivateTestDirs()
-
-
-def new_private_test_dir(base_temp: Path) -> Path:
-    return _private_test_dirs.new(base_temp)
+PRIVATE_TEST_DIRS = PrivateTestDirs()

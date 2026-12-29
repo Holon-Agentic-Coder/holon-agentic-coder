@@ -21,10 +21,6 @@ from tests.leak_assertions import assert_no_fragment, make_gh_probe
 
 
 class TestPlanner:
-    @pytest.fixture(autouse=True)
-    def _agent_key(self, monkeypatch):
-        monkeypatch.setenv("HOLON_AGENT_KEY", "dummy")
-
     def test_get_file_structure(self, tmp_path):
         (tmp_path / "dir1").mkdir()
         (tmp_path / "dir1" / "file1.py").write_text("print('hello')")
@@ -225,7 +221,7 @@ class _CallRecorder:
 
 class _FakeRunner:
     def __init__(self, build_cmd):
-        self._build_cmd = build_cmd
+        self.build_cmd = build_cmd
         self.cleanup_ephemeral_credentials = _CallRecorder()
 
     def validate(self):
@@ -233,9 +229,6 @@ class _FakeRunner:
 
     def get_version(self):
         return "1.0.0"
-
-    def build_cmd(self, *args, **kwargs):
-        return self._build_cmd(*args, **kwargs)
 
 
 @dataclass(frozen=True)
@@ -292,11 +285,15 @@ class _PlannerHarness:
         self.runner = _FakeRunner(self.build_cmd)
         self.mock_prettier = _CallRecorder(side_effect=self.prettier_side_effect, return_value=None)
         self.tmp = tempfile.TemporaryDirectory()
+        self.cleanup = self.tmp.cleanup
         self.repo_dir = self.tmp.name
+        ledger = pathlib.Path(self.repo_dir) / "holon-knowledge" / "ledger"
+        self.ledger_lines = lambda name: read_merged_rows(str(ledger / name))
         self._seed_workspace()
         out, err = io.StringIO(), io.StringIO()
         with pytest.MonkeyPatch.context() as mp, redirect_stdout(out), redirect_stderr(err):
-            for key, value in {"HOLON_TARGET_WORKTREE": self.repo_dir, **self.env}.items():
+            workspace_env = {"HOLON_AGENT_KEY": "dummy", "HOLON_TARGET_WORKTREE": self.repo_dir}
+            for key, value in {**workspace_env, **self.env}.items():
                 mp.setenv(key, value)
             mp.setattr(sys, "argv", ["planner.py", "I-12345/_", "pi-agent", self.model])
             mp.setattr(planner, "get_workspace_dir", lambda *args, **kwargs: self.repo_dir)
@@ -314,17 +311,15 @@ class _PlannerHarness:
         self.stdout, self.stderr = out.getvalue(), err.getvalue()
         return self
 
-    def ledger_lines(self, name):
-        return read_merged_rows(str(pathlib.Path(self.repo_dir) / "holon-knowledge" / "ledger" / name))
+    def committed_plan(self):
+        row = self.ledger_lines("plans.jsonl")[0]
+        return row, (pathlib.Path(self.repo_dir) / row["plan_file"]).read_text(encoding="utf-8")
 
     def committed(self):
         n = len(planner.PLANNER_GIT_IDENTITY)
         return any(
             cmd[:n] == list(planner.PLANNER_GIT_IDENTITY) and cmd[n : n + 1] == ["commit"] for cmd in self.git_cmds
         )
-
-    def cleanup(self):
-        self.tmp.cleanup()
 
 
 REMOTE_GIT_VERBS = {"clone", "fetch", "pull", "push", "ls-remote"}

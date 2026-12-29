@@ -33,7 +33,7 @@ from sandbox_executor.worktree_head import restore_branch
 
 from tests.flow.helpers import _git
 from tests.review_flow_repo import build_flow_worktree, ledger_commits
-from tests.review_loop_stubs import EXEC_TARGET, FakeGitHub, ci_checks_payload, merge_view
+from tests.review_loop_stubs import EXEC_REF, EXEC_TARGET, FakeGitHub, ci_checks_payload, merge_view
 from tests.test_review_dispatch import _host_loop_patches, _make_context
 
 HEAD_A = "a" * 40
@@ -327,10 +327,6 @@ def test_non_ci_carried_finding_clean_tree_halts_once_with_blocked_on(tmp_path: 
     assert res2["consensus"]["passes"] == 0
 
 
-def _origin_tip(origin: Path, branch: str = EXEC_TARGET) -> str:
-    return _git(origin, "rev-parse", f"refs/heads/{branch}")
-
-
 def _real_git_repo(tmp_path: Path) -> tuple[Path, Path, str]:
     origin, work = build_flow_worktree(tmp_path)
     _git(work, "push", "-q", "origin", "main:refs/heads/I-100-intent/P-200-plan/_")
@@ -354,7 +350,7 @@ def test_zero_ledger_commits_or_pushes_on_pre_iteration_failure_or_blocked_on(
     monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
     monkeypatch.delenv("HOLON_ROLE", raising=False)
     origin, work, head_before = _real_git_repo(tmp_path)
-    origin_before = _origin_tip(origin)
+    origin_before = _git(origin, "rev-parse", EXEC_REF)
     github = FakeGitHub(standing_view=merge_view(), checks=ci_checks_payload(passed=1), head_sha=head_before)
     log: list[str] = []
     ctx = FlowContext(
@@ -377,7 +373,7 @@ def test_zero_ledger_commits_or_pushes_on_pre_iteration_failure_or_blocked_on(
     assert res["consensus"]["passes"] == 0
     assert res["consensus"]["approved"] is False
     assert _git(work, "rev-parse", "HEAD") == head_before
-    assert _origin_tip(origin) == origin_before
+    assert _git(origin, "rev-parse", EXEC_REF) == origin_before
     assert ledger_commits(work) == []
 
 
@@ -418,7 +414,7 @@ def test_normal_iteration_ledger_commit_still_works_after_cleared_suppression(
 
     assert res["consensus"]["approved"] is True
     assert len(ledger_commits(work)) >= 1
-    assert _origin_tip(origin) == _git(work, "rev-parse", "HEAD")
+    assert _git(origin, "rev-parse", EXEC_REF) == _git(work, "rev-parse", "HEAD")
 
 
 def test_in_loop_clears_sole_pure_ci_carried_finding_on_green_ci(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

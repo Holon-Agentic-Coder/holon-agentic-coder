@@ -41,12 +41,9 @@ _round = st.lists(st.one_of(_entry.map(lambda entry: [entry]), _rerecorded), max
 )
 
 
-def _line(row: dict) -> str:
-    return json.dumps(row, ensure_ascii=False)
-
-
-def _identities(rows: list[dict]) -> Counter[str]:
-    return Counter(row_identity(LEDGER, row) for row in rows)
+def _added_identities(before_rows: list[dict], after_rows: list[dict]) -> Counter[str]:
+    before, after = (Counter(row_identity(LEDGER, row) for row in rows) for rows in (before_rows, after_rows))
+    return after - before
 
 
 def _write_round(ledger_dir: Path, entries: list[tuple[str, dict]]) -> None:
@@ -55,7 +52,7 @@ def _write_round(ledger_dir: Path, entries: list[tuple[str, dict]]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         prefix = "{held\n" if root == HELD_ROOT and not path.exists() else ""
         with path.open("a", encoding="utf-8") as f:
-            f.write(prefix + _line(row) + "\n")
+            f.write(prefix + json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def _byte_rows(data: bytes) -> set[bytes]:
@@ -82,15 +79,14 @@ def _promote_round(repo: Path, ledger_dir: Path) -> None:
     canonical = ledger_dir / LEDGER
     before_bytes = canonical.read_bytes()
     before_lines = _text_lines(before_bytes)
-    merged_before = _identities(read_merged_rows(str(canonical)))
+    merged_before = Counter(row_identity(LEDGER, row) for row in read_merged_rows(str(canonical)))
     fragments_before = _fragments(repo, ledger_dir)
     result = promote(str(repo), force=True, environ={})
     after_bytes = canonical.read_bytes()
     assert _kept_in_order(_text_lines(after_bytes), before_lines)
-    before_identities = _identities(parse_jsonl_rows(before_bytes.decode("utf-8")))
-    after_identities = _identities(parse_jsonl_rows(after_bytes.decode("utf-8")))
-    assert all(count == 1 for count in (after_identities - before_identities).values())
-    assert _identities(read_merged_rows(str(canonical))) == merged_before
+    before_rows, after_rows = (parse_jsonl_rows(data.decode("utf-8")) for data in (before_bytes, after_bytes))
+    assert all(count == 1 for count in _added_identities(before_rows, after_rows).values())
+    assert Counter(row_identity(LEDGER, row) for row in read_merged_rows(str(canonical))) == merged_before
     canonical_rows = _byte_rows(after_bytes)
     assert all(_byte_rows(fragments_before[path]) <= canonical_rows for path in result.deleted)
     remaining = _fragments(repo, ledger_dir)
@@ -107,7 +103,7 @@ def test_promotion_is_additions_only_and_matches_the_reader(canonical_rows: list
         repo = Path(tmp)
         ledger_dir = repo / LEDGER_REL
         ledger_dir.mkdir(parents=True)
-        original = "".join(_line(row) + "\n" for row in canonical_rows).encode("utf-8")
+        original = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in canonical_rows).encode("utf-8")
         (ledger_dir / LEDGER).write_bytes(original)
         fragment_identities: set[str] = set()
         for entries in rounds:
@@ -116,7 +112,6 @@ def test_promotion_is_additions_only_and_matches_the_reader(canonical_rows: list
             _promote_round(repo, ledger_dir)
         final = (ledger_dir / LEDGER).read_bytes()
         assert _kept_in_order(_text_lines(final), _text_lines(original))
-        original_identities = _identities(canonical_rows)
-        added = _identities(parse_jsonl_rows(final.decode("utf-8"))) - original_identities
-        assert set(added) <= fragment_identities - set(original_identities)
+        added = _added_identities(canonical_rows, parse_jsonl_rows(final.decode("utf-8")))
+        assert set(added) <= fragment_identities - {row_identity(LEDGER, row) for row in canonical_rows}
         assert all(count == 1 for count in added.values())

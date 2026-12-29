@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
@@ -43,8 +44,10 @@ def _sys_exit_lines_in_source(source: str) -> list[int]:
     )
 
 
-def _sys_exit_lines(relative_path: str) -> list[int]:
-    return _sys_exit_lines_in_source((_PACKAGE_ROOT / relative_path).read_text(encoding="utf-8"))
+def _sys_exit_lines_by_module(relative_paths: Iterable[str]) -> dict[str, list[int]]:
+    return {
+        path: _sys_exit_lines_in_source((_PACKAGE_ROOT / path).read_text(encoding="utf-8")) for path in relative_paths
+    }
 
 
 def _package_modules() -> list[str]:
@@ -67,26 +70,26 @@ def _is_allowed_entrypoint(relative_path: str) -> bool:
 
 
 def test_library_modules_never_call_sys_exit() -> None:
+    library_modules = [
+        path
+        for path in _package_modules()
+        if not _is_allowed_entrypoint(path) and path not in _PENDING_LIBRARY_SYS_EXIT
+    ]
     offenders = [
-        f"{relative_path}:{line}"
-        for relative_path in _package_modules()
-        if not _is_allowed_entrypoint(relative_path) and relative_path not in _PENDING_LIBRARY_SYS_EXIT
-        for line in _sys_exit_lines(relative_path)
+        f"{path}:{line}" for path, lines in _sys_exit_lines_by_module(library_modules).items() for line in lines
     ]
     assert offenders == [], f"raise a sandbox_executor.exit_errors exception instead of sys.exit at: {offenders}"
 
 
 def test_pending_library_sys_exit_set_only_shrinks() -> None:
-    converted = [
-        relative_path
-        for relative_path in sorted(_PENDING_LIBRARY_SYS_EXIT)
-        if not (_PACKAGE_ROOT / relative_path).is_file() or not _sys_exit_lines(relative_path)
-    ]
+    existing = [path for path in _PENDING_LIBRARY_SYS_EXIT if (_PACKAGE_ROOT / path).is_file()]
+    calling = {path for path, lines in _sys_exit_lines_by_module(existing).items() if lines}
+    converted = sorted(_PENDING_LIBRARY_SYS_EXIT - calling)
     assert converted == [], f"remove {converted} from _PENDING_LIBRARY_SYS_EXIT: it no longer calls sys.exit"
 
 
 def test_converted_modules_stay_free_of_sys_exit() -> None:
-    assert {path: _sys_exit_lines(path) for path in _CONVERTED_MODULES} == {path: [] for path in _CONVERTED_MODULES}
+    assert _sys_exit_lines_by_module(_CONVERTED_MODULES) == {path: [] for path in _CONVERTED_MODULES}
 
 
 def test_detector_finds_attribute_and_aliased_exit_calls() -> None:

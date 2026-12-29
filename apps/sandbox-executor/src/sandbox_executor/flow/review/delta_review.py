@@ -20,7 +20,7 @@ from sandbox_executor.flow.review.selective_rereview import (
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.review_accounting import count_accounting, review_generation
+from sandbox_executor.review_accounting import count_review_pass
 from sandbox_executor.review_ensemble import (
     ReviewerResult,
     ReviewerStatus,
@@ -176,7 +176,7 @@ def _decide_from_git(repo_dir: str, base: str, head: str, scope_paths: Sequence[
     git = DeltaRepo(repo_dir)
     if not git.is_ancestor(base, head):
         return ReviewMode(FULL, "history rewritten", head)
-    if git.merge_commits(base, head):
+    if git.has_merge_commits(base, head):
         if not scope_paths:
             return ReviewMode(FULL, "target merge in delta", head)
         candidates = sorted({*git.own_commit_paths(base, head), *scope_paths})
@@ -288,11 +288,7 @@ def begin_review_pass(context: FlowContext, repo_dir: str, head: str, iteration:
     forwarded_head = decision_from_dict(forwarded).head if isinstance(forwarded, Mapping) else ""
     if not (state.pop(_FORWARDED_PLAN, False) and forwarded_head == head):
         state.pop(_SELECTIVE_PLAN, None)
-    count_accounting(
-        context,
-        "scoped_reviews" if decision.scoped else "full_reviews",
-        event=f"review:{review_generation(context)}:{head}:{iteration}",
-    )
+    count_review_pass(context, decision.scoped, head, iteration)
     context.log(f"[Review Loop] Review mode at iteration {iteration}: {decision.mode} ({decision.reason}).")
     return decision
 

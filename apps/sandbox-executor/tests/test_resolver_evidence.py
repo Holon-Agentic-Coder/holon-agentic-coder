@@ -15,13 +15,14 @@ from tests.review_fakes import FakeEnsemble, install_fake_reviewers, objecting_r
 from tests.test_review_dispatch import EXEC_TARGET
 from tests.test_review_loop import _ensemble_ctx, _LoopStubs, _rows
 
-
-def _row(severity: str) -> FindingRow:
-    return FindingRow("R1-F1", severity, "src/app.py", 12, (1,), f"{severity} problem", "Fix it.")
+ROWS = {
+    severity: FindingRow("R1-F1", severity, "src/app.py", 12, (1,), f"{severity} problem", "Fix it.")
+    for severity in ("critical", "important", "nit")
+}
 
 
 def _settle(row_severity: str, **entry: Any):
-    (disposition,) = deserialize_finding_dispositions([{"id": "R1-F1", **entry}], [_row(row_severity)])
+    (disposition,) = deserialize_finding_dispositions([{"id": "R1-F1", **entry}], [ROWS[row_severity]])
     return disposition
 
 
@@ -81,7 +82,7 @@ def test_a_nit_rejected_as_inaccurate_stays_rejected():
 
 @pytest.mark.parametrize("severity", ["critical", "important", "nit"])
 def test_a_finding_the_resolver_skipped_stays_open_at_every_severity(severity):
-    (disp,) = deserialize_finding_dispositions([], [_row(severity)])
+    (disp,) = deserialize_finding_dispositions([], [ROWS[severity]])
 
     assert disp.disposition == "open"
     assert default_disposition(severity) == "open"
@@ -121,7 +122,7 @@ def test_evidence_must_name_a_file_and_line_or_a_test(evidence, named):
 def test_evidence_survives_serialisation():
     disp = _settle("critical", disposition="rejected", rejection_reason="inaccurate", evidence="src/x.py:42")
 
-    (again,) = deserialize_finding_dispositions([serialize_finding_disposition(disp)], [_row("critical")])
+    (again,) = deserialize_finding_dispositions([serialize_finding_disposition(disp)], [ROWS["critical"]])
 
     assert again == disp
 
@@ -162,7 +163,7 @@ def test_an_open_finding_goes_to_the_resolver_again_and_is_recorded_open_at_the_
 def test_the_resolver_prompt_asks_for_evidence(tmp_path):
     from sandbox_executor.entrypoint.review_loop import _build_resolver_prompt
 
-    prompt = _build_resolver_prompt(str(tmp_path), "feature", 1, [_row("critical")], "/tmp/d.json")
+    prompt = _build_resolver_prompt(str(tmp_path), "feature", 1, [ROWS["critical"]], "/tmp/d.json")
 
     assert "`evidence`" in prompt
     assert "`out of scope` alone is not accepted" in prompt

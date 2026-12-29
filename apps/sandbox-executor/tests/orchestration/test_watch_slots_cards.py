@@ -8,31 +8,40 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.cli import build_parser
-from sandbox_executor.cli.commands import watch_slots_cards
+from sandbox_executor.cli.commands import _flow_registry_launch, watch_slots_cards
+from sandbox_executor.cli.commands._flow_terminal import state_file_path
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_cards import (
     card_seams,
     flow_state_dir,
     graphql_calls_remaining,
-    table_seams,
+    launched_state_path,
 )
 from sandbox_executor.cli.commands.watch_slots_stages import stage_seams
+from sandbox_executor.git_flow_worktrees import derive_worktree_layout
+from sandbox_executor.orchestration.github_budget import BACKOFF_CAUSE, DEFAULT_RESERVE_CALLS
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
+from sandbox_executor.orchestration.slot_resume import resume_argv
 from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner
+from sandbox_executor.orchestration.slot_table import SlotRow
+from sandbox_executor.orchestration.work_queue import WorkEntry
+from tests.process_helpers import checked_git
+from tests.worktree_repo_templates import build_checkout_behind_origin, copy_of
 
 _CARD_OPTIONS = ("--card-project", "owner/2", "--card-repo", "owner/repo")
+_LAUNCHED_INTENT = {"slug": "slot-1-c42"}
 
 
-def _parse(tmp_path: Path, *options: str) -> argparse.Namespace:
+def _parse(tmp_path: Path, *options: str, staged: bool = False) -> argparse.Namespace:
+    row = {"slot_id": "slot-1", "agent": "a", "model": "m", "runner_class": "local", "env_var_names": []}
+    table = tmp_path / "slots.json"
+    table.write_text(json.dumps([row]), encoding="utf-8")
+    stage_options = ("--job-command", "python w.py", "--intent-dir", str(tmp_path / "intents")) if staged else ()
     return build_parser().parse_args(
-        ["watch-slots", "--slot-table", str(tmp_path / "slots.json"), "--target-worktree", str(tmp_path), *options]
+        ["watch-slots", "--slot-table", str(table), "--target-worktree", str(tmp_path), *stage_options, *options]
     )
-
-
-def _staged(tmp_path: Path, *options: str) -> argparse.Namespace:
-    return _parse(tmp_path, "--job-command", "python w.py", "--intent-dir", str(tmp_path / "intents"), *options)
 
 
 def test_the_parser_accepts_the_card_options(tmp_path: Path) -> None:
@@ -58,8 +67,6 @@ def test_a_card_project_without_a_job_command_exits_with_one_line(tmp_path: Path
 
 
 def test_the_cli_run_refuses_a_card_project_without_a_job_command(tmp_path: Path) -> None:
-    row = {"slot_id": "slot-1", "agent": "a", "model": "m", "runner_class": "local", "env_var_names": []}
-    (tmp_path / "slots.json").write_text(json.dumps([row]), encoding="utf-8")
     args = _parse(tmp_path, *_CARD_OPTIONS, "--once")
     with pytest.raises(SystemExit) as raised:
         args._run(args)
@@ -67,7 +74,7 @@ def test_the_cli_run_refuses_a_card_project_without_a_job_command(tmp_path: Path
 
 
 def test_a_card_project_without_a_card_repo_exits_with_one_line(tmp_path: Path) -> None:
-    args = _staged(tmp_path, "--card-project", "owner/2")
+    args = _parse(tmp_path, "--card-project", "owner/2", staged=True)
     with pytest.raises(SystemExit) as raised:
         card_seams(args, tmp_path, stage_seams(args, tmp_path))
     assert str(raised.value) == "watch-slots: --card-project requires --card-repo"
@@ -79,14 +86,14 @@ def test_a_card_project_without_a_card_repo_exits_with_one_line(tmp_path: Path) 
 )
 def test_a_malformed_card_option_exits(tmp_path: Path, option: str, value: str) -> None:
     options = {"--card-project": "owner/2", "--card-repo": "owner/repo", option: value}
-    args = _staged(tmp_path, *(f"{name}={text}" for name, text in options.items()))
+    args = _parse(tmp_path, *(f"{name}={text}" for name, text in options.items()), staged=True)
     with pytest.raises(SystemExit) as raised:
         card_seams(args, tmp_path, stage_seams(args, tmp_path))
     assert value in str(raised.value)
 
 
 def test_a_card_project_merges_the_card_seams_over_the_stage_seams(tmp_path: Path) -> None:
-    args = _staged(tmp_path, *_CARD_OPTIONS)
+    args = _parse(tmp_path, *_CARD_OPTIONS, staged=True)
     stage = stage_seams(args, tmp_path / "state")
     seams = card_seams(args, tmp_path / "state", stage)
     assert seams is not None
@@ -104,19 +111,39 @@ def test_a_card_project_merges_the_card_seams_over_the_stage_seams(tmp_path: Pat
     assert seams.read_finished_flows() == ()
 
 
+def test_card_launch_and_card_resume_pass_the_flow_registry_as_lease_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(_flow_registry_launch.subprocess, "Popen", lambda argv, **_kwargs: spawned.append(list(argv)))
+    registry = tmp_path / "flow-leases"
+    args = _parse(tmp_path, *_CARD_OPTIONS, "--flow-lease-dir", str(registry), staged=True)
+    seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
+    assert seams is not None
+    assert isinstance(seams.launcher, CardFlowLauncher)
+    row = SlotRow("slot-1", "a", "m", "local", (), True)
+    launch = seams.launcher.flow_argv(row, WorkEntry("42", "launch_ready"), tmp_path / "copy.json", "coverage.json")
+    resume = resume_argv(row, tmp_path / "copy.json", tmp_path / "checkpoint.json", tmp_path)
+    for argv in (launch, resume):
+        seams.launcher._spawn(argv, env={}, stderr=None)
+    assert spawned == [[*launch, "--lease-dir", str(registry)], [*resume, "--lease-dir", str(registry)]]
+
+
 def test_no_card_project_returns_the_stage_seams_unchanged(tmp_path: Path) -> None:
-    args = _staged(tmp_path)
+    args = _parse(tmp_path, staged=True)
     stage = stage_seams(args, tmp_path)
     assert card_seams(args, tmp_path, stage) is stage
     assert card_seams(_parse(tmp_path), tmp_path, None) is None
 
 
 def test_the_table_seams_without_card_options_are_the_stage_seams(tmp_path: Path) -> None:
-    assert table_seams(_parse(tmp_path), tmp_path) is None
-    staged = table_seams(_staged(tmp_path), tmp_path)
-    assert staged is not None
-    assert isinstance(staged.stage_runner, SlotStageRunner)
-    assert (staged.readiness, staged.post_merge, staged.flow_state_dir) == (None, None, None)
+    plain = _parse(tmp_path)
+    assert card_seams(plain, tmp_path, stage_seams(plain, tmp_path)) is None
+    staged = _parse(tmp_path, staged=True)
+    table = card_seams(staged, tmp_path, stage_seams(staged, tmp_path))
+    assert table is not None
+    assert isinstance(table.stage_runner, SlotStageRunner)
+    assert (table.readiness, table.post_merge, table.flow_state_dir) == (None, None, None)
 
 
 @pytest.mark.parametrize(("returncode", "stdout", "remaining"), [(0, "4321\n", 4321), (1, "", 0), (0, "null\n", 0)])
@@ -147,7 +174,7 @@ def test_the_parser_rejects_non_positive_card_numbers(
 
 
 def test_card_without_card_project_exits_with_one_line(tmp_path: Path) -> None:
-    args = _staged(tmp_path, "--card", "12")
+    args = _parse(tmp_path, "--card", "12", staged=True)
     with pytest.raises(SystemExit) as raised:
         card_seams(args, tmp_path, stage_seams(args, tmp_path))
     assert str(raised.value) == "watch-slots: --card requires --card-project"
@@ -178,14 +205,70 @@ def test_card_seams_with_card_filters_the_feed_and_reports_to_stderr(
             },
         ]
     }
+    listing = json.dumps(payload)
 
-    def stub_run_gh(args: Sequence[str], *, worktree: Path) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(list(args), 0, stdout=json.dumps(payload), stderr="")
+    def gh(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        stdout = "5000\n" if list(args[:2]) == ["api", "rate_limit"] else listing
+        return subprocess.CompletedProcess(list(args), 0, stdout=stdout, stderr="")
 
-    monkeypatch.setattr(watch_slots_cards, "run_gh", stub_run_gh)
-    args = _staged(tmp_path, *_CARD_OPTIONS, "--card", "12", "--card", "15")
+    monkeypatch.setattr(watch_slots_cards, "worktree_runner", lambda tool, worktree: gh)
+    args = _parse(tmp_path, *_CARD_OPTIONS, "--card", "12", "--card", "15", staged=True)
     seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
     assert seams is not None
     cards = seams.read_intent_cards()
     assert [card["entry_id"] for card in cards] == ["12"]
     assert capsys.readouterr().err.strip() == "watch-slots: --card 15 not picked: status is Todo, not Ready"
+
+
+def test_the_card_seams_report_the_quota_cause_of_a_card_read_skipped_for_a_low_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gh(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        stdout = f"{DEFAULT_RESERVE_CALLS - 1}\n" if list(args[:2]) == ["api", "rate_limit"] else '{"items": []}'
+        return subprocess.CompletedProcess(list(args), 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(watch_slots_cards, "worktree_runner", lambda tool, worktree: gh)
+    args = _parse(tmp_path, *_CARD_OPTIONS, staged=True)
+    seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
+    assert seams is not None
+    assert seams.card_read_idle_cause() is None
+    assert seams.read_intent_cards() == ()
+    assert seams.card_read_idle_cause() == BACKOFF_CAUSE
+
+
+@pytest.fixture
+def default_branch_checkout(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = copy_of(tmp_path_factory, tmp_path / "git", "default-branch-checkout", build_checkout_behind_origin)
+    return root / "checkout"
+
+
+def test_a_default_branch_target_expects_the_state_file_in_the_flow_worktree(
+    tmp_path: Path, default_branch_checkout: Path
+) -> None:
+    flow_worktree, _ = derive_worktree_layout(str(default_branch_checkout), "slot-1-c42")
+    args = _parse(tmp_path, "--target-worktree", str(default_branch_checkout))
+    assert launched_state_path(args, _LAUNCHED_INTENT) == Path(state_file_path(flow_worktree, "slot-1-c42"))
+
+
+def test_a_target_on_another_branch_expects_the_state_file_in_the_target(
+    tmp_path: Path, default_branch_checkout: Path
+) -> None:
+    checked_git(default_branch_checkout, "switch", "-q", "-c", "work")
+    args = _parse(tmp_path, "--target-worktree", str(default_branch_checkout))
+    in_place = Path(state_file_path(str(default_branch_checkout.resolve()), "slot-1-c42"))
+    assert launched_state_path(args, _LAUNCHED_INTENT) == in_place
+    assert launched_state_path(args, {**_LAUNCHED_INTENT, "target_branch": "work"}) != in_place
+
+
+def test_a_target_without_git_expects_the_state_file_in_the_target(tmp_path: Path) -> None:
+    assert launched_state_path(_parse(tmp_path), _LAUNCHED_INTENT) == Path(
+        state_file_path(str(tmp_path.resolve()), "slot-1-c42")
+    )
+
+
+def test_the_flow_state_dir_option_holds_the_launched_state_file_for_every_target(
+    tmp_path: Path, default_branch_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    args = _parse(tmp_path, "--target-worktree", str(default_branch_checkout), "--flow-state-dir", "flow")
+    assert launched_state_path(args, _LAUNCHED_INTENT) == tmp_path.resolve() / "flow" / "state-slot-1-c42.json"

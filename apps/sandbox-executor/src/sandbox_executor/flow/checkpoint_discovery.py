@@ -5,6 +5,8 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from sandbox_executor.ref_names import recorded_intent_id
+
 
 def get_default_checkpoint_path(target_worktree: str, slug: str) -> str:
     clean_slug = re.sub(r"[^a-zA-Z0-9_-]", "-", slug).strip("-") or "default"
@@ -12,14 +14,15 @@ def get_default_checkpoint_path(target_worktree: str, slug: str) -> str:
 
 
 def _checkpoint_names(intent_data: dict[str, Any]) -> tuple[str, str]:
+    intent_id = recorded_intent_id(intent_data)
     slug = intent_data.get("slug")
-    if not slug and intent_data.get("branch"):
-        slug = intent_data["branch"].replace("I-", "").split("-", 2)[-1]
+    if not slug and intent_id:
+        slug = intent_id.replace("I-", "").split("-", 2)[-1]
     if not slug:
         slug = "default"
     # why: a sub-intent's slug can repeat its parent's or a sibling's, so its checkpoint is keyed on its unique branch
-    if intent_data.get("parent_intent_id") and intent_data.get("branch"):
-        return slug, str(intent_data["branch"]).removesuffix("/_")
+    if intent_data.get("parent_intent_id") and intent_id:
+        return slug, intent_id
     return slug, slug
 
 

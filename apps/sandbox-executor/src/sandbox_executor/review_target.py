@@ -4,7 +4,7 @@ import shutil as shutil
 import subprocess
 from enum import StrEnum
 
-from sandbox_executor.entrypoint.execution_workspace import workspace_mounted
+from sandbox_executor import git_ref_helpers
 from sandbox_executor.git import changed_paths, run_git
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_target_pr import _PR_URL as _PR_URL
@@ -18,6 +18,7 @@ from sandbox_executor.review_target_pr import _parse_pr_view_payload as _parse_p
 from sandbox_executor.review_target_pr import _pr_number as _pr_number
 from sandbox_executor.review_target_pr import _resolve_pr as _resolve_pr
 from sandbox_executor.review_target_pr import is_pr_reference as is_pr_reference
+from sandbox_executor.workspace_mount import workspace_mounted
 
 __all__ = [
     "GH_TIMEOUT_SECONDS",
@@ -48,9 +49,7 @@ _DIFF_VERDICT_BY_HAS_DIFF: dict[bool | None, DiffVerdict] = {
 
 
 def _resolve_branch(repo_dir: str, branch: str) -> ReviewTarget:
-    from sandbox_executor.flow.git_refs import _resolve_review_commit
-
-    short_sha = _resolve_review_commit(repo_dir, branch, fetch=not workspace_mounted())
+    short_sha = git_ref_helpers._resolve_review_commit(repo_dir, branch, fetch=not workspace_mounted())
     if not short_sha or short_sha == branch:
         raise ReviewTargetError(f"branch '{branch}' could not be resolved to a commit")
     proc = run_git(["rev-parse", "--verify", f"{short_sha}^{{commit}}"], cwd=repo_dir, check=False)
@@ -80,34 +79,25 @@ def _diff_verdict(repo_dir: str, base_ref: str, head_ref: str) -> tuple[DiffVerd
 
 
 def _fetched_branch_ref(repo_dir: str, branch: str, role: str) -> tuple[str | None, str]:
-    from sandbox_executor.flow.git_refs import (
-        _fetch_refspecs_error,
-        _has_origin_remote,
-        _resolve_branch_ref,
-        _unfetched_branch_message,
-    )
-
-    has_origin = _has_origin_remote(repo_dir)
+    has_origin = git_ref_helpers._has_origin_remote(repo_dir)
     mounted = has_origin and workspace_mounted()
     if has_origin and not mounted:
         remote_refspec = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
-        fetch_error = _fetch_refspecs_error(repo_dir, [remote_refspec])
+        fetch_error = git_ref_helpers._fetch_refspecs_error(repo_dir, [remote_refspec])
         if fetch_error is not None:
             return None, f"{role} '{branch}' could not be fetched from origin: {fetch_error}"
-    if mounted and (unfetched_error := _unfetched_branch_message(repo_dir, [branch], role)):
+    if mounted and (unfetched_error := git_ref_helpers._unfetched_branch_message(repo_dir, [branch], role)):
         return None, unfetched_error
-    ref = _resolve_branch_ref(repo_dir, branch, prefer_remote=True)
+    ref = git_ref_helpers._resolve_branch_ref(repo_dir, branch, prefer_remote=True)
     if ref is None:
         return None, f"{role} '{branch}' could not be resolved"
     return ref, ""
 
 
 def _pr_head_ref(repo_dir: str, sha: str) -> str | None:
-    from sandbox_executor.flow.git_refs import _has_origin_remote
-
     if _commit_exists(repo_dir, sha):
         return sha
-    if _has_origin_remote(repo_dir) and not workspace_mounted():
+    if git_ref_helpers._has_origin_remote(repo_dir) and not workspace_mounted():
         run_git(
             ["fetch", "--no-tags", "origin", sha],
             cwd=repo_dir,
@@ -140,15 +130,13 @@ def verify_review_diff(repo_dir: str, target: ReviewTarget | str, base_branch: s
 
 
 def _classify_target_diff(repo_dir: str, target: ReviewTarget | str, base_branch: str) -> tuple[DiffVerdict, str]:
-    from sandbox_executor.flow.git_refs import _execution_effective_diff, _execution_parent_plan_branch
-
     if isinstance(target, ReviewTarget) and not target.is_pr:
         target = target.head_branch
     branch = target.head_branch if isinstance(target, ReviewTarget) else target.strip()
     if isinstance(target, str) and is_pr_reference(branch):
         return DiffVerdict.UNVERIFIED, f"pull request '{branch}' was not resolved to a head commit"
-    if isinstance(target, str) and _execution_parent_plan_branch(branch) is not None:
-        has_diff, detail = _execution_effective_diff(repo_dir, branch, target_branch=base_branch)
+    if isinstance(target, str) and git_ref_helpers._execution_parent_plan_branch(branch) is not None:
+        has_diff, detail = git_ref_helpers._execution_effective_diff(repo_dir, branch, target_branch=base_branch)
         verdict = _DIFF_VERDICT_BY_HAS_DIFF.get(has_diff, DiffVerdict.UNVERIFIED)
         return verdict, detail
     effective_base_branch = (

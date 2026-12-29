@@ -9,17 +9,20 @@ from types import SimpleNamespace
 
 import pytest
 from sandbox_executor import agent_defaults, claude_keychain
+from sandbox_executor.agent_capabilities import credential_kind
 from sandbox_executor.agent_defaults import get_model_capabilities, normalise_model_and_effort
 from sandbox_executor.launcher import antigravity_mounts as launcher_antigravity_mounts
 from sandbox_executor.launcher import pi_mounts as launcher_pi_mounts
 from sandbox_executor.launcher.mounts import get_agent_session_mounts
 from sandbox_executor.model_tiers import fallback_ladder, next_fallback_model
-from sandbox_executor.runners import RUNNER_SPECS, ModelCapability, SessionMountSpec, runner_spec_for
+from sandbox_executor.runners import RUNNER_SPECS, ModelCapability, SessionMountSpec
 from sandbox_executor.runners import antigravity as antigravity_runner
 from sandbox_executor.runners import pi as pi_runner
 from sandbox_executor.runners.spec import build_declarative_session_mounts
 
 APP_ROOT = Path(__file__).resolve().parent.parent
+DOCS = APP_ROOT.parents[1] / "docs"
+BACKTICKED = re.compile(r"`([^`]+)`")
 
 GENERIC_TAIL = (
     "Please set 'HOLON_AGENT_KEY', mount session credentials, or select a host-local model with "
@@ -81,10 +84,11 @@ def test_registry_keys_match_agent_ids() -> None:
         assert spec.agent_id == agent_id
 
 
-def test_runner_spec_for_normalises_agent_names() -> None:
-    assert runner_spec_for("claude-agent") is RUNNER_SPECS["claude"]
-    assert runner_spec_for("Agent-Pi") is RUNNER_SPECS["pi"]
-    assert runner_spec_for("test-agent") is None
+def test_spec_lookups_normalise_agent_names() -> None:
+    assert credential_kind("claude-agent") == "claude"
+    assert fallback_ladder("Agent-Claude") == RUNNER_SPECS["claude"].quota_fallback_ladder
+    assert credential_kind("test-agent") == "generic"
+    assert fallback_ladder("test-agent") == ()
 
 
 def test_specs_are_frozen() -> None:
@@ -255,12 +259,9 @@ def _stub_agy_models(
         popen_calls.append(list(cmd))
         return _FakeProcess()
 
-    def _fake_killpg(pgid: int, sig: int) -> None:
-        killpg_calls.append((pgid, sig))
-
     monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: binary)
     monkeypatch.setattr(antigravity_runner.subprocess, "Popen", _fake_popen)
-    monkeypatch.setattr(antigravity_runner.os, "killpg", _fake_killpg)
+    monkeypatch.setattr(antigravity_runner.os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
     return SimpleNamespace(popen_calls=popen_calls, killpg_calls=killpg_calls, sentinel_pid=sentinel_pid)
 
 
@@ -527,7 +528,7 @@ def test_launcher_mount_modules_reexport_the_runner_objects() -> None:
     assert launcher_pi_mounts.get_pi_mounts is pi_runner.get_pi_mounts
 
 
-CLAUDE_LADDER = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5")
+CLAUDE_LADDER = ("claude-fable-5-2", "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5")
 ANTIGRAVITY_LADDER = ("gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen")
 AGY_1_5_23_MODELS_LISTING = (
     "\r\x1b[2K⠋ Fetching available models...\r\x1b[2K"
@@ -571,15 +572,51 @@ def test_every_claude_ladder_rung_is_a_canonical_capability() -> None:
     assert set(CLAUDE_LADDER) <= canonical
 
 
-@pytest.fixture
-def agy_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_claude_declares_opus_5_6_before_opus_5_5_and_only_the_newer_holds_the_aliases() -> None:
+    declared = [(cap.canonical_model, cap.aliases) for cap in RUNNER_SPECS["claude"].model_capabilities]
+    newer_opus = declared.index(("claude-opus-5-6", ["opus", "claude-opus"]))
+    assert declared[newer_opus + 1] == ("claude-opus-5-5", [])
+    assert RUNNER_SPECS["claude"].default_model == "claude-opus-5-5"
+
+
+def _documented_quota_ladders() -> dict[str, tuple[str, ...]]:
+    lines = (DOCS / "budgets.md").read_text(encoding="utf-8").splitlines()
+    header = next(index for index, line in enumerate(lines) if "ladder, highest first" in line)
+    ladders: dict[str, tuple[str, ...]] = {}
+    for line in lines[header + 2 :]:
+        if not line.startswith("|"):
+            break
+        runner_cell, ladder_cell = line.strip("|").split("|")
+        [runner] = BACKTICKED.findall(runner_cell)
+        ladders[runner] = tuple(BACKTICKED.findall(ladder_cell))
+    return ladders
+
+
+def test_the_budgets_doc_lists_every_declared_quota_ladder_in_order() -> None:
+    declared = {
+        runner: spec.quota_fallback_ladder for runner, spec in RUNNER_SPECS.items() if spec.quota_fallback_ladder
+    }
+    assert _documented_quota_ladders() == declared
+    assert _documented_quota_ladders()["claude"] == CLAUDE_LADDER
+
+
+def test_the_agents_doc_names_every_declared_claude_model_and_the_opus_alias_target() -> None:
+    text = " ".join((DOCS / "agents.md").read_text(encoding="utf-8").split())
+    capabilities = RUNNER_SPECS["claude"].model_capabilities
+    declared_table_sentence = text.split("it falls back to its declared table:")[1].split(". ")[0]
+    assert BACKTICKED.findall(declared_table_sentence) == [cap.canonical_model for cap in capabilities]
+    [opus_target] = [cap.canonical_model for cap in capabilities if "opus" in cap.aliases]
+    assert opus_target == "claude-opus-5-6"
+    assert f"`opus` or `claude-opus` -> `{opus_target}`" in text
+    assert "`claude-opus-5-5` stays a declared model without an alias" in text
+
+
+def test_next_fallback_model_walks_the_ladder(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [()])
-
-
-@pytest.mark.usefixtures("agy_reports_nothing")
-def test_next_fallback_model_walks_the_ladder() -> None:
-    assert next_fallback_model("claude-agent", "claude-fable-5-2") == "claude-opus-5-5"
-    assert next_fallback_model("claude-agent", "opus") == "claude-sonnet-4-6"
+    assert next_fallback_model("claude-agent", "claude-fable-5-2") == "claude-opus-5-6"
+    assert next_fallback_model("claude-agent", "opus") == "claude-opus-5-5"
+    assert next_fallback_model("claude-agent", "claude-opus-5-6") == "claude-opus-5-5"
+    assert next_fallback_model("claude-agent", "claude-opus-5-5") == "claude-sonnet-4-6"
     assert next_fallback_model("antigravity-agent", "gemini-4-carbon") == "gemini-4-hydrogen"
     assert next_fallback_model("antigravity-agent", "gemini-4-argon") is None
 
@@ -607,8 +644,8 @@ def test_next_fallback_model_skips_unavailable_rungs() -> None:
     assert next_fallback_model("claude-agent", "claude-opus-5-5", is_available=lambda m: False) is None
 
 
-@pytest.mark.usefixtures("agy_reports_nothing")
-def test_next_fallback_model_stops_at_the_last_rung_and_off_ladder() -> None:
+def test_next_fallback_model_stops_at_the_last_rung_and_off_ladder(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [()])
     assert next_fallback_model("claude-agent", "claude-haiku-4-5") is None
     assert next_fallback_model("antigravity-agent", "gemini-3.8-flash-medium") is None
     assert next_fallback_model("pi-agent", "local-model") is None

@@ -1,10 +1,16 @@
+import dataclasses
+import logging
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
+from sandbox_executor import git_object_retry
+from sandbox_executor.entrypoint import test_failure_classify
 from sandbox_executor.entrypoint.test_failure_classify import (
     NOT_RUN,
+    BaseSnapshot,
     Diagnosis,
     FailureClass,
     RerunResult,
@@ -14,9 +20,12 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     failing_files_untouched,
     file_of_test_node,
     pre_existing_untouched,
+    run_failing_ids,
     scrubbed_environment,
     signatures_match_base,
 )
+
+from tests.process_helpers import checked_git
 
 IDS = ("tests/test_a.py::test_alpha",)
 PASS = RerunResult(passed=True)
@@ -222,10 +231,6 @@ def test_signatures_match_base_handles_matching_normalised_and_fail_closed_cases
     assert not signatures_match_base(IDS, Diagnosis(FailureClass.PRE_EXISTING, same_env=empty, base=empty))
 
 
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
-
-
 def test_changed_paths_since_merge_base_and_untouched_check(tmp_path: Path) -> None:
     assert changed_paths_since_merge_base(str(tmp_path), "main") is None
     assert not failing_files_untouched(IDS, None)
@@ -236,22 +241,22 @@ def test_changed_paths_since_merge_base_and_untouched_check(tmp_path: Path) -> N
     (repo / "tests" / "test_b.py").write_text("def test_beta(): assert True\n")
     (repo / "tests" / "test_c.py").write_text("def test_gamma(): assert True\n")
     (repo / "other.py").write_text("X = 1\n")
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-q", "-m", "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "config", "user.name", "Test")
+    checked_git(repo, "config", "user.email", "test@example.com")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
 
     (repo / "other.py").write_text("X = 2\n")
-    _git(repo, "commit", "-q", "-am", "committed unrelated")
+    checked_git(repo, "commit", "-q", "-am", "committed unrelated")
 
     paths = changed_paths_since_merge_base(str(repo), "main")
     assert paths == frozenset({"other.py"})
     assert failing_files_untouched(IDS, paths)
 
     (repo / "tests" / "test_b.py").write_text("def test_beta(): assert False\n")
-    _git(repo, "add", "tests/test_b.py")
+    checked_git(repo, "add", "tests/test_b.py")
     (repo / "tests" / "test_c.py").write_text("def test_gamma(): assert False\n")
     (repo / "tests" / "test_new.py").write_text("def test_new(): assert False\n")
 
@@ -269,14 +274,14 @@ def test_pre_existing_untouched_decision(tmp_path: Path) -> None:
     (repo / "tests").mkdir(parents=True)
     (repo / "tests" / "test_a.py").write_text("def test_alpha(): assert False\n")
     (repo / "other.py").write_text("X = 1\n")
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-q", "-m", "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "config", "user.name", "Test")
+    checked_git(repo, "config", "user.email", "test@example.com")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     (repo / "other.py").write_text("X = 2\n")
-    _git(repo, "commit", "-q", "-am", "unrelated change")
+    checked_git(repo, "commit", "-q", "-am", "unrelated change")
 
     same = RerunResult(passed=False, failing_ids=IDS, exit_code=1, output=_rerun_output(IDS[0], "AssertionError: boom"))
     base_match = RerunResult(
@@ -322,3 +327,102 @@ def test_pre_existing_untouched_decision(tmp_path: Path) -> None:
 
     (repo / "tests" / "test_a.py").write_text("def test_alpha(): assert 1 == 2\n")
     assert pre_existing_untouched(str(repo), "main", FailureClass.PRE_EXISTING.value, IDS, matching) is False
+
+
+class _SteppingClock:
+    def __init__(self, step: float) -> None:
+        self.now, self.step = 0.0, step
+
+    def monotonic(self) -> float:
+        self.now += self.step
+        return self.now
+
+
+@pytest.mark.parametrize(
+    ("returncode", "raised", "ran"),
+    [(0, None, True), (1, None, True), (None, OSError("uv"), False)],
+)
+def test_a_failing_id_rerun_reports_the_seconds_of_its_own_process(
+    monkeypatch: pytest.MonkeyPatch, returncode: int | None, raised: Exception | None, ran: bool
+) -> None:
+    monkeypatch.setattr(test_failure_classify, "time", _SteppingClock(4.0))
+
+    def session(argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> subprocess.CompletedProcess:
+        if raised is not None:
+            raise raised
+        return subprocess.CompletedProcess(argv, returncode, "", "")
+
+    rerun = run_failing_ids(IDS, {}, "/nonexistent", session)
+
+    assert (rerun.ran, rerun.seconds) == (ran, 4.0)
+
+
+def test_rerun_equality_ignores_the_seconds() -> None:
+    assert RerunResult(passed=True, seconds=4.0) == PASS
+    assert dataclasses.replace(NOT_RUN, seconds=1.5) == NOT_RUN
+
+
+def test_a_base_snapshot_without_a_merge_base_attempts_no_process(tmp_path: Path) -> None:
+    checked_git(tmp_path, "init", "-q")
+
+    assert BaseSnapshot(str(tmp_path), "no-such-branch")(IDS).seconds is None
+
+
+UNREADABLE_OBJECT = "ce013625030ba8dba906f756967f9e9ca394464a"
+
+
+@pytest.fixture
+def base_commit(tmp_path: Path) -> tuple[Path, str]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    checked_git(repo, "init", "-q")
+    (repo / "base.txt").write_text("base\n", encoding="utf-8")
+    checked_git(repo, "add", "base.txt")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    return repo, checked_git(repo, "rev-parse", "HEAD")
+
+
+def _archive_fails(monkeypatch: pytest.MonkeyPatch, failures: int) -> list[list[str]]:
+    real_run = subprocess.run
+    failed: list[list[str]] = []
+    stderr = f"error: unable to open loose object {UNREADABLE_OBJECT}: Permission denied\n"
+
+    def run(command: list[str], *args: Any, **kwargs: Any) -> Any:
+        if "archive" in command and len(failed) < failures:
+            failed.append(list(command))
+            return subprocess.CompletedProcess(command, 128, "", stderr)
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(git_object_retry, "wait_before_retry", lambda _seconds: None)
+    monkeypatch.setattr(git_object_retry, "retry_wait_budget", git_object_retry.WaitBudget())
+    return failed
+
+
+def test_base_snapshot_archive_retries_a_transient_unreadable_object(
+    base_commit: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, commit = base_commit
+    root = tmp_path / "snapshot"
+    root.mkdir()
+    failed = _archive_fails(monkeypatch, 1)
+    assert test_failure_classify._extract_snapshot(str(repo), commit, str(root))
+    assert len(failed) == 1
+    assert (root / "base.txt").read_text(encoding="utf-8") == "base\n"
+
+
+def test_base_snapshot_lasting_unreadable_object_is_not_run_and_logs_the_note(
+    base_commit: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    repo, commit = base_commit
+    root = tmp_path / "snapshot"
+    root.mkdir()
+    failed = _archive_fails(monkeypatch, 99)
+    with caplog.at_level(logging.WARNING):
+        assert not test_failure_classify._extract_snapshot(str(repo), commit, str(root))
+    assert len(failed) == git_object_retry.MAX_ATTEMPTS
+    assert list(root.iterdir()) == []
+    expected_note = git_object_retry.lasting_failure_note(
+        UNREADABLE_OBJECT, git_object_retry.MAX_ATTEMPTS, sum(git_object_retry.RETRY_WAITS_SECONDS)
+    )
+    assert any(expected_note in record.getMessage() for record in caplog.records)

@@ -82,15 +82,15 @@ def repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _run(repo: Path, *extra: str) -> int:
-    return main(["--repo", str(repo), "--pr-heads", str(repo / "heads.txt"), *extra])
+def _migrate(repo: Path, *extra: str, exit_code: int = 0) -> None:
+    assert main(["--repo", str(repo), "--pr-heads", str(repo / "heads.txt"), *extra]) == exit_code
 
 
 def test_migration_moves_every_flat_file_to_its_branch_path_and_rewrites_only_the_two_fields(repo, capsys) -> None:
     plans_before = (repo / PLANS_LEDGER).read_text(encoding="utf-8").splitlines()
     executions_before = (repo / EXECUTIONS_LEDGER).read_text(encoding="utf-8").splitlines()
 
-    assert _run(repo) == 0
+    _migrate(repo)
     report = capsys.readouterr().out
 
     expected = {
@@ -133,17 +133,17 @@ def test_migration_moves_every_flat_file_to_its_branch_path_and_rewrites_only_th
 
 
 def test_a_second_run_changes_nothing(repo, capsys) -> None:
-    assert _run(repo) == 0
+    _migrate(repo)
     migrated = _tree(repo)
     capsys.readouterr()
-    assert _run(repo) == 0
+    _migrate(repo)
     assert "Nothing to migrate" in capsys.readouterr().out
     assert _tree(repo) == migrated
 
 
 def test_a_dry_run_reports_without_changing_anything(repo, capsys) -> None:
     before = _tree(repo)
-    assert _run(repo, "--dry-run") == 0
+    _migrate(repo, "--dry-run")
     assert "Would move 6 file(s):" in capsys.readouterr().out
     assert _tree(repo) == before
 
@@ -151,7 +151,7 @@ def test_a_dry_run_reports_without_changing_anything(repo, capsys) -> None:
 def test_an_occupied_target_aborts_before_anything_changes(repo, capsys) -> None:
     _write(repo, f"plans/{CHILD}/{CHILD_PLAN}.md", "# someone else's file\n")
     before = _tree(repo)
-    assert _run(repo) == 1
+    _migrate(repo, exit_code=1)
     assert "the target already exists" in capsys.readouterr().err
     assert _tree(repo) == before
 
@@ -162,7 +162,7 @@ def test_two_files_for_one_target_abort_before_anything_changes(repo, capsys) ->
     (repo / PLANS_LEDGER).write_text(rows + json.dumps(twin) + "\n", encoding="utf-8")
     _write(repo, "plans/P-1794617800-twin.md")
     before = _tree(repo)
-    assert _run(repo) == 1
+    _migrate(repo, exit_code=1)
     assert "would both move to" in capsys.readouterr().err
     assert _tree(repo) == before
 
@@ -173,6 +173,6 @@ def test_a_row_whose_path_cannot_be_rewritten_alone_aborts(repo, capsys) -> None
     (repo / PLANS_LEDGER).write_text((repo / PLANS_LEDGER).read_text(encoding="utf-8") + odd, encoding="utf-8")
     _write(repo, "plans/P-9-y.md")
     before = _tree(repo)
-    assert _run(repo) == 1
+    _migrate(repo, exit_code=1)
     assert "cannot locate exactly one 'plan_file'" in capsys.readouterr().err
     assert _tree(repo) == before

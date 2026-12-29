@@ -75,24 +75,12 @@ def _git_stdout(repo_dir: str, args: list[str]) -> str | None:
     return output or None
 
 
-def git_origin_url(repo_dir: str) -> str | None:
-    return _git_stdout(repo_dir, ["remote", "get-url", "origin"])
-
-
 def fetch_origin_base(repo_dir: str, branch: str) -> bool:
     refspec = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
     try:
         return run_git(["fetch", "--quiet", "origin", refspec], cwd=repo_dir, check=False).returncode == 0
     except OSError:
         return False
-
-
-def origin_base_head_sha(repo_dir: str, branch: str) -> str | None:
-    return _git_stdout(repo_dir, ["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}"])
-
-
-def starting_base_head_sha(repo_dir: str, branch: str) -> str | None:
-    return _git_stdout(repo_dir, ["merge-base", "HEAD", f"refs/remotes/origin/{branch}"])
 
 
 def pending_wait_seconds(env: Mapping[str, str] | None = None) -> int:
@@ -106,13 +94,17 @@ def pending_wait_seconds(env: Mapping[str, str] | None = None) -> int:
 
 @dataclass(frozen=True)
 class BaseCiSeams:
-    origin_url: OriginUrlReader = git_origin_url
+    origin_url: OriginUrlReader = lambda repo_dir: _git_stdout(repo_dir, ["remote", "get-url", "origin"])
     fetch: BaseFetcher = fetch_origin_base
-    head_sha: BaseHeadReader = origin_base_head_sha
+    head_sha: BaseHeadReader = lambda repo_dir, branch: _git_stdout(
+        repo_dir, ["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}"]
+    )
     probe: HeadChecksProbe | None = None
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
-    starting_base_sha: BaseHeadReader = starting_base_head_sha
+    starting_base_sha: BaseHeadReader = lambda repo_dir, branch: _git_stdout(
+        repo_dir, ["merge-base", "HEAD", f"refs/remotes/origin/{branch}"]
+    )
     pending_seconds: Callable[[], int] = pending_wait_seconds
     capacity: CapacityRerun | None = None
 
@@ -128,10 +120,15 @@ class BaseCiVerdict:
     proceed: bool = True
     wait_seconds: int = BASE_CI_WAIT_SECONDS
     starting_base_sha: str | None = None
+    waited_seconds: float = 0.0
+    red_wait_seconds: float = 0.0
+    runs: tuple[str, ...] = ()
 
     def message(self, *, waited: bool = True) -> str:
         names = self.pending_checks if self.verdict == PENDING else self.failing_checks
         waited_note = f" after {self.wait_seconds} s" if self.verdict == PENDING and waited else ""
+        if self.red_wait_seconds and waited:
+            waited_note = f" after waiting {self.red_wait_seconds:.0f} s for it to turn green"
         named = f": {', '.join(names)}" if names else ""
         sha = str(self.head_sha or "")[:SHORT_SHA_CHARS] or "unknown"
         return f"base {self.branch} {sha} is {self.verdict}{waited_note}{named}"
@@ -174,25 +171,25 @@ def child_repairs_base(parent_intent: Mapping[str, Any], item: Mapping[str, Any]
     return item is not None and repairs_base(item)
 
 
+def _classified_verdict(head_checks: HeadChecksAdapter, checks: list[HeadCheck]) -> str:
+    classified = head_checks.classify_head_checks(checks)
+    if classified == "failed":
+        return FAILED
+    if any(head_checks.is_cancelled(c) for c in checks):
+        return CANCELLED
+    verdict = VERDICT_BY_CHECKS_CLASS.get(classified, PENDING)
+    if verdict == PENDING:
+        return settled_verdict(checks, head_checks.classify_head_checks, head_checks.is_pending) or PENDING
+    return verdict
+
+
 def _checks_verdict(head_checks: HeadChecksAdapter, branch: str, sha: str, checks: list[HeadCheck]) -> BaseCiVerdict:
     failing = tuple(str(c.get("name")) for c in checks if head_checks.is_failed(c) or head_checks.is_cancelled(c))
     pending = tuple(str(c.get("name")) for c in checks if head_checks.is_pending(c) or head_checks.suite_pending(c))
-    classified = head_checks.classify_head_checks(checks)
-    if classified == "failed":
-        verdict = FAILED
-    elif any(head_checks.is_cancelled(c) for c in checks):
-        verdict = CANCELLED
-    else:
-        verdict = VERDICT_BY_CHECKS_CLASS.get(classified, PENDING)
-    if verdict == PENDING:
-        verdict = settled_verdict(checks, head_checks.classify_head_checks, head_checks.is_pending) or PENDING
-    return BaseCiVerdict(
-        branch=branch,
-        head_sha=sha,
-        verdict=verdict,
-        failing_checks=failing,
-        pending_checks=pending,
-    )
+    verdict = _classified_verdict(head_checks, checks)
+    awaited = pending if verdict == PENDING else failing
+    runs = dict.fromkeys(str(c["run_id"]) for c in checks if c.get("run_id") and str(c.get("name")) in awaited)
+    return BaseCiVerdict(branch, sha, verdict, failing, pending, runs=tuple(runs))
 
 
 def _wait_while_pending(
@@ -200,17 +197,19 @@ def _wait_while_pending(
 ) -> BaseCiVerdict:
     wait_seconds = seams.pending_seconds()
     verdict = replace(first, wait_seconds=wait_seconds)
-    deadline = seams.clock() + wait_seconds
+    started = seams.clock()
+    deadline = started + wait_seconds
     while verdict.verdict == PENDING and (remaining := deadline - seams.clock()) > 0:
         seams.sleep(min(BASE_CI_POLL_SECONDS, remaining))
         checks = probe(str(verdict.head_sha))
         if checks is None:
-            return replace(verdict, verdict=UNREADABLE, failing_checks=(), pending_checks=())
+            verdict = replace(verdict, verdict=UNREADABLE, failing_checks=(), pending_checks=())
+            break
         verdict = replace(
             _checks_verdict(head_checks, verdict.branch, str(verdict.head_sha), checks),
             wait_seconds=wait_seconds,
         )
-    return verdict
+    return replace(verdict, waited_seconds=round(seams.clock() - started, 1))
 
 
 def _read_base_checks(
@@ -275,7 +274,7 @@ def _apply_starting_base_grace(
     return verdict
 
 
-def _gate_log_line(verdict: BaseCiVerdict, dry_run: bool) -> str:
+def _gate_log_line(verdict: BaseCiVerdict, dry_run: bool, waited_out: frozenset[str]) -> str:
     sha = str(verdict.head_sha or "")[:SHORT_SHA_CHARS] or "unknown"
     head = f"Base CI gate: {verdict.branch} {sha} {verdict.verdict}"
     if verdict.verdict in PROCEED_REASONS:
@@ -289,7 +288,7 @@ def _gate_log_line(verdict: BaseCiVerdict, dry_run: bool) -> str:
         return f"Base CI gate: {verdict.message()}; proceeding because starting base {base_short} is green"
     if verdict.proceed:
         return f"Base CI gate: {verdict.message()}; proceeding because repairs_base is true"
-    return f"Base CI gate: {verdict.message()}; refusing"
+    return f"Base CI gate: {verdict.message()}; {'waiting' if verdict.verdict in waited_out else 'refusing'}"
 
 
 def check_branch_base_ci(
@@ -310,24 +309,26 @@ def check_branch_base_ci(
         seams or BaseCiSeams(),
         wait=not context.dry_run,
     )
-    context.log(_gate_log_line(verdict, context.dry_run))
+    context.log(_gate_log_line(verdict, context.dry_run, frozenset()))
     return replace(verdict, proceed=True) if context.dry_run else verdict
 
 
-def check_base_ci(
-    context: GatedContext, head_checks: HeadChecksAdapter, seams: BaseCiSeams | None = None
-) -> BaseCiVerdict:
-    active_seams = seams or BaseCiSeams()
-    verdict = evaluate_base_ci(
-        context.target_worktree,
-        context.intent_data,
-        head_checks,
-        active_seams,
-        wait=not context.dry_run,
-    )
+def read_base_ci(context: GatedContext, head_checks: HeadChecksAdapter, seams: BaseCiSeams) -> BaseCiVerdict:
+    repo_dir = context.target_worktree
+    verdict = evaluate_base_ci(repo_dir, context.intent_data, head_checks, seams, wait=not context.dry_run)
     if not context.dry_run and _is_already_planned(context):
-        verdict = _apply_starting_base_grace(context.target_worktree, verdict, head_checks, active_seams)
-    context.log(_gate_log_line(verdict, context.dry_run))
+        return _apply_starting_base_grace(repo_dir, verdict, head_checks, seams)
+    return verdict
+
+
+def check_base_ci(
+    context: GatedContext,
+    head_checks: HeadChecksAdapter,
+    seams: BaseCiSeams | None = None,
+    waited_out: frozenset[str] = frozenset(),
+) -> BaseCiVerdict:
+    verdict = read_base_ci(context, head_checks, seams or BaseCiSeams())
+    context.log(_gate_log_line(verdict, context.dry_run, waited_out))
     return replace(verdict, proceed=True) if context.dry_run else verdict
 
 
@@ -335,11 +336,11 @@ def guard_stage_runner[GatedContextT, StageOutcomeT](
     runner: Callable[..., StageOutcomeT],
     gate: Callable[[GatedContextT], BaseCiVerdict],
     refuse: Callable[[GatedContextT, BaseCiVerdict], StageOutcomeT],
+    record: Callable[[StageOutcomeT, BaseCiVerdict], StageOutcomeT] | None = None,
 ) -> Callable[..., StageOutcomeT]:
     def run_when_base_ci_allows(context: GatedContextT, **runner_options: Any) -> StageOutcomeT:
         verdict = gate(context)
-        if not verdict.proceed:
-            return refuse(context, verdict)
-        return runner(context, **runner_options)
+        outcome = runner(context, **runner_options) if verdict.proceed else refuse(context, verdict)
+        return record(outcome, verdict) if record else outcome
 
     return run_when_base_ci_allows

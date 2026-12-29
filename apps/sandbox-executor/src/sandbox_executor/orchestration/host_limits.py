@@ -63,11 +63,11 @@ def aggregate_limits(rows: Iterable[SlotRow]) -> tuple[RunnerClassLimit, ...]:
     return tuple(limits)
 
 
-def _limit_satisfied(limit: RunnerClassLimit, reading: HostReading) -> bool:
-    cpu_ok = limit.max_cpu_load is None or reading.cpu_load <= limit.max_cpu_load
-    memory_ok = limit.min_free_memory_mb is None or reading.free_memory_mb >= limit.min_free_memory_mb
-    return cpu_ok and memory_ok
-
-
 def admissible_runner_classes(rows: Iterable[SlotRow], reading: HostReading) -> frozenset[str]:
-    return frozenset(limit.runner_class for limit in aggregate_limits(rows) if _limit_satisfied(limit, reading))
+    admissible: set[str] = set()
+    for limit in aggregate_limits(rows):
+        cpu_ok = limit.max_cpu_load is None or reading.cpu_load <= limit.max_cpu_load
+        memory_ok = limit.min_free_memory_mb is None or reading.free_memory_mb >= limit.min_free_memory_mb
+        if cpu_ok and memory_ok:
+            admissible.add(limit.runner_class)
+    return frozenset(admissible)

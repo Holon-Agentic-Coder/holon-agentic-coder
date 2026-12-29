@@ -20,10 +20,6 @@ def _replace_env(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> None:
         monkeypatch.setenv(key, value)
 
 
-def _apply_envelope(config, env=None):
-    return local_llm_container.apply_model_envelope(config, env or {})
-
-
 def test_every_provider_base_url_is_rewritten_and_other_fields_survive() -> None:
     host_config = {
         "providers": {
@@ -335,7 +331,7 @@ def test_normalize_agent_id() -> None:
 def test_synthesises_quarter_of_context_window(caplog: pytest.LogCaptureFixture) -> None:
     config = _config({"id": "small", "contextWindow": 32768})
     with caplog.at_level(logging.INFO, logger="sandbox_executor.local_llm"):
-        (envelope,) = _apply_envelope(config)
+        (envelope,) = local_llm_container.apply_model_envelope(config, {})
     entry = config["providers"]["vmlx"]["models"][0]
     assert entry["maxTokens"] == 8192
     assert (envelope.max_tokens, envelope.max_tokens_source) == (8192, "synthesised")
@@ -344,14 +340,14 @@ def test_synthesises_quarter_of_context_window(caplog: pytest.LogCaptureFixture)
 
 def test_synthesis_is_capped() -> None:
     config = _config({"id": "big", "contextWindow": 999424})
-    (envelope,) = _apply_envelope(config)
+    (envelope,) = local_llm_container.apply_model_envelope(config, {})
     assert envelope.max_tokens == 16384
     assert config["providers"]["vmlx"]["models"][0]["maxTokens"] == 16384
 
 
 def test_valid_host_value_passes_through() -> None:
     config = _config({"id": "m", "contextWindow": 32768, "maxTokens": 4000})
-    (envelope,) = _apply_envelope(config)
+    (envelope,) = local_llm_container.apply_model_envelope(config, {})
     assert config["providers"]["vmlx"]["models"][0]["maxTokens"] == 4000
     assert envelope.envelope_line() == "model=m context=32768 max_tokens=4000 source=host"
 
@@ -359,30 +355,30 @@ def test_valid_host_value_passes_through() -> None:
 @pytest.mark.parametrize("bad", [0, -1, 1.5, 4096.0, "4096", True, None, 32768 - 4096 + 1])
 def test_rejects_invalid_max_tokens(bad: object) -> None:
     with pytest.raises(local_llm.LocalLLMConfigError) as ctx:
-        _apply_envelope(_config({"id": "m", "contextWindow": 32768, "maxTokens": bad}))
+        local_llm_container.apply_model_envelope(_config({"id": "m", "contextWindow": 32768, "maxTokens": bad}), {})
     assert "'m'" in str(ctx.value)
 
 
 def test_reserve_is_configurable() -> None:
     config = _config({"id": "m", "contextWindow": 32768, "maxTokens": 30000})
-    (envelope,) = _apply_envelope(config, {"HOLON_CONTEXT_RESERVE_TOKENS": "1024"})
+    (envelope,) = local_llm_container.apply_model_envelope(config, {"HOLON_CONTEXT_RESERVE_TOKENS": "1024"})
     assert envelope.max_tokens == 30000
 
 
 def test_missing_context_window_uses_env_or_fails() -> None:
     config = _config({"id": "m"})
-    (envelope,) = _apply_envelope(config, {"HOLON_LOCAL_CONTEXT_WINDOW": "65536"})
+    (envelope,) = local_llm_container.apply_model_envelope(config, {"HOLON_LOCAL_CONTEXT_WINDOW": "65536"})
     assert (envelope.context_window, envelope.max_tokens) == (65536, 16384)
     assert config["providers"]["vmlx"]["models"][0]["contextWindow"] == 65536
     with pytest.raises(local_llm.LocalLLMConfigError) as ctx:
-        _apply_envelope(_config({"id": "m"}))
+        local_llm_container.apply_model_envelope(_config({"id": "m"}), {})
     assert "HOLON_LOCAL_CONTEXT_WINDOW" in str(ctx.value)
 
 
 @pytest.mark.parametrize("bad", [0, -5, "32768", 3.5, False])
 def test_invalid_context_window(bad: object) -> None:
     with pytest.raises(local_llm.LocalLLMConfigError):
-        _apply_envelope(_config({"id": "m", "contextWindow": bad}))
+        local_llm_container.apply_model_envelope(_config({"id": "m", "contextWindow": bad}), {})
 
 
 @pytest.mark.parametrize(
@@ -402,7 +398,7 @@ def test_reasoning_mode_from_env_host_and_default(
     flag: bool,
 ) -> None:
     config = _config({"id": "m", "contextWindow": 32768, **extra})
-    (envelope,) = _apply_envelope(config, env)
+    (envelope,) = local_llm_container.apply_model_envelope(config, env)
     assert (envelope.reasoning, envelope.reasoning_source) == expected
     assert config["providers"]["vmlx"]["models"][0]["reasoning"] is flag
     assert envelope.reasoning_line() == f"reasoning={expected[0]} source={expected[1]}"
@@ -414,7 +410,7 @@ def test_env_reasoning_mode_never_overrides_host_reasoning_false(caplog: pytest.
         {"id": "thinker", "contextWindow": 32768, "reasoning": True},
     )
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.local_llm"):
-        plain, thinker = _apply_envelope(config, {"HOLON_REASONING_MODE": "high"})
+        plain, thinker = local_llm_container.apply_model_envelope(config, {"HOLON_REASONING_MODE": "high"})
     assert (plain.reasoning, plain.reasoning_source) == ("off", "host")
     assert (thinker.reasoning, thinker.reasoning_source) == ("high", "env")
     models = config["providers"]["vmlx"]["models"]
@@ -424,7 +420,7 @@ def test_env_reasoning_mode_never_overrides_host_reasoning_false(caplog: pytest.
 
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.local_llm"):
-        (envelope,) = _apply_envelope(
+        (envelope,) = local_llm_container.apply_model_envelope(
             _config({"id": "m", "contextWindow": 32768, "reasoning": False}), {"HOLON_REASONING_MODE": "off"}
         )
     assert not caplog.records
@@ -433,9 +429,11 @@ def test_env_reasoning_mode_never_overrides_host_reasoning_false(caplog: pytest.
 
 def test_invalid_reasoning_mode_raises() -> None:
     with pytest.raises(local_llm.LocalLLMConfigError):
-        _apply_envelope(_config({"id": "m", "contextWindow": 32768}), {"HOLON_REASONING_MODE": "turbo"})
+        local_llm_container.apply_model_envelope(
+            _config({"id": "m", "contextWindow": 32768}), {"HOLON_REASONING_MODE": "turbo"}
+        )
     with pytest.raises(local_llm.LocalLLMConfigError):
-        _apply_envelope(_config({"id": "m", "contextWindow": 32768, "reasoning": "max"}))
+        local_llm_container.apply_model_envelope(_config({"id": "m", "contextWindow": 32768, "reasoning": "max"}), {})
 
 
 def test_prepare_agent_dir_writes_envelope_and_thinking_level(

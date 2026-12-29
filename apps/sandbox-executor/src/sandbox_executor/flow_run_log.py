@@ -6,6 +6,7 @@ import json
 import os
 import sys
 from collections.abc import Generator
+from datetime import UTC, datetime
 from typing import Any, TextIO, cast
 
 from sandbox_executor import flow_run_rows
@@ -33,17 +34,18 @@ class _TeeStream:
         with contextlib.suppress(OSError, ValueError):
             self._log_file.flush()
 
-    def isatty(self) -> bool:
-        return self._original.isatty()
-
-    def fileno(self) -> int:
-        return self._original.fileno()
-
     def detach(self) -> TextIO:
         return self._original
 
     def __getattr__(self, name: str) -> Any:
+        # why: copy and pickle probe a tee before __init__ sets _original, and that lookup would recurse into this hook
+        if name == "_original":
+            raise AttributeError(name)
         return getattr(self._original, name)
+
+
+def _utc_stamp() -> str:
+    return f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}"
 
 
 def resolve_flow_log_directory(args: argparse.Namespace) -> str | None:
@@ -84,7 +86,7 @@ def recording_flow_run(args: argparse.Namespace, argv: list[str] | None) -> Gene
     if not slug or not log_directory:
         yield
         return
-    started_at = flow_run_rows.utc_clock_stamp()
+    started_at = _utc_stamp()
     log_path = os.path.join(log_directory, f"{slug}.log")
     _append_launch_block(log_path, slug, argv if argv is not None else list(sys.argv), resume_kind_for(args))
     original_streams = (sys.stdout, sys.stderr)
@@ -173,7 +175,7 @@ def _read_json(path: Any) -> dict[str, Any] | None:
 
 
 def _append_launch_block(log_path: str, slug: str, argv: list[str], resume_kind: str) -> None:
-    header = f"[{flow_run_rows.utc_clock_stamp()}] {resume_kind} slug={slug} pid={os.getpid()} argv={argv!r}\n"
+    header = f"[{_utc_stamp()}] {resume_kind} slug={slug} pid={os.getpid()} argv={argv!r}\n"
     with contextlib.suppress(OSError):
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         with open(log_path, "a", encoding="utf-8") as handle:
@@ -191,7 +193,7 @@ def _append_end_line_and_close(log_file: TextIO | None, exit_code: int) -> None:
     if log_file is None:
         return
     with contextlib.suppress(OSError, ValueError):
-        end_line = f"[{flow_run_rows.utc_clock_stamp()}] END exit_code={exit_code}\n"
+        end_line = f"[{_utc_stamp()}] END exit_code={exit_code}\n"
         log_file.write(end_line)
         log_file.flush()
         log_file.close()
@@ -205,7 +207,7 @@ def _record_flow_run_attempt(
         slug=slug,
         pid=os.getpid(),
         started_at=started_at,
-        ended_at=flow_run_rows.utc_clock_stamp(),
+        ended_at=_utc_stamp(),
         exit_code=exit_code,
         authorisation=authorisation,
     )

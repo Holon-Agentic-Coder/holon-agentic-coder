@@ -35,6 +35,7 @@ from tests.calibrate_scenarios import approved_at_execution_head
 from tests.flow.helpers import _git
 from tests.flow.sync_boundary_repos import (
     APP,
+    APP_RESOLVED,
     BASE,
     CLEAN_TARGET_MOVE,
     CODE_BASE,
@@ -47,10 +48,6 @@ from tests.flow.sync_boundary_repos import (
 from tests.flow.test_sync_boundaries import FakeResolverDispatcher, _inject_ledger_conflict
 from tests.flow_repo_templates import FlowCommit, flow_history_copy
 from tests.ledger_conflict_repos import FLOW_BRANCH
-
-
-def _resolve_app(work: Path) -> None:
-    (work / APP).write_text("x = 1\ny = 2\n", encoding="utf-8")
 
 
 def _ctx(work: Path, *, dispatcher: FakeResolverDispatcher | None = None) -> FlowContext:
@@ -134,8 +131,7 @@ def test_stage4_iteration_and_resolver_turn_boundaries_resolve_injected_conflict
 ) -> None:
     repos = flow_history_copy(tmp_path_factory, tmp_path, CODE_BASE, (TARGET_CODE, FLOW_CODE))
     work, before = repos.work, repos.shas[1]
-    dispatcher = FakeResolverDispatcher([(_resolve_app, "resolved")])
-    ctx = _ctx(work, dispatcher=dispatcher)
+    ctx = _ctx(work, dispatcher=FakeResolverDispatcher([APP_RESOLVED]))
     target = ReviewTarget(raw=FLOW_BRANCH, head_branch=FLOW_BRANCH, head_sha=before)
 
     probes = iter(
@@ -156,7 +152,7 @@ def test_stage4_iteration_and_resolver_turn_boundaries_resolve_injected_conflict
     )
     repos_u = flow_history_copy(tmp_path_factory, tmp_path / "union", CODE_BASE, (target_with_unrelated, FLOW_CODE))
     before_union = repos_u.shas[1]
-    ctx_u = _ctx(repos_u.work, dispatcher=FakeResolverDispatcher([(_resolve_app, "resolved")]))
+    ctx_u = _ctx(repos_u.work, dispatcher=FakeResolverDispatcher([APP_RESOLVED]))
     ctx_u.review_scope_paths = ["src/other.py"]
     probes_u = iter(
         [
@@ -341,7 +337,7 @@ def test_finalize_resolver_turn_commits_pending_ledger_rows_and_preserves_full_s
     with open(work / LEDGER, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"action_id": "ACT-REV-1", "execution_id": "REV-1", "action": "review"}) + "\n")
 
-    ctx = _ctx(work, dispatcher=FakeResolverDispatcher([(_resolve_app, "resolved")]))
+    ctx = _ctx(work, dispatcher=FakeResolverDispatcher([APP_RESOLVED]))
     ctx.review_scope_paths = ["src/stale.py"]
     target = ReviewTarget(raw=FLOW_BRANCH, head_branch=FLOW_BRANCH, head_sha=before)
     outcome = ResolverOutcome(dispositions=(), pushed=True, head_sha=before)
@@ -428,7 +424,7 @@ def test_prepare_execution_branch_syncs_before_calibrated_and_retry_reanchors(
 
     repos3 = flow_history_copy(tmp_path_factory, tmp_path / "r3", CODE_BASE, (TARGET_CODE, FLOW_CODE))
     work3, approved_sha = repos3.work, repos3.shas[1]
-    ctx_r = _ctx(work3, dispatcher=FakeResolverDispatcher([(_resolve_app, "resolved")]))
+    ctx_r = _ctx(work3, dispatcher=FakeResolverDispatcher([APP_RESOLVED]))
     ctx_r.stage_results["review"] = StageResult(
         stage=FlowStage.REVIEW,
         status=StageStatus.APPROVED,
@@ -510,13 +506,13 @@ def test_stage4_start_boundary_unions_rereview_scope_when_already_scoped(
 
     work = sync_work(tmp_path_factory, tmp_path, (TARGET_CODE, FLOW_CODE), base=CODE_BASE)
 
-    ctx = _ctx(work, dispatcher=FakeResolverDispatcher([(_resolve_app, "resolved")]))
+    ctx = _ctx(work, dispatcher=FakeResolverDispatcher([APP_RESOLVED]))
     ctx.review_scope_paths = ["src/existing.py"]
     assert at_stage_boundary(ctx, FlowStage.REVIEW, SyncBoundary.STAGE_START) is None
     assert ctx.review_scope_paths == [APP, "src/existing.py"]
 
     work_full = sync_work(tmp_path_factory, tmp_path / "full", (TARGET_CODE, FLOW_CODE), base=CODE_BASE)
-    ctx_full = _ctx(work_full, dispatcher=FakeResolverDispatcher([(_resolve_app, "resolved")]))
+    ctx_full = _ctx(work_full, dispatcher=FakeResolverDispatcher([APP_RESOLVED]))
     assert at_stage_boundary(ctx_full, FlowStage.REVIEW, SyncBoundary.STAGE_START) is None
     assert ctx_full.review_scope_paths == []
 
@@ -787,59 +783,51 @@ def _baseline_never_read(*_args):
 
 
 @pytest.fixture
-def clean_target_move(tmp_path, tmp_path_factory):
-    return flow_history_copy(tmp_path_factory, tmp_path, CODE_BASE, (CLEAN_TARGET_MOVE, FLOW_CODE))
-
-
-def _sync_under_baseline(monkeypatch, repos, seams, *, approve, boundary="push"):
+def sync_under_baseline(tmp_path, tmp_path_factory, monkeypatch):
     from sandbox_executor.flow.target_sync_result import SyncBoundary
 
-    ctx, head = _ctx(repos.work), repos.shas[1]
-    if approve:
-        record_diff_gate(ctx, DiffGate(True, head, None, "main"))
-    monkeypatch.setattr(
-        sync_points, "baseline_sync_refusal", lambda context, probe: baseline_sync_refusal(context, probe, seams)
-    )
-    result = sync_points.sync_review_head(ctx, FLOW_BRANCH, "main", SyncBoundary(boundary))
-    return ctx, head, result, _git(repos.work, "rev-parse", FLOW_BRANCH)
+    def sync(seams, *, approve, boundary="push"):
+        repos = flow_history_copy(tmp_path_factory, tmp_path, CODE_BASE, (CLEAN_TARGET_MOVE, FLOW_CODE))
+        ctx, head = _ctx(repos.work), repos.shas[1]
+        if approve:
+            record_diff_gate(ctx, DiffGate(True, head, None, "main"))
+        monkeypatch.setattr(
+            sync_points, "baseline_sync_refusal", lambda context, probe: baseline_sync_refusal(context, probe, seams)
+        )
+        result = sync_points.sync_review_head(ctx, FLOW_BRANCH, "main", SyncBoundary(boundary))
+        return ctx, head, result, _git(repos.work, "rev-parse", FLOW_BRANCH)
+
+    return sync
 
 
-def test_a_red_target_is_not_merged_into_an_approved_head(clean_target_move, monkeypatch) -> None:
+def test_a_red_target_is_not_merged_into_an_approved_head(sync_under_baseline, monkeypatch) -> None:
     monkeypatch.setattr(sync_points, "sync_with_target", _baseline_never_read)
-    ctx, head, result, head_after = _sync_under_baseline(
-        monkeypatch, clean_target_move, _target_checks("failure"), approve=True
-    )
+    ctx, head, result, head_after = sync_under_baseline(_target_checks("failure"), approve=True)
     assert (result.status, result.head_before, result.head_after, head_after) == ("deferred", head, head, head)
     assert "is red on hygiene at docs/clean.md" in result.error and "main-baseline-failing" in result.error
     assert ctx.review_state["main_baseline"]["head_sha"] == head
     assert ctx.review_state["main_baseline"]["target_sha"] == result.target_sha
 
 
-def test_a_green_target_is_merged_into_an_approved_head_as_before(clean_target_move, monkeypatch) -> None:
-    ctx, head, result, head_after = _sync_under_baseline(
-        monkeypatch, clean_target_move, _target_checks("success"), approve=True
-    )
+def test_a_green_target_is_merged_into_an_approved_head_as_before(sync_under_baseline) -> None:
+    ctx, head, result, head_after = sync_under_baseline(_target_checks("success"), approve=True)
     assert result.status == "merged" and result.head_before == head
     assert head_after == result.head_after != head
     assert "main_baseline" not in ctx.review_state
 
 
-def test_without_an_approval_the_target_is_merged_and_the_baseline_is_never_read(
-    clean_target_move, monkeypatch
-) -> None:
+def test_without_an_approval_the_target_is_merged_and_the_baseline_is_never_read(sync_under_baseline) -> None:
     never_read = BaselineSeams(
         probe=_baseline_never_read, failing_paths=_baseline_never_read, changed_paths=_baseline_never_read
     )
-    _, head, result, head_after = _sync_under_baseline(monkeypatch, clean_target_move, never_read, approve=False)
+    _, head, result, head_after = sync_under_baseline(never_read, approve=False)
     assert result.status == "merged" and head_after == result.head_after != head
 
 
-def test_a_clean_target_move_at_a_turn_is_deferred_before_the_baseline_is_read(clean_target_move, monkeypatch) -> None:
+def test_a_clean_target_move_at_a_turn_is_deferred_before_the_baseline_is_read(sync_under_baseline) -> None:
     never_read = BaselineSeams(
         probe=_baseline_never_read, failing_paths=_baseline_never_read, changed_paths=_baseline_never_read
     )
-    ctx, head, result, head_after = _sync_under_baseline(
-        monkeypatch, clean_target_move, never_read, approve=True, boundary="turn"
-    )
+    ctx, head, result, head_after = sync_under_baseline(never_read, approve=True, boundary="turn")
     assert (result.status, result.error, head_after) == ("deferred", "", head)
     assert "main_baseline" not in ctx.review_state

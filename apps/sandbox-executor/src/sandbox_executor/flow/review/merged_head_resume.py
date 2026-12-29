@@ -11,7 +11,7 @@ from sandbox_executor.flow.review.consensus_withdrawal import (
     withdraw_consensus,
     withdrawn_consensus_of,
 )
-from sandbox_executor.flow.review.merged_head_gate import skipped_record
+from sandbox_executor.flow.review.merged_head_gate import gate_record
 from sandbox_executor.flow.review.merged_head_routing import Decision
 
 
@@ -24,7 +24,7 @@ def pending_scoped_restart(context: FlowContext) -> dict[str, Any] | None:
 def withdraw_after_rejected_restart(
     context: FlowContext, record: dict[str, Any], approved_head: str | None, seams: WithdrawalSeams | None = None
 ) -> dict[str, Any]:
-    context.log(f"The scoped review of the CI fix on {short_sha(record.get('head_sha'))} did not approve.")
+    context.log(f"The scoped review of the CI fix on {short_sha(str(record.get('head_sha') or ''))} did not approve.")
     rejected = {**record, "withdrawal_reason": REJECTED_SCOPED_FIX, "approved_head": approved_head}
     # why: nothing restarts; the flow halts on that Stage 4, keeping its iteration count and open findings for a resume.
     return withdraw_consensus(context, rejected, seams, restart=False, halted=True)
@@ -35,12 +35,15 @@ def resumed_restart(context: FlowContext, start: str) -> Decision | None:
     if context.dry_run or context.skip_push or not (withdrawn or defect):
         return None
     if withdrawn:
-        record = {**skipped_record(withdrawn.get("merged_head"), "consensus withdrawn"), "state": FAILED}
+        withdrawn_head = str(withdrawn.get("merged_head") or "")
+        record = {**gate_record("skipped", withdrawn_head, reason="consensus withdrawn"), "state": FAILED}
         context.log("Calibrate stage: the Stage 4 approval was withdrawn; Stage 4 must approve the new head first.")
         payload = {"review_restart": True, "merged_head_ci": record, "consensus_withdrawal": withdrawn}
     else:
         defect = defect or {}
-        record = defect.get("merged_head_ci") or skipped_record(defect.get("head_sha"), "CI defect")
+        record = defect.get("merged_head_ci") or gate_record(
+            "skipped", str(defect.get("head_sha") or ""), reason="CI defect"
+        )
         context.log("Calibrate stage: CI found a defect on the merged head; Stage 4 must approve the fix first.")
         payload = {"review_restart": True, "scoped_restart": True, "merged_head_ci": record, "ci_routing": defect}
         payload["approved_head"] = defect.get("approved_head")

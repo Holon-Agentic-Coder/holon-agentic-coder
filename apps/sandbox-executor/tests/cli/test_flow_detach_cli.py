@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -194,13 +195,11 @@ def test_spawn_detached_flow_logs_a_refusal_raised_by_the_child_once(
 def test_spawn_detached_flow_starts_a_new_session_with_no_stdin(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     popen_calls: list[dict[str, Any]] = []
 
-    class FakePopen:
-        pid = 77
+    def record_popen(command: list[str], **kwargs: Any) -> SimpleNamespace:
+        popen_calls.append(kwargs)
+        return SimpleNamespace(pid=77)
 
-        def __init__(self, command: list[str], **kwargs: Any) -> None:
-            popen_calls.append(kwargs)
-
-    monkeypatch.setattr(flow_detach.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(flow_detach.subprocess, "Popen", record_popen)
     pid = flow_detach.spawn_detached_flow(["x"], cwd=str(tmp_path), log_path=str(tmp_path / "l.log"))
     assert pid == 77
     [kwargs] = popen_calls

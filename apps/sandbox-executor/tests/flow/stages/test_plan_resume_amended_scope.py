@@ -10,8 +10,9 @@ from sandbox_executor.flow import FlowContext, StageStatus, run_intent_stage, ru
 from sandbox_executor.flow.stages.plan_resume import _intent_scope_mismatch, _recorded_intent_row
 from sandbox_executor.flow.stages.plan_scope_guard import _PLAN_SCOPE_MISMATCH
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
-from tests.flow.helpers import FakeRoleAgents, _dispatch_context, _git, _ledger_rows
+from tests.flow.helpers import FakeRoleAgents, _dispatch_context, _git
 
 _ORIGINAL_SCOPE = ["src/app.py"]
 _AMENDED_SCOPE = ["src/app.py", "src/extra.py"]
@@ -77,7 +78,7 @@ def test_amendment_creates_no_branch_and_keeps_the_original_row(flow_repos, tmp_
     ctx, intent_prefix = _after_recorded_amendment(host, origin, tmp_path)
 
     branches = _git(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/").splitlines()
-    origin_rows = _ledger_rows(origin, f"refs/heads/{ctx.intent_branch}", "intents.jsonl")
+    origin_rows = read_merged_rows_at_ref(str(origin), f"refs/heads/{ctx.intent_branch}", "intents.jsonl")
     rows = [row for row in origin_rows if row.get("branch") == intent_prefix]
 
     assert sorted(branches) == sorted(["main", ctx.intent_branch])

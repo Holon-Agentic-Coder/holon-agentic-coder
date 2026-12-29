@@ -5,7 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import NamedTuple
 
-from scripts.ci_durations_collect import JobDuration, job_key
+from scripts.ci_durations_collect import MATRIX_SUFFIX, JobDuration
 from scripts.ci_timing_gate import rolling_median
 
 DEFAULT_WINDOW = 5
@@ -84,7 +84,7 @@ def _job_names(key: str, lines: list[str]) -> set[str]:
     for line in lines:
         match = _KEY.match(line.strip())
         if _indent(line) == property_indent and match and match.group(1) == "name":
-            names.add(job_key(_EXPRESSION.sub("", match.group(2).strip().strip("'\"")).strip()))
+            names.add(MATRIX_SUFFIX.sub("", _EXPRESSION.sub("", match.group(2).strip().strip("'\"")).strip()))
     return names
 
 

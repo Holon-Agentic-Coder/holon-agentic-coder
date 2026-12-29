@@ -11,7 +11,11 @@ import pytest
 from sandbox_executor.cli.commands import launch_check
 from sandbox_executor.cli.main import build_parser
 from sandbox_executor.orchestration import StaticLaunchReport, issue_coverage
-from sandbox_executor.orchestration.issue_coverage import FULL_SUITE_DEFERRED, NO_FULL_SUITE
+from sandbox_executor.orchestration.issue_coverage import (
+    FULL_SUITE_DECLARED_DEFERRED,
+    FULL_SUITE_DEFERRED,
+    NO_FULL_SUITE,
+)
 
 ISSUE_MARKDOWN = "## Acceptance\n- [ ] Run the suite\n- [x] Docs updated\n"
 PASSING_FULL_SUITE = {"base_sha": "abc1234", "exit_code": 0, "failed": 0, "passed": 12}
@@ -24,6 +28,12 @@ LLM_MODULE_PREFIXES = (
     "sandbox_executor.runners",
     "sandbox_executor.flow",
     "sandbox_executor.local_llm",
+)
+FULL_SUITE_OPTION_CASES = [pytest.param([], id="required"), pytest.param(["--full-suite", "deferred"], id="deferred")]
+FULL_SUITE_HELP_RULE = (
+    "deferred excuses a record with no full_suite run and leaves the run to Stage 3",
+    "A record that declares full_suite as deferred is accepted with either value",
+    "a recorded failing run is always refused",
 )
 
 
@@ -130,6 +140,54 @@ def test_deferred_full_suite_still_refuses_an_uncovered_unticked_item(
     assert len(errors) == 1
     assert "Run the suite" in errors[0]
     assert FULL_SUITE_DEFERRED in payload["warnings"]
+
+
+@pytest.mark.usefixtures("static_report", "issue_fetch")
+@pytest.mark.parametrize("full_suite_option", FULL_SUITE_OPTION_CASES)
+def test_a_record_declaring_the_deferral_exits_zero_with_or_without_the_option(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], full_suite_option: list[str]
+) -> None:
+    record = {"Run the suite": "test_suite", "full_suite": FULL_SUITE_DECLARED_DEFERRED}
+    argv = ["--issue", "#12", "--coverage", _write_record(tmp_path, record), *full_suite_option]
+    rc, payload = _run_cli(argv, capsys)
+    assert rc == 0
+    assert payload["ok"] is True
+    assert payload["errors"] == []
+    assert payload["warnings"] == ([FULL_SUITE_DEFERRED] if full_suite_option else [])
+
+
+@pytest.mark.usefixtures("static_report", "issue_fetch")
+@pytest.mark.parametrize("full_suite_option", FULL_SUITE_OPTION_CASES)
+def test_a_recorded_failing_run_exits_one_with_or_without_the_option(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], full_suite_option: list[str]
+) -> None:
+    record = {"Run the suite": "test_suite", "full_suite": {**PASSING_FULL_SUITE, "exit_code": 1}}
+    argv = ["--issue", "#12", "--coverage", _write_record(tmp_path, record), *full_suite_option]
+    rc, payload = _run_cli(argv, capsys)
+    assert rc == 1
+    assert payload["ok"] is False
+    assert payload["errors"] == ["full_suite.exit_code must be 0, got 1"]
+
+
+@pytest.mark.usefixtures("static_report", "issue_fetch")
+@pytest.mark.parametrize("full_suite_option", FULL_SUITE_OPTION_CASES)
+def test_a_near_miss_of_the_declared_deferral_exits_one_with_or_without_the_option(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], full_suite_option: list[str]
+) -> None:
+    record = {"Run the suite": "test_suite", "full_suite": FULL_SUITE_DECLARED_DEFERRED.upper()}
+    argv = ["--issue", "#12", "--coverage", _write_record(tmp_path, record), *full_suite_option]
+    rc, payload = _run_cli(argv, capsys)
+    assert rc == 1
+    assert payload["errors"] == ["full_suite is not an object"]
+
+
+def test_the_help_of_the_full_suite_option_states_the_rule(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        build_parser().parse_args(["launch-check", "--help"])
+    assert exit_info.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    for part in FULL_SUITE_HELP_RULE:
+        assert part in help_text
 
 
 def test_full_suite_option_defaults_to_required_and_rejects_other_values() -> None:

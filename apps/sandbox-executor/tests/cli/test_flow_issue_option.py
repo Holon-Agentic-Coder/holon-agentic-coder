@@ -18,11 +18,6 @@ NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 HAC_ORIGIN = "git@github.com:Holon-Agentic-Coder/holon-agentic-coder.git"
 
 
-@pytest.fixture(autouse=True)
-def _no_proxy(monkeypatch):
-    monkeypatch.setattr(coherence, "resolve_flow_proxy_choice", lambda *_args, **_kwargs: NO_PROXY)
-
-
 def _repo(tmp_path: Path, origin: str | None) -> str:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     if origin is not None:
@@ -35,7 +30,8 @@ def _args(target_worktree: str, issue: str | None) -> argparse.Namespace:
     return build_parser().parse_args([*argv, *(["--issue", issue] if issue else [])])
 
 
-def _fresh_context(target_worktree: str, issue: str | None) -> FlowContext:
+def _fresh_context(monkeypatch: pytest.MonkeyPatch, target_worktree: str, issue: str | None) -> FlowContext:
+    monkeypatch.setattr(coherence, "resolve_flow_proxy_choice", lambda *_args, **_kwargs: NO_PROXY)
     return _build_flow_context(_args(target_worktree, issue), None, {"slug": "s"}, "agent", "model")
 
 
@@ -63,8 +59,8 @@ def test_issue_defaults_to_none():
     assert build_parser().parse_args(["flow", "intent.json"]).issue is None
 
 
-def test_full_form_needs_no_origin(tmp_path):
-    context = _fresh_context(_repo(tmp_path, None), "octo/widgets#7")
+def test_full_form_needs_no_origin(tmp_path, monkeypatch):
+    context = _fresh_context(monkeypatch, _repo(tmp_path, None), "octo/widgets#7")
     assert context.closing_issue == "octo/widgets#7"
 
 
@@ -75,20 +71,20 @@ def test_full_form_needs_no_origin(tmp_path):
         ("holon-coherence#7", "Holon-Agentic-Coder/holon-coherence#7"),
     ],
 )
-def test_short_forms_take_the_owner_from_origin(tmp_path, value, expected):
-    assert _fresh_context(_repo(tmp_path, HAC_ORIGIN), value).closing_issue == expected
+def test_short_forms_take_the_owner_from_origin(tmp_path, monkeypatch, value, expected):
+    assert _fresh_context(monkeypatch, _repo(tmp_path, HAC_ORIGIN), value).closing_issue == expected
 
 
 @pytest.mark.parametrize("origin", [None, "https://gitlab.com/octo/widgets.git"])
-def test_short_form_without_github_origin_is_refused_naming_the_fix(tmp_path, origin):
+def test_short_form_without_github_origin_is_refused_naming_the_fix(tmp_path, monkeypatch, origin):
     with pytest.raises(CliRefusal) as refused:
-        _fresh_context(_repo(tmp_path, origin), "#7")
+        _fresh_context(monkeypatch, _repo(tmp_path, origin), "#7")
     assert "add a github.com 'origin' remote" in refused.value.message
     assert "--issue <owner>/<repo>#<number>" in refused.value.message
 
 
-def test_fresh_context_without_issue_has_none(tmp_path):
-    assert _fresh_context(_repo(tmp_path, None), None).closing_issue is None
+def test_fresh_context_without_issue_has_none(tmp_path, monkeypatch):
+    assert _fresh_context(monkeypatch, _repo(tmp_path, None), None).closing_issue is None
 
 
 def test_resume_keeps_the_checkpointed_issue_unless_the_flag_is_repeated(tmp_path):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -132,8 +133,7 @@ def _check(name: str = "unit", run_id: str | None = "21", conclusion: str = "fai
     return {"name": name, "status": status, "conclusion": conclusion, "run_id": run_id}
 
 
-def _run(name: str = "unit", run_id: str | None = "31") -> FailedRun:
-    return FailedRun(name, run_id, "failure")
+FAILED_UNIT_RUN = FailedRun("unit", "31", "failure")
 
 
 def _seams(
@@ -160,10 +160,7 @@ NEVER_READ = BaselineSeams(
 RED_UNIT = [_check(), _check("hygiene", "22", "success")]
 INHERITED = {"21": (BROKEN,), "31": (BROKEN,)}
 VERDICT = BaselineVerdict(TARGET, ("unit",), (BROKEN,))
-
-
-def _probe(moved: bool = True) -> TargetProbe:
-    return TargetProbe("origin/main", TARGET, HEAD, "c" * 40, moved)
+MOVED_TARGET = TargetProbe("origin/main", TARGET, HEAD, "c" * 40, True)
 
 
 def _fragment(tmp_path: Path) -> Path:
@@ -360,7 +357,7 @@ def test_one_log_is_read_per_run_however_many_jobs_failed_in_it() -> None:
 
 
 def test_a_red_baseline_refuses_the_sync_into_an_approved_head(tmp_path: Path) -> None:
-    ctx, probe = _approved_ctx(tmp_path), _probe()
+    ctx, probe = _approved_ctx(tmp_path), MOVED_TARGET
     refusal = baseline_sync_refusal(ctx, probe, _seams(RED_UNIT, INHERITED))
     assert refusal is not None
     assert (refusal.status, refusal.head_before, refusal.head_after) == ("deferred", HEAD, HEAD)
@@ -372,42 +369,42 @@ def test_a_red_baseline_refuses_the_sync_into_an_approved_head(tmp_path: Path) -
 def test_a_green_baseline_refuses_nothing(tmp_path: Path) -> None:
     ctx = _approved_ctx(tmp_path)
     green = [_check(conclusion="success"), _check("hygiene", "22", "success")]
-    assert baseline_sync_refusal(ctx, _probe(), _seams(green, INHERITED)) is None
+    assert baseline_sync_refusal(ctx, MOVED_TARGET, _seams(green, INHERITED)) is None
     assert "main_baseline" not in ctx.review_state
 
 
 def test_an_unreadable_pr_diff_refuses_nothing_and_reads_no_check(tmp_path: Path) -> None:
     seams = BaselineSeams(probe=_never_read, failing_paths=_never_read, changed_paths=lambda _target, _head: None)
-    assert baseline_sync_refusal(_approved_ctx(tmp_path), _probe(), seams) is None
+    assert baseline_sync_refusal(_approved_ctx(tmp_path), MOVED_TARGET, seams) is None
 
 
 def test_no_approval_no_moved_target_and_a_dry_run_are_decided_before_any_read(tmp_path: Path) -> None:
-    assert baseline_sync_refusal(_ctx(tmp_path), _probe(), NEVER_READ) is None
-    assert baseline_sync_refusal(_approved_ctx(tmp_path), _probe(moved=False), NEVER_READ) is None
-    assert baseline_sync_refusal(_approved_ctx(tmp_path, dry_run=True), _probe(), NEVER_READ) is None
+    assert baseline_sync_refusal(_ctx(tmp_path), MOVED_TARGET, NEVER_READ) is None
+    assert baseline_sync_refusal(_approved_ctx(tmp_path), replace(MOVED_TARGET, moved=False), NEVER_READ) is None
+    assert baseline_sync_refusal(_approved_ctx(tmp_path, dry_run=True), MOVED_TARGET, NEVER_READ) is None
 
 
 def test_a_failure_the_target_already_has_is_inherited(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    assert inherited_failure(ctx, HEAD, [_run()], _seams(RED_UNIT, INHERITED)) == VERDICT
+    assert inherited_failure(ctx, HEAD, [FAILED_UNIT_RUN], _seams(RED_UNIT, INHERITED)) == VERDICT
     assert "main_baseline" not in ctx.review_state
 
 
 def test_the_verdict_names_the_target_branch_of_the_intent(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path, intent_data={"target_branch": "release"})
-    verdict = inherited_failure(ctx, HEAD, [_run()], _seams(RED_UNIT, INHERITED))
+    verdict = inherited_failure(ctx, HEAD, [FAILED_UNIT_RUN], _seams(RED_UNIT, INHERITED))
     assert verdict is not None and verdict.reason().startswith(f"origin/release {TARGET[:7]} is red on unit")
 
 
 @pytest.mark.parametrize(
     ("runs", "seams"),
     [
-        ([_run("hygiene")], _seams(RED_UNIT, INHERITED)),
-        ([_run()], _seams(RED_UNIT, {"21": (BROKEN,), "31": (BROKEN, OVERSIZED)})),
-        ([_run()], _seams(RED_UNIT, {"21": (BROKEN,)})),
-        ([_run()], _seams(RED_UNIT, INHERITED, changed=(OWN, BROKEN))),
-        ([_run()], _seams([_check(conclusion="success")], INHERITED)),
-        ([_run()], _seams(RED_UNIT, INHERITED, changed=None)),
+        ([FailedRun("hygiene", "31", "failure")], _seams(RED_UNIT, INHERITED)),
+        ([FAILED_UNIT_RUN], _seams(RED_UNIT, {"21": (BROKEN,), "31": (BROKEN, OVERSIZED)})),
+        ([FAILED_UNIT_RUN], _seams(RED_UNIT, {"21": (BROKEN,)})),
+        ([FAILED_UNIT_RUN], _seams(RED_UNIT, INHERITED, changed=(OWN, BROKEN))),
+        ([FAILED_UNIT_RUN], _seams([_check(conclusion="success")], INHERITED)),
+        ([FAILED_UNIT_RUN], _seams(RED_UNIT, INHERITED, changed=None)),
     ],
     ids=[
         "check-is-green-on-the-target",
@@ -426,10 +423,10 @@ def test_a_failure_the_pr_may_own_is_not_inherited(tmp_path: Path, runs: list[Fa
     ("head", "runs"),
     [
         (HEAD, []),
-        (None, [_run()]),
-        (HEAD, [_run("e2e")]),
-        (HEAD, [_run(), _run("lint", "32")]),
-        (HEAD, [_run(run_id=None)]),
+        (None, [FAILED_UNIT_RUN]),
+        (HEAD, [FailedRun("e2e", "31", "failure")]),
+        (HEAD, [FAILED_UNIT_RUN, FailedRun("lint", "32", "failure")]),
+        (HEAD, [replace(FAILED_UNIT_RUN, run_id=None)]),
     ],
     ids=["no-run", "no-head", "unguarded-check", "one-unguarded-check-among-guarded", "no-run-id"],
 )
@@ -443,14 +440,14 @@ def test_an_unknown_target_head_is_decided_before_the_diff_and_the_checks(tmp_pa
     seams = BaselineSeams(
         target_head=lambda: None, probe=_never_read, failing_paths=_never_read, changed_paths=_never_read
     )
-    assert inherited_failure(_ctx(tmp_path), HEAD, [_run()], seams) is None
+    assert inherited_failure(_ctx(tmp_path), HEAD, [FAILED_UNIT_RUN], seams) is None
 
 
 def test_a_block_is_one_appended_routing_row_and_a_blocked_on_record(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    record_routing(ctx, HEAD, DEFECT, RESOLVE, [_run()])
+    record_routing(ctx, HEAD, DEFECT, RESOLVE, [FAILED_UNIT_RUN])
     before = _fragment(tmp_path).read_bytes()
-    blocked_on = record_baseline_block(ctx, HEAD, [_run()], VERDICT)
+    blocked_on = record_baseline_block(ctx, HEAD, [FAILED_UNIT_RUN], VERDICT)
     after = _fragment(tmp_path).read_bytes()
     assert after.startswith(before) and len(after[len(before) :].decode().splitlines()) == 1
     row = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))[-1]
@@ -471,10 +468,10 @@ def test_outside_a_git_checkout_the_default_readers_know_nothing_and_never_run_g
 ) -> None:
     monkeypatch.setattr(main_baseline_guard, "_run_gh", _never_read)
     monkeypatch.setattr(main_baseline_guard, "probe_head_checks", _never_read)
-    assert inherited_failure(_ctx(tmp_path), HEAD, [_run()]) is None
-    assert baseline_sync_refusal(_approved_ctx(tmp_path), _probe()) is None
+    assert inherited_failure(_ctx(tmp_path), HEAD, [FAILED_UNIT_RUN]) is None
+    assert baseline_sync_refusal(_approved_ctx(tmp_path), MOVED_TARGET) is None
     missing = FlowContext(repo_dir=str(tmp_path / "missing"), token_reduce=False)
-    assert inherited_failure(missing, HEAD, [_run()]) is None
+    assert inherited_failure(missing, HEAD, [FAILED_UNIT_RUN]) is None
 
 
 def test_the_default_readers_take_the_target_head_the_pr_diff_and_the_tracked_paths_from_git(
@@ -484,7 +481,7 @@ def test_the_default_readers_take_the_target_head_the_pr_diff_and_the_tracked_pa
     calls: list[list[str]] = []
     monkeypatch.setattr(main_baseline_guard, "_run_gh", _gh_log({"21": PYTEST_LOG, "31": PYTEST_LOG}, calls))
     seams = BaselineSeams(probe=lambda sha: RED_UNIT if sha == target else None)
-    assert inherited_failure(ctx, head, [_run()], seams) == BaselineVerdict(target, ("unit",), (BROKEN,))
+    assert inherited_failure(ctx, head, [FAILED_UNIT_RUN], seams) == BaselineVerdict(target, ("unit",), (BROKEN,))
     assert calls == [["gh", "run", "view", run_id, "--log-failed"] for run_id in ("21", "31")]
 
 
@@ -496,7 +493,7 @@ def test_a_failing_test_the_pr_added_is_seen_in_the_head_log_and_is_not_inherite
     head_log = _step_log(*PYTEST_OUTPUT, f"FAILED {added}::test_added - assert False")
     monkeypatch.setattr(main_baseline_guard, "_run_gh", _gh_log({"21": PYTEST_LOG, "31": head_log}, []))
     seams = BaselineSeams(probe=lambda sha: RED_UNIT if sha == target else None)
-    assert inherited_failure(ctx, head, [_run()], seams) is None
+    assert inherited_failure(ctx, head, [FAILED_UNIT_RUN], seams) is None
 
 
 def test_a_pr_that_touches_the_failing_path_owns_the_failure_and_its_own_log_is_not_read(
@@ -506,7 +503,7 @@ def test_a_pr_that_touches_the_failing_path_owns_the_failure_and_its_own_log_is_
     calls: list[list[str]] = []
     monkeypatch.setattr(main_baseline_guard, "_run_gh", _gh_log({"21": PYTEST_LOG, "31": PYTEST_LOG}, calls))
     seams = BaselineSeams(probe=lambda sha: RED_UNIT if sha == target else None)
-    assert inherited_failure(ctx, head, [_run()], seams) is None
+    assert inherited_failure(ctx, head, [FAILED_UNIT_RUN], seams) is None
     assert calls == [["gh", "run", "view", "21", "--log-failed"]]
 
 
@@ -518,7 +515,7 @@ def test_a_pr_that_renames_the_failing_path_owns_the_failure(tmp_path: Path, mon
     assert renamed.split() == ["R100", BROKEN, "pkg/tests/test_renamed.py"]
     monkeypatch.setattr(main_baseline_guard, "_run_gh", _gh_log({"21": PYTEST_LOG, "31": PYTEST_LOG}, []))
     seams = BaselineSeams(probe=lambda sha: RED_UNIT if sha == target else None)
-    assert inherited_failure(ctx, head, [_run()], seams) is None
+    assert inherited_failure(ctx, head, [FAILED_UNIT_RUN], seams) is None
 
 
 @pytest.mark.parametrize(

@@ -8,10 +8,10 @@ from pathlib import Path
 
 from sandbox_executor.flow.conflict_classes import ConflictClass, ConflictSides, read_sides, unmerged_stages
 from sandbox_executor.flow.conflict_classes_lists import appended_list_union
-from sandbox_executor.flow.ledger_reconcile import _has_conflict_marker_lines
+from sandbox_executor.flow.ledger_interleave import _resolve_ledger_file
+from sandbox_executor.flow.ledger_reconcile import ConflictResolutionError
 from sandbox_executor.git import run_git
-from sandbox_executor.ledger.fragments import PENDING_DIR_REL
-from sandbox_executor.ledger.reconcile import _insertion_union, _keeps_lines_in_order
+from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused
 
 logger = logging.getLogger(__name__)
 
@@ -29,34 +29,6 @@ def _git_ok(worktree: str, *args: str) -> bool:
 def _write(worktree: str, path: str, text: str) -> None:
     with open(Path(worktree) / path, "w", encoding="utf-8", newline="") as handle:
         handle.write(text)
-
-
-def _ledger_union_holds(merged: str, sides: ConflictSides) -> bool:
-    theirs, ours = sides.theirs or "", sides.ours or ""
-    kept = {line.rstrip("\r\n") for line in merged.splitlines()}
-    return (
-        _keeps_lines_in_order(theirs.splitlines(), merged.splitlines())
-        and not _has_conflict_marker_lines(merged)
-        and all(line.rstrip("\r\n") in kept for line in ours.splitlines() if line.strip())
-    )
-
-
-def _keep_branch_fragment(worktree: str, sides: ConflictSides) -> bool:
-    # why: rows the target already promoted are dropped by identity on read and next promotion, so none is lost.
-    _write(worktree, sides.path, sides.ours or "")
-    return _git_ok(worktree, "add", "--", sides.path)
-
-
-def _resolve_ledger(worktree: str, sides: ConflictSides) -> bool:
-    if sides.ours is not None and sides.theirs is None and sides.path.startswith(f"{PENDING_DIR_REL}/"):
-        return _keep_branch_fragment(worktree, sides)
-    if sides.ours is None or sides.theirs is None:
-        return False
-    merged = _insertion_union(sides.theirs.splitlines(keepends=True), sides.ours.splitlines(keepends=True))
-    if not _ledger_union_holds(merged, sides):
-        return False
-    _write(worktree, sides.path, merged)
-    return _git_ok(worktree, "add", "--", sides.path)
 
 
 def _resolve_timestamp_only(worktree: str, sides: ConflictSides) -> bool:
@@ -85,7 +57,6 @@ def _resolve_appended_list(worktree: str, sides: ConflictSides) -> bool:
 
 
 _RESOLVERS: dict[ConflictClass, Callable[[str, ConflictSides], bool]] = {
-    ConflictClass.LEDGER: _resolve_ledger,
     ConflictClass.KB_TIMESTAMP_ONLY: _resolve_timestamp_only,
     ConflictClass.DELETE_VS_TOUCH: _resolve_delete,
     ConflictClass.APPENDED_LIST: _resolve_appended_list,
@@ -107,7 +78,27 @@ def _restore_stages(worktree: str, path: str, entries: str) -> None:
         run_git(["checkout-index", "-f", "--stage=2", "--", path], cwd=worktree, check=False)
 
 
+def _restore_conflict(worktree: str, path: str, entries: str) -> None:
+    _restore_stages(worktree, path, entries)
+    run_git(["checkout", "-m", "--", path], cwd=worktree, check=False)
+
+
+def _ledger_resolved_or_refused(worktree: str, path: str) -> bool:
+    entries = _unmerged_entries(worktree, path)
+    try:
+        # why: the merge function reads the index bytes itself, so no stage of a ledger is decoded here
+        _resolve_ledger_file(worktree, path)
+    except (RuntimeError, OSError) as exc:
+        # why: a ledger never falls back to the code resolver, so its stages are put back and the refusal rises
+        _restore_conflict(worktree, path, entries)
+        refusal = str(exc) if isinstance(exc, ConflictResolutionError) else f"{path} refused: {exc}"
+        raise PromotedFragmentRefused(refusal) from exc
+    return True
+
+
 def resolve_path(worktree: str, path: str, conflict_class: ConflictClass) -> bool:
+    if conflict_class is ConflictClass.LEDGER:
+        return _ledger_resolved_or_refused(worktree, path)
     resolver = _RESOLVERS.get(conflict_class)
     if resolver is None:
         return False
@@ -119,8 +110,7 @@ def resolve_path(worktree: str, path: str, conflict_class: ConflictClass) -> boo
         resolved = False
     if not resolved:
         # why: a doubtful resolution must never silently drop a ledger row, knowledge change or list entry.
-        _restore_stages(worktree, path, entries)
-        run_git(["checkout", "-m", "--", path], cwd=worktree, check=False)
+        _restore_conflict(worktree, path, entries)
     return resolved
 
 

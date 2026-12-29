@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext
-from sandbox_executor.flow.git_refs import _read_ledger_rows
 from sandbox_executor.flow.review import ledger_commit, loop_resolver_step, refused_head_rollback
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
@@ -21,7 +20,7 @@ from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
 from tests.flow.review.test_loop_out_of_touch_set import PLAN_ROW, _seed_plan_rows
-from tests.review_flow_repo import LEDGER, LEDGER_PREFIX, added_rows, changed_paths, flow_worktree_copy
+from tests.review_flow_repo import LEDGER, LEDGER_PREFIX, added_rows, flow_worktree_copy, plan_rows_on_origin
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx
 
 OUT_OF_SCOPE_A = "docs/out_of_scope_a.md"
@@ -43,15 +42,6 @@ TEST_REQUEST = OutOfTouchSetRequest(
     reasons=((FINDING.id, "requires out-of-touch-set edit: tests/test_app.py"),),
     rejected_tokens=(),
 )
-
-
-def _origin_head(work: Path) -> str:
-    return _git(work, "ls-remote", "origin", f"refs/heads/{EXEC_TARGET}").split()[0]
-
-
-def _plan_rows_on_origin(work: Path) -> list[dict[str, Any]]:
-    _git(work, "fetch", "-q", "origin")
-    return _read_ledger_rows(str(work), f"refs/remotes/origin/{EXEC_TARGET}", "plans.jsonl")
 
 
 def _make_runtime(
@@ -124,7 +114,10 @@ def test_touch_set_violation_rollback_records_rejected_paths_and_pushes_clean_le
     assert commit is not None and commit.pushed is True
     assert _git(origin, "rev-parse", f"refs/heads/{EXEC_TARGET}") == commit.sha
     assert _git(work, "rev-parse", f"{commit.sha}^") == reviewed
-    assert all(path.startswith(LEDGER_PREFIX) for path in changed_paths(work, commit.sha))
+    assert all(
+        path.startswith(LEDGER_PREFIX)
+        for path in _git(work, "show", "--name-only", "--format=", commit.sha).splitlines()
+    )
 
     rows = added_rows(work, commit.sha)
     assert len(rows) == 1
@@ -183,7 +176,7 @@ def test_act_on_out_of_touch_set_halts_when_requested_path_is_excluded_by_intent
 ) -> None:
     _, work = flow_worktree_copy(tmp_path_factory, tmp_path)
     _seed_plan_rows(work, [PLAN_ROW])
-    before_origin = _origin_head(work)
+    before_origin = _git(work, "ls-remote", "origin", f"refs/heads/{EXEC_TARGET}").split()[0]
     resolver_calls: list[Any] = []
     rt, state, _ = _make_runtime(
         work,
@@ -195,7 +188,7 @@ def test_act_on_out_of_touch_set_halts_when_requested_path_is_excluded_by_intent
 
     assert continued is False
     assert resolver_calls == []
-    assert _origin_head(work) == before_origin
+    assert _git(work, "ls-remote", "origin", f"refs/heads/{EXEC_TARGET}").split()[0] == before_origin
     assert state.blocked_on is not None
     assert state.blocked_on["kind"] == "out-of-touch-set"
     assert state.blocked_on["finding_ids"] == [FINDING.id]
@@ -214,7 +207,7 @@ def test_act_on_out_of_touch_set_halts_when_prior_widening_already_exhausted(
         "scope_expansion": [{"path": "tests/test_app.py", "reason": "finding R0-F1"}],
     }
     _seed_plan_rows(work, [PLAN_ROW, prior_widening])
-    before_origin = _origin_head(work)
+    before_origin = _git(work, "ls-remote", "origin", f"refs/heads/{EXEC_TARGET}").split()[0]
     resolver_calls: list[Any] = []
     rt, state, _ = _make_runtime(
         work,
@@ -226,8 +219,8 @@ def test_act_on_out_of_touch_set_halts_when_prior_widening_already_exhausted(
 
     assert continued is False
     assert resolver_calls == []
-    assert _origin_head(work) == before_origin
-    assert len(_plan_rows_on_origin(work)) == 2
+    assert _git(work, "ls-remote", "origin", f"refs/heads/{EXEC_TARGET}").split()[0] == before_origin
+    assert len(plan_rows_on_origin(work)) == 2
     assert state.blocked_on is not None
     assert state.blocked_on["kind"] == "out-of-touch-set"
     assert "widening already tried for tests/test_app.py" in state.blocked_on["reason"]
@@ -263,7 +256,7 @@ def test_act_on_out_of_touch_set_halts_when_repeated_after_widening_in_same_iter
 
     assert continued is False
     assert resolver_calls == [[FINDING.id]]
-    assert len(_plan_rows_on_origin(work)) == 2
+    assert len(plan_rows_on_origin(work)) == 2
     assert state.blocked_on is not None
     assert state.blocked_on["kind"] == "out-of-touch-set"
-    assert "already widened in this iteration" in state.blocked_on["reason"]
+    assert "every named path is already in the effective touch set" in state.blocked_on["reason"]

@@ -29,13 +29,9 @@ def _lever_table_rows() -> list[str]:
     return [line for line in _doctor_environment_section().splitlines() if line.startswith("|")]
 
 
-def _first_cell(table_row: str) -> str:
-    return table_row.split("|")[1].strip()
-
-
 @pytest.mark.parametrize("lever", GATEWAY_LEVERS)
 def test_lever_table_has_exactly_one_row_for_each_gateway_lever(lever: str) -> None:
-    rows_for_lever = [row for row in _lever_table_rows() if _first_cell(row).startswith(lever)]
+    rows_for_lever = [row for row in _lever_table_rows() if row.split("|")[1].strip().startswith(lever)]
     assert len(rows_for_lever) == 1
 
 

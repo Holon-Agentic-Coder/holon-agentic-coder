@@ -21,18 +21,14 @@ _GROUP_OR_OTHER_MODE_MASK = 0o077
 _POST_TIMEOUT_SECONDS = 10
 
 
-def _ignore_topic_file(reason: str) -> None:
-    logger.info("%s %s; ignored", ENV_NTFY_TOPIC_FILE, reason)
-
-
 def _is_owner_only_regular_file(path: str) -> bool:
     try:
         mode = os.stat(path).st_mode
     except OSError:
-        _ignore_topic_file("names no readable file")
+        logger.info("%s %s; ignored", ENV_NTFY_TOPIC_FILE, "names no readable file")
         return False
     if not stat.S_ISREG(mode) or mode & _GROUP_OR_OTHER_MODE_MASK:
-        _ignore_topic_file("is not an owner-only regular file")
+        logger.info("%s %s; ignored", ENV_NTFY_TOPIC_FILE, "is not an owner-only regular file")
         return False
     return True
 
@@ -42,7 +38,7 @@ def _first_line_of(path: str) -> str | None:
         with open(path, encoding="utf-8") as handle:
             return handle.readline().strip()
     except (OSError, UnicodeDecodeError):
-        _ignore_topic_file("names an unreadable file")
+        logger.info("%s %s; ignored", ENV_NTFY_TOPIC_FILE, "names an unreadable file")
         return None
 
 
@@ -55,7 +51,7 @@ def _topic_from_file(environ: Mapping[str, str]) -> str | None:
         return None
     topic = _first_line_of(path)
     if topic == "":
-        _ignore_topic_file("names an empty file")
+        logger.info("%s %s; ignored", ENV_NTFY_TOPIC_FILE, "names an empty file")
         return None
     return topic
 

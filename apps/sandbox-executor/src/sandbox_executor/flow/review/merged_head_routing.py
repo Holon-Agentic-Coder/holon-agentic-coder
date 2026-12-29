@@ -139,13 +139,9 @@ def _scoped_restart(context: FlowContext, start: str, record: dict[str, Any], cl
     )
 
 
-def _baseline_seams(seams: MergedHeadSeams) -> BaselineSeams:
-    return seams.baseline or BaselineSeams(proxy_env=seams.proxy_env)
-
-
-def _baseline_block(context: FlowContext, failed: dict[str, Any], seams: MergedHeadSeams) -> dict[str, Any] | None:
+def _baseline_block(context: FlowContext, failed: dict[str, Any], baseline: BaselineSeams) -> dict[str, Any] | None:
     head, runs = str(failed["head_sha"]), failed_runs_from_record(failed)
-    verdict = inherited_failure(context, head, runs, _baseline_seams(seams))
+    verdict = inherited_failure(context, head, runs, baseline)
     if verdict is None:
         retire_baseline_block(context)
         return None
@@ -167,6 +163,7 @@ def route_merged_head_failure(
     if record.get("withdrawal_reason") or not diff_gate_holds(context, context.target_worktree, head):
         return _withdraw(context, start, record, seams, withdraw)
     runs = failed_runs_from_record(record)
+    baseline = seams.baseline or BaselineSeams(proxy_env=seams.proxy_env)
 
     def restart_or_withdraw(failed: dict[str, Any]) -> Decision:
         # why: at the restart cap Stage 5 must not stop on a standing approval, so the consensus is withdrawn.
@@ -175,13 +172,13 @@ def route_merged_head_failure(
         return _scoped_restart(context, start, failed, cls, seams), failed
 
     def resolve(failed: dict[str, Any]) -> Decision:
-        blocked = _baseline_block(context, failed, seams)
+        blocked = _baseline_block(context, failed, baseline)
         if blocked is not None:
             return refuse_calibration(context, start, blocked), blocked
         return restart_or_withdraw(failed)
 
     cls = classify_ci_failure(runs, seams.detail_lookup or gh_detail_lookup(context.target_worktree, seams.proxy_env))
-    cls = _off_slice_class(context, head, runs, cls, _baseline_seams(seams))
+    cls = _off_slice_class(context, head, runs, cls, baseline)
     if route_failure(context, head, cls, runs) != RERUN:
         return resolve(record)
     context.log(

@@ -275,10 +275,6 @@ def _shows_another_line(replayed: list[str], every_report_real: list[str]) -> bo
     return not all(line in in_both for text in in_one_only for line in text.splitlines())
 
 
-def _differs_in_more_than_repetition(replayed: list[str], every_report_real: list[str]) -> bool:
-    return _shows_another_line(replayed, every_report_real) or len(replayed) >= len(every_report_real)
-
-
 def test_environment_replay_changes_only_how_often_the_matrix_sees_a_text(
     monkeypatch, empty_environment, cli_log_handler
 ):
@@ -290,7 +286,7 @@ def test_environment_replay_changes_only_how_often_the_matrix_sees_a_text(
             without_replay.setattr(redaction_matrix, "replayed_direct_report", contextlib.nullcontext)
             every_report_real = redaction_matrix._doctor(value)
         replayed = redaction_matrix._doctor(value)
-        if _differs_in_more_than_repetition(replayed, every_report_real):
+        if _shows_another_line(replayed, every_report_real) or len(replayed) >= len(every_report_real):
             differing.append(case_id)
         stderr_repetitions += set(replayed) != set(every_report_real)
 
@@ -394,9 +390,7 @@ INVALID_VALUE_SAMPLE_STEP = 37
 InvalidValueCase = tuple[str, dict[str, str], dict | None, str]
 
 
-@pytest.fixture
-def invalid_value_process(monkeypatch):
-    redaction_matrix._isolate_invalid_value_process(monkeypatch)
+invalid_value_process = pytest.fixture(redaction_matrix._isolate_invalid_value_process)
 
 
 def _sampled_invalid_value_cases() -> list[InvalidValueCase]:

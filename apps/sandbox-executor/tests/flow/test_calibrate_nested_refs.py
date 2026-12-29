@@ -108,16 +108,6 @@ def nested_layout_absent_template(
 
 
 @pytest.fixture
-def layout(nested_layout_template: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    return own_copy(nested_layout_template, tmp_path)
-
-
-@pytest.fixture
-def layout_absent(nested_layout_absent_template: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    return own_copy(nested_layout_absent_template, tmp_path / "absent")
-
-
-@pytest.fixture
 def absent_report(
     nested_layout_absent_template: SimpleNamespace,
     tmp_path_factory: pytest.TempPathFactory,
@@ -128,12 +118,9 @@ def absent_report(
         own = own_copy(nested_layout_absent_template, root)
         warnings: list[str] = []
 
-        class Collector(logging.Handler):
-            def emit(self, record: logging.LogRecord) -> None:
-                warnings.append(record.getMessage())
-
         logger = logging.getLogger()
-        handler = Collector(logging.WARNING)
+        handler = logging.Handler(logging.WARNING)
+        handler.emit = lambda record: warnings.append(record.getMessage())
         logger.addHandler(handler)
         try:
             report = generate_calibration(EXEC, target_worktree=str(own.host))
@@ -152,8 +139,13 @@ def absent_report(
     [("local", "plan"), ("remote_only", "plan"), ("absent", "merge_base_fallback")],
 )
 def test_generate_calibration_on_nested_layout(
-    layout: SimpleNamespace, absent_report: SimpleNamespace, case: str, diff_base: str
+    nested_layout_template: SimpleNamespace,
+    tmp_path: Path,
+    absent_report: SimpleNamespace,
+    case: str,
+    diff_base: str,
 ) -> None:
+    layout = own_copy(nested_layout_template, tmp_path)
     if case == "absent":
         report = absent_report.report
     else:
@@ -174,8 +166,9 @@ def test_absent_plan_ref_degrades_with_a_warning(absent_report: SimpleNamespace)
 
 
 def test_absent_plan_ref_keeps_plan_branch_ledger_match_and_skips_a_ledger_only_tip(
-    layout_absent: SimpleNamespace,
+    nested_layout_absent_template: SimpleNamespace, tmp_path: Path
 ) -> None:
+    layout_absent = own_copy(nested_layout_absent_template, tmp_path / "absent")
     git(layout_absent.host, "checkout", "-q", EXEC)
     row = {"entry_type": "summary", "execution_id": "E-1794000009-other-a-m", "plan_branch": PLAN, "exit_code": 0}
     commit_file(
@@ -230,10 +223,12 @@ def test_parse_actual_metrics_diff_argv_ends_with_a_separator(
 
 @pytest.mark.parametrize("case", ["local", "absent"])
 def test_stage_5_commits_the_report_on_a_nested_layout(
-    layout: SimpleNamespace,
+    nested_layout_template: SimpleNamespace,
+    tmp_path: Path,
     case: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    layout = own_copy(nested_layout_template, tmp_path)
     drop_plan_ref(layout, case)
     git(layout.host, "checkout", "-qb", "operator-work", "main")
     ctx = FlowContext(target_worktree=str(layout.host), execution_branch=EXEC, agent="a", model="m", skip_push=True)

@@ -17,11 +17,20 @@ from sandbox_executor.flow.in_flight import PullRequestRef, pull_request_of_bran
 from sandbox_executor.flow.in_flight_liveness import BlockerProvenance, host_process_commands, names_worktree
 from sandbox_executor.flow.run_lock import acquire_flow_run_lock, release_flow_run_lock
 
-from tests.flow.helpers import OTHER_HEAD, OTHER_PLAN, _git, make_plan_branch, no_worktrees, seed_base_files
+from tests.flow.admission_scenarios import OTHER_PULL_REQUEST, OWN_PLAN, own_context
+from tests.flow.helpers import (
+    OTHER_HEAD,
+    OTHER_PLAN,
+    _git,
+    logged_messages,
+    make_plan_branch,
+    no_worktrees,
+    seed_base_files,
+)
 
-OWN_PLAN = "I-100-own/P-101-cccccccc-claude-agent-claude-opus-5-5/_"
 REAL_CHECK = check_admission
 NO_PROCESSES: list[str] = []
+STILL_OPEN_PULL_REQUEST = {**OTHER_PULL_REQUEST, "state": "OPEN"}
 
 
 class StatefulGh:
@@ -38,15 +47,6 @@ class StatefulGh:
         return subprocess.CompletedProcess(["gh", *args], 0, diff, "")
 
 
-def no_pull_requests() -> StatefulGh:
-    return StatefulGh([], [], {})
-
-
-def open_pull_request() -> StatefulGh:
-    row: dict[str, Any] = {"number": 7, "headRefName": OTHER_HEAD, "baseRefName": "main"}
-    return StatefulGh([row], [{**row, "state": "OPEN"}], {7: ["src/app.py"]})
-
-
 @pytest.fixture
 def own_plan(flow_repos) -> Path:
     host, _origin = flow_repos
@@ -60,12 +60,6 @@ def own_plan(flow_repos) -> Path:
 def _release_run_locks():
     yield
     release_flow_run_lock()
-
-
-def own_context(host: Path, **overrides: Any) -> FlowContext:
-    return FlowContext(
-        target_worktree=str(host), plan_branch=OWN_PLAN, intent_branch="I-100-own/_", token_reduce=False, **overrides
-    )
 
 
 def local_flow_at_execute(host: Path, tmp_path: Path, execution_branch: str | None = None) -> Path:
@@ -109,7 +103,9 @@ def test_a_merged_flow_whose_remote_branch_was_deleted_does_not_block(own_plan, 
     _git(origin, "branch", "-D", OTHER_HEAD)
     assert acquire_flow_run_lock(str(worktree), "other", "live-other") is not None
     merged = StatefulGh([], [{"number": 7, "state": "MERGED", "headRefName": OTHER_HEAD}], {})
-    decision = check_admission(own_context(host), merged, process_commands=lambda: [f"runner {worktree}"])
+    decision = check_admission(
+        own_context(target_worktree=str(host)), merged, process_commands=lambda: [f"runner {worktree}"]
+    )
     assert decision.admitted and not decision.conflicts
     assert not tracking_ref_exists(host, OTHER_HEAD)
 
@@ -119,20 +115,26 @@ def test_a_flow_whose_pull_request_is_merged_or_closed_does_not_block(own_plan, 
     worktree = local_flow_at_execute(own_plan, tmp_path, execution_branch=OTHER_HEAD)
     publish(own_plan, OTHER_PLAN, OTHER_HEAD)
     gh = StatefulGh([], [{"number": 7, "state": state, "headRefName": OTHER_HEAD}], {})
-    decision = check_admission(own_context(own_plan), gh, process_commands=lambda: [f"runner {worktree}"])
+    decision = check_admission(
+        own_context(target_worktree=str(own_plan)), gh, process_commands=lambda: [f"runner {worktree}"]
+    )
     assert decision.admitted
 
 
 def test_a_local_branch_and_worktree_without_remote_branch_or_runner_do_not_block(own_plan, tmp_path):
     local_flow_at_execute(own_plan, tmp_path)
-    decision = check_admission(own_context(own_plan), no_pull_requests(), process_commands=lambda: NO_PROCESSES)
+    decision = check_admission(
+        own_context(target_worktree=str(own_plan)), StatefulGh([], [], {}), process_commands=lambda: NO_PROCESSES
+    )
     assert decision.admitted and not decision.conflicts
 
 
 def test_a_remote_branch_without_a_live_runner_does_not_block(own_plan, tmp_path):
     local_flow_at_execute(own_plan, tmp_path)
     publish(own_plan, OTHER_PLAN)
-    decision = check_admission(own_context(own_plan), no_pull_requests(), process_commands=lambda: NO_PROCESSES)
+    decision = check_admission(
+        own_context(target_worktree=str(own_plan)), StatefulGh([], [], {}), process_commands=lambda: NO_PROCESSES
+    )
     assert decision.admitted
 
 
@@ -140,7 +142,9 @@ def test_a_runner_process_naming_the_worktree_keeps_a_remote_flow_in_flight(own_
     worktree = local_flow_at_execute(own_plan, tmp_path)
     publish(own_plan, OTHER_PLAN)
     runner = [f"docker run -v {worktree}:/workspace holon-executor"]
-    decision = check_admission(own_context(own_plan), no_pull_requests(), process_commands=lambda: runner)
+    decision = check_admission(
+        own_context(target_worktree=str(own_plan)), StatefulGh([], [], {}), process_commands=lambda: runner
+    )
     assert not decision.admitted
     assert [c.files for c in decision.conflicts] == [("src/app.py",)]
     assert decision.conflicts[0].provenance == BlockerProvenance(OTHER_PLAN, "remote")
@@ -150,7 +154,9 @@ def test_an_open_pull_request_of_a_live_execution_branch_is_named(own_plan, tmp_
     worktree = local_flow_at_execute(own_plan, tmp_path, execution_branch=OTHER_HEAD)
     publish(own_plan, OTHER_PLAN, OTHER_HEAD)
     gh = StatefulGh([], [{"number": 9, "headRefName": OTHER_HEAD}], {})
-    decision = check_admission(own_context(own_plan), gh, process_commands=lambda: [f"runner {worktree}"])
+    decision = check_admission(
+        own_context(target_worktree=str(own_plan)), gh, process_commands=lambda: [f"runner {worktree}"]
+    )
     assert not decision.admitted
     assert decision.conflicts[0].provenance == BlockerProvenance(OTHER_HEAD, "remote", 9, "OPEN")
 
@@ -158,10 +164,13 @@ def test_an_open_pull_request_of_a_live_execution_branch_is_named(own_plan, tmp_
 def test_an_open_pull_request_on_origin_blocks_and_the_refusal_logs_its_provenance(own_plan, monkeypatch):
     publish(own_plan, OTHER_HEAD)
     run = functools.partial(
-        REAL_CHECK, run_gh=open_pull_request(), run_git=no_worktrees, process_commands=lambda: NO_PROCESSES
+        REAL_CHECK,
+        run_gh=StatefulGh([OTHER_PULL_REQUEST], [STILL_OPEN_PULL_REQUEST], {7: ["src/app.py"]}),
+        run_git=no_worktrees,
+        process_commands=lambda: NO_PROCESSES,
     )
     monkeypatch.setattr(admission, "check_admission", run)
-    context = own_context(own_plan)
+    context = own_context(target_worktree=str(own_plan))
     result = admission.admission_stage_failure(context, "2026-12-01T00:00:00Z")
     assert result is not None and result.status == StageStatus.FAILED
     assert result.payload["conflicts"] == [
@@ -171,11 +180,16 @@ def test_an_open_pull_request_on_origin_blocks_and_the_refusal_logs_its_provenan
         f"Stage 3 admission: blocker pull request #7 (branch {OTHER_HEAD}): ref {OTHER_HEAD} found on the remote "
         "(origin); pull request #7 OPEN."
     )
-    assert any(line.endswith(expected) for line in context.logs)
+    assert expected in logged_messages(context)
 
 
 def test_an_open_pull_request_whose_branch_is_gone_from_origin_does_not_block(own_plan):
-    decision = check_admission(own_context(own_plan), open_pull_request(), no_worktrees, lambda: NO_PROCESSES)
+    decision = check_admission(
+        own_context(target_worktree=str(own_plan)),
+        StatefulGh([OTHER_PULL_REQUEST], [STILL_OPEN_PULL_REQUEST], {7: ["src/app.py"]}),
+        no_worktrees,
+        lambda: NO_PROCESSES,
+    )
     assert decision.admitted
 
 
@@ -200,8 +214,8 @@ def hanging_fetch(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]
     ("run_git", "detail"), [(failing_fetch, "unable to access origin"), (hanging_fetch, "timed out after 60s")]
 )
 def test_a_failing_fetch_refuses_admission_with_its_reason(own_plan, run_git, detail):
-    gh = open_pull_request()
-    decision = check_admission(own_context(own_plan), gh, run_git, lambda: NO_PROCESSES)
+    gh = StatefulGh([OTHER_PULL_REQUEST], [STILL_OPEN_PULL_REQUEST], {7: ["src/app.py"]})
+    decision = check_admission(own_context(target_worktree=str(own_plan)), gh, run_git, lambda: NO_PROCESSES)
     assert not decision.admitted and not decision.overridden and not decision.blocked_by
     assert str(decision.reason).startswith("the remote could not be fetched: 'git fetch --prune origin' failed")
     assert detail in str(decision.reason)
@@ -214,14 +228,21 @@ def test_an_unlistable_remote_refuses_admission(own_plan):
             return subprocess.CompletedProcess(["git", *args], 1, "", "fatal: bad ref")
         return no_worktrees(args, cwd)
 
-    decision = check_admission(own_context(own_plan), open_pull_request(), failing_for_each_ref, lambda: [])
+    decision = check_admission(
+        own_context(target_worktree=str(own_plan)),
+        StatefulGh([OTHER_PULL_REQUEST], [STILL_OPEN_PULL_REQUEST], {7: ["src/app.py"]}),
+        failing_for_each_ref,
+        lambda: [],
+    )
     assert not decision.admitted and "bad ref" in str(decision.reason)
 
 
 def test_an_unreadable_process_listing_refuses_admission(own_plan, tmp_path):
     local_flow_at_execute(own_plan, tmp_path)
     publish(own_plan, OTHER_PLAN)
-    decision = check_admission(own_context(own_plan), no_pull_requests(), process_commands=lambda: None)
+    decision = check_admission(
+        own_context(target_worktree=str(own_plan)), StatefulGh([], [], {}), process_commands=lambda: None
+    )
     assert not decision.admitted
     assert decision.reason == "the flows in flight could not be discovered: the running processes could not be listed"
 
@@ -235,7 +256,9 @@ def test_a_failing_pull_request_lookup_refuses_admission(own_plan, tmp_path):
             return subprocess.CompletedProcess(["gh", *args], 1, "", "HTTP 502")
         return subprocess.CompletedProcess(["gh", *args], 0, "[]", "")
 
-    decision = check_admission(own_context(own_plan), failing_state_lookup, None, lambda: [f"runner {worktree}"])
+    decision = check_admission(
+        own_context(target_worktree=str(own_plan)), failing_state_lookup, None, lambda: [f"runner {worktree}"]
+    )
     assert not decision.admitted and "HTTP 502" in str(decision.reason)
 
 

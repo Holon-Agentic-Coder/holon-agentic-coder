@@ -5,10 +5,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
+
+from tests.flow.helpers import unreduced_agent_context
 
 
 class _FakeClock:
@@ -81,14 +82,10 @@ def _make_inputs(
     )
 
 
-def _ctx(tmp_path: Path) -> FlowContext:
-    return FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
-
-
 def test_inspect_ci_records_review_ci_wait_step_timing_when_pending_ci_settles(tmp_path: Path) -> None:
     clock = _FakeClock()
     statuses = iter([_pending_status(), _green_status()])
-    context = _ctx(tmp_path)
+    context = unreduced_agent_context(repo_dir=str(tmp_path))
 
     inspect_ci(_make_inputs(lambda: next(statuses), clock, budget_seconds=30.0, poll_interval=5.0), context)
 
@@ -109,7 +106,7 @@ def test_inspect_ci_records_review_ci_wait_step_timing_when_pending_ci_settles(t
 
 def test_inspect_ci_accumulates_review_ci_wait_across_iterations(tmp_path: Path) -> None:
     clock = _FakeClock()
-    context = _ctx(tmp_path)
+    context = unreduced_agent_context(repo_dir=str(tmp_path))
 
     first_statuses = iter([_pending_status("ci"), _green_status("ci")])
     inspect_ci(_make_inputs(lambda: next(first_statuses), clock, budget_seconds=30.0, poll_interval=5.0), context)
@@ -130,14 +127,14 @@ def test_inspect_ci_accumulates_review_ci_wait_across_iterations(tmp_path: Path)
 def test_inspect_ci_omits_review_ci_wait_when_settle_returns_none(tmp_path: Path) -> None:
     clock = _FakeClock()
 
-    green_context = _ctx(tmp_path)
+    green_context = unreduced_agent_context(repo_dir=str(tmp_path))
     inspect_ci(_make_inputs(_green_status, clock), green_context)
     assert "review_ci_wait" not in green_context.step_timings
 
-    deferred_context = _ctx(tmp_path)
+    deferred_context = unreduced_agent_context(repo_dir=str(tmp_path))
     inspect_ci(_make_inputs(_pending_status, clock, defer_ci_settle=True), deferred_context)
     assert "review_ci_wait" not in deferred_context.step_timings
 
-    local_context = _ctx(tmp_path)
+    local_context = unreduced_agent_context(repo_dir=str(tmp_path))
     inspect_ci(_make_inputs(lambda: _pending_status(source="local_tests"), clock), local_context)
     assert "review_ci_wait" not in local_context.step_timings

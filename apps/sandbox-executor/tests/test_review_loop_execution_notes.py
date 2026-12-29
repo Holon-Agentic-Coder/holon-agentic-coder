@@ -11,14 +11,15 @@ from sandbox_executor.entrypoint import review_loop, review_markdown_gate
 from sandbox_executor.entrypoint.review_loop import CommitOptions, _commit_resolution
 from sandbox_executor.review_report import FindingDisposition
 
-from tests.flow.review.test_resolver_touch_set import _applied_disposition, _git, _paths_of_head_commit
+from tests.flow.review.test_resolver_touch_set import _applied_disposition, _git
+from tests.review_flow_repo import assert_head_commit_paths
 from tests.test_execution_notes_format import (
     FOREIGN_NOTES,
     MISALIGNED_NOTES,
     OWN_NOTES,
+    UNCHANGED_FENCES,
     RepositoryPrettierStandIn,
     passes_repository_prettier_check,
-    unchanged_fences,
 )
 
 FLOW_BRANCH = "I-1-x/P-1-y/E-1-z/_"
@@ -37,9 +38,10 @@ def _is_markdown_gate_prettier(cmd: list[str]) -> bool:
     return cmd[cmd.index("--") - 1] in ("--check", "--write")
 
 
-def _init_flow_repo(tmp_path: Path, branch: str) -> tuple[Path, str]:
+@pytest.fixture
+def flow_repo(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-b", branch, str(repo)], capture_output=True, check=True)
+    subprocess.run(["git", "init", "-b", FLOW_BRANCH, str(repo)], capture_output=True, check=True)
     _git(repo, "config", "user.name", "Test")
     _git(repo, "config", "user.email", "test@example.com")
     (repo / "allowed.py").write_text("VALUE = 1\n", encoding="utf-8")
@@ -53,16 +55,11 @@ def _init_flow_repo(tmp_path: Path, branch: str) -> tuple[Path, str]:
 
 
 @pytest.fixture
-def flow_repo(tmp_path: Path) -> tuple[Path, str]:
-    return _init_flow_repo(tmp_path, FLOW_BRANCH)
-
-
-@pytest.fixture
 def repository_prettier(monkeypatch: pytest.MonkeyPatch) -> RepositoryPrettierStandIn:
     stand_in = RepositoryPrettierStandIn()
     monkeypatch.setattr(execution_notes_format, "_repository_prettier", stand_in)
     monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", lambda _repo_dir: ("/usr/bin/prettier",))
-    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", unchanged_fences)
+    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", lambda *_args: UNCHANGED_FENCES)
     return stand_in
 
 
@@ -124,7 +121,7 @@ def test_unformatted_own_notes_alone_get_a_formatting_only_resolver_commit(
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
     assert head_sha == _git(repo, "rev-parse", "HEAD") != initial_head
-    assert _paths_of_head_commit(repo) == {OWN_NOTES}
+    assert_head_commit_paths(repo, {OWN_NOTES})
     assert f"ITER-{ITERATION}" in _git(repo, "log", "-1", "--format=%s")
     assert passes_repository_prettier_check(_git(repo, "show", f"HEAD:{OWN_NOTES}") + "\n")
     assert verification.markdown_checked == [OWN_NOTES]
@@ -141,7 +138,7 @@ def test_another_flows_notes_are_never_formatted_or_committed(
 
     assert err is None
     assert (repo / FOREIGN_NOTES).read_text(encoding="utf-8") == MISALIGNED_NOTES
-    assert FOREIGN_NOTES not in _paths_of_head_commit(repo)
+    assert_head_commit_paths(repo, forbidden=(FOREIGN_NOTES,))
     assert _git(repo, "status", "--porcelain") == ""
 
 
@@ -166,9 +163,10 @@ def test_out_of_set_code_next_to_an_own_notes_change_is_still_refused(
 
 
 def test_plan_branch_formats_no_notes_and_returns_early(
-    tmp_path: Path, repository_prettier: RepositoryPrettierStandIn, monkeypatch: pytest.MonkeyPatch
+    flow_repo: tuple[Path, str], repository_prettier: RepositoryPrettierStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo, initial_head = _init_flow_repo(tmp_path, PLAN_BRANCH)
+    repo, initial_head = flow_repo
+    _git(repo, "branch", "-m", PLAN_BRANCH)
 
     (_, head_sha, _, _, err), _ = _commit(monkeypatch, repo, initial_head, branch=PLAN_BRANCH)
 

@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-import copy
+import logging
 import os
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from sandbox_executor.base_ci_gate import REPAIRS_BASE_FIELD, child_repairs_base
-from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
+from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import (
     FAILED,
@@ -17,25 +16,27 @@ from sandbox_executor.flow.child_progress import (
     MERGED,
     PROGRESS_KEY,
     REVIEW_DONE,
-    _sub_intent_depth,
     check_child_plan_base_ci,
     mark_held_if_base_ci_blocked,
     next_child_action,
     reconcile_with_origin,
-    sub_intent_item,
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _fetch_refspecs_error
 from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
+from sandbox_executor.flow.stages.child_parent_sync import _FAILED_TESTS_KEY, _NOT_MEASURED_KEY, _sync_and_retest_child
+from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
+from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.flow.stages.integration import integrate_children
-from sandbox_executor.flow.stages.swallowed_stage_failure import _log_swallowed_stage_failure
-from sandbox_executor.flow.stages.work_item_children import propagate_work_item
+from sandbox_executor.flow.stages.plan_child import _carry_superseded_execution
 from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
-from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.flow.test_evidence import _recorded_failed_names
+from sandbox_executor.last_test_run import forget_test_runs
 from sandbox_executor.redaction import redact_agent_secrets
 
+logger = logging.getLogger(__name__)
 _PR_URL_RE = re.compile(r"https?://\S+/pull/\d+")
 ChildPipelineRunner = Callable[[FlowContext, FlowStage | None], dict[str, StageResult]]
 _default_child_pipeline_runner: ChildPipelineRunner | None = None
@@ -80,48 +81,24 @@ def _child_context(context: FlowContext, intent_data: dict[str, Any]) -> FlowCon
         review_ensemble_size=context.review_ensemble_size,
         mitm_web=context.mitm_web,
         allow_overlap=context.allow_overlap,
+        targeted_execute_tests=context.targeted_execute_tests,
+        targeted_review_tests=context.targeted_review_tests,
         superseded_pull_requests=list(context.superseded_pull_requests),
         dispatcher=context.dispatcher,
+        intent_amended=context.intent_amended,
     )
     _hand_down_target_merge_notice(context, child)
     return child
 
 
-def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
-    item = sub_intent_item(payload, entry)
-    slug = str(entry["slug"])
-    plan_branch = str(payload["plan_branch"])
-    child_data: dict[str, Any] = {
-        "branch": str(entry["intent_branch"]).removesuffix("/_"),
-        "slug": slug,
-        "description": str(item.get("description") or item.get("goal") or slug),
-        "goal": str(item.get("goal") or item.get("description") or slug),
-        "parent_intent_id": plan_branch,
-        "target_branch": plan_branch,
-        "sub_intent_depth": _sub_intent_depth(context.intent_data) + 1,
-    }
-    if child_repairs_base(context.intent_data, item):
-        child_data[REPAIRS_BASE_FIELD] = True
-    if payload.get("entropy_budget") is not None:
-        child_data["entropy_budget"] = payload["entropy_budget"]
-    labels = context.intent_data.get("labels")
-    if isinstance(labels, list):
-        child_data["labels"] = list(labels)
-    if entry.get("original_slug"):
-        child_data["original_slug"] = entry["original_slug"]
-    for field_name, default_value in default_assumptions_fields().items():
-        value = item.get(field_name)
-        if value is None:
-            value = context.intent_data.get(field_name)
-        child_data[field_name] = copy.deepcopy(default_value if value is None else value)
-    propagate_work_item(context.intent_data, child_data, payload, entry)
-    return child_data
-
-
-def _save_progress(context: FlowContext, start_time: str, payload: dict[str, Any]) -> None:
+def _install_progress(context: FlowContext, start_time: str, payload: dict[str, Any]) -> None:
     context.stage_results[FlowStage.EXECUTE.value] = StageResult(
         stage=FlowStage.EXECUTE, status=StageStatus.RUNNING, start_time=start_time, payload=payload
     )
+
+
+def _save_progress(context: FlowContext, start_time: str, payload: dict[str, Any]) -> None:
+    _install_progress(context, start_time, payload)
     save_checkpoint(context)
 
 
@@ -154,27 +131,6 @@ def _child_summary(entry: dict[str, Any], child: FlowContext, results: dict[str,
     return summary
 
 
-def _load_child_checkpoint(context: FlowContext, child: FlowContext, entry: dict[str, Any]) -> tuple[Any, str | None]:
-    path = get_default_checkpoint_path(context.target_worktree, str(entry["intent_branch"]).removesuffix("/_"))
-    if not os.path.exists(path):
-        # why: re-running a child with an execution branch or PR would dispatch its executor again
-        if entry.get("execution_branch") or entry.get("pr_number"):
-            return (
-                None,
-                f"it has an execution branch or PR on origin but no checkpoint at {path}; refusing to re-run it",
-            )
-        return None, None
-    try:
-        checkpoint = load_checkpoint(path)
-    except (OSError, ValueError) as exc:
-        return None, f"could not be resumed: its checkpoint {path} could not be read: {exc}"
-    saved = checkpoint.context
-    child.stage_results = dict(saved.stage_results)
-    child.intent_branch, child.plan_branch = saved.intent_branch, saved.plan_branch
-    child.execution_branch, child.replan_attempts = saved.execution_branch, saved.replan_attempts
-    return checkpoint.current_stage, None
-
-
 def _merge_readiness_error(results: dict[str, StageResult]) -> str | None:
     review = results.get(FlowStage.REVIEW.value)
     calibrate = results.get(FlowStage.CALIBRATE.value)
@@ -188,9 +144,24 @@ def _merge_readiness_error(results: dict[str, StageResult]) -> str | None:
     return None
 
 
+def _child_halt_failed_tests(results: dict[str, StageResult]) -> dict[str, Any] | None:
+    for result in reversed(results.values()):
+        if (record := _recorded_failed_names(result.payload.get(_FAILED_TESTS_KEY))) is not None:
+            return record
+    return None
+
+
+def _record_child_failed_tests(entry: dict[str, Any], results: dict[str, StageResult]) -> None:
+    if (record := _child_halt_failed_tests(results)) is None:
+        entry.pop(_FAILED_TESTS_KEY, None)
+    else:
+        entry[_FAILED_TESTS_KEY] = record
+
+
 def _record_child_results(
     payload: dict[str, Any], entry: dict[str, Any], child: FlowContext, results: dict[str, StageResult]
 ) -> None:
+    _record_child_failed_tests(entry, results)
     pr_url, pr_number = _child_review_pr(results)
     entry["execution_branch"] = child.execution_branch or entry.get("execution_branch")
     entry["pr_url"], entry["pr_number"] = pr_url or entry.get("pr_url"), pr_number or entry.get("pr_number")
@@ -222,6 +193,8 @@ def _run_one_child(
     from_stage, error = _load_child_checkpoint(context, child, entry) if resume else (None, None)
     if error:
         return error
+    if from_stage is not None:
+        _carry_superseded_execution(child, str(entry["intent_branch"]))
     plan_branch = str(payload["plan_branch"])
     # why: Stage 1 cuts the child from origin's plan branch tip, so the local view of it must be fresh first.
     refspec = f"+refs/heads/{plan_branch}:refs/remotes/origin/{plan_branch}"
@@ -236,14 +209,19 @@ def _run_one_child(
         )
     finally:
         context.logs.extend(f"[sub-intent {entry['slug']}] {line}" for line in child.logs)
+        # why: the child shares this process's test record, so its runs must not name a later parent halt's tests.
+        forget_test_runs()
     _record_child_results(payload, entry, child, results)
     return _child_run_error(results, entry, plan_branch)
 
 
 def _merge_ready_child(context: FlowContext, payload: dict[str, Any], entry: dict[str, Any]) -> str | None:
     plan_branch = str(payload["plan_branch"])
-    expected_head = str(entry.get("execution_branch") or "")
-    result = merge_child_pr(context.target_worktree, entry["pr_number"], plan_branch, expected_head=expected_head)
+    gate = _sync_and_retest_child(context, payload, entry)
+    if gate.error:
+        return gate.error
+    head = str(entry.get("execution_branch") or "")
+    result = merge_child_pr(context.target_worktree, entry["pr_number"], plan_branch, gate.gh, expected_head=head)
     if not result.merged:
         # why: stay review_done so a resume retries only this guarded merge, not the child's Stage 4/5.
         entry["merge_error"] = result.reason
@@ -325,23 +303,31 @@ def run_children(
         return _drive_children(context, start_time, payload, run_child=run_child)
     # why: an exception reaching the pipeline would store a payload-less failure over the checkpointed progress
     except Exception as exc:
-        _log_swallowed_stage_failure("sub-intent loop", exc)
+        logger.warning("%s failed (%s)", "sub-intent loop", type(exc).__name__)
         error = f"Execute stage failed: the sub-intent loop raised {type(exc).__name__}: {exc}"
         try:
             _save_progress(context, start_time, payload)
         except Exception as save_exc:
-            _log_swallowed_stage_failure("progress checkpoint save", save_exc)
+            logger.warning("%s failed (%s)", "progress checkpoint save", type(save_exc).__name__)
             # why: a failing save never replaces the original failure; it is reported next to it.
             error += f" (the progress checkpoint could not be saved either: {type(save_exc).__name__}: {save_exc})"
         return _stage_failure(context, FlowStage.EXECUTE, start_time, redact_agent_secrets(error), **payload)
+
+
+def _without_test_outcome(record: dict[str, Any]) -> dict[str, Any]:
+    # why: a merged child is not measured again, so its note stays the only record that no test ran on its head.
+    stale = {_FAILED_TESTS_KEY} if record.get("status") == MERGED else {_FAILED_TESTS_KEY, _NOT_MEASURED_KEY}
+    return {key: value for key, value in record.items() if key not in stale}
 
 
 def resume_children(
     context: FlowContext, previous: StageResult, *, run_child: ChildPipelineRunner | None = None
 ) -> StageResult:
     start_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    payload = {**previous.payload, PROGRESS_KEY: [dict(e) for e in previous.payload[PROGRESS_KEY]]}
+    payload = _without_test_outcome(previous.payload)
+    payload[PROGRESS_KEY] = [_without_test_outcome(entry) for entry in previous.payload[PROGRESS_KEY]]
     payload["children"] = [dict(c) for c in payload.get("children") or [] if isinstance(c, dict)]
+    _install_progress(context, start_time, payload)
     context.log("Stage 3 resume: the plan was already decomposed; continuing its children, not the parent executor.")
     if payload.get("execution_branch"):
         context.execution_branch = str(payload["execution_branch"])

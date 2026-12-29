@@ -5,7 +5,6 @@ import json
 import os
 from collections.abc import Generator
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 try:
@@ -13,6 +12,7 @@ try:
 except ImportError:
     fcntl = None  # type: ignore[assignment]
 
+from sandbox_executor.exit_codes import FINISHED_FLOW_EXIT_CODES
 from sandbox_executor.flow_limits import LIMIT_PARKED_EXIT_CODE
 
 RUN_ROWS_FILENAME = "runs.jsonl"
@@ -31,12 +31,8 @@ class RunAttempt:
     authorisation: dict[str, Any] | None = None
 
 
-def utc_clock_stamp() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def halt_kind_for_exit_code(exit_code: int) -> str:
-    if exit_code == 0:
+    if exit_code in FINISHED_FLOW_EXIT_CODES:
         return "none"
     if exit_code == LIMIT_PARKED_EXIT_CODE:
         return "limit_parked"

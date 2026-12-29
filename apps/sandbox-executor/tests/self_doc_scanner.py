@@ -17,10 +17,6 @@ _PRAGMA_COMMENT_PATTERNS: tuple[re.Pattern[str], ...] = (
 _WHY_COMMENT_RE = re.compile(r"^#\s*why:\s*\S")
 
 
-def _is_string_statement(node: ast.AST) -> bool:
-    return isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
-
-
 def _docstring_findings(tree: ast.Module) -> dict[tuple[int, int], tuple[int, str]]:
     findings: dict[tuple[int, int], tuple[int, str]] = {}
     for node in ast.walk(tree):
@@ -35,7 +31,7 @@ def find_docstrings_and_string_statements(source: str) -> list[tuple[int, str]]:
     tree = ast.parse(source)
     findings = _docstring_findings(tree)
     for node in ast.walk(tree):
-        if _is_string_statement(node):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
             position = (node.lineno, node.col_offset)
             findings.setdefault(position, (node.lineno, "string statement"))
     return sorted(findings.values())
@@ -68,7 +64,3 @@ def find_disallowed_comments(source: str, *, allow_why: bool = False) -> list[tu
         if not is_allowlisted_comment(line_number, token.string, column, allow_why=allow_why):
             findings.append((line_number, token.string))
     return findings
-
-
-def count_lines(source: str) -> int:
-    return len(source.splitlines())

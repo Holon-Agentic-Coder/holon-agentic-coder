@@ -21,9 +21,8 @@ from sandbox_executor.flow.in_flight import (
 )
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry
 
+from tests.flow.admission_scenarios import OWN_PLAN
 from tests.flow.helpers import OTHER_HEAD, OTHER_PLAN, FakeGh, _git, make_plan_branch, no_worktrees, seed_base_files
-
-OWN_PLAN = "I-100-own/P-101-cccccccc-claude-agent-claude-opus-5-5/_"
 
 OWN_HEAD = "I-100-own/P-101-cccccccc-claude-agent-claude-opus-5-5/E-102-dddddddd-claude-agent-claude-opus-5-5/_"
 CHILD_PLAN = "I-100-own--1-child/P-103-eeeeeeee-claude-agent-claude-opus-5-5/_"
@@ -73,7 +72,8 @@ def test_pull_requests_keep_flow_heads_outside_own_lineage(flow_repos):
 def test_pull_request_without_its_plan_branch_on_the_host_compares_only_its_diff(flow_repos, caplog):
     host, _origin = flow_repos
     gh = FakeGh([{"number": 7, "headRefName": OTHER_HEAD}], {7: ["src/app.py"]})
-    flows = discover_in_flight_flows(str(host), OWN_HEAD, gh, lambda args, cwd: _ok("worktree " + cwd))
+    only_this_worktree = subprocess.CompletedProcess(["git"], 0, f"worktree {host}", "")
+    flows = discover_in_flight_flows(str(host), OWN_HEAD, gh, lambda args, cwd: only_this_worktree)
     assert not isinstance(flows, AdmissionUnavailable)
     assert flows[0].declared is None and flows[0].changed_files == ("src/app.py",)
     # why: its plan row is never read, so a missing plan branch warns of nothing
@@ -122,16 +122,9 @@ def test_non_flow_pull_requests_do_not_count_toward_the_limit(flow_repos):
 
 def test_git_failure_returns_admission_unavailable(flow_repos):
     host, _origin = flow_repos
-
-    def failing_git(args, cwd):
-        return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: not a git repository")
-
-    result = other_checkpoints(str(host), "I-100-own", failing_git)
+    failed = subprocess.CompletedProcess(["git", "worktree", "list"], 128, "", "fatal: not a git repository")
+    result = other_checkpoints(str(host), "I-100-own", lambda args, cwd: failed)
     assert isinstance(result, AdmissionUnavailable) and "git worktree list" in result.reason
-
-
-def _ok(stdout: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["git"], 0, stdout, "")
 
 
 def test_local_checkpoints_keep_live_flows_only(flow_repos, tmp_path):
@@ -143,7 +136,7 @@ def test_local_checkpoints_keep_live_flows_only(flow_repos, tmp_path):
     write_checkpoint(second, OTHER_PLAN, executing, "live")
     write_checkpoint(second, "I-300-gone/P-301-eeeeeeee-x-y/_", executing, "deleted-plan")
     write_checkpoint(second, OTHER_PLAN, [FlowStage.INTENT], "still-planning")
-    write_checkpoint(second, "I-100-own/P-101-cccccccc-claude-agent-claude-opus-5-5/_", executing, "own")
+    write_checkpoint(second, OWN_PLAN, executing, "own")
     make_plan_branch(host, CHILD_PLAN, [{"path": "src/"}])
     write_checkpoint(second, CHILD_PLAN, executing, "own-child")
     (second / ".holon" / "flow" / "checkpoint-broken.json").write_text("{not json", encoding="utf-8")
@@ -176,9 +169,9 @@ def test_local_flow_with_an_open_pull_request_is_listed_once(flow_repos, tmp_pat
 def test_parent_and_child_intents_share_one_lineage(flow_repos):
     host, _origin = flow_repos
     gh = FakeGh([{"number": 9, "headRefName": OWN_HEAD}, {"number": 10, "headRefName": CHILD_HEAD}], {})
-    no_worktrees = lambda args, cwd: _ok("worktree " + cwd)  # noqa: E731
-    assert discover_in_flight_flows(str(host), OWN_HEAD, gh, no_worktrees) == []
-    assert discover_in_flight_flows(str(host), CHILD_HEAD, gh, no_worktrees) == []
+    only_this_worktree = subprocess.CompletedProcess(["git"], 0, f"worktree {host}", "")
+    for own_head in (OWN_HEAD, CHILD_HEAD):
+        assert discover_in_flight_flows(str(host), own_head, gh, lambda args, cwd: only_this_worktree) == []
 
 
 BLOCKED = {

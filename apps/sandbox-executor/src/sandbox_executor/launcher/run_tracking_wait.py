@@ -58,15 +58,15 @@ class DockerRunWaitSeams:
     post_exit_removal_grace_seconds: Callable[[], float]
     record_oom_kill: RecordOomKill = field(default=_ignore_oom_kill)
 
-
-def _post_exit_grace_seconds(seams: DockerRunWaitSeams) -> float:
-    return min(seams.removal_grace_seconds(), seams.post_exit_removal_grace_seconds())
+    @property
+    def effective_exit_grace_seconds(self) -> float:
+        return min(self.removal_grace_seconds(), self.post_exit_removal_grace_seconds())
 
 
 def _next_wait_timeout(exited_since: float | None, seams: DockerRunWaitSeams) -> float | None:
     if exited_since is None:
         return seams.poll_interval_seconds()
-    remaining = exited_since + _post_exit_grace_seconds(seams) - time.monotonic()
+    remaining = exited_since + seams.effective_exit_grace_seconds - time.monotonic()
     if remaining <= 0.0:
         return None
     return min(seams.post_exit_poll_interval_seconds(), remaining)
@@ -82,7 +82,7 @@ def _detach_hung_client(target: WaitTarget, state: ContainerState, seams: Docker
             target.name,
             state.status,
             state.exit_code,
-            _post_exit_grace_seconds(seams),
+            seams.effective_exit_grace_seconds,
         )
     else:
         seams.logger.warning(
@@ -92,7 +92,7 @@ def _detach_hung_client(target: WaitTarget, state: ContainerState, seams: Docker
             target.name,
             state.status,
             state.exit_code,
-            _post_exit_grace_seconds(seams),
+            seams.effective_exit_grace_seconds,
         )
     seams.stop_client(target.proc, target.own_group)
     seams.record_pending_removal(target.name)
@@ -145,7 +145,7 @@ def _record_container_exit(
             state.status,
             state.exit_code,
             target.proc.pid,
-            _post_exit_grace_seconds(seams),
+            seams.effective_exit_grace_seconds,
         )
     return time.monotonic()
 

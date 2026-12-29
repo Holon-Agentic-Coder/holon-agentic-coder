@@ -41,14 +41,6 @@ def newest_first(model_ids: tuple[str, ...]) -> list[tuple[object, str, str | No
     return [(model_id, f"2026-{12 - index:02d}-01T00:00:00Z", None) for index, model_id in enumerate(model_ids)]
 
 
-class FakeResponse(io.BytesIO):
-    def __enter__(self) -> FakeResponse:
-        return self
-
-    def __exit__(self, *exc_info: object) -> None:
-        self.close()
-
-
 class FakeModelsEndpoint:
     def __init__(self) -> None:
         self.body: bytes = json.dumps({"data": []}).encode()
@@ -58,11 +50,11 @@ class FakeModelsEndpoint:
     def serve(self, payload: object) -> None:
         self.body = json.dumps(payload).encode()
 
-    def urlopen(self, request: urllib.request.Request, timeout: float | None = None) -> FakeResponse:
+    def urlopen(self, request: urllib.request.Request, timeout: float | None = None) -> io.BytesIO:
         self.requests.append((request, timeout))
         if self.failure is not None:
             raise self.failure
-        return FakeResponse(self.body)
+        return io.BytesIO(self.body)
 
 
 @pytest.fixture
@@ -110,6 +102,7 @@ def test_models_json_lists_every_served_claude_model_newest_first_per_family(
         ("claude-fable-5-2", ["fable", "claude-fable"]),
         ("claude-fable-5-1", []),
         ("claude-opus-5-5", ["opus", "claude-opus"]),
+        ("claude-opus-5-6", []),
         ("claude-sonnet-5-5", ["sonnet", "claude-sonnet"]),
         ("claude-sonnet-4-6", []),
         ("claude-haiku-5-5", ["haiku", "claude-haiku"]),
@@ -142,7 +135,11 @@ def test_a_deprecated_newest_member_is_listed_without_the_aliases() -> None:
 
     opus_rows = [row for row in listed(models) if row[0].startswith("claude-opus")]
 
-    assert opus_rows == [("claude-opus-6-0", []), ("claude-opus-5-5", ["opus", "claude-opus"])]
+    assert opus_rows == [
+        ("claude-opus-6-0", []),
+        ("claude-opus-5-5", ["opus", "claude-opus"]),
+        ("claude-opus-5-6", []),
+    ]
 
 
 def test_an_all_deprecated_family_keeps_the_aliases_on_the_newest_member() -> None:
@@ -186,7 +183,8 @@ def test_a_declared_family_the_listing_omits_keeps_its_declared_row() -> None:
     rows = listed(newest_first(("claude-sonnet-5-5",)))
 
     assert ("claude-fable-5-2", ["fable", "claude-fable"]) in rows
-    assert ("claude-opus-5-5", ["opus", "claude-opus"]) in rows
+    assert ("claude-opus-5-6", ["opus", "claude-opus"]) in rows
+    assert ("claude-opus-5-5", []) in rows
     assert ("claude-haiku-4-5", ["haiku", "claude-haiku"]) in rows
     assert ("claude-sonnet-4-6", []) in rows
 
@@ -211,6 +209,60 @@ def test_tier_ladder_keeps_one_rung_per_family(acceptance_listing: FakeModelsEnd
         "claude-sonnet-4-6",
         "claude-opus-5-5",
     )
+
+
+@pytest.fixture
+def opus_5_6_listing(endpoint: FakeModelsEndpoint, use_credential) -> FakeModelsEndpoint:
+    use_credential((OAUTH_TOKEN_ENV, FAKE_OAUTH_TOKEN))
+    endpoint.serve(listing_payload(newest_first(("claude-opus-5-6", *ACCEPTANCE_LISTING))))
+    return endpoint
+
+
+def test_a_listing_that_serves_opus_5_6_gives_it_the_opus_aliases(opus_5_6_listing: FakeModelsEndpoint) -> None:
+    opus_rows = [
+        (row.canonical_model, row.aliases)
+        for row in claude.SPEC.discovered_models()
+        if row.canonical_model.startswith("claude-opus")
+    ]
+
+    assert opus_rows == [("claude-opus-5-6", ["opus", "claude-opus"]), ("claude-opus-5-5", [])]
+    assert normalise_model_and_effort("claude-agent", "opus")[0] == "claude-opus-5-6"
+    assert normalise_model_and_effort("claude-agent", "claude-opus")[0] == "claude-opus-5-6"
+    assert is_valid_model_for_runner("claude-agent", "claude-opus-5-6")
+    assert is_valid_model_for_runner("claude-agent", "claude-opus-5-5")
+
+
+def test_the_declared_table_resolves_the_opus_aliases_to_opus_5_6(endpoint: FakeModelsEndpoint, use_credential) -> None:
+    use_credential(None)
+
+    assert normalise_model_and_effort("claude-agent", "opus")[0] == "claude-opus-5-6"
+    assert normalise_model_and_effort("claude-agent", "claude-opus")[0] == "claude-opus-5-6"
+    assert normalise_model_and_effort("claude-agent", "claude-opus-5-5")[0] == "claude-opus-5-5"
+    assert is_valid_model_for_runner("claude-agent", "claude-opus-5-6")
+    assert is_valid_model_for_runner("claude-agent", "claude-opus-5-5")
+    assert endpoint.requests == []
+
+
+def test_tier_ladder_accepts_opus_5_6_from_the_declared_table(use_credential) -> None:
+    use_credential(None)
+
+    assert tier_ladder("claude-agent", "claude-opus-5-6") == (
+        "claude-haiku-4-5",
+        "claude-sonnet-4-6",
+        "claude-opus-5-6",
+    )
+    assert tier_ladder("claude-agent", "claude-opus-5-5")[-1] == "claude-opus-5-5"
+    assert tier_ladder("claude-agent", "haiku")[-1] == "claude-opus-5-6"
+
+
+def test_tier_ladder_accepts_a_served_opus_5_6(opus_5_6_listing: FakeModelsEndpoint) -> None:
+    assert tier_ladder("claude-agent", "claude-opus-5-6") == (
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5-6",
+    )
+    assert tier_ladder("claude-agent", "claude-opus-5-5")[-1] == "claude-opus-5-5"
+    assert tier_ladder("claude-agent", "haiku")[-1] == "claude-opus-5-6"
 
 
 def test_an_oauth_token_is_sent_as_a_bearer_with_the_oauth_beta(

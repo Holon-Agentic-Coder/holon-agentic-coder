@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -89,9 +90,9 @@ def _golden_report_dict() -> dict[str, Any]:
         "plan_agent": "codex-agent",
         "plan_model": "gpt-5.5",
         "timestamp": "2026-11-26T05:30:00.000Z",
-        "predicted": pred.to_dict(),
-        "actual": act.to_dict(),
-        "deltas": deltas.to_dict(),
+        "predicted": asdict(pred),
+        "actual": asdict(act),
+        "deltas": asdict(deltas),
         "entropy_factors": EntropyFactors(ssa=(0.6, 0.7)).to_dict(),
         "accuracy_ratings": ratings,
         "bias_directions": biases,
@@ -179,7 +180,7 @@ def test_report_to_dict_keeps_the_pre_split_key_order() -> None:
     serialised = report.to_dict()
 
     assert tuple(serialised) == REPORT_DICT_KEYS
-    assert serialised["predicted"] == PredictedMetrics().to_dict()
+    assert serialised["predicted"] == asdict(PredictedMetrics())
     assert serialised["entropy_factors"]["ssa"] == {"predicted": 0.5, "observed": 0.4}
     assert serialised["accuracy_ratings"] is data["accuracy_ratings"]
 
@@ -198,9 +199,9 @@ def test_format_markdown_report_structure() -> None:
         "model_name": "gemini-3.5-flash",
         "timestamp": "2026-08-18T11:13:50.000Z",
         "evaluated_commit_sha": "abcdef1234567890abcdef1234567890abcdef12",
-        "predicted": pred.to_dict(),
-        "actual": act.to_dict(),
-        "deltas": deltas.to_dict(),
+        "predicted": asdict(pred),
+        "actual": asdict(act),
+        "deltas": asdict(deltas),
         "entropy_factors": ef.to_dict(),
         "accuracy_ratings": ratings,
         "bias_directions": biases,
@@ -272,9 +273,9 @@ def test_format_markdown_report_with_none_evaluated_commit_sha() -> None:
         "model_name": "model",
         "timestamp": "2026-10-05T00:00:00.000Z",
         "evaluated_commit_sha": None,
-        "predicted": pred.to_dict(),
-        "actual": act.to_dict(),
-        "deltas": deltas.to_dict(),
+        "predicted": asdict(pred),
+        "actual": asdict(act),
+        "deltas": asdict(deltas),
         "entropy_factors": ef.to_dict(),
         "accuracy_ratings": ratings,
         "bias_directions": biases,

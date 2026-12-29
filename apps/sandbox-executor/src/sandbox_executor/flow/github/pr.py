@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from typing import Any, TypedDict, Unpack
 
-from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.adapter import MERGEABILITY_FIELDS, GitHubAdapter
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.mergeability_policy import (
     gh_view_verdict,
@@ -85,7 +85,7 @@ def check_pr_mergeability(
 def _gh_mergeability(github: GitForge, clean_branch: str) -> dict[str, Any] | None:
     for attempt in range(_GH_MERGEABILITY_MAX_ATTEMPTS):
         try:
-            gh_proc = github.mergeability(clean_branch)
+            gh_proc = github.gh_result(["pr", "view", clean_branch, "--json", MERGEABILITY_FIELDS])
             if not gh_proc.ok:
                 return None
             if not gh_proc.stdout.strip():

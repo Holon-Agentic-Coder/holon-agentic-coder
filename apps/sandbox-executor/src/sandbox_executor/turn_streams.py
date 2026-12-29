@@ -8,7 +8,9 @@ from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
 from sandbox_executor.agy_stream_output import DecodedAgyOutput, decode_agy_output, stderr_with_agy_error
+from sandbox_executor.agy_tool_arguments import merged_tool_fields
 from sandbox_executor.claude_json_output import decode_claude_json_output
+from sandbox_executor.redaction import REDACTION_MARKER, _is_secret_flag, redact_command, redact_command_args
 from sandbox_executor.turn_telemetry import (
     TokenUsage,
     ToolCallStats,
@@ -30,10 +32,28 @@ _THINK_KINDS = {"thinking", "thought", "thinking_delta", "reasoning", "reasoning
 _PING_KINDS = {"ping", "keep_alive", "keepalive", "heartbeat", "init", "message_start", "message_delta"} | {
     "content_block_stop"
 }
+_WHOLE_MESSAGE_TYPES = {"assistant", "user"}
 _SSE_KEEPALIVE_EVENTS = {"event: ping", "event: keep-alive", "event: keepalive", "event: heartbeat"}
+_EVENT_TYPES = frozenset({"tool", "tool_call", "tool_use", "function_call", "mcp_tool_use", "server_tool_use"})
+TOOL_CALL_ROW = {
+    "tool": "str",
+    "duration_seconds": "float|not_measured",
+    "command": "str",
+    "files": ["str"],
+    "argument_keys": ["str"],
+}
+_LINE_CONTINUATION = re.compile(r"\\\r?\n")
+_COMMAND_FLAG = re.compile(r"(?<![\w-])--?[\w-]+")
+_QUOTED = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:(?!\\").)*\\")"""
+# why: a quote before a space or an operator ends the enclosing `sh -c "..."`; it does not open more of the value.
+_FLAG_VALUE = rf"""(?=\S)(?:{_QUOTED})?(?:(?!\\?["'][\s;&|)]){_QUOTED}|\\.|\S)*"""
 
 
 def _json_event_kind(payload: Mapping[str, Any]) -> str:
+    # why: a hosted event is a whole message, so the silence after it is thinking; as text it would start the short
+    # why: stall window and stop a healthy turn.
+    if isinstance(payload.get("session_id"), str) and isinstance(payload.get("type"), str):
+        return "tool_call" if payload["type"] in _WHOLE_MESSAGE_TYPES else "keep_alive"
     su, delta, block = payload.get("step_update"), payload.get("delta"), payload.get("content_block")
     raw = (
         su.get("step_type") if isinstance(su, Mapping) else None,
@@ -63,6 +83,43 @@ def _stream_line_kind(line: str) -> str:
             if isinstance(payload, Mapping):
                 return _json_event_kind(payload)
     return "text"
+
+
+# why: the values are masked before the shared sweep, which reads one word at a time and would keep the rest of a
+# why: quoted value; the search is not a shell parse, so an apostrophe in a comment cannot hide a later flag.
+def recorded_command(command: str) -> str:
+    text = _LINE_CONTINUATION.sub("", command)
+    if flags := {flag for flag in _COMMAND_FLAG.findall(text) if _is_secret_flag(flag)}:
+        names = "|".join(map(re.escape, sorted(flags)))
+        # why: a stray backslash with a space after it is not the value, and neither is the next flag.
+        gap = r"(?:=|\s+(?:\\\s+)*(?!--?[\w-]+(?:\s|$)))"
+        text = re.sub(rf"(?s)(?<![\w-])({names})({gap}){_FLAG_VALUE}", rf"\1\2{REDACTION_MARKER}", text)
+    swept = redact_command_args([text])[0]
+    # why: the full-suite check splits a script at its newlines, so each line is joined on its own and kept apart.
+    return "\n".join(redact_command(line.split()) for line in swept.split("\n"))
+
+
+tool_fields = merged_tool_fields
+
+
+# why: a nameless event is kept nameless, so the scoped check treats it as a command tool and never as harmless;
+# why: the name is read from the event itself, never from its arguments, which a caller controls.
+def tool_call_fields(raw: Mapping[str, Any], command: str) -> dict[str, Any]:
+    tool_info, function = _mapping(raw.get("tool_info")), _mapping(raw.get("function"))
+    named = (
+        raw.get("tool_name")
+        or raw.get("name")
+        or tool_info.get("tool_name")
+        or tool_info.get("name")
+        or function.get("name")
+    )
+    event_type = raw.get("type")
+    tool = named or ("" if event_type in _EVENT_TYPES else event_type) or ""
+    return {"tool": str(tool), "command": recorded_command(command)}
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
 
 
 def parse_stop_reason(*texts: str) -> str | None:

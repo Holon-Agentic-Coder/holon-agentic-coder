@@ -45,9 +45,7 @@ class _FakeClock:
 class _RecordingContext:
     def __init__(self) -> None:
         self.lines: list[str] = []
-
-    def log(self, message: str) -> None:
-        self.lines.append(message)
+        self.log = self.lines.append
 
 
 class _RecordingGh:
@@ -71,9 +69,7 @@ class _RecordingMoves:
 class _RecordingLog:
     def __init__(self) -> None:
         self.records: list[tuple[StageRecord, float]] = []
-
-    def append(self, record: StageRecord, timestamp: float) -> None:
-        self.records.append((record, timestamp))
+        self.append = lambda record, timestamp: self.records.append((record, timestamp))
 
 
 class _FakeEventHubClient(EventHubClient):
@@ -91,17 +87,16 @@ class _FakeEventHubClient(EventHubClient):
         self.get_pr_calls: list[tuple[int, str | None]] = []
         self.list_open_prs_calls: list[str | None] = []
 
-    def get_pr(self, pr_number: int, repo: str | None = None) -> dict[str, Any]:
-        self.get_pr_calls.append((pr_number, repo))
-        if self._pr_error is not None:
-            raise self._pr_error
-        return self._pr_response
-
-    def list_open_prs(self, repo: str | None = None) -> dict[str, Any]:
-        self.list_open_prs_calls.append(repo)
-        if self._open_prs_error is not None:
-            raise self._open_prs_error
-        return self._open_prs_response
+    def read_prs(self, pr_number: int | None = None, *, repo: str | None = None) -> dict[str, Any]:
+        if pr_number is None:
+            self.list_open_prs_calls.append(repo)
+            response, error = self._open_prs_response, self._open_prs_error
+        else:
+            self.get_pr_calls.append((pr_number, repo))
+            response, error = self._pr_response, self._pr_error
+        if error is not None:
+            raise error
+        return response
 
 
 def _ci_status(pending: int, passed: int = 0) -> dict[str, Any]:

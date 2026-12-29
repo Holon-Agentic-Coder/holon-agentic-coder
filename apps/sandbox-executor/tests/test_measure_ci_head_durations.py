@@ -30,8 +30,8 @@ from tests.test_complexity_gate import (
     MAX_FUNCTION_COMPLEXITY,
     MAX_FUNCTION_NESTING,
     function_complexity,
-    function_nesting_depth,
     iter_qualified_functions,
+    max_nesting_depth,
 )
 
 REPO = "acme/holon"
@@ -422,6 +422,6 @@ def test_measure_ci_head_durations_functions_stay_within_complexity_and_nesting_
         (name, cc, depth)
         for name, node in iter_qualified_functions(tree)
         if (cc := function_complexity(node)) > MAX_FUNCTION_COMPLEXITY
-        or (depth := function_nesting_depth(node)) > MAX_FUNCTION_NESTING
+        or (depth := max_nesting_depth(node.body)) > MAX_FUNCTION_NESTING
     ]
     assert violations == []

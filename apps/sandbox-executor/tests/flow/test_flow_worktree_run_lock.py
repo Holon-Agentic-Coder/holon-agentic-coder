@@ -86,8 +86,9 @@ def _repository_state(setup: dict[str, Path]) -> dict[str, object]:
     }
 
 
-def _lock_record(setup: dict[str, Path], slug: str) -> dict[str, object]:
-    return json.loads(Path(str(run_lock_path(str(setup["host"]), slug))).read_text(encoding="utf-8"))
+def _assert_lock_held_by(setup: dict[str, Path], slug: str, pid: int) -> None:
+    record = json.loads(Path(str(run_lock_path(str(setup["host"]), slug))).read_text(encoding="utf-8"))
+    assert record["pid"] == pid
 
 
 def _assert_refused(
@@ -144,8 +145,8 @@ def test_another_slug_runs_while_the_first_is_held(flow_setup, lock_holder, monk
 
     assert code == 0
     assert len(calls) == 1
-    assert _lock_record(flow_setup, "alpha")["pid"] == holder.pid
-    assert _lock_record(flow_setup, "beta")["pid"] == os.getpid()
+    _assert_lock_held_by(flow_setup, "alpha", holder.pid)
+    _assert_lock_held_by(flow_setup, "beta", os.getpid())
 
 
 def test_the_lock_of_a_killed_holder_is_taken_over_and_its_containers_swept(
@@ -161,7 +162,7 @@ def test_the_lock_of_a_killed_holder_is_taken_over_and_its_containers_swept(
     assert code == 0
     assert len(calls) == 1
     assert f"from pid {holder.pid}" in caplog.text
-    assert _lock_record(flow_setup, "alpha")["pid"] == os.getpid()
+    _assert_lock_held_by(flow_setup, "alpha", os.getpid())
     docker_log = (flow_setup["root"] / "docker.log").read_text(encoding="utf-8")
     assert "ps -aq --filter label=holon.flow.run=holder0run" in docker_log
 

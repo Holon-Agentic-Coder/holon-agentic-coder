@@ -7,7 +7,6 @@ from sandbox_executor.orchestration.card_moves import (
     CAUSE_MOVE_FAILED,
     COLUMN_IN_PROGRESS,
     COLUMN_READY,
-    CardMoveError,
 )
 from sandbox_executor.orchestration.github_budget import QUOTA_EXHAUSTED_CAUSE, GitHubRequestBudget
 from sandbox_executor.orchestration.host_limits import HostReading
@@ -15,19 +14,9 @@ from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_card_moves import card_id_for_entry
 from sandbox_executor.orchestration.slot_orchestrator import LaunchedChild, OrchestratorSeams, SlotOrchestrator
 from sandbox_executor.orchestration.slot_table import SlotRow
+from tests.orchestration.slot_rigs import LEDGER_FILE, RecordingMover, card_moves_to
 
 _NOW = 1000.0
-
-
-class StubMover:
-    def __init__(self, fails: bool = False) -> None:
-        self.calls: list[tuple[str, str]] = []
-        self.fails = fails
-
-    def move(self, card_id: str, column: str) -> None:
-        self.calls.append((card_id, column))
-        if self.fails:
-            raise CardMoveError("card move rejected")
 
 
 class StubLauncher:
@@ -44,30 +33,22 @@ class StubLauncher:
         return {slot: code for slot, code in self.exit_codes.items() if code is not None}
 
 
-class StubBudget:
-    def __init__(self, remaining: int = 500) -> None:
-        self.remaining = remaining
-
-    def to_budget(self) -> GitHubRequestBudget:
-        return GitHubRequestBudget(read_json=lambda _key: None, remaining_calls=lambda: self.remaining)
-
-
 class CardMoveRig:
     def __init__(
         self,
         cards: list[dict[str, object]],
         *,
-        mover: StubMover | None = None,
-        budget: GitHubRequestBudget | None = None,
+        mover: RecordingMover | None = None,
+        remaining: int | None = None,
         exit_code: int | None = None,
     ) -> None:
         self.cards = cards
         self.launcher = StubLauncher(exit_code)
-        self.budget = budget
-
+        self.remaining = remaining
         self.mover = mover
 
     def start(self, tmp_path: Path) -> SlotOrchestrator:
+        self.ledger = LaunchLedger(tmp_path / "state" / LEDGER_FILE)
         table = tmp_path / "slots.json"
         table.write_text(
             json.dumps(
@@ -84,6 +65,7 @@ class CardMoveRig:
             ),
             encoding="utf-8",
         )
+        budget = GitHubRequestBudget(read_json=lambda _key: None, remaining_calls=lambda: self.remaining)
         seams = OrchestratorSeams(
             launcher=self.launcher,
             now=lambda: _NOW,
@@ -91,7 +73,7 @@ class CardMoveRig:
             host_probe=lambda: HostReading(cpu_load=0.5, free_memory_mb=8_192.0),
             read_open_pr_files=lambda: frozenset(),
             read_intent_cards=lambda: tuple(self.cards),
-            budget=self.budget,
+            budget=None if self.remaining is None else budget,
             card_mover=self.mover,
         )
         return SlotOrchestrator(
@@ -108,22 +90,18 @@ class CardMoveRig:
         (state_dir / "state-slot-1.json").write_text(json.dumps({"status": status}), encoding="utf-8")
 
 
-def _ledger(tmp_path: Path) -> LaunchLedger:
-    return LaunchLedger(tmp_path / "state" / "launch-ledger.jsonl")
-
-
 def _card(entry_id: str) -> dict[str, object]:
     return {"entry_id": entry_id, "files": [], "launch_ready": True}
 
 
 def test_a_launched_card_moves_to_in_progress(tmp_path: Path) -> None:
-    mover = StubMover()
+    mover = RecordingMover()
     rig = CardMoveRig([_card("card-1")], mover=mover)
     orchestrator = rig.start(tmp_path)
     payload = orchestrator.run_pass()
     assert payload["slots"][0]["state"] == "running"
     assert mover.calls == [("card-1", COLUMN_IN_PROGRESS)]
-    rows = _ledger(tmp_path).card_move_rows()
+    rows = rig.ledger.card_move_rows()
     assert rows == [
         {
             "kind": "card_move",
@@ -138,31 +116,31 @@ def test_a_launched_card_moves_to_in_progress(tmp_path: Path) -> None:
 
 
 def test_a_failed_launch_moves_no_card(tmp_path: Path) -> None:
-    mover = StubMover()
+    mover = RecordingMover()
     rig = CardMoveRig([_card("card-1")], mover=mover, exit_code=1)
     orchestrator = rig.start(tmp_path)
     payload = orchestrator.run_pass()
     assert payload["slots"][0]["state"] == "open"
     assert mover.calls == []
-    assert _ledger(tmp_path).card_move_rows() == []
+    assert rig.ledger.card_move_rows() == []
 
 
 def test_a_parked_flow_moves_its_card_back_to_ready(tmp_path: Path) -> None:
-    mover = StubMover()
+    mover = RecordingMover()
     rig = CardMoveRig([_card("card-1")], mover=mover)
     orchestrator = rig.start(tmp_path)
     orchestrator.run_pass()
     rig.write_flow_state(tmp_path, "parked")
     orchestrator.run_pass()
     assert ("card-1", COLUMN_READY) in mover.calls
-    park_rows = [row for row in _ledger(tmp_path).card_move_rows() if row["column"] == COLUMN_READY]
+    park_rows = card_moves_to(tmp_path / "state", COLUMN_READY)
     assert len(park_rows) == 1
     assert park_rows[0]["moved"] is True
     assert park_rows[0]["cause"] is None
 
 
 def test_a_park_moves_the_card_once_across_passes(tmp_path: Path) -> None:
-    mover = StubMover()
+    mover = RecordingMover()
     rig = CardMoveRig([_card("card-1")], mover=mover)
     orchestrator = rig.start(tmp_path)
     orchestrator.run_pass()
@@ -172,26 +150,26 @@ def test_a_park_moves_the_card_once_across_passes(tmp_path: Path) -> None:
     (tmp_path / "state" / "state-slot-1.json").unlink()
     orchestrator.run_pass()
     assert mover.calls.count(("card-1", COLUMN_READY)) == 1
-    assert len([row for row in _ledger(tmp_path).card_move_rows() if row["column"] == COLUMN_READY]) == 1
+    assert len(card_moves_to(tmp_path / "state", COLUMN_READY)) == 1
 
 
 def test_a_relaunched_flow_that_parks_again_moves_its_card_back_to_ready(tmp_path: Path) -> None:
-    mover = StubMover()
+    mover = RecordingMover()
     rig = CardMoveRig([_card("card-1")], mover=mover)
     orchestrator = rig.start(tmp_path)
     orchestrator.run_pass()
     rig.write_flow_state(tmp_path, "parked")
     orchestrator.run_pass()
     orchestrator.run_pass()
-    park_rows = [row for row in _ledger(tmp_path).card_move_rows() if row["column"] == COLUMN_READY]
+    park_rows = card_moves_to(tmp_path / "state", COLUMN_READY)
     assert len(park_rows) == 2
     assert all(row["moved"] is True for row in park_rows)
-    notify_rows = [row for row in _ledger(tmp_path).rows() if row.get("kind") == "notify"]
+    notify_rows = [row for row in rig.ledger.rows() if row.get("kind") == "notify"]
     assert len(notify_rows) == 1
 
 
 def test_a_ready_flow_requests_acceptance_and_moves_no_card(tmp_path: Path) -> None:
-    mover = StubMover()
+    mover = RecordingMover()
     rig = CardMoveRig([_card("card-1")], mover=mover)
     orchestrator = rig.start(tmp_path)
     orchestrator.run_pass()
@@ -199,18 +177,18 @@ def test_a_ready_flow_requests_acceptance_and_moves_no_card(tmp_path: Path) -> N
     payload = orchestrator.run_pass()
     assert payload["slots"][0]["entry_id"] == "acceptance:slot-1"
     assert mover.calls == [("card-1", COLUMN_IN_PROGRESS)]
-    assert len(_ledger(tmp_path).card_move_rows()) == 1
+    assert len(rig.ledger.card_move_rows()) == 1
 
 
 def test_a_halted_flow_that_requeues_moves_no_card(tmp_path: Path) -> None:
-    mover = StubMover()
+    mover = RecordingMover()
     rig = CardMoveRig([_card("card-1")], mover=mover)
     orchestrator = rig.start(tmp_path)
     orchestrator.run_pass()
     rig.write_flow_state(tmp_path, "halted")
     orchestrator.run_pass()
     assert mover.calls == [("card-1", COLUMN_IN_PROGRESS)]
-    assert len(_ledger(tmp_path).card_move_rows()) == 1
+    assert len(rig.ledger.card_move_rows()) == 1
 
 
 def test_pending_entries_are_not_cards() -> None:
@@ -225,33 +203,32 @@ def test_no_mover_injected_writes_no_card_move_rows(tmp_path: Path) -> None:
     orchestrator.run_pass()
     rig.write_flow_state(tmp_path, "parked")
     orchestrator.run_pass()
-    assert _ledger(tmp_path).card_move_rows() == []
+    assert rig.ledger.card_move_rows() == []
 
 
 def test_a_failing_mover_is_recorded_and_the_launch_still_counts(tmp_path: Path) -> None:
-    mover = StubMover(fails=True)
+    mover = RecordingMover(fails=True)
     rig = CardMoveRig([_card("card-1")], mover=mover)
     orchestrator = rig.start(tmp_path)
     payload = orchestrator.run_pass()
     assert payload["slots"][0]["state"] == "running"
-    rows = _ledger(tmp_path).card_move_rows()
+    rows = rig.ledger.card_move_rows()
     assert len(rows) == 1
     assert rows[0]["moved"] is False
     assert rows[0]["cause"] == CAUSE_MOVE_FAILED
 
 
 def test_an_exhausted_budget_skips_the_park_move_and_records_the_cause(tmp_path: Path) -> None:
-    mover = StubMover()
-    budget = StubBudget(remaining=500)
-    rig = CardMoveRig([_card("card-1")], mover=mover, budget=budget.to_budget())
+    mover = RecordingMover()
+    rig = CardMoveRig([_card("card-1")], mover=mover, remaining=500)
     orchestrator = rig.start(tmp_path)
     orchestrator.run_pass()
-    budget.remaining = 0
+    rig.remaining = 0
     rig.write_flow_state(tmp_path, "parked")
     orchestrator.run_pass()
     assert mover.calls == [("card-1", COLUMN_IN_PROGRESS)]
-    assert _ledger(tmp_path).park_notified_slot_ids() == {"slot-1"}
-    park_rows = [row for row in _ledger(tmp_path).card_move_rows() if row["column"] == COLUMN_READY]
+    assert rig.ledger.park_notified_slot_ids() == {"slot-1"}
+    park_rows = card_moves_to(tmp_path / "state", COLUMN_READY)
     assert len(park_rows) == 1
     assert park_rows[0]["moved"] is False
     assert park_rows[0]["cause"] == QUOTA_EXHAUSTED_CAUSE

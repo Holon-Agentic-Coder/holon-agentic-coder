@@ -14,11 +14,11 @@ from sandbox_executor.plan_paths import (
     CALIBRATION_REPORT_SUFFIX,
     LEGACY_DIR,
     PLAN_FILE_SUFFIX,
+    PLAN_SEGMENT,
     PLANS_DIR,
     bare_branch,
     calibration_report_for_branch,
     calibration_report_rel,
-    is_plan_segment,
     legacy_calibration_report_rel,
     legacy_plan_file_rel,
     plan_branch_from_path,
@@ -128,7 +128,7 @@ def _matching_plan_branch(stem: str, pr_heads: Iterable[str]) -> str:
     for head in pr_heads:
         segments = bare_branch(head).split("/")
         for index, segment in enumerate(segments):
-            if is_plan_segment(segment) and _same_plan(segment, stem):
+            if PLAN_SEGMENT.match(segment) and _same_plan(segment, stem):
                 found.add("/".join(segments[: index + 1]))
     return next(iter(found)) if len(found) == 1 else ""
 

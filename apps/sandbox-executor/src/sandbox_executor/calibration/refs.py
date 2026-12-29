@@ -7,6 +7,7 @@ import subprocess
 from collections.abc import Callable
 
 from sandbox_executor.git import run_git
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +125,7 @@ def _after_remote_fetch(clean_ref: str, target_worktree: str) -> str | None:
 
 def _pull_request_head_via_gh(pr_num: str, target_worktree: str) -> str | None:
     try:
-        res = subprocess.run(
+        res = GitHubRateLimitWait(subprocess.run)(
             ["gh", "pr", "view", pr_num, "--json", "headRefOid", "-q", ".headRefOid"],
             cwd=target_worktree,
             capture_output=True,

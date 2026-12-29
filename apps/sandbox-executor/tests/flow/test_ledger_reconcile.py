@@ -161,7 +161,6 @@ def test_reconcile_ledger_file_with_theirs_as_prefix_inserts_branch_rows_on_disk
 
 def test_flow_ledger_reconcile_reexports_bound_callables_directly() -> None:
     reexported_callables = (
-        "_has_conflict_marker_lines",
         "_ledgers_with_conflict_markers",
         "_resolve_conflicting_ledger",
         "_resolve_ledger_under_lock",

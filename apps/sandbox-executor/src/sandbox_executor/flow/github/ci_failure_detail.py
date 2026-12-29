@@ -5,19 +5,30 @@ import logging
 import os
 import re
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
+
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait
 
 logger = logging.getLogger(__name__)
 
 TIMING_GATE_STEP_PREFIX = "CI Timing Gate"
 # why: the Workspace survival and build-images jobs run the same gate script in a step named only "Timing gate".
 TIMING_GATE_STEP_NAMES = frozenset({"Timing gate"})
+_ROLLUP_SHARD_PREFIXES: dict[str, str] = {
+    "unit (ubuntu-latest)": "unit-shard (ubuntu-latest, ",
+    "Workspace survival (ubuntu-latest)": "Workspace survival shard (ubuntu-latest, ",
+}
+_ROLLUP_VERIFICATION_STEP_NAMES = frozenset({"Verify shard roll-up", "Run unit tests"})
+_ALWAYS_RUN_SUMMARY_STEP_NAMES = frozenset({"Write shard roll-up summary", "Upload shard roll-up summary"})
+_UNFAILED_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
+_JUDGED_CONCLUSIONS = frozenset({"success", "failure"})
 STEP_LOOKUP_TIMEOUT_SECONDS = 30.0
 MAX_STEP_LOOKUPS = 5
 SHORT_SHA_CHARS = 7
 _RUN_ID_PATTERN = re.compile(r"/actions/runs/(\d+)")
+_SHARD_LABEL_PATTERN = re.compile(r", shard (\d+) of (\d+)\)$")
 
 DetailLookup = Callable[[dict[str, Any]], "dict[str, Any] | None"]
 
@@ -38,13 +49,68 @@ def _seconds_between(started: Any, completed: Any) -> float | None:
 
 def failure_detail(name: str, job: Mapping[str, Any] | None) -> dict[str, Any]:
     steps = (job or {}).get("steps") or []
-    failed_steps = [str(s.get("name")) for s in steps if str(s.get("conclusion")).lower() == "failure"]
+    failed = [str(s.get("name")) for s in steps if str(s.get("conclusion")).lower() == "failure"]
+    # why: the summary steps run after every failure and then fail as well, so they name no cause of their own
+    failed_steps = [step for step in failed if step not in _ALWAYS_RUN_SUMMARY_STEP_NAMES] or failed
     return {
         "name": name,
         "failed_steps": failed_steps,
         "duration_seconds": _seconds_between((job or {}).get("startedAt"), (job or {}).get("completedAt")),
         "timing_gate": bool(failed_steps)
         and all(s.startswith(TIMING_GATE_STEP_PREFIX) or s in TIMING_GATE_STEP_NAMES for s in failed_steps),
+    }
+
+
+def _is_shard_of(rollup_name: str, job_name: str) -> bool:
+    prefix = _ROLLUP_SHARD_PREFIXES.get(rollup_name)
+    if prefix is None:
+        return False
+    # why: a job cancelled while it waits for the gate job keeps the unfilled matrix expressions in its name
+    unexpanded = f"{prefix.partition('(')[0]}(${{{{"
+    return job_name.startswith((prefix, unexpanded))
+
+
+def _shards_by_conclusion(rollup_name: str, jobs: Sequence[Mapping[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
+    shards: dict[str, list[Mapping[str, Any]]] = {}
+    for job in jobs:
+        if _is_shard_of(rollup_name, str(job.get("name") or "")):
+            shards.setdefault(str(job.get("conclusion") or "").lower(), []).append(job)
+    return shards
+
+
+def _red_shard_jobs(rollup_name: str, jobs: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    shards = _shards_by_conclusion(rollup_name, jobs)
+    return [
+        job for conclusion in shards if conclusion not in {"", *_UNFAILED_CONCLUSIONS} for job in shards[conclusion]
+    ]
+
+
+def _is_whole_judged_matrix(shards: Mapping[str, Sequence[Mapping[str, Any]]]) -> bool:
+    shard_jobs = [job for same_conclusion in shards.values() for job in same_conclusion]
+    labels = [_SHARD_LABEL_PATTERN.search(str(job.get("name") or "")) for job in shard_jobs]
+    numbered = [(int(label[1]), int(label[2])) for label in labels if label is not None]
+    whole_matrix = [(number, len(shard_jobs)) for number in range(1, len(shard_jobs) + 1)]
+    return shards.keys() <= _JUDGED_CONCLUSIONS and sorted(numbered) == whole_matrix
+
+
+def _job_failure_detail(name: str, jobs: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    rollup = next((job for job in jobs if job.get("name") == name), None)
+    red_shards = _red_shard_jobs(name, jobs)
+    if not red_shards:
+        return failure_detail(name, rollup) if rollup is not None else None
+    shards = _shards_by_conclusion(name, jobs)
+    details = [failure_detail(name, shard) for shard in shards.get("failure") or red_shards]
+    durations = [detail["duration_seconds"] for detail in details if detail["duration_seconds"] is not None]
+    # why: fail safe: an unjudged shard, or a roll-up that broke by itself, needs more than a timing rerun
+    allows_timing_rerun = (
+        _is_whole_judged_matrix(shards)
+        and set(failure_detail(name, rollup)["failed_steps"]) <= _ROLLUP_VERIFICATION_STEP_NAMES
+    )
+    return {
+        "name": name,
+        "failed_steps": list(dict.fromkeys(step for detail in details for step in detail["failed_steps"])),
+        "duration_seconds": max(durations, default=None),
+        "timing_gate": allows_timing_rerun and all(detail["timing_gate"] for detail in details),
     }
 
 
@@ -58,7 +124,7 @@ def gh_detail_lookup(
         if run_id is None:
             return None
         try:
-            proc = run(
+            proc = GitHubRateLimitWait(run)(
                 ["gh", "run", "view", run_id, "--json", "jobs"],
                 cwd=repo_dir,
                 capture_output=True,
@@ -69,14 +135,11 @@ def gh_detail_lookup(
             )
             if proc.returncode != 0:
                 return None
-            for job in json.loads(proc.stdout).get("jobs") or []:
-                if job.get("name") == check.get("name"):
-                    return failure_detail(str(check.get("name")), job)
+            return _job_failure_detail(str(check.get("name")), json.loads(proc.stdout).get("jobs") or [])
         # why: the detail only annotates a failure and never decides one, so every lookup error yields None
         except Exception as exc:
             logger.warning("CI failure detail lookup for run %s failed (%s)", run_id, type(exc).__name__)
             return None
-        return None
 
     return lookup
 
@@ -91,4 +154,4 @@ def describe_failure(detail: Mapping[str, Any]) -> str:
 
 
 def short_sha(sha: str | None) -> str:
-    return str(sha or "")[:SHORT_SHA_CHARS] or "unknown"
+    return (sha or "")[:SHORT_SHA_CHARS] or "unknown"

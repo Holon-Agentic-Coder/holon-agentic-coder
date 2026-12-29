@@ -7,6 +7,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor import cli, local_llm, local_llm_container, local_llm_health, local_llm_json
@@ -34,9 +35,11 @@ def _replace_env(mp: pytest.MonkeyPatch, env: dict[str, str]) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _no_host_pi_config(monkeypatch: pytest.MonkeyPatch) -> None:
+def host_pi_config(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     # why: three tests failed on a host whose real ~/.pi/agent/models.json lists fm, omlx-m5-max and vmlx.
-    monkeypatch.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: None)
+    config = SimpleNamespace(models_json=None)
+    monkeypatch.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: config.models_json)
+    return config
 
 
 THREE_PROVIDERS = {
@@ -58,18 +61,11 @@ THREE_PROVIDERS = {
 REMEDY = "Please set HOLON_AGENT_PROVIDER or HOLON_LOCAL_PROVIDER to select one."
 
 
-def _use_three_providers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: THREE_PROVIDERS)
-
-
 class _LauncherHarness:
     def __init__(self, root: Path) -> None:
-        # why: per-test dirs; a fixed path would be shared by parallel workers
         self.root = root
         self.default_agent_dir = str(root / "holon-pi-agent-test")
         self.generated_agent_dir = str(root / "generated-agent")
-        os.mkdir(self.default_agent_dir)
-        os.mkdir(self.generated_agent_dir)
         self.mkdtemp_dir = self.default_agent_dir
         self.forwarded: dict[str, str] = {}
 
@@ -98,9 +94,6 @@ class _LauncherHarness:
             captured_cmd[:] = list(cmd)
             return docker(cmd, *args, **kwargs)
 
-        def fake_rmtree(path: str, **kwargs: object) -> None:
-            rmtree_calls.append((path, kwargs))
-
         with pytest.MonkeyPatch.context() as mp:
             _replace_env(mp, merged_env)
             mp.setattr(shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else None)
@@ -113,7 +106,7 @@ class _LauncherHarness:
                 lambda *_args, **_kwargs: ([], dict(tr_envs or {})),
             )
             mp.setattr(tempfile, "mkdtemp", lambda *_args, **_kwargs: self.mkdtemp_dir)
-            mp.setattr(shutil, "rmtree", fake_rmtree)
+            mp.setattr(shutil, "rmtree", lambda path, **kwargs: rmtree_calls.append((path, kwargs)))
             code = cli.run_docker_container(
                 "planner",
                 f"holon/agent-{agent_id}",
@@ -129,7 +122,11 @@ class _LauncherHarness:
 
 @pytest.fixture
 def launcher(tmp_path: Path) -> _LauncherHarness:
-    return _LauncherHarness(tmp_path)
+    # why: per-test dirs; a fixed path would be shared by parallel workers
+    harness = _LauncherHarness(tmp_path)
+    os.mkdir(harness.default_agent_dir)
+    os.mkdir(harness.generated_agent_dir)
+    return harness
 
 
 def test_gateway_host_mapping_is_added_to_every_run(launcher: _LauncherHarness) -> None:
@@ -195,14 +192,12 @@ def test_local_provider_forwarded_to_agent_provider(launcher: _LauncherHarness) 
 
 def test_local_provider_defaults_to_local_when_unset(
     launcher: _LauncherHarness,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     env = {
         "HOLON_LOCAL_LLM": "1",
         "HOLON_LOCAL_BASE_URL": "http://localhost:8081/v1",
         "HOLON_LOCAL_MODELS": "qwen3:test",
     }
-    monkeypatch.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: None)
     code, _args, _ = launcher.run(env)
     assert code == 0
     assert launcher.forwarded["HOLON_AGENT_PROVIDER"] == "local"
@@ -210,7 +205,7 @@ def test_local_provider_defaults_to_local_when_unset(
 
 def test_host_models_json_named_provider_aligns_agent_provider(
     launcher: _LauncherHarness,
-    monkeypatch: pytest.MonkeyPatch,
+    host_pi_config: SimpleNamespace,
 ) -> None:
     host_config = {
         "providers": {
@@ -220,7 +215,7 @@ def test_host_models_json_named_provider_aligns_agent_provider(
             }
         }
     }
-    monkeypatch.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: host_config)
+    host_pi_config.models_json = host_config
     code, _args, _ = launcher.run({"HOLON_LOCAL_LLM": "1"})
     assert code == 0
     assert launcher.forwarded["HOLON_AGENT_PROVIDER"] == "vmlx"
@@ -228,7 +223,7 @@ def test_host_models_json_named_provider_aligns_agent_provider(
 
 def test_multiple_local_providers_without_local_or_env_fails(
     launcher: _LauncherHarness,
-    monkeypatch: pytest.MonkeyPatch,
+    host_pi_config: SimpleNamespace,
 ) -> None:
     host_config = {
         "providers": {
@@ -236,7 +231,7 @@ def test_multiple_local_providers_without_local_or_env_fails(
             "ollama": {"baseUrl": "http://localhost:11434/v1", "models": [{"id": "m2"}]},
         }
     }
-    monkeypatch.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: host_config)
+    host_pi_config.models_json = host_config
     launcher.mkdtemp_dir = launcher.generated_agent_dir
     code, _, rmtree_calls = launcher.run({"HOLON_LOCAL_LLM": "1"})
     assert code == 1
@@ -245,7 +240,7 @@ def test_multiple_local_providers_without_local_or_env_fails(
 
 def test_multiple_local_providers_with_local_named_provider_defaults_to_local(
     launcher: _LauncherHarness,
-    monkeypatch: pytest.MonkeyPatch,
+    host_pi_config: SimpleNamespace,
 ) -> None:
     host_config = {
         "providers": {
@@ -253,7 +248,7 @@ def test_multiple_local_providers_with_local_named_provider_defaults_to_local(
             "ollama": {"baseUrl": "http://localhost:11434/v1", "models": [{"id": "m2"}]},
         }
     }
-    monkeypatch.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: host_config)
+    host_pi_config.models_json = host_config
     code, _args, _ = launcher.run({"HOLON_LOCAL_LLM": "1"})
     assert code == 0
     assert launcher.forwarded["HOLON_AGENT_PROVIDER"] == "local"
@@ -261,7 +256,7 @@ def test_multiple_local_providers_with_local_named_provider_defaults_to_local(
 
 def test_multiple_local_providers_with_env_provider_disambiguates(
     launcher: _LauncherHarness,
-    monkeypatch: pytest.MonkeyPatch,
+    host_pi_config: SimpleNamespace,
 ) -> None:
     host_config = {
         "providers": {
@@ -269,7 +264,7 @@ def test_multiple_local_providers_with_env_provider_disambiguates(
             "ollama": {"baseUrl": "http://localhost:11434/v1", "models": [{"id": "m2"}]},
         }
     }
-    monkeypatch.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: host_config)
+    host_pi_config.models_json = host_config
     code, _args, _ = launcher.run({"HOLON_LOCAL_LLM": "1", "HOLON_LOCAL_PROVIDER": "ollama"})
     assert code == 0
     assert launcher.forwarded["HOLON_AGENT_PROVIDER"] == "ollama"
@@ -343,9 +338,7 @@ def test_local_mode_extends_no_proxy_for_local_endpoint(launcher: _LauncherHarne
 
 def test_unsatisfiable_local_mode_fails_loudly_and_cleans_up(
     launcher: _LauncherHarness,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: None)
     launcher.mkdtemp_dir = launcher.generated_agent_dir
     code, _, rmtree_calls = launcher.run({"HOLON_LOCAL_LLM": "1"})
     assert code == 1
@@ -456,12 +449,12 @@ def test_non_list_models_is_a_config_error(models: object) -> None:
 
 def test_run_path_reports_non_list_models_cleanly(
     launcher: _LauncherHarness,
-    monkeypatch: pytest.MonkeyPatch,
+    host_pi_config: SimpleNamespace,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     # why: regression: a TypeError from prepare_agent_dir used to escape run_docker_container
     config = {"providers": {"p": {"baseUrl": "http://localhost:8080/v1", "models": 5}}}
-    monkeypatch.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: config)
+    host_pi_config.models_json = config
     code, args, _ = launcher.run({"HOLON_LOCAL_LLM": "1"})
     captured = capsys.readouterr()
     assert code == 1
@@ -600,9 +593,9 @@ def test_select_local_provider_without_model_keeps_single_or_local_rule(
 
 def test_launch_selects_provider_by_model_without_local_provider_env(
     launcher: _LauncherHarness,
-    monkeypatch: pytest.MonkeyPatch,
+    host_pi_config: SimpleNamespace,
 ) -> None:
-    _use_three_providers(monkeypatch)
+    host_pi_config.models_json = THREE_PROVIDERS
     code, _args, _ = launcher.run({"HOLON_LOCAL_LLM": "1"}, model="qwen3-omlx")
     assert code == 0
     assert launcher.forwarded["HOLON_AGENT_PROVIDER"] == "omlx-m5-max"
@@ -610,9 +603,9 @@ def test_launch_selects_provider_by_model_without_local_provider_env(
 
 def test_launch_keeps_explicit_local_provider_over_model_selection(
     launcher: _LauncherHarness,
-    monkeypatch: pytest.MonkeyPatch,
+    host_pi_config: SimpleNamespace,
 ) -> None:
-    _use_three_providers(monkeypatch)
+    host_pi_config.models_json = THREE_PROVIDERS
     code, _args, _ = launcher.run({"HOLON_LOCAL_LLM": "1", "HOLON_LOCAL_PROVIDER": "vmlx"}, model="qwen3-omlx")
     assert code == 0
     assert launcher.forwarded["HOLON_AGENT_PROVIDER"] == "vmlx"
@@ -620,10 +613,10 @@ def test_launch_keeps_explicit_local_provider_over_model_selection(
 
 def test_launch_with_ambiguous_model_aborts_and_cleans_up(
     launcher: _LauncherHarness,
-    monkeypatch: pytest.MonkeyPatch,
+    host_pi_config: SimpleNamespace,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _use_three_providers(monkeypatch)
+    host_pi_config.models_json = THREE_PROVIDERS
     launcher.mkdtemp_dir = launcher.generated_agent_dir
     code, args, rmtree_calls = launcher.run({"HOLON_LOCAL_LLM": "1"}, model="shared-id")
     assert code == 1
@@ -635,8 +628,9 @@ def test_launch_with_ambiguous_model_aborts_and_cleans_up(
 def test_selected_local_provider_reaches_pi_runner_command(
     launcher: _LauncherHarness,
     monkeypatch: pytest.MonkeyPatch,
+    host_pi_config: SimpleNamespace,
 ) -> None:
-    _use_three_providers(monkeypatch)
+    host_pi_config.models_json = THREE_PROVIDERS
     code, _args, _ = launcher.run({"HOLON_LOCAL_LLM": "1"}, model="qwen3-omlx")
     assert code == 0
     _replace_env(monkeypatch, launcher.forwarded | {"PI_CODING_AGENT_DIR": local_llm.CONTAINER_AGENT_DIR})
@@ -645,9 +639,10 @@ def test_selected_local_provider_reaches_pi_runner_command(
     assert cmd[cmd.index("--provider") + 1] == "omlx-m5-max"
 
 
-def _host_local_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.fixture
+def host_local_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host_pi_config: SimpleNamespace) -> None:
     _replace_env(monkeypatch, {"HOLON_LOCAL_LLM": "1", "HOME": str(tmp_path), "GITHUB_TOKEN": "mock-token"})
-    _use_three_providers(monkeypatch)
+    host_pi_config.models_json = THREE_PROVIDERS
 
 
 def _skipped_probe(agent: str, model: str, **_kwargs: object) -> PreflightResult:
@@ -672,10 +667,8 @@ def _run_doctor_json(
     return code, json.loads(capsys.readouterr().out)
 
 
-def test_doctor_accepts_host_local_model(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _host_local_env(monkeypatch, tmp_path)
+@pytest.mark.usefixtures("host_local_env")
+def test_doctor_accepts_host_local_model(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     code, payload = _run_doctor_json(monkeypatch, capsys, "qwen3-omlx")
     assert payload["model"]["value"] == "qwen3-omlx"
     assert "error" not in payload
@@ -683,19 +676,19 @@ def test_doctor_accepts_host_local_model(
     assert code == 0
 
 
+@pytest.mark.usefixtures("host_local_env")
 def test_doctor_rejects_ambiguous_model_with_remedy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _host_local_env(monkeypatch, tmp_path)
     code, payload = _run_doctor_json(monkeypatch, capsys, "shared-id")
     assert code == 1
     assert REMEDY in payload["error"]
 
 
+@pytest.mark.usefixtures("host_local_env")
 def test_doctor_rejects_unknown_model_with_supported_hint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _host_local_env(monkeypatch, tmp_path)
     code, payload = _run_doctor_json(monkeypatch, capsys, "not-a-model")
     assert code == 1
     assert "Unrecognised model 'not-a-model'" in payload["error"]
@@ -712,16 +705,16 @@ def _resolution_outcome(resolve: Callable[[], str]) -> str:
 
 
 @pytest.mark.parametrize("model", ["qwen3-omlx", "shared-id", "missing-id", "not-a-model", "claude-opus-5-5"])
-def test_doctor_and_flow_resolution_agree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str) -> None:
-    _host_local_env(monkeypatch, tmp_path)
+@pytest.mark.usefixtures("host_local_env")
+def test_doctor_and_flow_resolution_agree(model: str) -> None:
     doctor_outcome = _resolution_outcome(lambda: resolve_model("pi-agent", model, log=False, validate=True).value)
     flow_outcome = _resolution_outcome(lambda: resolve_runner_and_model("pi-agent", model)[1].value)
     assert doctor_outcome == flow_outcome
     assert (doctor_outcome == "qwen3-omlx") == (model == "qwen3-omlx")
 
 
-def test_hosted_runner_validation_unchanged_under_local_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _host_local_env(monkeypatch, tmp_path)
+@pytest.mark.usefixtures("host_local_env")
+def test_hosted_runner_validation_unchanged_under_local_mode() -> None:
     with pytest.raises(MissingModelError, match="Unrecognised model 'qwen3-omlx'"):
         resolve_model("claude", "qwen3-omlx", log=False, validate=True)
     assert resolve_model("claude", "qwen3-omlx", log=False).value == "qwen3-omlx"
@@ -744,14 +737,13 @@ def _launch_check_args(repo: Path, model: str) -> argparse.Namespace:
 
 
 @pytest.mark.parametrize(("model", "expected_code"), [("shared-id", 1), ("qwen3-omlx", 0)])
+@pytest.mark.usefixtures("host_local_env")
 def test_launch_check_reports_ambiguous_local_provider(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     model: str,
     expected_code: int,
 ) -> None:
-    _host_local_env(monkeypatch, tmp_path)
     code = launch_check.run(_launch_check_args(tmp_path, model))
     errors = json.loads(capsys.readouterr().out)["errors"]
     assert code == expected_code

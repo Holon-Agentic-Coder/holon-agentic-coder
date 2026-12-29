@@ -65,14 +65,6 @@ class _SequencedDecisions:
         return self.decisions[len(self.calls) - 1]
 
 
-class _SleepRecord:
-    def __init__(self) -> None:
-        self.calls: list[float] = []
-
-    def __call__(self, seconds: float) -> None:
-        self.calls.append(seconds)
-
-
 class _UnreadableArgs:
     def __getattr__(self, name: str) -> Any:
         raise AssertionError(f"args.{name} was read on a resume")
@@ -195,28 +187,28 @@ def test_flow_run_checks_admission_before_stage_one(tmp_path: Path, monkeypatch:
 
 def test_overlap_waits_by_default_until_the_holder_merges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sequence = _sequence_decisions(monkeypatch, _REFUSED, _REFUSED, _ADMITTED)
-    sleep = _SleepRecord()
+    waits: list[float] = []
     args = _args(tmp_path, no_wait_on_overlap=False)
-    assert launch_admission.refuse_overlapping_launch(args, None, sleep=sleep) is None
-    assert sleep.calls == [60, 60]
+    assert launch_admission.refuse_overlapping_launch(args, None, sleep=waits.append) is None
+    assert waits == [60, 60]
     assert len(sequence.calls) == 3
     assert len({id(context) for context in sequence.calls}) == 3
 
 
 def test_poll_interval_comes_from_the_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _sequence_decisions(monkeypatch, _REFUSED, _ADMITTED)
-    sleep = _SleepRecord()
+    waits: list[float] = []
     args = _args(tmp_path, no_wait_on_overlap=False, overlap_poll_seconds=5)
-    launch_admission.refuse_overlapping_launch(args, None, sleep=sleep)
-    assert sleep.calls == [5]
+    launch_admission.refuse_overlapping_launch(args, None, sleep=waits.append)
+    assert waits == [5]
 
 
 def test_no_wait_option_refuses_at_once_naming_each_blocker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sequence = _sequence_decisions(monkeypatch, _REFUSED, _ADMITTED)
-    sleep = _SleepRecord()
+    waits: list[float] = []
     with pytest.raises(CliRefusal) as refused:
-        launch_admission.refuse_overlapping_launch(_args(tmp_path, no_wait_on_overlap=True), None, sleep=sleep)
-    assert sleep.calls == []
+        launch_admission.refuse_overlapping_launch(_args(tmp_path, no_wait_on_overlap=True), None, sleep=waits.append)
+    assert waits == []
     assert len(sequence.calls) == 1
     assert _FIRST_LABEL in refused.value.message
     assert _SECOND_LABEL in refused.value.message
@@ -226,7 +218,9 @@ def test_the_wait_notice_names_each_blocker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _sequence_decisions(monkeypatch, _REFUSED, _ADMITTED)
-    launch_admission.refuse_overlapping_launch(_args(tmp_path, no_wait_on_overlap=False), None, sleep=_SleepRecord())
+    launch_admission.refuse_overlapping_launch(
+        _args(tmp_path, no_wait_on_overlap=False), None, sleep=lambda _seconds: None
+    )
     notice = capsys.readouterr().err
     assert _FIRST_LABEL in notice
     assert _SECOND_LABEL in notice
@@ -241,11 +235,11 @@ def test_allow_overlap_admits_without_waiting(tmp_path: Path, monkeypatch: pytes
         return _ADMITTED if context.allow_overlap else _REFUSED
 
     monkeypatch.setattr(launch_admission, "decide_admission", admit_only_an_override)
-    sleep = _SleepRecord()
+    waits: list[float] = []
     args = _args(tmp_path, no_wait_on_overlap=False, allow_overlap=True)
-    assert launch_admission.refuse_overlapping_launch(args, None, sleep=sleep) is None
+    assert launch_admission.refuse_overlapping_launch(args, None, sleep=waits.append) is None
     assert len(calls) == 1
-    assert sleep.calls == []
+    assert waits == []
 
 
 def test_flow_run_decides_admission_before_the_runner_image_and_preflight(

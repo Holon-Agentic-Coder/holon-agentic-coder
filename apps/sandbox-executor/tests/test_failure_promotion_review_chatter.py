@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -35,17 +36,19 @@ class _Workspace:
         self.db = ActionIndexDatabase(db_path=str(tmp_path / "action_index.db"))
         self.kb_dir = tmp_path / "holon-knowledge" / "kb"
         self.wb_dir = tmp_path / "holon-knowledge" / "wisdom"
+        self.promote = partial(
+            promote_pending_candidates,
+            index_db=self.db,
+            kb_dir=str(self.kb_dir),
+            wb_dir=str(self.wb_dir),
+            min_trials=2,
+        )
 
     def append_rows(self, rows: list[dict[str, Any]]) -> None:
         with open(self.ledger, "a", encoding="utf-8") as f:
             for row in rows:
                 f.write(json.dumps(row) + "\n")
         self.db.sync_ledger(str(self.ledger))
-
-    def promote(self, dry_run: bool = False) -> list[dict[str, Any]]:
-        return promote_pending_candidates(
-            index_db=self.db, kb_dir=str(self.kb_dir), wb_dir=str(self.wb_dir), min_trials=2, dry_run=dry_run
-        )
 
     def failure_file(self) -> Path:
         return self.kb_dir / "failure_modes" / f"{KB_FAILURE_ID}.json"

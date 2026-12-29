@@ -10,7 +10,7 @@ from sandbox_executor.review_convergence import (
     ci_unchanged_halted,
     next_ci_unchanged_streak,
 )
-from sandbox_executor.review_ensemble import _any_reviewer_objects
+from sandbox_executor.review_ensemble_support import _has_reviewer_objection
 from sandbox_executor.review_report_data import collect_review_data
 
 _STREAK_ATTRIBUTE = "_ci_unchanged_streak"
@@ -19,7 +19,7 @@ _STREAK_ATTRIBUTE = "_ci_unchanged_streak"
 def _approved_without_findings(state: loop_state._ReviewLoopState) -> bool:
     return (
         bool(state.reviewers)
-        and not _any_reviewer_objects(state.reviewers)
+        and not _has_reviewer_objection(state.reviewers)
         and not collect_review_data(state.reviewers).findings
     )
 

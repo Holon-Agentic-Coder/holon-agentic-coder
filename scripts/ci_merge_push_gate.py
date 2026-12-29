@@ -27,8 +27,10 @@ from scripts.ci_bookkeeping_chain import (
     find_merge_chain,
     find_real_success_for_merge_chain,
     match_job,
+    match_rollup_job,
     verify_bookkeeping_chain,
 )
+from scripts.ci_bookkeeping_gate_job import required_shard_labels
 from scripts.ci_merge_push_imports import related_pair
 from scripts.ci_merge_push_relations import (
     filter_related_paths,
@@ -123,10 +125,6 @@ def conflict_path(trees: MergeTrees) -> str | None:
     return None
 
 
-def changed_paths(old: Mapping[str, object], new: Mapping[str, object]) -> list[str]:
-    return sorted(path for path in set(old) | set(new) if old.get(path) != new.get(path))
-
-
 def overlap(pr_paths: Iterable[str], base_paths: Iterable[str]) -> str | None:
     pr_set, base_set = set(pr_paths), set(base_paths)
     shared = sorted(pr_set & base_set)
@@ -177,8 +175,10 @@ def _tree_rules(trees: MergeTrees, is_bookkeeping_path: Callable[[str], bool], c
         return Decision(False, RULE_CONFLICT_RESOLUTION, conflict)
     # why: every flow pull request adds bookkeeping siblings in the same directories, which cannot change a test result.
     # why: the conflict rule and the hygiene job still check bookkeeping paths.
-    pr_paths = [path for path in changed_paths(trees.base, trees.previous) if not is_bookkeeping_path(path)]
-    base_paths = [path for path in changed_paths(trees.base, trees.merged_in) if not is_bookkeeping_path(path)]
+    pr_paths, base_paths = (
+        sorted({path for path, _ in trees.base.items() ^ side.items() if not is_bookkeeping_path(path)})
+        for side in (trees.previous, trees.merged_in)
+    )
     shared = overlap(pr_paths, base_paths)
     if shared is not None:
         return Decision(False, RULE_OVERLAPPING_CHANGE, shared)
@@ -223,23 +223,53 @@ def _previous_head_check(
     return chain.real_sha
 
 
+def _required_base_jobs(context: GateContext, run_jobs: list[dict[str, object]]) -> list[dict[str, object]]:
+    labels = required_shard_labels(context.job_name, context.os_name)
+    matched = [
+        match_job(run_jobs, context.job_name, label) for label in ((context.os_name,) if labels is None else labels)
+    ]
+    resolved = [entry for entry in matched if entry is not None]
+    return resolved if len(resolved) == len(matched) else []
+
+
+def _base_rollup_check(context: GateContext, run_jobs: list[dict[str, object]], where: str) -> Decision | None:
+    if required_shard_labels(context.job_name, context.os_name) is None:
+        return None
+    rollup = match_rollup_job(run_jobs, context.job_name)
+    if rollup is None:
+        return Decision(False, RULE_BASE_RUN_MISSING, f"no single roll-up job in {where}")
+    if rollup.get("status") != "completed":
+        return Decision(False, RULE_BASE_RUN_NOT_FINISHED, f"{rollup.get('status') or 'unknown'} roll-up in {where}")
+    if rollup.get("conclusion") != "success":
+        outcome = rollup.get("conclusion") or "unknown"
+        return Decision(False, RULE_BASE_RUN_NOT_SUCCESSFUL, f"{outcome} roll-up in {where}")
+    return None
+
+
+def _base_jobs_check(required: list[dict[str, object]], where: str) -> Decision | None:
+    unfinished = next((job for job in required if job.get("status") != "completed"), None)
+    if unfinished is not None:
+        return Decision(False, RULE_BASE_RUN_NOT_FINISHED, f"{unfinished.get('status') or 'unknown'} in {where}")
+    failed = next((job for job in required if classify_job(job) == NOT_SUCCESSFUL), None)
+    if failed is not None:
+        return Decision(False, RULE_BASE_RUN_NOT_SUCCESSFUL, f"{failed.get('conclusion') or 'unknown'} in {where}")
+    kind = next((kind for kind in map(classify_job, required) if kind != REAL_SUCCESS), None)
+    if kind is not None:
+        return Decision(False, RULE_BASE_RUN_UNVERIFIED, f"{kind}, no successful '{FULL_RUN_STEP}' in {where}")
+    return None
+
+
 def _base_run_check(context: GateContext, client: GateClient, sha: str) -> Decision | None:
     runs = list_push_runs(client, context.workflow_file, context.base_ref, sha)[:MAX_BASE_RUNS]
-    jobs = (
-        (run.run_number, match_job(list_jobs(client, run.run_id), context.job_name, context.os_name)) for run in runs
-    )
-    found = next(((number, job) for number, job in jobs if job is not None), None)
+    listed = ((run.run_number, list_jobs(client, run.run_id)) for run in runs)
+    found = next((entry for entry in listed if match_job(entry[1], context.job_name, context.os_name)), None)
     if found is None:
         return Decision(False, RULE_BASE_RUN_MISSING, f"no single matching job on {sha[:12]}")
     where = f"run {found[0]} on {sha[:12]}"
-    if found[1].get("status") != "completed":
-        return Decision(False, RULE_BASE_RUN_NOT_FINISHED, f"{found[1].get('status') or 'unknown'} in {where}")
-    kind = classify_job(found[1])
-    if kind == NOT_SUCCESSFUL:
-        return Decision(False, RULE_BASE_RUN_NOT_SUCCESSFUL, f"{found[1].get('conclusion') or 'unknown'} in {where}")
-    if kind != REAL_SUCCESS:
-        return Decision(False, RULE_BASE_RUN_UNVERIFIED, f"{kind}, no successful '{FULL_RUN_STEP}' in {where}")
-    return None
+    required = _required_base_jobs(context, found[1])
+    if not required:
+        return Decision(False, RULE_BASE_RUN_MISSING, f"missing shard job in {where}")
+    return _base_jobs_check(required, where) or _base_rollup_check(context, found[1], where)
 
 
 def _trees(client: GateClient, head: CommitRef) -> MergeTrees | Decision:
@@ -270,7 +300,7 @@ def _evidence(context: GateContext, client: GateClient, found: MergeChain, rules
     blocked = _tree_rules(trees, rules.is_bookkeeping_path, client)
     if blocked is not None:
         return blocked
-    count = len(changed_paths(trees.base, trees.merged_in))
+    count = len({path for path, _ in trees.base.items() ^ trees.merged_in.items()})
     proof = f"real successes on {previous[:12]} and {merged_in[:12]}"
     return Decision(True, RULE_CLEAN_MAIN_MERGE, f"{count} base-side paths merged from {merged_in[:12]}; {proof}")
 

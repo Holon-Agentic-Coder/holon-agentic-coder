@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 from sandbox_executor.entrypoint import review_loop
 
-from tests.review_fakes import install_fake_reviewers
 from tests.test_review_loop import (
     _DESTRUCTIVE_GIT_VERBS,
     PR_HEAD_SHA,
@@ -15,11 +14,8 @@ from tests.test_review_loop import (
     _run_entrypoint,
 )
 
-
 # why: mirrors the sandbox setup in tests/test_review_loop.py so both suites exercise the same entry conditions
-@pytest.fixture(autouse=True)
-def _sandboxed_clean_reviewers(monkeypatch):
-    install_fake_reviewers(monkeypatch)
+pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
 
 
 def test_mounted_head_detached_away_from_the_branch_tip_is_refused_for_a_branch_target(tmp_path, capsys):

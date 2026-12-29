@@ -9,14 +9,15 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.budgets import StageTimer
 from sandbox_executor.cli.commands import flow as flow_cmd
+from sandbox_executor.cli.commands._flow_pr_state import pr_merge_or_queued_state
 from sandbox_executor.cli.commands._flow_resume import apply_run_switches
 from sandbox_executor.cli.commands._flow_resume_guard import (
     PrMergeStopped,
     PrMergeStopResult,
     PrWatchHooks,
     choose_resume_stage,
-    pr_merge_or_queued_state,
     seed_last_reviewed_head,
     watch_pr_while_running,
 )
@@ -24,6 +25,9 @@ from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStat
 from sandbox_executor.flow.review.approval_coverage import SAME_FINGERPRINT, ApprovalCoverage
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.delta_review import decide_review_mode
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait, rate_limit_wait_bound, scope_wait_bound_seconds
+
+from tests.test_github_rate_limit_wait import WallClock, quota_headers
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -135,18 +139,20 @@ def test_changed_fingerprint_keeps_review_stage(tmp_path: Path) -> None:
 def test_choose_resume_stage_fails_open_and_ignores_fresh_or_dry_run() -> None:
     context = FlowContext(intent_data={"slug": "x"}, execution_branch="feature")
 
-    def _covered(_ctx: Any, _repo: str, _head: str) -> ApprovalCoverage:
-        return ApprovalCoverage(True, SAME_FINGERPRINT, "pf2:abc")
+    covered = ApprovalCoverage(True, SAME_FINGERPRINT, "pf2:abc")
 
     def _boom(*_args: Any) -> Any:
         raise RuntimeError("boom")
 
     for overrides in ({"checkpoint": None}, {"dry_run": True}):
         assert choose_resume_stage(
-            _resume_args(**overrides), context, head_reader=lambda _r, _b: "abc1234", coverage_fn=_covered
+            _resume_args(**overrides), context, head_reader=lambda _r, _b: "abc1234", coverage_fn=lambda *_args: covered
         ) == (FlowStage.REVIEW.value, None)
     args = _resume_args()
-    assert choose_resume_stage(args, context, head_reader=_boom, coverage_fn=_covered) == (FlowStage.REVIEW.value, None)
+    assert choose_resume_stage(args, context, head_reader=_boom, coverage_fn=lambda *_args: covered) == (
+        FlowStage.REVIEW.value,
+        None,
+    )
     assert choose_resume_stage(args, context, head_reader=lambda _r, _b: "abc1234", coverage_fn=_boom) == (
         FlowStage.REVIEW.value,
         None,
@@ -347,3 +353,75 @@ def test_seed_last_reviewed_head_consensus_unapproved_and_last_critical_preserve
     assert seed_last_reviewed_head(critical_ctx) == base_head
     assert critical_ctx.review_state["delta"]["last_critical"] is True
     assert critical_ctx.review_state["delta"]["scoped_chain"] == 0
+
+
+def test_watcher_inherits_the_wait_bound_and_returns_a_refusal_once_stopped(tmp_path: Path) -> None:
+    clock = WallClock()
+    stage_timer = StageTimer("plan", 7200.0, clock=clock.now)
+    watcher_stop: list[threading.Event] = []
+    published, read_done = threading.Event(), threading.Event()
+    seen: list[tuple[float | None, int]] = []
+    gh_calls: list[list[str]] = []
+
+    def refusing_gh(argv: list[str], **_options: Any) -> Any:
+        gh_calls.append(argv)
+        watcher_stop[0].set()
+        return quota_headers(0)
+
+    def state_reader(_repo_dir: str, _branch: str) -> str | None:
+        if threading.current_thread().name.startswith("holon-pr-watch-"):
+            published.wait(timeout=5)
+            result = GitHubRateLimitWait(refusing_gh, clock.rate_limit_clock)(["gh", "pr", "view"])
+            seen.append((scope_wait_bound_seconds(), result.returncode))
+            read_done.set()
+        return None
+
+    hooks = PrWatchHooks(state_reader=state_reader)
+    with (
+        rate_limit_wait_bound(lambda: 900.0, credit_timer=stage_timer),
+        watch_pr_while_running(str(tmp_path), "feature-rl", poll_seconds=0.0, hooks=hooks) as stop_event,
+    ):
+        watcher_stop.append(stop_event)
+        published.set()
+        assert read_done.wait(timeout=5)
+
+    assert seen == [(900.0, 1)]
+    assert len(gh_calls) == 1
+    assert clock.slept == []
+    assert stage_timer.rate_limit_wait_seconds == 0.0
+
+
+def test_choose_resume_stage_keeps_review_and_sends_calibrate_back_without_covering_record(tmp_path: Path) -> None:
+    repo, approved_head = _init_feature_repo(tmp_path)
+    fingerprint = approval_fingerprint_of(str(repo), approved_head, "main")
+    context = _approved_context(repo, approved_head, fingerprint)
+    context.intent_data["work_item"] = 42
+
+    review_args = _resume_args(from_stage=FlowStage.REVIEW.value)
+    stage, reason = choose_resume_stage(
+        review_args,
+        context,
+        head_reader=lambda _r, _b: approved_head,
+        acceptance_covered_fn=lambda _c, _r, _h: False,
+    )
+    assert stage == FlowStage.REVIEW.value and review_args.from_stage == FlowStage.REVIEW.value
+    assert reason is not None and "no covering acceptance record" in reason
+
+    calibrate_args = _resume_args(from_stage=FlowStage.CALIBRATE.value)
+    stage, reason = choose_resume_stage(
+        calibrate_args,
+        context,
+        head_reader=lambda _r, _b: approved_head,
+        acceptance_covered_fn=lambda _c, _r, _h: False,
+    )
+    assert stage == FlowStage.REVIEW.value and calibrate_args.from_stage == FlowStage.REVIEW.value
+    assert reason is not None and "no covering acceptance record" in reason
+
+    covered_args = _resume_args(from_stage=FlowStage.CALIBRATE.value)
+    stage, reason = choose_resume_stage(
+        covered_args,
+        context,
+        head_reader=lambda _r, _b: approved_head,
+        acceptance_covered_fn=lambda _c, _r, _h: True,
+    )
+    assert stage == FlowStage.CALIBRATE.value and reason is None

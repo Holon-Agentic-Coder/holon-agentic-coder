@@ -25,6 +25,7 @@ class PreflightStatus(enum.StrEnum):
     QUOTA_EXHAUSTED = "quota_exhausted"
     NOT_LOGGED_IN = "not_logged_in"
     EXPIRED_KEY = "expired_key"
+    IMAGE_MISSING = "image_missing"
     UNKNOWN = "unknown"
 
 

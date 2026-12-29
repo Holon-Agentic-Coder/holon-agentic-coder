@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import os
 import socket
 from pathlib import Path
@@ -34,8 +35,7 @@ def hosted_runtime_and_demo_slug(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(flow_command, "_extract_flow_slug", lambda *_args: "demo")
 
 
-def _succeeded_plan() -> StageResult:
-    return StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
+_succeeded_plan = functools.partial(StageResult, stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
 
 
 def _seed_live_hosted_lease(lease_dir: Path, slot_id: str) -> None:

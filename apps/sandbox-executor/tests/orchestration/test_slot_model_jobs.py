@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from sandbox_executor.orchestration.slot_model_jobs import (
     DEFAULT_JOB_TIMEOUT_SECONDS,
@@ -10,7 +12,7 @@ from sandbox_executor.orchestration.slot_model_jobs import (
     ModelJob,
     ModelJobDispatcher,
 )
-from sandbox_executor.orchestration.slot_table import SlotRow
+from tests.orchestration.slot_rigs import SLOT_A
 
 
 class _RecordingQueue:
@@ -36,49 +38,47 @@ class _TimingOutQueue(_RecordingQueue):
         return None
 
 
-def _row(slot_id: str = "slot-a", agent: str = "claude", model: str = "opus") -> SlotRow:
-    return SlotRow(slot_id, agent, model, "local", (), True)
-
-
 def test_job_carries_the_slot_rows_own_slot_agent_and_model_with_card_and_payload() -> None:
     queue = _RecordingQueue()
-    ModelJobDispatcher(queue).dispatch(_row("slot-b", "codex", "gpt"), JOB_DRAFT_INTENT, "card-7", {"k": "v"})
+    ModelJobDispatcher(queue).dispatch(
+        replace(SLOT_A, slot_id="slot-b", agent="codex", model="gpt"), JOB_DRAFT_INTENT, "card-7", {"k": "v"}
+    )
     assert queue.submitted == [ModelJob(JOB_DRAFT_INTENT, "card-7", "slot-b", "codex", "gpt", {"k": "v"})]
 
 
 def test_submit_is_called_once_then_wait_once_with_the_job_id_and_dispatcher_timeout() -> None:
     queue = _RecordingQueue()
-    ModelJobDispatcher(queue, timeout_seconds=12.5).dispatch(_row(), JOB_DRAFT_INTENT, "card-1")
+    ModelJobDispatcher(queue, timeout_seconds=12.5).dispatch(SLOT_A, JOB_DRAFT_INTENT, "card-1")
     assert queue.calls == [("submit", queue.submitted[0]), ("wait", ("job-1", 12.5))]
 
 
 def test_wait_result_is_returned_unchanged() -> None:
     expected = JobResult(ok=True, detail="done", written_paths=("intents/x.md",))
-    result = ModelJobDispatcher(_RecordingQueue(expected)).dispatch(_row(), JOB_DRAFT_INTENT, "card-1")
+    result = ModelJobDispatcher(_RecordingQueue(expected)).dispatch(SLOT_A, JOB_DRAFT_INTENT, "card-1")
     assert result is expected
 
 
 def test_wait_returning_none_gives_a_timed_out_failure() -> None:
-    result = ModelJobDispatcher(_TimingOutQueue()).dispatch(_row(), JOB_DRAFT_INTENT, "card-1")
+    result = ModelJobDispatcher(_TimingOutQueue()).dispatch(SLOT_A, JOB_DRAFT_INTENT, "card-1")
     assert result == JobResult(False, REASON_TIMED_OUT)
 
 
 def test_unknown_kind_raises_value_error_naming_it_and_submits_nothing() -> None:
     queue = _RecordingQueue()
     with pytest.raises(ValueError, match="bogus"):
-        ModelJobDispatcher(queue).dispatch(_row(), "bogus", "card-1")
+        ModelJobDispatcher(queue).dispatch(SLOT_A, "bogus", "card-1")
     assert queue.calls == []
 
 
 @pytest.mark.parametrize("kind", JOB_KINDS)
 def test_each_job_kind_is_accepted(kind: str) -> None:
     queue = _RecordingQueue()
-    assert ModelJobDispatcher(queue).dispatch(_row(), kind, "card-1").ok
+    assert ModelJobDispatcher(queue).dispatch(SLOT_A, kind, "card-1").ok
     assert [job.kind for job in queue.submitted] == [kind]
 
 
 def test_default_timeout_is_the_module_default() -> None:
     queue = _RecordingQueue()
-    ModelJobDispatcher(queue).dispatch(_row(), JOB_DRAFT_INTENT, "card-1")
+    ModelJobDispatcher(queue).dispatch(SLOT_A, JOB_DRAFT_INTENT, "card-1")
     assert queue.calls[-1] == ("wait", ("job-1", DEFAULT_JOB_TIMEOUT_SECONDS))
     assert DEFAULT_JOB_TIMEOUT_SECONDS == 1800.0

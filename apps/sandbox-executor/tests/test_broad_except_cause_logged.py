@@ -41,6 +41,7 @@ VISIBLE_CALL_MARKERS = ("log", "warn", "print", "report", "error", "write", "deb
 SENTINEL = "SENTINEL-CREDENTIAL-SHOULD-NEVER-BE-LOGGED"
 BRANCH = "I-1-x/P-1-A/E-1-A/_"
 HEAD_SHA = "b" * 40
+MODEL = "claude-haiku-4-5"
 ENSEMBLE_ERROR_PREFIX = "The reviewer ensemble could not run"
 
 NESTED_HANDLER_SOURCE = (
@@ -142,17 +143,11 @@ def test_detector_passes_a_raising_logging_or_narrow_handler(source: str) -> Non
     assert unlogged_cause_line_numbers(source) == []
 
 
-def _flow_context(repo_dir: Path) -> FlowContext:
-    return FlowContext(
-        repo_dir=str(repo_dir), execution_branch=BRANCH, agent="claude-haiku-4-5", model="claude-haiku-4-5"
-    )
-
-
 class _RaisingGhForge:
     def gh(self, argv: list[str], repo_dir: str) -> Any:
         raise RuntimeError(f"gh exploded with {SENTINEL}")
 
-    def post_review(self, target: str, flag: str, body: str) -> Any:
+    def gh_result(self, args: list[str]) -> Any:
         raise RuntimeError(f"gh review exploded with {SENTINEL}")
 
 
@@ -195,7 +190,12 @@ def test_merged_head_gate_logs_the_probe_class_and_keeps_the_unknown_record(
     seams = MergedHeadSeams(
         policy=CiWaitPolicy(60.0, clock=lambda: 0.0, sleep=lambda seconds: None), probe=_raising_head_probe
     )
-    record = gate_merged_head_ci(_flow_context(tmp_path), str(tmp_path), HEAD_SHA, seams)
+    record = gate_merged_head_ci(
+        FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent=MODEL, model=MODEL),
+        str(tmp_path),
+        HEAD_SHA,
+        seams,
+    )
     assert record["state"] == "unknown"
     assert record["head_sha"] == HEAD_SHA
     assert record["runs"] == []
@@ -207,7 +207,12 @@ def test_ensemble_run_logs_the_dispatch_class_and_keeps_the_error_string(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.WARNING, logger="sandbox_executor.flow.review.ensemble")
-    results, error = _dispatch_ensemble(_flow_context(tmp_path), None, _raising_ensemble, 3)
+    results, error = _dispatch_ensemble(
+        FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent=MODEL, model=MODEL),
+        None,
+        _raising_ensemble,
+        3,
+    )
     assert results == []
     assert error is not None and error.startswith(ENSEMBLE_ERROR_PREFIX)
     _assert_class_only_warning(caplog, "sandbox_executor.flow.review.ensemble", "RuntimeError")
@@ -218,7 +223,13 @@ def test_final_head_probe_lookup_logs_the_class_and_keeps_the_lookup_failure(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.WARNING, logger="sandbox_executor.flow.github.ci_final_head")
-    check = _FinalHeadCheck(_flow_context(tmp_path), str(tmp_path), BRANCH, FinalHeadSeams(), _RaisingGhForge())
+    check = _FinalHeadCheck(
+        FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent=MODEL, model=MODEL),
+        str(tmp_path),
+        BRANCH,
+        FinalHeadSeams(),
+        _RaisingGhForge(),
+    )
     status = _commit_probe(check, HEAD_SHA)()
     assert status["source"] == "unregistered"
     assert status["unknown_reason"]
@@ -231,7 +242,9 @@ def test_conflict_resolver_dispatch_logs_the_class_and_keeps_the_failure_reason(
 ) -> None:
     caplog.set_level(logging.WARNING, logger="sandbox_executor.flow.conflict_resolver_role")
     monkeypatch.setattr(conflict_resolver_role, "_dispatch_role", _raising_role_dispatch)
-    verdict = _ConflictCodeResolver(_flow_context(tmp_path))._dispatch(_resolver_attempt(tmp_path))
+    verdict = _ConflictCodeResolver(
+        FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent=MODEL, model=MODEL)
+    )._dispatch(_resolver_attempt(tmp_path))
     assert verdict["verdict"] == "agent_failed"
     assert verdict["reason"].startswith("dispatch failed: ")
     _assert_class_only_warning(caplog, "sandbox_executor.flow.conflict_resolver_role", "RuntimeError")
@@ -264,20 +277,16 @@ def test_calibrate_retry_logs_the_class_and_still_returns_the_second_attempt(
     assert SENTINEL not in caplog.text
 
 
-def _raising_review_post_call() -> _GhCall:
-    return _GhCall(_RaisingGhForge(), "12", "report")
-
-
 @pytest.mark.parametrize(
     ("exercise", "expected_message", "expected_self_approval_fallback"),
     [
         (
-            lambda: _submit_review(_raising_review_post_call(), "--approve"),
+            lambda: _submit_review(_GhCall(_RaisingGhForge(), "12", "report"), "--approve"),
             "review submission failed (RuntimeError)",
             False,
         ),
         (
-            lambda: _submit_self_approval_fallback(_raising_review_post_call()),
+            lambda: _submit_self_approval_fallback(_GhCall(_RaisingGhForge(), "12", "report")),
             "self-approval fallback review failed (RuntimeError)",
             True,
         ),

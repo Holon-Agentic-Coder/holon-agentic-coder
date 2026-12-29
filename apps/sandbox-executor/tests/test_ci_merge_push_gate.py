@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci_bookkeeping_api import GateClient, GateContext, context_from, load_event
+from scripts.ci_bookkeeping_api import GateContext, context_from, load_event
 from scripts.ci_bookkeeping_chain import CHAIN_RULES, Decision
 from scripts.ci_bookkeeping_gate import RUN_RULES, SKIP_RULES, main, safe_decide
 from scripts.ci_main_push_gate import MAIN_PUSH_RUN_RULES, MAIN_PUSH_SKIP_RULES
@@ -20,7 +20,6 @@ from scripts.ci_merge_push_gate import (
     MERGE_PUSH_RUN_RULES,
     MERGE_PUSH_SKIP_RULES,
     MergeTrees,
-    changed_paths,
     config_coupling,
     conflict_path,
     expected_entry,
@@ -38,6 +37,8 @@ from tests.ci_bookkeeping_fakes import (
     BASE_HEAD_SHA,
     BASE_PUSH_RUN,
     BRANCH,
+    FULL_RUN_DONE,
+    FULL_RUN_SKIPPED,
     MERGE_BASE_SHA,
     NEW_HEAD_SHA,
     PREVIOUS_HEAD_SHA,
@@ -47,15 +48,11 @@ from tests.ci_bookkeeping_fakes import (
     TREE_IDS,
     WORKFLOW,
     FakeGitHub,
-    blob_id,
-    cancelled_job,
+    blobs_by_sha,
     comparison,
-    gate_skipped_job,
     job,
-    legacy_success_job,
     merge_base_answer,
     merge_scene,
-    real_success_job,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -138,14 +135,6 @@ def context(**overrides: object) -> GateContext:
     return replace(base, **overrides)
 
 
-def gate(fake: FakeGitHub, gate_context: GateContext | None = None) -> Decision:
-    return safe_decide(gate_context or context(), GateClient(REPO, TOKEN, fake))
-
-
-def http_error(code: int) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError("https://api.github.com/x", code, "error", Message(), None)
-
-
 def skip_detail(count: int = 4) -> str:
     return (
         f"{count} base-side paths merged from {BASE_HEAD_SHA[:12]}; "
@@ -157,7 +146,7 @@ def skip_detail(count: int = 4) -> str:
 def test_clean_two_parent_main_merge_with_real_successes_skips(too_large: bool) -> None:
     fake = scene(too_large=too_large)
 
-    assert gate(fake) == Decision(True, "merge-push-clean-main-merge", skip_detail())
+    assert safe_decide(context(), fake.client) == Decision(True, "merge-push-clean-main-merge", skip_detail())
     assert len(fake.urls) <= 15
     assert len(fake.calls("git/blobs/")) == 2
 
@@ -167,16 +156,16 @@ def test_bookkeeping_files_in_the_same_directories_on_both_sides_still_skip() ->
         pr={**PR_CHANGES, "plans/I-1-intent/P-2.md": "x\n"}, base={**BASE_CHANGES, "plans/I-1-intent/P-3.md": "y\n"}
     )
 
-    assert gate(fake).rule == "merge-push-clean-main-merge"
+    assert safe_decide(context(), fake.client).rule == "merge-push-clean-main-merge"
 
 
 def test_older_real_success_over_bookkeeping_pushes_skips() -> None:
     fake = scene()
-    fake.jobs[PREVIOUS_RUN_ID] = [gate_skipped_job()]
-    fake.add_run(48, OLDER_SHA, real_success_job())
+    fake.jobs[PREVIOUS_RUN_ID] = [job(marker=FULL_RUN_SKIPPED)]
+    fake.add_run(48, OLDER_SHA, job(marker=FULL_RUN_DONE))
     fake.compares[(OLDER_SHA, PREVIOUS_HEAD_SHA)] = comparison("plans/x.md")
 
-    assert gate(fake).rule == "merge-push-clean-main-merge"
+    assert safe_decide(context(), fake.client).rule == "merge-push-clean-main-merge"
 
 
 @pytest.mark.parametrize(
@@ -189,7 +178,7 @@ def test_older_real_success_over_bookkeeping_pushes_skips() -> None:
     ],
 )
 def test_merge_result_that_is_not_the_three_way_merge_runs(merged: dict[str, str | None]) -> None:
-    decision = gate(scene(merged=merged))
+    decision = safe_decide(context(), scene(merged=merged).client)
 
     assert decision == Decision(False, "merge-push-conflict-resolution", next(iter(merged)))
 
@@ -197,25 +186,25 @@ def test_merge_result_that_is_not_the_three_way_merge_runs(merged: dict[str, str
 def test_path_changed_differently_on_both_sides_runs_even_when_the_head_takes_one_side() -> None:
     fake = scene(pr={**PR_CHANGES, "docs/a.md": "pr\n"})
 
-    assert gate(fake) == Decision(False, "merge-push-conflict-resolution", "docs/a.md")
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-conflict-resolution", "docs/a.md")
 
 
 def test_same_code_path_changed_identically_on_both_sides_runs() -> None:
     fake = scene(base={**BASE_CHANGES, CODE_FILE: "VALUE = 2\n"})
 
-    assert gate(fake) == Decision(False, "merge-push-overlapping-change", CODE_FILE)
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-overlapping-change", CODE_FILE)
 
 
 def test_code_files_in_the_same_directory_run() -> None:
     fake = scene(base={**BASE_CHANGES, "scripts/ci_y.py": "VALUE = 3\n"})
 
-    assert gate(fake) == Decision(False, "merge-push-overlapping-change", "scripts/")
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-overlapping-change", "scripts/")
 
 
 def test_root_level_files_on_both_sides_share_the_root_directory() -> None:
     fake = scene(pr={**PR_CHANGES, "Makefile": "a\n"}, base={**BASE_CHANGES, "pyproject.toml": "b\n"})
 
-    assert gate(fake) == Decision(False, "merge-push-overlapping-change", "./")
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-overlapping-change", "./")
 
 
 @pytest.mark.parametrize(
@@ -237,22 +226,22 @@ def test_configuration_change_on_one_side_with_any_change_on_the_other_runs(
 ) -> None:
     fake = scene(pr=pr, base=base)
 
-    assert gate(fake) == Decision(False, "merge-push-config-change", detail)
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-config-change", detail)
 
 
 @pytest.mark.parametrize(
     ("previous_job", "rule"),
     [
         (job(conclusion="failure"), "previous-run-not-successful"),
-        (gate_skipped_job(), "previous-run-missing"),
-        (legacy_success_job(), "previous-run-unverified"),
+        (job(marker=FULL_RUN_SKIPPED), "previous-run-missing"),
+        (job(), "previous-run-unverified"),
     ],
 )
 def test_previous_head_without_a_real_success_runs_under_the_chain_rule(previous_job: dict, rule: str) -> None:
     fake = scene()
     fake.jobs[PREVIOUS_RUN_ID] = [previous_job]
 
-    assert gate(fake).rule == rule
+    assert safe_decide(context(), fake.client).rule == rule
     assert fake.calls("git/trees/") == []
 
 
@@ -260,16 +249,16 @@ def test_previous_head_without_any_run_runs() -> None:
     fake = scene()
     fake.runs = [run for run in fake.runs if run["event"] == "push"]
 
-    assert gate(fake).rule == "previous-run-missing"
+    assert safe_decide(context(), fake.client).rule == "previous-run-missing"
 
 
 def test_older_real_success_with_a_code_change_since_runs() -> None:
     fake = scene()
-    fake.jobs[PREVIOUS_RUN_ID] = [gate_skipped_job()]
-    fake.add_run(48, OLDER_SHA, real_success_job())
+    fake.jobs[PREVIOUS_RUN_ID] = [job(marker=FULL_RUN_SKIPPED)]
+    fake.add_run(48, OLDER_SHA, job(marker=FULL_RUN_DONE))
     fake.compares[(OLDER_SHA, PREVIOUS_HEAD_SHA)] = comparison("plans/x.md", CODE_FILE)
 
-    assert gate(fake) == Decision(False, "non-bookkeeping-change", CODE_FILE)
+    assert safe_decide(context(), fake.client) == Decision(False, "non-bookkeeping-change", CODE_FILE)
 
 
 @pytest.mark.parametrize(
@@ -277,8 +266,8 @@ def test_older_real_success_with_a_code_change_since_runs() -> None:
     [
         (job(status="in_progress", conclusion=None), "merge-push-base-run-not-finished"),
         (job(conclusion="failure"), "merge-push-base-run-not-successful"),
-        (gate_skipped_job(), "merge-push-base-run-unverified"),
-        (legacy_success_job(), "merge-push-base-run-unverified"),
+        (job(marker=FULL_RUN_SKIPPED), "merge-push-base-run-unverified"),
+        (job(), "merge-push-base-run-unverified"),
         (job(name="stress"), "merge-push-base-run-missing"),
     ],
 )
@@ -286,7 +275,7 @@ def test_main_commit_without_a_real_success_runs(base_job: dict, rule: str) -> N
     fake = scene()
     fake.jobs[PUSH_RUN_ID] = [base_job]
 
-    assert gate(fake).rule == rule
+    assert safe_decide(context(), fake.client).rule == rule
     assert fake.calls("git/trees/") == []
 
 
@@ -294,7 +283,7 @@ def test_main_commit_without_a_push_run_runs() -> None:
     fake = scene()
     fake.runs = [run for run in fake.runs if run["event"] != "push"]
 
-    assert gate(fake) == Decision(
+    assert safe_decide(context(), fake.client) == Decision(
         False, "merge-push-base-run-missing", f"no single matching job on {BASE_HEAD_SHA[:12]}"
     )
 
@@ -303,14 +292,14 @@ def test_push_run_of_another_branch_does_not_count() -> None:
     fake = scene()
     fake.runs[-1]["head_branch"] = "release"
 
-    assert gate(fake).rule == "merge-push-base-run-missing"
+    assert safe_decide(context(), fake.client).rule == "merge-push-base-run-missing"
 
 
 def test_non_merge_push_keeps_the_original_decision() -> None:
     fake = scene()
     fake.commits[NEW_HEAD_SHA] = (TREE_IDS["merged"], [PREVIOUS_HEAD_SHA])
 
-    assert gate(fake) == Decision(False, "non-bookkeeping-change", CODE_FILE)
+    assert safe_decide(context(), fake.client) == Decision(False, "non-bookkeeping-change", CODE_FILE)
     assert fake.calls("actions/") == []
 
 
@@ -318,40 +307,42 @@ def test_three_parent_merge_runs() -> None:
     fake = scene()
     fake.commits[NEW_HEAD_SHA] = (TREE_IDS["merged"], [PREVIOUS_HEAD_SHA, BASE_HEAD_SHA, OTHER_SHA])
 
-    assert gate(fake) == Decision(False, "merge-push-not-two-parents", "3 parents")
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-not-two-parents", "3 parents")
 
 
 def test_first_parent_that_is_not_the_previous_head_runs() -> None:
     fake = scene()
     fake.commits[NEW_HEAD_SHA] = (TREE_IDS["merged"], [BASE_HEAD_SHA, PREVIOUS_HEAD_SHA])
 
-    assert gate(fake).rule == "merge-push-first-parent-not-previous-head"
+    assert safe_decide(context(), fake.client).rule == "merge-push-first-parent-not-previous-head"
     assert fake.calls("actions/") == []
 
 
 def test_event_without_a_base_branch_runs() -> None:
-    assert gate(scene(), context(base_ref="")).rule == "merge-push-incomplete-event"
+    assert safe_decide(context(base_ref=""), scene().client).rule == "merge-push-incomplete-event"
 
 
 def test_http_error_on_a_tree_is_an_api_error_with_the_status_only() -> None:
     fake = scene()
-    fake.errors["git/trees/"] = http_error(500)
+    fake.errors["git/trees/"] = urllib.error.HTTPError("https://api.github.com/x", 500, "error", Message(), None)
 
-    assert gate(fake) == Decision(False, "merge-push-api-error", "HTTPError 500")
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-api-error", "HTTPError 500")
 
 
 def test_error_on_the_parents_read_keeps_the_original_decision() -> None:
     fake = scene()
     fake.errors[f"git/commits/{NEW_HEAD_SHA}"] = OSError("network down")
 
-    assert gate(fake) == Decision(False, "non-bookkeeping-change", CODE_FILE)
+    assert safe_decide(context(), fake.client) == Decision(False, "non-bookkeeping-change", CODE_FILE)
 
 
 def test_truncated_tree_runs() -> None:
     fake = scene()
     fake.tree_listings[TREE_IDS["merged_in"]]["truncated"] = True
 
-    assert gate(fake) == Decision(False, "merge-push-tree-truncated", f"tree {TREE_IDS['merged_in'][:12]}")
+    assert safe_decide(context(), fake.client) == Decision(
+        False, "merge-push-tree-truncated", f"tree {TREE_IDS['merged_in'][:12]}"
+    )
 
 
 def test_compare_without_a_merge_base_runs() -> None:
@@ -359,7 +350,7 @@ def test_compare_without_a_merge_base_runs() -> None:
     answer = merge_base_answer(MERGE_BASE_SHA, TREE_IDS["base"], TREE_IDS["previous"])
     fake.merge_bases[(PREVIOUS_HEAD_SHA, BASE_HEAD_SHA)] = {**answer, "merge_base_commit": None}
 
-    assert gate(fake).rule == "merge-push-no-merge-base"
+    assert safe_decide(context(), fake.client).rule == "merge-push-no-merge-base"
 
 
 @pytest.mark.parametrize(
@@ -379,7 +370,7 @@ def test_answer_of_an_unexpected_shape_is_an_api_error(part: str, body: dict, de
     fake = scene(pr={**PR_CHANGES, ROWS: "import os\n"})
     fake.bodies[part] = json.dumps(body).encode()
 
-    assert gate(fake) == Decision(False, "merge-push-api-error", detail)
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-api-error", detail)
 
 
 @pytest.mark.parametrize(
@@ -396,27 +387,31 @@ def test_answer_of_an_unexpected_shape_is_an_api_error(part: str, body: dict, de
 def test_files_that_import_each_other_in_the_same_root_run(pr_rows: str, base_engine: str) -> None:
     fake = scene(pr={**PR_CHANGES, ROWS: pr_rows}, base={**BASE_CHANGES, ENGINE: base_engine})
 
-    assert gate(fake) == Decision(False, "merge-push-related-change", f"{ROWS} and {ENGINE}")
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-related-change", f"{ROWS} and {ENGINE}")
 
 
 def test_test_file_of_a_base_side_module_runs() -> None:
     test_file = "apps/sandbox-executor/tests/test_engine.py"
     fake = scene(pr={**PR_CHANGES, test_file: "VALUE = 1\n"})
 
-    assert gate(fake) == Decision(False, "merge-push-related-change", f"{test_file} and {ENGINE}")
+    assert safe_decide(context(), fake.client) == Decision(
+        False, "merge-push-related-change", f"{test_file} and {ENGINE}"
+    )
 
 
 def test_test_under_apps_of_a_pr_script_runs() -> None:
     test_file = "apps/sandbox-executor/tests/test_ci_gate.py"
     fake = scene(base={**BASE_CHANGES, test_file: "from scripts.ci_x import VALUE\n"})
 
-    assert gate(fake) == Decision(False, "merge-push-related-change", f"{CODE_FILE} and {test_file}")
+    assert safe_decide(context(), fake.client) == Decision(
+        False, "merge-push-related-change", f"{CODE_FILE} and {test_file}"
+    )
 
 
 def test_unrelated_python_files_in_the_related_roots_skip_after_reading_their_blobs() -> None:
     fake = scene(pr={**PR_CHANGES, ROWS: "import os\nimport sandbox_executor.ledger.other\n"})
 
-    assert gate(fake).rule == "merge-push-clean-main-merge"
+    assert safe_decide(context(), fake.client).rule == "merge-push-clean-main-merge"
     assert len(fake.calls("git/blobs/")) == 3
 
 
@@ -431,7 +426,7 @@ def test_unrelated_python_files_in_the_related_roots_skip_after_reading_their_bl
 def test_change_that_cannot_be_analysed_runs(changes: dict[str, str], detail: str) -> None:
     fake = scene(pr={**PR_CHANGES, **changes})
 
-    assert gate(fake) == Decision(False, "merge-push-unanalysable-change", detail)
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-unanalysable-change", detail)
 
 
 @pytest.mark.parametrize(("mode", "kind"), [("120000", "blob"), ("160000", "commit")])
@@ -442,14 +437,16 @@ def test_symlink_or_submodule_in_the_same_root_runs(mode: str, kind: str) -> Non
             if entry["path"] == ROWS:
                 entry.update(mode=mode, type=kind)
 
-    assert gate(fake) == Decision(False, "merge-push-unanalysable-change", ROWS)
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-unanalysable-change", ROWS)
 
 
 def test_more_files_than_the_blob_read_budget_runs() -> None:
     many = {f"apps/sandbox-executor/src/sandbox_executor/pipeline/m{index}.py": "VALUE = 1\n" for index in range(40)}
     fake = scene(pr={**PR_CHANGES, ROWS: "import os\n"}, base={**BASE_CHANGES, **many})
 
-    assert gate(fake) == Decision(False, "merge-push-scan-too-large", f"more than {MAX_BLOB_READS} blob reads")
+    assert safe_decide(context(), fake.client) == Decision(
+        False, "merge-push-scan-too-large", f"more than {MAX_BLOB_READS} blob reads"
+    )
     assert len(fake.calls("git/blobs/")) == MAX_BLOB_READS
 
 
@@ -459,8 +456,8 @@ def test_local_file_with_the_same_blob_id_is_read_without_a_blob_request(tmp_pat
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(text, encoding="utf-8")
 
-    engine_blob = blob_id(b"import os\n")
-    assert gate(fake).rule == "merge-push-clean-main-merge"
+    (engine_blob,) = blobs_by_sha({ROWS: "import os\n"})
+    assert safe_decide(context(), fake.client).rule == "merge-push-clean-main-merge"
     assert fake.calls("git/blobs/") == [f"https://api.github.com/repos/{REPO}/git/blobs/{engine_blob}"]
 
 
@@ -469,10 +466,10 @@ def test_local_file_with_the_same_blob_id_is_read_without_a_blob_request(tmp_pat
 )
 def test_hygiene_is_never_skipped_and_asks_for_no_git_object(overrides: dict[str, str]) -> None:
     fake = scene()
-    fake.jobs[PREVIOUS_RUN_ID] = [real_success_job("hygiene")]
-    fake.jobs[PUSH_RUN_ID] = [real_success_job("hygiene")]
+    fake.jobs[PREVIOUS_RUN_ID] = [job("hygiene", marker=FULL_RUN_DONE)]
+    fake.jobs[PUSH_RUN_ID] = [job("hygiene", marker=FULL_RUN_DONE)]
 
-    decision = gate(fake, context(os_name="", **overrides))
+    decision = safe_decide(context(os_name="", **overrides), fake.client)
 
     assert (decision.skip, decision.rule) == (False, "merge-push-hygiene-never-skipped")
     assert fake.calls("git/") == []
@@ -494,7 +491,7 @@ def test_sweep_of_scenes_skips_only_under_the_skip_rule() -> None:
         scene(pr={**PR_CHANGES, ROWS: "from sandbox_executor.pipeline import engine\n"}),
         scene(pr={**PR_CHANGES, ROWS: "def (:\n"}),
     ]
-    decisions = [gate(fake) for fake in scenes]
+    decisions = [safe_decide(context(), fake.client) for fake in scenes]
 
     known = set(MERGE_PUSH_RUN_RULES + MERGE_PUSH_SKIP_RULES + RUN_RULES + SKIP_RULES + CHAIN_RULES)
     assert all(decision.rule in known for decision in decisions)
@@ -617,8 +614,21 @@ def test_conflict_path_names_the_first_path_that_is_not_the_merge() -> None:
     assert conflict_path(replace(clean, merged_in={"x": C, "y": C})) == "x"
 
 
-def test_changed_paths_lists_added_removed_and_modified_paths_sorted() -> None:
-    assert changed_paths({"b": A, "a": A, "c": A}, {"a": B, "c": A, "d": A}) == ["a", "b", "d"]
+@pytest.mark.parametrize(
+    "pr",
+    [{"scripts/ci_added.py": "VALUE = 1\n"}, {CODE_FILE: None}, {CODE_FILE: "VALUE = 2\n"}],
+    ids=["added", "removed", "modified"],
+)
+def test_every_kind_of_change_beside_a_base_side_change_runs(pr: dict[str, str | None]) -> None:
+    fake = scene(pr=pr, base={"scripts/ci_y.py": "VALUE = 3\n"})
+
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-overlapping-change", "scripts/")
+
+
+def test_file_removed_on_the_base_side_counts_once_in_the_clean_merge_detail() -> None:
+    fake = scene(base={"docs/a.md": None})
+
+    assert safe_decide(context(), fake.client) == Decision(True, "merge-push-clean-main-merge", skip_detail(1))
 
 
 @pytest.mark.parametrize(
@@ -674,9 +684,9 @@ def stacked_merge_scene(merge_job: dict[str, object] | None = None) -> FakeGitHu
     fake.compares[(NEW_HEAD_SHA, POST_SHA)] = comparison("executions/E-1.md")
     fake.compares[(OLDER_SHA, POST_SHA)] = comparison(CODE_FILE, "executions/E-1.md")
     fake.runs = [entry for entry in fake.runs if entry["event"] == "push"]
-    fake.add_run(47, OLDER_SHA, real_success_job())
-    fake.add_run(48, PREVIOUS_HEAD_SHA, cancelled_job())
-    fake.add_run(49, NEW_HEAD_SHA, merge_job or cancelled_job())
+    fake.add_run(47, OLDER_SHA, job(marker=FULL_RUN_DONE))
+    fake.add_run(48, PREVIOUS_HEAD_SHA, job(conclusion="cancelled"))
+    fake.add_run(49, NEW_HEAD_SHA, merge_job or job(conclusion="cancelled"))
     return fake
 
 
@@ -684,7 +694,7 @@ def stacked_merge_scene(merge_job: dict[str, object] | None = None) -> FakeGitHu
 def test_stacked_bookkeeping_chain_over_cancelled_merge_skips(before: str) -> None:
     fake = stacked_merge_scene()
 
-    decision = gate(fake, context(before=before, head_sha=POST_SHA))
+    decision = safe_decide(context(before=before, head_sha=POST_SHA), fake.client)
 
     assert decision.skip is True
     assert decision.rule == "merge-push-clean-main-merge"
@@ -692,10 +702,10 @@ def test_stacked_bookkeeping_chain_over_cancelled_merge_skips(before: str) -> No
 
 
 def test_stacked_bookkeeping_commit_after_gate_skipped_merge_skips() -> None:
-    fake = stacked_merge_scene(merge_job=gate_skipped_job())
-    fake.jobs[1048] = [gate_skipped_job()]
+    fake = stacked_merge_scene(merge_job=job(marker=FULL_RUN_SKIPPED))
+    fake.jobs[1048] = [job(marker=FULL_RUN_SKIPPED)]
 
-    decision = gate(fake, context(before=NEW_HEAD_SHA, head_sha=POST_SHA))
+    decision = safe_decide(context(before=NEW_HEAD_SHA, head_sha=POST_SHA), fake.client)
 
     assert decision.skip is True
     assert decision.rule == "merge-push-clean-main-merge"
@@ -705,7 +715,7 @@ def test_non_bookkeeping_change_after_merge_forces_full_run() -> None:
     fake = stacked_merge_scene()
     fake.compares[(NEW_HEAD_SHA, POST_SHA)] = comparison("executions/E-1.md", CODE_FILE)
 
-    decision = gate(fake, context(before=NEW_HEAD_SHA, head_sha=POST_SHA))
+    decision = safe_decide(context(before=NEW_HEAD_SHA, head_sha=POST_SHA), fake.client)
 
     assert decision == Decision(False, "non-bookkeeping-change", CODE_FILE)
 
@@ -718,7 +728,7 @@ def test_non_bookkeeping_intermediate_commit_after_merge_forces_full_run() -> No
     fake.compares[(MID_POST_SHA, POST_SHA)] = comparison("executions/E-1.md")
     fake.compares[(NEW_HEAD_SHA, POST_SHA)] = comparison(CODE_FILE, "executions/E-1.md")
 
-    decision = gate(fake, context(before=NEW_HEAD_SHA, head_sha=POST_SHA))
+    decision = safe_decide(context(before=NEW_HEAD_SHA, head_sha=POST_SHA), fake.client)
 
     assert decision == Decision(False, "non-bookkeeping-change", CODE_FILE)
 
@@ -727,7 +737,7 @@ def test_non_bookkeeping_change_before_merge_forces_full_run() -> None:
     fake = stacked_merge_scene()
     fake.compares[(OLDER_SHA, PREVIOUS_HEAD_SHA)] = comparison(CODE_FILE)
 
-    decision = gate(fake, context(before=NEW_HEAD_SHA, head_sha=POST_SHA))
+    decision = safe_decide(context(before=NEW_HEAD_SHA, head_sha=POST_SHA), fake.client)
 
     assert decision == Decision(False, "non-bookkeeping-change", CODE_FILE)
 
@@ -738,7 +748,7 @@ def test_non_bookkeeping_change_before_merge_forces_full_run() -> None:
 def test_hygiene_is_never_skipped_on_stacked_merge_bookkeeping_chain(overrides: dict[str, str]) -> None:
     fake = stacked_merge_scene()
 
-    decision = gate(fake, context(before=NEW_HEAD_SHA, head_sha=POST_SHA, os_name="", **overrides))
+    decision = safe_decide(context(before=NEW_HEAD_SHA, head_sha=POST_SHA, os_name="", **overrides), fake.client)
 
     assert (decision.skip, decision.rule) == (False, "merge-push-hygiene-never-skipped")
 
@@ -747,7 +757,7 @@ def test_single_push_with_pre_merge_merge_and_post_merge_bookkeeping_skips() -> 
     fake = stacked_merge_scene()
     fake.runs = [entry for entry in fake.runs if entry["head_sha"] not in (PREVIOUS_HEAD_SHA, NEW_HEAD_SHA)]
 
-    decision = gate(fake, context(before=OLDER_SHA, head_sha=POST_SHA))
+    decision = safe_decide(context(before=OLDER_SHA, head_sha=POST_SHA), fake.client)
 
     assert decision.skip is True
     assert decision.rule == "merge-push-clean-main-merge"
@@ -756,9 +766,11 @@ def test_single_push_with_pre_merge_merge_and_post_merge_bookkeeping_skips() -> 
 
 def test_api_error_during_pre_merge_bookkeeping_chain_check_is_merge_push_api_error() -> None:
     fake = stacked_merge_scene()
-    fake.errors[f"git/commits/{PREVIOUS_HEAD_SHA}"] = http_error(500)
+    fake.errors[f"git/commits/{PREVIOUS_HEAD_SHA}"] = urllib.error.HTTPError(
+        "https://api.github.com/x", 500, "error", Message(), None
+    )
 
-    assert gate(fake, context(before=OLDER_SHA, head_sha=POST_SHA)) == Decision(
+    assert safe_decide(context(before=OLDER_SHA, head_sha=POST_SHA), fake.client) == Decision(
         False, "merge-push-api-error", "HTTPError 500"
     )
 

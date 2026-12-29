@@ -49,14 +49,10 @@ def _command_dispatched_cli_attrs() -> set[str]:
     return attrs
 
 
-def _is_patch_call(func: ast.expr) -> bool:
-    return (isinstance(func, ast.Name) and func.id == "patch") or (
-        isinstance(func, ast.Attribute) and func.attr == "patch"
-    )
-
-
 def _dotted_string_patch_offender(node: ast.Call, rel_path: str, forbidden: dict[str, set[str]]) -> str | None:
-    if not _is_patch_call(node.func) or not node.args:
+    func = node.func
+    called_name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    if called_name != "patch" or not node.args:
         return None
     arg0 = node.args[0]
     if not (isinstance(arg0, ast.Constant) and isinstance(arg0.value, str)):

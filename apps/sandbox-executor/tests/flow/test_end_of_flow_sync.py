@@ -318,21 +318,26 @@ def _counting_probe(view: dict) -> tuple[list[dict], object]:
     return probes, probe
 
 
-def _failing_sync(_req: SyncRequest) -> SyncResult:
-    pytest.fail("a merged or closed PR must never run an end-of-flow sync round")
-
-
-def _failing_stage(*_args: object) -> StageResult:
-    pytest.fail("a merged or closed PR must never re-enter a stage")
+def _finish_without_reentry(ctx: FlowContext, probe: object, sleep: object):
+    seams = EndOfFlowSeams(
+        mergeability_probe=probe,
+        sync_runner=lambda _req: pytest.fail("a merged or closed PR must never run an end-of-flow sync round"),
+        sleep=sleep,
+    )
+    return finish_flow(
+        ctx,
+        lambda *_args: pytest.fail("a merged or closed PR must never re-enter a stage"),
+        lambda *_args: pytest.fail("a merged or closed PR must never re-enter a stage"),
+        seams=seams,
+    )
 
 
 def test_merged_pr_finishes_clean_after_one_probe_without_sync(tmp_path):
     ctx = _make_context(tmp_path)
     probes, probe = _counting_probe(_PR_598_VIEW)
     sleeps: list[float] = []
-    seams = EndOfFlowSeams(mergeability_probe=probe, sync_runner=_failing_sync, sleep=sleeps.append)
 
-    res = finish_flow(ctx, _failing_stage, _failing_stage, seams=seams)
+    res = _finish_without_reentry(ctx, probe, sleeps.append)
 
     assert (res.clean, res.merged, res.blocked) == (True, True, False)
     assert res.reason == "PR already merged"
@@ -344,9 +349,8 @@ def test_merged_pr_finishes_clean_after_one_probe_without_sync(tmp_path):
 def test_closed_unmerged_pr_stays_blocked_after_three_probes(tmp_path):
     ctx = _make_context(tmp_path)
     probes, probe = _counting_probe({**_PR_598_VIEW, "state": "CLOSED"})
-    seams = EndOfFlowSeams(mergeability_probe=probe, sync_runner=_failing_sync, sleep=lambda _: None)
 
-    res = finish_flow(ctx, _failing_stage, _failing_stage, seams=seams)
+    res = _finish_without_reentry(ctx, probe, lambda _: None)
 
     assert len(probes) == MAX_UNKNOWN_MERGEABILITY_PROBES
     assert (res.clean, res.merged, res.blocked) == (False, False, True)
@@ -471,7 +475,8 @@ def test_flow_end_sync_fails_closed_for_protected_or_unresolvable_branch(tmp_pat
         sync_recorder = _CallRecorder()
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(
-                "sandbox_executor.flow.end_of_flow_sync._hooks._can_sync_worktree", _CallRecorder(return_value=can_sync)
+                "sandbox_executor.flow.end_of_flow_sync._hooks._syncable_target_sha",
+                _CallRecorder(return_value="a" * 40 if can_sync else ""),
             )
             mp.setattr(
                 "sandbox_executor.flow.end_of_flow_sync._resolve_branch_ref", _CallRecorder(return_value=resolved)
@@ -515,11 +520,13 @@ def _recording_stage_driver(tmp_path, results_by_stage):
     return ctx, run_stage, record, observed_keys
 
 
-def _merged_seams(verdicts):
-    return EndOfFlowSeams(
-        mergeability_probe=lambda *_: next(verdicts),
+def _finish_after_merged_syncs(ctx, run_stage, record, *verdicts):
+    remaining = iter(verdicts)
+    seams = EndOfFlowSeams(
+        mergeability_probe=lambda *_: next(remaining),
         sync_runner=lambda _: SyncResult(status="merged", head_before="a", head_after="b", target_sha="t"),
     )
+    return finish_flow(ctx, run_stage, record, seams=seams)
 
 
 def test_reentry_starts_stage_4_without_stale_stage_results(tmp_path):
@@ -533,7 +540,7 @@ def test_reentry_starts_stage_4_without_stale_stage_results(tmp_path):
     ctx.stage_results["review"] = earlier_review
     ctx.stage_results["calibrate"] = earlier_calibrate
 
-    res = finish_flow(ctx, run_stage, record, seams=_merged_seams(iter([_DIRTY, _CLEAN])))
+    res = _finish_after_merged_syncs(ctx, run_stage, record, _DIRTY, _CLEAN)
 
     assert res.clean is True
     assert list(observed_keys) == ["review", "calibrate"]
@@ -561,7 +568,7 @@ def test_reentry_calibrate_reads_the_new_approved_head(tmp_path):
     ctx, run_stage, record, _ = _recording_stage_driver(tmp_path, results)
     ctx.stage_results["review"] = earlier_review
 
-    res = finish_flow(ctx, run_stage, record, seams=_merged_seams(iter([_DIRTY, _CLEAN])))
+    res = _finish_after_merged_syncs(ctx, run_stage, record, _DIRTY, _CLEAN)
 
     assert res.clean is True
     assert heads_seen == ["new-head"]
@@ -575,7 +582,7 @@ def test_reentry_with_unapproved_review_keeps_the_earlier_calibrate_result(tmp_p
     ctx.stage_results["review"] = _approved_review()
     ctx.stage_results["calibrate"] = earlier_calibrate
 
-    res = finish_flow(ctx, run_stage, record, seams=_merged_seams(iter([_DIRTY])))
+    res = _finish_after_merged_syncs(ctx, run_stage, record, _DIRTY)
 
     assert res.blocked is True
     assert list(observed_keys) == ["review"]
@@ -591,7 +598,7 @@ def test_reentry_with_calibration_skipped_keeps_the_earlier_calibrate_result(tmp
     ctx.stage_results["calibrate"] = earlier_calibrate
     ctx.skip_calibrate = True
 
-    res = finish_flow(ctx, run_stage, record, seams=_merged_seams(iter([_DIRTY, _CLEAN])))
+    res = _finish_after_merged_syncs(ctx, run_stage, record, _DIRTY, _CLEAN)
 
     assert res.clean is True
     assert list(observed_keys) == ["review"]

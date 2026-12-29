@@ -15,6 +15,19 @@ holon = "sandbox_executor.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/sandbox_executor"]
 
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/sandbox_executor",
+    "entrypoint",
+    "Dockerfile",
+    "docker-bake.hcl",
+    "hatch_build.py",
+    "README.md",
+    "pyproject.toml",
+]
+
+[tool.hatch.build.hooks.custom]
+
 [tool.pytest.ini_options]
 pythonpath = ["../..", "src"]
 norecursedirs = ["e2e"]
@@ -24,3 +37,5 @@ markers = [
     "stress: marks long-running checks that re-run the unit suite in a child process (workspace survival, hermetic canary)",
     "e2e: marks opt-in end-to-end flow tests against a host-local model endpoint",
 ]
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1

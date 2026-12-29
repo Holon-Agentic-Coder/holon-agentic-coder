@@ -18,6 +18,7 @@ from tests.review_flow_repo import LEDGER, append_row, flow_worktree_copy
 from tests.review_loop_stubs import EXEC_TARGET
 
 FAILURE = "resolver container exited 125: unexpected EOF"
+FAILED_OUTCOME = ResolverOutcome(head_sha="", pushed=False, error=FAILURE)
 KILLED_TURN = "Resolver container exited with code -6 and produced no resolver result"
 BINARY = "assets/blob.bin"
 DELETED = "docs/gone.md"
@@ -75,24 +76,16 @@ def _preserve(work: Path, outcome: ResolverOutcome) -> tuple[ResolverOutcome, Fl
     return resolver_partial_edits._preserve_partial_resolver_edits(context, 3, outcome), context
 
 
-def _failed() -> ResolverOutcome:
-    return ResolverOutcome(head_sha="", pushed=False, error=FAILURE)
-
-
-def _status(work: Path) -> str:
-    return _git(work, "status", "--porcelain", "--untracked-files=all")
-
-
 def test_partial_edits_are_saved_as_one_patch_and_restored_to_head(work):
     _edit_like_a_resolver(work)
     edited = _snapshot(work)
 
-    outcome, context = _preserve(work, _failed())
+    outcome, context = _preserve(work, FAILED_OUTCOME)
 
     [patch] = _patches(work)
     assert patch.name.startswith("iter-3-")
     assert patch.parent == _partial_dir(work)
-    assert _status(work) == ""
+    assert _git(work, "status", "--porcelain", "--untracked-files=all") == ""
     assert not (work / "pkg").exists()
     assert outcome.error == (
         f"partial resolver edits to {len(RESOLVER_PATHS)} file(s) saved at {patch} (git apply restores them); {FAILURE}"
@@ -116,7 +109,7 @@ def test_a_killed_turn_patch_survives_git_clean_and_hard_reset(work):
     [patch] = _patches(work)
     assert patch.parent == _partial_dir(work)
     assert outcome.error is not None and outcome.error.endswith(KILLED_TURN)
-    assert _status(work) == ""
+    assert _git(work, "status", "--porcelain", "--untracked-files=all") == ""
     _git(work, "apply", str(patch))
     assert _snapshot(work) == edited
 
@@ -137,12 +130,12 @@ def test_a_linked_worktree_keeps_the_patch_in_its_own_git_dir(work, tmp_path):
     _git(work, "worktree", "add", "-q", "-b", "linked", str(linked))
     (linked / "src" / "app.py").write_text("x = 9\n", encoding="utf-8")
 
-    outcome, _ = _preserve(linked, _failed())
+    outcome, _ = _preserve(linked, FAILED_OUTCOME)
 
     [patch] = _patches(linked)
     assert patch.parent.parent == work / ".git" / "worktrees" / "linked"
     assert outcome.error is not None and str(patch) in outcome.error
-    assert _status(linked) == ""
+    assert _git(linked, "status", "--porcelain", "--untracked-files=all") == ""
 
 
 def test_the_real_index_is_untouched_while_the_patch_is_built(work, monkeypatch):
@@ -152,7 +145,7 @@ def test_the_real_index_is_untouched_while_the_patch_is_built(work, monkeypatch)
     restored: list[Any] = []
     monkeypatch.setattr(resolver_partial_edits, "_restore_paths_to_head", lambda *args: restored.append(args))
 
-    _preserve(work, _failed())
+    _preserve(work, FAILED_OUTCOME)
 
     assert len(restored) == 1
     assert index.read_bytes() == index_before
@@ -168,11 +161,10 @@ def _write_ledger_rows(work: Path) -> dict[str, bytes | None]:
 
 def test_ledger_rows_alone_leave_the_outcome_and_the_worktree_as_they_were(work):
     rows = _write_ledger_rows(work)
-    original = _failed()
 
-    outcome, _ = _preserve(work, original)
+    outcome, _ = _preserve(work, FAILED_OUTCOME)
 
-    assert outcome is original
+    assert outcome is FAILED_OUTCOME
     assert _snapshot(work, (LEDGER, PENDING_ROW)) == rows
     assert _patches(work) == []
 
@@ -181,7 +173,7 @@ def test_ledger_rows_stay_while_resolver_edits_are_saved(work):
     rows = _write_ledger_rows(work)
     _edit_like_a_resolver(work)
 
-    _preserve(work, _failed())
+    _preserve(work, FAILED_OUTCOME)
 
     [patch] = _patches(work)
     assert "holon-knowledge/ledger" not in patch.read_text(encoding="utf-8", errors="replace")
@@ -199,21 +191,19 @@ def test_a_successful_pass_and_a_clean_failed_pass_change_nothing(work):
     assert (work / "src" / "app.py").read_text(encoding="utf-8") == "x = 5\n"
     _git(work, "checkout", "-q", "--", "src/app.py")
 
-    failed = _failed()
-    assert _preserve(work, failed)[0] is failed
+    assert _preserve(work, FAILED_OUTCOME)[0] is FAILED_OUTCOME
     assert _patches(work) == []
 
 
 def test_an_unwritable_patch_directory_leaves_the_worktree_as_it_was(work):
     _edit_like_a_resolver(work)
-    edited, status = _snapshot(work), _status(work)
+    edited, status = _snapshot(work), _git(work, "status", "--porcelain", "--untracked-files=all")
     _partial_dir(work).write_text("not a directory\n", encoding="utf-8")
-    original = _failed()
 
-    outcome, context = _preserve(work, original)
+    outcome, context = _preserve(work, FAILED_OUTCOME)
 
-    assert outcome is original
-    assert _snapshot(work) == edited and _status(work) == status
+    assert outcome is FAILED_OUTCOME
+    assert _snapshot(work) == edited and _git(work, "status", "--porcelain", "--untracked-files=all") == status
     assert any("Could not save partial resolver edits" in line for line in context.logs)
 
 
@@ -256,7 +246,7 @@ def test_a_failed_loop_resolver_pass_names_the_patch_in_the_halt(work, monkeypat
     [patch] = _patches(work)
     assert state.resolver_error.startswith(f"partial resolver edits to {len(RESOLVER_PATHS)} file(s) saved at {patch}")
     assert any("resolver failed: partial resolver edits" in line and str(patch) in line for line in context.logs)
-    assert _status(work) == ""
+    assert _git(work, "status", "--porcelain", "--untracked-files=all") == ""
 
 
 def test_a_pass_killed_in_the_loop_step_keeps_the_edits_after_git_clean(work, monkeypatch):
@@ -265,7 +255,7 @@ def test_a_pass_killed_in_the_loop_step_keeps_the_edits_after_git_clean(work, mo
     _git(work, "clean", "-fdx")
 
     [patch] = _patches(work)
-    assert _status(work) == ""
+    assert _git(work, "status", "--porcelain", "--untracked-files=all") == ""
     assert patch.is_file() and patch.stat().st_size > 0
     assert state.resolver_error is not None and str(patch) in state.resolver_error
     assert state.resolver_error.endswith(KILLED_TURN)
@@ -289,7 +279,7 @@ def test_a_failed_carried_resolver_pass_saves_the_patch(work, monkeypatch):
     assert patch.name.startswith("iter-2-")
     assert outcome.error is not None and outcome.error.endswith(FAILURE) and str(patch) in outcome.error
     assert [row.id for row in remaining] == ["FIND-001"] and pending == ()
-    assert _status(work) == ""
+    assert _git(work, "status", "--porcelain", "--untracked-files=all") == ""
 
 
 def test_a_dry_run_loop_pass_keeps_the_edits_in_place(work, monkeypatch):

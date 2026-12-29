@@ -1,7 +1,11 @@
 import dataclasses
 import json
 import string
+import subprocess
+from collections.abc import Callable
 
+from sandbox_executor.entrypoint.failure_records import extract_failing_ids
+from sandbox_executor.entrypoint.test_failure_classify import run_failing_ids
 from sandbox_executor.entrypoint.test_failure_record import (
     EXCERPT_CHARS_PER_TEST,
     MAX_RECORDED_IDS,
@@ -10,10 +14,11 @@ from sandbox_executor.entrypoint.test_failure_record import (
     TestFailureEvidence,
     environment_summary,
     excerpts_by_test,
-    failing_ids_from_output,
     failure_signature,
     record_test_failure,
+    recorded_failures,
 )
+from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
 
 from tests import seeded_secrets
 
@@ -45,16 +50,54 @@ def _output(message: str = "assert 1 == 2", line: int = 12, tmp: str = "/tmp/pyt
     )
 
 
-def test_failing_ids_are_sorted_unique_and_read_through_xdist_prefixes() -> None:
-    ids = failing_ids_from_output(_output() + "\nFAILED tests/test_a.py::test_beta - again")
-
-    assert ids == ("tests/test_a.py::test_alpha", "tests/test_a.py::test_beta")
+def _session_returning(output: str) -> Callable[..., subprocess.CompletedProcess[str]]:
+    return lambda argv, cwd, timeout, env: subprocess.CompletedProcess(argv, 0, output, "")
 
 
-def test_failing_ids_are_capped() -> None:
+def test_rerun_output_ids_are_sorted_unique_and_read_through_xdist_prefixes() -> None:
+    result = run_failing_ids(
+        ("tests/test_a.py::test_alpha",),
+        {},
+        "/nonexistent",
+        _session_returning(_output() + "\nFAILED tests/test_a.py::test_beta - again"),
+    )
+
+    assert result.failing_ids == ("tests/test_a.py::test_alpha", "tests/test_a.py::test_beta")
+
+
+def test_recorded_failures_caps_ledger_ids_and_ignores_error_log_lines() -> None:
     output = "\n".join(f"FAILED tests/test_many.py::test_{n:03d}" for n in range(MAX_RECORDED_IDS + 10))
+    ids, _excerpts = recorded_failures(output)
+    assert len(ids) == MAX_RECORDED_IDS
 
-    assert len(failing_ids_from_output(output)) == MAX_RECORDED_IDS
+    rerun = run_failing_ids(("tests/test_many.py::test_000",), {}, "/nonexistent", _session_returning(output))
+    assert len(rerun.failing_ids) == MAX_RECORDED_IDS + 10
+
+    logged = (
+        "--- Captured log call ---\n"
+        "ERROR    root:test_a.py:12 logged error\n"
+        "=== short test summary info ===\n"
+        "FAILED tests/test_a.py::test_alpha - AssertionError: boom\n"
+        "=== 1 failed in 0.1s ===\n"
+    )
+    logged_ids, _ = recorded_failures(logged)
+    assert logged_ids == ("tests/test_a.py::test_alpha",)
+
+
+def test_a_log_of_two_failing_jobs_records_the_failures_of_both_and_a_single_session_reads_its_last_summary() -> None:
+    unit_ids = ("tests/test_a.py::test_alpha", "tests/test_a.py::test_beta")
+    other_job = _output().replace("tests/test_a.py", "tests/test_b.py")
+    log = "\n".join(
+        f"{job}\tRun tests\t2026-12-26T01:02:03.1234567Z {line}"
+        for job, output in (("unit", _output()), ("integration", other_job))
+        for line in output.splitlines()
+    )
+
+    ids, cleaned = check_log_failures(log)
+
+    other_ids = ("tests/test_b.py::test_alpha", "tests/test_b.py::test_beta")
+    assert ids == (*unit_ids, *other_ids)
+    assert extract_failing_ids(cleaned) == other_ids
 
 
 def test_excerpts_join_the_summary_line_and_the_traceback_section() -> None:

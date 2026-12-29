@@ -11,6 +11,7 @@ from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.admission import format_blocker_provenance, format_refusal
 from sandbox_executor.flow.admission_decision import AdmissionDecision, decide_admission
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow_observability_overhead import record_overhead_to_dir
 from sandbox_executor.intent_payload_rules import scope_shape_violations
 from sandbox_executor.intent_scope_check import DraftIntent, load_intent
 from sandbox_executor.touch_set import TouchSet
@@ -56,6 +57,17 @@ def _refusal_lines(decision: AdmissionDecision) -> list[str]:
     return [format_refusal(decision), *format_blocker_provenance(decision)]
 
 
+def _sleep_one_overlap_poll(
+    sleep: Callable[[float], None], poll: float, root: str, decision: AdmissionDecision
+) -> None:
+    started = time.monotonic()
+    try:
+        sleep(poll)
+    finally:
+        elapsed = time.monotonic() - started
+        record_overhead_to_dir(root, "admission", "slot_wait", elapsed, detail=format_refusal(decision))
+
+
 def refuse_overlapping_launch(
     args: argparse.Namespace, context: Any | None, sleep: Callable[[float], None] = time.sleep
 ) -> None:
@@ -75,5 +87,5 @@ def refuse_overlapping_launch(
             raise CliRefusal("\n".join(_refusal_lines(decision)))
         poll = getattr(args, "overlap_poll_seconds", 60)
         print("\n".join([*_refusal_lines(decision), f"waiting; polling every {poll} s"]), file=sys.stderr)
-        sleep(poll)
+        _sleep_one_overlap_poll(sleep, poll, root, decision)
         decision = decide_admission(_launch_admission_context(args, root, draft), None, None, own=own)

@@ -36,10 +36,6 @@ def _workflow_files() -> list[Path]:
     return sorted([*workflows.glob("*.yml"), *workflows.glob("*.yaml")])
 
 
-def is_local_or_docker(ref: str) -> bool:
-    return ref.startswith(_LOCAL_OR_DOCKER_PREFIXES)
-
-
 def parse_uses(line: str) -> tuple[str, str] | None:
     match = _USES_LINE.match(line)
     if match is None:
@@ -47,12 +43,8 @@ def parse_uses(line: str) -> tuple[str, str] | None:
     return match["ref"], (match["comment"] or "").strip()
 
 
-def _action_repository(action: str) -> str:
-    return "/".join(action.split("/")[:2])
-
-
 def _verified_pin_mismatch(action: str, sha: str, tag: str) -> str | None:
-    verified = VERIFIED_PINS.get(_action_repository(action))
+    verified = VERIFIED_PINS.get("/".join(action.split("/")[:2]))
     if verified is None:
         return None
     verified_sha, verified_tag = verified
@@ -80,7 +72,7 @@ def _third_party_uses() -> list[tuple[str, str, str]]:
     for workflow in _workflow_files():
         for number, line in enumerate(workflow.read_text(encoding="utf-8").splitlines(), start=1):
             parsed = parse_uses(line)
-            if parsed is not None and not is_local_or_docker(parsed[0]):
+            if parsed is not None and not parsed[0].startswith(_LOCAL_OR_DOCKER_PREFIXES):
                 found.append((f"{workflow.name}:{number}", *parsed))
     return found
 
@@ -126,7 +118,7 @@ def test_verified_pin_with_tag_comment_is_accepted(comment: str) -> None:
 
 @pytest.mark.parametrize("ref", ["./.github/actions/ci-timing-gate", "docker://alpine:3"])
 def test_local_and_docker_refs_are_allowed(ref: str) -> None:
-    assert is_local_or_docker(ref)
+    assert ref.startswith(_LOCAL_OR_DOCKER_PREFIXES)
 
 
 @pytest.mark.parametrize(

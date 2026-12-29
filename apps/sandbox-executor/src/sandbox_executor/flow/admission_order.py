@@ -2,14 +2,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from sandbox_executor.flow import admission_state
 from sandbox_executor.flow.admission_state import (
     ADMISSION_ADMITTED,
     BLOCKED_BY_PULL_REQUEST,
     AdmissionRecord,
     BlockedBy,
 )
-from sandbox_executor.flow.in_flight import BlockedWaiter, InFlightFlow, root_intent
+from sandbox_executor.flow.in_flight import BlockedWaiter, InFlightFlow
+from sandbox_executor.ledger.order import utc_now_z
+from sandbox_executor.ref_names import lineage_root
 from sandbox_executor.touch_set_overlap import TouchSetOnBase, declared_overlap
 
 
@@ -19,12 +20,14 @@ def waiter_key(waiter: BlockedWaiter) -> tuple[str, str]:
 
 
 def blocker_is_clear(entry: BlockedBy, open_numbers: set[int], busy: set[str], own_plan_branch: str) -> bool:
-    own_root = root_intent(own_plan_branch)
+    own_root = lineage_root(own_plan_branch)
     # why: discovery never lists flows of this lineage, so a blocker among them can never be seen to clear
     if entry.kind == BLOCKED_BY_PULL_REQUEST:
-        return root_intent(entry.branch or "") != own_root and entry.number not in open_numbers
+        blocker_root = lineage_root(entry.branch or "")
+        return blocker_root != own_root and entry.number not in open_numbers
     plan_branch = entry.plan_branch or ""
-    if plan_branch != own_plan_branch and root_intent(plan_branch) == own_root:
+    plan_root = lineage_root(plan_branch)
+    if plan_branch != own_plan_branch and plan_root == own_root:
         return False
     return plan_branch not in busy
 
@@ -66,7 +69,7 @@ def older_waiter_flows(
     if record is not None and record.state == ADMISSION_ADMITTED:
         return []
     since = record.blocked_since if record is not None and record.blocked else None
-    waiter = older_ready_waiter((since or admission_state.utc_now(), plan_branch), own, flows, waiters)
+    waiter = older_ready_waiter((since or utc_now_z(), plan_branch), own, flows, waiters)
     if waiter is None:
         return []
     since = waiter.record.blocked_since

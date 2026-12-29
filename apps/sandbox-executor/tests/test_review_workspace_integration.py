@@ -60,6 +60,7 @@ def _chown(root: Path, owner: str, *names: str) -> None:
         [
             "docker",
             "run",
+            "--pull=never",
             "--rm",
             "--network",
             "none",
@@ -127,6 +128,7 @@ def test_container_works_in_place_and_its_edits_survive_a_crash(monkeypatch: pyt
                 [
                     "docker",
                     "run",
+                    "--pull=never",
                     "--rm",
                     "--network",
                     "none",

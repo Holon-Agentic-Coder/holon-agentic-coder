@@ -16,14 +16,6 @@ from sandbox_executor.flow.github.watch_merges import MergeWatchError
 from sandbox_executor.flow.review import ensemble
 
 
-def title_of(intent: dict) -> str:
-    return generate_semantic_pr_metadata(intent)[0]
-
-
-def body_of(intent: dict, plan: dict | None = None, runner: dict | None = None) -> str:
-    return generate_semantic_pr_metadata(intent, plan, runner=runner)[1]
-
-
 @pytest.mark.parametrize(
     ("category", "prefix"),
     [
@@ -38,7 +30,7 @@ def body_of(intent: dict, plan: dict | None = None, runner: dict | None = None) 
     ],
 )
 def test_category_maps_to_a_conventional_prefix(category, prefix):
-    assert title_of({"category": category, "title": "T"}) == f"{prefix}(core): T"
+    assert generate_semantic_pr_metadata({"category": category, "title": "T"})[0] == f"{prefix}(core): T"
 
 
 @pytest.mark.parametrize(
@@ -55,61 +47,73 @@ def test_category_maps_to_a_conventional_prefix(category, prefix):
     ],
 )
 def test_scope_from_labels_slug_or_core(intent, scope):
-    assert title_of({**intent, "title": "T"}) == f"feat({scope}): T"
+    assert generate_semantic_pr_metadata({**intent, "title": "T"})[0] == f"feat({scope}): T"
 
 
 def test_title_strips_an_existing_prefix_and_extra_lines():
-    assert title_of({"category": "fix", "title": "FEAT(x): Do it\nsecond line"}) == "fix(core): Do it"
-    assert title_of({"description": "fix: From description"}) == "feat(core): From description"
-    assert title_of({}) == "feat(core): Update components"
+    assert (
+        generate_semantic_pr_metadata({"category": "fix", "title": "FEAT(x): Do it\nsecond line"})[0]
+        == "fix(core): Do it"
+    )
+    assert generate_semantic_pr_metadata({"description": "fix: From description"})[0] == "feat(core): From description"
+    assert generate_semantic_pr_metadata({})[0] == "feat(core): Update components"
 
 
 def test_a_subject_without_spaces_is_cut_at_seventy_two_characters():
-    title = title_of({"title": "a" * 200})
+    title, _ = generate_semantic_pr_metadata({"title": "a" * 200})
     assert len(title) == 72
     assert title == "feat(core): " + "a" * 57 + "..."
 
 
 def test_a_long_title_is_cut_at_a_word_boundary_without_trailing_punctuation():
     subject = "Make each flow pull request title name a slice and scope, so the merge list reads well"
-    title = title_of({"title": subject})
+    title, _ = generate_semantic_pr_metadata({"title": subject})
     assert title == "feat(core): Make each flow pull request title name a slice and scope..."
     assert len(title) == 71
 
 
 def test_the_word_boundary_cut_skips_a_word_that_would_pass_the_limit():
     subject = "Make each flow pull request title name its slice and scope, so the merge list reads well"
-    title = title_of({"title": subject})
+    title, _ = generate_semantic_pr_metadata({"title": subject})
     assert title == "feat(core): Make each flow pull request title name its slice and..."
     assert len(title) <= 72
 
 
 def test_the_slug_names_the_subject_without_repeating_the_scope():
-    assert title_of({"slug": "hac-first-push-survives-prune"}) == "feat(hac): first push survives prune"
-    assert title_of({"labels": ["github"], "slug": "hac-x-y"}) == "feat(github): hac x y"
+    assert (
+        generate_semantic_pr_metadata({"slug": "hac-first-push-survives-prune"})[0]
+        == "feat(hac): first push survives prune"
+    )
+    assert generate_semantic_pr_metadata({"labels": ["github"], "slug": "hac-x-y"})[0] == "feat(github): hac x y"
 
 
 def test_two_slices_of_one_description_get_different_titles():
     description = "The resolver's Markdown gate rejects every file the self-doc slices touch."
-    first = title_of({"slug": "self-doc-src-21", "description": description})
-    second = title_of({"slug": "self-doc-src-22", "description": description})
+    first, _ = generate_semantic_pr_metadata({"slug": "self-doc-src-21", "description": description})
+    second, _ = generate_semantic_pr_metadata({"slug": "self-doc-src-22", "description": description})
     assert (first, second) == ("feat(self): doc src 21", "feat(self): doc src 22")
 
 
 def test_an_explicit_title_wins_over_the_slug():
-    assert title_of({"slug": "hac-some-slug", "title": "Name the slice"}) == "feat(hac): Name the slice"
+    assert (
+        generate_semantic_pr_metadata({"slug": "hac-some-slug", "title": "Name the slice"})[0]
+        == "feat(hac): Name the slice"
+    )
 
 
 def test_a_slug_holding_only_the_scope_falls_back_to_the_description():
-    assert title_of({"slug": "ci", "labels": [], "description": "Fix it"}) == "feat(ci): Fix it"
+    assert generate_semantic_pr_metadata({"slug": "ci", "labels": [], "description": "Fix it"})[0] == "feat(ci): Fix it"
 
 
 def test_the_body_subject_ignores_the_slug():
-    assert "## Key Changes\n- Implement Update components\n\n" in body_of({"slug": "hac-first-push-survives-prune"})
+    assert (
+        "## Key Changes\n- Implement Update components\n\n"
+        in generate_semantic_pr_metadata({"slug": "hac-first-push-survives-prune"})[1]
+    )
 
 
 def test_body_for_an_empty_intent():
-    assert body_of({}) == (
+    assert generate_semantic_pr_metadata({})[1] == (
         "## Summary\nNo description provided.\n\n"
         "## Key Changes\n- Implement Update components\n\n"
         "## References\nNone\n\n"
@@ -119,21 +123,23 @@ def test_body_for_an_empty_intent():
 
 
 def test_summary_with_description_and_distinct_goal():
-    body = body_of({"description": "Desc", "goal": "Goal text"})
+    _, body = generate_semantic_pr_metadata({"description": "Desc", "goal": "Goal text"})
     assert body.startswith("## Summary\nDesc\n\n**Goal:**\nGoal text\n\n## Key Changes\n- Implement Desc\n\n")
 
 
 def test_summary_omits_a_goal_equal_to_the_description():
-    assert body_of({"description": "Same", "goal": "Same"}).startswith("## Summary\nSame\n\n## Key Changes\n")
+    assert generate_semantic_pr_metadata({"description": "Same", "goal": "Same"})[1].startswith(
+        "## Summary\nSame\n\n## Key Changes\n"
+    )
 
 
 def test_key_changes_from_numbered_and_bulleted_goal_lines():
-    body = body_of({"title": "T", "goal": "- one\n* two\n3) three\n10. ten\nplain"})
+    _, body = generate_semantic_pr_metadata({"title": "T", "goal": "- one\n* two\n3) three\n10. ten\nplain"})
     assert "## Key Changes\n- one\n- two\n- three\n- ten\n\n" in body
 
 
 def test_key_changes_with_only_empty_bullets_lists_nothing():
-    assert "## Key Changes\n\n## References" in body_of({"title": "T", "goal": "-\n1."})
+    assert "## Key Changes\n\n## References" in generate_semantic_pr_metadata({"title": "T", "goal": "-\n1."})[1]
 
 
 @pytest.mark.parametrize(
@@ -148,7 +154,7 @@ def test_key_changes_with_only_empty_bullets_lists_nothing():
     ],
 )
 def test_references(references, line):
-    assert f"## References\n{line}\n\n" in body_of({"references": references})
+    assert f"## References\n{line}\n\n" in generate_semantic_pr_metadata({"references": references})[1]
 
 
 @pytest.mark.parametrize(
@@ -164,11 +170,11 @@ def test_references(references, line):
     ],
 )
 def test_expected_value_formatting(plan, ev):
-    assert f"- **Expected Value (EV):** `{ev}`\n" in body_of({}, plan)
+    assert f"- **Expected Value (EV):** `{ev}`\n" in generate_semantic_pr_metadata({}, plan)[1]
 
 
 def test_plan_metadata_prefers_plan_agent_and_model_over_intent():
-    body = body_of({"agent": "ia", "model": "im"}, {"plan_id": "P-1", "model": "pm"})
+    _, body = generate_semantic_pr_metadata({"agent": "ia", "model": "im"}, {"plan_id": "P-1", "model": "pm"})
     assert body.endswith(
         "- **Plan ID:** `P-1`\n- **Expected Value (EV):** `N/A`\n- **Agent:** `ia`\n- **Model:** `pm`\n"
     )
@@ -182,7 +188,7 @@ def _agent_and_model_lines(body: str) -> tuple[str, str]:
 
 
 def test_plan_metadata_names_the_supplied_runner():
-    body = body_of(
+    _, body = generate_semantic_pr_metadata(
         {},
         {"plan_id": "P-1795696276-CLA-CO5.5", "ev": 76.51},
         runner={"agent": "claude-agent", "model": "claude-opus-5-5"},
@@ -197,7 +203,7 @@ def test_plan_metadata_names_the_supplied_runner():
 
 
 def test_plan_payload_agent_and_model_win_over_the_supplied_runner():
-    body = body_of(
+    _, body = generate_semantic_pr_metadata(
         {"agent": "ia", "model": "im"},
         {"plan_id": "P-1", "agent": "pa", "model": "pm"},
         runner={"agent": "ra", "model": "rm"},
@@ -216,7 +222,7 @@ def test_plan_payload_agent_and_model_win_over_the_supplied_runner():
     ],
 )
 def test_agent_and_model_fall_back_through_runner_then_intent_then_na(intent, plan, runner, agent, model):
-    body = body_of(intent, plan, runner=runner)
+    _, body = generate_semantic_pr_metadata(intent, plan, runner=runner)
     assert _agent_and_model_lines(body) == (f"- **Agent:** `{agent}`", f"- **Model:** `{model}`")
 
 
@@ -257,12 +263,8 @@ def test_create_body_ends_with_the_closing_line():
     assert body.splitlines()[-1] == f"Closes {HAC_ISSUE}"
 
 
-@pytest.fixture
-def octo_origin(monkeypatch):
+def test_rewrite_from_one_context_renders_the_same_body(monkeypatch):
     monkeypatch.setattr(ensemble, "repo_from_remote", lambda _worktree=None: "octo/widgets")
-
-
-def test_rewrite_from_one_context_renders_the_same_body(octo_origin):
     context = FlowContext(token_reduce=False, intent_data=LINK_INTENT, closing_issue=HAC_ISSUE)
     context.superseded_pull_requests = [12, 5]
     first_title, first_body = ensemble._semantic_pr_text(context)
@@ -278,12 +280,14 @@ def superseding_context(superseded: list[int]) -> FlowContext:
     return context
 
 
-def test_supersedes_without_issue_uses_the_origin_short_name(octo_origin):
+def test_supersedes_without_issue_uses_the_origin_short_name(monkeypatch):
+    monkeypatch.setattr(ensemble, "repo_from_remote", lambda _worktree=None: "octo/widgets")
     body = ensemble._semantic_pr_text(superseding_context([9, 3]))[1]
     assert body.splitlines()[-2:] == ["Supersedes widgets#3", "Supersedes widgets#9"]
 
 
-def test_each_supersedes_line_appears_once_and_is_unchanged_on_rewrite(octo_origin):
+def test_each_supersedes_line_appears_once_and_is_unchanged_on_rewrite(monkeypatch):
+    monkeypatch.setattr(ensemble, "repo_from_remote", lambda _worktree=None: "octo/widgets")
     context = superseding_context([9, 3])
     body = ensemble._semantic_pr_text(context)[1]
     assert ensemble._semantic_pr_text(context)[1] == body

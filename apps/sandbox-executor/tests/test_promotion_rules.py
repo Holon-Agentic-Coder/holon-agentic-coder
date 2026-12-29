@@ -5,12 +5,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sandbox_executor.knowledge.promotion_rules import (
-    FAILURE_LADDER_DEFAULT,
-    FAILURE_LADDER_RULES,
-    SUCCESS_LADDER_DEFAULT,
-    SUCCESS_LADDER_RULES,
     LadderEvidence,
-    classify,
+    ladder_states,
     veto_decay_weight,
 )
 
@@ -51,26 +47,24 @@ GRID = list(itertools.product(range(13), range(5), WILSON_LOWER_GRID))
 def test_failure_ladder_table_matches_original_chain() -> None:
     for successes, failures, wilson_lower in GRID:
         evidence = LadderEvidence(successes=successes, failures=failures, wilson_lower=wilson_lower)
-        assert classify(FAILURE_LADDER_RULES, evidence, FAILURE_LADDER_DEFAULT) == expected_failure_ladder(
-            successes, failures
-        ), evidence
+        failure_state, _ = ladder_states(evidence)
+        assert failure_state == expected_failure_ladder(successes, failures), evidence
 
 
 def test_success_ladder_table_matches_original_chain() -> None:
     for successes, failures, wilson_lower in GRID:
         evidence = LadderEvidence(successes=successes, failures=failures, wilson_lower=wilson_lower)
-        assert classify(SUCCESS_LADDER_RULES, evidence, SUCCESS_LADDER_DEFAULT) == expected_success_ladder(
-            successes, wilson_lower
-        ), evidence
+        _, success_state = ladder_states(evidence)
+        assert success_state == expected_success_ladder(successes, wilson_lower), evidence
 
 
 @pytest.mark.parametrize(("successes", "failures"), [(-1, 1), (0, -1), (-3, 0)])
 def test_unreachable_fallbacks_still_default_to_observed(successes: int, failures: int) -> None:
     evidence = LadderEvidence(successes=successes, failures=failures, wilson_lower=0.0)
-    assert classify(FAILURE_LADDER_RULES, evidence, FAILURE_LADDER_DEFAULT) == expected_failure_ladder(
-        successes, failures
+    assert ladder_states(evidence) == (
+        expected_failure_ladder(successes, failures),
+        expected_success_ladder(successes, 0.0),
     )
-    assert classify(SUCCESS_LADDER_RULES, evidence, SUCCESS_LADDER_DEFAULT) == expected_success_ladder(successes, 0.0)
 
 
 def test_veto_decay_weight_halves_weekly_and_reads_naive_as_utc() -> None:

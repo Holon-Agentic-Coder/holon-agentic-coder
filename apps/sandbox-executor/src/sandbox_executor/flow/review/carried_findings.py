@@ -19,6 +19,7 @@ from sandbox_executor.flow.review.resolver import (
 )
 from sandbox_executor.flow.review.resolver_partial_edits import _preserve_partial_resolver_edits
 from sandbox_executor.resolver_evidence import REJECTED
+from sandbox_executor.review_finding_outcomes import with_own_ids
 from sandbox_executor.review_report import (
     FindingDisposition,
     FindingRow,
@@ -74,14 +75,14 @@ def deserialize_carried(raw: Any) -> tuple[list[FindingRow], dict[str, str]]:
         if intro := str(entry.get("introduced_by_action_id") or "").strip():
             action_ids[row.id] = intro
             action_ids.setdefault(str(finding_signature(row.severity, row.path, row.line, row.summary)), intro)
-    return rows, action_ids
+    return with_own_ids(rows), action_ids
 
 
 def merge_findings(fresh: Sequence[FindingRow], carried: Sequence[FindingRow]) -> list[FindingRow]:
     merged: dict[tuple[str, str, int | None, str], FindingRow] = {}
     for row in (*carried, *fresh):
         merged.setdefault(finding_signature(row.severity, row.path, row.line, row.summary), row)
-    return list(merged.values())
+    return with_own_ids(merged.values())
 
 
 def undisposed(carried: Sequence[FindingRow], dispositions: Iterable[FindingDisposition]) -> list[FindingRow]:
@@ -92,10 +93,8 @@ def undisposed(carried: Sequence[FindingRow], dispositions: Iterable[FindingDisp
 
 
 def carried_blocker(carried: Sequence[FindingRow]) -> str:
-    if not carried:
-        return ""
     names = ", ".join(f"{row.id} ({row.path}{'' if row.line is None else f':{row.line}'})" for row in carried)
-    return f"{len(carried)} finding(s) from an earlier iteration have no disposition: {names}"
+    return f"{len(carried)} finding(s) from an earlier iteration have no disposition: {names}" if carried else ""
 
 
 @dataclass(frozen=True)
@@ -135,8 +134,10 @@ def _format_ci_finding_label(finding_ids: Sequence[str]) -> str:
     return f"{'finding' if len(finding_ids) == 1 else 'findings'} {', '.join(finding_ids)}"
 
 
-def _all_carried_ci_rows(rows: Sequence[FindingRow]) -> bool:
-    return bool(rows) and all(row.id.startswith("FIND-CI-") for row in rows)
+def _probe_ci_for_ci_rows(rows: Sequence[FindingRow], probe_ci: Callable[[], Any] | None) -> Any:
+    if probe_ci is None or not rows or not all(row.id.startswith("FIND-CI-") for row in rows):
+        return None
+    return probe_ci()
 
 
 def _passing_ci_check_names(ci_status: Any) -> set[str]:
@@ -179,9 +180,9 @@ def _clear_stale_ci_finding(
     run: CarriedPass, carried: Sequence[FindingRow], deps: _CarriedPrePassDeps
 ) -> tuple[bool, str, bool, bool]:
     head_sha = run.target.head_sha
-    if deps.probe_ci is None or not _all_carried_ci_rows(carried):
+    status = _probe_ci_for_ci_rows(carried, deps.probe_ci)
+    if deps.probe_ci is None or status is None:
         return False, head_sha, False, False
-    status = deps.probe_ci()
     flake = _carried_ci_flake_cleared_on_newer_head(carried, status, run.recorder.all_dispositions)
     if _ci_status_is_green(status) or flake:
         return True, head_sha, False, flake
@@ -289,7 +290,7 @@ def _finish_clean_carried_pass(
     pending: tuple[FindingDisposition, ...],
     deps: _CarriedPrePassDeps,
 ) -> _CarriedPrePassResult:
-    if _all_carried_ci_rows(remaining) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
+    if _ci_status_is_green(_probe_ci_for_ci_rows(remaining, deps.probe_ci)):
         result = _clear_stale_ci_result(run, remaining, _ClearNote("after resolver pass"), outcome)
         cleared = {row.id for row in remaining}
         return replace(result, pending_dispositions=tuple(d for d in pending if d.id not in cleared))
@@ -305,7 +306,7 @@ def _run_pre_iteration_carried_pass(
     run: CarriedPass,
     deps: _CarriedPrePassDeps,
 ) -> _CarriedPrePassResult:
-    if _all_carried_ci_rows(carried) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
+    if _ci_status_is_green(_probe_ci_for_ci_rows(carried, deps.probe_ci)):
         return _clear_stale_ci_result(run, carried, _ClearNote("before resolver pass"))
     existing = _active_blocked_on(run.context, run.target.head_sha)
     if existing is not None:
@@ -326,11 +327,12 @@ def _run_pre_iteration_carried_pass(
 
 
 def _clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) -> bool:
-    if ci_finding or not _all_carried_ci_rows(state.carried_rows):
+    ci_status = _probe_ci_for_ci_rows(state.carried_rows, lambda: state.last_ci_status)
+    if ci_finding or ci_status is None:
         return not ci_finding and settle_on_green_ci(context, state)
     rejected = (*state.all_dispositions, *state.rejected_history.values())
-    flake_cleared = _carried_ci_flake_cleared_on_newer_head(state.carried_rows, state.last_ci_status, rejected)
-    if not (_ci_status_is_green(state.last_ci_status) or flake_cleared):
+    flake_cleared = _carried_ci_flake_cleared_on_newer_head(state.carried_rows, ci_status, rejected)
+    if not (_ci_status_is_green(ci_status) or flake_cleared):
         return settle_on_green_ci(context, state)
     finding_ids = [row.id for row in state.carried_rows]
     cleared_ids = set(finding_ids)

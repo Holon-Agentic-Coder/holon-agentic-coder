@@ -8,12 +8,8 @@ from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.launcher import sidecar
 
 
-def _ctx(tmp_path: Path, token_reduce: bool) -> FlowContext:
-    return FlowContext(repo_dir=str(tmp_path), token_reduce=token_reduce)
-
-
 def test_token_reduction_off_is_empty_without_resolving(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    context = _ctx(tmp_path, token_reduce=False)
+    context = FlowContext(repo_dir=str(tmp_path), token_reduce=False)
     calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
     def fake_resolver(*args: object, **kwargs: object) -> dict[str, str]:
@@ -29,7 +25,7 @@ def test_token_reduction_off_is_empty_without_resolving(tmp_path: Path, monkeypa
 def test_a_resolved_environment_is_returned_and_logged_as_active(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    context = _ctx(tmp_path, token_reduce=True)
+    context = FlowContext(repo_dir=str(tmp_path), token_reduce=True)
     calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
     def fake_resolver(*args: object, **kwargs: object) -> dict[str, str]:
@@ -43,14 +39,14 @@ def test_a_resolved_environment_is_returned_and_logged_as_active(
 
 
 def test_an_empty_environment_logs_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    context = _ctx(tmp_path, token_reduce=True)
+    context = FlowContext(repo_dir=str(tmp_path), token_reduce=True)
     monkeypatch.setattr(sidecar, "get_host_proxy_envs", lambda: {})
     assert review_proxy_env(context) == {}
     assert context.logs == []
 
 
 def test_a_failing_resolver_warns_and_is_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    context = _ctx(tmp_path, token_reduce=True)
+    context = FlowContext(repo_dir=str(tmp_path), token_reduce=True)
 
     def failing_resolver() -> dict[str, str]:
         raise RuntimeError("no socket")

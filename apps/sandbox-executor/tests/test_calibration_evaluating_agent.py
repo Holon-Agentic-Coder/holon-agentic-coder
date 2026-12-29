@@ -71,15 +71,11 @@ def header_value(markdown: str, label: str) -> str:
     return next(line.removeprefix(prefix) for line in markdown.splitlines() if line.startswith(prefix))
 
 
-@pytest.fixture
-def planned_repo(tmp_path: Path) -> Path:
-    return build_planned_repo(tmp_path, PLAN_METRICS["ev"], PLAN_METRICS["ev"])
-
-
 def test_a_resumed_stage5_names_the_resumed_runner_and_shows_the_plan_agent_apart(
-    planned_repo: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    planned_repo = build_planned_repo(tmp_path, PLAN_METRICS["ev"], PLAN_METRICS["ev"])
     context = FlowContext(
         target_worktree=str(planned_repo),
         execution_branch=EXEC_BRANCH,
@@ -100,9 +96,10 @@ def test_a_resumed_stage5_names_the_resumed_runner_and_shows_the_plan_agent_apar
 
 
 def test_standalone_calibrate_without_an_evaluator_keeps_the_execution_row_attribution(
-    planned_repo: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    planned_repo = build_planned_repo(tmp_path, PLAN_METRICS["ev"], PLAN_METRICS["ev"])
     monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", lambda *_args, **_kwargs: None)
     report = run_calibrate(EXEC_BRANCH, target_worktree=str(planned_repo), skip_commit=True)
 

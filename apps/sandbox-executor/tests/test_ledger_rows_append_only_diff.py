@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,6 +13,7 @@ from scripts.check_ledger_rows_append_only import (
     out_of_order_rows,
     rows,
 )
+from tests.process_helpers import checked_git
 
 LEDGER = "holon-knowledge/ledger"
 FRAGMENT = f"{LEDGER}/pending/plans/I-1795000001-alpha.jsonl"
@@ -26,10 +26,6 @@ BASE_FILES = {
 }
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
-
-
 def _commit(repo: Path, files: dict[str, str | None]) -> str:
     for rel, text in files.items():
         if text is None:
@@ -37,15 +33,15 @@ def _commit(repo: Path, files: dict[str, str | None]) -> str:
         else:
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)
             (repo / rel).write_text(text, encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "change")
-    return _git(repo, "rev-parse", "HEAD")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "--allow-empty", "-m", "change")
+    return checked_git(repo, "rev-parse", "HEAD")
 
 
 @pytest.fixture
 def base(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "repo"
-    _git(tmp_path, "init", "-q", str(repo))
+    checked_git(tmp_path, "init", "-q", str(repo))
     return repo, _commit(repo, BASE_FILES)
 
 
@@ -158,9 +154,9 @@ def test_main_passes_and_counts_the_files(base: tuple[Path, str], capsys: pytest
 
 def test_rows_added_on_the_base_after_the_branch_point_are_not_edits(base: tuple[Path, str]) -> None:
     repo, branch_point = base
-    _git(repo, "checkout", "-q", "-b", "flow")
+    checked_git(repo, "checkout", "-q", "-b", "flow")
     head = _commit(repo, {f"{LEDGER}/pending/intents/I-1795000003-gamma.jsonl": '{"id": "I-5"}\n'})
-    _git(repo, "checkout", "-q", branch_point)
+    checked_git(repo, "checkout", "-q", branch_point)
     later_base = _commit(repo, {f"{LEDGER}/intents.jsonl": BASE_FILES[f"{LEDGER}/intents.jsonl"] + '{"id": "I-4"}\n'})
 
     assert check_append_only(repo, later_base, head) == ([], 4)
@@ -175,7 +171,7 @@ def test_an_unknown_base_fails_closed(base: tuple[Path, str], capsys: pytest.Cap
 
 def test_a_base_without_common_history_fails_closed(base: tuple[Path, str]) -> None:
     repo, base_sha = base
-    _git(repo, "checkout", "-q", "--orphan", "unrelated")
+    checked_git(repo, "checkout", "-q", "--orphan", "unrelated")
     orphan = _commit(repo, {"README.md": "unrelated\n"})
 
     assert main(["--repo", str(repo), "--base", orphan, "--head", base_sha]) == 2
@@ -332,3 +328,97 @@ def test_duplicate_intent_rows_caps_output() -> None:
     ]
     assert problems[-1] == "x.jsonl: ... and 10 more"
     assert len(problems) == 21
+
+
+INTENTS = f"{LEDGER}/intents.jsonl"
+FIRST_MOVED = _intent_row("2026-12-17T10:00:00Z")
+SECOND_MOVED = _intent_row("2026-12-17T11:00:00Z")
+DUPLICATE = "duplicate intent row differing only in created_at"
+OTHER_INTENT_FRAGMENT = f"{LEDGER}/pending/intents/I-1795000010-moved.jsonl"
+
+
+@pytest.fixture
+def seeded_fragment(base: tuple[Path, str]) -> tuple[Path, str]:
+    repo, _ = base
+    return repo, _commit(repo, {INTENT_FRAGMENT: FIRST_MOVED + SECOND_MOVED})
+
+
+def _seeded_problems(seeded_fragment: tuple[Path, str], files: dict[str, str | None]) -> list[str]:
+    repo, seeded = seeded_fragment
+    return check_append_only(repo, seeded, _commit(repo, files))[0]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {INTENT_FRAGMENT: None, INTENTS: BASE_FILES[INTENTS] + FIRST_MOVED + SECOND_MOVED},
+        {INTENTS: BASE_FILES[INTENTS] + FIRST_MOVED},
+    ],
+    ids=["both-rows-moved-fragment-removed", "one-row-copied-fragment-stays"],
+)
+def test_verbatim_move_of_a_base_intent_fragment_passes(
+    seeded_fragment: tuple[Path, str], files: dict[str, str | None]
+) -> None:
+    assert _seeded_problems(seeded_fragment, files) == []
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (
+            {
+                INTENT_FRAGMENT: None,
+                INTENTS: BASE_FILES[INTENTS] + FIRST_MOVED + SECOND_MOVED + _intent_row("2026-12-17T12:00:00Z"),
+            },
+            [f"{INTENTS}:5: {DUPLICATE}"],
+        ),
+        (
+            {
+                INTENT_FRAGMENT: None,
+                INTENTS: BASE_FILES[INTENTS] + _intent_row("2026-12-17T09:00:00Z") + FIRST_MOVED + SECOND_MOVED,
+            },
+            [f"{INTENTS}:3: {DUPLICATE}"],
+        ),
+        (
+            {
+                INTENT_FRAGMENT: None,
+                INTENTS: BASE_FILES[INTENTS]
+                + FIRST_MOVED
+                + json.dumps(json.loads(SECOND_MOVED), separators=(",", ":"))
+                + "\n",
+            },
+            [f"{INTENT_FRAGMENT}: fragment removed", f"{INTENTS}:4: {DUPLICATE}"],
+        ),
+        (
+            {INTENTS: BASE_FILES[INTENTS] + FIRST_MOVED + SECOND_MOVED},
+            [f"{INTENTS}:4: {DUPLICATE}"],
+        ),
+        ({INTENT_FRAGMENT: None}, [f"{INTENT_FRAGMENT}: fragment removed"]),
+        (
+            {INTENT_FRAGMENT: None, INTENTS: BASE_FILES[INTENTS] + FIRST_MOVED},
+            [f"{INTENT_FRAGMENT}: fragment removed"],
+        ),
+        (
+            {INTENT_FRAGMENT: None, INTENTS: BASE_FILES[INTENTS] + (FIRST_MOVED + SECOND_MOVED) * 2},
+            [f"{INTENTS}:5: out of created_at order", f"{INTENTS}:5: {DUPLICATE}", f"{INTENTS}:6: {DUPLICATE}"],
+        ),
+        (
+            {INTENT_FRAGMENT: None, OTHER_INTENT_FRAGMENT: FIRST_MOVED + SECOND_MOVED},
+            [f"{INTENT_FRAGMENT}: fragment removed", f"{OTHER_INTENT_FRAGMENT}:2: {DUPLICATE}"],
+        ),
+    ],
+    ids=[
+        "new-duplicate-after-move",
+        "new-duplicate-before-move",
+        "re-serialised-move",
+        "moved-while-fragment-stays",
+        "fragment-removed-without-rows",
+        "only-one-row-moved",
+        "rows-moved-twice",
+        "moved-into-another-intent-fragment",
+    ],
+)
+def test_a_move_beyond_the_removed_base_intent_fragment_fails(
+    seeded_fragment: tuple[Path, str], files: dict[str, str | None], expected: list[str]
+) -> None:
+    assert _seeded_problems(seeded_fragment, files) == expected

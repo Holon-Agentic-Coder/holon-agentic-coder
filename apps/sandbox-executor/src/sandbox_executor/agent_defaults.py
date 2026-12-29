@@ -9,13 +9,13 @@ from sandbox_executor import local_llm, local_llm_container
 from sandbox_executor.agent_capabilities import DEFAULT_MODELS as DEFAULT_MODELS
 from sandbox_executor.agent_capabilities import MissingModelError as MissingModelError
 from sandbox_executor.agent_capabilities import UnmappedAgentRunnerError as UnmappedAgentRunnerError
-from sandbox_executor.agent_capabilities import _all_runner_capabilities
+from sandbox_executor.agent_capabilities import _all_runner_capabilities, supports_local_llm
 from sandbox_executor.agent_capabilities import get_available_models_for_runner as get_available_models_for_runner
 from sandbox_executor.agent_capabilities import get_model_capabilities as get_model_capabilities
 from sandbox_executor.agent_capabilities import is_valid_model_for_runner as is_valid_model_for_runner
 from sandbox_executor.agent_capabilities import normalise_model_and_effort as normalise_model_and_effort
 from sandbox_executor.agent_id import normalise_agent_id as normalise_agent_id
-from sandbox_executor.runners import RUNNER_SPECS, runner_spec_for
+from sandbox_executor.runners import RUNNER_SPECS
 from sandbox_executor.runners import ModelCapability as ModelCapability
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,7 @@ def _generic_agent_key_present(env: Mapping[str, str]) -> bool:
 
 
 def _detect_api_key_present(norm: str, env: Mapping[str, str]) -> bool:
-    spec = runner_spec_for(norm)
+    spec = RUNNER_SPECS.get(norm)
     if spec is None:
         return _generic_agent_key_present(env)
     if spec.accepts_generic_agent_key and _generic_agent_key_present(env):
@@ -59,7 +59,7 @@ def _detect_api_key_present(norm: str, env: Mapping[str, str]) -> bool:
 
 
 def _detect_session_dir_present(norm: str) -> bool:
-    spec = runner_spec_for(norm)
+    spec = RUNNER_SPECS.get(norm)
     return spec is not None and any(os.path.exists(os.path.expanduser(p)) for p in spec.session_detection_paths)
 
 
@@ -71,7 +71,7 @@ def _detect_harness_marker_present(norm: str, env: Mapping[str, str]) -> bool:
 def _detect_local_gateway_present(norm: str, env: Mapping[str, str]) -> bool:
     if norm in ("local", "local-model"):
         return True
-    spec = runner_spec_for(norm)
+    spec = RUNNER_SPECS.get(norm)
     return (
         spec is not None
         and spec.supports_local_gateway
@@ -235,8 +235,8 @@ def _unrecognised_model(agent: str, model_name: str) -> MissingModelError:
 
 def _require_host_local_model(agent: str, model_name: str) -> None:
     try:
-        local_config = local_llm_container.host_local_models_config()
-        if not is_valid_model_for_runner(agent, model_name) and model_name not in local_llm.model_ids(local_config):
+        local_config, local_ids = local_llm_container.host_local_models()
+        if not is_valid_model_for_runner(agent, model_name) and model_name not in local_ids:
             raise _unrecognised_model(agent, model_name)
         local_llm.select_local_provider(local_config, model_name)
     except local_llm.LocalLLMConfigError as exc:
@@ -251,7 +251,7 @@ def _build_explicit_model_resolution(
     *,
     validate: bool,
 ) -> Resolution:
-    if local_llm.host_local_pi_requested(agent):
+    if supports_local_llm(agent) and local_llm.local_llm_requested():
         _require_host_local_model(agent, model_name)
     elif validate and not is_valid_model_for_runner(agent, model_name):
         raise _unrecognised_model(agent, model_name)

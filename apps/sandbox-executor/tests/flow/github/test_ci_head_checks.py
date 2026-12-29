@@ -12,10 +12,6 @@ from sandbox_executor.flow.github import ci_head_checks
 SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 
 
-def _jsonl(records: list[dict[str, Any]]) -> str:
-    return "\n".join(json.dumps(record) for record in records)
-
-
 def _check_run(
     name: str,
     run_id: int | None,
@@ -36,10 +32,6 @@ def _check_run(
     }
 
 
-def _completed(argv: list[str], stdout: str = "", returncode: int = 0) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(args=argv, returncode=returncode, stdout=stdout, stderr="")
-
-
 def _install_gh_stub(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -53,16 +45,18 @@ def _install_gh_stub(
         invoked.append(list(argv))
         endpoint = next((arg for arg in argv if arg.startswith("repos/")), "")
         if endpoint.endswith("/check-runs"):
-            return _completed(argv, _jsonl(check_runs))
-        if endpoint.endswith("/check-suites"):
-            return _completed(argv, _jsonl(check_suites))
-        if f"actions/runs?head_sha={SHA}" in endpoint:
-            if isinstance(workflow_runs, BaseException):
-                raise workflow_runs
-            if isinstance(workflow_runs, subprocess.CompletedProcess):
-                return workflow_runs
-            return _completed(argv, _jsonl(workflow_runs or []))
-        return _completed(argv, returncode=1)
+            records = check_runs
+        elif endpoint.endswith("/check-suites"):
+            records = check_suites
+        elif f"actions/runs?head_sha={SHA}" not in endpoint:
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        elif isinstance(workflow_runs, BaseException):
+            raise workflow_runs
+        elif isinstance(workflow_runs, subprocess.CompletedProcess):
+            return workflow_runs
+        else:
+            records = workflow_runs or []
+        return subprocess.CompletedProcess(argv, 0, "\n".join(json.dumps(record) for record in records), "")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     return invoked
@@ -200,11 +194,11 @@ def test_keeps_all_checks_fail_closed_when_only_schedule_checks_exist(
 @pytest.mark.parametrize(
     "workflow_runs_failure",
     [
-        _completed(["gh"], returncode=1),
+        subprocess.CompletedProcess(["gh"], 1, "", ""),
         OSError("gh unavailable"),
         subprocess.TimeoutExpired(["gh"], 30.0),
-        _completed(["gh"], stdout="{not-valid-json"),
-        _completed(["gh"], stdout="[1, 2, 3]"),
+        subprocess.CompletedProcess(["gh"], 0, "{not-valid-json", ""),
+        subprocess.CompletedProcess(["gh"], 0, "[1, 2, 3]", ""),
     ],
     ids=["nonzero-exit", "os-error", "timeout", "malformed-json", "non-mapping-json"],
 )
@@ -290,7 +284,7 @@ def test_tags_every_check_with_an_empty_event_when_actions_runs_lookup_fails(
         monkeypatch,
         check_runs=_event_tagging_check_runs(),
         check_suites=_EVENT_TAGGING_SUITES,
-        workflow_runs=_completed(["gh"], returncode=1),
+        workflow_runs=subprocess.CompletedProcess(["gh"], 1, "", ""),
     )
 
     checks = ci_head_checks.probe_head_checks(str(tmp_path), SHA)
@@ -414,11 +408,11 @@ def test_filters_schedule_and_non_startup_failure_runs_when_check_runs_empty(
 @pytest.mark.parametrize(
     "workflow_runs_failure",
     [
-        _completed(["gh"], returncode=1),
+        subprocess.CompletedProcess(["gh"], 1, "", ""),
         OSError("gh unavailable"),
         subprocess.TimeoutExpired(["gh"], 30.0),
-        _completed(["gh"], stdout="{not-valid-json"),
-        _completed(["gh"], stdout="[1, 2, 3]"),
+        subprocess.CompletedProcess(["gh"], 0, "{not-valid-json", ""),
+        subprocess.CompletedProcess(["gh"], 0, "[1, 2, 3]", ""),
     ],
     ids=["nonzero-exit", "os-error", "timeout", "malformed-json", "non-mapping-json"],
 )
@@ -455,7 +449,7 @@ def _install_run_view_stub(monkeypatch: pytest.MonkeyPatch, run_view: RunViewAns
             raise run_view
         if isinstance(run_view, subprocess.CompletedProcess):
             return run_view
-        return _completed(argv, json.dumps({"jobs": run_view}))
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"jobs": run_view}), "")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     return invoked
@@ -523,13 +517,13 @@ def test_capacity_rerun_never_assumes_a_missing_job_is_a_capacity_cancel(
 @pytest.mark.parametrize(
     "run_view",
     [
-        _completed(["gh"], stdout="{not-valid-json"),
-        _completed(["gh"], stdout=json.dumps({"jobs": [_job("unit")]}), returncode=1),
+        subprocess.CompletedProcess(["gh"], 0, "{not-valid-json", ""),
+        subprocess.CompletedProcess(["gh"], 1, json.dumps({"jobs": [_job("unit")]}), ""),
         subprocess.TimeoutExpired(["gh"], 30.0),
         OSError("gh unavailable"),
-        _completed(["gh"], stdout="[1, 2, 3]"),
-        _completed(["gh"], stdout='{"jobs": null}'),
-        _completed(["gh"], stdout=""),
+        subprocess.CompletedProcess(["gh"], 0, "[1, 2, 3]", ""),
+        subprocess.CompletedProcess(["gh"], 0, '{"jobs": null}', ""),
+        subprocess.CompletedProcess(["gh"], 0, "", ""),
         ["unit", 7],
         [{"name": "unit", "steps": 7}],
         [{"name": "unit", "steps": ["cancelled"]}],

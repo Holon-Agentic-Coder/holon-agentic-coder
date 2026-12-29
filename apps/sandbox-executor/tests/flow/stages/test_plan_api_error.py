@@ -35,10 +35,6 @@ class _ApiErrorPlanner(FakeRoleAgents):
         return 1
 
 
-def _untracked_plans(host: Path) -> str:
-    return _git(host, "status", "--porcelain", "--untracked-files=all", "--", "plans/")
-
-
 def _run_failed_plan(host: Path, agents: FakeRoleAgents):
     ctx = _dispatch_context(host, agents)
     assert run_intent_stage(ctx).status == StageStatus.SUCCESS
@@ -54,7 +50,7 @@ def test_an_api_error_fails_the_plan_stage_with_its_text_and_leaves_no_plan_file
     assert "cache_control.ttl" in error
     assert "planner agent exited with code 1" in error
     assert "missing or non-numeric overall metrics" not in error
-    assert _untracked_plans(host) == ""
+    assert _git(host, "status", "--porcelain", "--untracked-files=all", "--", "plans/") == ""
     assert not (host / PLAN_FAILURE_DETAIL_REL).exists()
 
 
@@ -65,7 +61,7 @@ def test_a_failed_planner_without_detail_keeps_the_no_plan_error(flow_repos, tmp
     assert result.status == StageStatus.FAILED
     assert (result.error or "").startswith("Plan stage failed: no planner agent produced plans/P-*.md")
     assert ctx.intent_branch in (result.error or "")
-    assert _untracked_plans(host) == ""
+    assert _git(host, "status", "--porcelain", "--untracked-files=all", "--", "plans/") == ""
 
 
 def test_an_untracked_plan_file_present_before_the_dispatch_survives(flow_repos, tmp_path):
@@ -81,7 +77,9 @@ def test_an_untracked_plan_file_present_before_the_dispatch_survives(flow_repos,
 
     assert result.status == StageStatus.FAILED
     assert scratch.exists()
-    assert _untracked_plans(host).splitlines() == [f"?? {scratch.relative_to(host).as_posix()}"]
+    assert _git(host, "status", "--porcelain", "--untracked-files=all", "--", "plans/").splitlines() == [
+        f"?? {scratch.relative_to(host).as_posix()}"
+    ]
 
 
 def test_a_push_error_is_reported_only_after_the_planner_exited_zero(tmp_path, monkeypatch: pytest.MonkeyPatch):

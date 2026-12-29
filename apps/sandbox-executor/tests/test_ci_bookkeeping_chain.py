@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from scripts.ci_bookkeeping_api import COMPARE_FILE_CAP, GateClient, RunRef, compare, list_earlier_runs, list_jobs
+from scripts.ci_bookkeeping_api import COMPARE_FILE_CAP, RunRef, compare, list_earlier_runs, list_jobs
 from scripts.ci_bookkeeping_chain import (
     CHAIN_RULES,
     FULL_RUN_STEP,
@@ -32,6 +32,8 @@ from scripts.ci_bookkeeping_gate import diff_rule
 from scripts.ci_bookkeeping_gate_job import SKIPPED_BY_GATE_JOB, gate_job_skipped, with_gate_job_skips
 from tests.ci_bookkeeping_fakes import (
     BRANCH,
+    FULL_RUN_DONE,
+    FULL_RUN_SKIPPED,
     MACOS_JOB,
     MACOS_SHARD_1_JOB,
     REPO,
@@ -39,14 +41,10 @@ from tests.ci_bookkeeping_fakes import (
     UNIT_JOB,
     WORKFLOW,
     FakeGitHub,
-    cancelled_job,
     comparison,
     gate_job,
-    gate_skipped_job,
     job,
     job_skipped_at_job_level,
-    legacy_success_job,
-    real_success_job,
 )
 
 SHA_A = "a" * 40
@@ -54,10 +52,6 @@ SHA_B = "b" * 40
 SHA_C = "c" * 40
 TWO_VALUE_JOB = "unit (ubuntu-latest, 120)"
 CURRENT_RUN = 50
-
-
-def client_for(fake: FakeGitHub) -> GateClient:
-    return GateClient(REPO, TOKEN, fake)
 
 
 def query(target_sha: str = SHA_B, **overrides: object) -> JobQuery:
@@ -110,9 +104,9 @@ def test_match_job_finds_exactly_one_job_by_name(job_names, job_name, os_name, e
 @pytest.mark.parametrize(
     ("entry", "expected"),
     [
-        pytest.param(real_success_job(), REAL_SUCCESS, id="marker step succeeded"),
-        pytest.param(gate_skipped_job(), GATE_SKIPPED, id="marker step skipped"),
-        pytest.param(legacy_success_job(), UNVERIFIED, id="no marker step"),
+        pytest.param(job(marker=FULL_RUN_DONE), REAL_SUCCESS, id="marker step succeeded"),
+        pytest.param(job(marker=FULL_RUN_SKIPPED), GATE_SKIPPED, id="marker step skipped"),
+        pytest.param(job(), UNVERIFIED, id="no marker step"),
         pytest.param(job(steps=None), UNVERIFIED, id="no step list"),
         pytest.param(job(marker="success", conclusion="failure"), NOT_SUCCESSFUL, id="job failed"),
         pytest.param(job(marker="success", conclusion="cancelled"), NOT_SUCCESSFUL, id="job cancelled"),
@@ -132,9 +126,9 @@ def test_classify_job_does_not_trust_two_marker_steps_that_disagree() -> None:
 
 
 def test_a_real_success_on_the_target_commit_is_found_with_two_requests() -> None:
-    fake = FakeGitHub().add_run(49, SHA_B, real_success_job(), real_success_job(MACOS_JOB))
+    fake = FakeGitHub().add_run(49, SHA_B, job(marker=FULL_RUN_DONE), job(MACOS_JOB, marker=FULL_RUN_DONE))
 
-    result = find_real_success(client_for(fake), query())
+    result = find_real_success(fake.client, query())
 
     assert (result.real_sha, result.rule) == (SHA_B, RULE_PREVIOUS_RUN_SUCCEEDED)
     assert len(fake.urls) == 2
@@ -143,24 +137,24 @@ def test_a_real_success_on_the_target_commit_is_found_with_two_requests() -> Non
 def test_no_earlier_run_is_previous_run_missing() -> None:
     fake = FakeGitHub()
 
-    result = find_real_success(client_for(fake), query())
+    result = find_real_success(fake.client, query())
 
     assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_MISSING)
 
 
 def test_the_newest_earlier_run_on_another_commit_is_previous_run_missing() -> None:
-    fake = FakeGitHub().add_run(48, SHA_B, real_success_job()).add_run(49, SHA_C, real_success_job())
+    fake = FakeGitHub().add_run(48, SHA_B, job(marker=FULL_RUN_DONE)).add_run(49, SHA_C, job(marker=FULL_RUN_DONE))
 
-    result = find_real_success(client_for(fake), query(SHA_B))
+    result = find_real_success(fake.client, query(SHA_B))
 
     assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_MISSING)
     assert fake.calls("/jobs") == []
 
 
 def test_a_run_that_is_not_finished_is_not_trusted() -> None:
-    fake = FakeGitHub().add_run(49, SHA_B, real_success_job(), status="in_progress")
+    fake = FakeGitHub().add_run(49, SHA_B, job(marker=FULL_RUN_DONE), status="in_progress")
 
-    result = find_real_success(client_for(fake), query())
+    result = find_real_success(fake.client, query())
 
     assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_NOT_FINISHED)
     assert fake.calls("/jobs") == []
@@ -169,9 +163,9 @@ def test_a_run_that_is_not_finished_is_not_trusted() -> None:
 @pytest.mark.parametrize("status", ["completed", "in_progress"])
 def test_a_run_that_names_several_pull_requests_is_not_trusted(status) -> None:
     both = [{"number": 7}, {"number": 8}]
-    fake = FakeGitHub().add_run(49, SHA_B, real_success_job(), status=status, pull_requests=both)
+    fake = FakeGitHub().add_run(49, SHA_B, job(marker=FULL_RUN_DONE), status=status, pull_requests=both)
 
-    result = find_real_success(client_for(fake), query())
+    result = find_real_success(fake.client, query())
 
     assert (result.real_sha, result.rule) == (None, RULE_SHARED_HEAD_BRANCH)
     assert result.detail == "run 49 names 2 pull requests"
@@ -179,10 +173,10 @@ def test_a_run_that_names_several_pull_requests_is_not_trusted(status) -> None:
 
 
 def test_an_older_run_that_names_several_pull_requests_ends_the_walk() -> None:
-    fake = FakeGitHub().add_run(48, SHA_A, real_success_job(), pull_requests=[{"number": 7}, {"number": 8}])
-    fake.add_run(49, SHA_B, gate_skipped_job())
+    fake = FakeGitHub().add_run(48, SHA_A, job(marker=FULL_RUN_DONE), pull_requests=[{"number": 7}, {"number": 8}])
+    fake.add_run(49, SHA_B, job(marker=FULL_RUN_SKIPPED))
 
-    result = find_real_success(client_for(fake), query(SHA_B))
+    result = find_real_success(fake.client, query(SHA_B))
 
     assert (result.real_sha, result.rule) == (None, RULE_SHARED_HEAD_BRANCH)
     assert fake.calls("/jobs") == [f"https://api.github.com/repos/{REPO}/actions/runs/1049/jobs?per_page=100"]
@@ -190,17 +184,17 @@ def test_an_older_run_that_names_several_pull_requests_ends_the_walk() -> None:
 
 @pytest.mark.parametrize("pull_requests", [[], None], ids=["an empty list", "null"])
 def test_a_run_that_names_no_pull_request_is_still_walked(pull_requests) -> None:
-    fake = FakeGitHub().add_run(49, SHA_B, real_success_job(), pull_requests=pull_requests)
+    fake = FakeGitHub().add_run(49, SHA_B, job(marker=FULL_RUN_DONE), pull_requests=pull_requests)
 
-    result = find_real_success(client_for(fake), query())
+    result = find_real_success(fake.client, query())
 
     assert (result.real_sha, result.rule) == (SHA_B, RULE_PREVIOUS_RUN_SUCCEEDED)
 
 
 def test_a_run_without_the_job_is_previous_run_missing() -> None:
-    fake = FakeGitHub().add_run(49, SHA_B, real_success_job(MACOS_JOB))
+    fake = FakeGitHub().add_run(49, SHA_B, job(MACOS_JOB, marker=FULL_RUN_DONE))
 
-    result = find_real_success(client_for(fake), query())
+    result = find_real_success(fake.client, query())
 
     assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_MISSING)
 
@@ -209,27 +203,27 @@ def test_a_run_without_the_job_is_previous_run_missing() -> None:
 def test_a_job_that_did_not_succeed_ends_the_walk_with_its_conclusion(conclusion) -> None:
     fake = FakeGitHub().add_run(49, SHA_B, job(marker="skipped", conclusion=conclusion))
 
-    result = find_real_success(client_for(fake), query())
+    result = find_real_success(fake.client, query())
 
     assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL)
     assert conclusion in result.detail
 
 
 def test_a_success_without_the_marker_step_is_unverified() -> None:
-    fake = FakeGitHub().add_run(49, SHA_B, legacy_success_job())
+    fake = FakeGitHub().add_run(49, SHA_B, job())
 
-    result = find_real_success(client_for(fake), query())
+    result = find_real_success(fake.client, query())
 
     assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_UNVERIFIED)
 
 
 def test_two_skipped_runs_lead_to_the_commit_of_the_real_success() -> None:
     fake = FakeGitHub()
-    fake.add_run(47, SHA_A, real_success_job()).add_run(48, SHA_C, gate_skipped_job()).add_run(
-        49, SHA_B, gate_skipped_job()
+    fake.add_run(47, SHA_A, job(marker=FULL_RUN_DONE)).add_run(48, SHA_C, job(marker=FULL_RUN_SKIPPED)).add_run(
+        49, SHA_B, job(marker=FULL_RUN_SKIPPED)
     )
 
-    result = find_real_success(client_for(fake), query(SHA_B))
+    result = find_real_success(fake.client, query(SHA_B))
 
     assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
     assert [url.split("/runs/")[1].split("/")[0] for url in fake.calls("/jobs")] == ["1049", "1048", "1047"]
@@ -238,66 +232,68 @@ def test_two_skipped_runs_lead_to_the_commit_of_the_real_success() -> None:
 def test_two_skipped_runs_that_end_in_a_failure_find_no_success() -> None:
     fake = FakeGitHub()
     fake.add_run(47, SHA_A, job(conclusion="failure"))
-    fake.add_run(48, SHA_C, gate_skipped_job()).add_run(49, SHA_B, gate_skipped_job())
+    fake.add_run(48, SHA_C, job(marker=FULL_RUN_SKIPPED)).add_run(49, SHA_B, job(marker=FULL_RUN_SKIPPED))
 
-    result = find_real_success(client_for(fake), query(SHA_B))
+    result = find_real_success(fake.client, query(SHA_B))
 
     assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL)
     assert "failure" in result.detail
 
 
 def test_a_chain_of_skipped_runs_that_is_too_long_stops_the_walk() -> None:
-    fake = FakeGitHub().add_run(1, SHA_A, real_success_job())
+    fake = FakeGitHub().add_run(1, SHA_A, job(marker=FULL_RUN_DONE))
     for number in range(2, 2 + MAX_CHAIN_HOPS + 1):
-        fake.add_run(number, SHA_B, gate_skipped_job())
+        fake.add_run(number, SHA_B, job(marker=FULL_RUN_SKIPPED))
 
-    result = find_real_success(client_for(fake), query(SHA_B))
+    result = find_real_success(fake.client, query(SHA_B))
 
     assert (result.real_sha, result.rule) == (None, RULE_CHAIN_TOO_LONG)
     assert len(fake.calls("/jobs")) == MAX_CHAIN_HOPS
 
 
 def test_a_real_success_at_the_last_allowed_hop_is_still_found() -> None:
-    fake = FakeGitHub().add_run(1, SHA_A, real_success_job())
+    fake = FakeGitHub().add_run(1, SHA_A, job(marker=FULL_RUN_DONE))
     for number in range(2, 2 + MAX_CHAIN_HOPS - 1):
-        fake.add_run(number, SHA_B, gate_skipped_job())
+        fake.add_run(number, SHA_B, job(marker=FULL_RUN_SKIPPED))
 
-    result = find_real_success(client_for(fake), query(SHA_B))
+    result = find_real_success(fake.client, query(SHA_B))
 
     assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
     assert len(fake.calls("/jobs")) == MAX_CHAIN_HOPS
 
 
 def test_a_list_that_ends_after_skipped_runs_is_previous_run_missing() -> None:
-    fake = FakeGitHub().add_run(48, SHA_A, gate_skipped_job()).add_run(49, SHA_B, gate_skipped_job())
+    fake = (
+        FakeGitHub().add_run(48, SHA_A, job(marker=FULL_RUN_SKIPPED)).add_run(49, SHA_B, job(marker=FULL_RUN_SKIPPED))
+    )
 
-    result = find_real_success(client_for(fake), query(SHA_B))
+    result = find_real_success(fake.client, query(SHA_B))
 
     assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_MISSING)
 
 
 def test_runs_at_or_above_the_current_run_number_are_ignored() -> None:
-    fake = FakeGitHub().add_run(49, SHA_B, real_success_job())
+    fake = FakeGitHub().add_run(49, SHA_B, job(marker=FULL_RUN_DONE))
     fake.add_run(CURRENT_RUN, SHA_C, job(conclusion="failure")).add_run(51, SHA_C, job(conclusion="failure"))
 
-    result = find_real_success(client_for(fake), query(SHA_B))
+    result = find_real_success(fake.client, query(SHA_B))
 
     assert (result.real_sha, result.rule) == (SHA_B, RULE_PREVIOUS_RUN_SUCCEEDED)
 
 
 def test_runs_of_another_branch_or_workflow_are_not_asked_for() -> None:
-    fake = FakeGitHub().add_run(48, SHA_B, real_success_job(), head_branch="another/branch")
-    fake.add_run(49, SHA_B, real_success_job(), path=".github/workflows/make.yml")
+    fake = FakeGitHub().add_run(48, SHA_B, job(marker=FULL_RUN_DONE), head_branch="another/branch")
+    fake.add_run(49, SHA_B, job(marker=FULL_RUN_DONE), path=".github/workflows/make.yml")
 
-    result = find_real_success(client_for(fake), query(SHA_B))
+    result = find_real_success(fake.client, query(SHA_B))
 
     assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_MISSING)
 
 
 def test_a_branch_with_slashes_is_quoted_in_the_requested_url() -> None:
-    fake = FakeGitHub().add_run(49, SHA_B, real_success_job())
+    fake = FakeGitHub().add_run(49, SHA_B, job(marker=FULL_RUN_DONE))
 
-    list_earlier_runs(client_for(fake), WORKFLOW, BRANCH, CURRENT_RUN)
+    list_earlier_runs(fake.client, WORKFLOW, BRANCH, CURRENT_RUN)
 
     assert "/" in BRANCH
     expected = f"actions/workflows/{WORKFLOW}/runs?event=pull_request&branch={BRANCH.replace('/', '%2F')}&per_page=100"
@@ -307,7 +303,7 @@ def test_a_branch_with_slashes_is_quoted_in_the_requested_url() -> None:
 def test_earlier_runs_are_sorted_by_run_number_highest_first() -> None:
     fake = FakeGitHub().add_run(7, SHA_A).add_run(49, SHA_B).add_run(12, SHA_C)
 
-    runs = list_earlier_runs(client_for(fake), WORKFLOW, BRANCH, CURRENT_RUN)
+    runs = list_earlier_runs(fake.client, WORKFLOW, BRANCH, CURRENT_RUN)
 
     assert runs == [
         RunRef(1049, 49, SHA_B, "completed", 1, ((7, ""),)),
@@ -321,7 +317,7 @@ def test_a_run_entry_counts_the_pull_requests_it_names() -> None:
     fake.add_run(49, SHA_C, pull_requests=[{"number": 7}, {"number": 8}])
     del fake.runs[0]["pull_requests"]
 
-    runs = list_earlier_runs(client_for(fake), WORKFLOW, BRANCH, CURRENT_RUN)
+    runs = list_earlier_runs(fake.client, WORKFLOW, BRANCH, CURRENT_RUN)
 
     assert [(ref.run_number, ref.pull_request_count) for ref in runs] == [(49, 2), (48, 0), (47, 0)]
 
@@ -333,7 +329,7 @@ def test_the_chain_rules_are_listed_once_each() -> None:
 def test_compare_counts_both_names_of_a_rename() -> None:
     fake = FakeGitHub({(SHA_A, SHA_B): comparison("plans/x.md", ("scripts/a.py", "plans/a.py"))})
 
-    result = compare(client_for(fake), SHA_A, SHA_B)
+    result = compare(fake.client, SHA_A, SHA_B)
 
     assert result.status == "ahead"
     assert result.paths == ("plans/x.md", "plans/a.py", "scripts/a.py")
@@ -345,7 +341,7 @@ def test_compare_counts_both_names_of_a_rename() -> None:
 def test_compare_marks_a_full_file_list_as_truncated(count, truncated) -> None:
     fake = FakeGitHub({(SHA_A, SHA_B): comparison(*[f"plans/{index}.md" for index in range(count)])})
 
-    assert compare(client_for(fake), SHA_A, SHA_B).truncated is truncated
+    assert compare(fake.client, SHA_A, SHA_B).truncated is truncated
 
 
 @pytest.mark.parametrize(
@@ -367,7 +363,7 @@ def test_compare_raises_on_an_answer_of_the_wrong_shape(answer) -> None:
     fake = FakeGitHub({(SHA_A, SHA_B): answer})
 
     with pytest.raises(ValueError):
-        compare(client_for(fake), SHA_A, SHA_B)
+        compare(fake.client, SHA_A, SHA_B)
 
 
 def test_runs_and_jobs_raise_on_an_answer_of_the_wrong_shape() -> None:
@@ -375,16 +371,16 @@ def test_runs_and_jobs_raise_on_an_answer_of_the_wrong_shape() -> None:
     fake.bodies = {"/runs?": b'{"workflow_runs": null}', "/jobs?": b'{"jobs": ["unit"]}'}
 
     with pytest.raises(ValueError):
-        list_earlier_runs(client_for(fake), WORKFLOW, BRANCH, CURRENT_RUN)
+        list_earlier_runs(fake.client, WORKFLOW, BRANCH, CURRENT_RUN)
     with pytest.raises(ValueError):
-        list_jobs(client_for(fake), 1049)
+        list_jobs(fake.client, 1049)
 
 
 def test_a_run_entry_whose_pull_requests_are_not_a_list_raises() -> None:
-    fake = FakeGitHub().add_run(49, SHA_B, real_success_job(), pull_requests={"number": 7})
+    fake = FakeGitHub().add_run(49, SHA_B, job(marker=FULL_RUN_DONE), pull_requests={"number": 7})
 
     with pytest.raises(ValueError, match="pull request list"):
-        list_earlier_runs(client_for(fake), WORKFLOW, BRANCH, CURRENT_RUN)
+        list_earlier_runs(fake.client, WORKFLOW, BRANCH, CURRENT_RUN)
 
 
 def test_a_run_entry_without_its_head_commit_raises() -> None:
@@ -392,12 +388,12 @@ def test_a_run_entry_without_its_head_commit_raises() -> None:
     fake.bodies = {"/runs?": b'{"workflow_runs": [{"id": 1, "run_number": 2, "status": "completed"}]}'}
 
     with pytest.raises(KeyError):
-        list_earlier_runs(client_for(fake), WORKFLOW, BRANCH, CURRENT_RUN)
+        list_earlier_runs(fake.client, WORKFLOW, BRANCH, CURRENT_RUN)
 
 
 def test_the_token_is_sent_as_a_header_and_never_in_a_url_or_the_repr() -> None:
-    fake = FakeGitHub({(SHA_A, SHA_B): comparison()}).add_run(49, SHA_B, real_success_job())
-    client = client_for(fake)
+    fake = FakeGitHub({(SHA_A, SHA_B): comparison()}).add_run(49, SHA_B, job(marker=FULL_RUN_DONE))
+    client = fake.client
 
     compare(client, SHA_A, SHA_B)
     find_real_success(client, query())
@@ -417,8 +413,8 @@ def test_find_merge_chain_handles_direct_and_stacked_bookkeeping_merges() -> Non
     fake.commits[sha_s2] = ("t" * 40, [sha_m])
     fake.commits[sha_s3] = ("t" * 40, [sha_s2])
 
-    direct = find_merge_chain(client_for(fake), sha_m, diff_rule)
-    stacked = find_merge_chain(client_for(fake), sha_s3, diff_rule)
+    direct = find_merge_chain(fake.client, sha_m, diff_rule)
+    stacked = find_merge_chain(fake.client, sha_s3, diff_rule)
 
     assert isinstance(direct, MergeChain) and direct.merge.sha == sha_m and direct.post_shas == ()
     assert isinstance(stacked, MergeChain) and stacked.merge.sha == sha_m and stacked.post_shas == (sha_s3, sha_s2)
@@ -433,21 +429,17 @@ def test_find_merge_chain_rejects_non_bookkeeping_intermediate_and_octopus_merge
     fake.commits[sha_s2] = ("t" * 40, [sha_m])
     fake.commits[sha_s3] = ("t" * 40, [sha_s2])
 
-    assert find_merge_chain(client_for(fake), sha_s2, diff_rule) is None
-    assert find_merge_chain(client_for(fake), sha_s3, diff_rule) == Decision(
-        False, "non-bookkeeping-change", "scripts/x.py"
-    )
+    assert find_merge_chain(fake.client, sha_s2, diff_rule) is None
+    assert find_merge_chain(fake.client, sha_s3, diff_rule) == Decision(False, "non-bookkeeping-change", "scripts/x.py")
 
     fake.commits[SHA_C] = ("t" * 40, [SHA_A, SHA_B, sha_m])
-    assert find_merge_chain(client_for(fake), SHA_C, diff_rule) == Decision(
-        False, "merge-push-not-two-parents", "3 parents"
-    )
+    assert find_merge_chain(fake.client, SHA_C, diff_rule) == Decision(False, "merge-push-not-two-parents", "3 parents")
 
 
 def test_find_merge_chain_returns_none_at_root_or_hop_limit() -> None:
     fake = FakeGitHub()
     fake.commits[SHA_A] = ("t" * 40, [])
-    assert find_merge_chain(client_for(fake), SHA_A, diff_rule) is None
+    assert find_merge_chain(fake.client, SHA_A, diff_rule) is None
 
     prev = SHA_A
     for index in range(MAX_CHAIN_HOPS + 2):
@@ -455,7 +447,7 @@ def test_find_merge_chain_returns_none_at_root_or_hop_limit() -> None:
         fake.commits[curr] = ("t" * 40, [prev])
         fake.compares[(prev, curr)] = comparison("plans/x.md")
         prev = curr
-    assert find_merge_chain(client_for(fake), prev, diff_rule) is None
+    assert find_merge_chain(fake.client, prev, diff_rule) is None
 
 
 def test_verify_bookkeeping_chain_checks_each_single_parent_step() -> None:
@@ -463,16 +455,16 @@ def test_verify_bookkeeping_chain_checks_each_single_parent_step() -> None:
     fake.commits[SHA_B] = ("t" * 40, [SHA_A])
     fake.commits[SHA_C] = ("t" * 40, [SHA_B])
 
-    assert verify_bookkeeping_chain(client_for(fake), SHA_A, SHA_C, diff_rule) is None
+    assert verify_bookkeeping_chain(fake.client, SHA_A, SHA_C, diff_rule) is None
 
     fake.compares[(SHA_A, SHA_B)] = comparison("scripts/x.py")
-    assert verify_bookkeeping_chain(client_for(fake), SHA_A, SHA_C, diff_rule) == Decision(
+    assert verify_bookkeeping_chain(fake.client, SHA_A, SHA_C, diff_rule) == Decision(
         False, "non-bookkeeping-change", "scripts/x.py"
     )
 
     fake.commits[SHA_B] = ("t" * 40, [SHA_A, "9" * 40])
     fake.compares[(SHA_A, SHA_B)] = comparison("plans/a.md")
-    nested = verify_bookkeeping_chain(client_for(fake), SHA_A, SHA_C, diff_rule)
+    nested = verify_bookkeeping_chain(fake.client, SHA_A, SHA_C, diff_rule)
     assert nested is not None and nested.rule == "force-push-or-diverged"
 
 
@@ -485,18 +477,18 @@ def test_verify_bookkeeping_chain_stops_at_hop_limit() -> None:
         fake.compares[(prev, curr)] = comparison("plans/x.md")
         prev = curr
 
-    result = verify_bookkeeping_chain(client_for(fake), SHA_A, prev, diff_rule)
+    result = verify_bookkeeping_chain(fake.client, SHA_A, prev, diff_rule)
 
     assert result is not None and result.rule == RULE_CHAIN_TOO_LONG
 
 
 def test_find_real_success_for_merge_chain_walks_cancelled_and_skipped_runs() -> None:
     fake = FakeGitHub()
-    fake.add_run(47, SHA_A, real_success_job())
-    fake.add_run(48, SHA_B, gate_skipped_job())
-    fake.add_run(49, SHA_C, cancelled_job())
+    fake.add_run(47, SHA_A, job(marker=FULL_RUN_DONE))
+    fake.add_run(48, SHA_B, job(marker=FULL_RUN_SKIPPED))
+    fake.add_run(49, SHA_C, job(conclusion="cancelled"))
 
-    result, walked_cancelled = find_real_success_for_merge_chain(client_for(fake), query(SHA_B), (SHA_B, SHA_C))
+    result, walked_cancelled = find_real_success_for_merge_chain(fake.client, query(SHA_B), (SHA_B, SHA_C))
 
     assert (result.real_sha, result.rule, walked_cancelled) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED, True)
 
@@ -505,31 +497,31 @@ def test_find_real_success_for_merge_chain_walks_cancelled_and_skipped_runs() ->
     ("older_job", "overrides", "expected_rule"),
     [
         (job(conclusion="failure"), {}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL),
-        (real_success_job(), {"status": "in_progress"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL),
-        (real_success_job(), {"status": "stale"}, RULE_PREVIOUS_RUN_NOT_FINISHED),
-        (legacy_success_job(), {}, RULE_PREVIOUS_RUN_UNVERIFIED),
-        (real_success_job(), {"pull_requests": [{"number": 7}, {"number": 8}]}, RULE_SHARED_HEAD_BRANCH),
+        (job(marker=FULL_RUN_DONE), {"status": "in_progress"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL),
+        (job(marker=FULL_RUN_DONE), {"status": "stale"}, RULE_PREVIOUS_RUN_NOT_FINISHED),
+        (job(), {}, RULE_PREVIOUS_RUN_UNVERIFIED),
+        (job(marker=FULL_RUN_DONE), {"pull_requests": [{"number": 7}, {"number": 8}]}, RULE_SHARED_HEAD_BRANCH),
     ],
 )
 def test_find_real_success_for_merge_chain_stops_on_untrusted_or_failed_runs(
     older_job: dict[str, object], overrides: dict[str, object], expected_rule: str
 ) -> None:
-    fake = FakeGitHub().add_run(48, SHA_A, older_job, **overrides).add_run(49, SHA_C, cancelled_job())
+    fake = FakeGitHub().add_run(48, SHA_A, older_job, **overrides).add_run(49, SHA_C, job(conclusion="cancelled"))
 
-    result, walked_cancelled = find_real_success_for_merge_chain(client_for(fake), query(SHA_B), (SHA_B, SHA_C))
+    result, walked_cancelled = find_real_success_for_merge_chain(fake.client, query(SHA_B), (SHA_B, SHA_C))
 
     assert (result.real_sha, result.rule, walked_cancelled) == (None, expected_rule, True)
 
 
 def test_find_real_success_for_merge_chain_rejects_unrelated_head_or_cancelled_only() -> None:
-    unrelated = FakeGitHub().add_run(49, "9" * 40, real_success_job())
-    result, walked_cancelled = find_real_success_for_merge_chain(client_for(unrelated), query(SHA_B), (SHA_B, SHA_C))
+    unrelated = FakeGitHub().add_run(49, "9" * 40, job(marker=FULL_RUN_DONE))
+    result, walked_cancelled = find_real_success_for_merge_chain(unrelated.client, query(SHA_B), (SHA_B, SHA_C))
     assert (result.real_sha, result.rule, walked_cancelled) == (None, RULE_PREVIOUS_RUN_MISSING, False)
 
-    cancelled_only = FakeGitHub().add_run(48, SHA_B, cancelled_job()).add_run(49, SHA_C, cancelled_job())
-    result, walked_cancelled = find_real_success_for_merge_chain(
-        client_for(cancelled_only), query(SHA_B), (SHA_B, SHA_C)
+    cancelled_only = (
+        FakeGitHub().add_run(48, SHA_B, job(conclusion="cancelled")).add_run(49, SHA_C, job(conclusion="cancelled"))
     )
+    result, walked_cancelled = find_real_success_for_merge_chain(cancelled_only.client, query(SHA_B), (SHA_B, SHA_C))
     assert (result.real_sha, result.rule, result.detail, walked_cancelled) == (
         None,
         RULE_PREVIOUS_RUN_NOT_SUCCESSFUL,
@@ -538,17 +530,13 @@ def test_find_real_success_for_merge_chain_rejects_unrelated_head_or_cancelled_o
     )
 
 
-def macos_query(target_sha: str = SHA_B) -> JobQuery:
-    return query(target_sha, os_name="shard 1 of 2")
-
-
 def test_a_job_level_skip_beside_a_gate_job_that_skipped_is_walked_to_the_real_success() -> None:
     fake = FakeGitHub()
-    fake.add_run(48, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
+    fake.add_run(48, SHA_A, job(MACOS_SHARD_1_JOB, marker=FULL_RUN_DONE))
     fake.add_run(49, SHA_B, gate_job(skipped=True), job_skipped_at_job_level())
 
-    jobs = list_jobs(client_for(fake), 1049)
-    result = find_real_success(client_for(fake), macos_query())
+    jobs = list_jobs(fake.client, 1049)
+    result = find_real_success(fake.client, query(SHA_B, os_name="shard 1 of 2"))
 
     assert classify_job(match_job(jobs, "unit", "shard 1 of 2") or {}) == GATE_SKIPPED
     assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
@@ -556,10 +544,10 @@ def test_a_job_level_skip_beside_a_gate_job_that_skipped_is_walked_to_the_real_s
 
 def test_a_job_level_skip_beside_a_gate_job_that_ran_is_not_successful() -> None:
     fake = FakeGitHub()
-    fake.add_run(48, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
+    fake.add_run(48, SHA_A, job(MACOS_SHARD_1_JOB, marker=FULL_RUN_DONE))
     fake.add_run(49, SHA_B, gate_job(skipped=False), job_skipped_at_job_level())
 
-    result = find_real_success(client_for(fake), macos_query())
+    result = find_real_success(fake.client, query(SHA_B, os_name="shard 1 of 2"))
 
     assert (result.real_sha, result.rule, result.detail) == (
         None,
@@ -570,21 +558,21 @@ def test_a_job_level_skip_beside_a_gate_job_that_ran_is_not_successful() -> None
 
 def test_a_job_level_skip_in_a_cancelled_run_counts_as_gate_skipped_when_the_marker_succeeded() -> None:
     fake = FakeGitHub()
-    fake.add_run(48, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
+    fake.add_run(48, SHA_A, job(MACOS_SHARD_1_JOB, marker=FULL_RUN_DONE))
     fake.add_run(49, SHA_B, gate_job(skipped=True), job_skipped_at_job_level(), conclusion="cancelled")
 
-    result = find_real_success(client_for(fake), macos_query())
+    result = find_real_success(fake.client, query(SHA_B, os_name="shard 1 of 2"))
 
     assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
 
 
 def test_a_job_level_skip_without_a_gate_job_is_not_successful() -> None:
     fake = FakeGitHub()
-    fake.add_run(48, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
+    fake.add_run(48, SHA_A, job(MACOS_SHARD_1_JOB, marker=FULL_RUN_DONE))
     fake.add_run(49, SHA_B, job_skipped_at_job_level())
 
-    jobs = list_jobs(client_for(fake), 1049)
-    result = find_real_success(client_for(fake), macos_query())
+    jobs = list_jobs(fake.client, 1049)
+    result = find_real_success(fake.client, query(SHA_B, os_name="shard 1 of 2"))
 
     assert classify_job(jobs[0]) == NOT_SUCCESSFUL
     assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL)
@@ -600,9 +588,9 @@ def test_the_gate_marker_proves_no_job_level_skip_of_an_ubuntu_job() -> None:
 @pytest.mark.parametrize(
     ("entry", "expected"),
     [
-        pytest.param(real_success_job(MACOS_SHARD_1_JOB), REAL_SUCCESS, id="marker step succeeded"),
-        pytest.param(gate_skipped_job(MACOS_SHARD_1_JOB), GATE_SKIPPED, id="marker step skipped"),
-        pytest.param(legacy_success_job(MACOS_SHARD_1_JOB), UNVERIFIED, id="no marker step"),
+        pytest.param(job(MACOS_SHARD_1_JOB, marker=FULL_RUN_DONE), REAL_SUCCESS, id="marker step succeeded"),
+        pytest.param(job(MACOS_SHARD_1_JOB, marker=FULL_RUN_SKIPPED), GATE_SKIPPED, id="marker step skipped"),
+        pytest.param(job(MACOS_SHARD_1_JOB), UNVERIFIED, id="no marker step"),
     ],
 )
 def test_in_job_marker_jobs_beside_a_gate_job_classify_as_before(entry, expected) -> None:
@@ -635,16 +623,16 @@ def test_gate_job_skipped_needs_a_successful_marker_step(steps, expected) -> Non
 
 
 def test_find_real_success_walks_past_single_and_interleaved_cancelled_runs_when_enabled() -> None:
-    single = FakeGitHub().add_run(48, SHA_A, real_success_job()).add_run(49, SHA_B, cancelled_job())
-    result = find_real_success(client_for(single), query(SHA_B), walk_cancelled=True)
+    single = FakeGitHub().add_run(48, SHA_A, job(marker=FULL_RUN_DONE)).add_run(49, SHA_B, job(conclusion="cancelled"))
+    result = find_real_success(single.client, query(SHA_B), walk_cancelled=True)
     assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
 
     interleaved = FakeGitHub()
-    interleaved.add_run(46, SHA_A, real_success_job())
-    interleaved.add_run(47, SHA_C, cancelled_job())
-    interleaved.add_run(48, SHA_C, gate_skipped_job())
-    interleaved.add_run(49, SHA_B, cancelled_job())
-    result = find_real_success(client_for(interleaved), query(SHA_B), walk_cancelled=True)
+    interleaved.add_run(46, SHA_A, job(marker=FULL_RUN_DONE))
+    interleaved.add_run(47, SHA_C, job(conclusion="cancelled"))
+    interleaved.add_run(48, SHA_C, job(marker=FULL_RUN_SKIPPED))
+    interleaved.add_run(49, SHA_B, job(conclusion="cancelled"))
+    result = find_real_success(interleaved.client, query(SHA_B), walk_cancelled=True)
     assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
 
 
@@ -658,59 +646,64 @@ def test_find_real_success_walks_past_single_and_interleaved_cancelled_runs_when
         pytest.param(
             job(status="in_progress", conclusion=None), {}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="in_progress_job"
         ),
-        pytest.param(real_success_job(), {"status": "in_progress"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="in_progress"),
         pytest.param(
-            real_success_job(),
+            job(marker=FULL_RUN_DONE), {"status": "in_progress"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="in_progress"
+        ),
+        pytest.param(
+            job(marker=FULL_RUN_DONE),
             {"status": "stale"},
             RULE_PREVIOUS_RUN_NOT_FINISHED,
             id="unknown_non_completed_status",
         ),
         pytest.param(
-            real_success_job(),
+            job(marker=FULL_RUN_DONE),
             {"pull_requests": [{"number": 7}, {"number": 8}]},
             RULE_SHARED_HEAD_BRANCH,
             id="shared_head_branch",
         ),
-        pytest.param(legacy_success_job(), {}, RULE_PREVIOUS_RUN_UNVERIFIED, id="unverified"),
-        pytest.param(real_success_job(MACOS_JOB), {}, RULE_PREVIOUS_RUN_MISSING, id="missing_job"),
+        pytest.param(job(), {}, RULE_PREVIOUS_RUN_UNVERIFIED, id="unverified"),
+        pytest.param(job(MACOS_JOB, marker=FULL_RUN_DONE), {}, RULE_PREVIOUS_RUN_MISSING, id="missing_job"),
     ],
 )
 def test_find_real_success_with_walk_cancelled_stops_on_non_cancelled_failures_and_untrusted_runs(
     older_job: dict[str, object], overrides: dict[str, object], expected_rule: str
 ) -> None:
-    fake = FakeGitHub().add_run(48, SHA_A, older_job, **overrides).add_run(49, SHA_B, cancelled_job())
+    fake = FakeGitHub().add_run(48, SHA_A, older_job, **overrides).add_run(49, SHA_B, job(conclusion="cancelled"))
 
-    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+    result = find_real_success(fake.client, query(SHA_B), walk_cancelled=True)
 
     assert (result.real_sha, result.rule) == (None, expected_rule)
 
 
 def test_find_real_success_with_walk_cancelled_respects_max_chain_hops() -> None:
-    at_limit = FakeGitHub().add_run(1, SHA_A, real_success_job())
+    at_limit = FakeGitHub().add_run(1, SHA_A, job(marker=FULL_RUN_DONE))
     for number in range(2, 2 + MAX_CHAIN_HOPS - 1):
-        at_limit.add_run(number, SHA_B, cancelled_job())
-    found = find_real_success(client_for(at_limit), query(SHA_B), walk_cancelled=True)
+        at_limit.add_run(number, SHA_B, job(conclusion="cancelled"))
+    found = find_real_success(at_limit.client, query(SHA_B), walk_cancelled=True)
     assert (found.real_sha, found.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
     assert len(at_limit.calls("/jobs")) == MAX_CHAIN_HOPS
 
-    too_long = FakeGitHub().add_run(1, SHA_A, real_success_job())
+    too_long = FakeGitHub().add_run(1, SHA_A, job(marker=FULL_RUN_DONE))
     for number in range(2, 2 + MAX_CHAIN_HOPS + 1):
-        too_long.add_run(number, SHA_B, cancelled_job())
-    stopped = find_real_success(client_for(too_long), query(SHA_B), walk_cancelled=True)
+        too_long.add_run(number, SHA_B, job(conclusion="cancelled"))
+    stopped = find_real_success(too_long.client, query(SHA_B), walk_cancelled=True)
     assert (stopped.real_sha, stopped.rule) == (None, RULE_CHAIN_TOO_LONG)
     assert len(too_long.calls("/jobs")) == MAX_CHAIN_HOPS
 
 
 @pytest.mark.parametrize(
     "older_job",
-    [pytest.param(cancelled_job(), id="all_cancelled"), pytest.param(gate_skipped_job(), id="cancelled_and_skipped")],
+    [
+        pytest.param(job(conclusion="cancelled"), id="all_cancelled"),
+        pytest.param(job(marker=FULL_RUN_SKIPPED), id="cancelled_and_skipped"),
+    ],
 )
 def test_find_real_success_with_walk_cancelled_returns_first_cancelled_when_no_real_success(
     older_job: dict[str, object],
 ) -> None:
-    fake = FakeGitHub().add_run(48, SHA_A, older_job).add_run(49, SHA_B, cancelled_job())
+    fake = FakeGitHub().add_run(48, SHA_A, older_job).add_run(49, SHA_B, job(conclusion="cancelled"))
 
-    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+    result = find_real_success(fake.client, query(SHA_B), walk_cancelled=True)
 
     assert (result.real_sha, result.rule, result.detail) == (
         None,
@@ -725,10 +718,10 @@ PRE_MATRIX_UNIT_JOB = "unit (${{ matrix.os }}, ${{ matrix.shard }})"
 @pytest.mark.parametrize("active_status", ["in_progress", "queued", "waiting", "pending", "requested"])
 def test_find_real_success_walks_past_active_runs_without_fetching_jobs(active_status: str) -> None:
     fake = FakeGitHub()
-    fake.add_run(48, SHA_A, real_success_job())
+    fake.add_run(48, SHA_A, job(marker=FULL_RUN_DONE))
     fake.add_run(49, SHA_B, status=active_status)
 
-    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+    result = find_real_success(fake.client, query(SHA_B), walk_cancelled=True)
 
     assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
     assert len(fake.calls("/jobs")) == 1
@@ -736,12 +729,12 @@ def test_find_real_success_walks_past_active_runs_without_fetching_jobs(active_s
 
 def test_find_real_success_walks_past_interleaved_active_pre_matrix_and_skipped_runs() -> None:
     fake = FakeGitHub()
-    fake.add_run(46, SHA_A, real_success_job())
-    fake.add_run(47, SHA_C, gate_skipped_job())
-    fake.add_run(48, SHA_C, cancelled_job(PRE_MATRIX_UNIT_JOB))
+    fake.add_run(46, SHA_A, job(marker=FULL_RUN_DONE))
+    fake.add_run(47, SHA_C, job(marker=FULL_RUN_SKIPPED))
+    fake.add_run(48, SHA_C, job(PRE_MATRIX_UNIT_JOB, conclusion="cancelled"))
     fake.add_run(49, SHA_B, status="in_progress")
 
-    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+    result = find_real_success(fake.client, query(SHA_B), walk_cancelled=True)
 
     assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
 
@@ -755,10 +748,10 @@ def test_find_real_success_walks_past_interleaved_active_pre_matrix_and_skipped_
 )
 def test_find_real_success_walks_past_pre_matrix_cancelled_job(real_job_name: str, os_name: str) -> None:
     fake = FakeGitHub()
-    fake.add_run(48, SHA_A, real_success_job(real_job_name))
-    fake.add_run(49, SHA_B, cancelled_job(PRE_MATRIX_UNIT_JOB))
+    fake.add_run(48, SHA_A, job(real_job_name, marker=FULL_RUN_DONE))
+    fake.add_run(49, SHA_B, job(PRE_MATRIX_UNIT_JOB, conclusion="cancelled"))
 
-    result = find_real_success(client_for(fake), query(SHA_B, os_name=os_name), walk_cancelled=True)
+    result = find_real_success(fake.client, query(SHA_B, os_name=os_name), walk_cancelled=True)
 
     assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
 
@@ -772,20 +765,20 @@ def test_find_real_success_walks_past_pre_matrix_cancelled_job(real_job_name: st
 )
 def test_find_real_success_fails_closed_on_non_cancelled_pre_matrix_job(pre_matrix_job: dict[str, object]) -> None:
     fake = FakeGitHub()
-    fake.add_run(48, SHA_A, real_success_job())
+    fake.add_run(48, SHA_A, job(marker=FULL_RUN_DONE))
     fake.add_run(49, SHA_B, pre_matrix_job)
 
-    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+    result = find_real_success(fake.client, query(SHA_B), walk_cancelled=True)
 
     assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_MISSING)
 
 
 def test_find_real_success_fails_closed_on_active_shared_head_run() -> None:
     fake = FakeGitHub()
-    fake.add_run(48, SHA_A, real_success_job())
+    fake.add_run(48, SHA_A, job(marker=FULL_RUN_DONE))
     fake.add_run(49, SHA_B, status="in_progress", pull_requests=[{"number": 7}, {"number": 8}])
 
-    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+    result = find_real_success(fake.client, query(SHA_B), walk_cancelled=True)
 
     assert (result.real_sha, result.rule) == (None, RULE_SHARED_HEAD_BRANCH)
 
@@ -794,7 +787,7 @@ def test_find_real_success_fails_closed_on_active_shared_head_run() -> None:
     ("older_jobs", "older_overrides"),
     [
         pytest.param((), {"status": "queued"}, id="queued_parent"),
-        pytest.param((gate_skipped_job(),), {}, id="gate_skipped_parent"),
+        pytest.param((job(marker=FULL_RUN_SKIPPED),), {}, id="gate_skipped_parent"),
     ],
 )
 def test_find_real_success_returns_not_finished_when_active_run_has_no_real_success(
@@ -804,17 +797,17 @@ def test_find_real_success_returns_not_finished_when_active_run_has_no_real_succ
     fake.add_run(48, SHA_A, *older_jobs, **older_overrides)
     fake.add_run(49, SHA_B, status="in_progress")
 
-    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+    result = find_real_success(fake.client, query(SHA_B), walk_cancelled=True)
 
     assert (result.real_sha, result.rule, result.detail) == (None, RULE_PREVIOUS_RUN_NOT_FINISHED, "run 49")
 
 
 def test_find_real_success_returns_cancelled_detail_when_pre_matrix_run_has_no_real_success() -> None:
     fake = FakeGitHub()
-    fake.add_run(48, SHA_A, gate_skipped_job())
-    fake.add_run(49, SHA_B, cancelled_job(PRE_MATRIX_UNIT_JOB))
+    fake.add_run(48, SHA_A, job(marker=FULL_RUN_SKIPPED))
+    fake.add_run(49, SHA_B, job(PRE_MATRIX_UNIT_JOB, conclusion="cancelled"))
 
-    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+    result = find_real_success(fake.client, query(SHA_B), walk_cancelled=True)
 
     assert (result.real_sha, result.rule, result.detail) == (
         None,
@@ -824,8 +817,8 @@ def test_find_real_success_returns_cancelled_detail_when_pre_matrix_run_has_no_r
 
 
 def test_find_real_success_with_walk_cancelled_false_fails_closed_on_active_and_pre_matrix_runs() -> None:
-    active = FakeGitHub().add_run(48, SHA_A, real_success_job()).add_run(49, SHA_B, status="in_progress")
-    active_result = find_real_success(client_for(active), query(SHA_B), walk_cancelled=False)
+    active = FakeGitHub().add_run(48, SHA_A, job(marker=FULL_RUN_DONE)).add_run(49, SHA_B, status="in_progress")
+    active_result = find_real_success(active.client, query(SHA_B), walk_cancelled=False)
     assert (active_result.real_sha, active_result.rule, active_result.detail) == (
         None,
         RULE_PREVIOUS_RUN_NOT_FINISHED,
@@ -833,9 +826,9 @@ def test_find_real_success_with_walk_cancelled_false_fails_closed_on_active_and_
     )
 
     pre_matrix = FakeGitHub()
-    pre_matrix.add_run(48, SHA_A, real_success_job())
-    pre_matrix.add_run(49, SHA_B, cancelled_job(PRE_MATRIX_UNIT_JOB))
-    pre_matrix_result = find_real_success(client_for(pre_matrix), query(SHA_B), walk_cancelled=False)
+    pre_matrix.add_run(48, SHA_A, job(marker=FULL_RUN_DONE))
+    pre_matrix.add_run(49, SHA_B, job(PRE_MATRIX_UNIT_JOB, conclusion="cancelled"))
+    pre_matrix_result = find_real_success(pre_matrix.client, query(SHA_B), walk_cancelled=False)
     assert (pre_matrix_result.real_sha, pre_matrix_result.rule, pre_matrix_result.detail) == (
         None,
         RULE_PREVIOUS_RUN_NOT_SUCCESSFUL,

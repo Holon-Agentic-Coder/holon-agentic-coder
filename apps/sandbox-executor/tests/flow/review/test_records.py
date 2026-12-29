@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_loop, run_review_stage
 from sandbox_executor.flow.review.records import _reviewer_summary, record_review_action, reviewer_from_summary
-from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.ledger.fragments import iter_fragment_files
 from sandbox_executor.review_ensemble import (
     ReviewCounts,
@@ -27,15 +26,11 @@ from tests.flow.helpers import (
     REVIEWER_ROW_KEYS,
     _git,
     _ledger_fingerprint,
-    _prefix,
+    _prefixed_rows,
     _verified_diff,
 )
-from tests.review_flow_repo import LEDGER, added_rows, build_flow_worktree, changed_paths
+from tests.review_flow_repo import LEDGER, added_rows, build_flow_worktree
 from tests.review_loop_stubs import EXEC_TARGET
-
-
-def _read_rows(ledger: Path) -> list[dict]:
-    return read_merged_rows(str(ledger))
 
 
 def _ledger_text(ledger: Path) -> str:
@@ -88,8 +83,9 @@ class TestStage4LedgerProvenance:
         _, result, ledger = self._run_dirty_then_clean_loop(tmp_path, monkeypatch)
 
         assert result["consensus"]["approved"] is False
-        action_rows = [r for r in _read_rows(ledger) if _prefix(r) in HISTORICAL_KEYS_BY_PREFIX]
-        assert [_prefix(r) for r in action_rows] == ["ACT-REV", "ACT-REV", "ACT-REV", "ACT-REV", "ACT-FIND", "ACT-POST"]
+        prefixed_rows = [(prefix, row) for prefix, row in _prefixed_rows(ledger) if prefix in HISTORICAL_KEYS_BY_PREFIX]
+        prefixes, action_rows = zip(*prefixed_rows, strict=True)
+        assert prefixes == ("ACT-REV", "ACT-REV", "ACT-REV", "ACT-REV", "ACT-FIND", "ACT-POST")
         for row in action_rows:
             assert row["entry_type"] == "action"
             assert row["action_origin"] == "pr_review"
@@ -112,7 +108,7 @@ class TestStage4LedgerProvenance:
         seen: set[str] = set()
         for raw in raw_lines:
             row = json.loads(raw)
-            prefix = _prefix(row)
+            prefix = str(row.get("action_id", "")).rsplit("-", 2)[0]
             if prefix not in HISTORICAL_KEYS_BY_PREFIX:
                 continue
             seen.add(prefix)
@@ -130,7 +126,7 @@ class TestStage4LedgerProvenance:
             tmp_path, monkeypatch, posting_side_effect=RuntimeError("gh exploded")
         )
 
-        post_rows = [r for r in _read_rows(ledger) if _prefix(r) == "ACT-POST"]
+        post_rows = [row for prefix, row in _prefixed_rows(ledger) if prefix == "ACT-POST"]
         assert len(post_rows) == 1
         assert post_rows[0]["outcome"] == "failure"
         assert post_rows[0]["error_context"] == "gh exploded"
@@ -148,7 +144,7 @@ class TestStage4LedgerProvenance:
             tmp_path, monkeypatch, posting_side_effect=RuntimeError(f"gh exploded using {sample_value}")
         )
 
-        post_rows = [r for r in _read_rows(ledger) if _prefix(r) == "ACT-POST"]
+        post_rows = [row for prefix, row in _prefixed_rows(ledger) if prefix == "ACT-POST"]
         assert len(post_rows) == 1
         assert post_rows[0]["error_context"] == "gh exploded using *******"
         assert sample_value not in _ledger_text(ledger)
@@ -165,7 +161,7 @@ class TestStage4LedgerProvenance:
             comment_result=(1, "", "rejected"),
         )
 
-        post_rows = [r for r in _read_rows(ledger) if _prefix(r) == "ACT-POST"]
+        post_rows = [row for prefix, row in _prefixed_rows(ledger) if prefix == "ACT-POST"]
         assert len(post_rows) == 1
         error_context = post_rows[0]["error_context"]
         assert post_rows[0]["outcome"] == "failure"
@@ -187,7 +183,7 @@ class TestStage4LedgerProvenance:
             comment_result=(1, "", ""),
         )
 
-        error_context = next(r for r in _read_rows(ledger) if _prefix(r) == "ACT-POST")["error_context"]
+        error_context = next(row for prefix, row in _prefixed_rows(ledger) if prefix == "ACT-POST")["error_context"]
         assert len(error_context) <= POSTING_ERROR_CONTEXT_MAX_CHARS
         assert "ghp_" not in error_context
         assert "ghp_" not in _ledger_text(ledger)
@@ -292,7 +288,9 @@ def test_a_stage_4_exit_by_raise_commits_the_rows_the_loop_recorded(tmp_path, mo
         run_review_stage(ctx)
 
     assert _git(work, "status", "--porcelain") == ""
-    assert changed_paths(work) == ["holon-knowledge/ledger/pending/executions/I-100-intent.jsonl"]
+    assert _git(work, "show", "--name-only", "--format=", "HEAD").splitlines() == [
+        "holon-knowledge/ledger/pending/executions/I-100-intent.jsonl"
+    ]
     assert [r["action"] for r in added_rows(work)] == ["recorded before the raise"]
     assert _git(origin, "rev-parse", f"refs/heads/{EXEC_TARGET}") == _git(work, "rev-parse", "HEAD")
     assert _git(work, "rev-parse", "--abbrev-ref", "HEAD") == EXEC_TARGET

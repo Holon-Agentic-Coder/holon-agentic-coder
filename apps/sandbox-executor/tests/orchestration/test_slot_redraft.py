@@ -41,26 +41,22 @@ class _AlwaysRefusing:
         return f"{entry.entry_id} lacks acceptance criteria"
 
 
-def _dispatcher(
-    drafter: _ScriptedDrafter, readiness: _ScriptedReadiness, parked: list[ParkedDraft], retry_cap: int = 2
-) -> RedraftingDispatcher:
-    return RedraftingDispatcher(drafter, readiness, parked.append, retry_cap=retry_cap)
-
-
 def test_the_default_redraft_cap_is_two() -> None:
     assert DEFAULT_REDRAFT_CAP == 2
 
 
 def test_a_draft_ready_on_the_first_attempt_writes_once_and_parks_nothing() -> None:
     drafter, parked = _ScriptedDrafter(), []
-    assert _dispatcher(drafter, _ScriptedReadiness([None]), parked).draft(_ROW, _ENTRY) is True
+    dispatcher = RedraftingDispatcher(drafter, _ScriptedReadiness([None]), parked.append, retry_cap=2)
+    assert dispatcher.draft(_ROW, _ENTRY) is True
     assert drafter.calls == [("card-1", None)]
     assert parked == []
 
 
 def test_a_refusal_then_ready_redrafts_once_with_the_refusal_text() -> None:
     drafter, parked = _ScriptedDrafter(), []
-    assert _dispatcher(drafter, _ScriptedReadiness(["missing scope", None]), parked).draft(_ROW, _ENTRY) is True
+    dispatcher = RedraftingDispatcher(drafter, _ScriptedReadiness(["missing scope", None]), parked.append, retry_cap=2)
+    assert dispatcher.draft(_ROW, _ENTRY) is True
     assert drafter.calls == [("card-1", None), ("card-1", "missing scope")]
     assert parked == []
 
@@ -77,7 +73,7 @@ def test_a_repeated_refusal_redrafts_up_to_the_cap_then_parks_once_with_the_last
 def test_a_zero_cap_never_redrafts_and_parks_on_the_first_refusal() -> None:
     drafter, parked = _ScriptedDrafter(), []
     readiness = _ScriptedReadiness(["missing scope"])
-    assert _dispatcher(drafter, readiness, parked, retry_cap=0).draft(_ROW, _ENTRY) is False
+    assert RedraftingDispatcher(drafter, readiness, parked.append, retry_cap=0).draft(_ROW, _ENTRY) is False
     assert drafter.calls == [("card-1", None)]
     assert readiness.checks == 1
     assert parked == [ParkedDraft(entry_id="card-1", reason="missing scope", attempts=1)]
@@ -86,26 +82,29 @@ def test_a_zero_cap_never_redrafts_and_parks_on_the_first_refusal() -> None:
 def test_a_drafting_failure_on_the_first_attempt_skips_readiness_and_parking() -> None:
     drafter, parked = _ScriptedDrafter([False]), []
     readiness = _ScriptedReadiness([])
-    assert _dispatcher(drafter, readiness, parked).draft(_ROW, _ENTRY) is False
+    assert RedraftingDispatcher(drafter, readiness, parked.append, retry_cap=2).draft(_ROW, _ENTRY) is False
     assert readiness.checks == 0
     assert parked == []
 
 
 def test_a_drafting_failure_on_a_redraft_returns_false_without_parking() -> None:
     drafter, parked = _ScriptedDrafter([True, False]), []
-    assert _dispatcher(drafter, _ScriptedReadiness(["missing scope"]), parked).draft(_ROW, _ENTRY) is False
+    dispatcher = RedraftingDispatcher(drafter, _ScriptedReadiness(["missing scope"]), parked.append, retry_cap=2)
+    assert dispatcher.draft(_ROW, _ENTRY) is False
     assert drafter.calls == [("card-1", None), ("card-1", "missing scope")]
     assert parked == []
 
 
 def test_a_negative_cap_is_rejected_at_construction() -> None:
     with pytest.raises(ValueError, match="retry_cap"):
-        _dispatcher(_ScriptedDrafter(), _ScriptedReadiness([]), [], retry_cap=-1)
+        RedraftingDispatcher(_ScriptedDrafter(), _ScriptedReadiness([]), [].append, retry_cap=-1)
 
 
 def test_each_call_starts_fresh_for_another_entry() -> None:
     drafter, parked = _ScriptedDrafter(), []
-    dispatcher = _dispatcher(drafter, _ScriptedReadiness(["refusal a", "refusal b"]), parked, retry_cap=0)
+    dispatcher = RedraftingDispatcher(
+        drafter, _ScriptedReadiness(["refusal a", "refusal b"]), parked.append, retry_cap=0
+    )
     other_entry = WorkEntry(entry_id="card-2", pick_class="drafting")
     assert dispatcher.draft(_ROW, _ENTRY) is False
     assert dispatcher.draft(_ROW, other_entry) is False

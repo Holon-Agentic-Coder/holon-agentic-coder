@@ -13,7 +13,7 @@ from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.intent_refresh import REFRESHED_INTENT_FIELDS, SELF_EXPLAINING_SENTENCE, refresh_intent_text
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 
-from tests.self_doc_scanner import count_lines, find_disallowed_comments, find_docstrings_and_string_statements
+from tests.self_doc_scanner import find_disallowed_comments, find_docstrings_and_string_statements
 
 SLUG = "resume-refreshes-intent"
 IDENTITY = {"slug": SLUG, "target_branch": "main", "intent_id": "I-1", "parent_intent_id": "I-0"}
@@ -54,14 +54,9 @@ def _stale_context(worktree: Path) -> FlowContext:
 
 
 @pytest.fixture
-def worktree(tmp_path: Path) -> Path:
+def checkpoint(tmp_path: Path) -> Path:
     (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True)
-    return tmp_path
-
-
-@pytest.fixture
-def checkpoint(worktree: Path) -> Path:
-    return Path(save_checkpoint(_stale_context(worktree)))
+    return Path(save_checkpoint(_stale_context(tmp_path)))
 
 
 def _intent_file(tmp_path: Path, payload: dict) -> Path:
@@ -89,8 +84,8 @@ def _args(intent_file: Path | None, worktree: Path, checkpoint: Path | None) -> 
     )
 
 
-def test_refresh_replaces_the_intent_text_and_keeps_identity_and_stage_keys(tmp_path, worktree, caplog):
-    context = _stale_context(worktree)
+def test_refresh_replaces_the_intent_text_and_keeps_identity_and_stage_keys(tmp_path, caplog):
+    context = _stale_context(tmp_path)
     other_identity = {"slug": "other", "branch": "other/_", "intent_id": "I-9", "parent_intent_id": "I-8"}
     path = _intent_file(tmp_path, {**other_identity, **CURRENT_TEXT})
 
@@ -123,12 +118,12 @@ def test_the_sentence_check_tolerates_case_and_line_wrapping(goal):
     assert intent_refresh.goal_states_self_explaining_code(goal)
 
 
-def test_a_resume_whose_intent_goal_lacks_the_sentence_is_refused(tmp_path, worktree, checkpoint):
+def test_a_resume_whose_intent_goal_lacks_the_sentence_is_refused(tmp_path, checkpoint):
     before = checkpoint.read_bytes()
     path = _intent_file(tmp_path, {**IDENTITY, **STALE_TEXT})
 
     with pytest.raises(CliRefusal) as refused:
-        _resolve_checkpoint_and_intent(_args(path, worktree, checkpoint))
+        _resolve_checkpoint_and_intent(_args(path, tmp_path, checkpoint))
 
     assert refused.value.exit_code == 1
     assert str(path) in refused.value.message
@@ -144,18 +139,18 @@ def test_a_malformed_intent_file_is_refused_with_a_contract_error(tmp_path):
         intent_refresh.read_intent_file(str(path))
 
 
-def test_a_resume_without_an_intent_file_keeps_the_stored_intent(worktree, checkpoint):
-    context, *_ = _resolve_checkpoint_and_intent(_args(None, worktree, checkpoint))
+def test_a_resume_without_an_intent_file_keeps_the_stored_intent(tmp_path, checkpoint):
+    context, *_ = _resolve_checkpoint_and_intent(_args(None, tmp_path, checkpoint))
 
     assert context.intent_data == {**IDENTITY, **STALE_TEXT, "replan_feedback": "keep me"}
 
 
 @pytest.mark.parametrize("explicit_checkpoint", [False, True])
 def test_both_resume_paths_hand_the_refreshed_goal_to_the_stages(
-    tmp_path, worktree, checkpoint, explicit_checkpoint, monkeypatch
+    tmp_path, checkpoint, explicit_checkpoint, monkeypatch
 ):
     path = _intent_file(tmp_path, {**IDENTITY, **CURRENT_TEXT})
-    args = _args(path, worktree, checkpoint if explicit_checkpoint else None)
+    args = _args(path, tmp_path, checkpoint if explicit_checkpoint else None)
 
     context, intent_data, agent, model = _resolve_checkpoint_and_intent(args)
     assert args.checkpoint == str(checkpoint)
@@ -193,8 +188,8 @@ def test_a_resumed_checkpoint_refreshes_both_goal_copies(tmp_path, checkpoint):
 
 
 @pytest.mark.parametrize("payload", [None, {}, {"intent": {"slug": SLUG}}, {"intent": "not a dict"}])
-def test_a_checkpoint_without_an_intent_stage_goal_still_refreshes_the_intent_data(tmp_path, worktree, payload):
-    context = _stale_context(worktree)
+def test_a_checkpoint_without_an_intent_stage_goal_still_refreshes_the_intent_data(tmp_path, payload):
+    context = _stale_context(tmp_path)
     if payload is None:
         del context.stage_results["intent"]
     else:
@@ -212,4 +207,4 @@ def test_the_new_files_are_self_explaining(path, line_cap):
 
     assert find_docstrings_and_string_statements(source) == []
     assert [text for _line, text in find_disallowed_comments(source) if not text.startswith("# why:")] == []
-    assert count_lines(source) <= line_cap
+    assert len(source.splitlines()) <= line_cap

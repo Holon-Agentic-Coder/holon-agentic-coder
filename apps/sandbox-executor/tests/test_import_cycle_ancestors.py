@@ -5,7 +5,6 @@ from copy import deepcopy
 from tests.test_import_cycle import (
     PACKAGE_DIR,
     import_cycle_components,
-    is_within,
     module_import_graph,
     with_ancestor_edges,
 )
@@ -14,16 +13,12 @@ MAX_ANCESTOR_MODULE_IMPORT_CYCLES = 0
 ANCESTOR_CYCLE_FREE_PACKAGES = ("sandbox_executor.launcher",)
 
 
-def _ancestor_component_listing(components: list[list[str]]) -> str:
-    return "\n".join(", ".join(component) for component in components)
-
-
 def _tangled_ancestor_modules(components: list[list[str]]) -> list[str]:
     return [
         module
         for component in components
         for module in component
-        if any(is_within(module, package) for package in ANCESTOR_CYCLE_FREE_PACKAGES)
+        if any(f"{module}.".startswith(f"{package}.") for package in ANCESTOR_CYCLE_FREE_PACKAGES)
     ]
 
 
@@ -60,7 +55,7 @@ def test_synthetic_init_mediated_cycle_is_invisible_to_the_plain_graph_and_caugh
 
 def test_ancestor_aware_import_cycles_are_ratcheted() -> None:
     components = import_cycle_components(module_import_graph(PACKAGE_DIR))
-    listing = _ancestor_component_listing(components)
+    listing = "\n".join(", ".join(component) for component in components)
     assert len(components) <= MAX_ANCESTOR_MODULE_IMPORT_CYCLES, f"ancestor-aware import cycles:\n{listing}"
     tangled = _tangled_ancestor_modules(components)
     assert tangled == [], f"launcher modules sit in an ancestor-aware import cycle:\n{listing}"

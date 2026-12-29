@@ -4,6 +4,7 @@ import shutil
 import subprocess
 
 import pytest
+from sandbox_executor.review_scoped_guard import GUARD_PLUGIN, GUARD_PLUGIN_DIR
 
 DOCKERFILE_PATH = pathlib.Path(__file__).parent.parent / "Dockerfile"
 
@@ -96,6 +97,7 @@ class TestContainerExecutionNonRoot:
         cmd = [
             "docker",
             "run",
+            "--pull=never",
             "--rm",
             "-u",
             "1000:1000",
@@ -136,6 +138,17 @@ class TestDockerfileUvInstallation:
         assert copy, "holon-base must copy /uv from the uv-bin stage into /usr/local/bin/"
         assert stage.index(copy.group(0)) < stage.index("USER holon"), "uv must be installed while still root"
 
+    def test_holon_base_ships_the_pytest_guard_root_owned_before_the_holon_user(self):
+        stage = _holon_base_stage(DOCKERFILE_PATH.read_text(encoding="utf-8"))
+        source, target = f"entrypoint/pytest_guard/{GUARD_PLUGIN}.py", f"{GUARD_PLUGIN_DIR}/{GUARD_PLUGIN}.py"
+        copy = re.search(rf"^COPY (?P<flags>(?:--\S+ )*){re.escape(source)} {re.escape(target)}$", stage, re.M)
+        assert copy, "holon-base must copy the pytest guard plugin into its own directory"
+        assert "--chown=root:root" in copy["flags"] and "--chmod=0644" in copy["flags"]
+        assert "holon" not in copy["flags"]
+        assert re.search(rf"^RUN chmod 0755 /opt/holon {GUARD_PLUGIN_DIR}$", stage, flags=re.MULTILINE)
+        assert stage.index(copy.group(0)) < stage.index("USER holon"), "the guard must be installed while still root"
+        assert GUARD_PLUGIN_DIR == "/opt/holon/pytest_guard"
+
     def test_holon_base_smoke_checks_uv_as_the_holon_user(self):
         stage = _holon_base_stage(DOCKERFILE_PATH.read_text(encoding="utf-8"))
         assert re.search(r"^RUN uv --version$", stage, flags=re.MULTILINE), "holon-base must run 'uv --version'"
@@ -156,7 +169,7 @@ class TestContainerUvExecutionNonRoot:
         if inspect_res.returncode != 0:
             pytest.skip(f"Docker image {image_name} not available locally")
 
-        cmd = ["docker", "run", "--rm", "-u", "1000:1000", image_name, "sh", "-c", "uv --version"]
+        cmd = ["docker", "run", "--pull=never", "--rm", "-u", "1000:1000", image_name, "sh", "-c", "uv --version"]
         result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
         assert result.returncode == 0, f"uv execution failed in {image_name}: {result.stderr}"
         assert result.stdout.startswith("uv ")

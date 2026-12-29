@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
-from sandbox_executor.flow.checkpoint_guard import skipped_by_flag
+from sandbox_executor.flow.stages.plan_amend import recorded_in_place_amendment
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+
+from tests.flow.stage_templates import StageStart
+from tests.process_helpers import checked_git
 
 _SLUG = "dry-run-keeps-checkpoint"
 _INTENT_BRANCH = "I-1-dry-run-keeps-checkpoint/_"
@@ -39,10 +43,7 @@ def _checkpoint_context(tmp_path: Path) -> FlowContext:
 
 
 def _fake_stage_runner(stage: FlowStage, status: StageStatus):
-    def run(*_args: Any, **_kwargs: Any) -> StageResult:
-        return StageResult(stage=stage, status=status)
-
-    return run
+    return lambda *_args, **_kwargs: StageResult(stage=stage, status=status)
 
 
 def _run_engine_from_execute(
@@ -100,6 +101,16 @@ def test_a_real_run_still_overwrites_the_checkpoint(tmp_path, monkeypatch):
     assert Path(checkpoint_path).read_bytes() != before
 
 
+def _publish_plan_branch(worktree: Path) -> None:
+    origin = worktree.parent / f"{worktree.name}-origin.git"
+    checked_git(worktree.parent, "init", "-q", "--bare", str(origin))
+    checked_git(worktree, "init", "-q")
+    checked_git(worktree, "commit", "-q", "--allow-empty", "-m", "plan")
+    checked_git(worktree, "branch", _PLAN_BRANCH)
+    checked_git(worktree, "remote", "add", "origin", str(origin))
+    checked_git(worktree, "push", "-q", "origin", _PLAN_BRANCH)
+
+
 def test_a_dry_run_followed_by_an_amended_resume_still_records_the_amendment(tmp_path, monkeypatch):
     checkpoint_path = str(tmp_path / "checkpoint.json")
     save_checkpoint(_checkpoint_context(tmp_path), checkpoint_path)
@@ -107,6 +118,7 @@ def test_a_dry_run_followed_by_an_amended_resume_still_records_the_amendment(tmp
     _run_engine_from_execute(tmp_path, monkeypatch, dry_run=True, checkpoint_path=checkpoint_path)
 
     loaded = load_checkpoint(checkpoint_path)
+    _publish_plan_branch(tmp_path)
     intent_file = tmp_path / "intent.json"
     intent_file.write_text(json.dumps({**_checkpoint_intent_fields(), "goal": _AMENDED_GOAL}), encoding="utf-8")
     args = argparse.Namespace(
@@ -128,8 +140,24 @@ def test_a_dry_run_followed_by_an_amended_resume_still_records_the_amendment(tmp
     assert rows[0]["goal"] == _AMENDED_GOAL
 
 
-def test_skipped_by_flag_marks_the_stage_skipped():
-    result = skipped_by_flag(FlowStage.CALIBRATE)
+def test_a_dry_run_amended_resume_decides_in_place_and_keeps_the_checkpoint_bytes(
+    stage_start: Callable[..., StageStart], tmp_path: Path
+) -> None:
+    executed = stage_start("execute").ctx
+    checkpoint_path = str(tmp_path / "checkpoint.json")
+    save_checkpoint(executed, checkpoint_path)
+    before = Path(checkpoint_path).read_bytes()
+    loaded = load_checkpoint(checkpoint_path)
+    intent_file = tmp_path / "intent.json"
+    user_fields = {key: value for key, value in executed.intent_data.items() if key != "branch"}
+    intent_file.write_text(json.dumps({**user_fields, "goal": _AMENDED_GOAL}), encoding="utf-8")
+    args = argparse.Namespace(intent_file=str(intent_file), amend_intent=True, dry_run=True, from_stage=None)
 
-    assert result.status == StageStatus.SKIPPED
-    assert result.payload["skipped_by_flag"] is True
+    apply_intent_amendment(args, loaded.context, checkpoint_path)
+
+    decided = recorded_in_place_amendment(loaded.context.intent_data)
+    assert decided is not None
+    assert (decided.amended_fields, decided.plan_branch, decided.plan_revision) == (("goal",), executed.plan_branch, 1)
+    assert decided.execution_branch == executed.execution_branch
+    assert args.from_stage == FlowStage.PLAN.value
+    assert Path(checkpoint_path).read_bytes() == before

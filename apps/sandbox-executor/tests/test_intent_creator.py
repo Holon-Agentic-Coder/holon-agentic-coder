@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sandbox_executor import git_object_retry
 from sandbox_executor.entrypoint import intent_creator
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
@@ -74,9 +75,6 @@ def _run_intent_creator(
         run_calls.append(list(cmd))
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    def fake_start(*args, **_kwargs):
-        start_calls.append(args)
-
     worktree = str(tmp_path)
     with monkeypatch.context() as mp:
         mp.setenv("HOLON_TARGET_WORKTREE", worktree)
@@ -84,7 +82,7 @@ def _run_intent_creator(
         mp.setattr(os, "makedirs", lambda *_args, **_kwargs: None)
         mp.setattr(subprocess, "run", fake_run)
         mp.setattr(intent_creator, "get_workspace_dir", lambda: worktree)
-        mp.setattr(intent_creator, "start_branch_from_host_fetch", fake_start)
+        mp.setattr(intent_creator, "start_branch_from_host_fetch", lambda *args, **_kwargs: start_calls.append(args))
         mp.setattr(builtins, "open", fake_open)
         intent_creator.main()
     return run_calls, start_calls, file_contents
@@ -114,6 +112,8 @@ class TestIntentCreator:
         assert written_file.writes
         written_data = json.loads(written_file.writes[-1].strip())
         assert written_data["branch"] == "I-12345"
+        assert written_data["intent_id"] == "I-12345"
+        assert written_data["intent_branch"] == "I-12345/_"
         assert written_data["status"] == "proposed"
 
     def test_intent_creator_generate_branch_on_the_fly(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -313,3 +313,144 @@ def test_run_cmd_clone_echo_and_failure_carry_no_token_fragment(
     assert "Running: git clone --branch I-1792762862-x/_ --single-branch" in output
     assert "github.com/myorg/myrepo.git" in output
     assert "returned error: 403" in output
+
+
+def _written_intent_row(file_contents: dict[str, _CapturedFile]) -> dict[str, object]:
+    written_file_path = next(k for k in file_contents if "ledger/pending/intents/" in k)
+    return json.loads(file_contents[written_file_path].writes[-1].strip())
+
+
+def _commit_subject(run_calls: list[list[str]]) -> str:
+    commit_call = next(cmd for cmd in run_calls if "commit" in cmd)
+    return commit_call[commit_call.index("-m") + 1].splitlines()[0]
+
+
+_BASE_INTENT = {**default_assumptions_fields(), "description": "Test description", "goal": "Test goal", "slug": "s"}
+_ROW_NAMES_OF_I_12345 = {"intent_id": "I-12345", "intent_branch": "I-12345/_", "branch": "I-12345"}
+_ROW_NAME_KEYS = tuple(_ROW_NAMES_OF_I_12345)
+
+
+@pytest.mark.parametrize(
+    "given_id",
+    [
+        {"branch": "I-12345"},
+        {"intent_id": "I-12345"},
+        {"intent_id": "I-12345/_"},
+        {"branch": "I-12345/_"},
+        {"intent_id": "I-12345", "branch": "I-99999-loses"},
+        {"intent_id": "", "branch": "I-12345"},
+    ],
+)
+def test_every_shape_of_the_input_id_writes_the_same_row_names_branch_and_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given_id: dict[str, str]
+) -> None:
+    run_calls, start_calls, file_contents = _run_intent_creator(monkeypatch, tmp_path, {**_BASE_INTENT, **given_id})
+
+    row = _written_intent_row(file_contents)
+    assert {key: row[key] for key in _ROW_NAME_KEYS} == _ROW_NAMES_OF_I_12345
+    assert start_calls[0][2:] == ("main", "I-12345/_")
+    assert _commit_subject(run_calls) == "intent: created I-12345/_"
+
+
+def test_a_minted_intent_records_the_three_row_names_of_its_new_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    intent_json_data = {**_BASE_INTENT, "slug": "test-slug"}
+    _run_calls, start_calls, file_contents = _run_intent_creator(monkeypatch, tmp_path, intent_json_data)
+
+    row = _written_intent_row(file_contents)
+    minted_branch = str(start_calls[0][3])
+    assert re.fullmatch(r"I-\d+-test-slug/_", minted_branch)
+    assert row["intent_branch"] == minted_branch
+    assert row["intent_id"] == row["branch"] == minted_branch.removesuffix("/_")
+
+
+def test_an_input_without_id_and_without_slug_is_refused_with_the_accepted_names(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = json.dumps({**default_assumptions_fields(), "description": "d", "goal": "g"})
+    start_calls: list[object] = []
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os.path, "exists", lambda _path: True)
+        mp.setattr(builtins, "open", lambda *_args, **_kwargs: io.StringIO(data))
+        mp.setattr(intent_creator, "get_workspace_dir", lambda: "/ws")
+        mp.setattr(intent_creator, "start_branch_from_host_fetch", lambda *args, **_kwargs: start_calls.append(args))
+        with pytest.raises(SystemExit) as exc_info:
+            intent_creator.main()
+    assert exc_info.value.code == 1 and start_calls == []
+    message = capsys.readouterr().out
+    assert "'intent_id' (or its deprecated alias 'branch') or 'slug' must be provided" in message
+
+
+def test_a_sub_intent_row_carries_its_lineage_names_unchanged_next_to_its_own_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    child_id = "I-1-parent/P-2-CLA-X/P-3-CLA-X"
+    lineage = {
+        "parent_intent_id": "I-1-parent",
+        "parent_intent_branch": "I-1-parent/_",
+        "deciding_branch": "I-1-parent/P-2-CLA-X/E-4-CLA-X/_",
+        "parent_plan_id": "P-2-CLA-X",
+        "parent_execution_id": "E-4-CLA-X",
+        "target_branch": "I-1-parent/P-2-CLA-X/E-4-CLA-X/_",
+    }
+    intent_json_data = {**_BASE_INTENT, "branch": child_id, **lineage}
+    _run_calls, start_calls, file_contents = _run_intent_creator(monkeypatch, tmp_path, intent_json_data)
+
+    row = _written_intent_row(file_contents)
+    assert {key: row[key] for key in lineage} == lineage
+    assert {key: row[key] for key in _ROW_NAME_KEYS} == {
+        "intent_id": child_id,
+        "intent_branch": f"{child_id}/_",
+        "branch": child_id,
+    }
+    assert start_calls[0][2:] == (lineage["target_branch"], f"{child_id}/_")
+
+
+_UNREADABLE_OBJECT = "ce013625030ba8dba906f756967f9e9ca394464a"
+
+
+def _scripted_git(monkeypatch: pytest.MonkeyPatch, *returncodes: int) -> list[list[str]]:
+    calls: list[list[str]] = []
+    remaining = list(returncodes)
+    stderr = f"error: unable to open loose object {_UNREADABLE_OBJECT}: Permission denied\n"
+
+    def run(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        returncode = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+        return subprocess.CompletedProcess(args, returncode, "", stderr if returncode else "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(git_object_retry, "wait_before_retry", lambda _seconds: None)
+    monkeypatch.setattr(git_object_retry, "retry_wait_budget", git_object_retry.WaitBudget())
+    return calls
+
+
+def test_run_cmd_retries_a_transient_unreadable_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _scripted_git(monkeypatch, 128, 128, 0)
+    assert intent_creator.run_cmd(["git", "show", "HEAD:intent.json"]).returncode == 0
+    assert len(calls) == 3
+
+
+def test_run_cmd_lasting_failure_prints_the_note_and_exits(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = _scripted_git(monkeypatch, 128)
+    with pytest.raises(SystemExit) as exc_info:
+        intent_creator.run_cmd(["git", "show", "HEAD:intent.json"])
+    assert exc_info.value.code == 128
+    assert len(calls) == git_object_retry.MAX_ATTEMPTS
+    stderr_block = capsys.readouterr().out.split("Stderr:\n", 1)[1]
+    assert stderr_block.startswith(
+        git_object_retry.lasting_failure_note(
+            _UNREADABLE_OBJECT, git_object_retry.MAX_ATTEMPTS, sum(git_object_retry.RETRY_WAITS_SECONDS)
+        )
+    )
+    assert "resumable" in stderr_block.splitlines()[0]
+
+
+def test_run_cmd_does_not_retry_a_non_git_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _scripted_git(monkeypatch, 128)
+    assert intent_creator.run_cmd(["gh", "issue", "view"], check=False).returncode == 128
+    assert len(calls) == 1

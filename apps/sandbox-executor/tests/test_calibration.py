@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,14 +21,12 @@ from sandbox_executor.calibration import (
 )
 from sandbox_executor.cli import main as cli_main
 
-
-def _completed_process(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+from tests.process_helpers import ProcessResult
 
 
 def test_predicted_metrics_defaults_and_dict() -> None:
     pm = PredictedMetrics(p_success=0.95, entropy=1.5, impact=70.0, cost=3.0, learning_value=2.0, ev=60.0)
-    d = pm.to_dict()
+    d = asdict(pm)
     assert d["p_success"] == 0.95
     assert d["entropy"] == 1.5
     assert d["impact"] == 70.0
@@ -54,7 +53,7 @@ def test_actual_metrics_defaults_and_dict() -> None:
         tool_call_failures=2,
         tool_call_count=10,
     )
-    d = am.to_dict()
+    d = asdict(am)
     assert d["p_success"] == 1.0
     assert d["exit_code"] == 0
     assert d["duration_seconds"] == 45.2
@@ -65,7 +64,7 @@ def test_actual_metrics_defaults_and_dict() -> None:
 
 
 def test_actual_metrics_telemetry_defaults_to_unmeasured() -> None:
-    d = ActualMetrics().to_dict()
+    d = asdict(ActualMetrics())
     assert (d["duration_seconds"], d["tokens"], d["tool_call_count"], d["tool_call_failures"]) == (
         None,
         None,
@@ -147,7 +146,7 @@ def test_extract_raw_commit_sha() -> None:
 
 def test_resolve_commit_sha_valid(monkeypatch: pytest.MonkeyPatch) -> None:
     sha = "1234567890abcdef1234567890abcdef12345678"
-    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: _completed_process(0, f"{sha}\n"))
+    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: ProcessResult(0, f"{sha}\n"))
     assert resolve_commit_sha("HEAD") == sha
 
 
@@ -155,9 +154,7 @@ def test_resolve_commit_sha_empty_or_failure(monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(RuntimeError):
         resolve_commit_sha("")
 
-    monkeypatch.setattr(
-        "subprocess.run", lambda *_args, **_kwargs: _completed_process(128, stderr="fatal: bad revision")
-    )
+    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: ProcessResult(128, stderr="fatal: bad revision"))
     with pytest.raises(RuntimeError, match="Cannot resolve commit SHA"):
         resolve_commit_sha("bad-ref")
 
@@ -165,30 +162,30 @@ def test_resolve_commit_sha_empty_or_failure(monkeypatch: pytest.MonkeyPatch) ->
 def test_resolve_git_ref_sha(monkeypatch: pytest.MonkeyPatch) -> None:
     sha = "1234567890abcdef1234567890abcdef12345678"
 
-    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> ProcessResult:
         if isinstance(cmd, list) and f"{sha}^{{commit}}" in cmd:
-            return _completed_process(0, f"{sha}\n")
-        return _completed_process(1, stderr="not found")
+            return ProcessResult(0, f"{sha}\n")
+        return ProcessResult(1, stderr="not found")
 
     monkeypatch.setattr("subprocess.run", fake_subprocess_run)
     assert resolve_git_ref(sha) == sha
 
 
 def test_resolve_git_ref_local_branch(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> ProcessResult:
         if isinstance(cmd, list) and "refs/heads/feature-branch" in cmd:
-            return _completed_process(0, "commit-hash\n")
-        return _completed_process(1)
+            return ProcessResult(0, "commit-hash\n")
+        return ProcessResult(1)
 
     monkeypatch.setattr("subprocess.run", fake_subprocess_run)
     assert resolve_git_ref("feature-branch") == "feature-branch"
 
 
 def test_resolve_git_ref_remote_tracking(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> ProcessResult:
         if isinstance(cmd, list) and "origin/remote-branch" in cmd:
-            return _completed_process(0, "commit-hash\n")
-        return _completed_process(1)
+            return ProcessResult(0, "commit-hash\n")
+        return ProcessResult(1)
 
     monkeypatch.setattr("subprocess.run", fake_subprocess_run)
     assert resolve_git_ref("remote-branch") == "origin/remote-branch"
@@ -197,39 +194,39 @@ def test_resolve_git_ref_remote_tracking(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_resolve_git_ref_remote_fetch_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[object] = []
 
-    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> ProcessResult:
         calls.append(cmd)
         if len(calls) <= 3:
-            return _completed_process(1)
+            return ProcessResult(1)
         if isinstance(cmd, list) and "fetch" in cmd:
-            return _completed_process(0)
+            return ProcessResult(0)
         if isinstance(cmd, list) and "refs/heads/fetched-branch" in cmd:
-            return _completed_process(0, "commit-hash\n")
-        return _completed_process(1)
+            return ProcessResult(0, "commit-hash\n")
+        return ProcessResult(1)
 
     monkeypatch.setattr("subprocess.run", fake_subprocess_run)
     assert resolve_git_ref("fetched-branch") == "fetched-branch"
 
 
 def test_resolve_git_ref_pr_head_ref(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> ProcessResult:
         if isinstance(cmd, list) and any("pull/99/head:pr-99" in str(arg) for arg in cmd):
-            return _completed_process(0)
-        return _completed_process(1)
+            return ProcessResult(0)
+        return ProcessResult(1)
 
     monkeypatch.setattr("subprocess.run", fake_subprocess_run)
     assert resolve_git_ref("pull/99/head") == "pr-99"
 
 
 def test_fetch_remote_ref_if_needed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: _completed_process(0))
+    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: ProcessResult(0))
     assert fetch_remote_ref_if_needed("my-branch") is True
-    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: _completed_process(1))
+    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: ProcessResult(1))
     assert fetch_remote_ref_if_needed("my-branch") is False
 
 
 def test_resolve_git_ref_failure_loud(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: _completed_process(1, stderr="not found"))
+    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: ProcessResult(1, stderr="not found"))
     with pytest.raises(RuntimeError, match="could not be resolved locally or remotely"):
         resolve_git_ref("completely-unknown-ref")
 
@@ -237,15 +234,15 @@ def test_resolve_git_ref_failure_loud(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_run_calibrate_appends_to_existing_local_branch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     called_cmds: list[object] = []
 
-    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> ProcessResult:
         called_cmds.append(cmd)
         if isinstance(cmd, list) and "refs/heads/I-1/P-2/E-3/calibrated" in cmd:
-            return _completed_process(0, "hash\n")
+            return ProcessResult(0, "hash\n")
         if isinstance(cmd, list) and "refs/remotes/origin/I-1/P-2/E-3/calibrated" in cmd:
-            return _completed_process(1)
+            return ProcessResult(1)
         if isinstance(cmd, list) and "diff" in cmd:
-            return _completed_process(0, "1 file changed, 5 insertions(+)\n")
-        return _completed_process(0)
+            return ProcessResult(0, "1 file changed, 5 insertions(+)\n")
+        return ProcessResult(0)
 
     monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("subprocess.run", fake_subprocess_run)
@@ -265,15 +262,15 @@ def test_run_calibrate_checks_out_remote_branch_when_local_absent(
 ) -> None:
     called_cmds: list[object] = []
 
-    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> ProcessResult:
         called_cmds.append(cmd)
         if isinstance(cmd, list) and "refs/heads/I-1/P-2/E-3/calibrated" in cmd:
-            return _completed_process(1)
+            return ProcessResult(1)
         if isinstance(cmd, list) and "refs/remotes/origin/I-1/P-2/E-3/calibrated" in cmd:
-            return _completed_process(0, "hash\n")
+            return ProcessResult(0, "hash\n")
         if isinstance(cmd, list) and "diff" in cmd:
-            return _completed_process(0)
-        return _completed_process(0)
+            return ProcessResult(0)
+        return ProcessResult(0)
 
     monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("subprocess.run", fake_subprocess_run)
@@ -287,15 +284,15 @@ def test_run_calibrate_checks_out_remote_branch_when_local_absent(
 def test_run_calibrate_creates_new_branch_when_neither_exists(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     called_cmds: list[object] = []
 
-    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> ProcessResult:
         called_cmds.append(cmd)
         if isinstance(cmd, list) and "refs/heads/I-1/P-2/E-3/calibrated" in cmd:
-            return _completed_process(1)
+            return ProcessResult(1)
         if isinstance(cmd, list) and "refs/remotes/origin/I-1/P-2/E-3/calibrated" in cmd:
-            return _completed_process(1)
+            return ProcessResult(1)
         if isinstance(cmd, list) and "diff" in cmd:
-            return _completed_process(0)
-        return _completed_process(0)
+            return ProcessResult(0)
+        return ProcessResult(0)
 
     monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("subprocess.run", fake_subprocess_run)
@@ -310,12 +307,12 @@ def test_run_calibrate_creates_new_branch_when_neither_exists(monkeypatch: pytes
 def test_run_calibrate_remote_only_execution_branch_strips_origin(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+    def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> ProcessResult:
         if isinstance(cmd, list) and "rev-parse" in cmd and any("commit" in str(a) for a in cmd):
-            return _completed_process(0, "deadbeef1234567890deadbeef1234567890dead\n")
+            return ProcessResult(0, "deadbeef1234567890deadbeef1234567890dead\n")
         if isinstance(cmd, list) and "diff" in cmd:
-            return _completed_process(0)
-        return _completed_process(0)
+            return ProcessResult(0)
+        return ProcessResult(0)
 
     monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("subprocess.run", fake_subprocess_run)
@@ -328,7 +325,7 @@ def test_no_commit_console_output(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: _completed_process(0))
+    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: ProcessResult(0))
 
     report = run_calibrate("I-1/P-2/E-3/_", target_worktree=str(tmp_path), json_output=False, skip_commit=True)
     assert report.committed is False
@@ -343,7 +340,7 @@ def test_no_commit_json_output(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: _completed_process(0))
+    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: ProcessResult(0))
 
     run_calibrate("I-1/P-2/E-3/_", target_worktree=str(tmp_path), json_output=True, skip_commit=True)
     parsed = json.loads(capsys.readouterr().out)
@@ -356,7 +353,7 @@ def test_committed_json_output(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: _completed_process(0))
+    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: ProcessResult(0))
 
     run_calibrate("I-1/P-2/E-3/_", target_worktree=str(tmp_path), json_output=True, skip_commit=False)
     parsed = json.loads(capsys.readouterr().out)

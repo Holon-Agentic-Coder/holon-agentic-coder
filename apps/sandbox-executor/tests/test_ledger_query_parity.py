@@ -79,33 +79,32 @@ def _run(implementation: Any, path: str, filters: dict[str, Any]) -> tuple[str, 
         return "raised", (type(exc).__name__, str(exc))
 
 
-@pytest.fixture(scope="module")
-def pinned_ledgers(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
-    pinned_dir = tmp_path_factory.mktemp("pinned-ledgers")
-    pinned: dict[str, Path] = {}
-    for name in LEDGER_NAMES:
-        source = LEDGER_DIR / f"{name}.jsonl"
-        if source.exists():
-            pinned[name] = Path(shutil.copyfile(source, pinned_dir / source.name))
-    return pinned
-
-
 def _pinned(pinned_ledgers: dict[str, Path], name: str) -> str:
     if name not in pinned_ledgers:
         pytest.skip(f"{name}.jsonl is only present in the real checkout")
     return str(pinned_ledgers[name])
 
 
+PinnedReference = tuple[dict[str, Path], ReferenceResults]
+
+
 @pytest.fixture(scope="module")
-def reference_results(pinned_ledgers: dict[str, Path]) -> ReferenceResults:
-    return ReferenceResults(lambda name: _pinned(pinned_ledgers, name), _run)
+def pinned_reference(tmp_path_factory: pytest.TempPathFactory) -> PinnedReference:
+    pinned_dir = tmp_path_factory.mktemp("pinned-ledgers")
+    pinned: dict[str, Path] = {}
+    for name in LEDGER_NAMES:
+        source = LEDGER_DIR / f"{name}.jsonl"
+        if source.exists():
+            pinned[name] = Path(shutil.copyfile(source, pinned_dir / source.name))
+    return pinned, ReferenceResults(lambda name: _pinned(pinned, name), _run)
 
 
 @pytest.mark.parametrize("ledger_name", LEDGER_NAMES)
 @pytest.mark.parametrize("filter_id", FILTER_MATRIX)
 def test_query_matches_reference_on_real_ledgers(
-    pinned_ledgers: dict[str, Path], reference_results: ReferenceResults, ledger_name: str, filter_id: str
+    pinned_reference: PinnedReference, ledger_name: str, filter_id: str
 ) -> None:
+    pinned_ledgers, reference_results = pinned_reference
     path = _pinned(pinned_ledgers, ledger_name)
     filters = FILTER_MATRIX[filter_id]
     status, live = _run(query_ledger, path, filters)
@@ -116,7 +115,8 @@ def test_query_matches_reference_on_real_ledgers(
 
 
 @pytest.mark.parametrize("ledger_name", LEDGER_NAMES)
-def test_row_reference_matches_file_reference(pinned_ledgers: dict[str, Path], ledger_name: str) -> None:
+def test_row_reference_matches_file_reference(pinned_reference: PinnedReference, ledger_name: str) -> None:
+    pinned_ledgers, _ = pinned_reference
     path = _pinned(pinned_ledgers, ledger_name)
     rows = reference_rows(path)
     for filter_id in ("no-filter", "labels-single", "entry-type-action", "limit-5"):
@@ -127,11 +127,9 @@ def test_row_reference_matches_file_reference(pinned_ledgers: dict[str, Path], l
 
 @pytest.mark.parametrize("ledger_name", LEDGER_NAMES)
 def test_cli_json_output_matches_reference(
-    pinned_ledgers: dict[str, Path],
-    reference_results: ReferenceResults,
-    ledger_name: str,
-    capsys: pytest.CaptureFixture[str],
+    pinned_reference: PinnedReference, ledger_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    pinned_ledgers, reference_results = pinned_reference
     path = _pinned(pinned_ledgers, ledger_name)
     argv = ["ledger", "query", "--ledger-file", path, "--json", "--entry-type", "all", "--query", "review"]
     with pytest.raises(SystemExit) as exit_info:

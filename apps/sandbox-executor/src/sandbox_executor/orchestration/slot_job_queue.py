@@ -15,17 +15,9 @@ JOB_FILE_SUFFIX = ".job.json"
 RESULT_FILE_SUFFIX = ".result.json"
 MALFORMED_RESULT = "malformed job result"
 _TERMINATE_WAIT_SECONDS = 5.0
-_UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_-]")
+UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_-]")
 
 Spawn = Callable[[Sequence[str]], subprocess.Popen[bytes]]
-
-
-def safe_token(text: str) -> str:
-    return _UNSAFE_ID_CHARS.sub("-", text)
-
-
-def _spawn_child(argv: Sequence[str]) -> subprocess.Popen[bytes]:
-    return subprocess.Popen(list(argv))
 
 
 @dataclass(frozen=True)
@@ -62,7 +54,7 @@ class CommandJobQueue:
         self,
         jobs_dir: str | Path,
         command: Sequence[str],
-        spawn: Spawn = _spawn_child,
+        spawn: Spawn = subprocess.Popen,
         clock: JobClock | None = None,
     ) -> None:
         self._jobs_dir = Path(jobs_dir)
@@ -82,7 +74,7 @@ class CommandJobQueue:
 
     def submit(self, job: ModelJob) -> str:
         self._submitted += 1
-        job_id = safe_token(f"{job.slot_id}-{job.kind}-{self._run_token}-{self._submitted}")
+        job_id = UNSAFE_ID_CHARS.sub("-", f"{job.slot_id}-{job.kind}-{self._run_token}-{self._submitted}")
         self._jobs_dir.mkdir(parents=True, exist_ok=True)
         job_path = self.job_path(job_id)
         self.result_path(job_id).unlink(missing_ok=True)

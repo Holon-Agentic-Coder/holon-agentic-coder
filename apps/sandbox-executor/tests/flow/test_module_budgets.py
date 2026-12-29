@@ -50,11 +50,6 @@ def _lines(capsys: pytest.CaptureFixture[str], prefix: str) -> list[str]:
     return [line for line in capsys.readouterr().out.splitlines() if line.startswith(prefix)]
 
 
-@pytest.fixture(autouse=True)
-def _no_authorisation(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(ALLOW_CHANGE_ENV, raising=False)
-
-
 def test_synthetic_configuration_passes_against_a_synthetic_tree(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     config = _repo(tmp_path)
     assert _run(tmp_path, config) == 0

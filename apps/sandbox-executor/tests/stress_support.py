@@ -4,8 +4,9 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from tests.hermetic_fixtures import (
     describe_index_changes,
@@ -19,6 +20,8 @@ _XDIST_AUTO_NUM_WORKERS = "PYTEST_XDIST_AUTO_NUM_WORKERS"
 _XDIST_KEPT_SETTINGS = frozenset({_XDIST_AUTO_NUM_WORKERS})
 _XDIST_WORKER = "PYTEST_XDIST_WORKER"
 _PYTEST_CURRENT_TEST = "PYTEST_CURRENT_TEST"
+SURVIVAL_SHARD_FILES_VAR = "SURVIVAL_SHARD_FILES"
+SURVIVAL_CHILD_JUNIT_VAR = "SURVIVAL_CHILD_JUNIT"
 
 CANARY_MARKER_CONTENT = "canary-alive-guard-marker-2026"
 
@@ -67,7 +70,8 @@ def child_env(context: ChildContext, sentinel_var: str) -> dict[str, str]:
     for name in list(env):
         if name.startswith(_XDIST_IDENTITY_PREFIX) and name not in _XDIST_KEPT_SETTINGS:
             del env[name]
-    env.pop(_PYTEST_CURRENT_TEST, None)
+    for name in (_PYTEST_CURRENT_TEST, SURVIVAL_SHARD_FILES_VAR, SURVIVAL_CHILD_JUNIT_VAR):
+        env.pop(name, None)
     return env
 
 
@@ -75,6 +79,25 @@ def child_suite_command(context: ChildContext, *extra_args: str, targets: Sequen
     if targets is None:
         return pytest_suite_command("--basetemp", context.basetemp, *extra_args)
     return pytest_suite_command("--basetemp", context.basetemp, *extra_args, targets=targets)
+
+
+def _survival_targets(env: Mapping[str, str]) -> list[str] | None:
+    list_path = env.get(SURVIVAL_SHARD_FILES_VAR)
+    if list_path is None:
+        return None
+    # why: a shard without a usable list must turn red; the whole suite or an empty run would hide the lost list
+    if not list_path or not os.path.isfile(list_path):
+        raise ValueError(f"{SURVIVAL_SHARD_FILES_VAR} names no file: {list_path!r}")
+    targets = [line.strip() for line in Path(list_path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not targets:
+        raise ValueError(f"{SURVIVAL_SHARD_FILES_VAR} names a file without a test file: {list_path!r}")
+    return targets
+
+
+def survival_suite_command(context: ChildContext, env: Mapping[str, str]) -> list[str]:
+    report_path = env.get(SURVIVAL_CHILD_JUNIT_VAR)
+    report_option = () if report_path is None else (f"--junitxml={report_path}",)
+    return child_suite_command(context, *report_option, targets=_survival_targets(env))
 
 
 @dataclass(frozen=True)
@@ -151,19 +174,15 @@ def canary_violations(
     return violations
 
 
-def git_head(workspace: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=workspace, capture_output=True, text=True, timeout=60, check=False
-    )
-
-
 def _history_violations(workspace: str, head_sha: str) -> list[str]:
     if not os.path.isdir(os.path.join(workspace, ".git")):
         return [
             "The workspace .git disappeared, which is what drives executor.py into its "
             "destructive git re-initialisation fallback."
         ]
-    head_after = git_head(workspace)
+    head_after = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=workspace, capture_output=True, text=True, timeout=60, check=False
+    )
     if head_after.returncode != 0:
         return [f"git can no longer resolve the workspace repository: {head_after.stderr}"]
     if head_after.stdout.strip() != head_sha:

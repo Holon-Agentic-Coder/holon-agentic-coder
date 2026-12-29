@@ -45,8 +45,8 @@ def _layout(tmp_path: Path) -> tuple[Path, Path]:
     return tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl", tmp_path / "holon-knowledge" / "kb"
 
 
-def _failure_mode_files(kb_dir: Path) -> list[Path]:
-    return sorted((kb_dir / "failure_modes").glob("*.json"))
+def _failure_mode_contents(kb_dir: Path) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in sorted((kb_dir / "failure_modes").glob("*.json"))}
 
 
 def test_signature_from_two_runs_creates_one_failure_mode_entry(tmp_path: Path) -> None:
@@ -58,8 +58,9 @@ def test_signature_from_two_runs_creates_one_failure_mode_entry(tmp_path: Path) 
     promoted = promote_repeated_failure_signatures(str(ledger), str(kb_dir))
 
     assert [item["kb_id"] for item in promoted] == [f"KB-failure-{signature}"]
-    assert [path.name for path in _failure_mode_files(kb_dir)] == [f"KB-failure-{signature}.json"]
-    entry = json.loads(_failure_mode_files(kb_dir)[0].read_text(encoding="utf-8"))
+    contents = _failure_mode_contents(kb_dir)
+    assert list(contents) == [f"KB-failure-{signature}.json"]
+    entry = json.loads(contents[f"KB-failure-{signature}.json"])
     assert entry["kb_type"] == "failure_mode"
     assert entry["payload"]["failing_test_ids"] == list(REPEATED_IDS)
     assert entry["payload"]["classification"] == "introduced"
@@ -84,7 +85,7 @@ def test_two_rows_of_one_run_do_not_promote(tmp_path: Path) -> None:
     _write_failure_row(ledger, "r1", REPEATED_IDS, classification="flaky")
 
     assert promote_repeated_failure_signatures(str(ledger), str(kb_dir)) == []
-    assert _failure_mode_files(kb_dir) == []
+    assert _failure_mode_contents(kb_dir) == {}
 
 
 def test_promoting_twice_creates_no_second_entry(tmp_path: Path) -> None:
@@ -93,13 +94,13 @@ def test_promoting_twice_creates_no_second_entry(tmp_path: Path) -> None:
     _write_failure_row(ledger, "r2", REPEATED_IDS)
 
     first = promote_repeated_failure_signatures(str(ledger), str(kb_dir))
-    content = _failure_mode_files(kb_dir)[0].read_bytes()
+    contents = _failure_mode_contents(kb_dir)
     second = promote_repeated_failure_signatures(str(ledger), str(kb_dir))
 
     assert len(first) == 1
     assert second == []
-    assert len(_failure_mode_files(kb_dir)) == 1
-    assert _failure_mode_files(kb_dir)[0].read_bytes() == content
+    assert len(contents) == 1
+    assert _failure_mode_contents(kb_dir) == contents
 
 
 def test_missing_ledger_promotes_nothing(tmp_path: Path) -> None:

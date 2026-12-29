@@ -14,10 +14,6 @@ from sandbox_executor.flow.github.pr import check_pr_mergeability
 from tests.flow.github.fake_github import FakeGitHub, merge_view
 
 
-def _git_proc(stdout: str = "", returncode: int = 0) -> SimpleNamespace:
-    return SimpleNamespace(stdout=stdout, returncode=returncode)
-
-
 def test_check_pr_mergeability_logs_start_and_end_with_elapsed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -109,7 +105,7 @@ def test_check_and_resolve_stage_conflicts_logs_timing_and_forwards_log(
 ) -> None:
     ticks = iter([200.0, 203.4])
     monkeypatch.setattr(conflicts_mod.time, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: _git_proc(""))
+    monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout="", returncode=0))
     captured_kwargs: dict[str, Any] = {}
 
     def _fake_probe(*_args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -118,9 +114,7 @@ def test_check_and_resolve_stage_conflicts_logs_timing_and_forwards_log(
 
     monkeypatch.setattr(conflicts_mod, "check_pr_mergeability", _fake_probe)
     recorded: list[str] = []
-
-    def _record(message: str) -> None:
-        recorded.append(message)
+    record = recorded.append
 
     with caplog.at_level(logging.INFO, logger=conflicts_mod.__name__):
         result = check_and_resolve_stage_conflicts(
@@ -128,7 +122,7 @@ def test_check_and_resolve_stage_conflicts_logs_timing_and_forwards_log(
             target_branch="main",
             stage_name="execute",
             branch="feat/stage",
-            log=_record,
+            log=record,
         )
 
     expected = [
@@ -138,7 +132,7 @@ def test_check_and_resolve_stage_conflicts_logs_timing_and_forwards_log(
     assert result["status"] == "clean"
     assert result["conflicts_detected"] is False
     assert result["resolved"] is True
-    assert captured_kwargs.get("log") is _record
+    assert captured_kwargs.get("log") is record
     assert recorded == expected
     assert caplog.messages == expected
 
@@ -150,7 +144,9 @@ def test_check_and_resolve_stage_conflicts_logs_end_on_unresolved_exception(
 ) -> None:
     ticks = iter([300.0, 301.25])
     monkeypatch.setattr(conflicts_mod.time, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: _git_proc("UU src/main.py\n"))
+    monkeypatch.setattr(
+        conflicts_mod, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout="UU src/main.py\n", returncode=0)
+    )
     recorded: list[str] = []
 
     with (
@@ -180,7 +176,7 @@ def test_check_and_resolve_stage_conflicts_omits_log_kwarg_when_none(
 ) -> None:
     ticks = iter([400.0, 400.5])
     monkeypatch.setattr(conflicts_mod.time, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: _git_proc(""))
+    monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout="", returncode=0))
     captured_kwargs: dict[str, Any] = {}
 
     def _fake_probe(*_args: Any, **kwargs: Any) -> dict[str, Any]:

@@ -20,7 +20,7 @@ from tests.flow.helpers import _git
 from tests.ledger_conflict_repos import BRANCH, LEDGER, build_conflicting_repos, refuse_test_runs
 from tests.repo_templates import copy_template, shared_template
 from tests.review_fakes import FakeEnsemble
-from tests.review_loop_stubs import _CLEAN_MERGE, EXEC_TARGET, _ensemble_ctx, _LoopStubs, _rows
+from tests.review_loop_stubs import _CLEAN_MERGE, EXEC_TARGET, _ensemble_ctx, _LoopStubs, _rows, execution_context
 
 
 def _build_conflicting_template(root: Path) -> tuple[str, str]:
@@ -209,10 +209,6 @@ def test_a_clean_head_posts_the_approval_unchanged(tmp_path, monkeypatch):
     assert not _rows(tmp_path, "ACT-GATE")
 
 
-def _stage5_context(tmp_path: Path, **kwargs) -> FlowContext:
-    return FlowContext(repo_dir=str(tmp_path), execution_branch=EXEC_TARGET, token_reduce=False, **kwargs)
-
-
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_stage5_refuses_a_dirty_head_without_calibrating(tmp_path, monkeypatch, dry_run):
     merge = _RecordingSync(CODE_CONFLICT)
@@ -221,7 +217,9 @@ def test_stage5_refuses_a_dirty_head_without_calibrating(tmp_path, monkeypatch, 
     monkeypatch.setattr(conflict_gate.stage_conflicts, "check_pr_mergeability", lambda *a, **k: dict(DIRTY))
     monkeypatch.setattr(calibrate, "_calibrate_execution_branch", calibrate_branch)
 
-    result = calibrate.run_calibrate_stage(_stage5_context(tmp_path, dry_run=dry_run))
+    result = calibrate.run_calibrate_stage(
+        execution_context(repo_dir=str(tmp_path), token_reduce=False, dry_run=dry_run)
+    )
 
     assert result.status is StageStatus.FAILED
     assert "Calibrate stage refused" in result.error
@@ -238,7 +236,7 @@ def test_stage5_proceeds_on_a_clean_or_freshly_merged_head(tmp_path, monkeypatch
     monkeypatch.setattr(sync_points, "sync_review_head", _RecordingSync(outcome))
     monkeypatch.setattr(conflict_gate.stage_conflicts, "check_pr_mergeability", lambda *a, **k: dict(probe))
     monkeypatch.setattr(calibrate, "_calibrate_execution_branch", lambda *a, **k: expected)
-    ctx = _stage5_context(tmp_path)
+    ctx = execution_context(repo_dir=str(tmp_path), token_reduce=False)
 
     with approved_at_execution_head(ctx):
         assert calibrate.run_calibrate_stage(ctx) is expected
@@ -269,7 +267,7 @@ def test_ledger_only_conflict_is_merged_and_pushed_but_the_approval_is_not_poste
     assert posting_res["conflict_gate"]["ledger_only"] is True
     assert _git(origin, "rev-parse", f"refs/heads/{BRANCH}") != before
     merged_rows = read_merged_rows_at_ref(str(origin), f"refs/heads/{BRANCH}", "executions.jsonl")
-    assert [r["execution_id"] for r in merged_rows[:4]] == ["E-base", "E-early", "E-main", "E-late"]
+    assert [r["execution_id"] for r in merged_rows[:4]] == ["E-base", "E-main", "E-late", "E-early"]
     assert merged_rows[-1]["action"] == "target_sync"
     message = _git(origin, "log", "-1", "--format=%B", f"refs/heads/{BRANCH}")
     assert "sync: merge target" in message
@@ -346,7 +344,7 @@ def test_a_conflict_merge_starts_from_a_clean_tree_with_pending_rows_committed_a
     assert _git(work, "rev-parse", "HEAD") == merged
     assert _git(work, "status", "--porcelain") == ""
     ids = [json.loads(line)["execution_id"] for line in _git(origin, "show", f"{merged}:{LEDGER}").splitlines()]
-    assert ids[:5] == ["E-base", "E-early", "E-main", "E-late", "E-pending"]
+    assert ids[:5] == ["E-base", "E-main", "E-late", "E-early", "E-pending"]
 
 
 def test_pending_rows_that_cannot_be_pushed_block_the_gate_without_merging(diverged_repos, monkeypatch):

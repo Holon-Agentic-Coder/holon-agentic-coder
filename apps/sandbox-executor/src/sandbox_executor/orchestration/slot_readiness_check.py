@@ -14,10 +14,6 @@ IntentFiles = Callable[[WorkEntry], tuple[str, str]]
 GATE_OK = "ok"
 
 
-def run_command(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(list(argv), capture_output=True, text=True, check=False)
-
-
 def _report(stdout: str) -> dict[str, Any] | None:
     try:
         report = json.loads(stdout)
@@ -34,10 +30,6 @@ def _failed_gate_names(report: dict[str, Any]) -> list[str]:
         for gate in listed
         if isinstance(gate, dict) and gate.get("status") != GATE_OK
     ]
-
-
-def _one_line(parts: Sequence[object]) -> str:
-    return "; ".join(" ".join(str(part).split()) for part in parts if str(part).strip())
 
 
 class HolonLaunchCheck:
@@ -79,10 +71,12 @@ class HolonLaunchCheck:
         try:
             completed = self._run(self.argv(entry))
         except (OSError, subprocess.SubprocessError) as exc:
-            return _one_line(["launch-check could not start", exc])
+            start_failure = " ".join(str(exc).split())
+            return f"launch-check could not start; {start_failure}" if start_failure else "launch-check could not start"
         report = _report(completed.stdout)
         if report is not None and report.get("ok") is True:
             return None
         errors = report.get("errors") if report is not None else None
         reasons = [*(errors if isinstance(errors, list) else []), *(_failed_gate_names(report) if report else [])]
-        return _one_line(reasons) or f"launch-check refused the intent (exit {completed.returncode})"
+        joined = "; ".join(" ".join(str(reason).split()) for reason in reasons if str(reason).strip())
+        return joined or f"launch-check refused the intent (exit {completed.returncode})"

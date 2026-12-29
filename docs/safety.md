@@ -346,11 +346,19 @@ the plan branch that listed it, and only when every rule holds:
 
 - **Merge commit, else squash.** Before anything is written it reads the repository's allowed merge methods with
   `gh api repos/{owner}/{repo}` (`flow/github/merge_method.py`). The only command it runs is
-  `gh pr merge <n> --merge --match-head-commit <sha>` when `allow_merge_commit` is `true`, otherwise
-  `gh pr merge <n> --squash --match-head-commit <sha>` when `allow_squash_merge` is `true`; never `--rebase`, `--auto`,
-  `--admin` or `--delete-branch`. A failed lookup, or a repository that allows neither method (a missing or non-boolean
-  setting counts as not allowed), refuses the merge. A merge commit keeps every child commit in the plan branch history;
-  a squash keeps them on the child's execution branch and PR, with one commit on the plan branch.
+  `gh pr merge <n> --merge --subject <subject> --body <body> --match-head-commit <sha>` when `allow_merge_commit` is
+  `true`, otherwise `gh pr merge <n> --squash --subject <subject> --body <body> --match-head-commit <sha>` when
+  `allow_squash_merge` is `true`; never `--rebase`, `--auto`, `--admin` or `--delete-branch`. A failed lookup, or a
+  repository that allows neither method (a missing or non-boolean setting counts as not allowed), refuses the merge. A
+  merge commit keeps every child commit in the plan branch history; a squash keeps them on the child's execution branch
+  and PR, with one commit on the plan branch.
+- **No attribution line in the merge message.** The flow composes the message itself (`flow/github/merge_message.py`):
+  the subject is the PR title and number, the body names the PR, the head branch and the merged head, and no commit
+  message is copied. A subject or body that is blank or carries an attribution line, as
+  `scripts/check_commit_trailers.py` defines it, refuses the merge. After every merge, and for every PR found already
+  merged, the flow reads the message of the merge commit with `gh api repos/{owner}/{repo}/commits/<sha>`; an
+  attribution line, or a message that cannot be read, fails Stage 3. A child already checkpointed as `merged` is not
+  read again.
 - **Fail-closed base check.** A pure refusal check rejects a PR whose base is `main`, `master` or the repository default
   branch, whose base is not the expected plan branch, or whose expected plan branch is itself one of those. It reads the
   default branch from `gh repo view`; when that lookup fails the merge is refused, never guessed as `main`. The check
@@ -366,6 +374,14 @@ the plan branch that listed it, and only when every rule holds:
 
 A refusal never raises: it fails the parent's Stage 3 naming the child and the reason, leaves the plan branch and `main`
 untouched, and is recorded in the checkpointed per-child progress, so a resume never merges or dispatches twice.
+
+A failed read of the merged message also fails Stage 3, but the plan branch already holds the merge. The error names the
+PR, the commit id and the attribution line or the read error, no later child starts, and the child stays `review_done`.
+A resume only reads the message again: a temporary read error clears, while an attribution line halts every resume. The
+read uses the merge commit GitHub records on the PR, so repairing the plan branch does not clear the halt by itself.
+Once a person has decided how to repair the plan branch, they clear it in the parent's flow checkpoint: in the child's
+`children_progress` entry (Stage 3 payload) they set `status` to `merged` and `merge_commit` to the commit that holds
+the child's merge on the plan branch. The next resume then skips the child and does not read the message again.
 
 ### Human review workflow
 

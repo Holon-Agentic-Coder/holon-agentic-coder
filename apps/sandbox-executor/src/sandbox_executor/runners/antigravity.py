@@ -56,7 +56,7 @@ def _refuse_missing_macos_antigravity_session(dedicated_session: str) -> NoRetur
         f"The session directory '{dedicated_session}' does not exist.\n\n"
         "Please initialise the Antigravity session in an interactive TTY by running:\n\n"
         f"  mkdir -p {dedicated_session}\n"
-        "  docker run -it "
+        "  docker run --pull=never -it "
         f"-v {dedicated_session}:/home/holon/.gemini/antigravity-cli:rw holon/agent-antigravity agy\n\n"
         "After completing interactive authentication, rerun this command."
     )

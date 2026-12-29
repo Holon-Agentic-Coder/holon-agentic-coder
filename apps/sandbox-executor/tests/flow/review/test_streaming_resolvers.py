@@ -2,26 +2,74 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, wait_for_pending_ci
+from sandbox_executor.flow.review import local_tests, streaming_dispatch, streaming_landing
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
+from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
 from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverOutcome
+from sandbox_executor.flow.review.streaming_consolidation import (
+    _consolidate_with_verification,
+    _ConsolidationRequest,
+    _Issue,
+)
 from sandbox_executor.flow.review.streaming_dispatch import (
-    _consolidate,
     _run_streaming_pass,
     _StreamingConfig,
     _StreamingCoordinator,
 )
+from sandbox_executor.flow.review.streaming_landing import (
+    _ALREADY_FAILING_REASON,
+    _CollectionResult,
+    _failing_ids_incomplete,
+    _merge_extra_rerun,
+)
+from sandbox_executor.flow.review.test_run_record import (
+    _SOURCE_RESOLVER_PRE_PUSH,
+    _note_test_run,
+    _recording_test_runs,
+    _started_test_run,
+)
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger.merged import read_merged_rows
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
+
+from tests.flow.helpers import unreduced_agent_context
+from tests.flow.review.test_streaming_buildup_and_collection import (
+    _BULK_EDITS,
+    _BULK_FILES,
+    _CUT_FAILURE,
+    _RENAMED_TO,
+    _SHORT_FAILURE,
+    _assert_bulk_breakers_named_with_own_test,
+    _assert_only_edits_landed,
+    _init_real_repo,
+    _record_buildup_entries,
+    _run_e2e_streaming,
+    _single_drop_by_finding,
+)
+from tests.flow.review.test_streaming_dropped_patches import (
+    LOG_A,
+    LOG_B,
+    TEST_A,
+    TEST_B,
+    _commit_file,
+    _disp,
+    _init_repo,
+)
+from tests.flow.review.test_streaming_dropped_patches import _ci_inputs as _drop_ci_inputs
+from tests.flow.review.test_streaming_dropped_patches import _target as _drop_target
 
 HYGIENE, UNIT, LINT = "Test - Hygiene", "Test - Unit", "Lint"
 UNIT_TEST_ID = "tests/test_sample.py::test_unit_case"
@@ -46,10 +94,6 @@ def _status(*checks: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _context() -> FlowContext:
-    return FlowContext(repo_dir="/nonexistent", agent="a", model="m", token_reduce=False)
-
-
 class _FakeClock:
     def __init__(self) -> None:
         self.now = 0.0
@@ -63,8 +107,16 @@ class _FakeClock:
         self.sleeps.append(seconds)
 
 
-def _policy(clock: _FakeClock, budget: float = 300.0, on_transition: Any = None) -> CiWaitPolicy:
-    return CiWaitPolicy(budget, 5.0, clock=clock.clock, sleep=clock.sleep, on_transition=on_transition)
+def _recording_policy(clock: _FakeClock) -> tuple[CiWaitPolicy, list[list[str]]]:
+    transitions: list[list[str]] = []
+    policy = CiWaitPolicy(
+        300.0,
+        5.0,
+        clock=clock.clock,
+        sleep=clock.sleep,
+        on_transition=lambda finished: transitions.append([str(check.get("name")) for check in finished]),
+    )
+    return policy, transitions
 
 
 def test_transition_callback_fires_once_per_finished_check_at_the_right_poll() -> None:
@@ -74,18 +126,15 @@ def test_transition_callback_fires_once_per_finished_check_at_the_right_poll() -
         _status(_check(HYGIENE, "fail", "101"), _check(LINT, "pass"), _check(UNIT, "pending")),
         _status(_check(HYGIENE, "fail", "101"), _check(LINT, "pass"), _check(UNIT, "fail", "102")),
     ]
-    seen: list[list[str]] = []
+    policy, seen = _recording_policy(clock)
     calls = [0]
 
     def probe() -> dict[str, Any]:
         calls[0] += 1
         return polls[min(calls[0], len(polls) - 1)]
 
-    def on_transition(finished: list[dict[str, Any]]) -> None:
-        seen.append([str(check.get("name")) for check in finished])
-
     _, result = wait_for_pending_ci(
-        _context(), probe, dict(polls[0]), _policy(clock, on_transition=on_transition), stop_on_failure=False
+        unreduced_agent_context(repo_dir="/nonexistent"), probe, dict(polls[0]), policy, stop_on_failure=False
     )
 
     assert seen == [[LINT], [UNIT]]
@@ -100,18 +149,15 @@ def test_pending_polling_continues_after_a_failure_so_fail_fast_stays_off() -> N
         _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending")),
         _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pass")),
     ]
-    transitions: list[list[str]] = []
+    policy, transitions = _recording_policy(clock)
     calls = [0]
 
     def probe() -> dict[str, Any]:
         calls[0] += 1
         return polls[min(calls[0], len(polls) - 1)]
 
-    def on_transition(finished: list[dict[str, Any]]) -> None:
-        transitions.append([str(check.get("name")) for check in finished])
-
     status, _result = wait_for_pending_ci(
-        _context(), probe, dict(polls[0]), _policy(clock, on_transition=on_transition), stop_on_failure=False
+        unreduced_agent_context(repo_dir="/nonexistent"), probe, dict(polls[0]), policy, stop_on_failure=False
     )
 
     assert status["failed"] == 1
@@ -133,16 +179,22 @@ def test_callback_exceptions_never_break_the_wait_and_default_behaviour_is_uncha
     def broken(_finished: list[dict[str, Any]]) -> None:
         raise RuntimeError("listener exploded")
 
+    broken_policy = CiWaitPolicy(300.0, 5.0, clock=clock.clock, sleep=clock.sleep, on_transition=broken)
     with_callback, with_result = wait_for_pending_ci(
-        _context(), probe, dict(polls[0]), _policy(clock, on_transition=broken), stop_on_failure=False
+        unreduced_agent_context(repo_dir="/nonexistent"), probe, dict(polls[0]), broken_policy, stop_on_failure=False
     )
     plain_clock = _FakeClock()
 
     def plain_probe() -> dict[str, Any]:
         return polls[min(len(plain_clock.sleeps), len(polls) - 1)]
 
+    plain_policy = CiWaitPolicy(300.0, 5.0, clock=plain_clock.clock, sleep=plain_clock.sleep)
     without_callback, without_result = wait_for_pending_ci(
-        _context(), plain_probe, dict(polls[0]), _policy(plain_clock), stop_on_failure=False
+        unreduced_agent_context(repo_dir="/nonexistent"),
+        plain_probe,
+        dict(polls[0]),
+        plain_policy,
+        stop_on_failure=False,
     )
 
     assert with_result.exhausted == without_result.exhausted is False
@@ -205,12 +257,14 @@ def _ci_inputs(
     )
 
 
-def _target(head_sha: str) -> ReviewTarget:
-    return ReviewTarget(raw="feature/streaming", head_branch="feature/streaming", head_sha=head_sha, base_branch="main")
+STREAMING_TARGET = ReviewTarget(
+    raw="feature/streaming", head_branch="feature/streaming", head_sha="a" * 40, base_branch="main"
+)
 
 
-def _config(context: FlowContext, inputs: CiInspectionInputs, **kwargs: Any) -> _StreamingConfig:
-    return _StreamingConfig(context=context, target=_target("a" * 40), iteration=1, ci_inputs=inputs, **kwargs)
+def _coordinator(context: FlowContext, inputs: CiInspectionInputs, **kwargs: Any) -> _StreamingCoordinator:
+    config = _StreamingConfig(context=context, target=STREAMING_TARGET, iteration=1, ci_inputs=inputs, **kwargs)
+    return _StreamingCoordinator(config)
 
 
 def test_poll1_hygiene_starts_at_once_and_the_push_waits_for_poll3_unit(tmp_path: Path) -> None:
@@ -244,7 +298,7 @@ def test_poll1_hygiene_starts_at_once_and_the_push_waits_for_poll3_unit(tmp_path
 
     ctx = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
     inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"], UNIT: ["Run unit tests"]}, logs={UNIT: UNIT_LOG})
-    coord = _StreamingCoordinator(_config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=push_fn))
+    coord = _coordinator(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=push_fn)
     outcome, settled, rerun_ids, resolved, unseen = coord.run(poll1)
 
     assert resolver_order == [HYGIENE, UNIT]
@@ -271,8 +325,8 @@ def test_checkpointed_failure_list_carries_evidence_and_resumes_through_handover
 
     ctx = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
     inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"], UNIT: ["Run unit tests"]}, logs={UNIT: UNIT_LOG})
-    outcome, settled, _rerun, resolved, unseen = _StreamingCoordinator(
-        _config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (True, None))
+    outcome, settled, _rerun, resolved, unseen = _coordinator(
+        ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (True, None)
     ).run(poll1)
 
     assert outcome.error is None
@@ -308,8 +362,8 @@ def test_timing_and_cancelled_failures_rerun_instead_of_reaching_the_resolver(tm
         steps={TIMING: TIMING_STEPS, UNIT: ["Run unit tests"]},
         rerun_fn=lambda run_id: reran.append(run_id) or True,
     )
-    outcome, _settled, rerun_ids, _resolved, _unseen = _StreamingCoordinator(
-        _config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (True, None))
+    outcome, _settled, rerun_ids, _resolved, _unseen = _coordinator(
+        ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (True, None)
     ).run(settled_status)
 
     assert reran == ["301", "302"] and rerun_ids == ("301", "302")
@@ -340,7 +394,7 @@ def test_late_reviewer_finding_joins_the_same_consolidated_push(tmp_path: Path) 
 
     ctx = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
     inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"]})
-    coord = _StreamingCoordinator(_config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (True, None)))
+    coord = _coordinator(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (True, None))
     holder["coord"] = coord
     outcome, _settled, _rerun, _resolved, _unseen = coord.run(poll1)
 
@@ -358,12 +412,10 @@ def test_a_broken_initial_transition_listener_never_aborts_the_streaming_run(tmp
         polls_seen[0] += 1
         return poll3 if polls_seen[0] >= 2 else poll1
 
-    def resolver_fn(*, findings: list[FindingRow], **_kwargs: Any) -> ResolverOutcome:
-        return ResolverOutcome(head_sha="b" * 40, pushed=False, tests_passed=True, test_summary="ok")
-
+    resolved = ResolverOutcome(head_sha="b" * 40, pushed=False, tests_passed=True, test_summary="ok")
     ctx = FlowContext(repo_dir="/nonexistent", agent="a", model="m", token_reduce=False)
     inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"]})
-    coord = _StreamingCoordinator(_config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (False, None)))
+    coord = _coordinator(ctx, inputs, run_resolver_fn=lambda **_kwargs: resolved, push_fn=lambda *_a: (False, None))
 
     def broken(_finished: list[dict[str, Any]]) -> None:
         raise RuntimeError("listener exploded")
@@ -379,9 +431,7 @@ def test_push_is_released_when_the_ci_wait_budget_is_spent(tmp_path: Path) -> No
     pending_forever = _status(_check(HYGIENE, "fail", "101"), _check(LINT, "pending"))
     pushes: list[str] = []
 
-    def resolver_fn(*, findings: list[FindingRow], **_kwargs: Any) -> ResolverOutcome:
-        return ResolverOutcome(head_sha="b" * 40, pushed=False, tests_passed=True, test_summary="hygiene ok")
-
+    resolved = ResolverOutcome(head_sha="b" * 40, pushed=False, tests_passed=True, test_summary="hygiene ok")
     ctx = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
     inputs = _ci_inputs(lambda: pending_forever, steps={HYGIENE: ["Run hygiene"]}, budget=15.0)
 
@@ -389,8 +439,8 @@ def test_push_is_released_when_the_ci_wait_budget_is_spent(tmp_path: Path) -> No
         pushes.append(sha)
         return True, None
 
-    outcome, settled, _rerun, _resolved, _unseen = _StreamingCoordinator(
-        _config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=push_fn)
+    outcome, settled, _rerun, _resolved, _unseen = _coordinator(
+        ctx, inputs, run_resolver_fn=lambda **_kwargs: resolved, push_fn=push_fn
     ).run(pending_forever)
 
     assert settled["pending"] == 1
@@ -435,7 +485,11 @@ def test_parallel_worktree_resolvers_land_in_one_verified_atomic_commit(tmp_path
     )
     inputs = _ci_inputs(lambda: failing, steps={HYGIENE: ["Hygiene"], UNIT: ["Unit"]})
     cfg = _StreamingConfig(
-        context=ctx, target=_target(base_sha), iteration=1, ci_inputs=inputs, run_resolver_fn=resolver_fn
+        context=ctx,
+        target=replace(STREAMING_TARGET, head_sha=base_sha),
+        iteration=1,
+        ci_inputs=inputs,
+        run_resolver_fn=resolver_fn,
     )
     outcome, settled, _rerun, resolved, unseen = _StreamingCoordinator(cfg).run(failing)
 
@@ -447,7 +501,7 @@ def test_parallel_worktree_resolvers_land_in_one_verified_atomic_commit(tmp_path
     assert settled["pending"] == 0 and resolved == (HYGIENE, UNIT) and unseen == ()
     message = run_git(["log", "-1", "--format=%B", outcome.head_sha], cwd=str(repo)).stdout
     assert "Action-Origin: pr_review" in message and "Review-Iteration: 1" in message
-    assert "Review-Finding-Ids: FIND-CI-001-RUN" in message
+    assert "Review-Finding-Ids: FIND-CI-001-RUN, FIND-CI-001-2-RUN" in message.splitlines()
     assert "Review-Severity: important" in message
 
 
@@ -482,7 +536,7 @@ def test_carried_findings_join_the_streaming_input_and_survive_undisposed(tmp_pa
     inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"]})
     state = _ReviewLoopState.create(2, 5, False, review_target="feature/streaming")
     state.iteration = 2
-    state.resolved_target = _target(base_sha)
+    state.resolved_target = replace(STREAMING_TARGET, head_sha=base_sha)
     state.last_ci_status = poll1
     state.carried_rows = [CARRIED_ROW]
 
@@ -512,10 +566,324 @@ def test_carried_findings_join_the_streaming_input_and_survive_undisposed(tmp_pa
 
 def test_a_patch_that_does_not_apply_is_refused_instead_of_committed(tmp_path: Path) -> None:
     repo, _remote, base_sha = _init_git_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
-    patches = [("a", _one_line_patch("VAL = 2")), ("b", _one_line_patch("VAL = 9"))]
-
-    sha, applied, error = _consolidate(str(repo), "feature/streaming", base_sha, patches, "consolidate")
-
+    bad_only = _ConsolidationRequest(
+        str(repo),
+        "feature/streaming",
+        base_sha,
+        [("bad", _one_line_patch("VAL = 9").replace("-VAL = 1", "-VAL = 999"))],
+        "consolidate",
+    )
+    sha, applied, error = _consolidate_with_verification(bad_only, None)
     assert sha == base_sha and applied == () and error
     assert (repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 1\n"
     assert run_git(["rev-list", "--count", f"{base_sha}..HEAD"], cwd=str(repo)).stdout.strip() == "0"
+
+    drops: list[Any] = []
+    patches = [("a", _one_line_patch("VAL = 2")), ("b", _one_line_patch("VAL = 9"))]
+    request = _ConsolidationRequest(str(repo), "feature/streaming", base_sha, patches, "consolidate", drops=drops)
+    sha2, applied2, error2 = _consolidate_with_verification(request, None)
+
+    assert sha2 != base_sha and applied2 == ("a",) and error2 is None
+    assert (repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 2\n"
+    assert len(drops) == 1 and drops[0].issue_key == "b" and drops[0].reason == "conflict"
+    assert "alpha.py" in drops[0].paths
+
+
+def test_test_run_of_a_worker_resolver_lands_in_the_ledger_of_the_loop(tmp_path: Path, monkeypatch) -> None:
+    ctx = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
+    ledger = str(tmp_path / "executions.jsonl")
+    rt = SimpleNamespace(context=ctx, exec_file=ledger, review_target="feature/streaming", effective_dry_run=False)
+
+    def noting_pass(worker_ctx: FlowContext, _target: ReviewTarget, iteration: int, *_rest: Any) -> ResolverOutcome:
+        reported = {"test_mode": "targeted", "test_seconds": 1.5}
+        _note_test_run(worker_ctx, _started_test_run(_SOURCE_RESOLVER_PRE_PUSH, reported, iteration))
+        return ResolverOutcome(head_sha="b" * 40, pushed=worker_ctx is ctx)
+
+    monkeypatch.setattr(streaming_dispatch, "_run_resolver_pass", noting_pass)
+    coord = _coordinator(ctx, _ci_inputs(_status))
+    with _recording_test_runs(rt, 1):
+        issue = coord._resolve_issue(_Issue("issue-1", (LATE_ROW,)))
+        assert not [line for line in ctx.logs if "Test run" in line]
+
+    assert issue.outcome.pushed is False
+    rows = [row for row in read_merged_rows(ledger) if row.get("test_run_source") == "resolver_pre_push"]
+    assert [(row["test_mode"], row["test_seconds"], row["review_iteration"]) for row in rows] == [("targeted", 1.5, 1)]
+    assert len([line for line in ctx.logs if "source resolver_pre_push, test_mode=targeted" in line]) == 1
+
+
+@pytest.mark.parametrize(
+    ("first_poll", "late_logs", "unlanded_test", "expected_resolved"),
+    [
+        (("unit", "other-suite"), {"late-both": LOG_A + LOG_B}, None, {"unit", "other-suite", "late-both"}),
+        (("unit", "other-suite"), {"late-both": LOG_A + LOG_B}, TEST_B, {"unit"}),
+        (("unit",), {"late-same": LOG_A, "late-mixed": LOG_A + LOG_B}, None, {"unit", "late-same", "late-mixed"}),
+        (("unit",), {"late-same": LOG_A, "late-mixed": LOG_A + LOG_B}, TEST_A, set()),
+    ],
+    ids=["two_owners_land", "one_of_two_owners_unlanded", "partly_claimed_lands", "partly_claimed_owner_unlanded"],
+)
+def test_late_ci_check_is_resolved_only_when_every_resolver_holding_its_tests_lands(
+    tmp_path: Path,
+    first_poll: tuple[str, ...],
+    late_logs: dict[str, str],
+    unlanded_test: str | None,
+    expected_resolved: set[str],
+) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n", "beta.py": "VAL = 1\n"})
+    first = [_check(name, "fail", f"10{n}") for n, name in enumerate(first_poll)]
+    poll1 = _status(*first, *(_check(name, "pending", f"20{n}") for n, name in enumerate(late_logs)))
+    poll2 = _status(*first, *(_check(name, "fail", f"20{n}") for n, name in enumerate(late_logs)))
+    dispatched: list[str] = []
+
+    def resolver_fn(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        row = findings[0]
+        dispatched.append(row.summary)
+        # why: the log quoted for the partly claimed check also names the test that the first resolver holds.
+        test_id = TEST_A if TEST_A in row.summary and "late-mixed" not in row.summary else TEST_B
+        if test_id == unlanded_test:
+            return ResolverOutcome(dispositions=(_disp(row, "open"),), head_sha=base_sha)
+        sha = _commit_file(worktree, "alpha.py" if test_id == TEST_A else "beta.py", "VAL = 2\n")
+        return ResolverOutcome(dispositions=(_disp(row, "applied", sha),), head_sha=sha)
+
+    ctx = FlowContext(repo_dir=str(repo), execution_branch="feature/drop")
+    cfg = _StreamingConfig(
+        context=ctx,
+        target=_drop_target(head_sha=base_sha),
+        iteration=1,
+        ci_inputs=_drop_ci_inputs(lambda: poll2, logs={"unit": LOG_A, "other-suite": LOG_B, **late_logs}),
+        run_resolver_fn=resolver_fn,
+        verify_fn=lambda _tree: _ConsolidatedTreeVerdict(True, True),
+    )
+    outcome, _settled, _rerun, resolved, unseen = _StreamingCoordinator(cfg).run(poll1)
+
+    assert outcome.pushed is True and outcome.error is None
+    assert len(dispatched) == 2
+    assert set(resolved) == expected_resolved
+    assert set(unseen) == {*first_poll, *late_logs} - expected_resolved
+    owners = ", ".join(f"ci-tests:{test_id}" for test_id in (TEST_A, TEST_B)[: len(first_poll)])
+    for name in late_logs:
+        assert any(f"Grouped CI check(s) {name} with resolver {owners}." in line for line in ctx.logs)
+
+
+def test_e2e_buildup_runs_a_test_file_that_a_later_patch_renames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    const_test = "from const import LIMIT\n\ndef test_limit():\n    assert LIMIT == 1\n"
+    repo, base_sha = _init_real_repo(
+        tmp_path, monkeypatch, {**_BULK_FILES, "const.py": "LIMIT = 1\n", "tests/test_const.py": const_test}
+    )
+    buildup_entries = _record_buildup_entries(monkeypatch)
+    edits = {
+        **_BULK_EDITS,
+        "F5": ("const.py", "LIMIT = 2\n"),
+        "F6": (f"tests/test_const.py{_RENAMED_TO}tests/test_const_moved.py", const_test),
+    }
+    specs = [(fid, rel.split(_RENAMED_TO)[0]) for fid, (rel, _content) in edits.items()]
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, specs)
+
+    assert outcome.pushed is True and outcome.error is None
+    assert len(buildup_entries) == 1
+    _assert_only_edits_landed(repo, {fid: edits[fid] for fid in (*_BULK_EDITS, "F5")}, {"F3", "F4"})
+    assert (repo / "tests/test_const_moved.py").exists() and not (repo / "tests/test_const.py").exists()
+    drops = _single_drop_by_finding(coord)
+    assert set(drops) == {"F1", "F2", "F5"}
+    _assert_bulk_breakers_named_with_own_test(drops)
+    assert "FAILED tests/test_const.py::test_limit" in drops["F5"].detail
+
+
+@pytest.mark.parametrize("wide_test", ["tests/test_wide.py", "tests/test_a_wide.py"], ids=["named", "cut_off"])
+def test_e2e_buildup_runs_a_file_that_only_a_finding_without_a_patch_selects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wide_test: str
+) -> None:
+    repo, base_sha = _init_real_repo(
+        tmp_path,
+        monkeypatch,
+        {
+            **_BULK_FILES,
+            "note.txt": "ok\n",
+            "wide.py": "V = 1\n",
+            wide_test: (
+                "from pathlib import Path\nimport wide\n\n"
+                'def test_note():\n    assert wide.V == 1 and Path("note.txt").read_text().strip() == "ok"\n'
+            ),
+        },
+    )
+    buildup_entries = _record_buildup_entries(monkeypatch)
+    edits = {**_BULK_EDITS, "F5": ("note.txt", "bad\n")}
+    specs = [("F0", "wide.py"), *((fid, rel) for fid, (rel, _content) in edits.items())]
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, specs)
+
+    assert outcome.pushed is True and outcome.error is None
+    assert len(buildup_entries) == 1
+    _assert_only_edits_landed(repo, edits, {"F3", "F4"})
+    drops = _single_drop_by_finding(coord)
+    assert set(drops) == {"F0", "F1", "F2", "F5"}
+    assert drops["F0"].reason == "resolver_error"
+    assert f"FAILED {wide_test}::test_note" in drops["F5"].detail
+
+
+def test_e2e_two_patches_breaking_the_same_test_do_not_take_the_good_patches_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "one.txt": "ok\n",
+        "two.txt": "ok\n",
+        "wide.py": "V = 1\n",
+        "good.py": "G = 1\n",
+        "tests/test_wide.py": (
+            "from pathlib import Path\nimport wide\n\ndef test_notes():\n    assert wide.V >= 1\n"
+            '    assert [Path(n).read_text().strip() for n in ("one.txt", "two.txt")] == ["ok", "ok"]\n'
+        ),
+    }
+    repo, base_sha = _init_real_repo(tmp_path, monkeypatch, files)
+    buildup_entries = _record_buildup_entries(monkeypatch)
+    edits = {
+        "F1": ("one.txt", "bad\n"),
+        "F2": ("two.txt", "bad\n"),
+        "F3": ("wide.py", "V = 2\n"),
+        "F4": ("good.py", "G = 2\n"),
+    }
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [(fid, rel) for fid, (rel, _content) in edits.items()])
+
+    assert outcome.pushed is True and outcome.error is None
+    assert [len(keys) for keys in buildup_entries] == [4]
+    _assert_only_edits_landed(repo, edits, {"F3", "F4"})
+    drops = _single_drop_by_finding(coord)
+    assert set(drops) == {"F1", "F2"}
+    assert all("FAILED tests/test_wide.py::test_notes" in drop.detail for drop in drops.values())
+
+
+@pytest.mark.parametrize("listing_readable", [True, False], ids=["readable_listing", "unreadable_listing"])
+def test_e2e_rerun_of_a_bare_collection_error_id_never_starts_stress_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing_readable: bool
+) -> None:
+    stress_marker = tmp_path / "stress_ran.flag"
+    repo, base_sha = _init_real_repo(
+        tmp_path,
+        monkeypatch,
+        {
+            "const.py": "LIMIT = 1\n",
+            "good.py": "G = 1\n",
+            "tests/test_const.py": (
+                "from pathlib import Path\nimport pytest\nfrom const import LIMIT\n\n"
+                "def test_limit():\n    assert LIMIT == 1\n\n"
+                "@pytest.mark.stress\n"
+                "def test_stress_must_not_run():\n"
+                f'    Path({str(stress_marker)!r}).write_text("ran")\n'
+            ),
+            "tests/test_good.py": "import good\n\ndef test_good():\n    assert good.G >= 1\n",
+        },
+    )
+    if not listing_readable:
+        monkeypatch.setattr(
+            streaming_landing, "_collect_test_ids", lambda *_a, **_k: _CollectionResult(unattributed_unreadable=True)
+        )
+    rerun_ids: list[str] = []
+    real_rerun = local_tests.run_failing_ids
+
+    def recording_rerun(ids: tuple[str, ...], env: Mapping[str, str], cwd: str) -> Any:
+        rerun_ids.extend(ids)
+        return real_rerun(ids, env, cwd)
+
+    monkeypatch.setattr(local_tests, "run_failing_ids", recording_rerun)
+
+    outcome, coord = _run_e2e_streaming(
+        repo,
+        base_sha,
+        {"F1": ("const.py", "RENAMED = 1\n"), "F2": ("good.py", "G = 2\n")},
+        [("F1", "const.py"), ("F2", "good.py")],
+    )
+
+    assert outcome.pushed is True and outcome.error is None
+    assert (repo / "good.py").read_text(encoding="utf-8") == "G = 2\n"
+    assert set(_single_drop_by_finding(coord)) == {"F1"}
+    assert ("tests/test_const.py::test_limit" if listing_readable else "tests/test_const.py") in rerun_ids
+    assert not stress_marker.exists()
+
+
+def test_e2e_cut_base_run_starts_buildup_when_an_extra_id_is_red_at_the_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha = _init_real_repo(
+        tmp_path,
+        monkeypatch,
+        {
+            **_BULK_FILES,
+            "data1.txt": "bad\n",
+            "note.txt": "bad\n",
+            "const.py": "LIMIT = 1\n",
+            "tests/test_const.py": (
+                "from pathlib import Path\nfrom const import LIMIT\n\n"
+                "def test_limit():\n    assert LIMIT == 1\n\n"
+                'def test_note():\n    assert LIMIT == 1 and Path("note.txt").read_text().strip() == "ok"\n'
+            ),
+        },
+    )
+    buildup_entries = _record_buildup_entries(monkeypatch)
+    edits = {
+        "F1": ("data1.txt", "ok\n"),
+        "F2": ("note.txt", "ok\n"),
+        "F3": ("mod3.py", "V = 2\n"),
+        "F5": ("const.py", "LIMIT = 2\n"),
+    }
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [(fid, rel) for fid, (rel, _content) in edits.items()])
+
+    assert outcome.pushed is True and outcome.error is None
+    assert [len(keys) for keys in buildup_entries] == [4]
+    _assert_only_edits_landed(repo, edits, {"F1", "F2", "F3"})
+    drops = _single_drop_by_finding(coord)
+    assert set(drops) == {"F5"} and "FAILED tests/test_const.py::test_limit" in drops["F5"].detail
+
+
+_LONG_FAILURE = f"FAILED tests/test_long.py::test_long - {'x' * 9000}\n1 failed in 0.1s"
+
+
+@pytest.mark.parametrize(
+    ("targeted_tail", "extra_tail", "incomplete"),
+    [
+        ("FAILED tests/test_a.py::test_a - assert 0\n1 failed in 0.1s", _SHORT_FAILURE, False),
+        (_CUT_FAILURE, _SHORT_FAILURE, True),
+        (_SHORT_FAILURE, _CUT_FAILURE, True),
+        (_SHORT_FAILURE, _LONG_FAILURE, True),
+    ],
+    ids=["both_complete", "targeted_run_cut", "extra_rerun_cut", "ids_lost_in_the_join"],
+)
+def test_joined_verdict_is_complete_only_when_both_runs_name_every_failure(
+    targeted_tail: str, extra_tail: str, incomplete: bool
+) -> None:
+    targeted = _ConsolidatedTreeVerdict(True, False, "targeted tests", targeted_tail, test_mode="targeted")
+    assert _failing_ids_incomplete(_merge_extra_rerun(targeted, extra_tail, 0.1)) is incomplete
+
+
+@pytest.mark.parametrize("base_red", [True, False], ids=["red_base", "green_base"])
+def test_e2e_one_applied_patch_is_checked_against_the_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base_red: bool
+) -> None:
+    repo, base_sha = _init_real_repo(
+        tmp_path,
+        monkeypatch,
+        {
+            "good.py": "G = 1\n",
+            "state.txt": "bad\n" if base_red else "ok\n",
+            "tests/test_good.py": (
+                "from pathlib import Path\nimport good\n\n"
+                'def test_state():\n    assert Path("state.txt").read_text().strip() == "ok"\n\n'
+                f"def test_good():\n    assert good.G >= {1 if base_red else 3} or good.G == 1\n"
+            ),
+        },
+    )
+    edits = {"F1": ("good.py", "G = 2\n")}
+
+    outcome, coord = _run_e2e_streaming(repo, base_sha, edits, [("F1", "good.py")])
+
+    assert outcome.pushed is False
+    _assert_only_edits_landed(repo, edits, set())
+    drop = _single_drop_by_finding(coord)["F1"]
+    assert drop.reason == "failed_verification"
+    if base_red:
+        assert drop.detail == _ALREADY_FAILING_REASON
+    else:
+        assert "FAILED tests/test_good.py::test_good" in drop.detail

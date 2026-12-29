@@ -17,10 +17,6 @@ _LEDGER_DIR = _SRC_ROOT / "sandbox_executor" / "ledger"
 _CREDENTIAL_REDACTOR_FILE = _SRC_ROOT / "sandbox_executor" / "credential_redactor.py"
 
 
-def _package_parts_for_file(file_path: Path, src_root: Path) -> tuple[str, ...]:
-    return file_path.relative_to(src_root).parent.parts
-
-
 def _resolve_import_from(node: ast.ImportFrom, package_parts: tuple[str, ...]) -> list[str]:
     if node.level > 0:
         pop_count = node.level - 1
@@ -51,18 +47,14 @@ def _extract_imported_modules(source: str, package_parts: tuple[str, ...]) -> se
     return modules
 
 
-def _matches_prefix(module_name: str, forbidden_prefix: str) -> bool:
-    return module_name == forbidden_prefix or module_name.startswith(f"{forbidden_prefix}.")
-
-
 def _find_forbidden_imports(package_dir: Path, src_root: Path, forbidden_prefix: str) -> list[tuple[str, str]]:
     violations: list[tuple[str, str]] = []
     for py_file in sorted(package_dir.rglob("*.py")):
         source = py_file.read_text(encoding="utf-8")
-        package_parts = _package_parts_for_file(py_file, src_root)
+        package_parts = py_file.relative_to(src_root).parent.parts
         rel_path = str(py_file.relative_to(src_root))
         for imported in sorted(_extract_imported_modules(source, package_parts)):
-            if _matches_prefix(imported, forbidden_prefix):
+            if f"{imported}.".startswith(f"{forbidden_prefix}."):
                 violations.append((rel_path, imported))
     return violations
 
@@ -84,7 +76,7 @@ def test_ast_helper_detects_absolute_relative_and_deferred_knowledge_imports() -
     ]
     for source in cases:
         imported = _extract_imported_modules(source, package_parts)
-        assert any(_matches_prefix(m, "sandbox_executor.knowledge") for m in imported), source
+        assert any(f"{m}.".startswith("sandbox_executor.knowledge.") for m in imported), source
 
 
 def test_ledger_package_has_zero_knowledge_imports() -> None:
@@ -96,13 +88,13 @@ def test_credential_redactor_is_acyclic_leaf_module() -> None:
     source = _CREDENTIAL_REDACTOR_FILE.read_text(encoding="utf-8")
     imported = _extract_imported_modules(source, ("sandbox_executor",))
     for target in imported:
-        assert not _matches_prefix(target, "sandbox_executor.ledger")
-        assert not _matches_prefix(target, "sandbox_executor.knowledge")
+        assert not f"{target}.".startswith("sandbox_executor.ledger.")
+        assert not f"{target}.".startswith("sandbox_executor.knowledge.")
         top_level = target.split(".", 1)[0]
         is_allowed = (
             top_level in sys.stdlib_module_names
             or top_level == "__future__"
-            or _matches_prefix(target, "sandbox_executor.redaction")
+            or f"{target}.".startswith("sandbox_executor.redaction.")
         )
         assert is_allowed, f"Unexpected import in credential_redactor.py: {target}"
 

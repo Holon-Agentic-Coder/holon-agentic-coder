@@ -86,18 +86,9 @@ class FakeBase:
         )
 
 
-def _context(tmp_path: Path, dry_run: bool = False, **intent: Any) -> FlowContext:
-    return FlowContext(target_worktree=str(tmp_path), intent_data=dict(intent), dry_run=dry_run, token_reduce=False)
-
-
 def _gate(tmp_path: Path, base: FakeBase, dry_run: bool = False, **intent: Any) -> tuple[BaseCiVerdict, list[str]]:
-    context = _context(tmp_path, dry_run, **intent)
+    context = FlowContext(target_worktree=str(tmp_path), intent_data=intent, dry_run=dry_run, token_reduce=False)
     return check_base_ci(context, ci_head_checks, base.seams()), context.logs
-
-
-@pytest.fixture(autouse=True)
-def _clear_pending_budget_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(BASE_CI_PENDING_ENV, raising=False)
 
 
 @pytest.mark.parametrize(
@@ -218,6 +209,29 @@ def test_probe_lost_during_the_wait_is_unreadable(tmp_path: Path) -> None:
     assert (verdict.verdict, verdict.proceed, verdict.pending_checks) == ("unreadable", False, ())
 
 
+@pytest.mark.parametrize(
+    ("answers", "expected_verdict", "expected_wait"),
+    [
+        ([GREEN_CHECKS], "green", 0.0),
+        ([PENDING_CHECKS, PENDING_CHECKS, GREEN_CHECKS], "green", 60.0),
+        ([PENDING_CHECKS, FAILED_CHECKS], "failed", 30.0),
+        ([PENDING_CHECKS, None], "unreadable", 30.0),
+        ([PENDING_CHECKS], "pending", 75.0),
+    ],
+    ids=["green-at-once", "pending-then-green", "pending-then-failed", "pending-then-unreadable", "past-the-deadline"],
+)
+def test_verdict_reports_the_seconds_waited(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[list[dict[str, Any]] | None],
+    expected_verdict: str,
+    expected_wait: float,
+) -> None:
+    monkeypatch.setenv(BASE_CI_PENDING_ENV, "75")
+    verdict, _logs = _gate(tmp_path, FakeBase(answers))
+    assert (verdict.verdict, verdict.waited_seconds) == (expected_verdict, expected_wait)
+
+
 def test_child_base_without_checks_proceeds_with_no_ci_recorded(tmp_path: Path) -> None:
     base = FakeBase([[]])
     verdict, logs = _gate(tmp_path, base, target_branch=PLAN_BRANCH)
@@ -249,7 +263,7 @@ def test_worktree_without_origin_remote_proceeds_without_fetch_or_probe(tmp_path
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     base = FakeBase([FAILED_CHECKS])
     seams = BaseCiSeams(fetch=base.fetch, probe=base.probe, clock=lambda: base.now, sleep=base.sleep)
-    verdict = check_base_ci(_context(tmp_path), ci_head_checks, seams)
+    verdict = check_base_ci(FlowContext(target_worktree=str(tmp_path), token_reduce=False), ci_head_checks, seams)
     assert (verdict.verdict, verdict.proceed) == ("not_github", True)
     assert (base.fetched, base.probed) == ([], [])
 
@@ -266,6 +280,7 @@ def test_dry_run_on_pending_checks_logs_the_first_reading_without_waiting(tmp_pa
     assert (verdict.verdict, verdict.proceed, verdict.pending_checks) == ("pending", True, ("unit",))
     assert base.sleeps == []
     assert base.probed == [HEAD]
+    assert verdict.waited_seconds == 0.0
     assert "base main a1b2c3d is pending: unit; dry run; not refusing" in logs[0]
 
 
@@ -289,6 +304,11 @@ class GuardProbe:
     gated: list[str] = field(default_factory=list)
     ran: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        self.guarded = guard_stage_runner(
+            self.runner, self.gate, lambda context, verdict: f"refused {context}: {verdict.verdict}"
+        )
+
     def gate(self, context: str) -> BaseCiVerdict:
         self.gated.append(context)
         return self.verdict
@@ -297,26 +317,35 @@ class GuardProbe:
         self.ran.append((context, options))
         return "ran"
 
-    def guarded(self) -> Any:
-        return guard_stage_runner(
-            self.runner, self.gate, lambda context, verdict: f"refused {context}: {verdict.verdict}"
-        )
-
 
 def test_guard_returns_the_refusal_without_running_the_stage() -> None:
     guard = GuardProbe(BaseCiVerdict(branch="main", head_sha=HEAD, verdict="failed", proceed=False))
-    assert guard.guarded()("ctx") == "refused ctx: failed"
+    assert guard.guarded("ctx") == "refused ctx: failed"
     assert guard.ran == []
     assert guard.gated == ["ctx"]
 
 
 def test_guard_forwards_options_and_result_when_the_base_allows() -> None:
     guard = GuardProbe(BaseCiVerdict(branch="main", head_sha=HEAD, verdict="green"))
-    guarded = guard.guarded()
-    assert guarded("ctx", resume_partial=True) == "ran"
-    assert guarded("ctx") == "ran"
+    assert guard.guarded("ctx", resume_partial=True) == "ran"
+    assert guard.guarded("ctx") == "ran"
     assert guard.ran == [("ctx", {"resume_partial": True}), ("ctx", {})]
     assert guard.gated == ["ctx", "ctx"]
+
+
+@pytest.mark.parametrize(("proceed", "expected_outcome"), [(True, "ran"), (False, "refused ctx: failed")])
+def test_guard_records_the_outcome_with_its_verdict(proceed: bool, expected_outcome: str) -> None:
+    verdict = BaseCiVerdict(branch="main", head_sha=HEAD, verdict="failed", proceed=proceed, waited_seconds=30.0)
+    probe = GuardProbe(verdict)
+    recorded: list[tuple[str, BaseCiVerdict]] = []
+
+    def record(outcome: str, gate_verdict: BaseCiVerdict) -> str:
+        recorded.append((outcome, gate_verdict))
+        return f"recorded {outcome}"
+
+    guarded = guard_stage_runner(probe.runner, probe.gate, lambda _context, _verdict: "refused ctx: failed", record)
+    assert guarded("ctx") == f"recorded {expected_outcome}"
+    assert recorded == [(expected_outcome, verdict)]
 
 
 @pytest.mark.parametrize(
@@ -356,7 +385,7 @@ def test_check_branch_base_ci_gates_explicit_branch_without_mutating_context(
     expected_proceed: bool,
 ) -> None:
     original_intent = {"slug": "parent", "target_branch": "main"}
-    context = _context(tmp_path, **original_intent)
+    context = FlowContext(target_worktree=str(tmp_path), intent_data=dict(original_intent), token_reduce=False)
     base = FakeBase([checks])
     verdict = check_branch_base_ci(context, PLAN_BRANCH, repair=repair, head_checks=ci_head_checks, seams=base.seams())
     assert (verdict.branch, verdict.verdict, verdict.proceed, verdict.repairs_base) == (
@@ -425,7 +454,7 @@ def test_pending_transitioning_to_failed_or_cancelled_stops_polling_immediately(
 
 
 def _planned_context(tmp_path: Path, *, via: str) -> FlowContext:
-    context = _context(tmp_path)
+    context = FlowContext(target_worktree=str(tmp_path), token_reduce=False)
     if via == "plan_branch":
         context.plan_branch = PLAN_BRANCH
     else:
@@ -517,6 +546,7 @@ def test_record_keeps_strictly_six_keys_with_wait_seconds_and_starting_base_sha(
         proceed=True,
         wait_seconds=1500,
         starting_base_sha=STARTING_HEAD,
+        waited_seconds=1500.0,
     )
     assert verdict.as_record() == {
         "branch": "main",
@@ -528,56 +558,54 @@ def test_record_keeps_strictly_six_keys_with_wait_seconds_and_starting_base_sha(
     }
 
 
-def _gh_jsonl(records: list[dict[str, Any]]) -> str:
-    return "\n".join(json.dumps(record) for record in records)
-
-
 def _install_main_schedule_probe_stub(
     monkeypatch: pytest.MonkeyPatch,
     *,
     workflow_runs_response: subprocess.CompletedProcess[str],
 ) -> None:
-    check_runs = [
-        {
-            "id": 101,
-            "name": "unit",
-            "status": "completed",
-            "conclusion": "success",
-            "head_sha": HEAD,
-            "details_url": "https://github.com/holon-test/example/actions/runs/1001/job/1",
-            "check_suite_id": 10,
-        },
-        {
-            "id": 201,
-            "name": "nightly-pending",
-            "status": "in_progress",
-            "conclusion": None,
-            "head_sha": HEAD,
-            "details_url": "https://github.com/holon-test/example/actions/runs/2001/job/1",
-            "check_suite_id": 20,
-        },
-        {
-            "id": 202,
-            "name": "nightly-cancelled",
-            "status": "completed",
-            "conclusion": "cancelled",
-            "head_sha": HEAD,
-            "details_url": "https://github.com/holon-test/example/actions/runs/2002/job/1",
-            "check_suite_id": 21,
-        },
-    ]
-    check_suites = [
-        {"id": 10, "status": "completed"},
-        {"id": 20, "status": "in_progress"},
-        {"id": 21, "status": "completed"},
-    ]
+    records_by_endpoint = {
+        "check-runs": [
+            {
+                "id": 101,
+                "name": "unit",
+                "status": "completed",
+                "conclusion": "success",
+                "head_sha": HEAD,
+                "details_url": "https://github.com/holon-test/example/actions/runs/1001/job/1",
+                "check_suite_id": 10,
+            },
+            {
+                "id": 201,
+                "name": "nightly-pending",
+                "status": "in_progress",
+                "conclusion": None,
+                "head_sha": HEAD,
+                "details_url": "https://github.com/holon-test/example/actions/runs/2001/job/1",
+                "check_suite_id": 20,
+            },
+            {
+                "id": 202,
+                "name": "nightly-cancelled",
+                "status": "completed",
+                "conclusion": "cancelled",
+                "head_sha": HEAD,
+                "details_url": "https://github.com/holon-test/example/actions/runs/2002/job/1",
+                "check_suite_id": 21,
+            },
+        ],
+        "check-suites": [
+            {"id": 10, "status": "completed"},
+            {"id": 20, "status": "in_progress"},
+            {"id": 21, "status": "completed"},
+        ],
+    }
 
     def fake_run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         endpoint = next((arg for arg in argv if arg.startswith("repos/")), "")
-        if endpoint.endswith("/check-runs"):
-            return subprocess.CompletedProcess(args=argv, returncode=0, stdout=_gh_jsonl(check_runs), stderr="")
-        if endpoint.endswith("/check-suites"):
-            return subprocess.CompletedProcess(args=argv, returncode=0, stdout=_gh_jsonl(check_suites), stderr="")
+        records = records_by_endpoint.get(endpoint.rpartition("/")[2])
+        if records is not None:
+            stdout = "\n".join(json.dumps(record) for record in records)
+            return subprocess.CompletedProcess(args=argv, returncode=0, stdout=stdout, stderr="")
         if f"actions/runs?head_sha={HEAD}" in endpoint:
             return workflow_runs_response
         return subprocess.CompletedProcess(args=argv, returncode=1, stdout="", stderr="")
@@ -596,7 +624,7 @@ def test_base_ci_gate_proceeds_when_push_is_green_and_schedule_suites_are_pendin
     _install_main_schedule_probe_stub(
         monkeypatch,
         workflow_runs_response=subprocess.CompletedProcess(
-            args=["gh"], returncode=0, stdout=_gh_jsonl(workflow_runs), stderr=""
+            args=["gh"], returncode=0, stdout="\n".join(json.dumps(run) for run in workflow_runs), stderr=""
         ),
     )
     sleeps: list[float] = []
@@ -609,7 +637,7 @@ def test_base_ci_gate_proceeds_when_push_is_green_and_schedule_suites_are_pendin
         sleep=sleeps.append,
     )
 
-    verdict = check_base_ci(_context(tmp_path), ci_head_checks, seams)
+    verdict = check_base_ci(FlowContext(target_worktree=str(tmp_path), token_reduce=False), ci_head_checks, seams)
 
     assert (verdict.verdict, verdict.proceed) == ("green", True)
     assert sleeps == []
@@ -639,7 +667,7 @@ def test_base_ci_gate_refuses_fail_closed_when_actions_runs_metadata_is_unreadab
         sleep=sleeps.append,
     )
 
-    verdict = check_base_ci(_context(tmp_path), ci_head_checks, seams)
+    verdict = check_base_ci(FlowContext(target_worktree=str(tmp_path), token_reduce=False), ci_head_checks, seams)
 
     assert verdict.proceed is False
     assert verdict.verdict == "cancelled"

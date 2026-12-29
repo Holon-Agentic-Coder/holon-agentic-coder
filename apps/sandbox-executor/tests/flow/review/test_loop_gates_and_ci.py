@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext, run_review_loop
-from sandbox_executor.flow.github.pr_head import PR_HEAD_TIMEOUT_SECONDS
+from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS
 from sandbox_executor.flow.review import ci_inspection
 from sandbox_executor.flow.review import loop as loop_module
 from sandbox_executor.flow.review.approval_gates import diff_gate_of
@@ -414,10 +414,9 @@ def test_the_same_red_check_on_a_green_target_goes_to_the_resolver_as_a_ci_findi
 
 
 def _objecting_once() -> FakeEnsemble:
-    def reviewers(size: int):
-        return with_clean_peers([] if ensemble.calls[1:] else [objecting_reviewer(1, "nit")], size)
-
-    ensemble = FakeEnsemble(reviewers)
+    ensemble = FakeEnsemble(
+        lambda size: with_clean_peers([] if ensemble.calls[1:] else [objecting_reviewer(1, "nit")], size)
+    )
     return ensemble
 
 

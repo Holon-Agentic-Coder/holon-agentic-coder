@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 
 from sandbox_executor.env_resolve import env_value
-from sandbox_executor.runners.spec import ModelCapability, RunnerSpec, SessionMountSpec
+from sandbox_executor.runners.spec import ModelCapability, ReviewerPrivateState, RunnerSpec, SessionMountSpec
 
 _CONTAINER_SESSION_PATH = "/home/holon/.codex"
 _HOME_SESSION_PATH = "~/.codex"
@@ -49,4 +49,10 @@ SPEC = RunnerSpec(
     non_marker_env_vars=frozenset({"CODEX_API_KEY", "CODEX_HOME"}),
     session_mount_specs=(SessionMountSpec(".codex", _CONTAINER_SESSION_PATH, writable_tmpfs_subdirs=("log", "cache")),),
     supports_oss_mode=True,
+    long_thinking=True,
+    turn_command_names=("codex",),
+    # why: verified in the holon/agent-codex image: the codex Node wrapper spawns the native codex binary running the
+    # why: model loop, so that direct child is the agent and only the CPU of tools it reaped counts as tool progress.
+    wrapped_process_names=("codex",),
+    reviewer_private_state=ReviewerPrivateState("CODEX_HOME", "~/.codex", ("auth.json", "config.toml")),
 )

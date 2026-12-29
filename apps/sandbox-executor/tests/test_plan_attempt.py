@@ -16,22 +16,20 @@ from sandbox_executor.plan_attempt import (
     write_failure_detail,
 )
 
+from tests.process_helpers import checked_git
+
 INTENT = "I-1-api-error"
 PLAN_REL = f"plans/{INTENT}/P-1-claude-agent-CO5.5.md"
 
 
-def _git(repo: pathlib.Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout
-
-
 @pytest.fixture
 def repo(tmp_path: pathlib.Path) -> pathlib.Path:
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "config", "user.email", "test@example.com")
-    _git(tmp_path, "config", "user.name", "Test")
+    checked_git(tmp_path, "init", "-q")
+    checked_git(tmp_path, "config", "user.email", "test@example.com")
+    checked_git(tmp_path, "config", "user.name", "Test")
     (tmp_path / ".gitignore").write_text(".holon/\n")
-    _git(tmp_path, "add", ".gitignore")
-    _git(tmp_path, "commit", "-q", "-m", "init")
+    checked_git(tmp_path, "add", ".gitignore")
+    checked_git(tmp_path, "commit", "-q", "-m", "init")
     return tmp_path
 
 
@@ -42,15 +40,11 @@ def _write(repo: pathlib.Path, rel: str, text: str = "API Error: 400\n") -> path
     return path
 
 
-def _untracked_under_plans(repo: pathlib.Path) -> str:
-    return _git(repo, "status", "--porcelain", "--untracked-files=all", "--", "plans/")
-
-
 def test_failure_detail_round_trip_is_clamped_and_git_ignored(repo: pathlib.Path) -> None:
     assert read_failure_detail(str(repo)) is None
     write_failure_detail(str(repo), "x" * (FAILURE_DETAIL_MAX_CHARS + 10))
     assert read_failure_detail(str(repo)) == "x" * FAILURE_DETAIL_MAX_CHARS
-    assert _git(repo, "status", "--porcelain", "--untracked-files=all") == ""
+    assert checked_git(repo, "status", "--porcelain", "--untracked-files=all", strip=False) == ""
     clear_failure_detail(str(repo))
     assert not (repo / PLAN_FAILURE_DETAIL_REL).exists()
     clear_failure_detail(str(repo))
@@ -60,13 +54,13 @@ def test_discard_removes_an_untracked_plan_file(repo: pathlib.Path) -> None:
     path = _write(repo, PLAN_REL)
     assert discard_untracked_plan_file(str(repo), PLAN_REL)
     assert not path.exists()
-    assert _untracked_under_plans(repo) == ""
+    assert checked_git(repo, "status", "--porcelain", "--untracked-files=all", "--", "plans/", strip=False) == ""
 
 
 def test_discard_leaves_a_tracked_plan_file(repo: pathlib.Path) -> None:
     path = _write(repo, PLAN_REL, "# Plan for I-1\n")
-    _git(repo, "add", PLAN_REL)
-    _git(repo, "commit", "-q", "-m", "plan")
+    checked_git(repo, "add", PLAN_REL)
+    checked_git(repo, "commit", "-q", "-m", "plan")
     path.write_text("modified after commit\n")
     assert not discard_untracked_plan_file(str(repo), PLAN_REL)
     assert path.read_text() == "modified after commit\n"
@@ -74,19 +68,16 @@ def test_discard_leaves_a_tracked_plan_file(repo: pathlib.Path) -> None:
 
 def test_discard_leaves_a_staged_plan_file(repo: pathlib.Path) -> None:
     path = _write(repo, PLAN_REL)
-    _git(repo, "add", PLAN_REL)
+    checked_git(repo, "add", PLAN_REL)
     assert not discard_untracked_plan_file(str(repo), PLAN_REL)
     assert path.exists()
 
 
 def test_discard_outside_a_repository_removes_nothing(tmp_path: pathlib.Path) -> None:
     path = _write(tmp_path, PLAN_REL)
-    assert not discard_untracked_plan_file(str(tmp_path), PLAN_REL, run=_failing_git)
+    outside_repository = subprocess.CompletedProcess([], 128, stdout="", stderr="fatal: not a git repository")
+    assert not discard_untracked_plan_file(str(tmp_path), PLAN_REL, run=lambda *_args, **_kwargs: outside_repository)
     assert path.exists()
-
-
-def _failing_git(*args: object, **kwargs: object) -> subprocess.CompletedProcess:
-    return subprocess.CompletedProcess(args, 128, stdout="", stderr="fatal: not a git repository")
 
 
 def test_untracked_plan_files_matches_plan_files_only(repo: pathlib.Path) -> None:
@@ -118,7 +109,7 @@ def test_settle_without_detail_returns_none(repo: pathlib.Path) -> None:
     before = snapshot_plan_attempt(str(repo), INTENT)
     _write(repo, PLAN_REL)
     assert settle_failed_plan_attempt(str(repo), INTENT, before) is None
-    assert _untracked_under_plans(repo) == ""
+    assert checked_git(repo, "status", "--porcelain", "--untracked-files=all", "--", "plans/", strip=False) == ""
 
 
 def test_settle_leaves_other_intents_alone(repo: pathlib.Path) -> None:

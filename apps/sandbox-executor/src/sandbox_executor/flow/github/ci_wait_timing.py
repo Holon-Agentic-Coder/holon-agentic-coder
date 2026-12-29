@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.flow.github.ci_failure_detail import MAX_STEP_LOOKUPS, STEP_LOOKUP_TIMEOUT_SECONDS, parse_run_id
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait
 
 _TimingLookup = Callable[[Mapping[str, Any]], Mapping[str, Any] | None]
 _UNSET_TIMESTAMP_YEAR = 1
@@ -68,7 +69,7 @@ def _gh_timing_lookup(
         if run_id is None:
             return None
         try:
-            proc = run(
+            proc = GitHubRateLimitWait(run)(
                 ["gh", "run", "view", run_id, "--json", "createdAt,jobs"],
                 cwd=repo_dir,
                 capture_output=True,

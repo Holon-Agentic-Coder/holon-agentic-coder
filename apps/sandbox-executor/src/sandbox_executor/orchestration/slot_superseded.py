@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 
 from sandbox_executor.orchestration.card_moves import EVENT_PARK
-from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.launch_ledger import LaunchLedger, ParkNotificationRecord
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.superseded_pr_gh import (
     GhRunner,
@@ -83,16 +83,6 @@ def settle_superseded_pass(
     return tuple(results)
 
 
-class SupersededSettlement:
-    def __init__(self, sources: SupersededSources, ledger: LaunchLedger, card_moves: SlotCardMoves) -> None:
-        self.sources = sources
-        self.ledger = ledger
-        self.card_moves = card_moves
-
-    def run(self, now: float) -> tuple[ClosingResult, ...]:
-        return settle_superseded_pass(self.sources, self.ledger, self.card_moves, now)
-
-
 def _head_branches(open_pull_requests: tuple[OpenPullRequest, ...]) -> dict[int, str]:
     return {
         request.number: request.head_ref_name
@@ -163,16 +153,12 @@ def _settle_one(context: _PassContext, replacement: int, snapshot: ReplacementSn
 
 
 def _closing_seams(context: _PassContext, slot_id: str) -> ClosingSeams:
-    def park_card(card_id: str, cause: str) -> None:
-        context.card_moves.record(EVENT_PARK, card_id, slot_id, context.now)
-
-    def notify(message: str) -> None:
-        context.ledger.record_park_notification(slot_id=slot_id, entry_id=slot_id, timestamp=context.now)
-
     return ClosingSeams(
         comment_on=context.actions.comment_on,
         close=context.actions.close,
         prune=context.actions.prune,
-        park_card=park_card,
-        notify=notify,
+        park_card=lambda card_id, cause: context.card_moves.record(EVENT_PARK, card_id, slot_id, context.now),
+        notify=lambda message: context.ledger.append_row(
+            ParkNotificationRecord(slot_id, slot_id, context.now).to_row()
+        ),
     )

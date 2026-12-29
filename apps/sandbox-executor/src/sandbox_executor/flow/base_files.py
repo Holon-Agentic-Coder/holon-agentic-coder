@@ -1,13 +1,8 @@
 from __future__ import annotations
 
-from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.in_flight import AdmissionUnavailable, GitRunner, command_failure, host_git
 from sandbox_executor.git import is_metadata_path
 from sandbox_executor.touch_set import normalise_touch_path
-
-
-def base_branch_name(context: FlowContext) -> str:
-    return str(context.intent_data.get("target_branch") or "main")
 
 
 def _resolve_base_ref(repo_dir: str, branch: str, git: GitRunner) -> str | None:

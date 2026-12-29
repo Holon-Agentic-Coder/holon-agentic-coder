@@ -8,7 +8,7 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, S
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _append_superseding_execution_row
 from sandbox_executor.flow.partial_head import FAILED_EXECUTION_STATUSES
-from sandbox_executor.flow.stage_status import _context_intent_id, _context_plan_id
+from sandbox_executor.flow.stage_status import _branch_leaf_id, _context_intent_id
 from sandbox_executor.flow.stages.touch_set_guard import superseding_failure_row
 from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON, EMPTY_DIFF_STATUS, empty_diff_summary, run_git
 from sandbox_executor.preflight_model_error import UNKNOWN_MODEL_SUMMARY_RE
@@ -147,7 +147,7 @@ def _halted_needs_recut_result(
             "halt_reason": reason,
             "container_status": halt["container_status"],
             "intent_id": _context_intent_id(context),
-            "plan_id": _context_plan_id(context),
+            "plan_id": _branch_leaf_id(context.plan_branch),
             "intent_branch": context.intent_branch,
             "plan_branch": context.plan_branch,
         },

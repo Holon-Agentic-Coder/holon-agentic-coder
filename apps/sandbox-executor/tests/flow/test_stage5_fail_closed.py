@@ -36,10 +36,6 @@ def _context(tmp_path: Path, **overrides: Any) -> FlowContext:
     )
 
 
-def _execute(status: StageStatus = StageStatus.SUCCESS) -> StageResult:
-    return StageResult(stage=FlowStage.EXECUTE, status=status)
-
-
 def _review(status: StageStatus = StageStatus.APPROVED, **consensus_overrides: Any) -> StageResult:
     consensus = {
         "approved": status == StageStatus.APPROVED,
@@ -52,14 +48,14 @@ def _review(status: StageStatus = StageStatus.APPROVED, **consensus_overrides: A
 
 def _reviewed_context(tmp_path: Path, **overrides: Any) -> FlowContext:
     context = _context(tmp_path, **overrides)
-    context.stage_results["execute"] = _execute()
+    context.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS)
     context.stage_results["review"] = _review()
     return context
 
 
 def _pending_rerun_context(tmp_path: Path, marker: str, execute_status: StageStatus) -> FlowContext:
     context = _context(tmp_path)
-    context.stage_results["execute"] = _execute(execute_status)
+    context.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, status=execute_status)
     context.stage_results["review"] = _review(approved=False, **{marker: {"merged_head": "b" * 40}})
     return context
 
@@ -75,7 +71,7 @@ def test_a_reviewed_flow_may_start_at_calibrate(tmp_path: Path, start_stage: str
 @pytest.mark.parametrize("status", [StageStatus.FAILED, StageStatus.RUNNING, StageStatus.SKIPPED])
 def test_an_execute_stage_that_did_not_succeed_is_named_with_its_status(tmp_path: Path, status: StageStatus) -> None:
     context = _reviewed_context(tmp_path)
-    context.stage_results["execute"] = _execute(status)
+    context.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, status=status)
 
     error = calibrate_prerequisite_error(context, "calibrate")
 
@@ -178,11 +174,17 @@ def test_the_pre_run_guard_checks_calibrate_prerequisites_after_its_other_checks
 
 
 UNMET_STAGE_RESULTS = {
-    "execute failed": {"execute": _execute(StageStatus.FAILED), "review": _review()},
+    "execute failed": {"execute": StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED), "review": _review()},
     "execute missing": {"review": _review()},
-    "review failed": {"execute": _execute(), "review": _review(StageStatus.FAILED)},
-    "review missing": {"execute": _execute()},
-    "no approved commit": {"execute": _execute(), "review": _review(target_commit="")},
+    "review failed": {
+        "execute": StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS),
+        "review": _review(StageStatus.FAILED),
+    },
+    "review missing": {"execute": StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS)},
+    "no approved commit": {
+        "execute": StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS),
+        "review": _review(target_commit=""),
+    },
 }
 
 

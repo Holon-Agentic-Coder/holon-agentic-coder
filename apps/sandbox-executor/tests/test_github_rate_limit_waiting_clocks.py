@@ -263,6 +263,27 @@ def test_a_plain_thread_started_inside_the_deferring_scope_still_sleeps_on_its_o
     assert deferred.entries == []
 
 
+def test_a_worker_that_opens_its_own_bound_inside_the_deferring_scope_still_sleeps_on_its_own_clock() -> None:
+    clock = WallClock()
+    seen_on_worker: list[tuple[object, object]] = []
+
+    def worker() -> None:
+        waiting_gh = GitHubRateLimitWait(ScriptedGh(quota_headers(0), _CREATED), clock.rate_limit_clock)
+        with rate_limit_wait_bound(lambda: 800.0):
+            seen_on_worker.append((deferred_refusals_of_scope(), waiting_gh(PR_CREATE)))
+
+    with deferring_rate_limit_waits() as deferred, rate_limit_wait_bound(lambda: 900.0):
+        worker_thread = threading.Thread(target=worker)
+        worker_thread.start()
+        worker_thread.join(timeout=_JOIN_TIMEOUT_SECONDS)
+        collector_of_the_holder = deferred_refusals_of_scope()
+
+    assert seen_on_worker == [(None, _CREATED)]
+    assert clock.slept == [EXPECTED_WAIT_SECONDS]
+    assert deferred.entries == []
+    assert collector_of_the_holder is deferred
+
+
 def test_a_deferring_scope_inside_a_watcher_scope_keeps_the_stop_event() -> None:
     clock = WallClock()
     stop_event = threading.Event()

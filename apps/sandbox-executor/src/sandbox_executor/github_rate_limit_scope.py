@@ -114,7 +114,8 @@ def rate_limit_wait_bound(
     scope = _nested_scope(_current_scope(), seconds_a_wait_may_take, credit_timer, credits_ci_wait)
     owner = threading.get_ident()
     token = _INNERMOST_SCOPE.set(scope)
-    _push_owner_scope(owner, scope)
+    # why: a worker thread that opens its own bound reads the owner stack and must keep its own waiting
+    _push_owner_scope(owner, replace(scope, deferred=None))
     try:
         yield
     finally:

@@ -9,6 +9,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,7 @@ from tests.test_host_worktree_sandbox import MOUNT, create_flow_worktree, prepar
 
 ADDED_SECTION = b"\n\n[branch]\n\tautoSetupMerge = false\n"
 REMOTE_PASSWORD_MARKER = "marker-in-a-remote-address"
+ADD_REMOTE_WITH_PASSWORD = ("remote", "add", "private", f"https://user:{REMOTE_PASSWORD_MARKER}@example.com/x.git")
 ONE_DAY_SECONDS = 24 * 60 * 60
 
 needs_file_permissions = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
@@ -55,16 +57,8 @@ def launch_dirs() -> list[Path]:
     return sorted(parent.iterdir()) if parent.is_dir() else []
 
 
-def mode_of(path: Path | str) -> int:
-    return stat.S_IMODE(os.stat(path).st_mode)
-
-
 def mount_args_of(made: ContainerCommonDir) -> list[str]:
     return ["-v", f"{made.host_path}:{made.container_path}:ro"]
-
-
-def plant_remote_with_password(repo: Path) -> None:
-    checked_git(repo, "remote", "add", "private", f"https://user:{REMOTE_PASSWORD_MARKER}@example.com/x.git")
 
 
 @pytest.fixture
@@ -92,13 +86,18 @@ def test_a_strict_umask_leaves_the_mounted_parts_readable_and_the_rest_owner_onl
     made = make_container_common_dir(str(common_dir), MOUNT)
 
     launch_dir = Path(made.host_path).parent
-    assert mode_of(launch_dirs_parent()) == 0o700
-    assert mode_of(launch_dir) == 0o700
-    assert mode_of(made.host_path) == 0o755
-    for file in (made.pointer_file, launch_dir / "common" / "config", launch_dir / "common" / "config.worktree"):
-        assert mode_of(file) == 0o644
+    common = launch_dir / "common"
+    expected_modes = {
+        launch_dirs_parent(): 0o700,
+        launch_dir: 0o700,
+        common: 0o755,
+        Path(made.pointer_file): 0o644,
+        common / "config": 0o644,
+        common / "config.worktree": 0o644,
+    }
+    assert {path: stat.S_IMODE(path.stat().st_mode) for path in expected_modes} == expected_modes
     for name in ("logs", SLOT_DIR_NAME):
-        assert mode_of(common_dir / name) & 0o777 == mode_of(common_dir) & 0o777
+        assert (common_dir / name).stat().st_mode & 0o777 == common_dir.stat().st_mode & 0o777
 
 
 def test_a_looser_parent_directory_is_tightened(common_dir: Path) -> None:
@@ -107,7 +106,7 @@ def test_a_looser_parent_directory_is_tightened(common_dir: Path) -> None:
 
     make_container_common_dir(str(common_dir), MOUNT)
 
-    assert mode_of(launch_dirs_parent()) == 0o700
+    assert stat.S_IMODE(launch_dirs_parent().stat().st_mode) == 0o700
 
 
 def test_every_other_entry_is_a_link_to_the_repository_and_the_pointer_names_the_container_path(
@@ -214,13 +213,13 @@ def test_a_failed_removal_is_a_warning_with_path_and_reason(common_dir: Path, ca
 def test_a_directory_that_cannot_be_made_names_the_reason_and_leaves_nothing(
     repo: Path, common_dir: Path, cause: str
 ) -> None:
-    plant_remote_with_password(repo)
+    checked_git(repo, *ADD_REMOTE_WITH_PASSWORD)
     launch_dirs_parent().mkdir(parents=True, mode=0o700)
     blocked, mode = {
         "parent-not-writable": (launch_dirs_parent(), 0o500),
         "config-unreadable": (common_dir / "config", 0o000),
     }[cause]
-    usual_mode = mode_of(blocked)
+    usual_mode = stat.S_IMODE(blocked.stat().st_mode)
     blocked.chmod(mode)
 
     with pytest.raises(RuntimeError, match="Permission denied") as raised:
@@ -235,7 +234,7 @@ def test_a_directory_that_cannot_be_made_names_the_reason_and_leaves_nothing(
 def test_a_full_disk_during_the_copy_leaves_no_half_made_directory(
     repo: Path, common_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plant_remote_with_password(repo)
+    checked_git(repo, *ADD_REMOTE_WITH_PASSWORD)
 
     def refuse_to_write(path: str, content: bytes) -> None:
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
@@ -271,28 +270,19 @@ READS_OF_THE_CONTAINER = (
 )
 
 
-@dataclass(frozen=True)
-class ContainerGit:
-    worktree: Path
-    common: Path
-
-    def __call__(self, *args: str) -> str:
-        # why: only this git process sees the variable, so the host commands of a test are not redirected
-        return checked_git(self.worktree, *args, env={**os.environ, "GIT_COMMON_DIR": str(self.common)})
-
-
 @pytest.fixture
-def container_git_of() -> Iterator[Callable[[Path], ContainerGit]]:
+def container_env_of() -> Iterator[Callable[[Path], dict[str, str]]]:
     made: list[Path] = []
 
-    def enter(worktree: Path) -> ContainerGit:
+    def enter(worktree: Path) -> dict[str, str]:
         launch_dir = launch_dir_in_mounts(git_flow.sandbox_worktree_mounts(str(worktree), MOUNT))
         assert launch_dir is not None
         common = Path(launch_dir) / "common"
         # why: the container sees this directory through a read-only mount
         common.chmod(0o555)
         made.append(common)
-        return ContainerGit(worktree, common)
+        # why: only a git call that gets this environment is redirected, the host commands of a test are not
+        return {**os.environ, "GIT_COMMON_DIR": str(common)}
 
     yield enter
     for common in made:
@@ -300,26 +290,30 @@ def container_git_of() -> Iterator[Callable[[Path], ContainerGit]]:
 
 
 def test_the_container_reads_like_the_host_also_when_the_repository_configuration_is_gone(
-    repo: Path, flow_worktree: Path, container_git_of: Callable[[Path], ContainerGit]
+    repo: Path, flow_worktree: Path, container_env_of: Callable[[Path], dict[str, str]]
 ) -> None:
     pointer = repo / ".git" / "worktrees" / "flow-demo" / "commondir"
     pointer_before = pointer.read_bytes()
     answers_of_the_host = [checked_git(flow_worktree, *read) for read in READS_OF_THE_CONTAINER]
 
-    container_git = container_git_of(flow_worktree)
+    container_env = container_env_of(flow_worktree)
 
-    assert [container_git(*read) for read in READS_OF_THE_CONTAINER] == answers_of_the_host
+    assert [
+        checked_git(flow_worktree, *read, env=container_env) for read in READS_OF_THE_CONTAINER
+    ] == answers_of_the_host
     (repo / ".git" / "config").unlink()
     (repo / ".git" / "config").mkdir()
-    assert [container_git(*read) for read in READS_OF_THE_CONTAINER] == answers_of_the_host
+    assert [
+        checked_git(flow_worktree, *read, env=container_env) for read in READS_OF_THE_CONTAINER
+    ] == answers_of_the_host
     assert pointer.read_bytes() == pointer_before
 
 
 def test_no_write_of_the_host_reaches_the_copy_and_the_next_launch_sees_it(
-    repo: Path, flow_worktree: Path, container_git_of: Callable[[Path], ContainerGit]
+    repo: Path, flow_worktree: Path, container_env_of: Callable[[Path], dict[str, str]]
 ) -> None:
     checked_git(repo, "branch", "--track", "doomed", "origin/main")
-    copy = container_git_of(flow_worktree).common / "config"
+    copy = Path(container_env_of(flow_worktree)["GIT_COMMON_DIR"]) / "config"
     before, inode = copy.read_bytes(), copy.stat().st_ino
 
     checked_git(repo, "config", "demo.key", "changed-by-the-host")
@@ -328,58 +322,60 @@ def test_no_write_of_the_host_reaches_the_copy_and_the_next_launch_sees_it(
 
     assert (copy.read_bytes(), copy.stat().st_ino) == (before, inode)
     assert b"doomed" in before
-    next_container_git = container_git_of(flow_worktree)
-    assert next_container_git("config", "demo.key") == "changed-by-the-host"
-    assert next_container_git("config", "branch.flow-demo.merge") == "refs/heads/flow-demo"
-    assert b"doomed" not in (next_container_git.common / "config").read_bytes()
+    next_env = container_env_of(flow_worktree)
+    assert checked_git(flow_worktree, "config", "demo.key", env=next_env) == "changed-by-the-host"
+    assert checked_git(flow_worktree, "config", "branch.flow-demo.merge", env=next_env) == "refs/heads/flow-demo"
+    assert b"doomed" not in (Path(next_env["GIT_COMMON_DIR"]) / "config").read_bytes()
 
 
 def test_a_commit_of_the_container_is_on_the_branch_of_the_host_with_its_reflog_entry(
-    flow_worktree: Path, container_git_of: Callable[[Path], ContainerGit]
+    flow_worktree: Path, container_env_of: Callable[[Path], dict[str, str]]
 ) -> None:
-    container_git_of(flow_worktree)("commit", "-q", "--allow-empty", "-m", "from the container")
+    checked_git(
+        flow_worktree, "commit", "-q", "--allow-empty", "-m", "from the container", env=container_env_of(flow_worktree)
+    )
 
     assert checked_git(flow_worktree, "log", "-1", "--format=%s", "flow-demo") == "from the container"
     assert "from the container" in checked_git(flow_worktree, "reflog", "show", "-1", "flow-demo")
 
 
 def test_a_commit_succeeds_in_a_worktree_of_a_bare_clone_without_a_logs_directory(
-    repo: Path, tmp_path: Path, container_git_of: Callable[[Path], ContainerGit]
+    repo: Path, tmp_path: Path, container_env_of: Callable[[Path], dict[str, str]]
 ) -> None:
     bare, worktree = tmp_path / "bare.git", tmp_path / "bare-flow"
     checked_git(tmp_path, "clone", "-q", "--bare", str(tmp_path / "remote.git"), str(bare))
     checked_git(bare, "worktree", "add", "-q", "-b", "bare-flow", str(worktree))
     shutil.rmtree(bare / "logs", ignore_errors=True)
 
-    container_git_of(worktree)("commit", "-q", "--allow-empty", "-m", "from the container")
+    checked_git(worktree, "commit", "-q", "--allow-empty", "-m", "from the container", env=container_env_of(worktree))
 
     assert checked_git(bare, "log", "-1", "--format=%s", "bare-flow") == "from the container"
     assert "from the container" in checked_git(worktree, "reflog", "show", "-1", "bare-flow")
 
 
 def test_refs_that_the_host_fetches_or_packs_after_the_launch_resolve_in_the_container(
-    repo: Path, flow_worktree: Path, container_git_of: Callable[[Path], ContainerGit]
+    repo: Path, flow_worktree: Path, container_env_of: Callable[[Path], dict[str, str]]
 ) -> None:
-    container_git = container_git_of(flow_worktree)
+    container_env = container_env_of(flow_worktree)
     head = checked_git(repo, "rev-parse", "HEAD")
     checked_git(repo.parent / "remote.git", "branch", "later", "main")
 
     checked_git(repo, "fetch", "-q", "origin")
-    assert container_git("rev-parse", "refs/remotes/origin/later") == head
+    assert checked_git(flow_worktree, "rev-parse", "refs/remotes/origin/later", env=container_env) == head
     checked_git(repo, "pack-refs", "--all")
     assert not (repo / ".git" / "refs" / "remotes" / "origin" / "later").exists()
-    assert container_git("rev-parse", "refs/remotes/origin/later") == head
+    assert checked_git(flow_worktree, "rev-parse", "refs/remotes/origin/later", env=container_env) == head
 
 
 def test_a_test_run_of_the_container_takes_its_slot_in_the_directory_of_the_repository(
-    repo: Path, flow_worktree: Path, container_git_of: Callable[[Path], ContainerGit]
+    repo: Path, flow_worktree: Path, container_env_of: Callable[[Path], dict[str, str]]
 ) -> None:
     slots = repo / ".git" / SLOT_DIR_NAME
     assert not slots.exists()
-    container_git = container_git_of(flow_worktree)
+    container_env = container_env_of(flow_worktree)
     # why: the slot code reads the pointer file, which the container sees overlaid, and not GIT_COMMON_DIR
     pointer = repo / ".git" / "worktrees" / "flow-demo" / "commondir"
-    pointer.write_text(f"{container_git.common}\n", encoding="utf-8")
+    pointer.write_text(f"{container_env['GIT_COMMON_DIR']}\n", encoding="utf-8")
 
     with full_suite_slot(str(flow_worktree), settings=SlotSettings(stream=io.StringIO())) as slot:
         assert slot is not None
@@ -388,25 +384,25 @@ def test_a_test_run_of_the_container_takes_its_slot_in_the_directory_of_the_repo
 
 
 def test_a_relative_include_beside_the_configuration_is_read(
-    repo: Path, flow_worktree: Path, container_git_of: Callable[[Path], ContainerGit]
+    repo: Path, flow_worktree: Path, container_env_of: Callable[[Path], dict[str, str]]
 ) -> None:
     (repo / ".git" / "extra.conf").write_text("[demo]\n\tkey = included\n", encoding="utf-8")
     checked_git(repo, "config", "include.path", "extra.conf")
 
-    assert container_git_of(flow_worktree)("config", "demo.key") == "included"
+    assert checked_git(flow_worktree, "config", "demo.key", env=container_env_of(flow_worktree)) == "included"
 
 
 @needs_file_permissions
 @pytest.mark.parametrize("setting", [None, "always"])
 def test_a_checkout_of_a_remote_only_branch_ends_on_that_branch(
-    repo: Path, flow_worktree: Path, container_git_of: Callable[[Path], ContainerGit], setting: str | None
+    repo: Path, flow_worktree: Path, container_env_of: Callable[[Path], dict[str, str]], setting: str | None
 ) -> None:
     checked_git(repo.parent / "remote.git", "branch", "only-remote", "main")
     checked_git(repo, "fetch", "-q", "origin")
     if setting is not None:
         checked_git(repo, "config", "branch.autoSetupMerge", setting)
 
-    container_git_of(flow_worktree)("checkout", "-q", "only-remote")
+    checked_git(flow_worktree, "checkout", "-q", "only-remote", env=container_env_of(flow_worktree))
 
     assert checked_git(flow_worktree, "symbolic-ref", "HEAD") == "refs/heads/only-remote"
 
@@ -416,7 +412,7 @@ def test_a_checkout_of_a_remote_only_branch_ends_on_that_branch(
 def test_mounts_of_an_unusable_configuration_name_the_file_and_the_reason(
     repo: Path, flow_worktree: Path, mode: int
 ) -> None:
-    plant_remote_with_password(repo)
+    checked_git(repo, *ADD_REMOTE_WITH_PASSWORD)
     config = repo / ".git" / "config"
     config.chmod(mode)
 
@@ -468,10 +464,9 @@ def docker_runs(monkeypatch: pytest.MonkeyPatch) -> DockerRuns:
     return runs
 
 
-def launch_executor(worktree: Path) -> int:
-    return containers.run_docker_container(
-        "executor", "holon/agent-claude", ["branch"], agent_id="claude", target_worktree=str(worktree)
-    )
+launch_executor = partial(
+    containers.run_docker_container, "executor", "holon/agent-claude", ["branch"], agent_id="claude"
+)
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])
@@ -480,7 +475,7 @@ def test_the_directory_exists_while_the_container_runs_and_is_gone_afterwards(
 ) -> None:
     docker_runs.exit_code = exit_code
 
-    assert launch_executor(flow_worktree) == exit_code
+    assert launch_executor(target_worktree=str(flow_worktree)) == exit_code
 
     assert [len(seen) for seen in docker_runs.launch_dirs_seen] == [1]
     assert docker_runs.configuration_was_mounted
@@ -500,7 +495,7 @@ def test_the_directory_is_gone_when_the_launch_stops_before_the_container_starts
 ) -> None:
     monkeypatch.setenv(setting, value)
 
-    assert launch_executor(flow_worktree) == 1
+    assert launch_executor(target_worktree=str(flow_worktree)) == 1
 
     assert docker_runs.launch_dirs_seen == []
     assert launch_dirs_parent().is_dir() and launch_dirs() == []
@@ -511,16 +506,16 @@ def test_the_directory_is_gone_when_the_launch_stops_before_the_container_starts
 def test_a_launch_without_its_directory_ends_before_any_docker_command_and_names_the_cause(
     repo: Path, flow_worktree: Path, docker_runs: DockerRuns, capsys: pytest.CaptureFixture[str], cause: str
 ) -> None:
-    plant_remote_with_password(repo)
+    checked_git(repo, *ADD_REMOTE_WITH_PASSWORD)
     launch_dirs_parent().mkdir(parents=True, mode=0o700)
     blocked, mode = {
         "parent-not-writable": (launch_dirs_parent(), 0o500),
         "config-unreadable": (repo / ".git" / "config", 0o000),
     }[cause]
-    usual_mode = mode_of(blocked)
+    usual_mode = stat.S_IMODE(blocked.stat().st_mode)
     blocked.chmod(mode)
 
-    exit_code = launch_executor(flow_worktree)
+    exit_code = launch_executor(target_worktree=str(flow_worktree))
 
     blocked.chmod(usual_mode)
     output = "".join(capsys.readouterr())
@@ -539,19 +534,19 @@ def test_a_launch_never_deletes_what_its_mounts_did_not_make(
     foreign_mount = ["-v", f"{foreign}:{MOUNT}{CONTAINER_PATH_SUFFIX}:ro"]
     monkeypatch.setattr(git_flow, "sandbox_worktree_mounts", lambda *_args: foreign_mount)
 
-    assert launch_executor(flow_worktree) == 0
+    assert launch_executor(target_worktree=str(flow_worktree)) == 0
 
     assert len(docker_runs.launch_dirs_seen) == 1
     assert foreign.is_dir()
 
 
 def test_the_directory_of_another_running_container_survives_a_launch(
-    repo: Path, flow_worktree: Path, docker_runs: DockerRuns, container_git_of: Callable[[Path], ContainerGit]
+    repo: Path, flow_worktree: Path, docker_runs: DockerRuns, container_env_of: Callable[[Path], dict[str, str]]
 ) -> None:
-    other_container_git = container_git_of(flow_worktree)
+    other_env = container_env_of(flow_worktree)
 
-    assert launch_executor(flow_worktree) == 0
+    assert launch_executor(target_worktree=str(flow_worktree)) == 0
 
     assert [len(seen) for seen in docker_runs.launch_dirs_seen] == [2]
-    assert launch_dirs() == [other_container_git.common.parent]
-    assert other_container_git("rev-parse", "HEAD") == checked_git(repo, "rev-parse", "HEAD")
+    assert launch_dirs() == [Path(other_env["GIT_COMMON_DIR"]).parent]
+    assert checked_git(flow_worktree, "rev-parse", "HEAD", env=other_env) == checked_git(repo, "rev-parse", "HEAD")

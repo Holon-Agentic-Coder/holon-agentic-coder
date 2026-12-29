@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Callable
 from dataclasses import replace
@@ -15,7 +16,17 @@ from sandbox_executor.flow.target_sync_result import SyncRequest, SyncResult
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused
+from sandbox_executor.merge_commit_guard import (
+    MergeGuardError,
+    end_failed_merge,
+    record_merge,
+    resumed_merge,
+    settle_leftover_merge,
+    start_merge,
+    verify_merge_commit,
+)
 from sandbox_executor.plan_paths import SYNC_MERGE_PREFIX
+from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +53,9 @@ def merge_verification_error(worktree: str, conflicted_paths: tuple[str, ...] | 
 
 def abort_merge(worktree: str) -> None:
     if merge_in_progress(worktree):
-        run_git(["merge", "--abort"], cwd=worktree, check=False)
+        git = functools.partial(run_git, cwd=worktree, check=False)
+        # why: ended through the guard, so no record of the ended merge stays and makes the host refuse the branch
+        end_failed_merge(git, resumed_merge(git))
 
 
 def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> SyncResult:
@@ -50,7 +63,6 @@ def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> Sy
     try:
         outcome = resolve_mechanical(request.worktree, classify_merge_conflicts(request.worktree, conflicted))
     except PromotedFragmentRefused as exc:
-        abort_merge(request.worktree)
         return replace(result, status="blocked", error=str(exc), conflicted_paths=tuple(conflicted))
     resolutions = tuple((path, cls.value, "mechanical") for path, cls in outcome.resolved)
     result = replace(result, conflicted_paths=tuple(conflicted), resolutions=resolutions)
@@ -82,13 +94,15 @@ def _commit_message(probe: TargetProbe, result: SyncResult) -> str:
 def _commit_and_push(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> SyncResult:
     # why: the row joins the merge commit, so its success records the local commit and a push failure is reported
     # why: by the returned blocked result, not by a second row
+    git = functools.partial(run_git, cwd=request.worktree, check=False)
+    record = resumed_merge(git)
     result = append_sync_row(request, replace(result, status="merged"))
-    run_git(
-        ["add", "--", *ledger_commit_paths(request.worktree, "executions.jsonl")], cwd=request.worktree, check=False
-    )
-    commit = run_git(["commit", "--no-edit", "-m", _commit_message(probe, result)], cwd=request.worktree, check=False)
-    if commit.returncode != 0:
-        raise RuntimeError(f"merge commit failed: {(commit.stderr or '').strip()}")
+    git(["add", "--", *ledger_commit_paths(request.worktree, "executions.jsonl")])
+    commit = git(["commit", "--no-edit", "-m", _commit_message(probe, result)])
+    ending = verify_merge_commit(git, record)
+    if not ending.landed:
+        git_text = redact_agent_secrets((commit.stderr or "").strip())
+        raise RuntimeError(f"merge commit failed: {git_text} {ending.message}")
     # why: once the merge commit with its row has landed, a later error keeps the row id so the merge is never aborted
     try:
         head_after = git_out(request.worktree, "rev-parse", "HEAD").strip()
@@ -123,29 +137,44 @@ def _complete(request: SyncRequest, probe: TargetProbe, result: SyncResult, scan
 
 def _merge_and_resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> SyncResult:
     message = _commit_message(probe, result)
+    git = functools.partial(run_git, cwd=request.worktree, check=False)
+    record = record_merge(git, probe.target_sha)
     # why: a --no-ff merge of the probed SHA, never a rebase or forced push; --no-commit lets the ledger row join it
-    run_git(["merge", "--no-ff", "--no-commit", "-m", message, probe.target_sha], cwd=request.worktree, check=False)
-    if not merge_in_progress(request.worktree):
-        return replace(result, status="blocked", error="git merge did not start (is the worktree clean?)")
+    start = start_merge(git, record, ["merge", "--no-ff", "--no-commit", "-m", message, probe.target_sha])
+    if not start.in_progress:
+        end_failed_merge(git, record)
+        error = "git merge did not start (is the worktree clean?)"
+        return replace(result, status="blocked", error=f"{error}: {start.git_text}" if start.git_text else error)
     return _complete(request, probe, result)
+
+
+def _step_result(request: SyncRequest, probe: TargetProbe, step: _Step, started: SyncResult) -> SyncResult:
+    try:
+        return step(request, probe, started)
+    except MergeGuardError:
+        raise
+    except Exception as exc:
+        logger.warning("Target sync of %s aborted: %s", request.branch, exc)
+        result = replace(started, status="blocked", error=str(exc))
+        # why: a moved HEAD alone proves nothing; the guard judges a commit whose record is still stored
+        settle_leftover_merge(functools.partial(run_git, cwd=request.worktree, check=False))
+        head = git_out(request.worktree, "rev-parse", "HEAD").strip()
+        # why: the merge commit with its row landed and was proven right, so it stays
+        return replace(result, head_after=head) if head and head != probe.head_sha else result
 
 
 def _guarded(request: SyncRequest, probe: TargetProbe, step: _Step, *, record_blocked: bool = True) -> SyncResult:
     started = SyncResult("merged", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
     try:
-        result = step(request, probe, started)
-    except Exception as exc:
-        logger.warning("Target sync of %s aborted: %s", request.branch, exc)
-        result = replace(started, status="blocked", error=str(exc))
-        head = git_out(request.worktree, "rev-parse", "HEAD").strip()
-        # why: the merge commit with its row already landed, so it must not be aborted
-        if head and head != probe.head_sha and not merge_in_progress(request.worktree):
-            return replace(result, head_after=head)
-    if result.status == "blocked" and not result.ledger_row_id:
-        abort_merge(request.worktree)
-        result = replace(result, head_after=probe.head_sha)
-        return _commit_blocked_row(request, append_sync_row(request, result)) if record_blocked else result
-    return result
+        result = _step_result(request, probe, step, started)
+        if result.status != "blocked" or result.ledger_row_id or result.head_after != probe.head_sha:
+            return result
+        settle_leftover_merge(functools.partial(run_git, cwd=request.worktree, check=False))
+    except MergeGuardError as exc:
+        logger.warning("Target sync of %s stopped by the merge guard: %s", request.branch, exc)
+        # why: no blocked row is committed, because a row on a wrong branch would be built on the stray commit
+        return replace(started, status="blocked", error=str(exc))
+    return _commit_blocked_row(request, append_sync_row(request, result)) if record_blocked else result
 
 
 def _commit_blocked_row(request: SyncRequest, result: SyncResult) -> SyncResult:
@@ -176,5 +205,10 @@ def merge_target(request: SyncRequest, probe: TargetProbe) -> SyncResult:
 def complete_merge(request: SyncRequest, probe: TargetProbe) -> SyncResult:
     # why: a path staged before the interruption is no longer unmerged, so every path changed on both sides is scanned
     scan = _changed_on_both_sides(request.worktree)
+
+    def resumed(req: SyncRequest, prb: TargetProbe, res: SyncResult) -> SyncResult:
+        resumed_merge(functools.partial(run_git, cwd=req.worktree, check=False))
+        return _complete(req, prb, res, scan)
+
     # why: an unfinishable resumed merge is aborted without a row because the caller redoes the sync
-    return _guarded(request, probe, lambda req, prb, res: _complete(req, prb, res, scan), record_blocked=False)
+    return _guarded(request, probe, resumed, record_blocked=False)

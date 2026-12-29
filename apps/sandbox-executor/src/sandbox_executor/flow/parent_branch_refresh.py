@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import functools
+
 from sandbox_executor.flow.conflict_classes import classify_merge_conflicts
 from sandbox_executor.flow.conflict_classes_resolve import resolve_mechanical
 from sandbox_executor.flow.context import FlowContext
@@ -7,14 +9,16 @@ from sandbox_executor.flow.git_refs import _has_origin_remote, _is_ancestor_comm
 from sandbox_executor.flow.host_remote import HostRemoteError, fetch_base
 from sandbox_executor.flow.merge_git import git_out
 from sandbox_executor.flow.target_sync_branch import _checkout_active_branch, _restore_checked_out_branch, _rev_sha
-from sandbox_executor.flow.target_sync_merge import (
-    abort_merge,
-    merge_in_progress,
-    merge_verification_error,
-    unmerged_paths,
-)
+from sandbox_executor.flow.target_sync_merge import merge_verification_error, unmerged_paths
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused
+from sandbox_executor.merge_commit_guard import (
+    MergeGuardError,
+    end_failed_merge,
+    record_merge,
+    start_merge,
+    verify_merge_commit,
+)
 
 _ABSENT_REMOTE_REF = "couldn't find remote ref"
 _SHORT_SHA = 12
@@ -63,16 +67,27 @@ def _commit_error(worktree: str, branch: str, message: str) -> str | None:
 
 def _merge_remote_tip(worktree: str, branch: str, remote_sha: str) -> str | None:
     message = f"sync: take in origin/{branch} at {remote_sha[:_SHORT_SHA]}"
-    # why: a merge commit keeps unpushed local commits such as ledger rows, which a rebase or reset would drop
-    merge = run_git(["merge", "--no-ff", "--no-commit", "-m", message, remote_sha], cwd=worktree, check=False)
-    if not merge_in_progress(worktree):
-        detail = (merge.stderr or "").strip() if isinstance(merge.stderr, str) else ""
-        return f"merge of origin/{branch} into plan branch '{branch}' did not start: {detail}"
+    git = functools.partial(run_git, cwd=worktree, check=False)
     try:
-        return _unsettled_conflict_error(worktree, branch) or _commit_error(worktree, branch, message)
-    finally:
-        # why: a merge left in progress would block the target sync and every later checkout of the flow worktree
-        abort_merge(worktree)
+        record = record_merge(git, remote_sha)
+        # why: a merge commit keeps unpushed local commits such as ledger rows, which a rebase or reset would drop
+        start = start_merge(git, record, ["merge", "--no-ff", "--no-commit", "-m", message, remote_sha])
+        if not start.in_progress:
+            end_failed_merge(git, record)
+            return f"merge of origin/{branch} into plan branch '{branch}' did not start: {start.git_text}"
+        error = None
+        try:
+            error = _unsettled_conflict_error(worktree, branch) or _commit_error(worktree, branch, message)
+        finally:
+            # why: a merge left in progress would block the target sync and every later checkout of the flow worktree
+            ending = verify_merge_commit(git, record)
+    except MergeGuardError as exc:
+        return str(exc)
+    if ending.landed:
+        return None
+    if error is None:
+        return f"merge commit of origin/{branch} into plan branch '{branch}' failed: {ending.message}"
+    return error if ending.unchanged else f"{error} {ending.message}"
 
 
 def _merge_diverged_remote(context: FlowContext, branch: str, remote_sha: str) -> str | None:

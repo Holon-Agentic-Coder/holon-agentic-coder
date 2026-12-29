@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from sandbox_executor.entrypoint import review_loop, review_loop_resolver
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
-from sandbox_executor.flow import FlowContext, in_flight, run_review_loop
+from sandbox_executor.flow import FlowContext, in_flight, run_review_loop, serialize_open
 from sandbox_executor.flow.github import merge
 from sandbox_executor.flow.in_flight import AdmissionUnavailable, InFlightFlow
 from sandbox_executor.flow.review import out_of_touch_set_rounds
@@ -176,13 +176,17 @@ def _other_flows(monkeypatch: pytest.MonkeyPatch, found: list[InFlightFlow] | Ad
     monkeypatch.setattr(in_flight, "discover_in_flight_flows", lambda *_args, **_options: found)
 
 
-@pytest.fixture
-def branch(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+def _branch_worktree(tmp_path: Path, copies: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
     enable_real_resolver(monkeypatch)
     RESOLVER_PRE_PUSH_RUNS.clear()
     _other_flows(monkeypatch, [])
-    _, worktree = flow_worktree_copy(tmp_path_factory, tmp_path)
+    _, worktree = flow_worktree_copy(copies, tmp_path)
     return worktree
+
+
+@pytest.fixture
+def branch(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    return _branch_worktree(tmp_path, tmp_path_factory, monkeypatch)
 
 
 @pytest.fixture
@@ -192,7 +196,11 @@ def work(branch: Path) -> Path:
 
 
 def _run_loop(
-    work: Path, monkeypatch: pytest.MonkeyPatch, passes: list[AgentTurn], intent: dict[str, Any] | None = None
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    passes: list[AgentTurn],
+    intent: dict[str, Any] | None = None,
+    carried: tuple[FindingRow, ...] = (),
 ) -> tuple[dict[str, Any], FlowContext, _ContainerResolver]:
     def real_head(_repo_dir: str, review_target: str) -> tuple[ReviewTarget, None]:
         return ReviewTarget(review_target, review_target, _git(work, "rev-parse", "HEAD")), None
@@ -200,6 +208,7 @@ def _run_loop(
     resolver = _ContainerResolver(work, monkeypatch, passes)
     ctx = _ensemble_ctx(work, intent_data=intent or INTENT)
     ctx.dispatcher = resolver
+    ctx.carried_review_findings = serialize_open(carried, {})
 
     def dispatch_container(
         target: ReviewTarget, iteration: int, findings: Any, action_ids: Any, rejected_findings: Any
@@ -207,7 +216,7 @@ def _run_loop(
         resolver_input = ResolverInput(findings, action_ids, tuple(rejected_findings))
         return _dispatch_review_resolver(ctx, target, iteration, resolver_input)
 
-    first_pass = with_clean_peers([_reviewer_of_both_files()])
+    first_pass = with_clean_peers([] if carried else [_reviewer_of_both_files()])
     ensemble = FakeEnsemble(lambda _size: first_pass if not ensemble.calls[1:] else with_clean_peers([]))
     monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", real_head)
     with _LoopStubs():

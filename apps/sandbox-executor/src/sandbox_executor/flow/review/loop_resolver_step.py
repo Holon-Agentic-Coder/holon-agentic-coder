@@ -24,16 +24,16 @@ from sandbox_executor.flow.review.carried_findings import merge_findings
 from sandbox_executor.flow.review.ci_noise_rerun import defect_check_names
 from sandbox_executor.flow.review.ci_timing_finding import gh_timing_seams, timing_gate_finding
 from sandbox_executor.flow.review.contradicting_test_widening import (
+    _advance_after_failed_carried_pass,
     _count_round_widening,
     _decide_request,
     _error_unless_widened,
     _FailedPass,
-    _forget_handed_on_patch,
     _pre_resolver_refusal,
     _round_widenings,
-    _take_back_handed_on_patch,
 )
 from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover, mark_handed_over, settle_fixed_run
+from sandbox_executor.flow.review.handed_on_patch import _forget_handed_on_patch, _take_back_handed_on_patch
 from sandbox_executor.flow.review.local_test_excerpt import local_test_excerpt
 from sandbox_executor.flow.review.local_test_finding import local_test_failure_finding
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
@@ -267,8 +267,10 @@ def _carried_pass_after_redecision(
         rt.context.log(f"[Review Loop] Deciding the recorded out-of-touch-set block for head {head_sha[:8]} again.")
         _widen_or_halt(rt, state, _request_from_block(record), head_sha)
     # why: a widening pushes a plans correction row, so the carried pass must run on the advanced head.
+    iteration = max(1, state.first_label - 1)
+    advance = _advance_after_failed_carried_pass(rt, state, iteration, _widen_touch_set)
     return carried_findings.CarriedPass(
-        rt.context, state.resolved_target or target, max(1, state.first_label - 1), rt.run_resolver_fn, rt.recorder
+        rt.context, state.resolved_target or target, iteration, rt.run_resolver_fn, rt.recorder, advance
     )
 
 

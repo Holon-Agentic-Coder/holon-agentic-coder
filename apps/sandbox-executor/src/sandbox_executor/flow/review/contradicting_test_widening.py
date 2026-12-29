@@ -9,13 +9,14 @@ from typing import Any
 from sandbox_executor.flow import in_flight
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.background_code_state import same_code_state
+from sandbox_executor.flow.review.handed_on_patch import _hand_on_patch, _take_back_handed_on_patch
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.out_of_touch_set_rounds import _widening_limit_refusal
 from sandbox_executor.flow.review.plan_correction_facts import _plan_correction_facts, _PlanCorrectionFacts
 from sandbox_executor.flow.review.pre_resolver_scope_filter import pre_resolver_out_of_scope_request
 from sandbox_executor.flow.review.resolver import ResolverOutcome
-from sandbox_executor.flow.review.resolver_partial_edits import _forget_saved_fix, _saved_fix_record
+from sandbox_executor.flow.review.resolver_partial_edits import _saved_fix_record
 from sandbox_executor.flow.review.widen_decision import review_widen_decision
 from sandbox_executor.out_of_touch_set_evidence import (
     CONTRADICTING_TEST_PROOF_FILE,
@@ -27,11 +28,10 @@ from sandbox_executor.out_of_touch_set_evidence import (
     prior_expansion_paths,
 )
 from sandbox_executor.review_report import FindingRow
-from sandbox_executor.saved_fix_handover import remove_handover, write_handover
+from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.touch_set import TouchSet, entry_matches
 
 _ROUND_WIDENINGS_ATTR = "_review_round_widenings"
-_HANDED_ON_PATCH_ATTR = "_handed_on_resolver_patch"
 
 type _WidenTouchSet = Callable[
     [_LoopRuntime, _ReviewLoopState, OutOfTouchSetRequest, WidenDecision, _PlanCorrectionFacts], str | None
@@ -191,29 +191,6 @@ def _pre_resolver_refusal(
     return request, decision.reason
 
 
-def _hand_on_patch(context: FlowContext, head_branch: str, failed: _FailedPass) -> None:
-    patch = _saved_fix_record(context)
-    if not patch or patch == failed.patch_before:
-        return
-    outcome = failed.outcome
-    if write_handover(context.repo_dir, head_branch, patch, outcome.failed_tests, outcome.error or ""):
-        setattr(context, _HANDED_ON_PATCH_ATTR, True)
-        return
-    context.log(f"[Review Loop] The saved resolver edits at {patch} could not be handed to the next resolver pass.")
-
-
-def _forget_handed_on_patch(context: FlowContext) -> None:
-    if getattr(context, _HANDED_ON_PATCH_ATTR, False) is True:
-        setattr(context, _HANDED_ON_PATCH_ATTR, False)
-        _forget_saved_fix(context)
-
-
-def _take_back_handed_on_patch(context: FlowContext) -> None:
-    if getattr(context, _HANDED_ON_PATCH_ATTR, False) is True:
-        setattr(context, _HANDED_ON_PATCH_ATTR, False)
-        remove_handover(context.repo_dir)
-
-
 def _error_unless_widened(
     rt: _LoopRuntime, state: _ReviewLoopState, failed: _FailedPass, widen_touch_set: _WidenTouchSet
 ) -> str | None:
@@ -226,9 +203,25 @@ def _error_unless_widened(
         failure = widen_touch_set(rt, state, widening.request, widening.decision, widening.facts)
         if failure is None:
             _count_round_widening(rt.context, failed.iteration)
-            _hand_on_patch(rt.context, target.head_branch, failed)
+            _hand_on_patch(rt.context, target.head_branch, failed.patch_before, failed.outcome)
             for refusal in refusals:
                 rt.context.log(f"[Review Loop] {refusal}.")
             return None
         refusals = (*refusals, failure)
     return "; ".join((*refusals, error))
+
+
+def _advance_after_failed_carried_pass(
+    rt: _LoopRuntime, state: _ReviewLoopState, iteration: int, widen_touch_set: _WidenTouchSet
+) -> Callable[[ResolverOutcome], tuple[ReviewTarget | None, str]]:
+    patch_before = _saved_fix_record(rt.context)
+
+    def advance(outcome: ResolverOutcome) -> tuple[ReviewTarget | None, str]:
+        failed = _FailedPass(state.carried_rows, iteration, outcome, patch_before)
+        error = _error_unless_widened(rt, state, failed, widen_touch_set)
+        if error is None:
+            return state.resolved_target, ""
+        _take_back_handed_on_patch(rt.context)
+        return None, error
+
+    return advance

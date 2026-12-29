@@ -2,36 +2,46 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import executor_test_run
+from sandbox_executor.entrypoint import conflict_resolver_verify, executor_test_run, test_failure_classify
+from sandbox_executor.entrypoint.executor_targeted_run import TargetedSelectionInputs, measure_targeted_executor_tests
 from sandbox_executor.entrypoint.failed_test_names import failed_tests_of
 from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
 from sandbox_executor.entrypoint.test_failure_loop import measure_selection
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.entrypoint.test_failure_record import recorded_failures
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_in_process_group
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import FlowCheckpoint, load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
+from sandbox_executor.flow.conflict_resolver_role import _record_verdict_tests
 from sandbox_executor.flow.review import consolidated_verification, local_tests, streaming_dispatch
+from sandbox_executor.flow.review.background_test_measurement import BackgroundSuite, BackgroundTestMeasurement
 from sandbox_executor.flow.stages import child_parent_sync, codemod_executor
 from sandbox_executor.flow.stages.child_parent_sync import _sync_and_retest_child
 from sandbox_executor.flow.stages.children import _run_one_child
 from sandbox_executor.flow.test_evidence import _recorded_test_fields, _test_results_package
+from sandbox_executor.git import run_git
 from sandbox_executor.last_test_run import (
+    KIND_LOCAL,
     NO_TEST_NAME_FOUND,
-    FailedTests,
+    SuiteRun,
     bounded_failed_tests,
     forget_test_runs,
     last_failed_tests,
-    remember_failed_tests,
+    record_suite_run,
 )
+from sandbox_executor.resolver_result import read_container_resolver_result
 
 from tests.flow.decomposition_fakes import decomposed_flow
+from tests.flow.helpers import BudgetRoleAgents, _budget_context
 from tests.flow.stages import test_child_parent_sync as child_sync_tests
 from tests.flow.stages.test_children import _decomposed_context, _resume_execute_stage
 from tests.process_helpers import checked_git
@@ -41,6 +51,7 @@ ready = child_sync_tests.ready
 FAILED_ID = "tests/test_app.py::test_adds"
 ERRORED_ID = "tests/test_app.py::test_divides"
 HALT_LINE = f"halted: failed tests: {FAILED_ID}, {ERRORED_ID}"
+EXECUTION_BRANCH = "I-1-x/P-2-a-b/E-3-a-b/_"
 PASSING_OUTPUT = "tests/test_app.py ...\n3 passed in 0.4s\n"
 
 
@@ -157,9 +168,9 @@ def test_a_full_suite_consolidated_tree_verification_names_the_failed_tests(tmp_
     assert_names_logged_and_saved(record_halt(tmp_path, halt), FlowStage.REVIEW)
 
 
-def test_a_full_suite_verification_replaces_the_names_of_an_earlier_run(tmp_path, app_repo, test_process, monkeypatch):
-    test_process.outputs.append((1, pytest_output(STAGE_3_ID)))
-    codemod_executor._verification_measurement(str(app_repo), lambda *_: 0)
+def test_a_full_suite_verification_replaces_the_names_of_an_earlier_run(tmp_path, app_repo, monkeypatch):
+    monkeypatch.setattr(consolidated_verification, "_runner", full_suite_runner(pytest_output(STAGE_3_ID)))
+    assert consolidated_verification._verify_consolidated_tree(str(app_repo)).tests_passed is False
     monkeypatch.setattr(consolidated_verification, "_runner", full_suite_runner(PASSING_OUTPUT, returncode=0))
 
     assert consolidated_verification._verify_consolidated_tree(str(app_repo)).tests_passed is True
@@ -187,7 +198,7 @@ def test_the_full_suite_naming_matches_the_entrypoint_naming(output):
 
 def test_the_stage_4_local_tests_name_the_failed_tests(tmp_path, app_repo, test_process, monkeypatch):
     monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_: None)
-    context = FlowContext(repo_dir=str(app_repo), execution_branch="I-1-x/P-2-a-b/E-3-a-b/_")
+    context = FlowContext(repo_dir=str(app_repo), execution_branch=EXECUTION_BRANCH)
     stage_3 = {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"}
     context.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=stage_3)
 
@@ -474,7 +485,7 @@ def test_a_parent_halt_after_a_child_run_claims_no_names_of_the_child_tests(tmp_
     monkeypatch.setattr(f"{stages}._fetch_refspecs_error", lambda *_args: None)
 
     def run_child_with_failing_tests(_child: FlowContext, _from_stage: FlowStage | None) -> dict[str, StageResult]:
-        remember_failed_tests(FailedTests((FAILED_ID,), 0), tree=str(tmp_path / "child"))
+        record_suite_run(SuiteRun(KIND_LOCAL, "child commit", "child base", False, (FAILED_ID,)))
         return {}
 
     entry = {"index": 1, "slug": "child", "intent_branch": "I-1-parent--child/_"}
@@ -487,3 +498,218 @@ def test_a_parent_halt_after_a_child_run_claims_no_names_of_the_child_tests(tmp_
 
     assert "failed_tests" not in saved_payload(recorded, FlowStage.EXECUTE)
     assert not any("failed tests" in line for line in recorded["logs"])
+
+
+@pytest.fixture
+def real_review_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(local_tests, "run_git", run_git)
+
+
+@pytest.fixture
+def git_checkout(app_repo: Path, real_review_head: None) -> SimpleNamespace:
+    checked_git(app_repo, "checkout", "-q", "-b", EXECUTION_BRANCH)
+    (app_repo / "app.py").write_text("VALUE = 2\n")
+    checked_git(app_repo, "commit", "-q", "-am", "execute")
+
+    def run(args: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *args], cwd=app_repo, capture_output=True, text=True, check=check)
+
+    head = run(["rev-parse", "HEAD"], check=True).stdout.strip()
+    return SimpleNamespace(path=str(app_repo), head=head, run=run)
+
+
+@pytest.fixture
+def every_test_process(test_process: FakeTestProcess, monkeypatch: pytest.MonkeyPatch) -> FakeTestProcess:
+    monkeypatch.setattr(test_failure_classify, "run_in_process_group", test_process)
+    monkeypatch.setattr(test_failure_classify.BaseSnapshot.__init__, "__defaults__", (test_process,))
+    return test_process
+
+
+def test_a_failing_targeted_stage_3_run_names_its_tests_at_an_execute_halt_and_at_a_review_halt(
+    tmp_path, git_checkout, every_test_process
+):
+    every_test_process.outputs += [*[(1, FAILING_OUTPUT)] * 3, (0, PASSING_OUTPUT)]
+    inputs = TargetedSelectionInputs("## Touch Set\n\n- `tests/test_app.py`\n")
+    row = measure_targeted_executor_tests(git_checkout.path, git_checkout, "success", inputs=inputs)
+    payload = {"exit_code": 0, "head_sha": git_checkout.head, **_recorded_test_fields(row)}
+    executed = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="tests failed", payload=payload)
+
+    assert (row["test_mode"], row["test_failure_classification"]) == ("targeted", "introduced")
+    assert "tests/test_app.py" in every_test_process.commands[0]
+    assert_names_logged_and_saved(record_halt(tmp_path / "execute", executed), FlowStage.EXECUTE)
+
+    forget_test_runs()
+    context = FlowContext(
+        repo_dir=git_checkout.path, execution_branch=EXECUTION_BRANCH, targeted_review_tests=True, token_reduce=False
+    )
+    context.stage_results["execute"] = StageResult(FlowStage.EXECUTE, StageStatus.SUCCESS, payload=payload)
+    commands_before_review = len(every_test_process.commands)
+    ci_status = {"source": "local_tests"}
+
+    rate, failed = local_tests._ReviewTestGate(context, git_checkout.path).evidence(ci_status)
+
+    assert (rate, failed, ci_status["test_source"]) == (0.6, True, "stage_3")
+    assert len(every_test_process.commands) == commands_before_review
+    halt = StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN, error="tests failed")
+    assert_names_logged_and_saved(record_halt(tmp_path / "review", halt), FlowStage.REVIEW)
+
+
+def test_a_failing_impacted_precheck_names_the_failed_tests(tmp_path, app_repo, test_process):
+    measurement = executor_test_run.run_impacted_precheck(
+        str(app_repo), ["tests/test_app.py"], session=lambda *args: test_process(*args)
+    )
+
+    assert measurement is not None and measurement.mode == "targeted"
+    payload = {"exit_code": 0, **_recorded_test_fields(executor_test_run.measurement_fields(measurement))}
+    halt = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="tests failed", payload=payload)
+    recorded = record_halt(tmp_path, halt)
+    assert saved_payload(recorded, FlowStage.EXECUTE)["test_failed_names"]["names"] == [FAILED_ID, ERRORED_ID]
+    assert_names_logged_and_saved(recorded, FlowStage.EXECUTE)
+
+
+def test_a_background_run_taken_over_by_the_review_names_the_failed_tests(tmp_path, git_checkout, monkeypatch):
+    monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_: None)
+    measured = TestMeasurement(0.6, 3, 1, 1, 1, None, "", seconds=5.0)
+    failing = local_tests._MeasurementWithOutput(**vars(measured), full_output=FAILING_OUTPUT)
+    suite = BackgroundSuite(
+        lambda _checkout, **_kwargs: failing,
+        ShortSummaryRunner,
+        TestMeasurement,
+        60.0,
+        run_in_process_group,
+        recorded_failures,
+    )
+    background = BackgroundTestMeasurement(git_checkout.head, suite, git_checkout.path)
+    background.start()
+    review_tests = local_tests._ReviewLocalTests(git_checkout.path)
+    review_tests.background = background
+
+    try:
+        assert review_tests.measure().failed is True
+    finally:
+        background.close()
+    halt = StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN, error="tests failed")
+    assert_names_logged_and_saved(record_halt(tmp_path, halt), FlowStage.REVIEW)
+
+
+@pytest.mark.parametrize("targeted_paths", [None, ["tests/test_app.py"]])
+def test_a_failing_merge_resolution_names_the_failed_tests(tmp_path, git_checkout, monkeypatch, targeted_paths):
+    real_run = conflict_resolver_verify.run_cmd
+
+    def run_cmd(args: list[str], **kwargs: Any) -> Any:
+        if args[0] != "uv":
+            return real_run(args, **kwargs)
+        lints = args[-1] == "lint"
+        return subprocess.CompletedProcess(args, 0 if lints else 1, stdout="" if lints else FAILING_OUTPUT, stderr="")
+
+    monkeypatch.setattr(conflict_resolver_verify, "run_cmd", run_cmd)
+    monkeypatch.setattr(conflict_resolver_verify, "check_lockfile", lambda _repo: "")
+    monkeypatch.setattr(conflict_resolver_verify, "read_decision", lambda _path: None)
+    verdict = conflict_resolver_verify.verify_resolution(git_checkout.path, "decision.md", targeted_paths)
+    forget_test_runs()
+
+    _record_verdict_tests(json.loads(json.dumps(vars(verdict))), git_checkout.head)
+
+    assert verdict.verdict == "tests_failed"
+    halt = StageResult(stage=FlowStage.REVIEW, status=StageStatus.FAILED, error="merge conflict not resolved")
+    assert_names_logged_and_saved(record_halt(tmp_path, halt), FlowStage.REVIEW)
+
+
+def test_two_parallel_resolver_passes_with_nothing_applied_are_both_named(tmp_path, git_checkout):
+    both_started = threading.Barrier(2)
+
+    def failing_pass(failed_id: str) -> None:
+        reported = {"dispositions": [], "lint_passed": True, "tests_passed": False, "failed_tests": [failed_id]}
+        both_started.wait(timeout=10)
+        result = read_container_resolver_result(
+            {"resolver": True, "test_mode": "targeted", "test_seconds": 2.0, **reported}, 0, git_checkout.head
+        )
+        assert result.tests_passed is False and result.head_sha == git_checkout.head
+
+    with ThreadPoolExecutor(max_workers=2) as passes:
+        list(passes.map(failing_pass, (FAILED_ID, ERRORED_ID)))
+
+    halt = StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN, error="no fix was applied")
+    recorded = record_halt(tmp_path, halt)
+    saved = saved_payload(recorded, FlowStage.REVIEW)["failed_tests"]
+    assert (sorted(saved["names"]), saved["omitted"]) == (sorted((FAILED_ID, ERRORED_ID)), 0)
+    [halt_line] = [line for line in recorded["logs"] if "Stage 'review' halted: failed tests: " in line]
+    assert FAILED_ID in halt_line and ERRORED_ID in halt_line
+
+
+def test_a_later_halt_in_another_child_names_only_the_tests_of_that_child(flow_repos, tmp_path, test_process):
+    host, origin = flow_repos
+    ctx, agents = _decomposed_context(host, origin, tmp_path)
+    test_process.outputs.append((1, pytest_output(FIRST_HALT_ID)))
+
+    with decomposed_flow(origin, tmp_path) as _reviews, pytest.MonkeyPatch.context() as real_seam:
+        real_seam.setattr(child_parent_sync, "run_synced_head_tests", None)
+        first = PipelineEngine(ctx).run()["execute"]
+        halt_the_second_child_re_test_on(test_process, SECOND_HALT_ID)
+        second = _resume_execute_stage(host, agents)
+
+    assert first.payload["failed_tests"] == {"names": [FIRST_HALT_ID], "omitted": 0}
+    restored = load_checkpoint(get_default_checkpoint_path(str(host), "budget-test")).context
+    execute = restored.stage_results["execute"]
+    assert second.status == execute.status == StageStatus.FAILED
+    assert execute.payload["failed_tests"] == {"names": [SECOND_HALT_ID], "omitted": 0}
+    assert [entry.get("failed_tests") for entry in execute.payload["children_progress"]] == [
+        None,
+        {"names": [SECOND_HALT_ID], "omitted": 0},
+    ]
+    assert any(f"Stage 'execute' halted: failed tests: {SECOND_HALT_ID}" in line for line in restored.logs)
+
+
+def without_failed_names(value: Any) -> Any:
+    if isinstance(value, dict):
+        added = ("failed_tests", "test_failed_names", "failed_names")
+        return {key: without_failed_names(item) for key, item in value.items() if key not in added}
+    return [without_failed_names(item) for item in value] if isinstance(value, list) else value
+
+
+@pytest.mark.usefixtures("real_review_head")
+@pytest.mark.parametrize("resume_passes", [False, True])
+def test_a_resume_from_a_checkpoint_without_the_names_says_so_or_leaves_none(
+    flow_repos, tmp_path, test_process, monkeypatch, resume_passes
+):
+    host, origin = flow_repos
+    review_tree = tmp_path / "review-tree"
+
+    def review_on_the_test_evidence(context: FlowContext) -> StageResult:
+        if not review_tree.exists():
+            checked_git(tmp_path, "clone", "-q", "-b", context.execution_branch, str(origin), str(review_tree))
+        gate = local_tests._ReviewTestGate(context, str(review_tree))
+        if gate.evidence({"source": "local_tests"})[1]:
+            return StageResult(FlowStage.REVIEW, StageStatus.HALTED_FOR_HUMAN, error="tests failed")
+        return StageResult(FlowStage.REVIEW, StageStatus.SUCCESS)
+
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.run_review_stage", review_on_the_test_evidence)
+    agents = BudgetRoleAgents(tmp_path, origin, plans=[(2.0, "")])
+    agents.recorded_test_pass_rate = 0.5
+    PipelineEngine(_budget_context(host, agents, 99.0)).run()
+    checkpoint_path = Path(get_default_checkpoint_path(str(host), "budget-test"))
+    earlier = without_failed_names(json.loads(checkpoint_path.read_text()))
+    earlier["context"]["logs"] = []
+    checkpoint_path.write_text(json.dumps(earlier))
+    if resume_passes:
+        (review_tree / "fix.py").write_text("FIXED = True\n")
+        checked_git(review_tree, "add", "fix.py")
+        checked_git(review_tree, "commit", "-q", "-m", "fix")
+        test_process.outputs.append((0, PASSING_OUTPUT))
+
+    checkpoint = load_checkpoint(checkpoint_path)
+    checkpoint.context.dispatcher = agents
+    resumed = PipelineEngine(checkpoint.context, from_stage=FlowStage.REVIEW).run()["review"]
+
+    restored = load_checkpoint(checkpoint_path).context
+    saved = restored.stage_results["review"]
+    halt_lines = [line for line in restored.logs if "Stage 'review' halted: " in line]
+    if resume_passes:
+        assert resumed.status == saved.status == StageStatus.SUCCESS
+        assert "failed_tests" not in saved.payload and halt_lines == []
+        assert test_process.commands == [["uv", "run", "task", "test"]]
+    else:
+        assert resumed.status == saved.status == StageStatus.HALTED_FOR_HUMAN
+        assert saved.payload["failed_tests"] == {"names": [], "omitted": 0, "no_test_name_found": True}
+        assert len(halt_lines) == 1 and halt_lines[0].endswith(NO_TEST_NAME_FOUND)
+        assert test_process.commands == []

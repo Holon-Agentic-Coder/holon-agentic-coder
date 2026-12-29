@@ -14,6 +14,7 @@ from sandbox_executor.cli import build_parser
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment, reject_stray_amend_intent
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.stages.flow_start_record import _checkpoint_key, _write_flow_start_record
 from sandbox_executor.flow.stages.intent import IntentStage
 from sandbox_executor.orchestration.flow_exit import (
     LAUNCHING,
@@ -45,6 +46,7 @@ from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 from sandbox_executor.ref_names import root_intent_slug
+from tests.flow.test_flow_start_record import UNREADABLE_RECORDS
 from tests.orchestration.slot_rigs import SLOT_A
 from tests.process_helpers import checked_git
 
@@ -571,3 +573,62 @@ def test_the_launcher_finds_the_flow_branches_of_its_card_in_the_target_worktree
     assert (evidence.branches, evidence.checkpoint, evidence.found) == (flow_branches, None, True)
     fingerprint = launcher.hold_fingerprint(_ENTRY, {"body": "card body"})
     assert fingerprint != launcher.hold_fingerprint(_ENTRY, {"body": "amended body"})
+
+
+_CHECKPOINT_NAMING_RELEASE = {
+    "current_stage": "execute",
+    "intent_slug": "slot-1-c42",
+    "context": {"intent_data": {"slug": "slot-1-c42", "target_branch": "release"}},
+}
+_RECORDS_A_LAUNCH_CANNOT_TRUST = ("list instead of object", "group-readable file", "number as target branch")
+
+
+def _recorded_card_flow_start(tmp_path: Path, target_branch: str) -> Path:
+    key = _checkpoint_key(str(tmp_path / "flows" / "checkpoint-slot-1-c42.json"))
+    return Path(_write_flow_start_record(str(tmp_path), key, target_branch))
+
+
+def test_an_older_launch_copy_gets_the_target_branch_the_host_recorded_not_the_one_its_checkpoint_names(
+    tmp_path: Path,
+) -> None:
+    launcher = _halted_card_flow(tmp_path, _CHECKPOINT_NAMING_RELEASE, "checkpoint-slot-1-c42.json")
+    _recorded_card_flow_start(tmp_path, "staging")
+    launch_copy = _launch_copy_without_target_branch(tmp_path)
+
+    assert _resumed_argv(launcher)[2] == str(launch_copy)
+
+    assert json.loads(launch_copy.read_text(encoding="utf-8"))["target_branch"] == "staging"
+
+
+def test_a_launch_copy_that_names_its_target_branch_is_resumed_without_reading_the_record(tmp_path: Path) -> None:
+    launcher = _halted_card_flow(tmp_path, _CHECKPOINT_NAMING_RELEASE, "checkpoint-slot-1-c42.json")
+    record_file = _recorded_card_flow_start(tmp_path, "staging")
+    UNREADABLE_RECORDS["list instead of object"](record_file)
+    launch_copy = tmp_path / "state" / "launch-intents" / "slot-1-c42.json"
+    named_before = launch_copy.read_bytes()
+
+    assert _resumed_argv(launcher)[2] == str(launch_copy)
+
+    assert launch_copy.read_bytes() == named_before
+
+
+@pytest.mark.parametrize("damage", _RECORDS_A_LAUNCH_CANNOT_TRUST)
+def test_a_record_that_cannot_be_read_refuses_the_resume_and_leaves_the_launch_copy_unfilled(
+    tmp_path: Path, damage: str
+) -> None:
+    launcher = _halted_card_flow(tmp_path, _CHECKPOINT_NAMING_RELEASE, "checkpoint-slot-1-c42.json")
+    record_file = _recorded_card_flow_start(tmp_path, "release")
+    UNREADABLE_RECORDS[damage](record_file)
+    launch_copy = _launch_copy_without_target_branch(tmp_path)
+    unfilled = launch_copy.read_bytes()
+    spawn = _Spawn()
+    launcher._spawn = spawn
+
+    assert launcher.launch_card(_SLOT, _RESUME, {}) is None
+
+    assert spawn.calls == []
+    capture = newest_launch_capture(tmp_path / "state", "slot-1", "42")
+    assert capture is not None
+    refusal = capture.read_text(encoding="utf-8")
+    assert refusal.startswith(f"resume refused: the record of the flow start {record_file} cannot be read: ")
+    assert launch_copy.read_bytes() == unfilled

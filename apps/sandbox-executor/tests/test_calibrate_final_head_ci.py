@@ -40,14 +40,16 @@ GATE = "CI Timing Gate (Check <= 5 min)"
 
 
 def _status(checks: list[dict], source: str = "github_cli") -> dict:
+    passed = sum(c["bucket"] == "pass" for c in checks)
     failed = sum(c["bucket"] == "fail" for c in checks)
     pending = sum(c["bucket"] == "pending" for c in checks)
     return {
         "source": source,
         "total": len(checks),
+        "passed": passed,
         "failed": failed,
         "pending": pending,
-        "all_passed": bool(checks) and not failed and not pending,
+        "all_passed": bool(checks) and passed > 0 and not failed and not pending,
         "checks": checks,
     }
 

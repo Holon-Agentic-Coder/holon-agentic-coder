@@ -23,10 +23,22 @@ jobs:
 
     steps:
       - name: Checkout repository
+        id: first-checkout
+        # why: a fetch that hangs must leave time for a second one inside the time limit of the job
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           # why: full history is needed so git show can read both base and head blobs
+          fetch-depth: 0
+
+      - name: Checkout repository (second attempt)
+        if: steps.first-checkout.outcome != 'success'
+        timeout-minutes: 2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           fetch-depth: 0
 
       - name: Check self-doc AST behavior preservation

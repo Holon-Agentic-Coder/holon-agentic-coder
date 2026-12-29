@@ -64,6 +64,14 @@ def _timing_rerun_clause(record: Mapping[str, Any]) -> str:
     return " after one automatic rerun of the timing gate" if timing_rerun_note.get("attempted") else ""
 
 
+def _checkout_rerun_clause(record: Mapping[str, Any]) -> str:
+    checkout_rerun = record.get("checkout_rerun") or {}
+    if not checkout_rerun.get("attempted"):
+        return ""
+    times = f"{checkout_rerun['attempts']} automatic rerun(s)"
+    return f" after {times} of a job that GitHub cancelled at its time limit during checkout"
+
+
 def _moved_clause(moved: bool | None, carried: bool) -> str:
     if not moved:
         return "."
@@ -73,7 +81,7 @@ def _moved_clause(moved: bool | None, carried: bool) -> str:
 
 def _report(verdict: str, record: Mapping[str, Any], final_head: str | None, moved: bool | None, carried: bool) -> str:
     head = short_sha(final_head)
-    rerun = _timing_rerun_clause(record)
+    rerun = " and".join(filter(None, [_checkout_rerun_clause(record), _timing_rerun_clause(record)]))
     if verdict == RED:
         failed_details = record.get("failed_details") or [
             failure_detail(n, None) for n in record.get("failed_checks") or []
@@ -103,6 +111,7 @@ def reverify_final_head(
             else []
         ),
         "timing_rerun": record.get("timing_rerun"),
+        "checkout_rerun": record.get("checkout_rerun"),
         "approval_carried_over": bool(carried and head_moved),
         "report": _report(verdict, record, final_head, head_moved, carried),
     }

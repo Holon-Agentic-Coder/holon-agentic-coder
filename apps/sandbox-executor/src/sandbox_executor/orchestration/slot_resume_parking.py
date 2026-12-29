@@ -105,8 +105,27 @@ def _recorded_target_branch(checkpoint_data: Mapping[str, Any] | None, default_b
     return branch if isinstance(branch, str) and branch else default_branch
 
 
+class _FlowStartUnconfirmed(Exception):
+    pass
+
+
+def _target_branch_of_the_flow_start(
+    checkpoint: Path, checkpoint_data: Mapping[str, Any] | None, default_branch: str
+) -> str:
+    # why: the launch check imports this package and must load no flow module, so the record module loads at a resume
+    from sandbox_executor.flow.stages.flow_start_record import _FlowStartRecordError, _recorded_flow_start
+
+    try:
+        host_record = _recorded_flow_start(str(checkpoint), checkpoint_data)
+    except _FlowStartRecordError as unreadable_record:
+        raise _FlowStartUnconfirmed(str(unreadable_record)) from unreadable_record
+    if host_record is not None:
+        return host_record.target_branch
+    return _recorded_target_branch(checkpoint_data, default_branch)
+
+
 def launch_copy_with_target_branch(
-    launch_copy: Path, checkpoint_data: Mapping[str, Any] | None, default_branch: str
+    launch_copy: Path, checkpoint_data: Mapping[str, Any] | None, default_branch: str, checkpoint: Path
 ) -> str | None:
     launched_intent = read_checkpoint_data(launch_copy)
     if launched_intent is None:
@@ -114,7 +133,12 @@ def launch_copy_with_target_branch(
     if _TARGET_BRANCH_KEY in launched_intent:
         return None
     # why: the engine refuses a resume whose intent file lacks a field its checkpoint records
-    launched_intent[_TARGET_BRANCH_KEY] = _recorded_target_branch(checkpoint_data, default_branch)
+    try:
+        launched_intent[_TARGET_BRANCH_KEY] = _target_branch_of_the_flow_start(
+            checkpoint, checkpoint_data, default_branch
+        )
+    except _FlowStartUnconfirmed as unreadable_record:
+        return f"resume refused: {unreadable_record}"
     try:
         launch_copy.write_text(json.dumps(launched_intent, indent=2), encoding="utf-8")
     except OSError:

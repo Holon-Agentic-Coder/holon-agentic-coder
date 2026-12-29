@@ -145,6 +145,15 @@ def test_older_turn_records_without_argument_keys_remain_readable() -> None:
     }
     summary = summarise_flow_observability([legacy_row])
     assert summary["stages"]["review"]["turns"] == 1
+    assert summary["stages"]["review"]["tokens_by_model"] == {
+        "not_measured": {
+            "turns": 1,
+            "tokens_in": "not_measured",
+            "tokens_out": "not_measured",
+            "tokens_cached_read": "not_measured",
+            "tokens_cache_write": "not_measured",
+        }
+    }
     assert full_suite_refusal([TurnResult(0, tool_calls=tuple(legacy_row["tool_calls"]))]) is None
 
 

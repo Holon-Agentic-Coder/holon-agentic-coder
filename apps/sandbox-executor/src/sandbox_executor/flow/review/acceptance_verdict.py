@@ -89,6 +89,9 @@ _FOR_NAMED_TESTS = (
     r"(?:tests?|suites?|(?:test\s+)?files?)"
 )
 _PULL_REQUEST = r"(?:pr|pull\s+request)"
+_CI_PASSES_TOOL_RE = re.compile(
+    rf"\b(?P<ci_passes>ci\s+on\s+(?:the|this)\s+{_PULL_REQUEST}\s+pass(?:es)?)\s+(?={_TOOL_START})", re.IGNORECASE
+)
 _ON_JUDGED_HEAD = (
     rf"(?:(?:on|at|for)\s+(?:(?:the|this)\s+)?(?:(?:judged|final|latest|current|{_PULL_REQUEST})\s+)?"
     r"(?:head(?:\s+(?:commit|sha))*|commit)"
@@ -118,7 +121,8 @@ def _criterion_clauses(text: str) -> list[str]:
     # why: a removed quote leaves a space, so a path never joins the slash or the full stop that follows it
     unquoted = " ".join(_QUOTED_TOOL_RE.sub(r" \g<tool> ", single_spaced).split())
     introduced = _COLON_BEFORE_TOOL_RE.sub(" via ", _BRACKETED_TOOL_RE.sub(r" via \g<tool> ", unquoted))
-    return _CI_CLAUSE_SEPARATOR_RE.split(" ".join(introduced.split()))
+    with_tool_named = _CI_PASSES_TOOL_RE.sub(r"\g<ci_passes> via ", " ".join(introduced.split()))
+    return _CI_CLAUSE_SEPARATOR_RE.split(with_tool_named)
 
 
 def _names_ci_work(subject: str, *, shares_later_noun: bool) -> bool:

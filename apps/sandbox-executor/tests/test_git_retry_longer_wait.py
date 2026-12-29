@@ -276,7 +276,7 @@ def test_resolver_stopped_by_denied_object_preserves_edits_as_a_restorable_patch
     halt_error = str(exc_info.value)
 
     logs: list[str] = []
-    context: Any = SimpleNamespace(repo_dir=str(repo), log=logs.append)
+    context: Any = SimpleNamespace(repo_dir=str(repo), log=logs.append, review_state={})
     preserved = _preserve_partial_resolver_edits(context, 1, ResolverOutcome(error=halt_error))
 
     assert _git(repo, "status", "--porcelain").strip() == ""
@@ -286,6 +286,7 @@ def test_resolver_stopped_by_denied_object_preserves_edits_as_a_restorable_patch
     patch_files = list((repo / ".git" / "holon-resolver-partial").glob("iter-1-*.patch"))
     assert len(patch_files) == 1
     patch_path = str(patch_files[0])
+    assert context.review_state == {"saved_resolver_fix": patch_path}
 
     assert preserved.error is not None
     assert patch_path in preserved.error

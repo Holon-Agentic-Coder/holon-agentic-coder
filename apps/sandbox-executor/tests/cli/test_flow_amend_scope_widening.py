@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from sandbox_executor.cli import main
 from sandbox_executor.cli.commands import _flow_amend_record as amend_record
-from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, admission
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.child_progress import IN_PROGRESS, PROGRESS_KEY
 from sandbox_executor.flow.pipeline import PipelineEngine
@@ -44,8 +44,6 @@ _CHILD_EXEC = f"{_INTENT_PREFIX}/{_PLAN_ID}/{_CHILD_PLAN_ID}/E-1798371901-SUB-1/
 _LEDGER_DIR = "holon-knowledge/ledger"
 _RATCHET_GATE = "scripts/ratchet_gate.py"
 _ALL_REFS = ("for-each-ref", "--format=%(refname) %(objectname)")
-# why: the root conftest stubs check_admission for every test; these tests exercise real admission
-_REAL_CHECK_ADMISSION = admission.check_admission
 
 
 def _base_fields(**overrides: Any) -> dict[str, Any]:
@@ -153,7 +151,6 @@ def _seed_repo(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
 
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ScopeWideningEnv:
-    monkeypatch.setattr(admission, "check_admission", _REAL_CHECK_ADMISSION)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))

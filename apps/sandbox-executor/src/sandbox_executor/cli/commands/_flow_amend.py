@@ -305,7 +305,7 @@ def _record_and_save(
     if split is not None:
         row_fields[_SPLIT_AMENDMENT_KEY] = split.as_metadata()
     row = amendment_row(context.intent_branch, checkpoint_intent, row_fields, utc_now_z())
-    # why: the host widening and ledger row precede the checkpoint save, so a refusal leaves both unchanged.
+    # why: the host widening and the ledger row come first, so a refusal leaves the checkpoint as it was.
     _amend_widening.record_row_with_scope_widening(context, row, widening, record_amendment_row)
     context.intent_data = amended_intent
     if split is not None:

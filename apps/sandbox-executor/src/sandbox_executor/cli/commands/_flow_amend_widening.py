@@ -12,7 +12,6 @@ from typing import Any
 from sandbox_executor.cli.commands._flow_amend_record import SCOPE_ONLY_FIELDS, _listed_paths
 from sandbox_executor.excluded_paths import ExcludedEntry, excluded_entries, excluded_path_refusal
 from sandbox_executor.exit_errors import CliRefusal
-from sandbox_executor.flow import admission as _flow_admission
 from sandbox_executor.flow.admission import format_refusal
 from sandbox_executor.flow.admission_decision import AdmissionDecision, decide_admission
 from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_lock
@@ -50,7 +49,7 @@ class AmendmentWidening:
     withdrawn_paths: tuple[str, ...] = ()
 
 
-def _keeps_plan_branch(context: Any, changed_fields: Sequence[str], decision: tuple[Any, Any]) -> str | None:
+def _kept_plan_branch(context: Any, changed_fields: Sequence[str], decision: tuple[Any, Any]) -> str | None:
     split, in_place = decision
     if split is None and in_place is None and not SCOPE_ONLY_FIELDS.issuperset(changed_fields):
         return None
@@ -140,14 +139,6 @@ def _dry_run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
     return host_git(args, cwd)
 
 
-def _has_custom_admission_hook() -> bool:
-    hook = _flow_admission.check_admission
-    return (
-        getattr(hook, "__module__", None) != _flow_admission.__name__
-        or getattr(hook, "__name__", None) != "check_admission"
-    )
-
-
 def _admit_widened_scope(
     args: argparse.Namespace, context: Any, plan_branch: str, added_paths: Sequence[str]
 ) -> AdmissionDecision:
@@ -162,9 +153,6 @@ def _admit_widened_scope(
     # why: the current command's switches decide admission, never stale flags stored in the checkpoint
     admission_ctx.dry_run = bool(getattr(args, "dry_run", False))
     admission_ctx.allow_overlap = bool(getattr(args, "allow_overlap", False))
-    if _has_custom_admission_hook():
-        # why: honour callers that replace flow.admission.check_admission instead of shelling out to host git/gh
-        return _flow_admission.check_admission(admission_ctx)
     if admission_ctx.dry_run:
         return decide_admission(admission_ctx, None, _dry_run_git, None, own=widened)
     try:
@@ -184,7 +172,7 @@ def prepare_amendment_widening(
     changed_fields: Sequence[str],
     decision: tuple[Any, Any],
 ) -> AmendmentWidening:
-    plan_branch = _keeps_plan_branch(context, changed_fields, decision)
+    plan_branch = _kept_plan_branch(context, changed_fields, decision)
     if plan_branch is None:
         return AmendmentWidening()
     checkpoint_intent = context.intent_data if isinstance(context.intent_data, dict) else {}

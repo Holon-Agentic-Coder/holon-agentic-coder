@@ -144,6 +144,7 @@ RE_FUNCTIONS_TAKING_A_PATTERN = frozenset(
 )
 MODULES_WITH_A_LIMIT_WORDED_PATTERN = {
     "provider_limits.py": "the shared rule, the one place that recognises a provider limit message",
+    "provider_limit_mentions.py": "the part of the shared rule that tells a mention from a stated limit",
     "provider_reset_time.py": "ends a reset clause at the next limit or quota word and classifies no provider turn",
     "calibration_rows.py": "reads the limit stops that stored ledger rows recorded, older forms included",
     "quota_park.py": "reads back the cause the shared classification rendered and judges no provider output",

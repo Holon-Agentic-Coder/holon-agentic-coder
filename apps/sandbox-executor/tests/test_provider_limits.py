@@ -6,7 +6,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from sandbox_executor import model_tiers, provider_limits, provider_reset_time
+from sandbox_executor import model_tiers, provider_limit_mentions, provider_limits, provider_reset_time
 from sandbox_executor.calibration_rows import is_infrastructure_failure
 from sandbox_executor.provider_limits import (
     CLAUDE_MODEL_FAMILIES,
@@ -342,9 +342,11 @@ def test_the_classifier_imports_only_the_standard_library():
                 "re",
                 "dataclasses",
                 "datetime",
+                "sandbox_executor.provider_limit_mentions",
                 "sandbox_executor.provider_reset_time",
             },
         ),
+        (provider_limit_mentions, {"__future__", "re"}),
         (provider_reset_time, {"__future__", "re", "dataclasses", "datetime", "zoneinfo"}),
     ):
         tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))

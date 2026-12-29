@@ -201,6 +201,12 @@ def prepare_amendment_widening(
                 f"Error: amended scope widening refused for {', '.join(eligible)}: {format_refusal(admission)} "
                 "No amendment row was recorded, the checkpoint is unchanged and no stage ran."
             )
+        if admission.overridden:
+            logger.warning(
+                "Amended scope widening for %s admitted by --allow-overlap: %s",
+                ", ".join(eligible),
+                format_refusal(admission),
+            )
     return AmendmentWidening(plan_branch=plan_branch, added_paths=eligible, withdrawn_paths=withdrawn)
 
 

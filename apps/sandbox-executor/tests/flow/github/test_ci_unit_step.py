@@ -48,6 +48,7 @@ from tests.process_helpers import checked_git
 RUN_URL_HEAD = "https://github.com/org/repo/actions/runs/9001/job/1"
 RUN_URL_PREV = "https://github.com/org/repo/actions/runs/8001/job/2"
 ROUTES_FILE_NAME = "gh_routes.json"
+CHECK_READS_FILE_NAME = "gh_pr_checks_reads"
 TARGETED = (True, True)
 FULL_SUITE = (False, False)
 MIXED_MODES = [(True, False), (False, True)]
@@ -59,14 +60,20 @@ def _install_fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, routes: di
     bin_dir.mkdir(exist_ok=True)
     routes_file = tmp_path / ROUTES_FILE_NAME
     routes_file.write_text(json.dumps(routes), encoding="utf-8")
+    reads_file = tmp_path / CHECK_READS_FILE_NAME
     gh_script = bin_dir / "gh"
     gh_script.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, sys\n"
+        "import json, os, sys\n"
         f"routes = json.loads(open({str(routes_file)!r}, encoding='utf-8').read())\n"
+        f"reads_file = {str(reads_file)!r}\n"
         "argv = sys.argv[1:]\n"
         "if argv[:2] == ['pr', 'checks']:\n"
         "    resp = routes.get('pr_checks', {'code': 0, 'out': '[]'})\n"
+        "    if isinstance(resp, list):\n"
+        "        seen = int(open(reads_file).read()) if os.path.exists(reads_file) else 0\n"
+        "        open(reads_file, 'w').write(str(seen + 1))\n"
+        "        resp = resp[min(seen, len(resp) - 1)]\n"
         "elif argv[:1] == ['pr']:\n"
         "    resp = routes.get(f'pr_{argv[1]}', {'code': 1, 'out': ''})\n"
         "elif argv[:2] == ['run', 'view']:\n"
@@ -156,6 +163,7 @@ class _GateDoubles:
     test_gate: Any = field(default_factory=_EmptyLocalTestGate)
     registration_timeout: float = 0.0
     draft: bool = False
+    pending_budget: float = 0.0
 
 
 class _GateOutcomes(NamedTuple):
@@ -190,7 +198,7 @@ def _run_review_inspection(
         proxy_env={},
         github=adapter,
         test_gate=doubles.test_gate,
-        ci_policy=CiWaitPolicy(0, clock=doubles.clock, sleep=doubles.clock.sleep),
+        ci_policy=CiWaitPolicy(doubles.pending_budget, clock=doubles.clock, sleep=doubles.clock.sleep),
         probe_ci=lambda: probe_ci_checks(str(repo), "42", github=adapter),
         wait_registration=lambda *_a, **_k: None,
         pr_allowed=True,
@@ -212,7 +220,7 @@ def _run_final_head(
     doubles = doubles or _GateDoubles()
     seams = FinalHeadSeams(
         github=adapter,
-        policy=CiWaitPolicy(0, clock=doubles.clock, sleep=doubles.clock.sleep),
+        policy=CiWaitPolicy(doubles.pending_budget, clock=doubles.clock, sleep=doubles.clock.sleep),
         pushed_head=lambda: head_sha,
         pr_head=lambda: head_sha,
         registration_timeout=doubles.registration_timeout,
@@ -238,19 +246,21 @@ def _run_terminal_gate_ci(
     doubles = doubles or _GateDoubles()
     _answer_pull_request_view(repo, head_sha, draft=doubles.draft)
     rule = _unit_job_rule(context or _flow_context(repo, head_sha))
-    seams = replace(_faked_gate_seams(FakeGh(), doubles.clock, wait=0.0), adapter=adapter, unit_job_rule=rule)
-    return evaluate_terminal_gate(seams, EXECUTION_BRANCH, 42)
+    faked = _faked_gate_seams(FakeGh(), doubles.clock, wait=doubles.pending_budget)
+    return evaluate_terminal_gate(replace(faked, adapter=adapter, unit_job_rule=rule), EXECUTION_BRANCH, 42)
 
 
 def _run_three_gates(
     repo: Path, head_sha: str, context: FlowContext, doubles: _GateDoubles | None = None
 ) -> _GateOutcomes:
     adapter = GitHubAdapter(str(repo))
-    return _GateOutcomes(
-        _run_review_inspection(repo, head_sha, adapter, context, doubles),
-        _run_final_head(repo, head_sha, adapter, context, doubles),
-        _run_terminal_gate_ci(repo, head_sha, adapter, context, doubles),
-    )
+    check_reads = repo.parent / CHECK_READS_FILE_NAME
+    check_reads.unlink(missing_ok=True)
+    inspection = _run_review_inspection(repo, head_sha, adapter, context, doubles)
+    check_reads.unlink(missing_ok=True)
+    final_head = _run_final_head(repo, head_sha, adapter, context, doubles)
+    check_reads.unlink(missing_ok=True)
+    return _GateOutcomes(inspection, final_head, _run_terminal_gate_ci(repo, head_sha, adapter, context, doubles))
 
 
 def _assert_no_gate_goes_on(outcomes: _GateOutcomes) -> None:

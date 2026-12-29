@@ -1,14 +1,43 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.ci import CI_REGISTRATION_TIMEOUT_ENV_VAR
+from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
+from sandbox_executor.flow.github.ci_unit_step import (
+    _CHILD_WITHOUT_UNIT_JOB_NOTE,
+    _await_child_unit_job,
+    _targets_plan_branch,
+    _UnitJobRule,
+    _UnitJobWait,
+)
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import ci_inspection
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
 from sandbox_executor.review_accounting import accounting_of
 
+from tests.cli.test_flow_terminal_gate import FakeClock
+from tests.flow.github.test_ci_unit_step import (
+    LINT_PASSED,
+    _assert_every_gate_goes_on,
+    _assert_no_gate_goes_on,
+    _flow_context,
+    _GateDoubles,
+    _GateOutcomes,
+    _init_repo,
+    _install_fake_gh,
+    _jobs_payload,
+    _PassedLocalTestGate,
+    _run_review_inspection,
+    _run_three_gates,
+    _unit_check,
+)
 from tests.flow.helpers import unreduced_agent_context
 
 GREEN = {"all_passed": True, "passed": 1, "failed": 0, "pending": 0, "total": 1, "source": "github_cli"}
@@ -219,3 +248,224 @@ def test_head_without_unit_job_halts_when_local_selection_is_not_measured(tmp_pa
     assert result.tests_not_measured is True
     assert result.ci_status["all_passed"] is False
     assert result.ci_green is None
+
+
+@pytest.mark.parametrize(
+    ("target_branch", "is_plan_branch"),
+    [
+        ("I-1/P-2/_", True),
+        ("origin/I-1/P-2/_", True),
+        ("I-1/P-2/E-3/P-4/_", True),
+        ("main", False),
+        ("origin/main", False),
+        ("master", False),
+        ("develop", False),
+        ("release/1.2", False),
+        ("", False),
+        (None, False),
+        ("I-1/P-2/E-3/_", False),
+    ],
+)
+def test_only_a_plan_branch_counts_as_the_target_of_a_child_flow(target_branch, is_plan_branch):
+    assert _targets_plan_branch(target_branch) is is_plan_branch
+
+
+PARENT_INTENT = "I-1-parent"
+PLAN_BRANCH_OF_PARENT = "I-1-parent/P-2-plan/_"
+UNIT_JOB_WAIT_SECONDS = 30.0
+POLLS_OF_ONE_WAIT = [15.0, 15.0]
+TRAILERS_PASSED = {**LINT_PASSED, "name": "commit-trailers"}
+CHILD_INTENT = {"parent_intent_id": PARENT_INTENT, "target_branch": PLAN_BRANCH_OF_PARENT}
+CHILD_TWIN_INTO_MAIN = {**CHILD_INTENT, "target_branch": "main"}
+
+
+def _flow_of_intent(repo: Path, head_sha: str, intent: dict[str, Any]) -> FlowContext:
+    context = _flow_context(repo, head_sha)
+    context.intent_data = dict(intent)
+    return context
+
+
+def _serve_check_readings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, readings: list[list[dict[str, Any]]]
+) -> None:
+    monkeypatch.setenv(CI_REGISTRATION_TIMEOUT_ENV_VAR, str(UNIT_JOB_WAIT_SECONDS))
+    answers = [{"code": 0, "out": json.dumps(checks)} for checks in readings]
+    unit_step_passed = {"9001": {"code": 0, "out": _jobs_payload("success")}}
+    _install_fake_gh(tmp_path, monkeypatch, {"pr_checks": answers, "run_view": unit_step_passed})
+
+
+def _locally_tested_doubles(pending_budget: float = 0.0) -> _GateDoubles:
+    doubles = _GateDoubles(test_gate=_PassedLocalTestGate(), registration_timeout=UNIT_JOB_WAIT_SECONDS)
+    doubles.pending_budget = pending_budget
+    return doubles
+
+
+def _exemption_notes(context: FlowContext) -> int:
+    notes = [line for line in context.logs if line.endswith(_CHILD_WITHOUT_UNIT_JOB_NOTE)]
+    return len(notes)
+
+
+def _gate_verdicts(outcomes: _GateOutcomes) -> tuple[Any, ...]:
+    inspection, final_head, terminal = outcomes
+    return (
+        inspection.ci_green,
+        inspection.ci_finding,
+        inspection.tests_not_measured,
+        inspection.ci_status["all_passed"],
+        final_head["state"],
+        terminal.ready,
+        terminal.reason,
+    )
+
+
+def test_child_flow_into_a_plan_branch_without_unit_job_goes_on_and_logs_once_per_gate_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _serve_check_readings(tmp_path, monkeypatch, [[LINT_PASSED]])
+    context = _flow_of_intent(repo, head, CHILD_INTENT)
+    doubles = _locally_tested_doubles()
+
+    outcomes = _run_three_gates(repo, head, context, doubles)
+
+    _assert_every_gate_goes_on(outcomes)
+    assert _exemption_notes(context) == 3
+    assert "pull request of the parent into main" in _CHILD_WITHOUT_UNIT_JOB_NOTE
+    assert doubles.clock.slept == POLLS_OF_ONE_WAIT * 3
+
+
+@pytest.mark.parametrize(
+    "intent",
+    [
+        pytest.param({"parent_intent_id": PARENT_INTENT, "target_branch": "main"}, id="into-main"),
+        pytest.param({"parent_intent_id": PARENT_INTENT, "target_branch": "origin/main"}, id="into-origin-main"),
+        pytest.param({"parent_intent_id": PARENT_INTENT, "target_branch": "develop"}, id="into-develop"),
+        pytest.param({"parent_intent_id": PARENT_INTENT, "target_branch": "release/1.2"}, id="into-release-branch"),
+        pytest.param(
+            {"parent_intent_id": PARENT_INTENT, "target_branch": "I-1-parent/P-2-plan/E-3-run/_"},
+            id="into-execution-branch",
+        ),
+        pytest.param({"parent_intent_id": PARENT_INTENT}, id="without-target-branch"),
+        pytest.param({"target_branch": PLAN_BRANCH_OF_PARENT}, id="plan-branch-without-parent-intent"),
+        pytest.param({"parent_intent_id": "NONE", "target_branch": PLAN_BRANCH_OF_PARENT}, id="parent-intent-none"),
+    ],
+)
+def test_only_a_child_flow_into_a_plan_branch_is_exempt_from_the_missing_unit_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, intent: dict[str, Any]
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _serve_check_readings(tmp_path, monkeypatch, [[LINT_PASSED]])
+    context = _flow_of_intent(repo, head, intent)
+    doubles = _locally_tested_doubles()
+
+    outcomes = _run_three_gates(repo, head, context, doubles)
+
+    _assert_no_gate_goes_on(outcomes)
+    assert _exemption_notes(context) == 0
+    assert doubles.clock.slept == []
+
+
+@pytest.mark.parametrize(
+    "unit_check",
+    [
+        pytest.param(_unit_check("fail", "FAILURE"), id="unit-job-failed"),
+        pytest.param(_unit_check("skipping", "SKIPPED"), id="unit-job-skipped"),
+        pytest.param(_unit_check("cancel", "CANCELLED"), id="unit-job-cancelled"),
+        pytest.param(_unit_check("pending", "IN_PROGRESS"), id="unit-job-pending"),
+        pytest.param(_unit_check("pass", "SUCCESS", "unit (macos-latest)"), id="only-macos-unit-passed"),
+        pytest.param(_unit_check("pass", "SUCCESS", "Unit shard 2"), id="only-a-unit-shard-passed"),
+    ],
+)
+def test_child_flow_with_a_unit_job_present_is_judged_exactly_as_its_twin_into_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unit_check: dict[str, Any]
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _serve_check_readings(tmp_path, monkeypatch, [[LINT_PASSED, unit_check]])
+    child = _flow_of_intent(repo, head, CHILD_INTENT)
+    child_doubles = _locally_tested_doubles()
+
+    child_outcomes = _run_three_gates(repo, head, child, child_doubles)
+    twin_outcomes = _run_three_gates(
+        repo, head, _flow_of_intent(repo, head, CHILD_TWIN_INTO_MAIN), _locally_tested_doubles()
+    )
+
+    _assert_no_gate_goes_on(child_outcomes)
+    assert _gate_verdicts(child_outcomes) == _gate_verdicts(twin_outcomes)
+    assert _exemption_notes(child) == 0
+    assert child_doubles.clock.slept == []
+
+
+def test_unit_job_that_registers_during_the_wait_and_then_fails_is_green_in_no_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    unit_pending = [TRAILERS_PASSED, _unit_check("pending", "IN_PROGRESS")]
+    unit_failed = [TRAILERS_PASSED, _unit_check("fail", "FAILURE")]
+    _serve_check_readings(tmp_path, monkeypatch, [[TRAILERS_PASSED], unit_pending, unit_failed])
+    context = _flow_of_intent(repo, head, CHILD_INTENT)
+
+    outcomes = _run_three_gates(repo, head, context, _locally_tested_doubles(pending_budget=60.0))
+
+    _assert_no_gate_goes_on(outcomes)
+    assert outcomes.inspection.ci_green is False
+    assert outcomes.final_head["state"] == "failed"
+    assert _exemption_notes(context) == 0
+
+
+def test_unit_job_that_registers_only_at_the_last_read_of_the_wait_is_still_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    unit_failed = [TRAILERS_PASSED, _unit_check("fail", "FAILURE")]
+    _serve_check_readings(tmp_path, monkeypatch, [[TRAILERS_PASSED], [TRAILERS_PASSED], [TRAILERS_PASSED], unit_failed])
+    context = _flow_of_intent(repo, head, CHILD_INTENT)
+
+    outcomes = _run_three_gates(repo, head, context, _locally_tested_doubles())
+
+    _assert_no_gate_goes_on(outcomes)
+    assert _exemption_notes(context) == 0
+
+
+def test_child_flow_with_an_empty_or_unmeasured_local_selection_still_halts_the_review_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    _serve_check_readings(tmp_path, monkeypatch, [[LINT_PASSED]])
+    unmeasured = _GateDoubles(registration_timeout=UNIT_JOB_WAIT_SECONDS)
+
+    inspection = _run_review_inspection(
+        repo, head, GitHubAdapter(str(repo)), _flow_of_intent(repo, head, CHILD_INTENT), unmeasured
+    )
+
+    assert inspection.tests_not_measured is True
+    assert inspection.ci_status["all_passed"] is False
+    assert inspection.ci_green is None
+
+
+@pytest.mark.parametrize(
+    ("last_reading", "exempt", "notes"),
+    [
+        pytest.param([LINT_PASSED], True, [_CHILD_WITHOUT_UNIT_JOB_NOTE], id="still-no-unit-job"),
+        pytest.param([LINT_PASSED, _unit_check("pending", "QUEUED")], False, [], id="unit-job-registered"),
+        pytest.param(None, False, [], id="checks-cannot-be-read"),
+    ],
+)
+def test_a_wait_of_zero_seconds_reads_the_checks_once_more_and_never_sleeps(
+    last_reading: list[dict[str, Any]] | None, exempt: bool, notes: list[str]
+) -> None:
+    clock = FakeClock()
+    written: list[str] = []
+    reads: list[float] = []
+
+    def read_checks() -> dict[str, Any] | None:
+        reads.append(clock.now)
+        return summarise_ci_checks(last_reading) if last_reading is not None else None
+
+    rule = _UnitJobRule(required=True, child_of_plan_branch=True, log=written.append)
+    wait = _UnitJobWait(read_checks, clock, clock.sleep, timeout_seconds=0.0, poll_seconds=15.0)
+
+    _status, is_exempt = _await_child_unit_job(rule, summarise_ci_checks([LINT_PASSED]), wait)
+
+    assert (is_exempt, written) == (exempt, notes)
+    assert reads == [0.0]
+    assert clock.slept == []

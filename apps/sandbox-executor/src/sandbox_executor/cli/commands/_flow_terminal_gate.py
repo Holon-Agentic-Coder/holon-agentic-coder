@@ -14,9 +14,17 @@ from sandbox_executor.cli.commands._flow_terminal_gate_calibration import (
     stale_carried_report_cause,
 )
 from sandbox_executor.flow.calibrate_staleness import _AMENDED_AFTER_APPROVAL
+from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, GitHubAdapter, parse_gh_json
+from sandbox_executor.flow.github.ci import resolve_ci_registration_timeout
 from sandbox_executor.flow.github.ci_policy import _extract_failed_ci_check_names, summarise_ci_checks
-from sandbox_executor.flow.github.ci_unit_step import _UnitJobRule, _verify_unit_test_step
+from sandbox_executor.flow.github.ci_unit_step import (
+    _await_child_unit_job,
+    _unit_job_required_after_wait,
+    _UnitJobRule,
+    _UnitJobWait,
+    _verify_unit_test_step,
+)
 from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
 from sandbox_executor.plan_paths import CALIBRATION_REPORT_SUFFIX
 from sandbox_executor.redaction import redact_agent_secrets
@@ -116,7 +124,7 @@ def _await_settled_checks(seams: GateSeams, target: str, rollup: dict[str, Any])
     return rollup
 
 
-def _verdict_after_settled_checks(seams: GateSeams, observed: TerminalVerdict) -> TerminalVerdict:
+def _verdict_after_settled_checks(seams: GateSeams, observed: TerminalVerdict, exempt: bool) -> TerminalVerdict:
     rollup = observed.ci or {}
     if failed := _extract_failed_ci_check_names(rollup):
         return replace(observed, ready=False, reason="checks_failed", cause=f"CI check '{failed[0]}' failed")
@@ -124,8 +132,9 @@ def _verdict_after_settled_checks(seams: GateSeams, observed: TerminalVerdict) -
         waited = int(seams.pending_wait_seconds)
         cause = f"CI checks still pending after {waited} seconds (fail closed)"
         return replace(observed, ready=False, reason="checks_still_pending", cause=cause)
+    required = _unit_job_required_after_wait(seams.unit_job_rule, rollup, exempt)
     passed, unmeasured_reason = _verify_unit_test_step(
-        rollup, seams.adapter.repo_dir, observed.head_sha, seams.adapter, require_unit_job=seams.unit_job_rule.required
+        rollup, seams.adapter.repo_dir, observed.head_sha, seams.adapter, require_unit_job=required
     )
     if not passed or rollup.get("measured") is False or not rollup.get("all_passed"):
         cause = unmeasured_reason or str(rollup.get("unknown_reason") or "CI checks were not measured")
@@ -133,18 +142,27 @@ def _verdict_after_settled_checks(seams: GateSeams, observed: TerminalVerdict) -
     return observed
 
 
+def _unit_job_wait(seams: GateSeams, target: str) -> _UnitJobWait:
+    def fresh_rollup() -> dict[str, Any] | None:
+        raw = _fetch_raw_checks(seams.adapter, target)
+        return summarise_ci_checks(raw) if raw is not None else None
+
+    timeout = resolve_ci_registration_timeout()
+    return _UnitJobWait(fresh_rollup, seams.clock, seams.sleep, timeout, CI_REGISTRATION_POLL_SECONDS)
+
+
 def _settle_ci(seams: GateSeams, target: str, observed: TerminalVerdict) -> TerminalVerdict:
     raw = _fetch_raw_checks(seams.adapter, target)
     if raw is None:
         return replace(observed, ready=False, reason="checks_unreadable", cause=_NO_CHECKS_CAUSE)
-    rollup = summarise_ci_checks(raw)
+    rollup, exempt = _await_child_unit_job(seams.unit_job_rule, summarise_ci_checks(raw), _unit_job_wait(seams, target))
     observed = replace(observed, ci=rollup)
     if rollup["failed"] == 0 and rollup["pending"] > 0:
         settled = _await_settled_checks(seams, target, rollup)
         if settled is None:
             return replace(observed, ready=False, reason="checks_unreadable", cause=_NO_CHECKS_CAUSE)
         observed = replace(observed, ci=settled)
-    return _verdict_after_settled_checks(seams, observed)
+    return _verdict_after_settled_checks(seams, observed, exempt)
 
 
 def evaluate_terminal_gate(seams: GateSeams, execution_branch: str, review_pr_number: int | None) -> TerminalVerdict:

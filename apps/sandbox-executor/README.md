@@ -282,6 +282,21 @@ CI is available. A review with `--full-review-tests` never accepts a targeted St
 takes merge-request CI or runs the full suite itself. A resume keeps the mode recorded in the checkpoint (pre-change
 checkpoints without the fields stay in full mode) unless a switch overrides it.
 
+Unit step rule: when either stage runs targeted tests, the review inspection, the final head check and the terminal gate
+take a head as tested by CI only when the `Run unit tests` step of the `unit (ubuntu-latest)` job ran and passed on that
+head, or on an earlier head that differs from it only in ledger, plan, calibration or execution-notes paths. A head
+whose checks include no such job is not green in any of the three gates.
+
+One kind of flow is exempt from the refusal for a missing unit job: a child flow, which is a flow whose intent names a
+parent intent and whose target branch is a plan branch (`I-.../P-.../_`, nested plan branches included). When no check
+of such a head has a name that begins with `unit`, each gate waits for the CI registration timeout
+(`HOLON_CI_REGISTRATION_TIMEOUT`) and reads the checks once more. If there is still no unit job, the gate goes on and
+the flow log says that this child flow has no unit test evidence from CI and that the pull request of the parent into
+`main` must supply it. Every other target, such as `main`, `master`, `develop` or a release branch, gets no exemption,
+and the pull request of the parent into `main` is not exempt. A unit job that is present is always judged, also when it
+registers during the wait: pending, failed, skipped or cancelled is never green. An empty or not measured local test
+selection still halts a child flow.
+
 `--background-test-measurement` (off by default) moves the execute stage's full test suite off the critical path. Stage
 3 still runs its impacted-test pre-check, self-check and codemod path, but records its result as not yet measured
 (`test_measurement: "background_pending"`), never as passed. Before the first reviewers are dispatched, Stage 4 compares

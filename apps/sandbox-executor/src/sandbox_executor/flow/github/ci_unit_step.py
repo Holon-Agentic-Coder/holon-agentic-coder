@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,7 +16,10 @@ from sandbox_executor.flow.github.ci_head_checks import (
     parse_check_runs,
 )
 from sandbox_executor.flow.github.ci_policy import _is_passed, _is_skipped
+from sandbox_executor.flow.recut_guard import has_parent_intent
 from sandbox_executor.git import run_git
+from sandbox_executor.git_flow import normalise_base_branch
+from sandbox_executor.plan_paths import PLAN_SEGMENT, bare_branch
 
 _UNIT_JOB_NAME = "unit (ubuntu-latest)"
 _UNIT_STEP_NAME = "Run unit tests"
@@ -24,14 +27,90 @@ _MAX_BOOKKEEPING_ANCESTORS = 20
 _UNIT_STEP_UNMEASURED_KEY = "unit_step_unmeasured"
 
 
+_UNIT_JOB_NAME_PREFIX = "unit"
+_INTENT_SEGMENT_PREFIX = "I-"
+_CHILD_WITHOUT_UNIT_JOB_NOTE = (
+    "[CI] This child flow has no unit test evidence from CI: no unit job ran on its head. "
+    "The pull request of the parent into main must supply the unit test evidence."
+)
+
+
 @dataclass(frozen=True)
 class _UnitJobRule:
     required: bool = False
+    child_of_plan_branch: bool = False
+    log: Callable[[str], None] | None = None
+
+
+@dataclass(frozen=True)
+class _UnitJobWait:
+    probe: Callable[[], dict[str, Any] | None]
+    clock: Callable[[], float]
+    sleep: Callable[[float], None]
+    timeout_seconds: float
+    poll_seconds: float
+
+
+def _targets_plan_branch(target_branch: Any) -> bool:
+    segments = bare_branch(normalise_base_branch(str(target_branch or ""))).split("/")
+    if len(segments) < 2 or not segments[0].startswith(_INTENT_SEGMENT_PREFIX):
+        return False
+    return PLAN_SEGMENT.match(segments[-1]) is not None
 
 
 def _unit_job_rule(context: FlowContext) -> _UnitJobRule:
     targeted = context.targeted_execute_tests or context.targeted_review_tests
-    return _UnitJobRule(required=bool(targeted))
+    intent = context.intent_data
+    child = has_parent_intent(intent) and _targets_plan_branch(intent.get("target_branch"))
+    return _UnitJobRule(required=bool(targeted), child_of_plan_branch=child, log=context.log)
+
+
+def _lists_unit_check(ci_status: Mapping[str, Any]) -> bool:
+    checks = ci_status.get("checks") or []
+    names = (str(check.get("name") or "").strip().lower() for check in checks if isinstance(check, dict))
+    return any(name.startswith(_UNIT_JOB_NAME_PREFIX) for name in names)
+
+
+def _child_head_lacks_unit_job(rule: _UnitJobRule, ci_status: Mapping[str, Any]) -> bool:
+    if not (rule.required and rule.child_of_plan_branch) or ci_status.get("source") != "github_cli":
+        return False
+    checks = ci_status.get("checks")
+    return isinstance(checks, list) and bool(checks) and not _lists_unit_check(ci_status)
+
+
+def _unit_check_registered_within(wait: _UnitJobWait) -> dict[str, Any] | None:
+    deadline = wait.clock() + wait.timeout_seconds
+    while (remaining := deadline - wait.clock()) > 0:
+        wait.sleep(max(0.0, min(wait.poll_seconds, remaining)))
+        fresh = wait.probe()
+        if fresh is not None and _lists_unit_check(fresh):
+            return fresh
+    return None
+
+
+def _await_child_unit_job(
+    rule: _UnitJobRule, ci_status: dict[str, Any], wait: _UnitJobWait
+) -> tuple[dict[str, Any], bool]:
+    if not _child_head_lacks_unit_job(rule, ci_status):
+        return ci_status, False
+    registered = _unit_check_registered_within(wait)
+    if registered is not None:
+        return registered, False
+    fresh = wait.probe()
+    if fresh is None or fresh.get("source") != "github_cli":
+        return ci_status, False
+    if not _child_head_lacks_unit_job(rule, fresh):
+        return fresh, False
+    if rule.log is not None:
+        rule.log(_CHILD_WITHOUT_UNIT_JOB_NOTE)
+    return fresh, True
+
+
+def _unit_job_required_after_wait(rule: _UnitJobRule, ci_status: Mapping[str, Any], exempt: bool) -> bool:
+    if not rule.required:
+        return False
+    # why: a unit job that registers after the wait, while other checks settle, ends the exemption
+    return not exempt or _lists_unit_check(ci_status)
 
 
 def _unit_check_in(ci_status: Mapping[str, Any]) -> dict[str, Any] | None:

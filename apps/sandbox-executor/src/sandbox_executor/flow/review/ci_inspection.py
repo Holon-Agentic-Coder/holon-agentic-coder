@@ -8,7 +8,13 @@ from sandbox_executor.budgets import StageTimer
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci import _ci_green, resolve_ci_registration_timeout
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, parse_run_id
-from sandbox_executor.flow.github.ci_unit_step import _unit_job_rule, _verify_unit_test_step
+from sandbox_executor.flow.github.ci_unit_step import (
+    _await_child_unit_job,
+    _unit_job_required_after_wait,
+    _unit_job_rule,
+    _UnitJobWait,
+    _verify_unit_test_step,
+)
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, CiWaitResult, settle_pending_ci
 from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
@@ -157,10 +163,23 @@ def _fast_probe(inputs: CiInspectionInputs) -> CiInspection:
     )
 
 
-def _require_unit_job(ci_status: dict[str, Any], context: FlowContext, local_unmeasured: bool) -> bool:
+def _require_unit_job(ci_status: dict[str, Any], context: FlowContext, local_unmeasured: bool, exempt: bool) -> bool:
     # why: a full-suite flow whose pull request lists no check at all gets a CI finding, not an unmeasured head
     unmeasured_beside_checks = local_unmeasured and ci_status.get("total", 0) > 0
-    return unmeasured_beside_checks or _unit_job_rule(context).required
+    return unmeasured_beside_checks or _unit_job_required_after_wait(_unit_job_rule(context), ci_status, exempt)
+
+
+def _after_child_unit_job_wait(
+    inputs: CiInspectionInputs, context: FlowContext, ci_status: dict[str, Any]
+) -> tuple[dict[str, Any], bool]:
+    wait = _UnitJobWait(
+        probe=inputs.probe_ci,
+        clock=inputs.clock,
+        sleep=inputs.sleep,
+        timeout_seconds=resolve_ci_registration_timeout(inputs.ci_registration_timeout),
+        poll_seconds=inputs.ci_poll_interval,
+    )
+    return _await_child_unit_job(_unit_job_rule(context), ci_status, wait)
 
 
 def _post_review_gate(
@@ -170,7 +189,9 @@ def _post_review_gate(
     initial_status: dict[str, Any] | None = None,
     reset_ci_wait: bool = False,
 ) -> CiInspection:
-    ci_status, waited = _settled_ci_status(inputs, context, initial_status=initial_status, reset_ci_wait=reset_ci_wait)
+    ci_status, waited, exempt = _settled_ci_status(
+        inputs, context, initial_status=initial_status, reset_ci_wait=reset_ci_wait
+    )
     prior_wait = None if reset_ci_wait else inputs.ci_wait
     ci_wait = waited if waited and waited.exhausted else _kept_wait(prior_wait, ci_status)
     tests_failed, unmeasured, local_unmeasured = _probe_test_evidence(
@@ -182,7 +203,7 @@ def _post_review_gate(
         ci_status,
         head_sha,
         unmeasured_blocks=True,
-        require_unit_job=_require_unit_job(ci_status, context, local_unmeasured),
+        require_unit_job=_require_unit_job(ci_status, context, local_unmeasured, exempt),
     ):
         unmeasured = True
     ci_green, ci_finding = gate_ci_flags(ci_status, tests_failed)
@@ -195,15 +216,16 @@ def _settled_ci_status(
     *,
     initial_status: dict[str, Any] | None = None,
     reset_ci_wait: bool = False,
-) -> tuple[dict[str, Any], CiWaitResult | None]:
+) -> tuple[dict[str, Any], CiWaitResult | None, bool]:
     if inputs.defer_ci_settle:
         # why: the host settles CI once after the --skip-post container returns, so the container must not wait too
-        return (initial_status if initial_status is not None else inputs.probe_ci()), None
+        return (initial_status if initial_status is not None else inputs.probe_ci()), None, False
     if initial_status is None:
         _await_ci_registration(inputs, context)
         ci_status = inputs.probe_ci()
     else:
         ci_status = initial_status
+    ci_status, exempt = _after_child_unit_job_wait(inputs, context, ci_status)
     spent = False if reset_ci_wait else bool(inputs.ci_wait)
     ci_status, waited = settle_pending_ci(context, inputs.probe_ci, ci_status, inputs.ci_policy, spent)
     if waited is not None:
@@ -211,7 +233,7 @@ def _settled_ci_status(
     if inputs.iteration_timer is not None:
         # why: the CI wait has its own budget, so it is not charged to the iteration
         inputs.iteration_timer.credit(waited.waited_seconds if waited else 0.0)
-    return ci_status, waited
+    return ci_status, waited, exempt
 
 
 def _prior_ci_wait_seconds(context: FlowContext) -> float:
@@ -274,20 +296,19 @@ def _await_ci_registration(inputs: CiInspectionInputs, context: FlowContext) -> 
 
 
 def _fallback_probe(inputs: CiInspectionInputs, context: FlowContext) -> CiInspection:
-    ci_status = inputs.probe_ci()
+    ci_status, exempt = inputs.probe_ci(), False
+    blocked = inputs.infra_failed or inputs.missing_ref
+    if not (blocked or inputs.effective_dry_run or inputs.defer_ci_settle):
+        ci_status, exempt = _after_child_unit_job_wait(inputs, context, ci_status)
     tests_failed, unmeasured, local_unmeasured = _probe_test_evidence(
-        inputs,
-        ci_status,
-        dry_run=inputs.effective_dry_run,
-        blocked=inputs.infra_failed or inputs.missing_ref,
-        unmeasured_blocks=True,
+        inputs, ci_status, dry_run=inputs.effective_dry_run, blocked=blocked, unmeasured_blocks=True
     )
-    if not (inputs.infra_failed or inputs.missing_ref) and _apply_unit_step_gate(
+    if not blocked and _apply_unit_step_gate(
         inputs,
         ci_status,
         None,
         unmeasured_blocks=True,
-        require_unit_job=_require_unit_job(ci_status, context, local_unmeasured),
+        require_unit_job=_require_unit_job(ci_status, context, local_unmeasured, exempt),
     ):
         unmeasured = True
     ci_finding = not ci_status.get("all_passed", False) or tests_failed

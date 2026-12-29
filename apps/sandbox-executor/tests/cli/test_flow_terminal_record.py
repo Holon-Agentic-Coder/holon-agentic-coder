@@ -145,11 +145,11 @@ def _evidence(repo: Path, head_sha: str, verdict: CriterionVerdict, ci_green: bo
 @pytest.mark.parametrize(
     ("verdict", "met", "reason"),
     [
-        (CriterionVerdict(RUN_THE_CHECK, MET, "ran it"), False, EMPTY_EVIDENCE_REASON),
+        (CriterionVerdict(RUN_THE_CHECK, MET, "ran it", (CHECK_SCRIPT,)), False, f"open for a person: {CHECK_SCRIPT}"),
         (
-            CriterionVerdict(RUN_THE_CHECK, MET, "ran it", run_only_paths=("scripts/absent.sh",)),
+            CriterionVerdict(RUN_THE_CHECK, MET, "ran it", (CHECK_SCRIPT,), run_only_paths=("scripts/absent.sh",)),
             False,
-            EMPTY_EVIDENCE_REASON,
+            f"open for a person: {CHECK_SCRIPT}",
         ),
         (
             CriterionVerdict(RUN_THE_CHECK, MET, "ran it", (CHECK_SCRIPT,), run_only_paths=(CHECK_SCRIPT,)),
@@ -229,11 +229,11 @@ def test_a_directory_is_lifted_as_a_run_only_path_but_is_no_evidence(
 def test_a_run_only_path_with_a_parent_segment_is_never_lifted(repository: tuple[Path, dict[str, str]]) -> None:
     repo, commits = repository
     criterion = "Run `scripts/../scripts/check.sh` before the release"
-    verdict = CriterionVerdict(criterion, MET, "ran it", run_only_paths=("scripts/../scripts/check.sh",))
+    verdict = CriterionVerdict(criterion, MET, "ran it", (CHECK_SCRIPT,), ("scripts/../scripts/check.sh",))
 
     met, reason = criterion_verdict(criterion, False, _evidence(repo, commits["base"], verdict))
 
-    assert (met, reason) == (False, EMPTY_EVIDENCE_REASON)
+    assert met is False and reason.startswith("open for a person: ")
 
 
 def test_a_changed_test_file_with_green_ci_and_no_recorded_verdict_is_not_met() -> None:

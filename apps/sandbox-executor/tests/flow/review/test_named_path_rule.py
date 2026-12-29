@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.acceptance_contract import MET, CriterionVerdict, normalised_criterion
 from sandbox_executor.flow.review.acceptance_gate_rules import (
+    NO_RECORD_REASON,
     RECORDED_MET_REASON,
     PullRequestEvidence,
     criterion_verdict,
@@ -128,6 +129,16 @@ def test_a_listed_name_that_fits_no_tracked_file_still_holds_the_criterion_back(
     met, reason = _judged(repo_dir, head, _met(name, name))
 
     assert met is False and reason.startswith("open for a person: ")
+
+
+def test_a_criterion_nobody_judged_still_names_the_file_missing_from_the_diff() -> None:
+    unjudged = PullRequestEvidence(changed_paths=(CHANGED,), ci_green=True)
+
+    assert criterion_verdict("Update `src/absent.py`", False, unjudged) == (
+        False,
+        "named file not in the diff: src/absent.py",
+    )
+    assert criterion_verdict(f"Update `{CHANGED}`", False, unjudged) == (False, NO_RECORD_REASON)
 
 
 @pytest.mark.parametrize("run_only", [(), (TURNS,)], ids=["named", "named_and_run_only"])

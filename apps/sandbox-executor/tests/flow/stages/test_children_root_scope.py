@@ -9,6 +9,9 @@ from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
 from sandbox_executor.flow.stages.children import _build_child_intent, _child_context
+from sandbox_executor.flow.stages.flow_start_record import _checkpoint_key, _write_flow_start_record
+
+from tests.flow.test_flow_start_record import UNREADABLE_RECORDS
 
 CHILD = "I-1-parent/P-2-a-m/P-3-a-m"
 CHILD_ENTRY = {"index": 1, "slug": "child", "intent_branch": f"{CHILD}/_"}
@@ -161,3 +164,64 @@ def test_a_checkpoint_saved_before_the_amendment_keys_resumes_unchanged(tmp_path
 
     assert child.replan_attempts == 0
     assert "scope_expansion" not in child.intent_data
+
+
+ANOTHER_PLAN_BRANCH = "I-1-parent/P-9-a-m/_"
+RECORDS_A_PART_CANNOT_TRUST = ("list instead of object", "group-readable file", "number as target branch")
+
+
+def _recorded_part_start(tmp_path: Path, target_branch: str) -> Path:
+    key = _checkpoint_key(get_default_checkpoint_path(str(tmp_path), CHILD))
+    return Path(_write_flow_start_record(str(tmp_path), key, target_branch))
+
+
+def _part_resumed_by_its_parent(tmp_path: Path, plan_branch: str) -> tuple[FlowContext, Any, str | None]:
+    parent = FlowContext(token_reduce=False, target_worktree=str(tmp_path), intent_data={"slug": "parent"})
+    part_intent = _build_child_intent(parent, {**CHILD_PAYLOAD, "plan_branch": plan_branch}, CHILD_ENTRY)
+    part = _child_context(parent, part_intent)
+    from_stage, error = _load_child_checkpoint(parent, part, CHILD_ENTRY)
+    return part, from_stage, error
+
+
+@pytest.mark.parametrize("amended", [True, False])
+def test_a_part_whose_record_names_the_plan_branch_of_its_parent_resumes(tmp_path: Path, amended: bool) -> None:
+    _recorded_part_start(tmp_path, CHILD_PAYLOAD["plan_branch"])
+
+    part = _resumed_child(tmp_path, replan_attempts=1, scope_expansion=None, amended=amended)
+
+    assert part.intent_data["target_branch"] == CHILD_PAYLOAD["plan_branch"]
+    assert part.stage_results[FlowStage.PLAN.value].status == StageStatus.SUCCESS
+    assert part.plan_branch == f"{CHILD}/_"
+
+
+@pytest.mark.parametrize("checkpoint_saved", [True, False])
+def test_a_parent_that_hands_a_part_another_plan_branch_than_its_record_stops(
+    tmp_path: Path, checkpoint_saved: bool
+) -> None:
+    record_file = _recorded_part_start(tmp_path, CHILD_PAYLOAD["plan_branch"])
+    if checkpoint_saved:
+        _saved_child_checkpoint(tmp_path, replan_attempts=1, scope_expansion=None)
+
+    part, from_stage, error = _part_resumed_by_its_parent(tmp_path, ANOTHER_PLAN_BRANCH)
+
+    assert from_stage is None
+    assert error == (
+        f"could not be resumed: the plan branch '{ANOTHER_PLAN_BRANCH}' that the parent hands to the part as its "
+        f"target branch differs from the target branch '{CHILD_PAYLOAD['plan_branch']}' the host recorded at the "
+        f"flow start of the part in {record_file}"
+    )
+    assert (part.stage_results, part.intent_branch, part.plan_branch) == ({}, None, None)
+
+
+@pytest.mark.parametrize("damage", RECORDS_A_PART_CANNOT_TRUST)
+def test_a_part_whose_record_cannot_be_read_stops_and_names_the_record_file(tmp_path: Path, damage: str) -> None:
+    record_file = _recorded_part_start(tmp_path, CHILD_PAYLOAD["plan_branch"])
+    _saved_child_checkpoint(tmp_path, replan_attempts=1, scope_expansion=None)
+    UNREADABLE_RECORDS[damage](record_file)
+
+    part, from_stage, error = _part_resumed_by_its_parent(tmp_path, CHILD_PAYLOAD["plan_branch"])
+
+    assert from_stage is None
+    assert error is not None
+    assert error.startswith(f"could not be resumed: the record of the flow start {record_file} cannot be read: ")
+    assert (part.stage_results, part.intent_branch, part.plan_branch) == ({}, None, None)

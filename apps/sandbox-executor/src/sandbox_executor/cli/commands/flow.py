@@ -24,6 +24,7 @@ from sandbox_executor.cli.commands._flow_report import _report_flow_summary
 from sandbox_executor.cli.commands._flow_report import _report_review_outcome as _report_review_outcome
 from sandbox_executor.cli.commands._flow_resume_guard import PrMergeStopped, pr_watch_scope
 from sandbox_executor.cli.commands._flow_runner_image import refresh_stale_runner_image
+from sandbox_executor.cli.commands._flow_target_guard import refuse_changed_target_branch
 from sandbox_executor.cli.commands._flow_targeted_options import add_targeted_test_options
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_worktree import (
@@ -319,6 +320,7 @@ def run(args: argparse.Namespace) -> int | None:
         if not (_validate_flow_args(args) and _authorise_gated_options(args)):
             return None
 
+        refuse_changed_target_branch(args)
         context, intent_data, flow_agent, flow_model = _resolve_checkpoint_and_intent(args)
         resumed = context is not None
         refuse_uncovered_issue(args, context)

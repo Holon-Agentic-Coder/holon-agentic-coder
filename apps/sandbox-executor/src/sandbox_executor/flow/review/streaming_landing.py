@@ -274,8 +274,9 @@ class _CombinedTreeVerifier:
 
     def __call__(self, worktree: str, extra_ids: tuple[str, ...]) -> _ConsolidatedTreeVerdict:
         changed = sorted(local_tests.changed_paths_since_merge_base(worktree, self.target_branch) or ())
+        select = local_tests.select_targeted_tests
         return _measure_lint_and_targeted(
-            lambda tree: _measured_fix(local_tests.run_measurement, tree, changed, self.named),
+            lambda tree: _measured_fix(local_tests.run_measurement, select, tree, changed, self.named),
             worktree,
             extra_ids=extra_ids,
         )

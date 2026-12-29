@@ -75,13 +75,18 @@ def _review_test_request(
 
 
 def _measured_fix(
-    measure: Callable[..., TestMeasurement], tree: str, changed: list[str], named: list[str]
+    measure: Callable[..., TestMeasurement], select: _SelectTests, tree: str, changed: list[str], named: list[str]
 ) -> TestMeasurement:
-    measurement = measure(tree, targeted=(changed, named))
+    fix = sorted({*(_committed_fix_files(tree) or ()), *named})
+    union = sorted({*changed, *fix})
+    # why: a branch over the impacted-test limit narrows the plain pair to a named test file, and branch paths that
+    # why: cannot be read leave the fix out of it; a pass of such a run says nothing about the tests of the fix.
+    leaves_fix_out = list(select(tree, changed, named)) != list(select(tree, union, []))
+    measurement = measure(tree, targeted=(union, []) if leaves_fix_out else (changed, named))
     if measurement.rate is not None or measurement.exit_code != 0:
         return measurement
     # why: a branch over the impacted-test limit selects nothing, although the files of the fix alone may select tests.
-    return measure(tree, targeted=(sorted({*(_committed_fix_files(tree) or ()), *named}), []))
+    return measure(tree, targeted=(fix, []))
 
 
 def _gate_test_request(

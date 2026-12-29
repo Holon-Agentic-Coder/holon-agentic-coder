@@ -77,9 +77,10 @@ def _single_patch_verifier(context: FlowContext, issues: Sequence[Any]) -> _Sing
         issue = by_key.get(key)
         named = sorted({row.path for row in (issue.findings if issue else ()) if row.path})
         changed = sorted(local_tests.changed_paths_since_merge_base(worktree, target_branch) or ())
+        select = local_tests.select_targeted_tests
         # why: single-patch fallback always runs lint and targeted affected tests, never the complete suite.
         return _measure_lint_and_targeted(
-            lambda tree: _measured_fix(local_tests.run_measurement, tree, changed, named),
+            lambda tree: _measured_fix(local_tests.run_measurement, select, tree, changed, named),
             worktree,
         )
 
@@ -96,7 +97,7 @@ def _base_tree_baseline(
     if ctx.combined_verify is None:
         return _BaseBaseline(snapshot=base_snapshot, fixed_files=fixed_files), None
     _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
-    # why: a round over the test file cap keeps only its named tests, while each single try selects its own again.
+    # why: a round whose fixes together are over the test file cap selects nothing, while each single try may select.
     files = {*fixed_files, *_single_try_files(ctx.worktree, applied_patches, ctx.combined_verify)}
     if files:
         outside = sorted(tid for tid in round_failed_ids if tid.split("::", 1)[0] not in files)

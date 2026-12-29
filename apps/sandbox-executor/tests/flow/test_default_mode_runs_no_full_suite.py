@@ -7,13 +7,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
+from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.ci_unit_step import _UNIT_JOB_NAME, _UNIT_STEP_NAME
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
-from sandbox_executor.flow.review import local_tests, targeted_local_tests
+from sandbox_executor.flow.review import local_tests, loop_runtime, targeted_local_tests
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 
 HEAD = "targeted-head"
 CHANGED = frozenset({"src/pkg/app.py"})
@@ -229,3 +230,57 @@ def test_explicit_full_review_mode_routes_to_full_suite_seam(tmp_path: Path, mon
     assert result.ci_status["all_passed"] is True
     assert measure.calls == [((str(tmp_path),), {})]
     assert reader.calls == []
+
+
+@pytest.mark.parametrize(
+    ("ci_status", "fields"),
+    [
+        ({"test_mode": "targeted", "test_seconds": 4.5}, {"test_mode": "targeted", "test_seconds": 4.5}),
+        ({"test_mode": "targeted"}, {"test_mode": "targeted", "test_seconds": 0.0}),
+        ({"test_mode": "targeted", "test_seconds": True}, {"test_mode": "targeted", "test_seconds": 0.0}),
+        ({"test_mode": "targeted", "test_seconds": -1.0}, {"test_mode": "targeted", "test_seconds": 0.0}),
+        ({"test_mode": "full", "test_seconds": 4.5}, {"test_mode": "full", "test_seconds": 4.5}),
+        ({"test_mode": "full", "test_seconds": 0.0}, {}),
+        ({"test_mode": "full"}, {}),
+        ({"test_mode": "TARGETED", "test_seconds": 4.5}, {}),
+        ({"test_mode": ["targeted"]}, {}),
+        ({}, {}),
+    ],
+)
+def test_iteration_row_carries_a_targeted_run_always_and_a_full_run_only_when_it_cost_seconds(ci_status, fields):
+    state = _ReviewLoopState(first_label=1, last_label=2, budget=2, iteration=1)
+    historical = loop_runtime._build_iteration_action_record(state, "feat/a", "", "ACT-REV-1", "REV-1")
+    state.last_ci_status = ci_status
+
+    record = loop_runtime._build_iteration_action_record(state, "feat/a", "", "ACT-REV-1", "REV-1")
+
+    assert targeted_local_tests._iteration_test_run(ci_status) == fields
+    assert {key: record[key] for key in fields} == fields
+    position = list(historical).index("review_convergence") + 1
+    assert list(record) == [*list(historical)[:position], *fields, *list(historical)[position:]]
+
+
+@pytest.mark.parametrize(
+    ("test_run", "kept", "logged"),
+    [
+        ({"test_mode": "targeted", "test_seconds": 3.26}, True, None),
+        ({"test_mode": "targeted", "test_seconds": 0.0}, True, None),
+        ({"test_mode": "targeted"}, True, None),
+        ({"test_mode": "targeted", "test_seconds": "3.26"}, True, None),
+        (
+            {"test_mode": "targeted", "test_seconds": 0.0, "test_run_error": NO_TARGETED_TESTS_REASON},
+            False,
+            f"iteration 4 tests not measured: {NO_TARGETED_TESTS_REASON}.",
+        ),
+        ({"test_mode": "full", "test_seconds": 90.0, "test_run_error": "ignored for a full run"}, True, None),
+        ({"test_mode": "everything", "test_run_error": "not an allowed mode"}, True, None),
+        ({}, True, None),
+    ],
+)
+def test_host_drops_the_resolver_test_summary_only_for_an_unmeasured_targeted_run(test_run, kept, logged):
+    context = FlowContext()
+
+    summary = targeted_local_tests._resolver_test_summary(context, 4, test_run, "12 passed")
+
+    assert summary == ("12 passed" if kept else None)
+    assert [line.split("Resolver ", 1)[1] for line in context.logs] == ([logged] if logged else [])

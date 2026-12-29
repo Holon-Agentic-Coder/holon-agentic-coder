@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from sandbox_executor.last_test_run import KIND_RESOLVER_PRE_PUSH, SuiteRun, record_suite_run
 from sandbox_executor.redaction import redact_agent_secrets
 
 # why: the host's input payload never carries this key, so its absence means the resolver wrote no result.
@@ -87,6 +88,17 @@ def rejected_attempt_fields(data: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _record_resolver_tests(result: ContainerResolverResult, base_sha: str) -> None:
+    reported = result.test_run
+    # why: the container always reports the mode and reports the seconds only for a run that started.
+    started = "test_mode" not in reported or reported.get("test_seconds") is not None
+    failed = bool(result.failed_tests) or (started and result.lint_passed and not result.tests_passed)
+    measured_in_full = reported.get("test_mode") == "full" and not reported.get("test_run_error")
+    if failed or (started and measured_in_full and result.tests_passed):
+        # why: the full mode also covers a run of the impacted tests alone, so its pass clears no earlier name.
+        record_suite_run(SuiteRun(KIND_RESOLVER_PRE_PUSH, result.head_sha, base_sha, not failed, result.failed_tests))
+
+
 # why: a non-zero exit or a missing resolver marker is always a failed pass, never a pass with no changes.
 def read_container_resolver_result(
     data: Mapping[str, Any],
@@ -107,7 +119,7 @@ def read_container_resolver_result(
             tests_passed=False,
             error=error,
         )
-    return ContainerResolverResult(
+    result = ContainerResolverResult(
         raw_dispositions=data.get("dispositions"),
         head_sha=str(data.get("head_sha") or fallback_head_sha or "").strip(),
         lint_passed=bool(data.get("lint_passed", True)),
@@ -116,3 +128,5 @@ def read_container_resolver_result(
         **rejected_attempt_fields(data),
         test_run={key: data[key] for key in RESOLVER_TEST_RUN_KEYS if key in data},
     )
+    _record_resolver_tests(result, fallback_head_sha)
+    return result

@@ -1,4 +1,5 @@
 import argparse
+import os
 import subprocess
 from collections.abc import Iterator
 from functools import partial
@@ -19,14 +20,24 @@ from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailure
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
 from sandbox_executor.entrypoint.test_measurement import measure_from_result
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
-from sandbox_executor.resolver_result import TEST_RUNS_KEY
+from sandbox_executor.last_test_run import (
+    KIND_RESOLVER_PRE_PUSH,
+    FailedTests,
+    forget_test_runs,
+    last_failed_tests,
+    ran_tests,
+    suite_run_kind,
+)
+from sandbox_executor.resolver_result import PREPARATION_FAILED, TEST_RUNS_KEY, read_container_resolver_result
 
 
 @pytest.fixture(autouse=True)
 def _no_leaked_pre_push_runs() -> Iterator[None]:
     RESOLVER_PRE_PUSH_RUNS.clear()
+    forget_test_runs()
     yield
     RESOLVER_PRE_PUSH_RUNS.clear()
+    forget_test_runs()
 
 
 ALPHA = "tests/test_a.py::test_alpha"
@@ -348,3 +359,78 @@ def test_the_primary_pre_push_seconds_leave_the_reruns_out(tmp_path: Path, monke
 
     assert tests.seconds is not None and tests.seconds < 40.0
     assert [entry["test_seconds"] for entry in drained(RESOLVER_PRE_PUSH_RUNS)] == [40.0]
+
+
+BETA = "tests/test_b.py::test_beta"
+HEAD = "a" * 40
+
+
+def _container_result(**reported) -> dict:
+    return {"resolver": True, "dispositions": [], "head_sha": HEAD, "lint_passed": True, **reported}
+
+
+@pytest.mark.parametrize("rerun_with", ["serial", "loop"])
+@pytest.mark.parametrize(("exit_code", "expected"), [(0, None), (1, FailedTests((ALPHA,)))])
+def test_a_resolver_rerun_is_recorded_whichever_path_starts_it(
+    tmp_path: Path, monkeypatch, rerun_with: str, exit_code: int, expected: FailedTests | None
+) -> None:
+    def session(argv, _cwd, _timeout, _env):
+        stdout = FAILING_OUTPUT if exit_code else "1 passed in 0.1s"
+        return subprocess.CompletedProcess(argv, exit_code, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(test_failure_classify, "run_in_process_group", session)
+
+    with suite_run_kind(KIND_RESOLVER_PRE_PUSH):
+        if rerun_with == "serial":
+            resolver_test_failure._default_resolver_serial_rerun(str(tmp_path), (ALPHA,))
+        else:
+            loop = resolver_test_failure._default_resolver_failure_loop(str(tmp_path))
+            loop.ports.rerun_ids((ALPHA,), dict(os.environ))
+
+    assert ran_tests()
+    assert last_failed_tests() == expected
+
+
+def test_two_parallel_passes_that_fail_on_different_tests_are_both_named() -> None:
+    for failed_test in (ALPHA, BETA):
+        read_container_resolver_result(_container_result(tests_passed=False, failed_tests=[failed_test]), 1, HEAD)
+
+    assert last_failed_tests() == FailedTests((ALPHA, BETA))
+
+
+def test_a_passing_pass_beside_a_failing_one_keeps_the_failed_test_named() -> None:
+    read_container_resolver_result(_container_result(tests_passed=False, failed_tests=[ALPHA]), 1, HEAD)
+    passing = _container_result(tests_passed=True, test_mode="full", test_seconds=2.0)
+    read_container_resolver_result(passing, 0, HEAD)
+    read_container_resolver_result({**passing, "head_sha": "b" * 40}, 0, HEAD)
+
+    assert last_failed_tests() == FailedTests((ALPHA,))
+
+
+def test_a_passing_full_pass_is_recorded_without_a_name() -> None:
+    read_container_resolver_result(_container_result(tests_passed=True, test_mode="full", test_seconds=2.0), 0, HEAD)
+
+    assert ran_tests() and last_failed_tests() is None
+
+
+def test_a_failing_pass_without_ids_says_that_no_test_name_was_found() -> None:
+    read_container_resolver_result(_container_result(tests_passed=False, error="tests failed"), 1, HEAD)
+
+    assert last_failed_tests() == FailedTests(())
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"error": f"{PREPARATION_FAILED} (checkout): no such commit", "dispositions": [], "tests_passed": False},
+        {"iteration": 1, "findings": []},
+        _container_result(lint_passed=False, tests_passed=False, test_mode="full"),
+        _container_result(tests_passed=False, test_mode="full", error="could not register new files"),
+        _container_result(tests_passed=True, test_mode="targeted", test_seconds=0.0, test_run_error="no tests"),
+    ],
+    ids=["failed_preparation", "no_result", "failed_lint", "not_started", "not_measured"],
+)
+def test_a_pass_that_ran_no_test_records_nothing(data: dict) -> None:
+    read_container_resolver_result(data, 1, HEAD)
+
+    assert not ran_tests()

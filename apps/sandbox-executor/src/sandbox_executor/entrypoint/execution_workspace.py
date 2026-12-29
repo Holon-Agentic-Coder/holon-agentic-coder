@@ -7,6 +7,7 @@ import time
 
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.bounded_retry import BoundedRetry, FailedAttempt
+from sandbox_executor.configuration_read_retry import CONFIGURATION_READ_ERROR, ConfigurationUnreadableError
 from sandbox_executor.entrypoint.partial_resume import (
     ResumeStart,
     intent_branch_tip,
@@ -27,11 +28,6 @@ from sandbox_executor.workspace_mount import workspace_mounted as workspace_moun
 _PARTIAL_BRANCH_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*/E-\d+-[A-Za-z0-9._-]+/_$")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _WALK_IGNORED_DIRS = (".git", ".venv", "node_modules")
-_CONFIGURATION_READ_ERROR = "unknown error occurred while reading the configuration files"
-
-
-class _ConfigurationUnreadableError(RuntimeError):
-    pass
 
 
 def start_branch_from_host_fetch(repo: GitRepository, repo_dir: str, base_branch: str, new_branch: str) -> None:
@@ -171,8 +167,7 @@ def _foreign_status_entries(repo: GitRepository) -> tuple[list[str] | None, str 
 
 
 def _workspace_error(message: str, detail: str) -> RuntimeError:
-    # why: the host replaces the shared configuration file while a container reads it, and git fails until it is back
-    kind = _ConfigurationUnreadableError if _CONFIGURATION_READ_ERROR in detail else RuntimeError
+    kind = ConfigurationUnreadableError if CONFIGURATION_READ_ERROR in detail else RuntimeError
     return kind(f"{message}: {detail}" if detail else message)
 
 
@@ -188,7 +183,7 @@ def _resolve_plan_branch_tip(repo: GitRepository, plan_branch: str) -> str:
             return tip.stdout.strip()
         detail = _stderr_detail(tip)
         # why: the local branch can be older than the fetched one, so an unread fetched ref never falls back to it
-        if _CONFIGURATION_READ_ERROR in detail:
+        if CONFIGURATION_READ_ERROR in detail:
             raise _workspace_error(unresolved, detail)
         if detail:
             last_detail = detail
@@ -200,7 +195,7 @@ def _resolve_plan_branch_tip(repo: GitRepository, plan_branch: str) -> str:
 def _validated_branch_tip(repo: GitRepository, repo_dir: str, plan_branch: str) -> str:
     trusted = repo.run(["config", "--global", "--add", "safe.directory", repo_dir], check=False)
     trust_detail = _stderr_detail(trusted)
-    if trusted.returncode != 0 and _CONFIGURATION_READ_ERROR in trust_detail:
+    if trusted.returncode != 0 and CONFIGURATION_READ_ERROR in trust_detail:
         raise _workspace_error(f"mounted workspace at '{repo_dir}' could not be trusted", trust_detail)
     head_proc = repo.rev_parse("HEAD^{commit}", verify=True)
     if head_proc.returncode != 0:
@@ -226,7 +221,7 @@ def validate_mounted_workspace(repo: GitRepository, repo_dir: str, plan_branch: 
             ) from error
         print(f"Workspace check failed on attempt {failure.number} ({error}); next try in {failure.next_wait:g}s.")
 
-    retry = BoundedRetry((_ConfigurationUnreadableError,), on_failure=report_failed_check, sleep=time.sleep)
+    retry = BoundedRetry((ConfigurationUnreadableError,), on_failure=report_failed_check, sleep=time.sleep)
     return retry.run(lambda _attempt: _validated_branch_tip(repo, repo_dir, plan_branch))
 
 

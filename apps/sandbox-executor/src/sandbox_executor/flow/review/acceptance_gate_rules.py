@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
@@ -62,7 +62,6 @@ _TOKEN_OPENERS = "(\"'\u201c\u2018"
 _TOKEN_CLOSERS = ".,;:!?()\"'\u201d\u2019"
 _FOOTNOTE_REFERENCE_RE = re.compile(r"\[\^?\d+\]$")
 _EXTENSION_FOOTNOTE_MARK_RE = re.compile(rf"({_KNOWN_EXTENSION})[*\u2020\u2021]+$")
-_EMPHASIS_END_RE = re.compile(r"(?:^|[^*/])\*+$")
 _NON_FILE_ABBREVIATIONS = frozenset({"e.g", "i.e"})
 
 
@@ -112,14 +111,12 @@ def _named_tokens(raw_tokens: Iterable[str], path_re: re.Pattern[str]) -> list[s
     return [tok for tok in cleaned_tokens if tok and (_is_glob(tok) or any(r.fullmatch(tok) for r in path_res))]
 
 
-def _words_that_are_no_pattern(words: Sequence[str]) -> list[str]:
-    emphasis_ends = (at for at, word in enumerate(words) if _EMPHASIS_END_RE.search(word.rstrip(_TOKEN_CLOSERS)))
-    last_emphasis_end = max(emphasis_ends, default=-1)
+def _words_that_are_no_pattern(words: Iterable[str], is_lifted_pattern: Callable[[str], bool]) -> list[str]:
     kept: list[str] = []
-    for at, word in enumerate(words):
+    for word in words:
         token = _cleaned_path_token(word)
-        # why: an asterisk closed by a later word can be emphasis that starts with a file name the criterion asks for
-        if not _is_glob(token) or (token.startswith("*") and at < last_emphasis_end):
+        # why: a leading asterisk the judge does not list can be emphasis before a file name the criterion asks for
+        if not _is_glob(token) or (token.startswith("*") and not is_lifted_pattern(token)):
             kept.append(word)
     return kept
 
@@ -152,7 +149,7 @@ def _is_dotted_candidate(raw: str, tok: str, paths: tuple[str, ...]) -> bool:
     return _DOTTED_NAME_RE.fullmatch(tok) is not None
 
 
-def _extract_path_tokens(text: str) -> NamedPaths:
+def _extract_path_tokens(text: str, is_lifted_pattern: Callable[[str], bool] = lambda _token: False) -> NamedPaths:
     cleaned = _URL_RE.sub(" ", text)
     backticked = _BACKTICK_TOKEN_RE.findall(cleaned)
     unquoted_text = _BACKTICK_TOKEN_RE.sub(" ", cleaned)
@@ -160,7 +157,8 @@ def _extract_path_tokens(text: str) -> NamedPaths:
     named = _named_tokens(backticked, _NAMED_BACKTICK_PATH_RE)
     named.extend(_named_tokens(unquoted_words, _FILE_PATH_RE))
     named.extend(tok for raw in backticked if (tok := raw.strip().rstrip(".")) and _BACKTICK_PATH_RE.fullmatch(tok))
-    named.extend(_target_branch_file_paths(" ".join(_words_that_are_no_pattern(unquoted_words))))
+    plain_words = _words_that_are_no_pattern(unquoted_words, is_lifted_pattern)
+    named.extend(_target_branch_file_paths(" ".join(plain_words)))
     globs = tuple(tok for tok in dict.fromkeys(named) if _is_glob(tok))
     paths = tuple(tok for tok in dict.fromkeys(named) if tok not in globs)
     dotted = (
@@ -205,8 +203,9 @@ def _head_facts(evidence: PullRequestEvidence) -> _HeadFacts:
 
 
 def _name_holding_back(text: str, verdict: CriterionVerdict | None, evidence: PullRequestEvidence) -> _PathCheck:
-    named = _extract_path_tokens(text)
-    return _check_named_paths(named.paths, named.globs, named.dotted_names, verdict, _head_facts(evidence))
+    facts = _head_facts(evidence)
+    named = _extract_path_tokens(text, partial(_is_lifted_without_the_diff, verdict=verdict, facts=facts))
+    return _check_named_paths(named.paths, named.globs, named.dotted_names, verdict, facts)
 
 
 def _unjudged_criterion(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:

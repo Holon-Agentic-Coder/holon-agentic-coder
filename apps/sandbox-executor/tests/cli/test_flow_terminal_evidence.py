@@ -352,7 +352,7 @@ def test_a_section_heading_inside_a_code_fence_is_no_section() -> None:
         (
             "Only test modules (test_*.py or *_test.py) are scoped as tests",
             WITHOUT_TEST_FILE,
-            (False, "open for a person: test_*.py"),
+            (False, "open for a person: _test.py"),
         ),
         ("Every `*.json` file is formatted", EVIDENCE, (False, "open for a person: *.json")),
         (

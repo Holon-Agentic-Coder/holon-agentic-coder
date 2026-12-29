@@ -4,6 +4,7 @@ import tempfile
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sandbox_executor.acceptance_contract import MET, CriterionVerdict, normalised_criterion
@@ -67,18 +68,20 @@ def rule_repo(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str
     return str(root / "repo"), without_rules, head
 
 
-def _judged(repo_dir: str, head: str, verdict: CriterionVerdict) -> tuple[bool, str]:
+def _judged(
+    rule_repo: tuple[str, str], name: str, *listed: str, changed: tuple[str, ...] = (CHANGED,), **judged_otherwise: Any
+) -> tuple[bool, str]:
+    verdict = replace(
+        CriterionVerdict(f"The gate handles `{name}` as before", MET, "ok", (CHANGED,), not_asked_names=listed),
+        **judged_otherwise,
+    )
     evidence = PullRequestEvidence(
-        changed_paths=(CHANGED,),
+        changed_paths=changed,
         ci_green=True,
         recorded={normalised_criterion(verdict.criterion): verdict},
-        **_head_lookups(repo_dir, head),
+        **_head_lookups(*rule_repo),
     )
     return criterion_verdict(verdict.criterion, False, evidence)
-
-
-def _met(name: str, *listed: str) -> CriterionVerdict:
-    return CriterionVerdict(f"The gate handles `{name}` as before", MET, "ok", (CHANGED,), not_asked_names=listed)
 
 
 @pytest.mark.parametrize(
@@ -101,41 +104,80 @@ def test_a_name_that_fits_a_tracked_file_is_lifted_only_when_the_judge_lists_it(
     repo_dir, _without_rules, head = rule_repo
     left_open = (False, f"open for a person: {name}")
 
-    assert _judged(repo_dir, head, _met(name, name)) == MET_VERDICT
-    assert _judged(repo_dir, head, _met(name, f"`{name}`")) == MET_VERDICT
-    assert _judged(repo_dir, head, _met(name)) == left_open
-    assert _judged(repo_dir, head, _met(name, "scripts", "runner", "src/feature.py")) == left_open
-    assert _judged(repo_dir, head, replace(_met(name), not_asked_names=None)) == left_open
+    assert _judged((repo_dir, head), name, name) == MET_VERDICT
+    assert _judged((repo_dir, head), name, f"`{name}`") == MET_VERDICT
+    assert _judged((repo_dir, head), name) == left_open
+    assert _judged((repo_dir, head), name, "scripts", "runner", "src/feature.py") == left_open
+    assert _judged((repo_dir, head), name, not_asked_names=None) == left_open
 
 
-@pytest.mark.parametrize("pattern", ["*_test.py", "pkg/*_test.py", "src/*/runner_test.py", "**/runner_t?st.py"])
-@pytest.mark.parametrize("sentence", ["Every {} file passes", "The gate runs ({}, src/**).", "It reads {}, as before"])
-def test_the_tail_of_an_unquoted_pattern_is_no_name_of_its_own(
-    rule_repo: tuple[str, str, str], pattern: str, sentence: str
+@pytest.mark.parametrize(
+    ("pattern", "named_when_unlisted"),
+    [
+        ("*_test.py", "_test.py"),
+        ("**/runner_t?st.py", "st.py"),
+        ("pkg/*_test.py", "pkg/*_test.py"),
+        ("src/*/runner_test.py", "src/*/runner_test.py"),
+    ],
+)
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Every {} file passes",
+        "The gate runs ({}, src/**).",
+        "It reads {}, as before",
+        "Every {} file **must** pass",
+        "The {} files are **never** ticked",
+        "Every {} file stays **unchanged**",
+        "Every {} or test_* file",
+        "Files {} or *.sh stay *sorted*[^1]",
+    ],
+)
+def test_the_tail_of_a_listed_unquoted_pattern_is_no_name_of_its_own(
+    rule_repo: tuple[str, str, str], pattern: str, named_when_unlisted: str, sentence: str
 ) -> None:
     repo_dir, _without_rules, head = rule_repo
-    verdict = replace(_met(pattern, pattern), criterion=sentence.format(pattern))
+    judged = partial(_judged, (repo_dir, head), pattern, criterion=sentence.format(pattern))
 
-    assert _judged(repo_dir, head, verdict) == MET_VERDICT
-    assert _judged(repo_dir, head, replace(verdict, not_asked_names=())) == (False, f"open for a person: {pattern}")
+    assert judged("*.sh", pattern) == MET_VERDICT
+    assert judged("*.sh", f"`{pattern}`") == MET_VERDICT
+    assert judged("*.sh") == (False, f"open for a person: {named_when_unlisted}")
 
 
 @pytest.mark.parametrize(
     "criterion",
-    ["**runner.py is changed**", "*runner.py is changed.*", "(**runner.py and src/feature.py**)"],
+    [
+        "**runner.py is changed**",
+        "*runner.py is changed.*",
+        "(**runner.py and src/feature.py**)",
+        "**runner.py rejects empty input**[^1]",
+        "**runner.py is changed**\u2014see the notes",
+        "**runner.py is changed**:as before",
+        "**runner.py is changed as is src/**",
+    ],
 )
 def test_a_file_name_that_starts_an_emphasised_text_is_still_a_name_of_its_own(
     rule_repo: tuple[str, str, str], criterion: str
 ) -> None:
     repo_dir, _without_rules, head = rule_repo
-    evidence = PullRequestEvidence(
-        changed_paths=(CHANGED, "src/other_runner.py"),
-        ci_green=True,
-        recorded={normalised_criterion(criterion): replace(_met(CHANGED), criterion=criterion)},
-        **_head_lookups(repo_dir, head),
+    judged = partial(_judged, (repo_dir, head), "runner.py", criterion=criterion)
+    left_open = (False, "open for a person: runner.py")
+
+    assert judged(changed=(CHANGED, "src/other_runner.py")) == left_open
+    assert judged(changed=(CHANGED, "src/other_runner.py"), not_asked_names=None) == left_open
+
+
+@pytest.mark.parametrize("listed", ["**absent.py", "**runner.py"])
+def test_a_listed_pattern_that_fits_no_tracked_file_does_not_settle_the_name_after_its_asterisks(
+    rule_repo: tuple[str, str, str], listed: str
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+
+    judged = _judged(
+        (repo_dir, head), "", listed, changed=(CHANGED, "src/an_absent.py"), criterion="**absent.py is changed**"
     )
 
-    assert criterion_verdict(criterion, False, evidence) == (False, "open for a person: runner.py")
+    assert judged == (False, "open for a person: absent.py")
 
 
 @pytest.mark.parametrize(
@@ -157,7 +199,7 @@ def test_a_listed_name_that_fits_no_tracked_file_still_holds_the_criterion_back(
 ) -> None:
     repo_dir, _without_rules, head = rule_repo
 
-    met, reason = _judged(repo_dir, head, _met(name, name))
+    met, reason = _judged((repo_dir, head), name, name)
 
     assert met is False and reason.startswith("open for a person: ")
 
@@ -177,13 +219,13 @@ def test_a_name_the_ignore_rules_exclude_needs_no_listing_but_a_record_that_coul
     rule_repo: tuple[str, str, str], run_only: tuple[str, ...]
 ) -> None:
     repo_dir, without_rules, head = rule_repo
-    verdict = replace(_met(TURNS), run_only_paths=run_only)
+    judged = partial(_judged, name=TURNS, run_only_paths=run_only)
     left_open = (False, f"open for a person: {TURNS}")
 
-    assert _judged(repo_dir, head, verdict) == MET_VERDICT
-    assert _judged(repo_dir, without_rules, verdict) == left_open
-    assert _judged(repo_dir, head, replace(verdict, not_asked_names=None)) == left_open
-    assert _judged(repo_dir, head, replace(verdict, evidence=())) == (False, EMPTY_EVIDENCE_REASON)
+    assert judged((repo_dir, head)) == MET_VERDICT
+    assert judged((repo_dir, without_rules)) == left_open
+    assert judged((repo_dir, head), not_asked_names=None) == left_open
+    assert judged((repo_dir, head), evidence=()) == (False, EMPTY_EVIDENCE_REASON)
 
 
 def test_a_tracked_file_that_an_ignore_rule_matches_is_lifted_only_when_listed(
@@ -192,8 +234,8 @@ def test_a_tracked_file_that_an_ignore_rule_matches_is_lifted_only_when_listed(
     repo_dir, _without_rules, head = rule_repo
 
     assert _ignored_at_head(repo_dir, head, "logs/kept.log") is True
-    assert _judged(repo_dir, head, _met("logs/kept.log")) == (False, "open for a person: logs/kept.log")
-    assert _judged(repo_dir, head, _met("logs/kept.log", "logs/kept.log")) == MET_VERDICT
+    assert _judged((repo_dir, head), "logs/kept.log") == (False, "open for a person: logs/kept.log")
+    assert _judged((repo_dir, head), "logs/kept.log", "logs/kept.log") == MET_VERDICT
 
 
 @pytest.mark.parametrize(

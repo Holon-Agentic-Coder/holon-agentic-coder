@@ -163,7 +163,7 @@ def assert_open_in_stage_4_and_at_the_gate(
         Judged("The greeting is the one `jobs/nightly.py` expects", ("jobs/nightly.py",)),
         Judged("The greeting is printed when `jobs.nightly` calls the handler", ("jobs.nightly",)),
         Judged("The greeting is the same for every `config/*.json` file", ("config/*.json",)),
-        Judged("The greeting is the one every *_test.py file expects", ("*_test.py",)),
+        Judged("The greeting is the one every *_test.py file **must** expect", ("*_test.py",)),
     ],
     ids=["trigger", "read-file", "run-only-short-path", "short-path", "dotted-module", "pattern", "unquoted-pattern"],
 )

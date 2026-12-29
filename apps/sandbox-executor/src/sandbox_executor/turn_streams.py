@@ -18,6 +18,7 @@ from sandbox_executor.redaction import (
     redact_command_args,
     redact_text,
 )
+from sandbox_executor.review_command_words import program_index
 from sandbox_executor.turn_telemetry import (
     TokenUsage,
     ToolCallStats,
@@ -98,29 +99,23 @@ def _stream_line_kind(line: str) -> str:
     return "text"
 
 
-# why: a mask over text can take a closing quote, an operator or a program with it and so hide a test run after it, so
-# why: such a text is masked again word by word, which keeps the quotes and the operators.
+# why: a text with an open quote runs nothing that can be judged, so the stricter reading of its mask stands.
 def recorded_command(command: str | Sequence[str]) -> str:
     if not isinstance(command, str):
         return shlex.join(_masked_words(command))
     text, masked = _LINE_CONTINUATION.sub("", command), _masked_text(command)
-    if _agy_args.scoped_judgement(text) == _agy_args.scoped_judgement(masked):
+    stricter = _agy_args.scoped_strictness(masked) - _agy_args.scoped_strictness(text)
+    if stricter == 0 or (stricter > 0 and _has_open_quote(text)):
         return masked
-    kept, last_word = "", ""
-    for between, part, words in _agy_args.command_parts(text):
-        # why: a text that is one word cannot be split further, so its first mask stands.
-        if words in ([], [text]):
-            kept += between + _masked_text(part)
-            continue
-        # why: a value may stand on the line after its flag or key, but a test run there is a command.
-        before = (
-            [last_word]
-            if last_word and between.strip(" \\\t\r\n") == "" and not _agy_args.scoped_judgement(part)
-            else []
-        )
-        kept += between + shlex.join(_masked_words([*before, *words])[len(before) :])
-        last_word = words[-1]
-    return kept
+    return _agy_args.text_masked_like(text, masked)
+
+
+def _has_open_quote(text: str) -> bool:
+    try:
+        shlex.split(text)
+    except ValueError:
+        return True
+    return False
 
 
 # why: the values are masked before the shared sweep, which reads one word at a time and would keep the rest of a
@@ -149,11 +144,14 @@ def _masked_words(words: Sequence[str]) -> list[str]:
         for word, swept in zip(whole, flag_swept, strict=True)
     ]
     recorded: list[str] = []
-    for earlier, word, swept in zip(["", *words], texts, redact_command_args(texts), strict=False):
-        # why: `NAME=` as a whole word is an empty value, so the word after it is the program and not the value.
-        before = "" if _EMPTY_ASSIGNMENT.fullmatch(earlier) else " ".join(recorded[-2:])
-        is_value = swept == REDACTION_MARKER or _holds_value_of(before, word)
-        recorded.append(REDACTION_MARKER if is_value else word)
+    for at, (word, swept) in enumerate(zip(texts, redact_command_args(texts), strict=True)):
+        is_value = _holds_value_of(" ".join(recorded[-2:]), word)
+        # why: `NAME=` as a whole word can be an empty value; the word after it is then the program or a test task.
+        if is_value and at and _EMPTY_ASSIGNMENT.fullmatch(words[at - 1]):
+            shown, hidden = (shlex.join([*recorded, shape, *words[at + 1 :]]) for shape in (word, REDACTION_MARKER))
+            hides_run = _agy_args.scoped_strictness(hidden) < _agy_args.scoped_strictness(shown)
+            is_value = program_index(words) != at and not hides_run
+        recorded.append(REDACTION_MARKER if is_value or swept == REDACTION_MARKER else word)
     return recorded
 
 

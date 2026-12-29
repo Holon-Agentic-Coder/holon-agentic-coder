@@ -208,10 +208,10 @@ def test_a_masked_value_hides_no_test_run_after_it(start: str, listed: bool) -> 
         assert value not in str(_commands(event)), script
 
 
-def test_a_text_masked_word_by_word_keeps_its_quotes_and_operators() -> None:
+def test_a_text_masked_in_place_keeps_its_quotes_and_operators() -> None:
     value = _random_text("value in a rebuilt text")
     script = f"curl -H 'Bearer {value}' url && {FULL_SUITE}; export API_KEY={value}; ls > out"
-    masked = f"curl -H 'Bearer {REDACTION_MARKER}' url && {FULL_SUITE}; export 'API_KEY={REDACTION_MARKER}'; ls > out"
+    masked = f"curl -H 'Bearer {REDACTION_MARKER}' url && {FULL_SUITE}; export API_KEY={REDACTION_MARKER}; ls > out"
     assert _commands(_codex_run(command=script)) == [[masked]]
 
 
@@ -231,6 +231,62 @@ def test_an_empty_assignment_never_claims_the_program_after_it(command: str | li
     assert _commands(_codex_run(command=command)) == [[text]]
     reason = scoped_refusal(_codex_run(command=command))
     assert reason is not None and reason.startswith(f"{REFUSAL}: ")
+
+
+@pytest.mark.parametrize("words", [["export", "API_KEY="], ["http", "POST", "url", "password="], ["echo", "API_KEY="]])
+def test_a_value_after_an_empty_assignment_that_starts_no_program_is_masked(words: list[str]) -> None:
+    value = _random_text("value after an empty assignment")
+    masked = f"{' '.join(words)} {REDACTION_MARKER}"
+    assert _commands(_codex_run(command=[*words, value])) == [[f"{' '.join(words)} '{REDACTION_MARKER}'"]]
+    script = f"{' '.join(words)} {value}; {FULL_SUITE}"
+    for command in (script, ["bash", "-lc", script]):
+        assert f"{masked}; {FULL_SUITE}" in _commands(_codex_run(command=command))[0][0]
+
+
+HIDING_SCRIPTS = (
+    ("X=('a)' b); export API_KEY={value}; {run}", "X=('a)' b); export API_KEY={mask}; {run}"),
+    (
+        "FILES=(a # don't drop\n b); export API_KEY={value};{run}",
+        "FILES=(a # don't drop\n b); export API_KEY={mask};{run}",
+    ),
+    (
+        "FILES=(\n a.py # don't lint\n)\ncurl -H 'Authorization: Bearer {value}' url; {run}",
+        "FILES=(\n a.py # don't lint\n)\ncurl -H 'Authorization: Bearer {mask}' url; {run}",
+    ),
+    (
+        "cat > .env <<'EOF'\nDB_PASSWORD={value};{value}|{value}\nEOF\nexport API_KEY={value};{run}",
+        "cat > .env <<'EOF'\nDB_PASSWORD={mask};{mask}|{mask}\nEOF\nexport API_KEY={mask};{run}",
+    ),
+    (
+        "cat <<'EOF'\nit's text\nEOF\ncurl -H 'Bearer {value}'; {run}",
+        "cat <<'EOF'\nit's text\nEOF\ncurl -H 'Bearer {mask}'; {run}",
+    ),
+    ("env GH_TOKEN= API_KEY={value} {run}", "env GH_TOKEN= API_KEY={mask} {run}"),
+    ("make --token test{value} lint; {run}", "make --token {mask} lint; {run}"),
+)
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize(("script", "expected"), HIDING_SCRIPTS)
+def test_a_script_is_masked_in_its_own_spelling(script: str, expected: str, listed: bool) -> None:
+    value = _random_text("value in a script")
+    for run, refused in ((FULL_SUITE, True), (TARGETED, False)):
+        text, masked = (
+            shape.replace("{value}", value).replace("{mask}", REDACTION_MARKER).replace("{run}", run)
+            for shape in (script, expected)
+        )
+        event = _codex_run(command=["bash", "-lc", text] if listed else text)
+        assert _commands(event) == [[shlex.join(["bash", "-lc", masked]) if listed else masked]]
+        assert (scoped_refusal(event) is not None) is refused
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize("start", ['curl --token "{value} url', "curl --token '{value}\nAPI_KEY={value}"])
+def test_a_value_behind_a_quote_that_never_closes_is_masked(start: str, listed: bool) -> None:
+    value = _random_text("value behind an open quote")
+    for separator in (";", "; ", "\n"):
+        script = f"{start.replace('{value}', value)}{separator}{FULL_SUITE}"
+        assert value not in str(_commands(_codex_run(command=["bash", "-lc", script] if listed else script)))
 
 
 def test_a_shell_after_an_empty_assignment_is_recorded_with_its_script() -> None:

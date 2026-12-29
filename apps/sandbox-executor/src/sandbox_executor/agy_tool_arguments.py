@@ -3,11 +3,10 @@ from __future__ import annotations
 import contextlib
 import json
 import re
-import shlex
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, TypeGuard
 
-from sandbox_executor.redaction import is_secret_env_name
+from sandbox_executor.redaction import REDACTION_MARKER, _is_secret_flag, is_secret_env_name
 from sandbox_executor.review_scoped_guard import judge_scoped_turn
 
 COMMAND_KEYS = ("command", "cmd", "CommandLine", "command_line")
@@ -18,11 +17,11 @@ _NESTED_ENVELOPES = ("tool_info", "function", "tool_call", "call")
 _CONVERSATION_KEY = "conversation_id"
 _EMPTY_CONTAINER_TEXTS = frozenset({"", "{}", "[]", "null", '""'})
 QUOTED = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:(?!\\").)*\\")"""
-# why: a comment is a part of its own, because an apostrophe in it pairs with nothing; the brackets of an array hold a
-# why: value (`API_KEY=(...)`), so they do not end the command.
-_COMMAND_PART = re.compile(
-    r"""(?s)(?<![^\s;&|()])#[^\n]*|(?=[^\s#])(?:=\([^()]*\)|'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\n;&|()<>'"\\])+(?<!\s)"""
-)
+# why: quotes, operators and the signs of a comment or a substitution stay readable, so masking moves no word border.
+_MASKABLE = re.compile(r"""[^\s;&|()<>'"\\#$`]+""")
+_BEFORE_VALUE = re.compile(r"""(?<![\w-])([\w-]+)["']?(?:(=\(?|[ \t]*:[ \t]*)|[ \t]+)\\?["']*\Z""")
+_KEY_REACH = 256
+_Span = tuple[int, int]
 # why: a comment line is skipped, because a quote in it (`# 5" wide`) pairs with nothing in the commands after it.
 _QUOTE_TOKEN = rf"""(?<!\S)#[^\n]*\n|{QUOTED}|(\\?["'])|\\."""
 _PROSE_APOSTROPHE = r"""(?<![^\s"(])[A-Za-z]+'(?!\S*')[A-Za-z]*"""
@@ -156,17 +155,60 @@ def text_after_value(rest: str) -> str:
     return f"{next(filter(is_secret_env_name, suffixes))}{rest[key.end() :]}"
 
 
-def scoped_judgement(command: str) -> tuple[str, ...]:
+def scoped_strictness(command: str) -> int:
     judged = judge_scoped_turn([command], ())
-    return (*filter(None, [judged.reason]), *judged.flags)
+    return 2 * bool(judged.reason) + bool(judged.flags)
 
 
-def command_parts(text: str) -> Iterator[tuple[str, str, list[str]]]:
-    end = 0
-    for match in _COMMAND_PART.finditer(text):
-        yield text[end : match.start()], match[0], [] if match[0].startswith("#") else shlex.split(match[0])
-        end = match.end()
-    yield text[end:], "", []
+# why: the first mask can take a closing quote, an operator or a program with a value, so all it covers is masked again
+# why: in the text itself, except a word without which a test run would no longer be seen.
+def text_masked_like(text: str, masked: str) -> str:
+    covered = _covered_spans(text, masked)
+    pieces = [match.span() for start, end in covered for match in _MASKABLE.finditer(text, start, end)]
+    values = [piece for piece in pieces if _is_named_value(text, piece[0])]
+    others = sorted({*pieces} - {*values})
+    floor = min(scoped_strictness(text), scoped_strictness(_with_masks(text, values)))
+    return _with_masks(text, _maskable_spans(text, values, others, floor))
+
+
+# why: the first mask also changes white space, so both texts are compared without it; from a part that is not found
+# why: again on, the whole rest counts as covered.
+def _covered_spans(text: str, masked: str) -> list[_Span]:
+    places = [at for at, char in enumerate(text) if not char.isspace()]
+    packed = "".join(text.split())
+    *readable, last = ("".join(part.split()) for part in masked.split(REDACTION_MARKER))
+    spans, end = [], 0
+    for part in readable:
+        at = found if (found := packed.find(part, end)) >= 0 else len(packed)
+        spans.append((end, at))
+        end = min(at + len(part), len(packed))
+    spans.append((end, max(end, len(packed) - len(last)) if packed.endswith(last) else len(packed)))
+    return [(places[start], places[stop - 1] + 1) for start, stop in spans if start < stop]
+
+
+def _is_named_value(text: str, start: int) -> bool:
+    named = _BEFORE_VALUE.search(text[max(0, start - _KEY_REACH) : start])
+    return named is not None and (_is_secret_flag(named[1]) or (bool(named[2]) and is_secret_env_name(named[1])))
+
+
+def _with_masks(text: str, spans: Sequence[_Span]) -> str:
+    kept, end = "", 0
+    for start, stop in sorted(spans):
+        kept += text[end:start] + REDACTION_MARKER
+        end = stop
+    return kept + text[end:]
+
+
+def _maskable_spans(text: str, masked: list[_Span], pieces: list[_Span], floor: int) -> list[_Span]:
+    if scoped_strictness(_with_masks(text, [*masked, *pieces])) >= floor:
+        return [*masked, *pieces]
+    if len(pieces) == 1:
+        # why: an assignment before the program (`API_KEY=x uv run ...`) can still have its value masked.
+        end = pieces[0][1]
+        value = text.find("=", *pieces[0]) + 1
+        return _maskable_spans(text, masked, [(value, end)], floor) if 0 < value < end else masked
+    middle = len(pieces) // 2
+    return _maskable_spans(text, _maskable_spans(text, masked, pieces[:middle], floor), pieces[middle:], floor)
 
 
 def call_commands(call: Mapping[str, Any]) -> list[str]:

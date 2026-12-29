@@ -10,7 +10,7 @@ from sandbox_executor.flow.conflict_classes import classify_merge_conflicts
 from sandbox_executor.flow.conflict_classes_resolve import resolve_mechanical
 from sandbox_executor.flow.host_remote import push_commit
 from sandbox_executor.flow.merge_git import git_out, has_conflict_markers
-from sandbox_executor.flow.target_probe import TargetProbe
+from sandbox_executor.flow.target_probe import TargetProbe, probe_target
 from sandbox_executor.flow.target_sync_record import append_sync_row
 from sandbox_executor.flow.target_sync_result import SyncRequest, SyncResult
 from sandbox_executor.git import run_git
@@ -20,6 +20,7 @@ from sandbox_executor.merge_commit_guard import (
     MergeGuardError,
     end_failed_merge,
     record_merge,
+    recorded_merge,
     resumed_merge,
     settle_leftover_merge,
     start_merge,
@@ -163,6 +164,12 @@ def _step_result(request: SyncRequest, probe: TargetProbe, step: _Step, started:
         return replace(result, head_after=head) if head and head != probe.head_sha else result
 
 
+def _stopped_by_the_guard(request: SyncRequest, started: SyncResult, error: MergeGuardError) -> SyncResult:
+    logger.warning("Target sync of %s stopped by the merge guard: %s", request.branch, error)
+    # why: no blocked row is committed, because a row on a wrong branch would be built on the stray commit
+    return replace(started, status="blocked", error=str(error))
+
+
 def _guarded(request: SyncRequest, probe: TargetProbe, step: _Step, *, record_blocked: bool = True) -> SyncResult:
     started = SyncResult("merged", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
     try:
@@ -171,9 +178,7 @@ def _guarded(request: SyncRequest, probe: TargetProbe, step: _Step, *, record_bl
             return result
         settle_leftover_merge(functools.partial(run_git, cwd=request.worktree, check=False))
     except MergeGuardError as exc:
-        logger.warning("Target sync of %s stopped by the merge guard: %s", request.branch, exc)
-        # why: no blocked row is committed, because a row on a wrong branch would be built on the stray commit
-        return replace(started, status="blocked", error=str(exc))
+        return _stopped_by_the_guard(request, started, exc)
     return _commit_blocked_row(request, append_sync_row(request, result)) if record_blocked else result
 
 
@@ -199,6 +204,18 @@ def merge_target(request: SyncRequest, probe: TargetProbe) -> SyncResult:
         logger.warning("Target sync of %s blocked: the worktree has uncommitted tracked changes", request.branch)
         error = "the worktree has uncommitted tracked changes; commit them before the target sync"
         return SyncResult("blocked", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe, error=error)
+    git = functools.partial(run_git, cwd=request.worktree, check=False)
+    try:
+        has_leftover = recorded_merge(git) is not None
+        settle_leftover_merge(git)
+    except MergeGuardError as exc:
+        started = SyncResult("merged", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
+        return _stopped_by_the_guard(request, started, exc)
+    if has_leftover:
+        # why: settling may move HEAD, and the row, the changed paths and the conflicts must start from the settled one
+        probe = probe_target(request.worktree, request.target_branch, fetch=False)
+        if not probe.moved:
+            return SyncResult("unchanged", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
     return _guarded(request, probe, _merge_and_resolve)
 
 

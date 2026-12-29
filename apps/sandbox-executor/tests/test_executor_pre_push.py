@@ -189,8 +189,13 @@ def test_pre_push_sync_recognizes_expanded_unmerged_prefixes(
         ("symbolic-ref", 0, "feature"),
     )
 
+    commands: list[str] = []
+
     def fake_run_cmd(args, **_kwargs):
         cmd_str = " ".join(args)
+        commands.append(cmd_str)
+        if "MERGE_HEAD" in cmd_str and not any("merge origin/main" in command for command in commands):
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
         for pattern, returncode, stdout in responses:
             if pattern in cmd_str:
                 return SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")

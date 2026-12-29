@@ -16,6 +16,7 @@ from sandbox_executor.merge_commit_guard import (
     MergeGuardError,
     end_failed_merge,
     record_merge,
+    settle_leftover_merge,
     start_merge,
     verify_merge_commit,
 )
@@ -69,6 +70,10 @@ def _merge_remote_tip(worktree: str, branch: str, remote_sha: str) -> str | None
     message = f"sync: take in origin/{branch} at {remote_sha[:_SHORT_SHA]}"
     git = functools.partial(run_git, cwd=worktree, check=False)
     try:
+        settle_leftover_merge(git)
+        # why: a branch that was put back may hold the origin tip already, and then there is no merge to start
+        if git(["merge-base", "--is-ancestor", remote_sha, "HEAD"]).returncode == 0:
+            return None
         record = record_merge(git, remote_sha)
         # why: a merge commit keeps unpushed local commits such as ledger rows, which a rebase or reset would drop
         start = start_merge(git, record, ["merge", "--no-ff", "--no-commit", "-m", message, remote_sha])

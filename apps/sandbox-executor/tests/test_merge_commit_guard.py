@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import git_object_retry, merge_commit_guard
+from sandbox_executor.flow import parent_branch_refresh
 from sandbox_executor.flow.stages import codemod_continuation
 from sandbox_executor.git import run_git
 from sandbox_executor.git_object_retry import WaitBudget
@@ -491,6 +492,44 @@ def test_merge_that_never_begins_is_tried_three_times_and_never_reaches_the_comm
     assert refs_under(repo, "refs/holon/") == {}
 
 
+@needs_denied_read
+def test_merge_that_stops_part_way_is_not_run_again_and_gives_the_first_text_of_git_and_the_file_it_left(
+    repo: Path,
+    git: SpyGit,
+    waits: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    readable_again: Callable[[Path], Path],
+) -> None:
+    monkeypatch.setattr(git_object_retry, "retry_wait_budget", WaitBudget())
+    monkeypatch.setattr(git_object_retry, "wait_before_retry", lambda _seconds: None)
+    checked_git(repo, "checkout", "-q", "target")
+    commit_file(repo, "aaa.txt", "written before git stops\n")
+    commit_file(repo, "zzz.txt", "never read\n")
+    blob = checked_git(repo, "rev-parse", "HEAD:zzz.txt")
+    checked_git(repo, "checkout", "-q", "work")
+    (repo / "mine.txt").write_text("not tracked\n", encoding="utf-8")
+    record = record_merge(git, "target")
+    readable_again(loose_object(repo, blob)).chmod(0o000)
+    start = start_merge(git, record, MERGE_TARGET)
+    assert len(git.ran("merge")) == 1 and waits == []
+    assert start.exit_code != 0 and not start.in_progress
+    assert blob in start.git_text and "would be overwritten by merge" not in start.git_text
+    assert "it stopped part-way and changed aaa.txt" in start.git_text and "mine.txt" not in start.git_text
+    assert (repo / "aaa.txt").exists() and (repo / "mine.txt").read_text(encoding="utf-8") == "not tracked\n"
+    assert end_failed_merge(git, record).unchanged
+
+
+def test_merge_is_not_run_again_when_git_status_cannot_show_the_files(
+    repo: Path, git: SpyGit, waits: list[float]
+) -> None:
+    (repo / "target.txt").write_text("not tracked\n", encoding="utf-8")
+    git.answers.append(answer_for(["status"], 128, stderr="fatal: index file corrupt"))
+    start = start_merge(git, record_merge(git, "target"), MERGE_TARGET)
+    assert git.exit_codes_of("merge") == [2] and waits == []
+    assert "would be overwritten by merge" in start.git_text
+    assert "git status cannot show whether it changed files" in start.git_text
+
+
 def test_conflicted_merge_is_not_run_again(repo: Path, git: SpyGit, waits: list[float]) -> None:
     commit_file(repo, "target.txt", "another line\n")
     record = record_merge(git, "target")
@@ -691,6 +730,52 @@ def test_codemod_plan_merge_puts_a_wrong_branch_back_when_it_already_holds_the_p
     assert refs_under(repo, "refs/holon/") == {f"{STRAY_COMMIT_REF_PREFIX}{wrong}": wrong}
     assert not (repo / "wrong.txt").exists() and checked_git(repo, "status", "--porcelain") == ""
     assert f"was put back from {wrong} to {merged}" in caplog.text
+
+
+def test_plan_branch_refresh_ends_without_a_merge_when_the_settled_branch_holds_the_tip_of_origin(repo: Path) -> None:
+    git = SpyGit(repo)
+    checked_git(repo, "merge", "-q", "--no-ff", "--no-edit", "target")
+    merged = record_merge(git, "main").head
+    stray = write_stray_commit(repo)
+    origin_tip = checked_git(repo, "rev-parse", "target")
+    assert parent_branch_refresh._merge_remote_tip(str(repo), "work", origin_tip) is None
+    assert checked_git(repo, "rev-parse", "HEAD") == merged
+    assert refs_under(repo, "refs/holon/") == {f"{STRAY_COMMIT_REF_PREFIX}{stray}": stray}
+
+
+def test_open_merge_of_another_commit_starts_no_merge_and_stays_open(repo: Path, git: SpyGit) -> None:
+    checked_git(repo, "checkout", "-q", "-b", "foreign", "main")
+    foreign = commit_file(repo, "foreign.txt", "foreign\n")
+    checked_git(repo, "checkout", "-q", "work")
+    checked_git(repo, "merge", "--no-ff", "--no-commit", "foreign")
+    with pytest.raises(MergeGuardError, match="another merge is open on branch 'work'"):
+        start_merge(git, record_merge(git, "target"), MERGE_TARGET)
+    assert git.ran("merge") == [] and refs_under(repo, "refs/holon/") == {}
+    assert checked_git(repo, "rev-parse", "MERGE_HEAD") == foreign and (repo / "foreign.txt").exists()
+
+
+def test_first_deletion_of_the_record_that_fails_once_is_run_again(repo: Path, git: SpyGit, waits: list[float]) -> None:
+    record = record_merge(git, "target")
+    start_merge(git, record, MERGE_TARGET)
+    assert git(CONCLUDE).returncode == 0
+    refused = answer_for(["update-ref", "-d"], 1, stderr="fatal: cannot lock ref")
+    git.answers.append(lambda args: refused(args) if len(git.ran("update-ref", "-d")) == 1 else None)
+    assert verify_merge_commit(git, record).landed
+    assert git.exit_codes_of("update-ref", "-d") == [1, 0, 0] and waits == [5.0]
+    assert refs_under(repo, "refs/holon/") == {}
+
+
+def test_record_whose_deletion_always_fails_stays_complete_and_a_right_merge_is_pushed(repo: Path, git: SpyGit) -> None:
+    record = record_merge(git, "target")
+    start_merge(git, record, MERGE_TARGET)
+    assert git(CONCLUDE).returncode == 0
+    git.answers.append(answer_for(["update-ref", "-d"], 1, stderr="fatal: cannot lock ref"))
+    assert verify_merge_commit(git, record).landed
+    assert recorded_merge(git) == record
+    with pytest.raises(MergeGuardError, match="cannot be removed"):
+        record_merge(git, "main")
+    assert push_refusal(str(repo), "work", checked_git(repo, "rev-parse", "HEAD")) is None
+    assert refs_under(repo, "refs/holon/") == {}
 
 
 def test_leftover_record_that_cannot_be_settled_starts_no_merge(repo: Path, git: SpyGit) -> None:

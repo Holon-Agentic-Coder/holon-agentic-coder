@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import os
 import subprocess
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sandbox_executor.bounded_retry import BoundedRetry
 from sandbox_executor.git import run_git
@@ -62,6 +63,10 @@ class _PutBackFailed(Exception):
     pass
 
 
+class _RecordNotRemoved(Exception):
+    pass
+
+
 def _git_text(process: subprocess.CompletedProcess[str]) -> str:
     text = (process.stderr or process.stdout or "").strip()
     return redact_agent_secrets(text)
@@ -102,10 +107,16 @@ def _write_record(git: GitCommand, record: MergeRecord) -> None:
 
 
 def _remove_record(git: GitCommand, record: MergeRecord) -> None:
-    for prefix in (RECORDED_HEAD_REF_PREFIX, MERGED_TIP_REF_PREFIX):
-        removed = git(["update-ref", "-d", f"{prefix}{record.branch}"])
-        if removed.returncode != 0:
-            logger.warning("the merge record %s%s was not removed: %s", prefix, record.branch, _git_text(removed))
+    def attempt(_number: int) -> None:
+        for prefix in (RECORDED_HEAD_REF_PREFIX, MERGED_TIP_REF_PREFIX):
+            removed = git(["update-ref", "-d", f"{prefix}{record.branch}"])
+            if removed.returncode != 0:
+                logger.warning("the merge record %s%s was not removed: %s", prefix, record.branch, _git_text(removed))
+                # why: a head ref without its tip ref would judge a right merge wrong, so both refs stay
+                raise _RecordNotRemoved
+
+    with contextlib.suppress(_RecordNotRemoved):
+        BoundedRetry((_RecordNotRemoved,), lambda _error, _failed: None, wait_between_attempts).run(attempt)
 
 
 def _readable_head(git: GitCommand, record: MergeRecord) -> str:
@@ -119,8 +130,8 @@ def _readable_head(git: GitCommand, record: MergeRecord) -> str:
     return head
 
 
-def recorded_merge(git: GitCommand) -> MergeRecord | None:
-    branch = _answer(git, _CHECKED_OUT_BRANCH)
+def recorded_merge(git: GitCommand, named_branch: str | None = None) -> MergeRecord | None:
+    branch = named_branch or _answer(git, _CHECKED_OUT_BRANCH)
     return _stored_record(git, branch) if branch else None
 
 
@@ -128,6 +139,12 @@ def _settle(git: GitCommand, leftover: MergeRecord) -> None:
     ending = verify_merge_commit(git, leftover)
     if not ending.landed:
         logger.warning("the merge record left on branch '%s' was settled: %s", leftover.branch, ending.message)
+    # why: a record that outlives its merge would judge the commits of the next steps against the wrong merge
+    if _stored_record(git, leftover.branch) is not None:
+        raise MergeGuardError(
+            f"the settled merge record {RECORDED_HEAD_REF_PREFIX}{leftover.branch} cannot be removed, "
+            f"so no further step was started on branch '{leftover.branch}'"
+        )
 
 
 def settle_leftover_merge(git: GitCommand) -> None:
@@ -143,6 +160,9 @@ def record_merge(git: GitCommand, merged_tip: str) -> MergeRecord:
     leftover = _stored_record(git, branch)
     if leftover is not None:
         _settle(git, leftover)
+    # why: git merge refuses to start then, and the open merge of another commit would pass for the merge of this tip
+    if _answer(git, _MERGE_HEAD) is not None:
+        raise MergeGuardError(f"no merge of {merged_tip} was started: another merge is open on branch '{branch}'")
     head = _answer(git, _HEAD)
     tip = _answer(git, ["rev-parse", "--verify", f"{merged_tip}^{{commit}}"])
     if head is None or tip is None:
@@ -170,16 +190,36 @@ def resumed_merge(git: GitCommand) -> MergeRecord:
     return record
 
 
+def _file_states(git: GitCommand) -> set[str] | None:
+    status = git(["status", "--porcelain", "--untracked-files=all"])
+    return set((status.stdout or "").splitlines()) if status.returncode == 0 else None
+
+
+def _left_behind(before: set[str] | None, after: set[str] | None) -> str | None:
+    if before is None or after is None:
+        return "The merge was not run again: git status cannot show whether it changed files."
+    if before == after:
+        return None
+    changed = ", ".join(sorted({line[3:] for line in before ^ after}))
+    return redact_agent_secrets(f"The merge was not run again: it stopped part-way and changed {changed}.")
+
+
 def start_merge(git: GitCommand, record: MergeRecord, merge_args: Sequence[str]) -> MergeStart:
+    states_before = _file_states(git)
+
     def attempt(number: int) -> MergeStart:
         merge = git(list(merge_args))
         start = MergeStart(merge.returncode, _git_text(merge), _answer(git, _MERGE_HEAD) is not None)
         if merge.returncode == 0:
             return start
         logger.warning("git merge into branch '%s' failed on attempt %d: %s", record.branch, number, start.git_text)
-        if not start.in_progress and _answer(git, _HEAD) == record.head:
-            raise _MergeNeverBegan(start)
-        return start
+        if start.in_progress or _answer(git, _HEAD) != record.head:
+            return start
+        # why: files of a part-way merge block every further attempt, whose error would then hide the first one
+        left_behind = _left_behind(states_before, _file_states(git))
+        if left_behind is not None:
+            return replace(start, git_text=f"{start.git_text} {left_behind}")
+        raise _MergeNeverBegan(start)
 
     retry = BoundedRetry((_MergeNeverBegan,), lambda _error, _failed: None, wait_between_attempts)
     try:

@@ -63,7 +63,12 @@ def _check_out_continued_branch(repo_dir: str, branch: str, original_branch: str
         return
     run_git(["checkout", "-q", branch], cwd=repo_dir)
     try:
+        # why: a stray commit without a parent never fast-forwards, so it is put back before origin is merged
+        settle_leftover_merge(functools.partial(run_git, cwd=repo_dir, check=False))
         run_git(["merge", "-q", "--ff-only", origin_ref], cwd=repo_dir)
+    except MergeGuardError as exc:
+        _run_rollback(repo_dir, [["checkout", "-q", original_branch]])
+        raise ValueError(str(exc)) from exc
     except GitCommandError:
         # why: a local branch that diverged from origin is never overwritten; the caller reports the refusal
         run_git(["checkout", "-q", original_branch], cwd=repo_dir)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import os
 import subprocess
@@ -165,8 +166,8 @@ def _stray_once(work: Path, parents: str = "", hook: str = "post-commit", then: 
     return marker
 
 
-def _head_unreadable(work: Path, git_spy: SpyGit, hook: str, _merged_file: str) -> Path:
-    marker = _stray_once(work, ONE_PARENT, hook)
+def _head_unreadable(work: Path, git_spy: SpyGit, hook: str, _merged_file: str, parents: str = ONE_PARENT) -> Path:
+    marker = _stray_once(work, parents, hook)
 
     def no_head_after_the_commit(args: list[str]) -> subprocess.CompletedProcess[str] | None:
         return subprocess.CompletedProcess(args, 0, "", "") if args == HEAD_QUESTION and marker.exists() else None
@@ -786,7 +787,11 @@ SYNCED_KIND = WrongBranch(
     TARGET,
     TARGET_FILE,
 )
-MERGED_AGAIN_KINDS = {**PUSHED_KINDS, "execution branch at the target sync": SYNCED_KIND}
+MERGED_AGAIN_KINDS = {
+    **{f"{name}, parentless": (kind, "") for name, kind in PUSHED_KINDS.items()},
+    **{name: (kind, ONE_PARENT) for name, kind in PUSHED_KINDS.items()},
+    "execution branch at the target sync": (SYNCED_KIND, ONE_PARENT),
+}
 
 
 def _left_wrong(
@@ -873,15 +878,18 @@ def test_host_pushes_a_branch_whose_kept_record_proves_the_merge_right_and_remov
     assert refs_under(work, "refs/holon/") == {} and refs_under(repos.origin, "refs/holon/") == {}
 
 
-@pytest.mark.parametrize("kind", MERGED_AGAIN_KINDS.values(), ids=MERGED_AGAIN_KINDS.keys())
+@pytest.mark.parametrize(("kind", "parents"), MERGED_AGAIN_KINDS.values(), ids=MERGED_AGAIN_KINDS.keys())
 def test_wrong_branch_is_put_back_by_the_next_merge_step_on_it_and_the_push_then_works(
-    repos_with: Callable[..., FlowRepos], git_spy: SpyGit, kind: WrongBranch
+    repos_with: Callable[..., FlowRepos], git_spy: SpyGit, kind: WrongBranch, parents: str
 ) -> None:
-    repos, head, tip, stray = _left_wrong(repos_with, git_spy, kind, FAULTS["HEAD cannot be read"])
+    fault = Fault(functools.partial(_head_unreadable, parents=parents), 0)
+    repos, head, tip, stray = _left_wrong(repos_with, git_spy, kind, fault)
     work, branch = repos.work, kind.branch
 
-    kind.merge(work)
+    outcome = kind.merge(work)
 
+    if kind is SYNCED_KIND:
+        assert (outcome.head_before, set(outcome.changed_paths)) == (head, {TARGET_FILE, EXECUTIONS_FRAGMENT})
     merged = checked_git(work, "rev-parse", f"refs/heads/{branch}")
     assert checked_git(work, *PARENTS, merged).split()[1:] == [head, tip]
     assert refs_under(work, RECORD_REFS) == {}

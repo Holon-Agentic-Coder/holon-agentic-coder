@@ -251,6 +251,38 @@ def test_reconciled_ledger_merge_whose_commit_is_replaced_by_a_one_parent_commit
     _assert_branch_is_back(work, head)
 
 
+def test_ledger_merge_commit_that_landed_and_was_answered_with_128_is_a_success(work: Path, runner: SpyGit) -> None:
+    head = _diverge_in_the_ledger(work)
+    tip = checked_git(work, "rev-parse", TARGET)
+
+    def landed_then_128(args: list[str]) -> subprocess.CompletedProcess[str] | None:
+        if args[:1] != ["commit"]:
+            return None
+        assert run_git(args, cwd=str(work), check=False).returncode == 0
+        return subprocess.CompletedProcess(args, 128, "", "fatal: unable to write the commit summary")
+
+    runner.answers.insert(0, landed_then_128)
+
+    ok, message = sync_and_reconcile_pre_push(str(work))
+
+    assert runner.exit_codes_of("commit") == [128]
+    assert ok and message.startswith("Successfully reconciled ledger conflicts")
+    assert checked_git(work, *PARENTS, "HEAD").split()[1:] == [head, tip]
+    assert refs_under(work, "refs/holon/") == {}
+
+
+def test_ledger_merge_commit_that_a_hook_refuses_gives_the_redacted_text_of_git(work: Path, runner: SpyGit) -> None:
+    head = _diverge_in_the_ledger(work)
+    install_hook(work, "pre-commit", f"echo '{HOOK_REFUSAL} {guard_repos.PLANTED_SECRET}' >&2", "exit 1")
+
+    ok, message = sync_and_reconcile_pre_push(str(work))
+
+    assert not ok and runner.exit_codes_of("commit") == [1]
+    assert message.startswith(f"The commit of the ledger merge with {TARGET} is not on the branch. {HOOK_REFUSAL}")
+    assert guard_repos.PLANTED_SECRET not in message and message.endswith(_unchanged(BRANCH, head))
+    _assert_branch_is_back(work, head)
+
+
 def test_code_conflict_fails_as_before_and_the_branch_holds_only_the_commits_of_the_executor(
     work: Path, runner: SpyGit
 ) -> None:
@@ -516,3 +548,43 @@ def test_leftover_record_is_settled_by_the_next_plan_tip_merge_on_the_branch(
     assert len(checked_git(host, "rev-list", "--first-parent", f"{recorded}..HEAD").split()) == commits_of_the_merge
     git(host, "merge-base", "--is-ancestor", plan_tip, "HEAD")
     assert not (host / "src/wrong.py").exists() and git(host, "status", "--porcelain") == ""
+
+
+def _leave_a_parentless_stray(host: Path) -> tuple[str, str]:
+    git = continued.git
+    git(host, "checkout", "-q", continued.EXEC)
+    recorded = checked_git(host, "rev-parse", "HEAD")
+    plan_tip = checked_git(host, "rev-parse", f"refs/remotes/origin/{continued.PLAN}")
+    for ref, commit in _stored_record(continued.EXEC, recorded, plan_tip).items():
+        git(host, "update-ref", ref, commit)
+    stray = write_stray_commit(host)
+    git(host, "checkout", "-q", "main")
+    return recorded, stray
+
+
+def test_parentless_stray_on_the_continued_branch_is_put_back_and_the_run_goes_on(continued_host: Path) -> None:
+    recorded, stray = _leave_a_parentless_stray(continued_host)
+
+    started_on = continued.start(continued_host)
+
+    assert started_on == checked_git(continued_host, "rev-parse", "HEAD")
+    assert _only_stray(continued_host) == stray and refs_under(continued_host, RECORD_REFS) == {}
+    plan_tip = checked_git(continued_host, "rev-parse", f"refs/remotes/origin/{continued.PLAN}")
+    assert checked_git(continued_host, *PARENTS, "HEAD").split()[1:] == [recorded, plan_tip]
+    assert checked_git(continued_host, "status", "--porcelain") == ""
+
+
+def test_continued_branch_that_diverged_is_refused_after_its_leftover_merge_was_settled(
+    continued_host: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    continued.git(continued_host, "checkout", "-q", continued.EXEC)
+    continued.commit_file(continued_host, "src/local.py", "LOCAL = 1\n", "local commit")
+    recorded, _stray = _leave_a_parentless_stray(continued_host)
+    continued.push_foreign_commit(continued_host, continued.EXEC, "src/foreign.py", "FOREIGN = 1\n")
+
+    with pytest.raises(SystemExit):
+        continued.start(continued_host)
+
+    error = capsys.readouterr().err
+    assert "have diverged" in error and "only its leftover merge was settled" in error
+    assert checked_git(continued_host, "rev-parse", f"refs/heads/{continued.EXEC}") == recorded

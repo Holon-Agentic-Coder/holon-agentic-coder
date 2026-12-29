@@ -158,6 +158,20 @@ def test_a_ticked_and_attested_criterion_is_named_as_attested() -> None:
     assert _named(unasked) == [(LISTED[0], _ATTESTED_REASON)]
 
 
+@pytest.mark.parametrize(
+    "attested_text",
+    ["Rewrite the scheduler", f"{LISTED[1]} (slice: #11)"],
+    ids=["the-intent-does-not-list-it", "with-a-slice-annotation"],
+)
+def test_a_ticked_and_attested_criterion_is_named_as_attested_before_any_other_reason(attested_text: str) -> None:
+    boxes = [_box(LISTED[0]), _box(attested_text, checked=True)]
+
+    unasked = _unasked_criteria(boxes, LISTED, {normalised_criterion(attested_text)})
+
+    assert _named(unasked) == [(attested_text, _ATTESTED_REASON)]
+    assert asked_criteria(boxes, LISTED, {normalised_criterion(attested_text)}) == boxes[:1]
+
+
 def test_a_ticked_criterion_without_attestation_that_the_intent_lists_is_asked() -> None:
     boxes = [_box(LISTED[0], checked=True), _box(LISTED[1])]
 

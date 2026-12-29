@@ -124,13 +124,13 @@ def _reason_not_asked(box: dict[str, Any], intent_criteria: tuple[str, ...], att
     text = str(box["text"])
     if is_superseded(text):
         return _SUPERSEDED
+    if box["checked"] and normalised_criterion(text) in attested:
+        return _ATTESTED_REASON
     _criterion, slice_target = split_slice_annotation(text)
     if slice_target is not None:
         return _SLICE_CARD_REASON
     if not is_among_intent_criteria(text, intent_criteria):
         return _NO_INTENT_MATCH_REASON
-    if box["checked"] and normalised_criterion(text) in attested:
-        return _ATTESTED_REASON
     return None
 
 

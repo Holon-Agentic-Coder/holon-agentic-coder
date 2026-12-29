@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,12 +10,14 @@ from sandbox_executor.exit_errors import MissingAntigravitySessionError
 from sandbox_executor.flow import conflict_resolver_role, host_remote
 from sandbox_executor.flow.conflict_resolver_attempt import ARTEFACT_DIR
 from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
-from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.pipeline_failed_tests import _attach_failed_tests
 from sandbox_executor.flow.review.test_run_record import _recording_test_runs
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import CodeResolution, CodeResolver, SyncBoundary, SyncRequest
 from sandbox_executor.git import run_git
+from sandbox_executor.last_test_run import FAILED_TESTS_KEY, forget_test_runs, last_failed_tests, ran_tests
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 
@@ -90,6 +92,13 @@ def pushes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr("sandbox_executor.flow.target_sync_merge.push_commit", spy)
     return calls
+
+
+@pytest.fixture(autouse=True)
+def _no_earlier_test_run() -> Iterator[None]:
+    forget_test_runs()
+    yield
+    forget_test_runs()
 
 
 def _context(
@@ -416,3 +425,47 @@ def test_a_plans_ledger_row_written_by_the_agent_is_tampering_and_is_restored(wo
     assert result.test_result.startswith("tampered: plan_ledger_agent_edit") and pushes == []
     assert (work / PLANS).read_text(encoding="utf-8") == PLAN_ROW_TEXT
     assert not (work / PENDING_PLANS).exists()
+
+
+def _halt_after_sync(work: Path, dispatcher: FakeDispatcher) -> tuple[StageResult, list[str]]:
+    result = _sync(work, dispatcher)
+    context = _context(work, dispatcher)
+    halt = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.HALTED_FOR_HUMAN, error=result.error)
+    _attach_failed_tests(context, FlowStage.EXECUTE, halt)
+    return halt, context.logs
+
+
+@pytest.mark.parametrize("test_mode", ["full", "targeted"])
+def test_a_conflict_halt_carries_the_failed_tests_of_the_verification_run(work_with, pushes, test_mode):
+    verification = {"test_mode": test_mode, "test_seconds": 1.5, "test_exit": 1}
+    halt, logs = _halt_after_sync(work_with(), FakeDispatcher([(_resolve, "tests_failed")] * 3, verification))
+
+    assert halt.payload[FAILED_TESTS_KEY] == {"names": ["tests/test_app.py::test_x"], "omitted": 0}
+    assert any("halted: failed tests: tests/test_app.py::test_x" in line for line in logs)
+
+
+def test_a_conflict_halt_whose_failing_run_named_no_test_says_so(work_with, pushes):
+    unnamed = {"verdict": "tests_failed", "reason": "crashed", "failing_tests": None, "test_exit": 3}
+    halt, logs = _halt_after_sync(work_with(), FakeDispatcher([(_resolve, unnamed)] * 3))
+
+    assert halt.payload[FAILED_TESTS_KEY]["no_test_name_found"] is True
+    assert any("no test name was found" in line for line in logs)
+
+
+def test_a_conflict_halt_without_a_test_run_names_no_test(work_with, pushes):
+    halt, _logs = _halt_after_sync(work_with(), FakeDispatcher([(_resolve, "lint_failed")] * 3))
+
+    assert not ran_tests()
+    assert FAILED_TESTS_KEY not in halt.payload
+
+
+@pytest.mark.parametrize(("test_mode", "still_named"), [("full", False), ("targeted", True)])
+def test_only_a_full_pass_clears_the_failed_test_of_an_earlier_attempt(work_with, pushes, test_mode, still_named):
+    passed = {"verdict": "resolved", "test_exit": 0, "test_mode": test_mode, "failing_tests": []}
+    work = work_with()
+    dispatcher = FakeDispatcher([(_resolve, "tests_failed"), (_resolve, passed)])
+
+    assert _sync(work, dispatcher).status == "merged"
+
+    assert ran_tests()
+    assert (last_failed_tests() is not None) is still_named

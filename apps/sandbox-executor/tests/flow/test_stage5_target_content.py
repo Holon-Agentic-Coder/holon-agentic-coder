@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -362,8 +363,7 @@ def _rename_on_the_target(repo: Path, old: str, new: str) -> None:
     _git(repo, "checkout", "-q", EXECUTION_BRANCH)
 
 
-def _take_back(repo: Path) -> None:
-    _commit(repo, "src/cross.py", "of main\n")
+_take_back = partial(_commit, path="src/cross.py", text="of main\n")
 
 
 def _delete(repo: Path) -> None:
@@ -398,8 +398,7 @@ def test_a_file_only_the_target_changed_and_later_renamed_does_not_stop_the_flow
 RENAMED_LINES = [f"line {number}\n" for number in range(20)]
 
 
-def _edit_the_renamed_file(repo: Path) -> None:
-    _commit(repo, "src/renamed.py", "".join([*RENAMED_LINES, "of the flow\n"]))
+_edit_the_renamed_file = partial(_commit, path="src/renamed.py", text="".join([*RENAMED_LINES, "of the flow\n"]))
 
 
 def _delete_the_renamed_file(repo: Path) -> None:
@@ -472,6 +471,128 @@ def test_three_merge_bases_tell_a_change_of_the_flow_from_one_of_the_target(repo
 
     assert len(_git(repo, "merge-base", "--all", "HEAD", "main").split()) == 3
     assert _changed(repo) == ["src/cross.py"]
+
+
+def _delete_in_the_renamed_directory(repo: Path) -> None:
+    _git(repo, "rm", "-q", "--", "old/new.py")
+    _git(repo, "commit", "-q", "-m", "delete")
+
+
+def _move_out_of_the_renamed_directory(repo: Path) -> None:
+    _git(repo, "mv", "old/new.py", "src/moved.py")
+    _git(repo, "commit", "-q", "-m", "move")
+
+
+@pytest.mark.parametrize(
+    ("change", "named"),
+    [
+        (_delete_in_the_renamed_directory, ("old/new.py",)),
+        (_move_out_of_the_renamed_directory, ("old/new.py", "src/moved.py")),
+    ],
+)
+def test_a_file_the_flow_removes_from_a_directory_the_target_renamed_is_named(
+    repo: Path, change: Callable[[Path], None], named: tuple[str, ...]
+) -> None:
+    _git(repo, "config", "merge.directoryRenames", "false")
+    _change_on_the_target(repo, "old/kept.py", "".join(RENAMED_LINES))
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    _commit(repo, "old/new.py", "new\n")
+    _rename_on_the_target(repo, "old", "renamed")
+    _merge_flow_and_target_into_each_other(repo)
+    change(repo)
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, named)
+
+
+def _set_file(repo: Path, content: bytes | None) -> None:
+    if content is None:
+        _git(repo, "rm", "-q", "-f", "--ignore-unmatch", "--", "src/cross.py")
+        return
+    (repo / "src/cross.py").write_bytes(content)
+    _git(repo, "add", "--", "src/cross.py")
+
+
+def _merge_settled_as(repo: Path, other: str, content: bytes | None) -> None:
+    subprocess.run(["git", "merge", "-q", "--no-ff", "--no-commit", other], cwd=repo, capture_output=True, check=False)
+    _set_file(repo, content)
+    _git(repo, "commit", "-q", "-m", "merge, settled by hand")
+
+
+def _commit_in(repo: Path, year: int, message: str) -> None:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("GIT_COMMITTER_DATE", f"{year}-01-01T00:00:00Z")
+        _git(repo, "commit", "-q", "-m", message)
+
+
+def _merge_into_each_other_with_a_conflict(
+    repo: Path,
+    versions: tuple[bytes | None, bytes | None, bytes | None],
+    settled_by_target: bytes | None,
+    flow_year: int = 2040,
+) -> None:
+    before, of_the_flow, of_the_target = versions
+    _git(repo, "checkout", "-q", "main")
+    _set_file(repo, before)
+    _git(repo, "commit", "-q", "-m", "before")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    _set_file(repo, of_the_flow)
+    _commit_in(repo, flow_year, "of the flow")
+    flow_tip = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    _set_file(repo, of_the_target)
+    _commit_in(repo, 2041, "of the target")
+    target_tip = _git(repo, "rev-parse", "HEAD")
+    _merge_settled_as(repo, flow_tip, settled_by_target)
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    _merge_settled_as(repo, target_tip, of_the_target)
+    assert set(_git(repo, "merge-base", "--all", "HEAD", "main").split()) == {flow_tip, target_tip}
+
+
+COMMON_LINES = "".join(RENAMED_LINES).encode()
+TEXT_VERSIONS = (COMMON_LINES, b"of the flow\n" + COMMON_LINES, b"of main\n" + COMMON_LINES)
+
+
+@pytest.mark.parametrize("flow_year", [2040, 2042], ids=["target newer", "flow newer"])
+@pytest.mark.parametrize(
+    "versions",
+    [
+        (b"before\n", None, b"of main\n"),
+        (b"before\n", b"of the flow\n", None),
+        (b"\0before", b"\0of the flow", b"\0of main"),
+        TEXT_VERSIONS,
+    ],
+    ids=["deleted by the flow", "deleted by the target", "binary", "text"],
+)
+def test_a_conflict_of_the_merge_bases_does_not_hide_that_the_flow_restores_the_old_version(
+    repo: Path, versions: tuple[bytes | None, bytes | None, bytes | None], flow_year: int
+) -> None:
+    _merge_into_each_other_with_a_conflict(repo, versions, settled_by_target=versions[1], flow_year=flow_year)
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, ("src/cross.py",))
+
+
+def test_a_restored_version_is_named_when_the_target_renames_the_file_the_merge_bases_conflict_in(repo: Path) -> None:
+    _merge_into_each_other_with_a_conflict(repo, TEXT_VERSIONS, settled_by_target=TEXT_VERSIONS[1])
+    _rename_on_the_target(repo, "src/cross.py", "src/renamed.py")
+
+    assert _changed(repo) == ["src/cross.py"]
+
+
+def test_a_target_version_both_sides_kept_does_not_stop_the_flow_when_the_target_edits_it_again(repo: Path) -> None:
+    of_the_target = TEXT_VERSIONS[2]
+    _merge_into_each_other_with_a_conflict(repo, TEXT_VERSIONS, settled_by_target=of_the_target)
+    _commit(repo, OWN, "own, once more\n")
+    _change_on_the_target(repo, "src/cross.py", of_the_target.decode() + "edited again\n")
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert (_changed(repo), readiness.ready) == ([OWN], True)
 
 
 def test_the_target_branch_of_the_intent_is_the_one_compared(repo: Path) -> None:

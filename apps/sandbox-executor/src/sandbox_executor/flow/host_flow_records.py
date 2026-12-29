@@ -167,15 +167,40 @@ def _scratch_repository(repo_dir: str) -> Generator[str]:
         yield scratch
 
 
-def _automatic_merge(scratch: str, parents: list[str], attributes_of: str | None = None) -> tuple[str, set[str]] | None:
+def _automatic_merge(
+    scratch: str, parents: list[str], attributes_of: str | None = None, settings: Iterable[str] = ()
+) -> tuple[str, set[str]] | None:
     attributes = [f"--attr-source={attributes_of}"] if attributes_of else []
-    merging = [*attributes, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", *parents]
+    merging = [*settings, *attributes, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", *parents]
     merged = _run_unforged_git(scratch, merging, check=False)
     # why: merge-tree exits 1 for a merge with conflicts, and any other failure leaves no tree
     if merged.returncode not in (0, 1):
         return None
     tree, *conflicted = [entry for entry in merged.stdout.split("\0") if entry]
     return tree, set(conflicted)
+
+
+def _renames_between(scratch: str, old: str, new: str) -> list[tuple[str, str]]:
+    shown = ["diff-tree", "-r", "-z", "--find-renames", "-l0", "--diff-filter=R", "--name-status", old, new, "--"]
+    fields = _run_unforged_git(scratch, shown).stdout.split("\0")
+    return list(zip(fields[1::3], fields[2::3], strict=False))
+
+
+def _common_base(scratch: str, merge_bases: list[str]) -> tuple[str, set[str]] | None:
+    identity = ["-c", "user.name=holon", "-c", "user.email=holon@localhost"]
+    common, *others = merge_bases
+    conflicted: set[str] = set()
+    for base in others:
+        # why: git follows no directory renames when it merges merge bases
+        merged = _automatic_merge(scratch, [common, base], settings=["-c", "merge.directoryRenames=false"])
+        if merged is None:
+            return None
+        tree, in_conflict = merged
+        moved = {new for old, new in _renames_between(scratch, common, tree) if old in conflicted}
+        conflicted |= in_conflict | moved
+        joined = [*identity, "commit-tree", tree, "-p", common, "-p", base, "-m", "common base"]
+        common = _run_unforged_git(scratch, joined).stdout.strip()
+    return common, conflicted
 
 
 def _confirmed_conflicts(worktree: str, merge_commit: str, parents: list[str], resolved: set[str]) -> set[str]:

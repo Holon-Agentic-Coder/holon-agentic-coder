@@ -7,8 +7,10 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.host_flow_records import (
     _automatic_merge,
+    _common_base,
     _HostRecordError,
     _merge_record,
+    _renames_between,
     _run_unforged_git,
     _scratch_repository,
     _split_record,
@@ -221,38 +223,30 @@ def _paths_changed_by(scratch: str, commit: str, paths: list[str]) -> set[str]:
     return {path for path in listed.split("\0") if path}
 
 
-def _renames_between(scratch: str, old: str, new: str) -> list[tuple[str, str]]:
-    shown = ["diff-tree", "-r", "-z", "--find-renames", "-l0", "--diff-filter=R", "--name-status", old, new, "--"]
-    fields = _run_unforged_git(scratch, shown).stdout.split("\0")
-    return list(zip(fields[1::3], fields[2::3], strict=False))
-
-
-def _common_base(scratch: str, merge_bases: list[str]) -> str | None:
-    identity = ["-c", "user.name=holon", "-c", "user.email=holon@localhost"]
-    common, *others = merge_bases
-    for base in others:
-        merged = _automatic_merge(scratch, [common, base])
-        if merged is None:
-            return None
-        joined = [*identity, "commit-tree", merged[0], "-p", common, "-p", base, "-m", "common base"]
-        common = _run_unforged_git(scratch, joined).stdout.strip()
-    return common
+def _changed_by_merging(scratch: str, tip: str, head: str, name_at_tip: dict[str, str]) -> set[str]:
+    # why: the common base holds markers or one side of a conflict, so only the merge of tip and head tells the change
+    names = sorted({*name_at_tip, *name_at_tip.values()})
+    differing = _differing_from_automatic_merge(scratch, tip, [tip, head], names)
+    return {old for old, new in name_at_tip.items() if {old, new} & differing}
 
 
 def _changed_by_the_flow(scratch: str, tip: str, head: str, merge_bases: list[str], paths: list[str]) -> set[str]:
     # why: git merges several merge bases into one, and only that one tells a change of the flow from one of the target
-    common = _common_base(scratch, merge_bases)
-    if common is None:
+    joined = _common_base(scratch, merge_bases)
+    if joined is None:
         return set(paths)
+    common, conflicted = joined
+    unsettled = conflicted & set(paths)
     at_common, at_tip, at_head = [_tree_entries(scratch, ref, paths) for ref in (common, tip, head)]
-    changed = {path for path in paths if at_head.get(path) != at_common.get(path)}
+    changed = {path for path in paths if path not in unsettled and at_head.get(path) != at_common.get(path)}
     gone = changed - at_tip.keys() - at_head.keys()
-    if not gone:
+    if not gone and not unsettled:
         return changed
-    renamed = {old: new for old, new in _renames_between(scratch, common, tip) if old in gone}
+    renamed = {old: new for old, new in _renames_between(scratch, common, tip) if old in gone | unsettled}
     new_at_head = _tree_entries(scratch, head, sorted(renamed.values()))
     # why: a file gone on both sides is no change, unless the flow deleted what the target branch only renamed
-    return changed - gone | {old for old, new in renamed.items() if new not in new_at_head}
+    changed -= {path for path in gone if path not in renamed or renamed[path] in new_at_head}
+    return changed | _changed_by_merging(scratch, tip, head, {path: renamed.get(path, path) for path in unsettled})
 
 
 def _held_by_target_branch(repo_dir: str, comparison: _Comparison, paths: list[str], head_ref: str) -> set[str]:

@@ -4,6 +4,7 @@ import json
 import subprocess
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -459,8 +460,7 @@ def test_a_recorded_edit_stays_left_out_after_the_target_renamed_the_file(repo: 
     assert _named_files(repo) == (True, ())
 
 
-def _the_flow_creates_the_old_name(repo: Path) -> None:
-    _commit(repo, OLD_NAME, "a new file of the flow\n")
+_the_flow_creates_the_old_name = partial(_commit, path=OLD_NAME, text="a new file of the flow\n")
 
 
 def _the_flow_edits_what_the_target_creates_at_the_old_name(repo: Path) -> None:

@@ -7,7 +7,9 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, TypeGuard
 
 from sandbox_executor.redaction import REDACTION_MARKER, _is_secret_flag, is_secret_env_name
+from sandbox_executor.review_full_suite_command import acting_segments, kind_of_test_run, runs_full_suite
 from sandbox_executor.review_scoped_guard import judge_scoped_turn
+from sandbox_executor.review_test_selection import SELECTION_FLAGS, narrows_tests
 
 COMMAND_KEYS = ("command", "cmd", "CommandLine", "command_line")
 FILE_KEYS = ("path", "Path", "file_path", "target_file", "TargetFile", "AbsolutePath", "filename")
@@ -19,8 +21,11 @@ _EMPTY_CONTAINER_TEXTS = frozenset({"", "{}", "[]", "null", '""'})
 QUOTED = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:(?!\\").)*\\")"""
 # why: quotes, operators and the signs of a comment or a substitution stay readable, so masking moves no word border.
 _MASKABLE = re.compile(r"""[^\s;&|()<>'"\\#$`]+""")
-_BEFORE_VALUE = re.compile(r"""(?<![\w-])([\w-]+)["']?(?:(=\(?|[ \t]*:[ \t]*)|[ \t]+)\\?["']*\Z""")
-_KEY_REACH = 256
+# why: the flag after a flag (`--auth-token --dry-run`) is not its value.
+_KEY = re.compile(r"""(?<![\w-])([\w-]++)["']?(?:([ \t]*:[ \t]*|=)|[ \t]++(?!--?[\w-]+(?:\s|$)))""")
+_VALUE_START = re.compile(rf"""\(?\\?["']*({_MASKABLE.pattern})""")
+# why: the number of parts is limited, because in a text full of keys each value would else be read to the end.
+_WHOLE_VALUE = re.compile(rf"""(?s)\((?:{QUOTED}|[^()'"])*\)|(?:{QUOTED}|\\.|[^\s;&|()<>'"\\]+){{1,16}}+""")
 _Span = tuple[int, int]
 # why: a comment line is skipped, because a quote in it (`# 5" wide`) pairs with nothing in the commands after it.
 _QUOTE_TOKEN = rf"""(?<!\S)#[^\n]*\n|{QUOTED}|(\\?["'])|\\."""
@@ -30,38 +35,10 @@ _QUOTE_READINGS = (re.compile(rf"(?s){_QUOTE_TOKEN}"), re.compile(rf"(?s){_PROSE
 _VALUE_REST = re.compile(r"[^\s;&|]*")
 _KEY_NAME = re.compile(r"""(?<![\w-])([\w-]++)["']?(?=\s*[:=])""")
 _METADATA_KEYS = frozenset(
-    {
-        "event",
-        "type",
-        "id",
-        "step_index",
-        "step_type",
-        "step_id",
-        "call_id",
-        "tool_name",
-        "name",
-        "state",
-        "status",
-        "duration_seconds",
-        "elapsed_seconds",
-        "duration_ms",
-        "started_at",
-        "start_time",
-        "ended_at",
-        "end_time",
-        "exit_code",
-        "returncode",
-        "is_error",
-        "passed",
-        "output",
-        "result",
-        "content",
-        "text_delta",
-        "usage",
-        "error",
-        *_ARG_CONTAINERS,
-        *_NESTED_ENVELOPES,
-    }
+    {"event", "type", "id", "step_index", "step_type", "step_id", "call_id", "tool_name", "name", "state", "status"}
+    | {"duration_seconds", "elapsed_seconds", "duration_ms", "started_at", "start_time", "ended_at", "end_time"}
+    | {"exit_code", "returncode", "is_error", "passed", "output", "result", "content", "text_delta", "usage", "error"}
+    | {*_ARG_CONTAINERS, *_NESTED_ENVELOPES}
 )
 
 
@@ -155,20 +132,32 @@ def text_after_value(rest: str) -> str:
     return f"{next(filter(is_secret_env_name, suffixes))}{rest[key.end() :]}"
 
 
-def scoped_strictness(command: str) -> int:
-    judged = judge_scoped_turn([command], ())
-    return 2 * bool(judged.reason) + bool(judged.flags)
+# why: a mask may neither hide nor invent a test run, a removed test guard or the words that narrow a run.
+def scoped_reading(command: str) -> tuple[str | None, list[bool], list[str]]:
+    segments = acting_segments(command)
+    runs = [runs_full_suite(words) for words in segments if kind_of_test_run(words)]
+    narrowing = [word for words in segments for word in words if word in SELECTION_FLAGS or narrows_tests([word])]
+    return judge_scoped_turn([command], ()).reason, runs, narrowing
 
 
-# why: the first mask can take a closing quote, an operator or a program with a value, so all it covers is masked again
-# why: in the text itself, except a word without which a test run would no longer be seen.
+# why: the first mask can take a closing quote, an operator or a program with a value and miss the value of a later key,
+# why: so all it covers and every named value is masked again in the text itself. The quote after a key can also close
+# why: a search text (`grep "token=" f`), so only the start of a named value is masked whatever the scoped check reads.
 def text_masked_like(text: str, masked: str) -> str:
-    covered = _covered_spans(text, masked)
-    pieces = [match.span() for start, end in covered for match in _MASKABLE.finditer(text, start, end)]
-    values = [piece for piece in pieces if _is_named_value(text, piece[0])]
-    others = sorted({*pieces} - {*values})
-    floor = min(scoped_strictness(text), scoped_strictness(_with_masks(text, values)))
-    return _with_masks(text, _maskable_spans(text, values, others, floor))
+    values = named_values(text)
+    whole = [match.span() for at in _value_places(text) if (match := _WHOLE_VALUE.match(text, at))]
+    covered = [*whole, *_covered_spans(text, masked)]
+    others = {match.span() for start, end in covered for match in _MASKABLE.finditer(text, start, end)} - {*values}
+    return _with_masks(text, _maskable_spans(text, values, sorted(others), scoped_reading(_with_masks(text, values))))
+
+
+def named_values(text: str) -> list[_Span]:
+    return [match.span(1) for at in _value_places(text) if (match := _VALUE_START.match(text, at))]
+
+
+def _value_places(text: str) -> list[int]:
+    keys = _KEY.finditer(text)
+    return [key.end() for key in keys if _is_secret_flag(key[1]) or (key[2] and is_secret_env_name(key[1]))]
 
 
 # why: the first mask also changes white space, so both texts are compared without it; from a part that is not found
@@ -186,29 +175,25 @@ def _covered_spans(text: str, masked: str) -> list[_Span]:
     return [(places[start], places[stop - 1] + 1) for start, stop in spans if start < stop]
 
 
-def _is_named_value(text: str, start: int) -> bool:
-    named = _BEFORE_VALUE.search(text[max(0, start - _KEY_REACH) : start])
-    return named is not None and (_is_secret_flag(named[1]) or (bool(named[2]) and is_secret_env_name(named[1])))
-
-
 def _with_masks(text: str, spans: Sequence[_Span]) -> str:
-    kept, end = "", 0
+    kept, end = "", -1
     for start, stop in sorted(spans):
-        kept += text[end:start] + REDACTION_MARKER
-        end = stop
-    return kept + text[end:]
+        if start > end:
+            kept += text[max(end, 0) : start] + REDACTION_MARKER
+        end = max(end, stop)
+    return kept + text[max(end, 0) :]
 
 
-def _maskable_spans(text: str, masked: list[_Span], pieces: list[_Span], floor: int) -> list[_Span]:
-    if scoped_strictness(_with_masks(text, [*masked, *pieces])) >= floor:
+def _maskable_spans(text: str, masked: list[_Span], pieces: list[_Span], reading: tuple[Any, ...]) -> list[_Span]:
+    if scoped_reading(_with_masks(text, [*masked, *pieces])) == reading:
         return [*masked, *pieces]
     if len(pieces) == 1:
         # why: an assignment before the program (`API_KEY=x uv run ...`) can still have its value masked.
         end = pieces[0][1]
         value = text.find("=", *pieces[0]) + 1
-        return _maskable_spans(text, masked, [(value, end)], floor) if 0 < value < end else masked
+        return _maskable_spans(text, masked, [(value, end)], reading) if 0 < value < end else masked
     middle = len(pieces) // 2
-    return _maskable_spans(text, _maskable_spans(text, masked, pieces[:middle], floor), pieces[middle:], floor)
+    return _maskable_spans(text, _maskable_spans(text, masked, pieces[:middle], reading), pieces[middle:], reading)
 
 
 def call_commands(call: Mapping[str, Any]) -> list[str]:

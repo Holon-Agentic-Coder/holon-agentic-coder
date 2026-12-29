@@ -18,7 +18,14 @@ from sandbox_executor.flow_observability import (
     record_turn_observability,
 )
 from sandbox_executor.redaction import REDACTION_MARKER
-from sandbox_executor.review_turn_trace import UNMEASURED_REFUSAL, log_scoped_turns, logger
+from sandbox_executor.review_scoped_guard import REMOVED_GUARD
+from sandbox_executor.review_turn_trace import (
+    SCOPED_REVIEW,
+    UNMEASURED_REFUSAL,
+    full_suite_refusal,
+    log_scoped_turns,
+    logger,
+)
 from sandbox_executor.turns import TurnConfig, TurnResult
 
 from tests import seeded_secrets
@@ -278,6 +285,76 @@ def test_a_script_is_masked_in_its_own_spelling(script: str, expected: str, list
         event = _codex_run(command=["bash", "-lc", text] if listed else text)
         assert _commands(event) == [[shlex.join(["bash", "-lc", masked]) if listed else masked]]
         assert (scoped_refusal(event) is not None) is refused
+
+
+TARGETED_BESIDE_A_QUOTED_WORD = (
+    f'grep -rn "token=" src; {TARGETED}; echo "done"',
+    f'grep "token=" src; {TARGETED} -k "login"',
+    f'grep "token=" src; {TARGETED} && git commit -m "login"',
+)
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize("script", TARGETED_BESIDE_A_QUOTED_WORD)
+def test_a_targeted_run_after_a_search_for_a_key_name_keeps_its_test_file(script: str, listed: bool) -> None:
+    event = _codex_run(command=["bash", "-lc", script] if listed else script)
+    assert TARGETED in _commands(event)[0][0]
+    assert scoped_refusal(event) is None
+
+
+VALUES_BEHIND_ANOTHER_KEY = (
+    "API_KEY= DB_PASSWORD='{value}' {run}",
+    "API_KEY= DB_PASSWORD='{value} {value}' {run}",
+    "API_KEY= password:'{value}' {run}",
+    'grep "token=" f; API_KEY="{value}" {run}',
+    'grep "token=" f; export API_KEY="{value}"; {run}',
+    'API_KEY=("{value}" b)\ncurl -H "Authorization: Bearer {value}" url; {run}',
+    'API_KEY=(a "{value} {value}"); curl -H "Authorization: Bearer {value}" url; {run}',
+)
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize("script", VALUES_BEHIND_ANOTHER_KEY)
+def test_a_named_value_is_masked_whatever_the_first_mask_took_as_a_value(script: str, listed: bool) -> None:
+    value = _random_text("value behind another key")
+    text = script.replace("{value}", value).replace("{run}", TARGETED)
+    event = _codex_run(command=["bash", "-lc", text] if listed else text)
+    ((command,),) = _commands(event)
+    assert value not in command and TARGETED in command
+    assert scoped_refusal(event) is None
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize(
+    "rest",
+    [
+        f"git commit -m 'fix; {FULL_SUITE}' # don't push",
+        f"ls # don't retry; {FULL_SUITE} is slow",
+        f"cat <<'EOF'\nit's text\nEOF\ngit commit -m 'fix; {FULL_SUITE}' # don't push",
+    ],
+)
+def test_an_apostrophe_the_shell_does_not_read_as_a_quote_invents_no_suite_run(rest: str, listed: bool) -> None:
+    header = "curl -H 'Authorization: Bearer {}' url; "
+    script = f"{header.format(_random_text('value before a comment'))}{rest}"
+    masked = f"{header.format(REDACTION_MARKER)}{rest}"
+    event = _codex_run(command=["bash", "-lc", script] if listed else script)
+    assert _commands(event) == [[shlex.join(["bash", "-lc", masked]) if listed else masked]]
+    assert scoped_refusal(event) is None
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+def test_a_removed_test_guard_stays_refused_beside_a_suite_run_and_a_guard_record(listed: bool) -> None:
+    script = f"export API_KEY=;unset PYTEST_PLUGINS; {FULL_SUITE}"
+    calls = recorded_calls(_codex_run(command=["bash", "-lc", script] if listed else script))
+    reason = full_suite_refusal([TurnResult(0, tool_calls=calls)], [{"event": "allowed", "files": []}])
+    assert reason is not None and reason.startswith(f"{SCOPED_REVIEW} {REMOVED_GUARD}: ")
+
+
+@pytest.mark.parametrize("last", ["tests/test_app.py", "-k"])
+def test_a_word_that_narrows_a_run_is_no_value_of_an_empty_assignment(last: str) -> None:
+    words = [*TARGETED.split()[:3], "API_KEY=", last, "login"]
+    assert last in _commands(_codex_run(command=words))[0][0].split()
+    assert scoped_refusal(_codex_run(command=words)) is None
 
 
 @pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])

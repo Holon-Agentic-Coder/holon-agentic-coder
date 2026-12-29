@@ -19,6 +19,7 @@ from sandbox_executor.redaction import (
     redact_text,
 )
 from sandbox_executor.review_command_words import program_index
+from sandbox_executor.review_full_suite_command import acting_segments
 from sandbox_executor.turn_telemetry import (
     TokenUsage,
     ToolCallStats,
@@ -104,18 +105,17 @@ def recorded_command(command: str | Sequence[str]) -> str:
     if not isinstance(command, str):
         return shlex.join(_masked_words(command))
     text, masked = _LINE_CONTINUATION.sub("", command), _masked_text(command)
-    stricter = _agy_args.scoped_strictness(masked) - _agy_args.scoped_strictness(text)
-    if stricter == 0 or (stricter > 0 and _has_open_quote(text)):
+    values = {text[start:end] for start, end in _agy_args.named_values(text)} - {REDACTION_MARKER}
+    same_reading = _agy_args.scoped_reading(masked) == _agy_args.scoped_reading(text)
+    if (same_reading and not any(value in masked for value in values)) or _has_open_quote(text):
         return masked
     return _agy_args.text_masked_like(text, masked)
 
 
+# why: the scoped check finds no command in a text it cannot read, not even the harmless one put before it; unlike a
+# why: plain word split it skips comments and here-document bodies, where an apostrophe opens no quote.
 def _has_open_quote(text: str) -> bool:
-    try:
-        shlex.split(text)
-    except ValueError:
-        return True
-    return False
+    return not acting_segments(f":\n{text}")
 
 
 # why: the values are masked before the shared sweep, which reads one word at a time and would keep the rest of a
@@ -149,8 +149,8 @@ def _masked_words(words: Sequence[str]) -> list[str]:
         # why: `NAME=` as a whole word can be an empty value; the word after it is then the program or a test task.
         if is_value and at and _EMPTY_ASSIGNMENT.fullmatch(words[at - 1]):
             shown, hidden = (shlex.join([*recorded, shape, *words[at + 1 :]]) for shape in (word, REDACTION_MARKER))
-            hides_run = _agy_args.scoped_strictness(hidden) < _agy_args.scoped_strictness(shown)
-            is_value = program_index(words) != at and not hides_run
+            same_reading = _agy_args.scoped_reading(hidden) == _agy_args.scoped_reading(shown)
+            is_value = program_index(words) != at and same_reading
         recorded.append(REDACTION_MARKER if is_value or swept == REDACTION_MARKER else word)
     return recorded
 

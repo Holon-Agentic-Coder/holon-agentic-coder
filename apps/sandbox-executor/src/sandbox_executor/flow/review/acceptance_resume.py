@@ -33,10 +33,11 @@ from sandbox_executor.flow.review.acceptance_check import (
 from sandbox_executor.flow.review.acceptance_verdict import judged_result
 from sandbox_executor.flow.review.approval_coverage import BOOKKEEPING, SAME_FINGERPRINT, SAME_HEAD, approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
+from sandbox_executor.flow.review.asked_criteria_note import _result_line
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _resolve_reviewed_target
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
-from sandbox_executor.flow.review.split_acceptance import asked_on, met_note
+from sandbox_executor.flow.review.split_acceptance import asked_on
 from sandbox_executor.git_repository import GitCommandError
 from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.redaction import redact_agent_secrets
@@ -304,10 +305,9 @@ def _run_standalone(context: FlowContext, params: _StandaloneResumeTarget) -> di
     based = with_pull_request_base(target, params.github, pr_number, params.repo_dir, params.target_branch)
     if isinstance(based, AcceptanceOutcome):
         return _outcome_to_result(context, params, target, based)
-    asked = asked_on(context, issue_state, based.base_branch)
-    outcome = _evaluate_standalone_criteria(context, params, based, asked)
-    if asked.split_part and outcome.status == MET:
-        context.log(met_note(outcome.record, based.head_sha))
+    outcome = _evaluate_standalone_criteria(context, params, based, asked_on(context, issue_state, based.base_branch))
+    if outcome.status in (MET, UNMET):
+        context.log(_result_line(outcome.record, outcome.unmet, based.head_sha))
     return _outcome_to_result(context, params, based, outcome)
 
 

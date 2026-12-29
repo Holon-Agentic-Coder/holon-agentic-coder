@@ -16,6 +16,7 @@ from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.issue_criteria import (
     MET_ROW_RE,
     RESOLUTION_MARKER_PREFIX,
+    _unasked_criteria,
     asked_criteria,
     collect_issue_boxes,
     intent_criteria,
@@ -303,6 +304,7 @@ class AskedIssueState:
     intent_criteria: tuple[str, ...]
     split_part: str = ""
     judged_at_root: tuple[str, ...] = ()
+    unasked: tuple[dict[str, Any], ...] = ()
 
     @property
     def criteria(self) -> list[str]:
@@ -334,8 +336,9 @@ def read_asked_issue_state(context: FlowContext, github: GitForge, pr_number: st
     attested, _unconfirmed = issue_attestations(issue, pr_number, partial(pull_request_is_merged, github))
     listed_intent = intent_criteria(context)
     boxes = asked_criteria(collect_issue_boxes(issue), listed_intent, attested)
+    unasked = _unasked_criteria(collect_issue_boxes(issue), listed_intent, attested)
     earlier = read_earlier_reports(issue, pr_number, listed_intent)
-    return AskedIssueState(boxes=tuple(boxes), earlier_met=earlier.met, intent_criteria=listed_intent)
+    return AskedIssueState(tuple(boxes), earlier.met, listed_intent, unasked=unasked)
 
 
 def read_pull_request_base(github: GitForge, pr_number: str) -> str | None:

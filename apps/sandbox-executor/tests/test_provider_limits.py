@@ -1,4 +1,5 @@
 import ast
+import gc
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -379,10 +380,15 @@ def _line_of(form: tuple[str, str, str], repeats: int) -> str:
 
 def _best_cpu_seconds_of_three(answer: Callable[[str], object], line: str) -> float:
     seconds = []
-    for _ in range(3):
-        started = time.process_time()
-        answer(line)
-        seconds.append(time.process_time() - started)
+    # why: a full garbage collection also walks the objects of all tests before, and only the long line sets one off.
+    gc.disable()
+    try:
+        for _ in range(3):
+            started = time.process_time()
+            answer(line)
+            seconds.append(time.process_time() - started)
+    finally:
+        gc.enable()
     return min(seconds)
 
 

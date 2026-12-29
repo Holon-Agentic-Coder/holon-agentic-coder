@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.flow import FlowContext
-from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.review import approval_gates, records
 from sandbox_executor.flow.review.approval_coverage import CHANGED, SAME_FINGERPRINT, ApprovalCoverage
 from sandbox_executor.flow.review.approval_gates import (
@@ -316,112 +314,12 @@ def test_reusable_approved_reviewers_fails_closed_on_invalid_stored_state(tmp_pa
     assert reusable_approved_reviewers(ctx, REPO, HEAD, 3) is None
 
 
-NOTE_COUNT = "reported test failures: 11 failed"
-UNIT_CHECK = "unit (ubuntu-latest)"
-MACOS_CHECK = "unit (macos-latest)"
-UNIT_STEP = "Run unit tests"
-UNREADABLE = None
-
-
-def _check_run(name, number=1, **overrides):
-    url = f"https://github.com/o/r/actions/runs/{number}/job/{number}"
-    run = {"id": number, "name": name, "status": "completed", "conclusion": "success", "head_sha": HEAD}
-    return {**run, "details_url": url, **overrides}
-
-
-def _step(conclusion="success", name=UNIT_STEP):
-    return {"name": name, "conclusion": conclusion}
-
-
-def _jobs(*steps, name=UNIT_CHECK):
-    return {"jobs": [{"name": name, "steps": list(steps)}]}
-
-
-PROVEN = _jobs(_step(name="Checkout repository"), _step(), _step("skipped", "Upload timing record"))
-
-
-def _fake_github(monkeypatch, check_runs, jobs=PROVEN):
-    def stdout(argv, _repo_dir, _proxy_env):
-        if any(argument.endswith("/check-runs") for argument in argv):
-            if check_runs is UNREADABLE:
-                return UNREADABLE
-            return "\n".join(json.dumps({**run, "check_suite_id": 1}) for run in check_runs)
-        if any(argument.endswith("/check-suites") for argument in argv):
-            return json.dumps({"id": 1, "status": "completed"})
-        if argv[1:3] == ["run", "view"]:
-            answer = jobs.get(argv[3], jobs) if isinstance(jobs, dict) else jobs
-            return json.dumps(answer) if isinstance(answer, dict) else answer
-        return ""
-
-    monkeypatch.setattr(ci_head_checks, "_run_gh", SimpleNamespace(stdout=stdout))
-
-
-def _approved_with_notes(tmp_path, monkeypatch, blockers):
-    monkeypatch.setattr(approval_gates, "acceptance_gate_blockers", lambda *_a: tuple(blockers))
+def test_an_open_box_still_blocks_a_green_head(tmp_path, monkeypatch):
+    open_box = "executions/E-3-a-b.md:9: unchecked acceptance checklist item: the halt is logged"
+    monkeypatch.setattr(approval_gates, "acceptance_gate_blockers", lambda *_a: (open_box,))
     ctx = unreduced_agent_context(repo_dir=str(tmp_path))
     _record_gates(ctx, _three_clean(), ConsensusVerdict.APPROVED)
-    return diff_gate_of(ctx).approved, ctx
 
-
-def test_counts_in_the_notes_do_not_block_a_head_whose_green_ci_ran_the_unit_tests(tmp_path, monkeypatch):
-    jobs = {"1": PROVEN, "3": _jobs(_step("skipped"), name=MACOS_CHECK)}
-    checks = [_check_run(UNIT_CHECK), _check_run("build", number=2), _check_run(MACOS_CHECK, number=3)]
-    _fake_github(monkeypatch, checks, jobs)
-
-    approved, ctx = _approved_with_notes(tmp_path, monkeypatch, [NOTE_COUNT, "reported test failures: 2 failed"])
-
-    assert approved is True
-    assert any("2 test failure count(s)" in line for line in ctx.logs)
-
-
-SHARDS = ("unit (ubuntu-latest, shard 1 of 2)", "unit (ubuntu-latest, shard 2 of 2)")
-
-
-@pytest.mark.parametrize(
-    ("check_runs", "jobs"),
-    [
-        pytest.param(UNREADABLE, PROVEN, id="checks-unreadable"),
-        pytest.param([], PROVEN, id="no-checks"),
-        pytest.param([_check_run("build")], PROVEN, id="no-unit-check"),
-        pytest.param([_check_run(UNIT_CHECK, head_sha=OTHER)], PROVEN, id="other-head"),
-        pytest.param([_check_run(UNIT_CHECK, status="in_progress", conclusion="")], PROVEN, id="unit-pending"),
-        pytest.param([_check_run(UNIT_CHECK, conclusion="skipped")], PROVEN, id="unit-job-skipped"),
-        pytest.param([_check_run(UNIT_CHECK, details_url=None)], PROVEN, id="no-run-id"),
-        pytest.param(
-            [_check_run(UNIT_CHECK), _check_run("build", number=2, conclusion="failure")], PROVEN, id="other-failed"
-        ),
-        pytest.param(
-            [_check_run(UNIT_CHECK), _check_run("build", number=2, status="queued", conclusion="")],
-            PROVEN,
-            id="other-pending",
-        ),
-        pytest.param([_check_run(UNIT_CHECK)], UNREADABLE, id="jobs-unreadable"),
-        pytest.param([_check_run(UNIT_CHECK)], "not json", id="jobs-not-json"),
-        pytest.param([_check_run(UNIT_CHECK)], json.dumps({"jobs": [1]}), id="jobs-malformed"),
-        pytest.param([_check_run(UNIT_CHECK)], _jobs(_step("skipped")), id="step-skipped"),
-        pytest.param([_check_run(UNIT_CHECK)], _jobs(_step("failure")), id="step-failed"),
-        pytest.param([_check_run(UNIT_CHECK)], _jobs(_step(name="Checkout repository")), id="step-absent"),
-        pytest.param([_check_run(UNIT_CHECK)], _jobs(_step(), _step("skipped")), id="one-of-two-steps-skipped"),
-        pytest.param([_check_run(UNIT_CHECK)], _jobs(_step(), name="build"), id="step-only-in-another-job"),
-        pytest.param(
-            [_check_run(SHARDS[0]), _check_run(SHARDS[1], number=2)],
-            {"1": _jobs(_step(), name=SHARDS[0]), "2": _jobs(_step("skipped"), name=SHARDS[1])},
-            id="one-of-two-unit-jobs-skipped-its-step",
-        ),
-    ],
-)
-def test_counts_in_the_notes_block_without_that_proof(tmp_path, monkeypatch, check_runs, jobs):
-    _fake_github(monkeypatch, check_runs, jobs)
-
-    approved, _ctx = _approved_with_notes(tmp_path, monkeypatch, [NOTE_COUNT])
-
-    assert approved is False
-
-
-def test_an_unmet_criterion_still_blocks_a_green_head(tmp_path, monkeypatch):
-    _fake_github(monkeypatch, [_check_run(UNIT_CHECK)])
-    unmet = "unchecked acceptance checklist item: the halt is logged"
-
-    approved, _ctx = _approved_with_notes(tmp_path, monkeypatch, [NOTE_COUNT, unmet])
-
-    assert approved is False
+    assert diff_gate_of(ctx).approved is False
+    assert pipeline_gate_of(ctx).state == GREEN
+    assert any(f"[Review Loop] Acceptance gate blocker: {open_box}" in line for line in ctx.logs)

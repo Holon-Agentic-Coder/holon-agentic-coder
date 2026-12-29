@@ -118,7 +118,6 @@ def test_consecutive_step_updates_for_the_same_step_index_retain_command_and_dur
     [
         {"arguments": "{not valid json"},
         {"arguments": '["uv", "run", "task", "test"]'},
-        {"tool_info": {"name": "run_command", "parameters": {"command": ["uv", "run", "pytest"]}}},
         {"tool_info": {"name": "run_command", "parameters": {"CommandLine": 42}}},
     ],
 )
@@ -129,6 +128,12 @@ def test_malformed_json_arguments_and_non_string_commands_fail_closed(payload: d
     assert call["command"] == ""
     reason = scoped_refusal(event)
     assert reason is not None and reason.startswith(UNMEASURED_REFUSAL)
+
+
+def test_a_command_given_as_a_list_of_words_is_recorded() -> None:
+    event = agy_step_event(1, "run_command", "tool_info.parameters", {"command": ["uv", "run", "pytest"]})
+    (call,) = recorded_calls(event)
+    assert (call["command"], call["kind"]) == ("uv run pytest", "test_run")
 
 
 def test_older_turn_records_without_argument_keys_remain_readable() -> None:

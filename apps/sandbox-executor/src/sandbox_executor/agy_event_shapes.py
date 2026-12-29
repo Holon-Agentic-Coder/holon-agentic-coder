@@ -4,6 +4,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from sandbox_executor.redaction import redact_command_args
+
 MASKED_KEY = "<masked>"
 MAX_EVENT_KINDS = 32
 MAX_SHAPE_DEPTH = 6
@@ -37,7 +39,8 @@ def _event_kind(event: Any) -> tuple[str, str, str] | None:
 
 
 def _safe_key(key: Any) -> str:
-    return key if isinstance(key, str) and _PLAIN_IDENTIFIER_RE.fullmatch(key) else MASKED_KEY
+    plain = isinstance(key, str) and _PLAIN_IDENTIFIER_RE.fullmatch(key) is not None
+    return key if plain and redact_command_args([key]) == [key] else MASKED_KEY
 
 
 def _scalar_type_name(value: Any) -> str:

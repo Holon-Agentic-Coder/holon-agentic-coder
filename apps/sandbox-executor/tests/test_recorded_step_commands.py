@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import json
+import string
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.flow_observability import NOT_MEASURED, default_observability_log_path, record_turn_observability
+from sandbox_executor.redaction import REDACTION_MARKER
+from sandbox_executor.turns import TurnConfig, TurnResult
+
+from tests import seeded_secrets
+from tests.review_scoped_fixtures import (
+    agy_step_event,
+    claude_event,
+    codex_event,
+    generic_event,
+    recorded_calls,
+    turn_record,
+)
+
+TARGETED = "uv run pytest tests/test_app.py"
+FULL_SUITE = "uv run task test"
+HARMLESS = "git status"
+ONE_COMMAND_KEYS = {"kind", "tool", "duration_seconds", "command", "files", "argument_keys"}
+
+
+def _random_text(label: str) -> str:
+    rng = seeded_secrets.generator(f"recorded-step-commands:{label}")
+    return "".join(rng.choice(string.ascii_letters) for _ in range(24))
+
+
+def _agy_run(**arguments: Any) -> dict[str, Any]:
+    return agy_step_event(1, "run_command", "tool_info.parameters", arguments)
+
+
+def _claude_run(**arguments: Any) -> dict[str, Any]:
+    return claude_event("Bash", **arguments)
+
+
+def _codex_function_run(**arguments: Any) -> dict[str, Any]:
+    return codex_event(arguments=json.dumps(arguments))
+
+
+def _generic_run(**arguments: Any) -> dict[str, Any]:
+    return generic_event("shell", **arguments)
+
+
+def _update(step: int = 1, **fields: Any) -> dict[str, Any]:
+    return {"event": "step_update", "step_update": {"step_index": step, "step_type": "tool", "state": "DONE", **fields}}
+
+
+def _commands(*events: dict[str, Any]) -> list[list[str]]:
+    return [[call["command"], *call.get("further_commands", ())] for call in recorded_calls(*events)]
+
+
+RUNNERS = pytest.mark.parametrize("run", [_claude_run, codex_event, _agy_run, _generic_run])
+Runner = Callable[..., dict[str, Any]]
+
+
+@RUNNERS
+def test_a_list_command_is_recorded_as_its_quoted_words(run: Runner) -> None:
+    value = _random_text("flag value")
+    assert _commands(run(command=["uv", "run", "task", "test"])) == [[FULL_SUITE]]
+    assert _commands(run(command=["bash", "-lc", FULL_SUITE])) == [[f"bash -lc '{FULL_SUITE}'"]]
+    assert _commands(run(command=["curl", "--token", f"{value} b", "x"])) == [[f"curl --token '{REDACTION_MARKER}' x"]]
+    assert _commands(run(command=["curl", f"--token={value} b"])) == [[f"curl '--token={REDACTION_MARKER}'"]]
+
+
+@RUNNERS
+@pytest.mark.parametrize("words", [[], ["", " "], ["uv", 1], 42])
+def test_a_value_that_is_no_list_of_words_is_no_command(run: Runner, words: Any) -> None:
+    assert _commands(run(command=words)) == [[""]]
+
+
+def test_a_value_that_spans_two_words_of_a_list_is_masked() -> None:
+    value = _random_text("spanning value")
+    ((command,),) = _commands(codex_event(command=["curl", "-H", "password:", value]))
+    assert value not in command
+
+
+def test_a_masked_header_keeps_the_closing_quote_of_its_script() -> None:
+    script = f"{FULL_SUITE}; curl -H Authorization:Bearer {_random_text('header')}"
+    ((command,),) = _commands(codex_event(command=["bash", "-lc", script]))
+    assert command == f"bash -lc '{FULL_SUITE}; curl -H Authorization:Bearer {REDACTION_MARKER}'"
+
+
+@pytest.mark.parametrize("run", [_claude_run, _codex_function_run, _agy_run, _generic_run])
+def test_a_key_name_that_carries_a_credential_never_reaches_the_written_row(run: Runner, tmp_path: Path) -> None:
+    token, value = f"ghp_{_random_text('key name')}", _random_text("assignment")
+    event = run(command=HARMLESS, api_key="x", **{token: "x", f"API_KEY={value}": "x"})
+    record_turn_observability(TurnConfig(cwd=str(tmp_path)), TurnResult(0), json.dumps(event), "2026-12-25T00:00:00Z")
+    written = default_observability_log_path(tmp_path).read_text(encoding="utf-8")
+    assert token not in written and value not in written
+    (call,) = json.loads(written)["tool_calls"]
+    assert call["argument_keys"] == sorted([REDACTION_MARKER, f"API_KEY={REDACTION_MARKER}", "api_key", "command"])
+
+
+def test_a_call_with_one_command_keeps_the_known_row_shape() -> None:
+    event = _update(tool_name="run_command", command=TARGETED, tool_info={"parameters": {"CommandLine": TARGETED}})
+    (call,) = recorded_calls(event)
+    assert set(call) == ONE_COMMAND_KEYS
+
+
+def test_every_command_of_a_call_is_recorded_and_only_test_commands_make_test_runs() -> None:
+    parameters = {"command": HARMLESS, "cmd": FULL_SUITE, "CommandLine": TARGETED}
+    record = turn_record(_update(tool_name="run_command", duration_seconds=2.0, tool_info={"parameters": parameters}))
+    (call,) = record["tool_calls"]
+    assert (call["command"], call["further_commands"]) == (HARMLESS, [FULL_SUITE, TARGETED])
+    assert call["kind"] == "test_run"
+    rows = [(row["command"], row["duration_seconds"], row["scope"]) for row in record["test_runs"]]
+    assert rows == [(FULL_SUITE, 2.0, "full_suite"), (TARGETED, NOT_MEASURED, "targeted")]
+
+
+FIRST = _update(tool_name="run_command", tool_info={"parameters": {"CommandLine": FULL_SUITE}})
+
+
+@pytest.mark.parametrize(
+    ("later", "expected"),
+    [
+        ({"tool_name": "view_file"}, [[FULL_SUITE], [""]]),
+        ({"tool_name": "run_command", "input": {"script": "x"}}, [[FULL_SUITE], [""]]),
+        ({"tool_name": "run_command", "input": "{broken"}, [[FULL_SUITE], [""]]),
+        ({"tool_name": "run_command", "input": ["x"]}, [[FULL_SUITE], [""]]),
+        ({"tool_name": "run_command", "Path": "src/app.py"}, [[FULL_SUITE], [""]]),
+        ({"tool_name": "run_command", "command": HARMLESS}, [[FULL_SUITE], [HARMLESS]]),
+        ({"tool_name": "run_command", "command": FULL_SUITE}, [[FULL_SUITE]]),
+        ({"tool_name": "run_command", "command": HARMLESS, "cmd": FULL_SUITE}, [[HARMLESS, FULL_SUITE]]),
+        ({"tool_name": "run_command", "input": {"conversation_id": "c"}, "duration_seconds": 1.5}, [[FULL_SUITE]]),
+        ({"tool_name": "run_command", "conversation_id": "c", "input": "{ }"}, [[FULL_SUITE]]),
+        ({"duration_seconds": 1.5}, [[FULL_SUITE]]),
+        ({"command": HARMLESS}, [[FULL_SUITE], [HARMLESS]]),
+    ],
+)
+def test_a_later_update_of_a_step_never_hides_an_earlier_command(
+    later: dict[str, Any], expected: list[list[str]]
+) -> None:
+    assert _commands(FIRST, _update(**later)) == expected
+
+
+def test_a_closing_update_takes_over_every_command_and_its_own_duration() -> None:
+    both = _update(tool_name="run_command", command=HARMLESS, cmd=FULL_SUITE)
+    (call,) = recorded_calls(both, _update(tool_name="run_command", duration_seconds=1.5))
+    assert (call["command"], call["further_commands"]) == (HARMLESS, [FULL_SUITE])
+    assert (call["duration_seconds"], call["kind"]) == (1.5, "test_run")
+
+
+def test_calls_split_from_one_step_do_not_move_the_key_of_a_step_without_an_index() -> None:
+    nameless = {"event": "step_update", "step_update": {"step_type": "tool", "tool_name": "run_command", "cmd": "ls"}}
+    assert _commands(FIRST, _update(command=HARMLESS), nameless) == [[FULL_SUITE], [HARMLESS], ["ls"]]

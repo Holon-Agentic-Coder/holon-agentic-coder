@@ -69,6 +69,11 @@ def classify_tool_kind(tool_name: str, command: str = "") -> str:
     return "test_run" if (command and _TEST_CMD_RE.search(command)) or ("test" in name and "run" in name) else "shell"
 
 
+def _call_kind(tool_name: str, commands: Sequence[str]) -> str:
+    kinds = [classify_tool_kind(tool_name, command) for command in commands] or [classify_tool_kind(tool_name)]
+    return "test_run" if "test_run" in kinds else kinds[0]
+
+
 def classify_test_scope(command: str) -> str:
     return "targeted" if _TARGETED_RE.search(command) else "full_suite"
 
@@ -162,15 +167,16 @@ def _model_wait(events: Sequence[Mapping[str, Any]]) -> float | str:
 def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
     comb = tool_fields(raw, extra)
     name = str(comb.get("tool_name") or comb.get("name") or comb.get("type") or "shell")
-    cmd, dur = _agy_args.extract_tool_command(raw, extra), _duration(comb)
+    fields, dur = tool_call_fields(raw, _agy_args.extract_tool_commands(raw, extra)), _duration(comb)
     return {
-        "kind": classify_tool_kind(name, cmd),
+        "kind": _call_kind(name, _agy_args.call_commands(fields)),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
-        **tool_call_fields(raw, cmd),
+        **fields,
         "files": _agy_args.extract_tool_files(raw, extra),
         "argument_keys": _agy_args.extract_argument_keys(raw),
         "_lines": _lines_changed(comb),
         "_passed": _passed(comb),
+        "_carries_arguments": _agy_args.carries_arguments(raw),
     }
 
 
@@ -192,7 +198,9 @@ def _collect_claude(ev: Mapping[str, Any], calls: dict[str, dict[str, Any]], out
 
 
 def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    claude_calls, agy_calls, ordered = {}, {}, []
+    claude_calls: dict[str, dict[str, Any]] = {}
+    agy_calls: dict[str, list[dict[str, Any]]] = {}
+    ordered: list[dict[str, Any]] = []
     for ev in events:
         if ev.get("type") == "tool_call" or ev.get("event") == "tool_call":
             ordered.append(_normalize_tool(ev))
@@ -204,23 +212,36 @@ def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str,
             step = _map(ev.get("step_update"))
             if step.get("step_type") in _AGY_TOOLS or step.get("tool_name") or step.get("tool_info"):
                 key = _agy_args.agy_step_key(step, len(agy_calls))
-                agy_calls[key] = _agy_args.merge_step_tool_call(
-                    agy_calls.get(key), _normalize_tool(step), classify_tool_kind
-                )
+                _agy_args.add_step_tool_call(agy_calls.setdefault(key, []), _normalize_tool(step), _call_kind)
             continue
         _collect_claude(ev, claude_calls, ordered)
-    return [*ordered, *agy_calls.values()]
+    return [*ordered, *(call for calls in agy_calls.values() for call in calls)]
+
+
+def _test_run_rows(item: Mapping[str, Any]) -> list[dict[str, Any]]:
+    commands = _agy_args.call_commands(item)
+    # why: a tool named after its test run can report a command that names no test runner, or none at all.
+    tests = [c for c in commands if classify_tool_kind("", c) == "test_run"] or [str(item["command"])]
+    # why: the call was timed once, so only one row carries its duration and a sum over the rows stays right.
+    return [
+        {
+            "command": command,
+            "duration_seconds": NOT_MEASURED if position else item["duration_seconds"],
+            "passed": item["_passed"],
+            "scope": classify_test_scope(command),
+        }
+        for position, command in enumerate(tests)
+    ]
 
 
 def _split_tool_items(items: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], ...]:
     tool_calls, edits, test_runs = [], [], []
     for it in items:
-        tool_calls.append({k: it[k] for k in _TOOL_ROW})
+        tool_calls.append({k: it[k] for k in (*_TOOL_ROW, "further_commands") if k in it})
         if it["kind"] == "edit":
             edits.extend({"path": p, "lines_changed": it["_lines"]} for p in (it["files"] or [NOT_MEASURED]))
         elif it["kind"] == "test_run":
-            c, d, p = str(it["command"]), it["duration_seconds"], it["_passed"]
-            test_runs.append({"command": c, "duration_seconds": d, "passed": p, "scope": classify_test_scope(c)})
+            test_runs.extend(_test_run_rows(it))
     return tool_calls, edits, test_runs
 
 

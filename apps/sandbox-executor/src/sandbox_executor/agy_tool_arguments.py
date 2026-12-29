@@ -3,13 +3,16 @@ from __future__ import annotations
 import contextlib
 import json
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, TypeGuard
+
+from sandbox_executor.redaction import redact_command_args
 
 COMMAND_KEYS = ("command", "cmd", "CommandLine", "command_line")
 FILE_KEYS = ("path", "Path", "file_path", "target_file", "TargetFile", "AbsolutePath", "filename")
 _FILE_COLLECTIONS = ("files", "paths", "changes")
 _ARG_CONTAINERS = ("input", "parameters", "arguments", "args", "params", "tool_input")
 _NESTED_ENVELOPES = ("tool_info", "function", "tool_call", "call")
+_CONVERSATION_KEY = "conversation_id"
 _METADATA_KEYS = frozenset(
     {
         "event",
@@ -61,8 +64,12 @@ def _containers_of(source: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [mapping for key in _ARG_CONTAINERS if (mapping := _mapping_or_json(source.get(key)))]
 
 
+def _envelopes_of(raw: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [mapping for key in _NESTED_ENVELOPES if (mapping := _mapping_or_json(raw.get(key)))]
+
+
 def argument_mappings(raw: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
-    envelopes = [mapping for key in _NESTED_ENVELOPES if (mapping := _mapping_or_json(raw.get(key)))]
+    envelopes = _envelopes_of(raw)
     nested = [container for env in envelopes for container in _containers_of(env)]
     mappings: list[Mapping[str, Any]] = [*_containers_of(raw), *nested, *envelopes]
     if raw:
@@ -80,14 +87,37 @@ def merged_tool_fields(raw: Mapping[str, Any], extra: Mapping[str, Any] | None =
     return merged
 
 
-def extract_tool_command(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> str:
+def _is_command(value: Any) -> TypeGuard[str | list[str]]:
+    if isinstance(value, list):
+        return all(isinstance(word, str) for word in value) and any(word.strip() for word in value)
+    return isinstance(value, str) and bool(value.strip())
+
+
+def extract_tool_commands(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> list[str | list[str]]:
     sources = (*argument_mappings(raw), extra) if extra else argument_mappings(raw)
-    for mapping in sources:
-        for key in COMMAND_KEYS:
-            value = mapping.get(key)
-            if isinstance(value, str) and value.strip():
-                return value
-    return ""
+    return [value for mapping in sources for key in COMMAND_KEYS if _is_command(value := mapping.get(key))]
+
+
+def call_commands(call: Mapping[str, Any]) -> list[str]:
+    further = call.get("further_commands")
+    recorded = (call.get("command"), *(further if isinstance(further, list) else ()))
+    return [command for command in recorded if isinstance(command, str) and command.strip()]
+
+
+def _is_filled_container(value: Any) -> bool:
+    if isinstance(value, str) and "".join(value.split()) in ("", "{}"):
+        return False
+    # why: text that cannot be read, or a list, may hold a command, so it counts as filled.
+    held = _mapping_or_json(value) or value
+    return bool(held.keys() - {_CONVERSATION_KEY}) if isinstance(held, Mapping) else held is not None
+
+
+def carries_arguments(raw: Mapping[str, Any]) -> bool:
+    sources = (raw, *_envelopes_of(raw))
+    if any(_is_filled_container(source.get(key)) for source in sources for key in _ARG_CONTAINERS):
+        return True
+    named = (source.get(key) for source in sources for key in (*COMMAND_KEYS, *FILE_KEYS))
+    return any(value.strip() if isinstance(value, str) else value is not None for value in named)
 
 
 def _mapping_files(mapping: Mapping[str, Any]) -> list[str]:
@@ -117,12 +147,13 @@ def extract_tool_files(raw: Mapping[str, Any], extra: Mapping[str, Any] | None =
 def extract_argument_keys(raw: Mapping[str, Any]) -> list[str]:
     # why: only key names are collected so unreadable steps expose the unknown spelling without ever leaking values.
     keys: set[str] = set()
-    envelopes = [mapping for key in _NESTED_ENVELOPES if (mapping := _mapping_or_json(raw.get(key)))]
+    envelopes = _envelopes_of(raw)
     for container in (*_containers_of(raw), *(c for env in envelopes for c in _containers_of(env))):
         keys.update(key for key in container if isinstance(key, str))
     for source in (raw, *envelopes):
         keys.update(key for key in source if isinstance(key, str) and key not in _METADATA_KEYS)
-    return sorted(keys)
+    # why: a caller chooses the key names, so a name can itself hold a token or an assignment.
+    return sorted({redact_command_args([key])[0] for key in keys})
 
 
 def agy_step_key(step: Mapping[str, Any], fallback: int) -> str:
@@ -144,25 +175,41 @@ def _merged_kind(
     previous: Mapping[str, Any],
     current: Mapping[str, Any],
     merged: Mapping[str, Any],
-    classify_kind: Callable[[str, str], str] | None,
+    classify_kind: Callable[[str, Sequence[str]], str] | None,
 ) -> Any:
     if classify_kind is not None and (merged["command"] or merged["tool"]):
-        return classify_kind(merged["tool"] or "shell", merged["command"])
+        return classify_kind(merged["tool"] or "shell", call_commands(merged))
     retained_command = not current.get("command") and bool(previous.get("command"))
     retained_tool = not current.get("tool") and bool(previous.get("tool"))
     return previous.get("kind", current.get("kind")) if retained_command or retained_tool else current.get("kind")
 
 
+# why: a later update of one step must not hide a command an earlier update reported, so only a repeat of its commands
+# why: or an update without arguments of its own continues the earlier call.
+def _continues_call(previous: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    if set(call_commands(previous)) <= set(call_commands(current)):
+        return True
+    return current["tool"] in ("", previous["tool"]) and not current["_carries_arguments"]
+
+
+def add_step_tool_call(
+    calls: list[dict[str, Any]], current: dict[str, Any], classify_kind: Callable[[str, Sequence[str]], str]
+) -> None:
+    if calls and _continues_call(calls[-1], current):
+        calls[-1] = merge_step_tool_call(calls[-1], current, classify_kind)
+    else:
+        calls.append(current)
+
+
 def merge_step_tool_call(
-    previous: Mapping[str, Any] | None,
+    previous: Mapping[str, Any],
     current: dict[str, Any],
-    classify_kind: Callable[[str, str], str] | None = None,
+    classify_kind: Callable[[str, Sequence[str]], str] | None = None,
 ) -> dict[str, Any]:
-    if previous is None:
-        return current
     merged = dict(current)
     merged["tool"] = current["tool"] or str(previous.get("tool") or "")
-    merged["command"] = current["command"] or str(previous.get("command") or "")
+    if not current["command"]:
+        merged.update({key: previous[key] for key in ("command", "further_commands") if key in previous})
     merged["files"] = current["files"] or list(previous.get("files") or ())
     merged["argument_keys"] = sorted({*(previous.get("argument_keys") or ()), *(current.get("argument_keys") or ())})
     _retain_measured_metrics(previous, current, merged)

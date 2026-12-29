@@ -2,15 +2,22 @@ import contextlib
 import json
 import logging
 import re
+import shlex
 import signal
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
 from sandbox_executor.agy_stream_output import DecodedAgyOutput, decode_agy_output, stderr_with_agy_error
 from sandbox_executor.agy_tool_arguments import merged_tool_fields
 from sandbox_executor.claude_json_output import decode_claude_json_output
-from sandbox_executor.redaction import REDACTION_MARKER, _is_secret_flag, redact_command, redact_command_args
+from sandbox_executor.redaction import (
+    REDACTION_MARKER,
+    _is_secret_flag,
+    redact_command,
+    redact_command_args,
+    redact_text,
+)
 from sandbox_executor.turn_telemetry import (
     TokenUsage,
     ToolCallStats,
@@ -87,7 +94,9 @@ def _stream_line_kind(line: str) -> str:
 
 # why: the values are masked before the shared sweep, which reads one word at a time and would keep the rest of a
 # why: quoted value; the search is not a shell parse, so an apostrophe in a comment cannot hide a later flag.
-def recorded_command(command: str) -> str:
+def recorded_command(command: str | Sequence[str]) -> str:
+    if not isinstance(command, str):
+        return _recorded_words(command)
     text = _LINE_CONTINUATION.sub("", command)
     if flags := {flag for flag in _COMMAND_FLAG.findall(text) if _is_secret_flag(flag)}:
         names = "|".join(map(re.escape, sorted(flags)))
@@ -99,12 +108,20 @@ def recorded_command(command: str) -> str:
     return "\n".join(redact_command(line.split()) for line in swept.split("\n"))
 
 
+# why: the words are masked before they are quoted, because a mask over the joined text can take a closing quote with it
+# why: and the full-suite check cannot read what is left; the last sweep only runs for a value that spans two words.
+def _recorded_words(words: Sequence[str]) -> str:
+    masked = [recorded_command(word) for word in redact_command_args(words)]
+    joined, spaced = shlex.join(masked), " ".join(masked)
+    return joined if redact_text(spaced) == spaced else redact_text(joined)
+
+
 tool_fields = merged_tool_fields
 
 
 # why: a nameless event is kept nameless, so the scoped check treats it as a command tool and never as harmless;
 # why: the name is read from the event itself, never from its arguments, which a caller controls.
-def tool_call_fields(raw: Mapping[str, Any], command: str) -> dict[str, Any]:
+def tool_call_fields(raw: Mapping[str, Any], commands: Sequence[str | list[str]]) -> dict[str, Any]:
     tool_info, function = _mapping(raw.get("tool_info")), _mapping(raw.get("function"))
     named = (
         raw.get("tool_name")
@@ -115,7 +132,8 @@ def tool_call_fields(raw: Mapping[str, Any], command: str) -> dict[str, Any]:
     )
     event_type = raw.get("type")
     tool = named or ("" if event_type in _EVENT_TYPES else event_type) or ""
-    return {"tool": str(tool), "command": recorded_command(command)}
+    first, *further = dict.fromkeys(map(recorded_command, commands)) or ("",)
+    return {"tool": str(tool), "command": first, **({"further_commands": further} if further else {})}
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:

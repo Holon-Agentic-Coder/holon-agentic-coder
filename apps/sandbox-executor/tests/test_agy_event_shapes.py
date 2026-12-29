@@ -158,6 +158,13 @@ def test_non_identifier_keys_including_file_paths_are_masked() -> None:
         assert leaked not in serialised
 
 
+def test_a_key_name_that_is_a_provider_token_is_masked() -> None:
+    token_key = f"ghp_{_secret('agy-event-shapes:key-name')}"
+    event = {"event": "init", "payload": {token_key: "x", "CommandLine": "ls", "api_key": "y"}}
+    (sample,) = collect_agy_event_shapes([event])
+    assert sample["shape"]["payload"] == {MASKED_KEY: "str", "CommandLine": "str", "api_key": "str"}
+
+
 def test_repeated_kinds_event_kind_limit_depth_limit_and_key_limit_are_bounded() -> None:
     repeated = [
         {

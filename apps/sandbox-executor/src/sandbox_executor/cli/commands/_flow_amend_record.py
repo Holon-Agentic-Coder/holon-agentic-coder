@@ -95,10 +95,18 @@ def amendment_row(
     return row
 
 
+def _retry_stable_fields(row: Mapping[str, Any]) -> dict[str, Any]:
+    fields = {key: value for key, value in row.items() if key not in _ATTEMPT_KEYS}
+    widening = fields.pop("scope_widening", None) or []
+    # why: these entries come from the host record, which already holds the files when a failed save is retried
+    lasting = [
+        entry for entry in widening if not isinstance(entry, Mapping) or entry.get("reason") != _TAKEN_OVER_AGAIN
+    ]
+    return {**fields, "scope_widening": lasting}
+
+
 def _is_same_amendment(recorded: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
-    return {key: value for key, value in recorded.items() if key not in _ATTEMPT_KEYS} == {
-        key: value for key, value in row.items() if key not in _ATTEMPT_KEYS
-    }
+    return _retry_stable_fields(recorded) == _retry_stable_fields(row)
 
 
 def _unpushable_tip_failure(context: Any, branch: str) -> str | None:

@@ -69,10 +69,11 @@ def _kept_plan_branch(context: Any, changed_fields: Sequence[str], decision: tup
     if not plan_branch:
         return None
     # why: a flow without a published/local plan branch or host touch-set record has no plan touch set to widen
-    has_ref = _resolve_branch_ref(repo_dir, plan_branch) is not None
-    if not has_ref and _read_plan_record(repo_dir, _plan_key(plan_branch)) is None:
-        return None
-    return plan_branch
+    if _resolve_branch_ref(repo_dir, plan_branch) is not None:
+        return plan_branch
+    record = _read_plan_record(repo_dir, _plan_key(plan_branch))
+    # why: the record of an earlier amendment alone holds only the amended intent, no touch set
+    return plan_branch if record is not None and (record.accepted is not None or record.widened) else None
 
 
 def _static_skip_reason(path: str, amended_intent: Mapping[str, Any], excluded: Sequence[ExcludedEntry]) -> str | None:

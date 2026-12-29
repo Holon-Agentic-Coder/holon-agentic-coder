@@ -615,6 +615,58 @@ def test_file_of_removal_that_failed_at_checkpoint_save_is_taken_over_again_once
     assert sorted(widened) == [(path, "amendment") for path in later_fields["scope"] if path != "src/app.py"]
 
 
+def test_unsaved_removal_is_detected_on_a_checkpoint_that_names_only_the_execution_branch(
+    env: ScopeWideningEnv,
+) -> None:
+    def fail_save(*_a: Any, **_kw: Any) -> None:
+        raise OSError("disk full")
+
+    ctx = load_checkpoint(str(env.checkpoint)).context
+    ctx.plan_branch = None
+    env.checkpoint.write_text(
+        json.dumps({"context": ctx.to_dict(), "current_stage": FlowStage.REVIEW.value}), encoding="utf-8"
+    )
+    kept = _base_fields(scope=["src/app.py", "src/extra.py"])
+    assert env.run_amend(kept) == 0
+    assert not load_checkpoint(str(env.checkpoint)).context.plan_branch
+    with env.monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.cli.commands._flow_amend.save_checkpoint", fail_save)
+        assert env.run_amend(_base_fields(scope=["src/app.py"])) != 0
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
+
+    assert env.run_amend(kept) == 0
+    ctx = load_checkpoint(str(env.checkpoint)).context
+    assert touch_set_violation(ctx, ["src/extra.py", "src/stray.py"]) == ["src/stray.py"]
+
+
+@pytest.mark.parametrize(
+    "kept_fields",
+    [
+        {"scope": ["src/app.py", "src/extra.py"], "title": "Scope widening retried"},
+        {"scope": ["src/app.py", "src/extra.py", "src/stray.py"]},
+    ],
+    ids=["other_field", "other_file_added"],
+)
+def test_retry_of_a_repeated_take_over_that_failed_at_checkpoint_save_reuses_its_row(
+    env: ScopeWideningEnv, kept_fields: dict[str, Any]
+) -> None:
+    def fail_save(*_a: Any, **_kw: Any) -> None:
+        raise OSError("disk full")
+
+    assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py"])) == 0
+    with env.monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.cli.commands._flow_amend.save_checkpoint", fail_save)
+        assert env.run_amend(_base_fields(scope=["src/app.py"])) != 0
+        assert env.run_amend(_base_fields(**kept_fields)) != 0
+    recorded = read_merged_rows_at_ref(str(env.origin), f"refs/heads/{_INTENT_BRANCH}", "intents.jsonl")
+    assert "src/extra.py" in [entry["path"] for entry in recorded[-1]["scope_widening"]]
+
+    assert env.run_amend(_base_fields(**kept_fields)) == 0
+    assert read_merged_rows_at_ref(str(env.origin), f"refs/heads/{_INTENT_BRANCH}", "intents.jsonl") == recorded
+    ctx = load_checkpoint(str(env.checkpoint)).context
+    assert touch_set_violation(ctx, [*kept_fields["scope"], "src/dir/mod.py"]) == ["src/dir/mod.py"]
+
+
 def test_amendment_that_only_lifts_an_exclusion_leaves_the_file_refused(env: ScopeWideningEnv) -> None:
     scope = ["src/app.py", "src/extra.py"]
     assert env.run_amend(_base_fields(scope=scope)) == 0

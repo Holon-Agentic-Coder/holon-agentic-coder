@@ -360,12 +360,12 @@ intent's rows on that branch plus one (so at least `2`), because readers of the 
 `branch`, `ledger_revision` and `entry_type` and would drop a second row that only repeats the `branch`. It carries a
 `scope_widening` entry (`stage: "amendment"`) for each path the amendment adds to `scope`, removes from `out_of_scope`
 or `reserved`, or takes over again after a removal whose checkpoint was not saved. A retry skips a branch whose newest
-row for the intent already equals the amendment apart from `amended_at`, `created_at` and `ledger_revision`. The last
-matching row wins for the planner (`load_intent_data`) and for the plan stage's check of the intent scope against the
-recorded row, so both read the amended scope. Known limit: the executor container
-(`sandbox_executor/entrypoint/execution_args.py`) reads the first matching intent row, so it keeps the original row
-after an amendment; it uses that row for the execution prompt, the target branch and the action-log switches, not for a
-scope check, and the host guards read the checkpointed intent.
+row for the intent already equals the amendment apart from `amended_at`, `created_at`, `ledger_revision` and the
+`scope_widening` entries of paths taken over again. The last matching row wins for the planner (`load_intent_data`) and
+for the plan stage's check of the intent scope against the recorded row, so both read the amended scope. Known limit:
+the executor container (`sandbox_executor/entrypoint/execution_args.py`) reads the first matching intent row, so it
+keeps the original row after an amendment; it uses that row for the execution prompt, the target branch and the
+action-log switches, not for a scope check, and the host guards read the checkpointed intent.
 
 Re-cut (`recut`, optional): a new root intent row carries
 `recut: {"supersedes_intent": "<intent id>", "reason": "<text>"}` when its intent file declares that it replaces an

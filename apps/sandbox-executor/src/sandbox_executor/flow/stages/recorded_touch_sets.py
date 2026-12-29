@@ -241,9 +241,10 @@ def _restore_host_widenings(context: FlowContext, plan_branch: str, snapshot: di
 
 
 def _record_host_amendment(context: FlowContext, row: Mapping[str, Any]) -> str | None:
-    if not context.plan_branch or not context.target_worktree:
+    plan_branch = _effective_plan_branch(context)
+    if not plan_branch or not context.target_worktree:
         return None
-    plan_id = _plan_key(str(context.plan_branch))
+    plan_id = _plan_key(plan_branch)
     kept = ("scope", "out_of_scope", "reserved", "module_budget_change")
     fields = {key: row[key] for key in kept if key in row} | {"intent_branch": str(context.intent_branch)}
     try:

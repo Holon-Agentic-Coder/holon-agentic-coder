@@ -472,10 +472,24 @@ def test_failed_sub_intent_amendment_row_rolls_back_host_widening(
     assert "push rejected" in err and _CHILD_PLAN_BRANCH in err
     assert env.checkpoint.read_bytes() == saved
     restored = json.loads(env.state_file().read_text(encoding="utf-8"))
-    assert restored["plans"][_PLAN_ID]["widenings"] == host_record["plans"][_PLAN_ID]["widenings"]
+    assert restored["plans"][_PLAN_ID] == host_record["plans"][_PLAN_ID]
     assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
 
     assert env.run_amend(amended) == 0
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == []
+
+    def fail_save(*_a: Any, **_kw: Any) -> None:
+        raise OSError("disk full")
+
+    with env.monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.cli.commands._flow_amend.save_checkpoint", fail_save)
+        assert env.run_amend({**amended, "scope": ["src/app.py"]}) != 0
+    kept_again = {**amended, "goal": f"Keep the file of the split flow after all; {SELF_EXPLAINING_MARKER}."}
+    with env.monkeypatch.context() as mp:
+        mp.setattr(amend_record, "_append_failure", refuse_sub_intent_row)
+        assert env.run_amend(kept_again) != 0
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
+    assert env.run_amend(kept_again) == 0
     assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == []
 
 
@@ -552,16 +566,23 @@ def test_file_of_amendment_that_failed_at_checkpoint_save_is_refused_once_droppe
 
 
 @pytest.mark.parametrize(
-    "later_fields",
+    ("unsaved_fields", "later_fields"),
     [
-        {"scope": ["src/app.py", "src/extra.py"]},
-        {"scope": ["src/app.py", "src/extra.py", "src/stray.py"]},
-        {"scope": ["src/app.py", "src/extra.py"], "title": "Scope widening retried"},
+        ({"scope": ["src/app.py"]}, {"scope": ["src/app.py", "src/extra.py"]}),
+        ({"scope": ["src/app.py"]}, {"scope": ["src/app.py", "src/extra.py", "src/stray.py"]}),
+        ({"scope": ["src/app.py"]}, {"scope": ["src/app.py", "src/extra.py"], "title": "Scope widening retried"}),
+        (
+            {"scope": ["src/app.py", "src/extra.py"], "out_of_scope": ["src/excluded.py", "src/extra.py"]},
+            {"scope": ["src/app.py", "src/extra.py"]},
+        ),
     ],
-    ids=["checkpoint_scope", "other_file_added", "other_field"],
+    ids=["checkpoint_scope", "other_file_added", "other_field", "unsaved_exclusion"],
 )
 def test_file_of_removal_that_failed_at_checkpoint_save_is_taken_over_again_once_kept(
-    env: ScopeWideningEnv, capsys: pytest.CaptureFixture[str], later_fields: dict[str, Any]
+    env: ScopeWideningEnv,
+    capsys: pytest.CaptureFixture[str],
+    unsaved_fields: dict[str, Any],
+    later_fields: dict[str, Any],
 ) -> None:
     def fail_save(*_a: Any, **_kw: Any) -> None:
         raise OSError("disk full")
@@ -570,7 +591,7 @@ def test_file_of_removal_that_failed_at_checkpoint_save_is_taken_over_again_once
     saved = env.checkpoint.read_bytes()
     with env.monkeypatch.context() as mp:
         mp.setattr("sandbox_executor.cli.commands._flow_amend.save_checkpoint", fail_save)
-        assert env.run_amend(_base_fields(scope=["src/app.py"])) != 0
+        assert env.run_amend(_base_fields(**unsaved_fields)) != 0
     assert env.checkpoint.read_bytes() == saved
     assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
 
@@ -590,6 +611,8 @@ def test_file_of_removal_that_failed_at_checkpoint_save_is_taken_over_again_once
     assert touch_set_violation(ctx, ["src/dir/mod.py"]) == ["src/dir/mod.py"]
     rows = read_merged_rows_at_ref(str(env.origin), f"refs/heads/{_INTENT_BRANCH}", "intents.jsonl")
     assert rows[-1]["scope"] == later_fields["scope"]
+    widened = [(entry["path"], entry["stage"]) for entry in rows[-1]["scope_widening"]]
+    assert sorted(widened) == [(path, "amendment") for path in later_fields["scope"] if path != "src/app.py"]
 
 
 def test_amendment_that_only_lifts_an_exclusion_leaves_the_file_refused(env: ScopeWideningEnv) -> None:
@@ -598,6 +621,15 @@ def test_amendment_that_only_lifts_an_exclusion_leaves_the_file_refused(env: Sco
     assert env.run_amend(_base_fields(scope=scope, out_of_scope=["src/excluded.py", "src/extra.py"])) == 0
     assert env.run_amend(_base_fields(scope=scope)) == 0
     assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
+
+    env.open_prs.append(_publish_other_flow(env, "src/extra.py"))
+    before = env.snapshot()
+    assert env.run_amend(_base_fields(scope=scope)) == 0
+    assert env.snapshot() == before
+    assert env.run_amend(_base_fields(scope=scope, title="Scope widening renamed")) == 0
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == ["src/extra.py"]
+    rows = read_merged_rows_at_ref(str(env.origin), f"refs/heads/{_INTENT_BRANCH}", "intents.jsonl")
+    assert rows[-1]["title"] == "Scope widening renamed" and "scope_widening" not in rows[-1]
 
 
 def test_file_that_origin_made_a_ratchet_after_the_last_local_fetch_is_not_taken_over(

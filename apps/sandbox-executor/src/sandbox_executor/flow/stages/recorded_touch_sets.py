@@ -223,7 +223,7 @@ def _withdraw_host_widening(context: FlowContext, plan_branch: str, paths: Seque
     return None
 
 
-def _snapshot_host_widenings(context: FlowContext, plan_branch: str) -> tuple[list[dict[str, Any]] | None, str | None]:
+def _snapshot_host_widenings(context: FlowContext, plan_branch: str) -> tuple[dict[str, Any] | None, str | None]:
     plan_id = _plan_key(plan_branch)
     try:
         return _snapshot_plan_widenings(context.target_worktree, plan_id), None
@@ -231,9 +231,7 @@ def _snapshot_host_widenings(context: FlowContext, plan_branch: str) -> tuple[li
         return None, f"could not snapshot the widening state of {plan_id}: {exc}"
 
 
-def _restore_host_widenings(
-    context: FlowContext, plan_branch: str, snapshot: list[dict[str, Any]] | None
-) -> str | None:
+def _restore_host_widenings(context: FlowContext, plan_branch: str, snapshot: dict[str, Any] | None) -> str | None:
     plan_id = _plan_key(plan_branch)
     try:
         _restore_plan_widenings(context.target_worktree, plan_id, snapshot)

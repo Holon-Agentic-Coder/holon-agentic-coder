@@ -27,6 +27,8 @@ _LOCK_NAME = ".lock"
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
 _LOOSE_MODE_BITS = stat.S_IRWXG | stat.S_IRWXO
+# why: a rerun compares the amended intent with the withdrawn entries, so a rollback must restore both together
+_AMENDMENT_KEYS = ("widenings", "amended_intent")
 
 
 class _TrustedStateLocationError(RuntimeError):
@@ -263,27 +265,24 @@ def _read_origin_withdrawn_paths(repo_dir: str, plan_id: str, origin: str) -> tu
     return tuple(path for path in withdrawn if path not in still_active)
 
 
-def _snapshot_plan_widenings(repo_dir: str, plan_id: str) -> list[dict[str, Any]] | None:
+def _snapshot_plan_widenings(repo_dir: str, plan_id: str) -> dict[str, Any] | None:
     state = _loaded_state(_state_file(repo_dir))
     plan = state["plans"].get(plan_id) if state is not None else None
     if not isinstance(plan, dict) or not isinstance(plan.get("widenings"), list):
         return None
-    return copy.deepcopy(plan["widenings"])
+    return copy.deepcopy({key: plan[key] for key in _AMENDMENT_KEYS if key in plan})
 
 
-def _restore_plan_widenings(repo_dir: str, plan_id: str, snapshot: list[dict[str, Any]] | None) -> None:
+def _restore_plan_widenings(repo_dir: str, plan_id: str, snapshot: dict[str, Any] | None) -> None:
     with _locked_state(repo_dir) as (path, state):
-        if snapshot is None:
-            plan = state["plans"].get(plan_id)
-            if not isinstance(plan, dict):
-                return
-            if plan.get("accepted") is None and "amended_intent" not in plan:
-                del state["plans"][plan_id]
-            else:
-                plan["widenings"] = []
+        plan = state["plans"].get(plan_id)
+        kept = (
+            {key: value for key, value in plan.items() if key not in _AMENDMENT_KEYS} if isinstance(plan, dict) else {}
+        )
+        if snapshot is None and kept.get("accepted") is None:
+            state["plans"].pop(plan_id, None)
         else:
-            plan = state["plans"].setdefault(plan_id, {"accepted": None, "widenings": []})
-            plan["widenings"] = copy.deepcopy(snapshot)
+            state["plans"][plan_id] = {"accepted": None, "widenings": [], **kept, **copy.deepcopy(snapshot or {})}
         _write_atomically(path, state)
 
 

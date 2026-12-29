@@ -318,9 +318,9 @@ commit has left behind is dropped. A record written before the `kind` mark exist
   such a removal fails before its checkpoint is saved, Stage 5 refuses the file until the next `--amend-intent`: one
   that keeps the file in `scope`, also with the intent file back at the checkpointed scope, admits it and takes it over
   again, or names it with the reason. Not covered: an amendment that only lifts an exclusion or adds
-  `module_budget_change` for a file already in `scope` (a file whose `"amendment"` entry was withdrawn is admitted again
-  by the next amendment that keeps it in `scope`), and an amendment that plans anew on a new plan branch. A `--dry-run`
-  writes no host record, ledger row or checkpoint.
+  `module_budget_change` for a file already in `scope` (Stage 5 keeps refusing such a file, also after later amendments
+  that keep it in `scope`, until one amendment removes it from `scope` and a later one adds it again), and an amendment
+  that plans anew on a new plan branch. A `--dry-run` writes no host record, ledger row or checkpoint.
 - A new intent for a work item that already has an unfinished intent sharing a scope path is refused in Stage 1. The
   refusal leads with the supported path, amending the intent and resuming the unfinished flow from its checkpoint with
   `--amend-intent`, states that a fresh intent for unfinished work is refused, and names the unfinished intent. A
@@ -358,13 +358,14 @@ branch that cannot be fast-forwarded to the pushed row refuses it after the push
 no second row. The original row is never rewritten. The row carries `ledger_revision`, the newest revision of the
 intent's rows on that branch plus one (so at least `2`), because readers of the merged ledger identify an intent row by
 `branch`, `ledger_revision` and `entry_type` and would drop a second row that only repeats the `branch`. It carries a
-`scope_widening` entry (`stage: "amendment"`) for each path the amendment adds to `scope` or removes from `out_of_scope`
-or `reserved`. A retry skips a branch whose newest row for the intent already equals the amendment apart from
-`amended_at`, `created_at` and `ledger_revision`. The last matching row wins for the planner (`load_intent_data`) and
-for the plan stage's check of the intent scope against the recorded row, so both read the amended scope. Known limit:
-the executor container (`sandbox_executor/entrypoint/execution_args.py`) reads the first matching intent row, so it
-keeps the original row after an amendment; it uses that row for the execution prompt, the target branch and the
-action-log switches, not for a scope check, and the host guards read the checkpointed intent.
+`scope_widening` entry (`stage: "amendment"`) for each path the amendment adds to `scope`, removes from `out_of_scope`
+or `reserved`, or takes over again after a removal whose checkpoint was not saved. A retry skips a branch whose newest
+row for the intent already equals the amendment apart from `amended_at`, `created_at` and `ledger_revision`. The last
+matching row wins for the planner (`load_intent_data`) and for the plan stage's check of the intent scope against the
+recorded row, so both read the amended scope. Known limit: the executor container
+(`sandbox_executor/entrypoint/execution_args.py`) reads the first matching intent row, so it keeps the original row
+after an amendment; it uses that row for the execution prompt, the target branch and the action-log switches, not for a
+scope check, and the host guards read the checkpointed intent.
 
 Re-cut (`recut`, optional): a new root intent row carries
 `recut: {"supersedes_intent": "<intent id>", "reason": "<text>"}` when its intent file declares that it replaces an

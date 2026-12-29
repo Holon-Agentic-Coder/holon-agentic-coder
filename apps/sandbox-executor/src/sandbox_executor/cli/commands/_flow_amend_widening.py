@@ -33,6 +33,7 @@ from sandbox_executor.flow.stages.recorded_touch_sets import (
 from sandbox_executor.flow.stages.touch_set_guard import _intent_declared_touch_set
 from sandbox_executor.flow.stages.touch_set_widening import widen_touch_set
 from sandbox_executor.flow.trusted_widenings import (
+    _read_amended_intent,
     _read_origin_widened_paths,
     _read_origin_withdrawn_paths,
     _read_plan_record,
@@ -155,10 +156,16 @@ def _paths_to_withdraw(
 def _added_paths(context: Any, plan_branch: str, amended_intent: Mapping[str, Any]) -> list[str]:
     checkpoint_intent = context.intent_data if isinstance(context.intent_data, dict) else {}
     before = _listed_paths(checkpoint_intent, "scope")
-    withdrawn = _read_origin_withdrawn_paths(context.target_worktree, _plan_key(plan_branch), AMENDMENT_WIDENING_ORIGIN)
+    repo_dir, plan_id = context.target_worktree, _plan_key(plan_branch)
+    withdrawn = _read_origin_withdrawn_paths(repo_dir, plan_id, AMENDMENT_WIDENING_ORIGIN)
+    # why: a saved lift leaves the entry withdrawn too, so only the last recorded amendment tells an unsaved removal
+    recorded_intent = {**checkpoint_intent, **(_read_amended_intent(repo_dir, plan_id) or {})}
+    recorded_scope, recorded_excluded = _listed_paths(recorded_intent, "scope"), excluded_entries(recorded_intent)
+    given_up = [
+        path for path in withdrawn if path not in recorded_scope or excluded_path_refusal(path, recorded_excluded)
+    ]
     excluded = excluded_entries(checkpoint_intent)
-    # why: a removal that failed before its checkpoint save withdrew host entries the checkpoint scope still lists
-    lost = {path for path in withdrawn if not excluded_path_refusal(path, excluded)}
+    lost = {path for path in given_up if not excluded_path_refusal(path, excluded)}
     return [path for path in _listed_paths(amended_intent, "scope") if path not in before or path in lost]
 
 
@@ -260,9 +267,7 @@ def prepare_amendment_widening(
     return prepared
 
 
-def apply_host_scope_widening(
-    context: Any, prepared: AmendmentWidening
-) -> tuple[str | None, list[dict[str, Any]] | None]:
+def apply_host_scope_widening(context: Any, prepared: AmendmentWidening) -> tuple[str | None, dict[str, Any] | None]:
     if not prepared.plan_branch or (not prepared.added_paths and not prepared.withdrawn_paths):
         return None, None
     plan_branch = prepared.plan_branch
@@ -288,7 +293,7 @@ def apply_host_scope_widening(
     return plan_branch, snapshot
 
 
-def rollback_host_scope_widening(context: Any, plan_branch: str | None, snapshot: list[dict[str, Any]] | None) -> None:
+def rollback_host_scope_widening(context: Any, plan_branch: str | None, snapshot: dict[str, Any] | None) -> None:
     if plan_branch is None:
         return
     if error := _restore_host_widenings(context, plan_branch, snapshot):

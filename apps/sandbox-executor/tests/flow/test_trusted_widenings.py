@@ -8,10 +8,12 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow import trusted_widenings
 from sandbox_executor.flow.trusted_widenings import (
+    _read_amended_intent,
     _read_origin_widened_paths,
     _read_origin_withdrawn_paths,
     _read_plan_record,
     _record_accepted,
+    _record_amended_intent,
     _record_origin_widening,
     _record_widening,
     _refuse_mounted_location,
@@ -264,5 +266,13 @@ def test_snapshot_and_restore_rolls_back_widenings(home: Path, tmp_path: Path) -
     before = _snapshot_plan_widenings(str(repo), "P-1")
     _record_origin_widening(str(repo), "P-1", ["src/extra.py"], "amendment", ("run-2", "amendment"))
     assert _read_plan_record(str(repo), "P-1").widened == ("src/kept.py", "src/extra.py")
+    _record_amended_intent(str(repo), "P-1", {"scope": ["src/extra.py"]})
     _restore_plan_widenings(str(repo), "P-1", before)
     assert _read_plan_record(str(repo), "P-1").widened == ("src/kept.py",)
+    assert _read_amended_intent(str(repo), "P-1") is None
+
+    _record_amended_intent(str(repo), "P-1", {"scope": ["src/kept.py"]})
+    before = _snapshot_plan_widenings(str(repo), "P-1")
+    _record_amended_intent(str(repo), "P-1", {"scope": ["src/extra.py"]})
+    _restore_plan_widenings(str(repo), "P-1", before)
+    assert _read_amended_intent(str(repo), "P-1")["scope"] == ["src/kept.py"]

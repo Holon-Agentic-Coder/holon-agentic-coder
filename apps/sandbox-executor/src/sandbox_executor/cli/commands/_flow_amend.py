@@ -236,9 +236,7 @@ def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_pa
     dry_run = bool(getattr(args, "dry_run", False))
     # why: decided before the dry-run branch, so both modes decide alike and a refusal precedes every write
     split = decide_split_amendment(context, amended_intent, changed_fields, dry_run)
-    in_place = None
-    if split is None:
-        in_place = decide_in_place_amendment(context, amended_intent, changed_fields, dry_run)
+    in_place = decide_in_place_amendment(context, amended_intent, changed_fields, dry_run) if split is None else None
     widening = _amend_widening.prepare_amendment_widening(
         args, context, amended_intent, changed_fields, (split, in_place)
     )
@@ -305,9 +303,10 @@ def _record_and_save(
         row_fields[AMENDMENT_IN_PLACE_KEY] = in_place.as_metadata()
     if split is not None:
         row_fields[_SPLIT_AMENDMENT_KEY] = split.as_metadata()
+    row = amendment_row(context.intent_branch, checkpoint_intent, row_fields, utc_now_z(), widening.added_paths)
     # why: a refused row leaves all as it was; after a failed save the host entries tell a rerun what to repair
     with _amend_widening.host_scope_widening(context, widening):
-        record_amendment_row(context, amendment_row(context.intent_branch, checkpoint_intent, row_fields, utc_now_z()))
+        record_amendment_row(context, row)
         context.intent_data = amended_intent
         if split is not None:
             _record_child_amendment_rows(context, split.rereviewed_children)

@@ -43,6 +43,7 @@ _RECORD_FAILURES = (LedgerRewriteError, RuntimeError, TimeoutError, OSError, Val
 # why: these keys differ between two attempts to record one amendment, so they never make a retry a new amendment
 _ATTEMPT_KEYS = frozenset({"amended_at", "created_at", "ledger_revision"})
 _ADDED_TO_SCOPE = "the amendment adds the path to the intent scope"
+_TAKEN_OVER_AGAIN = "the amendment keeps the path in the intent scope and takes it over again"
 _REMOVED_FROM_LIST = "the amendment removes the path from the intent {list_name} list"
 _EXCLUDING_LISTS = ("out_of_scope", "reserved")
 # why: the re-cut guard reads the newest intent row, so an amended sub-intent must still name its parent there
@@ -75,14 +76,21 @@ def amendment_scope_widening(checkpoint_intent: Mapping[str, Any], amended: Mapp
 
 
 def amendment_row(
-    intent_branch: str, checkpoint_intent: Mapping[str, Any], user_fields: Mapping[str, Any], amended_at: str
+    intent_branch: str,
+    checkpoint_intent: Mapping[str, Any],
+    user_fields: Mapping[str, Any],
+    amended_at: str,
+    taken_over: Sequence[str] = (),
 ) -> dict[str, Any]:
     recorded_branch = checkpoint_intent.get("branch")
     if not isinstance(recorded_branch, str) or not recorded_branch.strip():
         recorded_branch = from_branch_ref(intent_branch)
     lineage = {key: checkpoint_intent[key] for key in _LINEAGE_KEYS if key in checkpoint_intent}
     row = {**user_fields, **lineage, "status": "amended", "amended_at": amended_at, "branch": recorded_branch}
-    if widening := amendment_scope_widening(checkpoint_intent, user_fields):
+    widening = amendment_scope_widening(checkpoint_intent, user_fields)
+    listed = {entry["path"] for entry in widening}
+    widening += _widening_entries([path for path in taken_over if path not in listed], _TAKEN_OVER_AGAIN)
+    if widening:
         row["scope_widening"] = widening
     return row
 

@@ -222,6 +222,7 @@ def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_pa
     checkpoint_intent = context.intent_data if isinstance(context.intent_data, dict) else {}
     _refuse_unamendable_file(intent_file, payload, checkpoint_intent)
     changed_fields = _changed_user_fields(payload, checkpoint_intent)
+    changed_fields = changed_fields or _amend_widening.fields_of_unsaved_amendment(args, context)
     if not changed_fields:
         return None
     if not getattr(args, "amend_intent", False):

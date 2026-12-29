@@ -309,9 +309,10 @@ commit has left behind is dropped. A record written before the `kind` mark exist
   a failed amendment row commit rolls back any host widening, leaves no amendment row recorded as succeeded, leaves the
   checkpoint unchanged and leaves the file refused by Stage 5. A later `--amend-intent` that removes the file from
   `scope` or names it in `out_of_scope` or `reserved` withdraws only the `"amendment"`-origin host entry so Stage 5
-  refuses it again, while entries from the plan itself, review or execution widenings, legacy host records and
-  `flow/stages/parent_takeover.py` stay admitted. Not covered: an amendment that only lifts an exclusion or adds
-  `module_budget_change` for a file already in `scope`, and an amendment that plans anew on a new plan branch. A
+  refuses it again, also when the amendment that added the file failed before its checkpoint was saved and the intent
+  file is back at the checkpointed scope, while entries from the plan itself, review or execution widenings, legacy host
+  records and `flow/stages/parent_takeover.py` stay admitted. Not covered: an amendment that only lifts an exclusion or
+  adds `module_budget_change` for a file already in `scope`, and an amendment that plans anew on a new plan branch. A
   `--dry-run` writes no host record, ledger row or checkpoint.
 - A new intent for a work item that already has an unfinished intent sharing a scope path is refused in Stage 1. The
   refusal leads with the supported path, amending the intent and resuming the unfinished flow from its checkpoint with

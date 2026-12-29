@@ -429,6 +429,40 @@ def test_removal_exclusion_origin_separation_and_legacy_records(env: ScopeWideni
     assert _plan_key(_PLAN_BRANCH) == _PLAN_ID
 
 
+@pytest.mark.parametrize(
+    "later_fields",
+    [
+        {"scope": ["src/app.py", "src/stray.py"]},
+        {"scope": ["src/app.py"]},
+        {"scope": ["src/app.py", "src/extra.py"], "out_of_scope": ["src/excluded.py", "src/extra.py"]},
+    ],
+    ids=["other_scope", "checkpoint_scope", "excluded"],
+)
+def test_file_of_amendment_that_failed_at_checkpoint_save_is_refused_once_dropped(
+    env: ScopeWideningEnv, later_fields: dict[str, Any]
+) -> None:
+    def fail_save(*_a: Any, **_kw: Any) -> None:
+        raise OSError("disk full")
+
+    _record_widening(str(env.host), _PLAN_ID, ["src/dir/mod.py"], "review widening", "run-review")
+    saved = env.checkpoint.read_bytes()
+    with env.monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.cli.commands._flow_amend.save_checkpoint", fail_save)
+        assert env.run_amend(_base_fields(scope=["src/app.py", "src/extra.py", "src/dir/mod.py"])) != 0
+    assert env.checkpoint.read_bytes() == saved
+    assert touch_set_violation(load_checkpoint(str(env.checkpoint)).context, ["src/extra.py"]) == []
+
+    before = env.snapshot()
+    assert env.run_amend(_base_fields(**later_fields), "--dry-run") == 0
+    assert env.snapshot() == before
+
+    assert env.run_amend(_base_fields(**later_fields)) == 0
+    ctx = load_checkpoint(str(env.checkpoint)).context
+    assert touch_set_violation(ctx, ["src/app.py", "src/extra.py", "src/dir/mod.py"]) == ["src/extra.py"]
+    rows = read_merged_rows_at_ref(str(env.origin), f"refs/heads/{_INTENT_BRANCH}", "intents.jsonl")
+    assert rows[-1]["scope"] == later_fields["scope"]
+
+
 def test_dry_run_writes_nothing_and_real_run_overrides_checkpoint_dry_run(env: ScopeWideningEnv) -> None:
     ctx = load_checkpoint(str(env.checkpoint)).context
     ctx.dry_run = False

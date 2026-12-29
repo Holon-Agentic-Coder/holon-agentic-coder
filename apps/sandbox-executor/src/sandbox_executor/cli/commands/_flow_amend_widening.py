@@ -115,21 +115,22 @@ def _filter_added_paths(context: Any, added: Sequence[str], amended_intent: Mapp
     return tuple(eligible)
 
 
-def _paths_to_withdraw(
-    context: Any,
-    plan_branch: str,
-    checkpoint_intent: Mapping[str, Any],
-    amended_intent: Mapping[str, Any],
-) -> tuple[str, ...]:
-    removed: list[str] = []
-    if "scope" in amended_intent:
-        after_scope = set(_listed_paths(amended_intent, "scope"))
-        removed.extend(path for path in _listed_paths(checkpoint_intent, "scope") if path not in after_scope)
+def _paths_to_withdraw(context: Any, plan_branch: str, amended_intent: Mapping[str, Any]) -> tuple[str, ...]:
+    # why: an amendment that failed before its checkpoint save left host entries the checkpoint scope never listed
+    active = _read_origin_widened_paths(context.target_worktree, _plan_key(plan_branch), AMENDMENT_WIDENING_ORIGIN)
+    scope = set(_listed_paths(amended_intent, "scope"))
     excluded = excluded_entries(amended_intent)
-    if excluded:
-        active = _read_origin_widened_paths(context.target_worktree, _plan_key(plan_branch), AMENDMENT_WIDENING_ORIGIN)
-        removed.extend(path for path in active if excluded_path_refusal(path, excluded))
-    return tuple(dict.fromkeys(removed))
+    return tuple(path for path in active if path not in scope or excluded_path_refusal(path, excluded))
+
+
+# why: an intent file equal to the checkpoint must still undo an amendment whose checkpoint save failed
+def fields_of_unsaved_amendment(args: argparse.Namespace, context: Any) -> list[str]:
+    if not getattr(args, "amend_intent", False) or not isinstance(context.intent_data, dict):
+        return []
+    plan_branch = _kept_plan_branch(context, (), (None, None))
+    if plan_branch is None or not _paths_to_withdraw(context, plan_branch, context.intent_data):
+        return []
+    return ["scope"]
 
 
 def _dry_run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
@@ -181,7 +182,7 @@ def prepare_amendment_widening(
         before_scope = _listed_paths(checkpoint_intent, "scope")
         added = [path for path in _listed_paths(amended_intent, "scope") if path not in before_scope]
     eligible = _filter_added_paths(context, added, amended_intent)
-    withdrawn = _paths_to_withdraw(context, plan_branch, checkpoint_intent, amended_intent)
+    withdrawn = _paths_to_withdraw(context, plan_branch, amended_intent)
     if eligible:
         admission = _admit_widened_scope(args, context, plan_branch, eligible)
         if not admission.admitted:

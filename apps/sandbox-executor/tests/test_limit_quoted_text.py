@@ -617,6 +617,31 @@ def test_a_single_quoted_dict_behind_a_mention_or_code_prefix_is_not_a_limit(lin
         "Too many requests are sent by the end user",
         "Too many requests are sent by the end-to-end suite",
         "Too many requests are sent by a third party",
+        "Too many requests are sent by a second worker",
+        "Too many requests are sent by the monitor",
+        "Quota exceeded code is untested",
+        "Session limit code is untested",
+        "Quota exceeded code swallows the error",
+        "Quota exceeded line is untested",
+        "Quota exceeded statement is untested",
+        "Quota exceeded step is untested",
+        "Quota exceeded variable is untested",
+        "Quota exceeded implementation is untested",
+        "Quota exceeded feature is untested",
+        "Rate limit constant is unused",
+        "Rate limit middleware drops the header",
+        "Rate limit decorator hides the cause",
+        "Rate limit flag is never set",
+        "Quota exceeded event is swallowed in client.py",
+        "Rate limit counter leaks between tests",
+        "Rate limit counter is reset on each call",
+        "Rate limit block will reset the counter",
+        "Rate limit errors are swallowed for 30s in client.py",
+        "Rate limit errors are counted after 3 requests",
+        "Rate limit errors crash the worker after 30 seconds",
+        "HTTP 429 response was never received",
+        "HTTP 429 response is received by the wrong handler",
+        "Rate limit fallback is active in client.py",
     ],
 )
 def test_limit_wording_that_goes_on_as_a_sentence_about_code_or_a_sender_is_not_a_limit(line: str) -> None:
@@ -663,6 +688,26 @@ def test_limit_wording_that_goes_on_as_a_sentence_about_code_or_a_sender_is_not_
         "Too many requests were made by the end of the day",
         "Too many requests were sent by about 50 percent",
         "Too many requests were sent by polling too fast",
+        "Too many requests were made by Dec 30",
+        "Too many requests were made by 2026-12-30",
+        "Rate limit block resets 2026-12-30T09:00:00Z",
+        "Rate limit block resets Dec 30, 9am UTC",
+        "Rate limit block resets Mon 9am UTC",
+        "Rate limit block ends tomorrow",
+        "Rate limit block will reset at 9am UTC",
+        "Rate limit block will reset Dec 30, 9am UTC",
+        "Rate limit blocks will reset in a few minutes",
+        "Rate limit counter will reset at 9am UTC",
+        "Rate limit block will be lifted at 9am UTC",
+        "Rate limit block will not be lifted until 9am UTC",
+        "Rate limit block is active",
+        "Rate limit block is active until 9am UTC",
+        "Rate limit block remains in place for another 30s",
+        "Rate limit error has occurred. Please retry in 30s",
+        "Rate limit errors have occurred",
+        "HTTP 429 response was received",
+        "HTTP 429 response was received from the API",
+        "Rate limit error code was returned by the API",
     ],
 )
 def test_limit_wording_without_a_verb_behind_a_code_noun_or_a_named_sender_stays_a_limit(line: str) -> None:
@@ -671,3 +716,19 @@ def test_limit_wording_without_a_verb_behind_a_code_noun_or_a_named_sender_stays
     assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED, reset_at)
     assert limit_stop_of_turn(1, "", line, NOW) == LimitVerdict(LimitScope.UNNAMED, reset_at)
     assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED
+
+
+@pytest.mark.parametrize(
+    ("line", "reset_at"),
+    [
+        ("Rate limit block will reset at 9:30am UTC", (9, 30)),
+        ("Rate limit block resets 2027-03-04T09:30:00Z", (9, 30)),
+        ("Rate limit block resets Mar 4, 9am UTC", (9, 0)),
+        ("Rate limit block resets Mon 9am UTC", (9, 0)),
+    ],
+)
+def test_a_reset_stated_behind_a_message_noun_is_read_from_the_limit(line: str, reset_at: tuple[int, int]) -> None:
+    for verdict in (limit_stop_of_turn(1, line, "", NOW), limit_stop_of_turn(1, "", line, NOW)):
+        assert verdict is not None
+        assert verdict.reset_at is not None
+        assert (verdict.reset_at.hour, verdict.reset_at.minute) == reset_at

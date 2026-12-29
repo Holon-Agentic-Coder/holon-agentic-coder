@@ -56,10 +56,11 @@ def _full_review_must_follow(
     refused = _unmeasured_reviewers(reviewers)
     if not refused:
         return False
+    reason = _bounded_error_context(str(refused[0].failure_reason))
     if head in (context.review_state.get(_FULL_REVIEW_HEADS) or []):
         context.log(
             f"[Review Loop] Head {head} already had its one full review after an unmeasured scoped review; "
-            f"the refusal at iteration {iteration} stands."
+            f"the refusal at iteration {iteration} stands ({reason})."
         )
         return False
     if not _record_full_review(context, head, iteration):
@@ -68,6 +69,6 @@ def _full_review_must_follow(
     context.log(
         f"[Review Loop] Scoped review at iteration {iteration} refused as unmeasured for reviewer(s) "
         f"{', '.join(str(reviewer.index) for reviewer in refused)} "
-        f"({_bounded_error_context(str(refused[0].failure_reason))}); one full review of head {head} starts."
+        f"({reason}); one full review of head {head} starts."
     )
     return True

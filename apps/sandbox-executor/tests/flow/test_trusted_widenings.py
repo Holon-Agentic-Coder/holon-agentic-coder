@@ -212,6 +212,7 @@ def test_different_origins_with_same_paths_stay_separate_and_withdraw_only_match
     assert record is not None
     assert record.widened == ("src/a.py",)
     assert _read_origin_widened_paths(str(repo), "P-1", "amendment") == ()
+    assert _read_origin_widened_paths(str(repo), "P-1", "amendment", other_origins=True) == ("src/a.py",)
 
 
 def test_add_remove_and_add_again_for_same_origin(home: Path, tmp_path: Path) -> None:

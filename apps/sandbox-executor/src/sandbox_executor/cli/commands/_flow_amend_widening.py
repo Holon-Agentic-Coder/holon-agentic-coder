@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import logging
 import os
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Generator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_amend_record import SCOPE_ONLY_FIELDS, _listed_paths
@@ -20,13 +21,15 @@ from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.in_flight import AdmissionUnavailable, host_git
 from sandbox_executor.flow.stages.recorded_touch_sets import (
     _effective_plan_branch,
+    _effective_touch_set,
     _plan_key,
     _record_host_widening,
+    _recorded_touch_set,
     _restore_host_widenings,
     _snapshot_host_widenings,
     _withdraw_host_widening,
 )
-from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
+from sandbox_executor.flow.stages.touch_set_guard import _intent_declared_touch_set
 from sandbox_executor.flow.stages.touch_set_widening import widen_touch_set
 from sandbox_executor.flow.trusted_widenings import _read_origin_widened_paths, _read_plan_record
 from sandbox_executor.flow.whole_tree_ratchets import load_whole_tree_ratchets
@@ -78,19 +81,27 @@ def _static_skip_reason(path: str, amended_intent: Mapping[str, Any], excluded: 
     return None
 
 
-def _ratchet_entries(context: Any) -> tuple[TouchSetEntry, ...]:
+def _is_directory(repo_dir: str, path: str, base_files: frozenset[str]) -> bool:
+    entry = os.path.join(repo_dir, path)
+    # why: git tracks a symbolic link as a file, also when it points to a directory
+    if os.path.lexists(entry):
+        return os.path.isdir(entry) and not os.path.islink(entry)
+    return any(base_file.startswith(f"{path}/") for base_file in base_files)
+
+
+def _base_files_and_ratchets(context: Any) -> tuple[frozenset[str], tuple[TouchSetEntry, ...]]:
     base = list_base_files(context.target_worktree, context.target_branch)
-    ratchets = (
-        base
-        if isinstance(base, AdmissionUnavailable)
-        else load_whole_tree_ratchets(context.target_worktree, context.target_branch, base)
+    if isinstance(base, AdmissionUnavailable):
+        cause = base.reason
+    else:
+        ratchets = load_whole_tree_ratchets(context.target_worktree, context.target_branch, base)
+        if not isinstance(ratchets, AdmissionUnavailable):
+            return base, ratchets.effective_ratchets
+        cause = ratchets.reason
+    raise CliRefusal(
+        f"Error: could not read the whole-tree ratchet list for the amended scope: {cause}. "
+        "No amendment row was recorded, the checkpoint is unchanged and no stage ran."
     )
-    if isinstance(ratchets, AdmissionUnavailable):
-        raise CliRefusal(
-            f"Error: could not read the whole-tree ratchet list for the amended scope: {ratchets.reason}. "
-            "No amendment row was recorded, the checkpoint is unchanged and no stage ran."
-        )
-    return ratchets.effective_ratchets
 
 
 def _filter_added_paths(context: Any, added: Sequence[str], amended_intent: Mapping[str, Any]) -> tuple[str, ...]:
@@ -104,9 +115,12 @@ def _filter_added_paths(context: Any, added: Sequence[str], amended_intent: Mapp
         candidates.append(path)
     if not candidates:
         return ()
-    guarded = _ratchet_entries(context)
+    base_files, guarded = _base_files_and_ratchets(context)
     eligible: list[str] = []
     for path in candidates:
+        if _is_directory(context.target_worktree, path, base_files):
+            logger.warning("Amended scope did not take over '%s': directory entry.", path)
+            continue
         # why: MODULE_BUDGET_CONFIG is in whole_tree_ratchets.json but already authorised above
         if path != MODULE_BUDGET_CONFIG and any(entry_matches(entry, path) for entry in guarded):
             logger.warning("Amended scope did not take over '%s': whole-tree ratchet or gate file.", path)
@@ -115,12 +129,16 @@ def _filter_added_paths(context: Any, added: Sequence[str], amended_intent: Mapp
     return tuple(eligible)
 
 
-def _paths_to_withdraw(context: Any, plan_branch: str, amended_intent: Mapping[str, Any]) -> tuple[str, ...]:
+def _paths_to_withdraw(
+    context: Any, plan_branch: str, amended_intent: Mapping[str, Any], rejected: Sequence[str] = ()
+) -> tuple[str, ...]:
     # why: an amendment that failed before its checkpoint save left host entries the checkpoint scope never listed
     active = _read_origin_widened_paths(context.target_worktree, _plan_key(plan_branch), AMENDMENT_WIDENING_ORIGIN)
     scope = set(_listed_paths(amended_intent, "scope"))
     excluded = excluded_entries(amended_intent)
-    return tuple(path for path in active if path not in scope or excluded_path_refusal(path, excluded))
+    return tuple(
+        path for path in active if path not in scope or path in rejected or excluded_path_refusal(path, excluded)
+    )
 
 
 # why: an intent file equal to the checkpoint must still undo an amendment whose checkpoint save failed
@@ -140,20 +158,40 @@ def _dry_run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
     return host_git(args, cwd)
 
 
+def _touch_set_without_withdrawn(
+    context: Any, prepared: AmendmentWidening, amended_intent: Mapping[str, Any]
+) -> TouchSet | None:
+    repo_dir, plan_branch = context.target_worktree, str(prepared.plan_branch)
+    recorded = _recorded_touch_set(context, repo_dir, plan_branch)
+    # why: a path that a review, execution or sub-intent widening admitted too stays in the plan touch set
+    held_otherwise = _read_origin_widened_paths(
+        repo_dir, _plan_key(plan_branch), AMENDMENT_WIDENING_ORIGIN, other_origins=True
+    )
+    given_up = set(prepared.withdrawn_paths).difference(held_otherwise)
+    accepted = recorded.accepted if recorded.accepted is not None else _intent_declared_touch_set(dict(amended_intent))
+    widened = tuple(path for path in recorded.widened if path not in given_up)
+    return _effective_touch_set(replace(recorded, accepted=accepted, widened=widened))
+
+
 def _admit_widened_scope(
-    args: argparse.Namespace, context: Any, plan_branch: str, added_paths: Sequence[str]
+    args: argparse.Namespace, context: Any, prepared: AmendmentWidening, amended_intent: Mapping[str, Any]
 ) -> AdmissionDecision:
-    current = _resolve_effective_touch_set(context)
+    added_paths = prepared.added_paths
+    current = _touch_set_without_withdrawn(context, prepared, amended_intent)
     widened = (
         widen_touch_set(current, added_paths)
         if current is not None
         else TouchSet(tuple(TouchSetEntry(path) for path in added_paths))
     )
     admission_ctx = copy.copy(context)
-    admission_ctx.plan_branch = plan_branch
+    admission_ctx.plan_branch = prepared.plan_branch
     # why: the current command's switches decide admission, never stale flags stored in the checkpoint
     admission_ctx.dry_run = bool(getattr(args, "dry_run", False))
     admission_ctx.allow_overlap = bool(getattr(args, "allow_overlap", False))
+    # why: the resume merges the current command's --supersedes numbers into the context only after the amendment
+    admission_ctx.superseded_pull_requests = sorted(
+        {*context.superseded_pull_requests, *(getattr(args, "supersedes", None) or ())}
+    )
     if admission_ctx.dry_run:
         return decide_admission(admission_ctx, None, _dry_run_git, None, own=widened)
     try:
@@ -182,9 +220,11 @@ def prepare_amendment_widening(
         before_scope = _listed_paths(checkpoint_intent, "scope")
         added = [path for path in _listed_paths(amended_intent, "scope") if path not in before_scope]
     eligible = _filter_added_paths(context, added, amended_intent)
-    withdrawn = _paths_to_withdraw(context, plan_branch, amended_intent)
+    rejected = [path for path in added if path not in eligible]
+    withdrawn = _paths_to_withdraw(context, plan_branch, amended_intent, rejected)
+    prepared = AmendmentWidening(plan_branch=plan_branch, added_paths=eligible, withdrawn_paths=withdrawn)
     if eligible:
-        admission = _admit_widened_scope(args, context, plan_branch, eligible)
+        admission = _admit_widened_scope(args, context, prepared, amended_intent)
         if not admission.admitted:
             raise CliRefusal(
                 f"Error: amended scope widening refused for {', '.join(eligible)}: {format_refusal(admission)} "
@@ -196,7 +236,7 @@ def prepare_amendment_widening(
                 ", ".join(eligible),
                 format_refusal(admission),
             )
-    return AmendmentWidening(plan_branch=plan_branch, added_paths=eligible, withdrawn_paths=withdrawn)
+    return prepared
 
 
 def apply_host_scope_widening(
@@ -234,15 +274,11 @@ def rollback_host_scope_widening(context: Any, plan_branch: str | None, snapshot
         logger.warning("Could not roll back the host widening state of '%s': %s", plan_branch, error)
 
 
-def record_row_with_scope_widening(
-    context: Any,
-    row: Mapping[str, Any],
-    prepared: AmendmentWidening,
-    record_row: Callable[[Any, Mapping[str, Any]], None],
-) -> None:
+@contextlib.contextmanager
+def host_scope_widening(context: Any, prepared: AmendmentWidening) -> Generator[None]:
     plan_branch, snapshot = apply_host_scope_widening(context, prepared)
     try:
-        record_row(context, row)
+        yield
     except BaseException:
         rollback_host_scope_widening(context, plan_branch, snapshot)
         raise

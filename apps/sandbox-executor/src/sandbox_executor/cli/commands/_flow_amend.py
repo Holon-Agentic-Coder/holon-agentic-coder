@@ -305,12 +305,12 @@ def _record_and_save(
         row_fields[AMENDMENT_IN_PLACE_KEY] = in_place.as_metadata()
     if split is not None:
         row_fields[_SPLIT_AMENDMENT_KEY] = split.as_metadata()
-    row = amendment_row(context.intent_branch, checkpoint_intent, row_fields, utc_now_z())
-    # why: the host widening and the ledger row come first, so a refusal leaves the checkpoint as it was.
-    _amend_widening.record_row_with_scope_widening(context, row, widening, record_amendment_row)
-    context.intent_data = amended_intent
-    if split is not None:
-        _record_child_amendment_rows(context, split.rereviewed_children)
+    # why: the host widening and every ledger row come first, so a refusal leaves the checkpoint as it was.
+    with _amend_widening.host_scope_widening(context, widening):
+        record_amendment_row(context, amendment_row(context.intent_branch, checkpoint_intent, row_fields, utc_now_z()))
+        context.intent_data = amended_intent
+        if split is not None:
+            _record_child_amendment_rows(context, split.rereviewed_children)
     _restart_for_amended_intent(context, split or in_place)
     # why: a run halted before Stage 2 saves must still resume at planning, never at the stage reached before
     save_checkpoint(context, checkpoint_path, in_flight_stage=FlowStage.PLAN if in_place is not None else None)

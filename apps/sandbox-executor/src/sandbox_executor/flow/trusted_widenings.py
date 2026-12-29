@@ -236,7 +236,9 @@ def _withdraw_widening(repo_dir: str, plan_id: str, paths: Sequence[str], origin
             _write_atomically(path, state)
 
 
-def _read_origin_widened_paths(repo_dir: str, plan_id: str, origin: str) -> tuple[str, ...]:
+def _read_origin_widened_paths(
+    repo_dir: str, plan_id: str, origin: str, *, other_origins: bool = False
+) -> tuple[str, ...]:
     try:
         state = _loaded_state(_state_file(repo_dir))
     except (OSError, _TrustedStateLocationError) as exc:
@@ -247,7 +249,7 @@ def _read_origin_widened_paths(repo_dir: str, plan_id: str, origin: str) -> tupl
         return ()
     widened: dict[str, None] = {}
     for entry in plan["widenings"]:
-        if isinstance(entry, dict) and entry.get("origin") == origin:
+        if isinstance(entry, dict) and (entry.get("origin") == origin) is not other_origins:
             active = _active_entry_paths(entry)
             if active is not None:
                 widened.update(dict.fromkeys(active))

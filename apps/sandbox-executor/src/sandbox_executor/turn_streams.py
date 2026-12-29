@@ -14,6 +14,7 @@ from sandbox_executor.claude_json_output import decode_claude_json_output
 from sandbox_executor.redaction import (
     REDACTION_MARKER,
     _is_secret_flag,
+    is_secret_env_name,
     redact_command,
     redact_command_args,
     redact_text,
@@ -56,8 +57,10 @@ _COMMAND_FLAG = re.compile(r"(?<![\w-])--?[\w-]+")
 _QUOTED = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:(?!\\").)*\\")"""
 # why: a quote before a space or an operator ends the enclosing `sh -c "..."`; it does not open more of the value.
 _FLAG_VALUE = rf"""(?=\S)(?:{_QUOTED})?(?:(?!\\?["'][\s;&|)]){_QUOTED}|\\.|\S)*"""
-
-_VALUE_REST = re.compile(r"^[^\s;&|]+")
+# why: an apostrophe inside a word of prose (`don't`) opens no quoted span, so it cannot pair with a later quote.
+_SPAN_OR_LONE_QUOTE = re.compile(rf"""(?s)(?!(?<=\w)'){_QUOTED}|\\?(["'])""")
+_VALUE_REST = re.compile(r"[^\s;&|]*")
+_KEY_NAME = re.compile(r"""(?<![\w-])([\w-]++)["']?(?=\s*[:=])""")
 
 
 def _json_event_kind(payload: Mapping[str, Any]) -> str:
@@ -134,28 +137,46 @@ def _recorded_words(words: Sequence[str]) -> str:
 def _mask_split_quotes(words: Sequence[str]) -> list[str]:
     masked = list(words)
     for index in range(len(masked)):
-        for quote in "\"'":
-            head, opened, start = masked[index].rpartition(quote)
-            end = next((at for at in range(index + 1, len(masked)) if quote in masked[at]), None) if opened else None
+        for head, quote, start in _unclosed_quotes(masked[index]):
+            end = next((at for at in range(index + 1, len(masked)) if quote in masked[at]), None)
             if end is None:
                 continue
             last, _, rest = masked[end].partition(quote)
             value = " ".join([start, *masked[index + 1 : end], last])
-            before = " ".join([*masked[max(0, index - 2) : index], head])
-            if _opens_masked_value(before, quote, value):
+            if _opens_masked_value(" ".join(masked[max(0, index - 2) : index]), head, quote, value):
                 masked[index] = f"{head}{quote}{REDACTION_MARKER}{quote}"
                 masked[index + 1 : end + 1] = [REDACTION_MARKER] * (end - index)
-                # why: text joined to the closing quote is still the value; what follows can hold the next key.
-                masked[end] += _VALUE_REST.sub("", rest, count=1)
+                masked[end] += _after_the_value(rest)
+                break
     return masked
 
 
+# why: the closing quote of a complete value opens nothing; read as an opening one it would hide the commands after it.
+def _unclosed_quotes(word: str) -> list[tuple[str, str, str]]:
+    lone = [match for match in _SPAN_OR_LONE_QUOTE.finditer(word) if match[1]]
+    last = [match for match in lone if match.start(1) == word.rfind(match[1])]
+    return [(word[: match.start(1)], match[1], word[match.end() :]) for match in last]
+
+
+# why: text joined to the closing quote is still the value, but a key name in it is kept, because without its name the
+# why: value of that key would be recorded.
+def _after_the_value(rest: str) -> str:
+    joined = _VALUE_REST.match(rest)
+    end = joined.end() if joined else 0
+    keys = (match for match in _KEY_NAME.finditer(rest) if match.start() < end and is_secret_env_name(match[1]))
+    key = next(keys, None)
+    return rest[end:] if key is None else f"{key[1]}{rest[key.end() :]}"
+
+
 # why: a short stand-in with the same line break is probed, because the masking rules differ only in that and the
-# why: shared sweep shortens a long text.
-def _opens_masked_value(before: str, quote: str, value: str) -> bool:
+# why: shared sweep shortens a long text. A quote that closes a value leaves the end of the stand-in unmasked, and so
+# why: does one that opens a value after `Bearer`, which is told apart by the missing earlier quote.
+def _opens_masked_value(before: str, head: str, quote: str, value: str) -> bool:
     gap = "\n" if "\n" in _LINE_CONTINUATION.sub("", value) else " "
     probe = f"{quote}X{gap}X{quote}"
-    return not recorded_command(f"{before[-_PROBE_LENGTH:]}{probe}").endswith(probe)
+    text = f"{before} {head}"[-_PROBE_LENGTH:]
+    recorded = recorded_command(f"{text}{probe}")
+    return not recorded.endswith(probe if quote not in head else f"X{quote}")
 
 
 # why: a key can end one word and its value fill the next (`password:` then the value); the plain word also finds such a

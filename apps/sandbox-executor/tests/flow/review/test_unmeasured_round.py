@@ -93,9 +93,6 @@ class _Reviews:
             raise answer
         return list(answer)
 
-    def _review(self, request: Any, *, size: int, **_: Any) -> list[ReviewerResult]:
-        return self._next_round(_Call(request.scoped_inputs is not None, request.iteration, size))
-
     def _dispatch(self, role: str, _runner: str, _model: str, args: list[str], *, result_file: str, **_: Any) -> int:
         assert role == "review-loop"
         values = dict(arg.split("=", 1) for arg in args if arg.startswith("--") and "=" in arg)
@@ -104,10 +101,13 @@ class _Reviews:
         Path(result_file).write_text(json.dumps(outcome), encoding="utf-8")
         return 1
 
-    def run(self, monkeypatch: pytest.MonkeyPatch, context: FlowContext, **options: Any) -> dict[str, Any]:
+    def run(
+        self, monkeypatch: pytest.MonkeyPatch, context: FlowContext, *, mounted: bool = False, **options: Any
+    ) -> dict[str, Any]:
         self.head = self.head or _git(Path(context.target_worktree), "rev-parse", "HEAD")
         target = ReviewTarget(EXEC_TARGET, EXEC_TARGET, self.head, base_branch="main")
         install_fake_reviewers(monkeypatch, FakeEnsemble())
+        monkeypatch.setattr("sandbox_executor.workspace_mount.workspace_mounted", lambda: mounted)
         monkeypatch.setattr(
             "sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", lambda *_: (target, None)
         )
@@ -116,21 +116,13 @@ class _Reviews:
             monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
             monkeypatch.delenv("HOLON_ROLE", raising=False)
         else:
-            options["run_ensemble_fn"] = self._review
+            options["run_ensemble_fn"] = lambda request, *, size, **_: self._next_round(
+                _Call(request.scoped_inputs is not None, request.iteration, size)
+            )
         with _LoopStubs():
             return run_review_loop(
                 context, target=EXEC_TARGET, **{"max_iterations": 1, "ensemble_size": 3, "auto_pr": False, **options}
             )
-
-
-@pytest.fixture(autouse=True)
-def on_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sandbox_executor.workspace_mount.workspace_mounted", lambda: False)
-
-
-@pytest.fixture
-def work(tmp_path: Path) -> Path:
-    return build_flow_worktree(tmp_path)[1]
 
 
 def _commit(work: Path, text: str) -> str:
@@ -139,7 +131,9 @@ def _commit(work: Path, text: str) -> str:
     return _git(work, "rev-parse", "HEAD")
 
 
-def _scoped_context(work: Path) -> FlowContext:
+@pytest.fixture
+def context(tmp_path: Path) -> FlowContext:
+    _origin, work = build_flow_worktree(tmp_path)
     context = _ensemble_ctx(work)
     reviewed = _git(work, "rev-parse", "HEAD")
     delta_state_of(context).update(
@@ -155,8 +149,9 @@ def _scoped_context(work: Path) -> FlowContext:
     [_all_refused(), [objecting_reviewer(1), clean_reviewer(2), _twice_refused(3)]],
     ids=["three-refused", "one-refused"],
 )
-def test_an_unmeasured_scoped_round_is_followed_by_one_full_review_of_the_head(work, monkeypatch, path, scoped_round):
-    context = _scoped_context(work)
+def test_an_unmeasured_scoped_round_is_followed_by_one_full_review_of_the_head(
+    context, monkeypatch, path, scoped_round
+):
     reviews = _Reviews(path, scoped_round, _all_clean())
 
     result = reviews.run(monkeypatch, context)
@@ -179,12 +174,10 @@ def test_an_unmeasured_scoped_round_is_followed_by_one_full_review_of_the_head(w
     assert delta_state_of(context)["anchor_head"] == reviews.head
 
 
-def test_the_container_returns_a_refused_round_without_an_error_and_starts_no_second_pass(work, monkeypatch):
-    monkeypatch.setattr("sandbox_executor.workspace_mount.workspace_mounted", lambda: True)
-    context = _scoped_context(work)
+def test_the_container_returns_a_refused_round_without_an_error_and_starts_no_second_pass(context, monkeypatch):
     reviews = _Reviews(ENSEMBLE, _all_refused())
 
-    result = reviews.run(monkeypatch, context, skip_post=True, defer_ci_settle=True)
+    result = reviews.run(monkeypatch, context, mounted=True, skip_post=True, defer_ci_settle=True)
 
     reviewers, _verdict, error = deserialize_review_outcome(json.loads(json.dumps(result)))
     assert reviews.shape == [(True, 1, 3)]
@@ -200,11 +193,10 @@ class _Crash(BaseException):
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("own_path", [True, False], ids=["own-checkpoint", "default-checkpoint"])
 def test_a_head_gets_one_full_review_even_when_it_crashed_and_the_flow_resumed(
-    work, monkeypatch, tmp_path, path, own_path
+    context, monkeypatch, tmp_path, path, own_path
 ):
-    context = _scoped_context(work)
     context.checkpoint_path = str(tmp_path / "flow.json") if own_path else None
-    saved = Path(context.checkpoint_path or get_default_checkpoint_path(str(work), "default"))
+    saved = Path(context.checkpoint_path or get_default_checkpoint_path(context.target_worktree, "default"))
     saved_heads: dict[int, Any] = {}
 
     def keep_saved_heads(call: int) -> None:
@@ -228,11 +220,10 @@ def test_a_head_gets_one_full_review_even_when_it_crashed_and_the_flow_resumed(
     assert_log_lines(loaded.logs, already, f"stands ({REFUSED_TWICE}{UNMEASURED}", "Halting review loop")
 
 
-def test_a_new_head_gets_its_own_full_review(work, monkeypatch):
-    context = _scoped_context(work)
+def test_a_new_head_gets_its_own_full_review(context, monkeypatch):
     first = _Reviews(CONTAINER, _all_refused(), _all_clean())
     first.run(monkeypatch, context)
-    _commit(work, "x = 3\n")
+    _commit(Path(context.target_worktree), "x = 3\n")
     second = _Reviews(CONTAINER, _all_refused(), _all_clean())
 
     result = second.run(monkeypatch, context)
@@ -243,8 +234,7 @@ def test_a_new_head_gets_its_own_full_review(work, monkeypatch):
 
 
 @pytest.mark.parametrize("path", PATHS)
-def test_no_full_review_starts_when_its_head_cannot_be_saved(work, monkeypatch, tmp_path, path):
-    context = _scoped_context(work)
+def test_no_full_review_starts_when_its_head_cannot_be_saved(context, monkeypatch, tmp_path, path):
     (tmp_path / "file").write_text("", encoding="utf-8")
     context.checkpoint_path = str(tmp_path / "file" / "flow.json")
     reviews = _Reviews(path, _all_refused())
@@ -287,8 +277,7 @@ def _other_failure(name: str, index: int) -> ReviewerResult:
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("beside_unmeasured", [False, True], ids=["alone", "beside-unmeasured"])
 @pytest.mark.parametrize("name", [*_REFUSALS, *_FAILURES])
-def test_any_other_failure_ends_the_scoped_round_as_before(work, monkeypatch, path, name, beside_unmeasured):
-    context = _scoped_context(work)
+def test_any_other_failure_ends_the_scoped_round_as_before(context, monkeypatch, path, name, beside_unmeasured):
     alone = [_other_failure(name, index) for index in (1, 2, 3)]
     mixed = [_twice_refused(1), _other_failure(name, 2), clean_reviewer(3)]
     reviews = _Reviews(path, mixed if beside_unmeasured else alone)
@@ -302,8 +291,7 @@ def test_any_other_failure_ends_the_scoped_round_as_before(work, monkeypatch, pa
 
 
 @pytest.mark.parametrize("path", PATHS)
-def test_a_failed_full_review_halts_with_its_own_result(work, monkeypatch, path):
-    context = _scoped_context(work)
+def test_a_failed_full_review_halts_with_its_own_result(context, monkeypatch, path):
     reviews = _Reviews(path, _all_refused(), failed_reviewers(1, 2, 3))
 
     result = reviews.run(monkeypatch, context, max_iterations=2)
@@ -323,9 +311,8 @@ def test_a_failed_full_review_halts_with_its_own_result(work, monkeypatch, path)
     ids=PATHS,
 )
 def test_kept_approvals_of_a_selective_round_do_not_decide_the_full_review(
-    work, monkeypatch, path, scoped_round, scoped_size
+    context, monkeypatch, path, scoped_round, scoped_size
 ):
-    context = _scoped_context(work)
     set_pass_reviewers(context, [clean_reviewer(1), clean_reviewer(2), objecting_reviewer(3)])
     reviews = _Reviews(path, scoped_round, [objecting_reviewer(1), clean_reviewer(2), clean_reviewer(3)])
     selective: list[bool] = []
@@ -340,8 +327,7 @@ def test_kept_approvals_of_a_selective_round_do_not_decide_the_full_review(
 
 
 @pytest.mark.parametrize("path", PATHS)
-def test_the_full_review_of_an_adjudication_turn_keeps_its_size_and_the_kept_approvals(work, monkeypatch, path):
-    context = _scoped_context(work)
+def test_the_full_review_of_an_adjudication_turn_keeps_its_size_and_the_kept_approvals(context, monkeypatch, path):
     reviews = _Reviews(path, _all_raise_nit(), _only_first_re_raises(), _all_refused(1), _all_clean(1))
 
     result = reviews.run(monkeypatch, context, max_iterations=4, run_resolver_fn=_rejecting_resolver([]))
@@ -352,8 +338,7 @@ def test_the_full_review_of_an_adjudication_turn_keeps_its_size_and_the_kept_app
     assert_log_lines(context.logs, "consensus is recomputed with the kept approvals of reviewer(s) 2, 3.")
 
 
-def test_the_full_review_is_dispatched_with_the_test_selection_of_the_run(work, monkeypatch):
-    context = _scoped_context(work)
+def test_the_full_review_is_dispatched_with_the_test_selection_of_the_run(context, monkeypatch):
     context.targeted_review_tests, context.review_scope_paths = True, [APP]
     reviews = _Reviews(CONTAINER, _all_refused(), _all_clean())
 

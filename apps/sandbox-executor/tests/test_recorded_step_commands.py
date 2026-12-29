@@ -5,6 +5,7 @@ import logging
 import shlex
 import string
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from sandbox_executor.review_turn_trace import UNMEASURED_REFUSAL, log_scoped_tu
 from sandbox_executor.turns import TurnConfig, TurnResult
 
 from tests import seeded_secrets
-from tests.review_scoped_fixtures import agy_step_event, claude_event, recorded_calls, scoped_refusal
+from tests.review_scoped_fixtures import agy_event, claude_event, recorded_calls, scoped_refusal
 
 TARGETED = "uv run pytest tests/test_app.py"
 FULL_SUITE = "uv run task test"
@@ -34,20 +35,12 @@ def _random_text(label: str) -> str:
     return "".join(rng.choice(string.ascii_letters) for _ in range(24))
 
 
-def _agy_run(**arguments: Any) -> dict[str, Any]:
-    return agy_step_event(1, "run_command", "tool_info.parameters", arguments)
-
-
-def _claude_run(**arguments: Any) -> dict[str, Any]:
-    return claude_event("Bash", **arguments)
+_agy_run = partial(agy_event, 1, "run_command")
+_claude_run = partial(claude_event, "Bash")
 
 
 def _codex_run(**arguments: Any) -> dict[str, Any]:
     return {"type": "item.completed", "item": {"type": "command_execution", "exit_code": 0, **arguments}}
-
-
-def _codex_function_run(**arguments: Any) -> dict[str, Any]:
-    return _codex_run(arguments=json.dumps(arguments))
 
 
 def _generic_run(**arguments: Any) -> dict[str, Any]:
@@ -101,17 +94,46 @@ def test_a_value_that_is_no_list_of_words_is_no_command(run: Runner, words: Any)
         (['--token="{value}', '{value}"', "x"], "'--token={mask}' '{mask}' x"),
         (["--token", '"{value}', '{value}"', "x"], "--token '{mask}' '{mask}' x"),
         (["--token", " -{value}", "x"], "--token '{mask}' x"),
+        (["# don't\n--token \"{value}", '{value}"'], """'# don'"'"'t\n--token {mask}' '{mask}'"""),
+        (['Bearer "{value}', '{value}"'], "'Bearer {mask}' '{mask}'"),
+        (['Bearer "{value}"', '{"api_key": "{value}"}'], """'Bearer {mask}' '{"api_key": "{mask}"}'"""),
+        (['--token="{value}', '{"api_key": "{value}"}'], """'--token={mask}' '{mask}api_key: "{mask}"}'"""),
     ],
 )
 def test_a_value_that_spans_two_words_of_a_list_is_masked(words: list[str], expected: str) -> None:
     value = _random_text("spanning value")
     listed = [word.replace("{value}", value) for word in words]
-    assert _commands(_codex_run(command=["curl", *listed])) == [[f"curl {expected.format(mask=REDACTION_MARKER)}"]]
+    masked = expected.replace("{mask}", REDACTION_MARKER)
+    assert _commands(_codex_run(command=["curl", *listed])) == [[f"curl {masked}"]]
 
 
 @pytest.mark.parametrize("words", [['say "a', 'b"'], ['API_KEY="', "x"], ['password: "a\nb', 'c"'], ["--token", "-v"]])
 def test_words_without_a_split_value_stay_readable(words: list[str]) -> None:
     assert _commands(_codex_run(command=["echo", *words])) == [[shlex.join(["echo", *words])]]
+
+
+@pytest.mark.parametrize("later", ['"q"', 'a"b', 'a "b" c', "'q'"])
+@pytest.mark.parametrize(
+    "quoted",
+    [
+        'curl --token "{value}" url',
+        "curl --token '{value}' url",
+        "curl --token=a'{value}' url",
+        'curl --token "{value}\'s" url',
+        "# don't\ncurl --token '{value}' url",
+        'sh -c "curl --token {value} url"',
+        'API_KEY="{value}" curl url',
+        'echo Bearer "{value}" url',
+    ],
+)
+def test_a_complete_quoted_value_hides_no_command_after_it(quoted: str, later: str) -> None:
+    value = _random_text("complete value")
+    script = quoted.replace("{value}", value)
+    for run, refused in ((FULL_SUITE, True), (TARGETED, False)):
+        words = ["bash", "-lc", f"{script}; {run}", "_", later]
+        ((command,),) = _commands(_codex_run(command=words))
+        assert run in command and value not in command
+        assert (scoped_refusal(_codex_run(command=words)) is not None) is refused
 
 
 def test_a_very_long_script_of_a_list_is_judged_and_recorded_like_its_text() -> None:
@@ -141,7 +163,10 @@ def test_a_masked_header_keeps_the_closing_quote_of_its_script() -> None:
     assert command == f"bash -lc '{FULL_SUITE}; curl -H Authorization:Bearer {REDACTION_MARKER}'"
 
 
-@pytest.mark.parametrize("run", [_claude_run, _codex_function_run, _agy_run, _generic_run])
+@pytest.mark.parametrize(
+    "run",
+    [_claude_run, lambda **arguments: _codex_run(arguments=json.dumps(arguments)), _agy_run, _generic_run],
+)
 def test_a_key_name_that_carries_a_credential_never_reaches_the_written_row(run: Runner, tmp_path: Path) -> None:
     token, value = f"ghp_{_random_text('key name')}", _random_text("assignment")
     event = run(command=HARMLESS, api_key="x", **{token: "x", f"API_KEY={value}": "x"})

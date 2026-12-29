@@ -3,7 +3,7 @@ from __future__ import annotations
 import dataclasses
 import os
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted
 from sandbox_executor.flow import target_sync_hooks as _hooks
@@ -26,10 +26,6 @@ from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, 
 from sandbox_executor.out_of_touch_set_evidence import collect_requests
 from sandbox_executor.review_accounting import NON_DEFECT_CHURN, count_accounting
 from sandbox_executor.review_target import ReviewTarget
-
-if TYPE_CHECKING:
-    from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
-    from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 
 _STRICT_BOUNDARIES = frozenset({SyncBoundary.PUSH, SyncBoundary.CALIBRATE})
 
@@ -194,7 +190,7 @@ def sync_after_resolver_turn(
     )
 
 
-def _sync_before_carried_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> ReviewTarget | None:
+def _sync_before_carried_pass(rt: Any, state: Any) -> ReviewTarget | None:
     target, halt = state.resolved_target, state.infra_error or rt.effective_dry_run
     if halt or target is None or not (state.carried_rows and rt.resolver_enabled):
         return None

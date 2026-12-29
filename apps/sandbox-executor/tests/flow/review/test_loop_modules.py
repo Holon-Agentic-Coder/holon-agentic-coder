@@ -38,6 +38,8 @@ SPLIT_MODULE_SURFACES = {
         "_record_final_ledger_rows",
         "_finalize_loop",
     ),
+    "conflict_continuation": ("_continue_on_merged_head",),
+    "conflict_halt": ("_conflict_halt_reason",),
 }
 
 SPLIT_MODULE_SURFACE_CASES = [(module, name) for module, names in SPLIT_MODULE_SURFACES.items() for name in names]

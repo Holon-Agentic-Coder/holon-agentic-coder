@@ -139,7 +139,7 @@ def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) 
     state.carried_head_changed, state.carried_failed = pre.head_changed or target != unsynced, bool(pre.resolver_error)
     state.resolver_error = records._bounded_error_context(pre.resolver_error) if pre.resolver_error else None
     if pre.head_changed and pre.head_sha:
-        state.resolved_target = dataclasses.replace(state.resolved_target, head_sha=pre.head_sha)
+        state.resolved_target = dataclasses.replace(carried_pass.target, head_sha=pre.head_sha)
 
 
 def _sync_mergeability_guarded(

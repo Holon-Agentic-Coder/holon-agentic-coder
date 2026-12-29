@@ -834,7 +834,7 @@ def test_a_resume_from_a_checkpoint_without_the_names_says_so_or_leaves_none(
         assert test_process.commands == []
 
 
-@pytest.mark.parametrize("resume", itertools.product([FlowStage.EXECUTE, FlowStage.REVIEW], [False, True]))
+@pytest.mark.parametrize("resume", list(itertools.product([FlowStage.EXECUTE, FlowStage.REVIEW], [False, True])))
 def test_a_resume_from_execute_leaves_no_names_of_the_earlier_halt_in_any_checkpoint(
     flow_repos, test_process, monkeypatch, saved_stage_results, resume
 ):

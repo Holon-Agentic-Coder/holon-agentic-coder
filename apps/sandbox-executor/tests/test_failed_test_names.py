@@ -2,30 +2,45 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sandbox_executor import last_test_run
 from sandbox_executor.entrypoint import executor_test_run
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests
-from sandbox_executor.entrypoint.failed_test_names import failed_tests_of
+from sandbox_executor.entrypoint.failed_test_names import (
+    NO_COMMIT,
+    checkout_identity,
+    failed_tests_of,
+    is_doc_or_record_only,
+    run_failing_ids,
+)
 from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED, PYTEST_NO_TESTS_COLLECTED_EXIT
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, measure_selection
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.last_test_run import (
+    KIND_BACKGROUND,
+    KIND_CONSOLIDATED,
+    KIND_LOCAL,
+    KIND_STAGE_3,
+    KIND_TRIAL,
     MAX_NAMED_FAILURES,
     NAMES_MAX_CHARS,
     NO_TEST_NAME_FOUND,
     SHORTENED_MARKER,
     FailedTests,
+    SuiteRun,
     bounded_failed_tests,
     forget_test_runs,
     last_failed_tests,
     ran_tests,
-    remember_failed_tests,
+    record_suite_run,
+    suite_run_kind,
 )
 
-from tests.process_helpers import ProcessResult
+from tests.process_helpers import ProcessResult, checked_git
 
 SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 
@@ -144,31 +159,190 @@ def test_a_full_suite_that_collected_nothing_still_says_no_test_name_was_found()
     assert failed is not None and failed.log_text() == NO_TEST_NAME_FOUND
 
 
-def test_a_passing_run_of_another_tree_keeps_the_failing_names_of_this_tree() -> None:
-    failing = FailedTests(("tests/test_a.py::test_0",))
-    remember_failed_tests(failing, tree="/work/review")
-    remember_failed_tests(None, tree="/work/consolidated")
+def _recorded(kind: str, target: str, *failing_ids: str, base: str = "base", passed: bool = False, **run) -> None:
+    record_suite_run(SuiteRun(kind, target, base, passed, failing_ids, **run))
 
-    assert last_failed_tests() == failing
+
+A, B = "tests/test_a.py::test_0", "tests/test_b.py::test_1"
+
+
+@pytest.mark.parametrize("passing", [(KIND_CONSOLIDATED, "c1"), (KIND_LOCAL, "c2")])
+def test_a_passing_run_of_another_kind_or_commit_keeps_the_failing_names(passing) -> None:
+    _recorded(KIND_LOCAL, "c1", A)
+    _recorded(*passing, passed=True, full_suite=True)
+
+    assert last_failed_tests() == FailedTests((A,))
     assert ran_tests()
 
 
-def test_a_passing_run_of_the_same_tree_clears_its_failing_names() -> None:
-    remember_failed_tests(FailedTests(("tests/test_a.py::test_0",)), tree="/work/review")
-    remember_failed_tests(None, tree="/work/review/")
+@pytest.mark.parametrize(
+    "coverage", [{"full_suite": True}, {"selected_tests": (A, B)}, {"selected_tests": ("tests/test_a.py", B)}]
+)
+def test_a_passing_run_that_ran_every_named_test_clears_the_record(coverage) -> None:
+    _recorded(KIND_LOCAL, "c1", A, B)
+    _recorded(KIND_LOCAL, "c1", passed=True, **coverage)
 
     assert last_failed_tests() is None
     assert ran_tests()
 
 
-def test_the_newest_failing_tree_is_the_one_named() -> None:
-    older, newer = FailedTests(("tests/test_a.py::test_old",)), FailedTests(("tests/test_a.py::test_new",))
-    remember_failed_tests(older, tree="/work/a")
-    remember_failed_tests(newer, tree="/work/b")
-    assert last_failed_tests() == newer
+@pytest.mark.parametrize("selected", [(A,), ("tests/test_a.py",), ("tests/test_a.py::test_00", B), ()])
+def test_a_passing_run_of_fewer_tests_keeps_every_name(selected) -> None:
+    _recorded(KIND_LOCAL, "c1", A, B)
+    _recorded(KIND_LOCAL, "c1", passed=True, selected_tests=selected)
 
-    remember_failed_tests(older, tree="/work/a")
-    assert last_failed_tests() == older
+    assert last_failed_tests() == FailedTests((A, B))
+
+
+def test_a_record_without_names_is_cleared_by_a_full_run_only() -> None:
+    _recorded(KIND_LOCAL, "c1")
+    _recorded(KIND_LOCAL, "c1", A)
+    _recorded(KIND_LOCAL, "c1", passed=True, selected_tests=(A,))
+    assert last_failed_tests() == FailedTests((A,))
+
+    _recorded(KIND_LOCAL, "c1", passed=True, full_suite=True)
+    assert last_failed_tests() is None
+
+
+def test_a_run_that_measured_nothing_neither_records_nor_clears() -> None:
+    _recorded(KIND_LOCAL, "c1", not_measured=True)
+    assert not ran_tests()
+
+    _recorded(KIND_LOCAL, "c1", A)
+    _recorded(KIND_LOCAL, "c1", passed=True, full_suite=True, not_measured=True)
+    assert last_failed_tests() == FailedTests((A,))
+
+
+def test_two_failing_runs_of_one_commit_join_their_names_in_order_and_once() -> None:
+    _recorded(KIND_LOCAL, "c1", B, A)
+    _recorded(KIND_LOCAL, "c1", A, "tests/test_c.py::test_2")
+
+    assert last_failed_tests() == FailedTests((B, A, "tests/test_c.py::test_2"))
+
+
+def test_failing_runs_of_two_commits_join_only_with_the_same_kind_and_base() -> None:
+    _recorded(KIND_LOCAL, "c0", "tests/test_old.py::test_old")
+    _recorded(KIND_BACKGROUND, "c1", A)
+    _recorded(KIND_BACKGROUND, "c2", B)
+    _recorded(KIND_LOCAL, "c3", "tests/test_c.py::test_2", base="later")
+    assert last_failed_tests() == FailedTests(("tests/test_c.py::test_2",))
+
+    assert last_failed_tests(lambda base: base != "later") == FailedTests((A, B))
+
+
+def test_a_record_whose_base_is_no_longer_current_names_nothing() -> None:
+    _recorded(KIND_LOCAL, "c1", A)
+
+    assert last_failed_tests(lambda _base: False) is None
+    assert ran_tests()
+
+
+def test_a_trial_run_is_never_read() -> None:
+    _recorded(KIND_TRIAL, "c1", A)
+
+    assert last_failed_tests() is None
+    assert not ran_tests()
+
+
+def test_a_recorder_that_raises_is_logged_and_changes_no_result(tmp_path, monkeypatch, caplog) -> None:
+    def broken(*_args) -> None:
+        raise KeyError("record")
+
+    monkeypatch.setattr(last_test_run, "_kept_after", broken)
+
+    _measured_by_the_seam(str(tmp_path), 1, _failing_output(1))
+
+    assert "The tests of a local run could not be recorded: KeyError: 'record'" in caplog.text
+    assert not ran_tests()
+
+
+@pytest.fixture
+def app_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    (repo / "app.py").write_text("VALUE = 1\n")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", "init")
+    return repo
+
+
+def _head(repo: Path) -> str:
+    return checked_git(repo, "rev-parse", "HEAD")
+
+
+def _changed(repo: Path, value: int) -> None:
+    (repo / "app.py").write_text(f"VALUE = {value}\n")
+    checked_git(repo, "add", "-A")
+
+
+def test_a_run_is_keyed_by_the_commit_or_the_staged_tree_and_never_by_a_path(app_repo) -> None:
+    clean = checkout_identity(str(app_repo))
+    assert (clean.kind, clean.target, clean.base) == (KIND_LOCAL, _head(app_repo), _head(app_repo))
+
+    _changed(app_repo, 2)
+    staged = checkout_identity(str(app_repo))
+    assert (staged.target, staged.base) == (checked_git(app_repo, "write-tree"), _head(app_repo))
+
+    outside = checkout_identity(str(app_repo.parent))
+    assert (outside.kind, outside.target, outside.base) == (KIND_LOCAL, NO_COMMIT, NO_COMMIT)
+
+
+def test_a_declared_kind_holds_for_the_runs_inside_it_only(app_repo) -> None:
+    with suite_run_kind(KIND_STAGE_3):
+        assert checkout_identity(str(app_repo)).kind == KIND_STAGE_3
+    assert checkout_identity(str(app_repo)).kind == KIND_LOCAL
+
+
+def test_a_detached_tree_is_the_merged_check_until_it_is_reset_for_a_try(app_repo) -> None:
+    base = _head(app_repo)
+    merged = app_repo.parent / "merged"
+    checked_git(app_repo, "worktree", "add", "-q", "--detach", str(merged), base)
+    assert checkout_identity(str(merged)).kind == KIND_TRIAL
+
+    _changed(merged, 2)
+    checked_git(merged, "commit", "-q", "-m", "merged fixes")
+    consolidated = checkout_identity(str(merged))
+    assert (consolidated.kind, consolidated.target, consolidated.base) == (KIND_CONSOLIDATED, _head(merged), base)
+
+    checked_git(merged, "reset", "-q", "--hard", base)
+    _changed(merged, 3)
+    checked_git(merged, "commit", "-q", "-m", "one fix")
+    assert checkout_identity(str(merged)).kind == KIND_TRIAL
+
+
+def _session(returncode: int, stdout: str):
+    return lambda argv, *_: subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+
+def test_a_passing_rerun_clears_the_names_it_ran_and_returns_the_plain_result(app_repo, monkeypatch) -> None:
+    monkeypatch.setenv("HOME", "/home/tester")
+    _measured_by_the_seam(str(app_repo), 1, _failing_output(1))
+
+    partial = run_failing_ids(("-m", "not stress", B), {"HOME": "/home/tester"}, str(app_repo), _session(0, "1 passed"))
+    assert partial.ran and partial.passed
+    assert last_failed_tests() == FailedTests((A,))
+
+    run_failing_ids((A,), {"HOME": "/tmp/scrubbed"}, str(app_repo), _session(0, "1 passed"))
+    assert last_failed_tests() == FailedTests((A,))
+
+    run_failing_ids((A,), {"HOME": "/home/tester"}, str(app_repo), _session(0, "1 passed"))
+    assert last_failed_tests() is None
+
+
+@pytest.mark.parametrize("exit_code", [4, 5])
+def test_a_rerun_that_collected_nothing_is_not_recorded(app_repo, exit_code) -> None:
+    rerun = run_failing_ids((A,), {}, str(app_repo), _session(exit_code, "no tests ran"))
+
+    assert rerun.exit_code == exit_code and not rerun.passed
+    assert not ran_tests()
+
+
+def test_only_documentation_and_record_files_are_accepted_as_untested() -> None:
+    accepted = ["NOTES.md", "executions/E-1.md", "holon-knowledge/ledger/runs.jsonl"]
+    refused = ["README.md", "docs/guide.md", "plans/I-1/P-2.md", "app.py", "tests/data.json", "pyproject.toml"]
+
+    assert is_doc_or_record_only([*accepted, *refused]) == tuple(refused)
 
 
 def test_the_measurement_seam_records_a_failing_run_and_a_later_passing_run_clears_it(tmp_path) -> None:

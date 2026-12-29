@@ -10,10 +10,16 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 
+from sandbox_executor.entrypoint.failed_test_names import checkout_identity as checkout_identity
+from sandbox_executor.entrypoint.failed_test_names import is_doc_or_record_only as is_doc_or_record_only
+from sandbox_executor.entrypoint.failed_test_names import record_finished_run as record_finished_run
+from sandbox_executor.entrypoint.failed_test_names import record_measurement
+from sandbox_executor.entrypoint.failed_test_names import run_failing_ids as run_failing_ids
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, missing_tool_result
 from sandbox_executor.entrypoint.suite_budget import scaled_suite_timeout
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.env_resolve import env_value
+from sandbox_executor.last_test_run import FailedTests
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.test_slots import full_suite_slot
 
@@ -45,6 +51,7 @@ class TestMeasurement:
     # why: excluded from equality so a measurement still equals one built before these fields existed.
     mode: str = field(default=FULL_TEST_MODE, compare=False)
     seconds: float | None = field(default=None, compare=False)
+    failed_names: FailedTests | None = field(default=None, compare=False)
 
 
 def parse_pytest_counts(output: str) -> tuple[int, int, int] | None:
@@ -128,6 +135,12 @@ class TimedRun:
             self.seconds = time.monotonic() - started
 
 
+def _selected_test_files(command: Sequence[str]) -> list[str] | None:
+    if list(command) == TEST_COMMAND:
+        return None
+    return [argument for argument in command if ".py" in argument and not argument.startswith("-")]
+
+
 def measure_command(
     command: Sequence[str],
     workspace: str,
@@ -137,6 +150,7 @@ def measure_command(
 ) -> TestMeasurement:
     # why: the seconds cover the test process only, so waiting for a slot does not count as test time.
     timed = TimedRun(run)
+    checkout, output = checkout_identity(workspace), ""
     try:
         with slot if slot is not None else nullcontext():
             result = timed(list(command), workspace, limit)
@@ -147,7 +161,9 @@ def measure_command(
         measurement = _unmeasured(failed.returncode, failed.stderr)
     else:
         measurement = measure_from_result(result)
-    return replace(measurement, seconds=timed.seconds)
+        output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    measurement = replace(measurement, seconds=timed.seconds)
+    return record_measurement(checkout, measurement, output, _selected_test_files(command))
 
 
 def run_test_task(

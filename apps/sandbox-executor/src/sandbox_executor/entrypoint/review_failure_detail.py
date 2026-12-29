@@ -2,15 +2,19 @@ import contextlib
 import os
 import re
 
+from sandbox_executor.entrypoint.failure_records import extract_failing_ids
 from sandbox_executor.entrypoint.pytest_summary import summary_excerpt
 from sandbox_executor.knowledge import CredentialRedactor
 from sandbox_executor.last_test_run import MAX_NAMED_FAILURES as MAX_NAMED_FAILURES
 from sandbox_executor.last_test_run import NAME_SEPARATOR, bounded_failed_tests
 from sandbox_executor.last_test_run import NAMES_MAX_CHARS as NAMES_MAX_CHARS
-from sandbox_executor.last_test_run import failed_test_ids as failed_test_ids
 
 MESSAGE_MAX_CHARS = 2000
 VERIFICATION_DIR = os.path.join(".holon", "review", "verification")
+
+
+def failed_test_ids(output: str) -> list[str]:
+    return [*extract_failing_ids(output, every_session=True)]
 
 
 def names_block(ids: list[str]) -> str:

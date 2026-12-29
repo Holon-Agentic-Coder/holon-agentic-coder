@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement, checkout_identity, record_finished_run
 from sandbox_executor.flow.review.local_test_excerpt import _pre_existing_detail
 from sandbox_executor.resolver_evidence import names_checked_code
 
@@ -27,6 +28,11 @@ class _LocalTestOutcome:
     rate: float | None
     failed: bool
     measurement: TestMeasurement
+
+
+def record_tree_run(worktree: str, result: subprocess.CompletedProcess[str]) -> None:
+    output = "\n".join(part for part in (result.stderr, result.stdout) if part)
+    record_finished_run(checkout_identity(worktree), result.returncode == 0, output)
 
 
 def _failed(measurement: TestMeasurement) -> bool:

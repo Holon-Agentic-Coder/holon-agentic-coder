@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from sandbox_executor.entrypoint.failed_test_names import failed_tests_of, measurement_passed
+from sandbox_executor.entrypoint.failed_test_names import measurement_passed
 from sandbox_executor.entrypoint.failure_records import extract_failing_ids
 from sandbox_executor.entrypoint.targeted_test_mode import run_targeted_selection, select_targeted_tests
 from sandbox_executor.entrypoint.test_failure_blocker import blocker_from_text
@@ -28,7 +28,6 @@ from sandbox_executor.entrypoint.test_failure_record import (
 )
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
 from sandbox_executor.entrypoint.test_run_entries import diagnosis_entries, rerun_entry, run_entry
-from sandbox_executor.last_test_run import remember_failed_tests
 from sandbox_executor.model_tiers import next_tier
 
 # why: each full selection can take up to the configured test timeout, so the loop must stay inside the stage budget.
@@ -161,9 +160,7 @@ def measure_selection(
         changed_paths, named_paths = targeted
         selection = select_targeted_tests(workspace, changed_paths, named_paths)
         measurement = run_targeted_selection(workspace, selection, summary_runner)
-    output = summary_runner.last_output or measurement.output_excerpt
-    remember_failed_tests(failed_tests_of(measurement, output), tree=workspace)
-    return measurement, output
+    return measurement, summary_runner.last_output or measurement.output_excerpt
 
 
 def fix_prompt(request: FixRequest) -> str:

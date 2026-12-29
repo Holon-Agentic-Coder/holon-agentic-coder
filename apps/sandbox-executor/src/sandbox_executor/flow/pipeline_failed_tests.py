@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import functools
+import subprocess
 from collections.abc import Mapping
 from typing import Any
 
@@ -7,6 +9,7 @@ from sandbox_executor.flow.child_progress import PROGRESS_KEY
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
 from sandbox_executor.flow.test_evidence import _recorded_failed_names
+from sandbox_executor.git import is_metadata_path, run_git
 from sandbox_executor.last_test_run import FAILED_TESTS_KEY as _FAILED_TESTS_KEY
 from sandbox_executor.last_test_run import FailedTests, forget_test_runs, last_failed_tests, ran_tests
 
@@ -40,13 +43,30 @@ def _child_failed_tests(payload: Mapping[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _halt_failed_tests(result: StageResult) -> dict[str, Any] | None:
+def _git_output(repo_dir: str, *args: str) -> str | None:
+    try:
+        answer = run_git(list(args), cwd=repo_dir, check=False)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return None
+    return answer.stdout if answer.returncode == 0 else None
+
+
+def _is_current_base(context: FlowContext, base: str) -> bool:
+    repo_dir = context.target_worktree
+    branch_ref = f"refs/heads/{context.execution_branch}" if context.execution_branch else "HEAD"
+    head = _git_output(repo_dir, "rev-parse", "--verify", "--quiet", branch_ref)
+    # why: a landed fix retires the names of the tree before it, a ledger commit does not, and doubt keeps them.
+    changed = _git_output(repo_dir, "diff", "--name-only", "-z", "--no-renames", base, (head or "HEAD").strip(), "--")
+    return changed is None or all(is_metadata_path(path) for path in changed.split("\0") if path)
+
+
+def _halt_failed_tests(context: FlowContext, result: StageResult) -> dict[str, Any] | None:
     for own_evidence in (_executor_failed_tests, _child_failed_tests):
         if (record := own_evidence(result.payload)) is not None:
             return record
     # why: the record is cleared on stage entry, so a run of the halted stage outranks the Stage 3 package it carries.
     if ran_tests():
-        latest = last_failed_tests()
+        latest = last_failed_tests(functools.partial(_is_current_base, context))
         return latest.record() if latest is not None else None
     return _review_failed_tests(result.payload)
 
@@ -54,7 +74,7 @@ def _halt_failed_tests(result: StageResult) -> dict[str, Any] | None:
 def _attach_failed_tests(context: FlowContext, stage: FlowStage, result: StageResult) -> None:
     if _FAILED_TESTS_KEY in result.payload:
         result.payload = {key: value for key, value in result.payload.items() if key != _FAILED_TESTS_KEY}
-    if result.status not in _HALTED_STATUSES or (record := _halt_failed_tests(result)) is None:
+    if result.status not in _HALTED_STATUSES or (record := _halt_failed_tests(context, result)) is None:
         return
     result.payload = {**result.payload, _FAILED_TESTS_KEY: record}
     failed = FailedTests(tuple(record["names"]), record["omitted"])

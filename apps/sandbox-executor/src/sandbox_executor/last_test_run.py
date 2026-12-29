@@ -1,18 +1,19 @@
 from __future__ import annotations
 
-import os
-import re
+import logging
 import threading
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sandbox_executor.credential_redactor import CredentialRedactor
 
+logger = logging.getLogger(__name__)
+
 MAX_NAMED_FAILURES = 10
 NAMES_MAX_CHARS = 600
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_FAILED_LINE = re.compile(r"^(?:\[gw\d+\]\s*)?(?:FAILED|ERROR)\s+(.+?)(?:\s+-\s.*)?$")
 
 NO_TEST_NAME_FOUND = "no test name was found in the failing run's output"
 NAME_SEPARATOR = ", "
@@ -40,15 +41,6 @@ class FailedTests:
 NO_FAILED_TEST_NAMED = FailedTests(())
 
 
-def failed_test_ids(output: str) -> list[str]:
-    ids: dict[str, None] = {}
-    for line in _ANSI.sub("", output).splitlines():
-        match = _FAILED_LINE.match(line.strip())
-        if match and ("::" in match.group(1) or ".py" in match.group(1)):
-            ids.setdefault(match.group(1).rstrip(":"), None)
-    return list(ids)
-
-
 def _shortened_test_id(redacted_id: str) -> str:
     if len(redacted_id) <= NAMES_MAX_CHARS:
         return redacted_id
@@ -69,29 +61,107 @@ def bounded_failed_tests(ids: Sequence[str]) -> FailedTests:
 
 FAILED_TESTS_KEY = "failed_tests"
 
+KIND_STAGE_3 = "stage 3"
+KIND_CODEMOD = "codemod"
+KIND_PARENT_SYNC = "parent sync"
+KIND_LOCAL = "local"
+KIND_CONSOLIDATED = "consolidated"
+KIND_BACKGROUND = "background"
+KIND_RESOLVER_PRE_PUSH = "resolver pre-push"
+KIND_CONFLICT_RESOLVER = "conflict resolver"
+KIND_TRIAL = "trial"
 
-# why: the host seam that runs the suite has no flow context, so the halt reads the latest run of this process.
-_last_run_lock = threading.Lock()
-_failed_tests_by_tree: dict[str, FailedTests | None] = {}
+_declared_kind: ContextVar[str | None] = ContextVar("declared_suite_run_kind", default=None)
 
 
-def remember_failed_tests(failed: FailedTests | None, *, tree: str) -> None:
-    tree_key = os.path.normpath(tree)
-    with _last_run_lock:
-        _failed_tests_by_tree.pop(tree_key, None)
-        _failed_tests_by_tree[tree_key] = failed
+@contextmanager
+def suite_run_kind(kind: str) -> Generator[None]:
+    token = _declared_kind.set(kind)
+    try:
+        yield
+    finally:
+        _declared_kind.reset(token)
 
 
-def last_failed_tests() -> FailedTests | None:
-    with _last_run_lock:
-        return next((failed for failed in reversed(_failed_tests_by_tree.values()) if failed is not None), None)
+declared_suite_run_kind = _declared_kind.get
+
+
+@dataclass(frozen=True)
+class SuiteRun:
+    kind: str
+    target: str
+    base: str
+    passed: bool
+    failing_ids: tuple[str, ...] = ()
+    selected_tests: tuple[str, ...] = ()
+    full_suite: bool = False
+    not_measured: bool = False
+
+
+@dataclass(frozen=True)
+class _KeptRun:
+    latest: SuiteRun
+    # why: a failing run that named no test leaves the names incomplete, so only a full run can clear the record.
+    names_incomplete: bool = False
+
+    def ran_by(self, passing: SuiteRun) -> bool:
+        if passing.full_suite:
+            return True
+        return not self.names_incomplete and all(
+            any(test_id == selected or test_id.startswith(f"{selected}::") for selected in passing.selected_tests)
+            for test_id in self.latest.failing_ids
+        )
+
+
+# why: the host seam that runs the suite has no flow context, so the halt reads the runs of this process.
+_runs_lock = threading.Lock()
+_kept_runs: dict[tuple[str, str], _KeptRun] = {}
+
+
+def _kept_after(earlier: _KeptRun | None, run: SuiteRun) -> _KeptRun:
+    if earlier is None or earlier.latest.passed:
+        return _KeptRun(run, names_incomplete=not run.passed and not run.failing_ids)
+    if run.passed:
+        return _KeptRun(run) if earlier.ran_by(run) else earlier
+    joined = dict.fromkeys((*earlier.latest.failing_ids, *run.failing_ids))
+    names_incomplete = earlier.names_incomplete or not run.failing_ids
+    return _KeptRun(replace(run, failing_ids=tuple(joined)), names_incomplete)
+
+
+def record_suite_run(run: SuiteRun) -> None:
+    if run.not_measured:
+        return
+    key = (run.kind, run.target)
+    try:
+        with _runs_lock:
+            earlier = _kept_runs.get(key)
+            kept = _kept_after(earlier, run)
+            if kept is not earlier:
+                _kept_runs.pop(key, None)
+                _kept_runs[key] = kept
+    except Exception as exc:
+        # why: a run must keep its result when its names cannot be recorded.
+        logger.warning("The tests of a %s run could not be recorded: %s: %s", run.kind, type(exc).__name__, exc)
+
+
+def last_failed_tests(is_current: Callable[[str], bool] = lambda _base: True) -> FailedTests | None:
+    with _runs_lock:
+        runs = [kept.latest for kept in _kept_runs.values()]
+    failing = [run for run in runs if not run.passed and run.kind != KIND_TRIAL]
+    current_bases = {base for base in dict.fromkeys(run.base for run in failing) if is_current(base)}
+    current = [run for run in failing if run.base in current_bases]
+    if not current:
+        return None
+    newest = current[-1]
+    named = [run for run in current if (run.kind, run.base) == (newest.kind, newest.base)]
+    return bounded_failed_tests(list(dict.fromkeys(test_id for run in named for test_id in run.failing_ids)))
 
 
 def ran_tests() -> bool:
-    with _last_run_lock:
-        return bool(_failed_tests_by_tree)
+    with _runs_lock:
+        return any(kind != KIND_TRIAL for kind, _target in _kept_runs)
 
 
 def forget_test_runs() -> None:
-    with _last_run_lock:
-        _failed_tests_by_tree.clear()
+    with _runs_lock:
+        _kept_runs.clear()

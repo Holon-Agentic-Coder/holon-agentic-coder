@@ -1,20 +1,29 @@
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import stat
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
+from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
+from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
+from sandbox_executor.flow.checkpoint import load_checkpoint
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
+from sandbox_executor.flow.child_progress import MERGED, PROGRESS_KEY
 from sandbox_executor.flow.host_flow_records import (
     _HostRecord,
     _HostRecordError,
     _merge_record,
     _split_record,
 )
+from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 
-from tests.flow.helpers import _git
+from tests.flow.decomposition_fakes import NestedRoleAgents, decomposed_flow
+from tests.flow.helpers import SUB_INTENT_LIST, _budget_context, _git
 
 PLAN = "I-100-recorded/P-200-A-B"
 PARTS = (f"{PLAN}--301-first/_", f"{PLAN}--302-second/_")
@@ -23,6 +32,10 @@ RESOLVED = ("src/app.py", "tests/test_app.py")
 SPLIT_KIND, MERGE_KIND = "split", "merge"
 LISTED = {SPLIT_KIND: PARTS, MERGE_KIND: RESOLVED}
 SUBJECT_FIELDS = {SPLIT_KIND: "plan_branch", MERGE_KIND: "merge_commit"}
+SPLIT_PLANS = [(9.0, SUB_INTENT_LIST), (2.0, "")]
+ROLES_BEFORE_THE_PARTS = ["intent-creator", "planner", "executor"]
+SPLIT_SLUG = "budget-test"
+AMENDED_GOAL = "Change the application and its manual"
 SUBDIRS = {SPLIT_KIND: "flow-splits", MERGE_KIND: "flow-merges"}
 
 
@@ -194,3 +207,110 @@ def test_a_home_inside_the_worktree_refuses_both_directions(
     planted.parent.mkdir(parents=True, mode=0o700)
     os.replace(record_file, planted)
     assert "not outside every mounted path" in _refusal(record.read, kind, inside)
+
+
+def _stored_splits() -> dict[str, dict[str, Any]]:
+    record_dir = Path.home() / ".holon" / "flow-trust" / SUBDIRS[SPLIT_KIND]
+    return {str(path): json.loads(path.read_text()) for path in record_dir.glob("*.json")}
+
+
+class _ObservedRoleAgents(NestedRoleAgents):
+    def __call__(self, role: str, runner: str, model: str, positional_args: list[str], **kwargs: Any) -> int:
+        self.splits_at_start = [*getattr(self, "splits_at_start", []), list(_stored_splits().values())]
+        return super().__call__(role, runner, model, positional_args, **kwargs)
+
+
+def _resumed(checkpoint: str, agents: NestedRoleAgents) -> dict[str, StageResult]:
+    saved = load_checkpoint(checkpoint)
+    saved.context.dispatcher = agents
+    return PipelineEngine(saved.context, from_stage=saved.current_stage, checkpoint_path=checkpoint).run()
+
+
+def _amend_the_stopped_part(checkpoint: str, tmp_path: Path) -> None:
+    context = load_checkpoint(checkpoint).context
+    intent_file = tmp_path / "amended-intent.json"
+    intent_file.write_text(json.dumps({**context.intent_data, "goal": AMENDED_GOAL}))
+    args = argparse.Namespace(intent_file=str(intent_file), amend_intent=True, dry_run=False, from_stage="execute")
+    apply_intent_amendment(args, context, checkpoint)
+    amended = load_checkpoint(checkpoint).context.stage_results[FlowStage.EXECUTE.value].payload
+    assert AMENDED_GOAL in json.dumps(amended)
+
+
+def test_the_first_part_starts_only_after_the_host_recorded_every_part(
+    flow_repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    agents = _ObservedRoleAgents(tmp_path, origin, plans=SPLIT_PLANS)
+    context = _budget_context(host, agents, 5.0)
+
+    with decomposed_flow(origin, tmp_path):
+        results = PipelineEngine(context).run()
+
+    parts = [part["intent_branch"] for part in results["execute"].payload[PROGRESS_KEY]]
+    assert [call["role"] for call in agents.calls[:4]] == [*ROLES_BEFORE_THE_PARTS, "intent-creator"]
+    assert agents.splits_at_start[:3] == [[], [], []]
+    (recorded,) = agents.splits_at_start[3]
+    assert len(parts) == 2
+    assert recorded["intent_branches"] == parts
+    assert f"{recorded['plan_branch']}/_" == context.plan_branch
+    assert list(_stored_splits().values()) == [recorded]
+
+
+def test_a_refused_split_record_stops_stage_3_before_a_part_and_a_resume_writes_it(
+    flow_repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    agents = _ObservedRoleAgents(tmp_path, origin, plans=SPLIT_PLANS)
+    context = _budget_context(host, agents, 5.0)
+    blocked = Path.home() / ".holon" / "flow-trust" / SUBDIRS[SPLIT_KIND]
+    blocked.parent.mkdir(parents=True, mode=0o700)
+    blocked.write_text("not a directory")
+    checkpoint = get_default_checkpoint_path(str(host), SPLIT_SLUG)
+
+    with decomposed_flow(origin, tmp_path):
+        stopped = PipelineEngine(context).run()["execute"]
+        still_stopped = _resumed(checkpoint, agents)["execute"]
+        assert [call["role"] for call in agents.calls] == ROLES_BEFORE_THE_PARTS
+        blocked.unlink()
+        finished = _resumed(checkpoint, agents)["execute"]
+
+    for refused in (stopped, still_stopped):
+        assert refused.status == StageStatus.FAILED
+        assert str(context.plan_branch).removesuffix("/_") in str(refused.error)
+        assert "cannot be written: File exists" in str(refused.error)
+        assert "flow-trust" not in str(refused.error)
+        assert PROGRESS_KEY not in refused.payload
+    assert finished.status == StageStatus.SUCCESS
+    (recorded,) = agents.splits_at_start[3]
+    assert recorded["intent_branches"] == [part["intent_branch"] for part in finished.payload[PROGRESS_KEY]]
+
+
+@pytest.mark.parametrize("amended", [False, True], ids=["unchanged", "amended"])
+def test_a_resume_after_the_first_part_leaves_the_split_record_unchanged(
+    amended: bool, flow_repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    agents = NestedRoleAgents(tmp_path, origin, plans=SPLIT_PLANS)
+    checkpoint = get_default_checkpoint_path(str(host), SPLIT_SLUG)
+
+    with decomposed_flow(origin, tmp_path, fail_once_for="add-the-cli-flag"):
+        stopped = PipelineEngine(_budget_context(host, agents, 5.0)).run()["execute"]
+        before = _stored_splits()
+        if amended:
+            _amend_the_stopped_part(checkpoint, tmp_path)
+        finished = _resumed(checkpoint, agents)["execute"]
+
+    assert stopped.status == StageStatus.FAILED
+    assert [part["status"] == MERGED for part in stopped.payload[PROGRESS_KEY]] == [True, False]
+    assert finished.status == StageStatus.SUCCESS
+    assert _stored_splits() == before
+    (recorded,) = before.values()
+    assert recorded["intent_branches"] == [part["intent_branch"] for part in finished.payload[PROGRESS_KEY]]
+
+
+def test_a_dry_run_records_no_split(home: Path, worktree: Path) -> None:
+    context = FlowContext(target_worktree=str(worktree), dry_run=True)
+    payload = {PROGRESS_KEY: [{"intent_branch": PARTS[0]}]}
+
+    assert PlanDecomposition(context, [], PLAN).split_record_error(payload) is None
+    assert (payload[PROGRESS_KEY], (home / ".holon").exists()) == ([{"intent_branch": PARTS[0]}], False)

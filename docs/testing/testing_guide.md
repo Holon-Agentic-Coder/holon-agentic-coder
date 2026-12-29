@@ -98,11 +98,11 @@ or on an earlier head that differs from it only in ledger, plan, calibration or 
 a plan branch is the one exemption; see the [sandbox executor README](../../apps/sandbox-executor/README.md#holon-flow).
 
 In a targeted turn the scoped pytest guard refuses full-suite commands. A run that collects 85 percent or more of the
-test files passes only when every positional argument is a test file and either every collected file is named in the
-recommended targeted command of the turn or, in a turn with no recommended command, at most 100 files are collected. So
-a turn with no recommended command can run up to 100 test files named one by one, which in a small repository is the
-whole suite. A run without paths, `task test`, a test root, a directory and `-k` or `-m` without file names stay
-refused. Run a test file that a plan adds in a `uv run pytest <path>` command of its own.
+test files passes only when every positional argument is a test file and either a single file is collected, every
+collected file is named in the recommended targeted command of the turn or, in a turn with no recommended command, at
+most 100 files are collected. So a turn with no recommended command can run up to 100 test files named one by one, which
+in a small repository is the whole suite. A run without paths, `task test`, a test root, a directory and `-k` or `-m`
+without file names stay refused. Run a test file that a plan adds in a `uv run pytest <path>` command of its own.
 
 ---
 

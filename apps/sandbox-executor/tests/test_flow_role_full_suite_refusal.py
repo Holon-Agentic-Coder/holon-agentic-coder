@@ -636,6 +636,31 @@ def test_added_test_file_passes_in_a_command_of_its_own_and_not_beside_the_recom
     assert marker.exists()
 
 
+@pytest.mark.parametrize(
+    ("argument", "passes"),
+    [
+        pytest.param("tests/test_nested.py", True, id="named-file"),
+        pytest.param("tests", False, id="test-root"),
+        pytest.param("tests/unit", False, id="directory"),
+    ],
+)
+def test_the_only_test_file_of_a_nested_pytest_root_passes_only_when_it_is_named(
+    tmp_path: Path, argument: str, passes: bool
+) -> None:
+    tree, _marker, env = _build_small_tree(tmp_path, 4, 4)
+    nested = tree / "packages" / "nested"
+    test_file = nested / ("tests/test_nested.py" if passes else "tests/unit/test_nested.py")
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_nested():\n    assert True\n", encoding="utf-8")
+    (nested / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
+
+    returncode, output = _run_in_guarded_turn(tree, env, f"uv run pytest packages/nested/{argument}")
+
+    assert (returncode == 0) is passes, output
+    assert ("1 passed" in output) is passes
+    assert (_recommended_command(env) in output) is not passes
+
+
 @pytest.mark.parametrize("touched", ["src/pkg/alpha.py", "docs/guide.md"])
 def test_targeted_guidance_tells_the_agent_to_run_an_added_test_file_in_a_command_of_its_own(
     tmp_path: Path, touched: str

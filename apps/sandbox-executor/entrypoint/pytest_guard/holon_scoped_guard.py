@@ -216,6 +216,9 @@ def _recommended_test_files(command: str, tree: Path) -> set[str] | None:
 def _wide_targeted_run_allowed(config: pytest.Config, files: list[str], tree: Path, command: str) -> bool:
     if not _all_positional_args_are_test_files(config, tree):
         return False
+    # why: one named file can be the whole suite of a nested pytest root, and a file the plan adds is never recommended
+    if len(files) == 1:
+        return True
     recommended = _recommended_test_files(command, tree)
     if recommended is None:
         return len(files) <= _MAX_UNRECOMMENDED_NAMED_FILES

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from typing import Any
 
 import pytest
 from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY, NOT_SHOWN_BY_DIFF, unmet_in_record
 from sandbox_executor.flow.review.acceptance_check import unmet_findings
+from sandbox_executor.flow.review.acceptance_verdict import is_ci_passing_criterion
 from sandbox_executor.flow.review.open_for_person import _code_can_meet, _unmet_words
 
 from tests.flow.review.test_acceptance_check import (
@@ -126,3 +128,42 @@ def test_a_check_without_a_reply_still_halts(tmp_path: Any) -> None:
     assert result["approved"] is False
     assert result["consensus"]["acceptance_failure"] == "the judge wrote no reply"
     assert resolver.findings == []
+
+
+@pytest.mark.parametrize(
+    ("criterion", "decided_by_ci"),
+    [
+        ("CI on the pull request passes `uv run task test`", True),
+        ("CI on the pull request passes `uv run pytest`.", True),
+        ("CI on this PR passes uv run pytest", True),
+        ("CI on the pull request passes uv run pytest and uv run task lint", True),
+        ("CI on the pull request passes uv run pytest and the README names the flag", False),
+        ("a live run passes uv run pytest", False),
+        ("CI on main passes uv run pytest", False),
+        ("CI on the pull request passes the manual checklist", False),
+        ("CI on the pull request passes make release", False),
+        ("CI on the pull request passes uv run pytest on macOS", False),
+        ("A card says CI on the pull request passes uv run pytest", False),
+    ],
+)
+def test_ci_decides_a_command_the_pull_request_passes_and_nothing_beyond_it(
+    criterion: str, decided_by_ci: bool
+) -> None:
+    assert is_ci_passing_criterion(criterion) is decided_by_ci
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        "CI on the pull request passes uv run pytest"
+        + " and CI on the pull request passes uv run pytest" * 2000
+        + " ?",
+        "CI on the pull request passes " * 2000 + "?",
+    ],
+    ids=["long_clauses", "long_predicates"],
+)
+def test_a_long_near_miss_of_the_command_wording_is_rejected_promptly(criterion: str) -> None:
+    started = time.perf_counter()
+
+    assert is_ci_passing_criterion(criterion) is False
+    assert time.perf_counter() - started < 2.0

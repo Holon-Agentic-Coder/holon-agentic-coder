@@ -584,6 +584,7 @@ def test_acceptance_record_reusable_rejects_legacy_met_without_evidence_key() ->
         ("Tests and lint", False),
         ("All tests pass via the parked card", False),
         ("All tests pass with errors", False),
+        ("CI on the pull request passes uv run pytest", True),
         ("CI must not pass", False),
         ("No tests pass", False),
         ("All tests pass and the card is moved", False),

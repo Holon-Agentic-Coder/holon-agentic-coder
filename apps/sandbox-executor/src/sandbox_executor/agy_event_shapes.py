@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from sandbox_executor.agy_tool_arguments import call_commands
 from sandbox_executor.redaction import redact_command_args
 
 MASKED_KEY = "<masked>"
@@ -97,3 +98,83 @@ def collect_agy_event_shapes(events: Sequence[Any]) -> list[dict[str, Any]]:
             }
         )
     return samples
+
+
+def agy_step_key(step: Mapping[str, Any], fallback: int) -> str:
+    if not isinstance(idx := step.get("step_index"), bool) and isinstance(idx, int):
+        return str(idx)
+    return str(next((v for k in ("step_id", "call_id") if (v := step.get(k)) is not None and v != ""), fallback))
+
+
+def _retain_measured_metrics(previous: Mapping[str, Any], current: Mapping[str, Any], merged: dict[str, Any]) -> None:
+    if not isinstance(current.get("duration_seconds"), (int, float)):
+        merged["duration_seconds"] = previous.get("duration_seconds", current.get("duration_seconds"))
+    if isinstance(current.get("_lines"), bool) or not isinstance(current.get("_lines"), int):
+        merged["_lines"] = previous.get("_lines", current.get("_lines"))
+    if not isinstance(current.get("_passed"), bool):
+        merged["_passed"] = previous.get("_passed", current.get("_passed"))
+
+
+def _merged_kind(
+    previous: Mapping[str, Any],
+    current: Mapping[str, Any],
+    merged: Mapping[str, Any],
+    classify_kind: Callable[[str, Sequence[str]], str] | None,
+) -> Any:
+    if classify_kind is not None and (merged["command"] or merged["tool"]):
+        return classify_kind(merged["tool"] or "shell", call_commands(merged))
+    retained_command = not current.get("command") and bool(previous.get("command"))
+    retained_tool = not current.get("tool") and bool(previous.get("tool"))
+    return previous.get("kind", current.get("kind")) if retained_command or retained_tool else current.get("kind")
+
+
+# why: a later update of one step must not hide a command an earlier update reported, so only a repeat of its commands
+# why: or an update without arguments of its own continues the earlier call. A call without a command may be an unread
+# why: one, so an update of another tool never replaces it; only a call that named no tool can still get its name.
+def _continues_call(previous: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    same_tool = current["tool"] in ("", previous["tool"])
+    if commands := call_commands(previous):
+        return set(commands) <= set(call_commands(current)) or (same_tool and not current["_carries_arguments"])
+    both_carry = previous["_carries_arguments"] and current["_carries_arguments"]
+    return same_tool or (not previous["tool"] and not both_carry)
+
+
+def add_step_tool_call(
+    calls: list[dict[str, Any]], current: dict[str, Any], classify_kind: Callable[[str, Sequence[str]], str]
+) -> None:
+    # why: the closing update of a tool can come after an update of another tool in the same step, but an update with
+    # why: arguments of its own is then a new call, and would hide an earlier call whose arguments hold no command. Only
+    # why: a tool name tells that it fills an earlier call without arguments, which may belong to an unrelated tool.
+    last = len(calls) - 1
+    reachable = (
+        at
+        for at in range(last, -1, -1)
+        if at == last
+        or not current["_carries_arguments"]
+        or (current["tool"] and not calls[at]["_carries_arguments"])
+        or call_commands(calls[at])
+    )
+    at = next((at for at in reachable if _continues_call(calls[at], current)), None)
+    if at is None:
+        calls.append(current)
+    else:
+        merged = merge_step_tool_call(calls.pop(at), current, classify_kind)
+        # why: the next update may replace the arguments of the last call, so that has to be the call filled last.
+        calls.insert(len(calls) if current["_carries_arguments"] else at, merged)
+
+
+def merge_step_tool_call(
+    previous: Mapping[str, Any],
+    current: dict[str, Any],
+    classify_kind: Callable[[str, Sequence[str]], str] | None = None,
+) -> dict[str, Any]:
+    merged = dict(current)
+    merged["tool"] = current["tool"] or str(previous.get("tool") or "")
+    if not current["command"]:
+        merged.update({key: previous[key] for key in ("command", "further_commands") if key in previous})
+    merged["files"] = current["files"] or list(previous.get("files") or ())
+    merged["argument_keys"] = sorted({*(previous.get("argument_keys") or ()), *(current.get("argument_keys") or ())})
+    merged["_carries_arguments"] = bool(previous.get("_carries_arguments") or current.get("_carries_arguments"))
+    _retain_measured_metrics(previous, current, merged)
+    merged["kind"] = _merged_kind(previous, current, merged, classify_kind)
+    return merged

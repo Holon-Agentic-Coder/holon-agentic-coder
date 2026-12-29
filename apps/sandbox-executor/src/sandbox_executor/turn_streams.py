@@ -100,22 +100,26 @@ def _stream_line_kind(line: str) -> str:
     return "text"
 
 
-# why: a text with an open quote runs nothing that can be judged, so the stricter reading of its mask stands.
+# why: a text with an open quote runs nothing that can be judged, so the stricter reading of its mask stands, unless
+# why: that mask took one value and missed another.
 def recorded_command(command: str | Sequence[str]) -> str:
     if not isinstance(command, str):
         return shlex.join(_masked_words(command))
     text, masked = _LINE_CONTINUATION.sub("", command), _masked_text(command)
     values = {text[start:end] for start, end in _agy_args.named_values(text)} - {REDACTION_MARKER}
-    same_reading = _agy_args.scoped_reading(masked) == _agy_args.scoped_reading(text)
-    if (same_reading and not any(value in masked for value in values)) or _has_open_quote(text):
-        return masked
-    return _agy_args.text_masked_like(text, masked)
+    misses_value = any(value in masked for value in values)
+    if _has_open_quote(text):
+        keeps_mask = not misses_value or REDACTION_MARKER not in masked
+    else:
+        keeps_mask = not misses_value and _agy_args.scoped_reading(masked) == _agy_args.scoped_reading(text)
+    return masked if keeps_mask else _agy_args.text_masked_like(text, masked)
 
 
-# why: the scoped check finds no command in a text it cannot read, not even the harmless one put before it; unlike a
-# why: plain word split it skips comments and here-document bodies, where an apostrophe opens no quote.
+# why: the scoped check cannot read a quoted `)` in a substitution, so a text it finds no command in, not even the
+# why: harmless one put before it, is open only when a quote is. The line break ends a last comment and its apostrophe.
 def _has_open_quote(text: str) -> bool:
-    return not acting_segments(f":\n{text}")
+    opened = () if acting_segments(f":\n{text}") else _agy_args.opened_quotes(f"{text}\n", set())[0]
+    return any(certain and match[1] in ("'", '"') for match, certain in opened)
 
 
 # why: the values are masked before the shared sweep, which reads one word at a time and would keep the rest of a

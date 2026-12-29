@@ -3,10 +3,10 @@ from __future__ import annotations
 import contextlib
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, TypeGuard
 
-from sandbox_executor.redaction import REDACTION_MARKER, _is_secret_flag, is_secret_env_name
+from sandbox_executor.redaction import REDACTION_MARKER, _is_secret_flag, is_secret_env_name, redact_text
 from sandbox_executor.review_full_suite_command import acting_segments, kind_of_test_run, runs_full_suite
 from sandbox_executor.review_scoped_guard import judge_scoped_turn
 from sandbox_executor.review_test_selection import SELECTION_FLAGS, narrows_tests
@@ -26,6 +26,11 @@ _KEY = re.compile(r"""(?<![\w-])([\w-]++)["']?(?:([ \t]*:[ \t]*|=)|[ \t]++(?!--?
 _VALUE_START = re.compile(rf"""\(?\\?["']*({_MASKABLE.pattern})""")
 # why: the number of parts is limited, because in a text full of keys each value would else be read to the end.
 _WHOLE_VALUE = re.compile(rf"""(?s)\((?:{QUOTED}|[^()'"])*\)|(?:{QUOTED}|\\.|[^\s;&|()<>'"\\]+){{1,16}}+""")
+# why: the value as the shared sweep reads it, so the sweep can be asked whether it leaves the pair readable.
+_SWEPT_VALUE = re.compile(r"""(["']).*?\1|[^&\s'"{}\[\],]+""")
+_QUOTE_SIGN = re.compile(r"""\\?["']""")
+_JOINED_QUOTE = re.compile(r"""\\?["'](?=[^\s;&|()<>])""")
+_NAMED_PART = re.compile("=|::")
 _Span = tuple[int, int]
 # why: a comment line is skipped, because a quote in it (`# 5" wide`) pairs with nothing in the commands after it.
 _QUOTE_TOKEN = rf"""(?<!\S)#[^\n]*\n|{QUOTED}|(\\?["'])|\\."""
@@ -132,12 +137,13 @@ def text_after_value(rest: str) -> str:
     return f"{next(filter(is_secret_env_name, suffixes))}{rest[key.end() :]}"
 
 
-# why: a mask may neither hide nor invent a test run, a removed test guard or the words that narrow a run.
-def scoped_reading(command: str) -> tuple[str | None, list[bool], list[str]]:
+# why: a mask may neither hide nor invent a test run, a removed test guard or a word that narrows a run; the text of
+# why: such a word is not compared, because a test id (`test_x[<value>]`) still narrows it when its value is masked.
+def scoped_reading(command: str) -> tuple[str | None, list[bool], list[str | bool]]:
     segments = acting_segments(command)
     runs = [runs_full_suite(words) for words in segments if kind_of_test_run(words)]
-    narrowing = [word for words in segments for word in words if word in SELECTION_FLAGS or narrows_tests([word])]
-    return judge_scoped_turn([command], ()).reason, runs, narrowing
+    kinds = [word if word in SELECTION_FLAGS else narrows_tests([word]) for words in segments for word in words]
+    return judge_scoped_turn([command], ()).reason, runs, [kind for kind in kinds if kind]
 
 
 # why: the first mask can take a closing quote, an operator or a program with a value and miss the value of a later key,
@@ -145,8 +151,7 @@ def scoped_reading(command: str) -> tuple[str | None, list[bool], list[str]]:
 # why: a search text (`grep "token=" f`), so only the start of a named value is masked whatever the scoped check reads.
 def text_masked_like(text: str, masked: str) -> str:
     values = named_values(text)
-    whole = [match.span() for at in _value_places(text) if (match := _WHOLE_VALUE.match(text, at))]
-    covered = [*whole, *_covered_spans(text, masked)]
+    covered = [*_whole_values(text), *_covered_spans(text, masked)]
     others = {match.span() for start, end in covered for match in _MASKABLE.finditer(text, start, end)} - {*values}
     return _with_masks(text, _maskable_spans(text, values, sorted(others), scoped_reading(_with_masks(text, values))))
 
@@ -157,7 +162,43 @@ def named_values(text: str) -> list[_Span]:
 
 def _value_places(text: str) -> list[int]:
     keys = _KEY.finditer(text)
-    return [key.end() for key in keys if _is_secret_flag(key[1]) or (key[2] and is_secret_env_name(key[1]))]
+    return [key.end() for key in keys if _is_secret_flag(key[1]) or (key[2] and _names_value(key))]
+
+
+# why: the shared sweep leaves a bind mount, a path and the prose `key: 'init'` as they are, so they hold no value here.
+def _names_value(key: re.Match[str]) -> bool:
+    if not is_secret_env_name(key[1]) or (value := _SWEPT_VALUE.match(key.string, key.end())) is None:
+        return is_secret_env_name(key[1])
+    pair = key.string[max(0, key.start() - 1) : value.end()]
+    return redact_text(pair) != pair
+
+
+# why: the quote that encloses a key also ends its value. Text joined to that quote is masked too: it is still the value
+# why: (`"API_KEY="'x y'`), or an unclosed quote further up makes its own first quote look like an enclosing one.
+def _whole_values(text: str) -> list[_Span]:
+    limits, starts = _value_limits(text), []
+    for at in _value_places(text):
+        if at < limits[at]:
+            starts.append((at, limits[at]))
+        elif closing := _JOINED_QUOTE.match(text, at):
+            starts.extend(((at, len(text)), (closing.end(), limits[closing.end()])))
+    return [match.span() for start, limit in starts if (match := _WHOLE_VALUE.match(text, start, limit))]
+
+
+# why: where the two readings of an apostrophe disagree on the enclosing quote, the later end counts, so no part of a
+# why: value is left out.
+def _value_limits(text: str) -> list[int]:
+    limits = []
+    for reading in _QUOTE_READINGS:
+        ends, regions = [len(text)] * (len(text) + 1), [(0, len(text))]
+        for start, stop in regions:
+            for quoted in reading.finditer(text, start, stop):
+                if (sign := _QUOTE_SIGN.match(quoted[0])) and not quoted[1]:
+                    first, last = quoted.start() + sign.end(), quoted.end() - sign.end()
+                    ends[first : last + 1] = [last] * (last + 1 - first)
+                    regions.append((first, last))
+        limits.append(ends)
+    return list(map(max, *limits))
 
 
 # why: the first mask also changes white space, so both texts are compared without it; from a part that is not found
@@ -188,10 +229,10 @@ def _maskable_spans(text: str, masked: list[_Span], pieces: list[_Span], reading
     if scoped_reading(_with_masks(text, [*masked, *pieces])) == reading:
         return [*masked, *pieces]
     if len(pieces) == 1:
-        # why: an assignment before the program (`API_KEY=x uv run ...`) can still have its value masked.
+        # why: an assignment before the program (`API_KEY=x uv run ...`) or a test id can still have its end masked.
         end = pieces[0][1]
-        value = text.find("=", *pieces[0]) + 1
-        return _maskable_spans(text, masked, [(value, end)], reading) if 0 < value < end else masked
+        named = _NAMED_PART.search(text, *pieces[0])
+        return _maskable_spans(text, masked, [(named.end(), end)], reading) if named and named.end() < end else masked
     middle = len(pieces) // 2
     return _maskable_spans(text, _maskable_spans(text, masked, pieces[:middle], reading), pieces[middle:], reading)
 
@@ -252,83 +293,3 @@ def extract_argument_keys(raw: Mapping[str, Any]) -> list[str]:
     for source in (raw, *envelopes):
         keys.update(key for key in source if isinstance(key, str) and key not in _METADATA_KEYS)
     return sorted(keys)
-
-
-def agy_step_key(step: Mapping[str, Any], fallback: int) -> str:
-    if not isinstance(idx := step.get("step_index"), bool) and isinstance(idx, int):
-        return str(idx)
-    return str(next((v for k in ("step_id", "call_id") if (v := step.get(k)) is not None and v != ""), fallback))
-
-
-def _retain_measured_metrics(previous: Mapping[str, Any], current: Mapping[str, Any], merged: dict[str, Any]) -> None:
-    if not isinstance(current.get("duration_seconds"), (int, float)):
-        merged["duration_seconds"] = previous.get("duration_seconds", current.get("duration_seconds"))
-    if isinstance(current.get("_lines"), bool) or not isinstance(current.get("_lines"), int):
-        merged["_lines"] = previous.get("_lines", current.get("_lines"))
-    if not isinstance(current.get("_passed"), bool):
-        merged["_passed"] = previous.get("_passed", current.get("_passed"))
-
-
-def _merged_kind(
-    previous: Mapping[str, Any],
-    current: Mapping[str, Any],
-    merged: Mapping[str, Any],
-    classify_kind: Callable[[str, Sequence[str]], str] | None,
-) -> Any:
-    if classify_kind is not None and (merged["command"] or merged["tool"]):
-        return classify_kind(merged["tool"] or "shell", call_commands(merged))
-    retained_command = not current.get("command") and bool(previous.get("command"))
-    retained_tool = not current.get("tool") and bool(previous.get("tool"))
-    return previous.get("kind", current.get("kind")) if retained_command or retained_tool else current.get("kind")
-
-
-# why: a later update of one step must not hide a command an earlier update reported, so only a repeat of its commands
-# why: or an update without arguments of its own continues the earlier call. A call without a command may be an unread
-# why: one, so an update of another tool never replaces it; only a call that named no tool can still get its name.
-def _continues_call(previous: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
-    same_tool = current["tool"] in ("", previous["tool"])
-    if commands := call_commands(previous):
-        return set(commands) <= set(call_commands(current)) or (same_tool and not current["_carries_arguments"])
-    both_carry = previous["_carries_arguments"] and current["_carries_arguments"]
-    return same_tool or (not previous["tool"] and not both_carry)
-
-
-def add_step_tool_call(
-    calls: list[dict[str, Any]], current: dict[str, Any], classify_kind: Callable[[str, Sequence[str]], str]
-) -> None:
-    # why: the closing update of a tool can come after an update of another tool in the same step, but an update with
-    # why: arguments of its own is then a new call, and would hide an earlier call whose arguments hold no command. Only
-    # why: a tool name tells that it fills an earlier call without arguments, which may belong to an unrelated tool.
-    last = len(calls) - 1
-    reachable = (
-        at
-        for at in range(last, -1, -1)
-        if at == last
-        or not current["_carries_arguments"]
-        or (current["tool"] and not calls[at]["_carries_arguments"])
-        or call_commands(calls[at])
-    )
-    at = next((at for at in reachable if _continues_call(calls[at], current)), None)
-    if at is None:
-        calls.append(current)
-    else:
-        merged = merge_step_tool_call(calls.pop(at), current, classify_kind)
-        # why: the next update may replace the arguments of the last call, so that has to be the call filled last.
-        calls.insert(len(calls) if current["_carries_arguments"] else at, merged)
-
-
-def merge_step_tool_call(
-    previous: Mapping[str, Any],
-    current: dict[str, Any],
-    classify_kind: Callable[[str, Sequence[str]], str] | None = None,
-) -> dict[str, Any]:
-    merged = dict(current)
-    merged["tool"] = current["tool"] or str(previous.get("tool") or "")
-    if not current["command"]:
-        merged.update({key: previous[key] for key in ("command", "further_commands") if key in previous})
-    merged["files"] = current["files"] or list(previous.get("files") or ())
-    merged["argument_keys"] = sorted({*(previous.get("argument_keys") or ()), *(current.get("argument_keys") or ())})
-    merged["_carries_arguments"] = bool(previous.get("_carries_arguments") or current.get("_carries_arguments"))
-    _retain_measured_metrics(previous, current, merged)
-    merged["kind"] = _merged_kind(previous, current, merged, classify_kind)
-    return merged

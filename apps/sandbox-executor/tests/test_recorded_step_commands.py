@@ -342,6 +342,88 @@ def test_an_apostrophe_the_shell_does_not_read_as_a_quote_invents_no_suite_run(r
     assert scoped_refusal(event) is None
 
 
+QUOTED_PARENTHESES = ("N=$(sed 's/)/x/' f)", "n=$(python3 -c 'print(1)')")
+HEADER = "curl -H 'Authorization: Bearer {value}' url"
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize("start", QUOTED_PARENTHESES)
+@pytest.mark.parametrize(
+    "rest",
+    [
+        f"git commit -m 'fix; {FULL_SUITE}'; {HEADER}",
+        f"{HEADER}; {TARGETED}",
+    ],
+)
+def test_a_quoted_parenthesis_in_a_substitution_is_no_open_quote(start: str, rest: str, listed: bool) -> None:
+    script = f"{start}; {rest}"
+    text = script.replace("{value}", _random_text("value after a substitution"))
+    masked = script.replace("{value}", REDACTION_MARKER)
+    event = _codex_run(command=["bash", "-lc", text] if listed else text)
+    recorded = _commands(event)[0][0]
+    assert scoped_refusal(event) is None
+    if FULL_SUITE in rest:
+        assert recorded == (shlex.join(["bash", "-lc", masked]) if listed else masked)
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize("start", [*QUOTED_PARENTHESES, "echo 'open"])
+def test_a_named_value_is_masked_in_a_text_the_scoped_check_cannot_read(start: str, listed: bool) -> None:
+    value = _random_text("value in an unreadable text")
+    script = f"API_KEY= DB_PASSWORD='{value} {value}' {TARGETED}; {start}"
+    ((command,),) = _commands(_codex_run(command=["bash", "-lc", script] if listed else script))
+    assert value not in command and TARGETED in command
+
+
+READABLE_BESIDE_A_VALUE = (
+    'git commit -m "fix token: {value}"; git push origin main; echo "done"',
+    'curl "https://host/?token={value}"; git push origin main; echo "done"',
+    'curl "https://host/?a=1&token={value}" -o x; git push origin main; echo "done"',
+    'python3 -c "f(token=\'{value}\')"; git push origin main; echo "done"',
+    "docker run -v $PWD:/work img",
+    "docker run -v /tmp/pwd:/work:rw img",
+    "echo \"an 'event' key: 'init'\"",
+)
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize("script", READABLE_BESIDE_A_VALUE)
+def test_a_command_beside_a_masked_value_stays_readable(script: str, listed: bool) -> None:
+    whole = f"{HEADER}; {script}; {FULL_SUITE}"
+    text = whole.replace("{value}", _random_text("value in a quoted word"))
+    masked = whole.replace("{value}", REDACTION_MARKER)
+    event = _codex_run(command=["bash", "-lc", text] if listed else text)
+    assert _commands(event) == [[shlex.join(["bash", "-lc", masked]) if listed else masked]]
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize("words", ["docker run -v $PWD:/work img", "ls -v /tmp/pwd:/work:rw"])
+def test_a_bind_mount_is_no_named_value(words: str, listed: bool) -> None:
+    command = words.split() if listed else words
+    assert _commands(_codex_run(command=command)) == [[shlex.join(command) if listed else words]]
+
+
+@pytest.mark.parametrize("script", ["\"API_KEY=\"'{value} {value}'", "x '; API_KEY='{value} {value}'"])
+def test_a_value_joined_to_an_enclosing_quote_is_masked_whole(script: str) -> None:
+    value = _random_text("value joined to a quote")
+    ((command,),) = _commands(_codex_run(command=f'API_KEY= {script.replace("{value}", value)}; {HARMLESS} "x"'))
+    assert value not in command
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
+@pytest.mark.parametrize("before", ["", f"{HEADER}; ", 'grep "token=" src; '])
+@pytest.mark.parametrize("parameter", ["ghp_{value}", "https://user:{value}@host/", "Bearer {value}"])
+def test_a_credential_in_a_test_id_is_masked_and_the_run_stays_targeted(
+    parameter: str, before: str, listed: bool
+) -> None:
+    value = _random_text("value in a test id")
+    script = f'{before}uv run pytest "tests/test_app.py::test_x[{parameter}]"; echo "done"'.replace("{value}", value)
+    event = _codex_run(command=["bash", "-lc", script] if listed else script)
+    ((command,),) = _commands(event)
+    assert value not in command and "tests/test_app.py::" in command
+    assert scoped_refusal(event) is None
+
+
 @pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
 def test_a_removed_test_guard_stays_refused_beside_a_suite_run_and_a_guard_record(listed: bool) -> None:
     script = f"export API_KEY=;unset PYTEST_PLUGINS; {FULL_SUITE}"

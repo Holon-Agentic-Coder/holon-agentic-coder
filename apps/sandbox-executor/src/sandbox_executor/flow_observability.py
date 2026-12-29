@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor import agy_tool_arguments as _agy_args
-from sandbox_executor.agy_event_shapes import collect_agy_event_shapes
+from sandbox_executor.agy_event_shapes import add_step_tool_call, agy_step_key, collect_agy_event_shapes
 from sandbox_executor.flow_observability_summary import NOT_MEASURED, TOKEN_FIELDS, _as_float, _as_int, _map
 from sandbox_executor.flow_observability_summary import summarise_flow_observability as summarise_flow_observability
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
@@ -211,8 +211,8 @@ def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str,
         if ev.get("event") == "step_update":
             step = _map(ev.get("step_update"))
             if step.get("step_type") in _AGY_TOOLS or step.get("tool_name") or step.get("tool_info"):
-                key = _agy_args.agy_step_key(step, len(agy_calls))
-                _agy_args.add_step_tool_call(agy_calls.setdefault(key, []), _normalize_tool(step), _call_kind)
+                key = agy_step_key(step, len(agy_calls))
+                add_step_tool_call(agy_calls.setdefault(key, []), _normalize_tool(step), _call_kind)
             continue
         _collect_claude(ev, claude_calls, ordered)
     return [*ordered, *(call for calls in agy_calls.values() for call in calls)]

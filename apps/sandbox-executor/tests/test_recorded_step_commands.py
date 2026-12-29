@@ -267,6 +267,25 @@ def test_a_header_value_beside_a_suite_run_is_still_masked_in_a_list(run: list[s
     assert _commands(_codex_run(command=words)) == [[shlex.join(masked)]]
 
 
+@pytest.mark.parametrize("run", [["make", "login"], ["task", "call", "--", "-H"]])
+@pytest.mark.parametrize(
+    "key",
+    [
+        ["password:"],
+        ["my password:"],
+        ["password", ":"],
+        ["Authorization: Bearer"],
+        ["Authorization:", "Bearer"],
+        ["Authorization:Bearer"],
+    ],
+)
+def test_a_value_after_a_colon_key_is_masked_when_it_reads_like_a_test_task(run: list[str], key: list[str]) -> None:
+    value = f"test-{_random_text('value like a test task')}"
+    event = _codex_run(command=[*run, *key, value])
+    assert _commands(event) == [[shlex.join([*run, *key, REDACTION_MARKER])]]
+    assert scoped_refusal(event) is None
+
+
 @pytest.mark.parametrize("words", [["export", "API_KEY="], ["http", "POST", "url", "password="], ["echo", "API_KEY="]])
 def test_a_value_after_an_empty_assignment_that_starts_no_program_is_masked(words: list[str]) -> None:
     value = _random_text("value after an empty assignment")

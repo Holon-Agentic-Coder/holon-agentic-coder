@@ -40,7 +40,8 @@ class _FlowStartRecord:
 
 
 def _record_dir_path() -> str:
-    return os.path.join(os.path.expanduser(_TRUSTED_STATE_DIR), _RECORD_SUBDIR)
+    trusted_state_dir = os.path.expanduser(_TRUSTED_STATE_DIR)
+    return os.path.join(trusted_state_dir, _RECORD_SUBDIR)
 
 
 def _owner_only_record_dir(worktree: str) -> str:
@@ -62,7 +63,8 @@ def _checkpoint_key(checkpoint_path: str) -> str:
 
 
 def _new_start_key(worktree: str, intent_data: dict[str, Any]) -> str:
-    return get_default_checkpoint_path(os.path.realpath(worktree), _checkpoint_names(intent_data)[1])
+    checkpoint_name = _checkpoint_names(intent_data)[1]
+    return get_default_checkpoint_path(os.path.realpath(worktree), checkpoint_name)
 
 
 def _record_file_name(key: str) -> str:
@@ -70,7 +72,8 @@ def _record_file_name(key: str) -> str:
 
 
 def _record_file(key: str) -> str:
-    return os.path.join(_record_dir_path(), _record_file_name(key))
+    record_dir = _record_dir_path()
+    return os.path.join(record_dir, _record_file_name(key))
 
 
 def _write_flow_start_record(worktree: str, key: str, target_branch: str) -> str:
@@ -88,7 +91,8 @@ def _write_flow_start_record(worktree: str, key: str, target_branch: str) -> str
 
 
 def _unreadable(record_file: str, reason: object) -> _FlowStartRecordError:
-    return _FlowStartRecordError(f"the record of the flow start {record_file} cannot be read: {reason}")
+    message = f"the record of the flow start {record_file} cannot be read: {reason}"
+    return _FlowStartRecordError(message)
 
 
 def _refuse_open_record(record_file: str, file_mode: int) -> None:

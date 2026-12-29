@@ -63,6 +63,13 @@ def _root_note(position: int, judged_at_root: list[str]) -> str:
     )
 
 
+def _note_of_a_part_asked_nothing(position: int, judged_at_root: list[str]) -> str:
+    return (
+        f"[Review Loop] Acceptance check: no criterion of the card is asked of part '{PARTS[position]['slug']}' "
+        f"at {REVIEWED_HEAD}; {len(judged_at_root)} judged at the root: {'; '.join(judged_at_root)}"
+    )
+
+
 def _record_of_part(position: int, asked: list[str], card: list[str] = CARD) -> dict[str, Any]:
     verdicts = verdicts_reply()(REVIEWED_HEAD, asked)["verdicts"]
     return {
@@ -133,7 +140,10 @@ def test_a_part_is_asked_the_card_criteria_that_its_owner_list_and_no_other_clai
     assert flow.result["consensus"]["approved"] is True
     assert (flow.record["criteria"], flow.record[SPLIT_PART_KEY]) == (asked, PARTS[position]["slug"])
     assert flow.record[JUDGED_AT_ROOT_KEY] == judged_at_root
-    assert _root_notes(flow) == ([_root_note(position, judged_at_root)] if judged_at_root else [])
+    note_of = _root_note if asked else _note_of_a_part_asked_nothing
+    assert _root_notes(flow) == ([note_of(position, judged_at_root)] if judged_at_root else [])
+    result_lines = [line for line in flow.context.logs if "Acceptance check:" in line]
+    assert len(result_lines) == 1 + bool(asked and judged_at_root)
     assert len([line for line in flow.context.logs if any(text in line for text in judged_at_root)]) <= 1
     met = f"every criterion owned by part '{PARTS[position]['slug']}' is met at {REVIEWED_HEAD}"
     assert (met in flow.log) is bool(asked)
@@ -226,7 +236,8 @@ def test_a_row_with_one_damaged_owner_list_asks_no_part_and_does_not_stop_the_fl
 
     assert (flow.asked, flow.resolver.findings) == ([], [])
     assert flow.result["consensus"]["approved"] is True and "acceptance_failure" not in flow.result["consensus"]
-    assert flow.record[JUDGED_AT_ROOT_KEY] == CARD and _root_notes(flow) == [_root_note(position, CARD)]
+    assert flow.record[JUDGED_AT_ROOT_KEY] == CARD
+    assert _root_notes(flow) == [_note_of_a_part_asked_nothing(position, CARD)]
 
 
 HALVES = [{"slug": half, "description": f"Deliver the {half}", "goal": f"Deliver the {half}"} for half in ("a", "b")]

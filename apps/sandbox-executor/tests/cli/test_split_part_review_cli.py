@@ -144,7 +144,7 @@ def test_each_part_is_asked_the_criteria_it_alone_owns_and_the_combined_pull_req
     assert len(prompts) == split_cli.REVIEWERS * (len(OWNERS) + 1)
     assert not any("**Your part**" in prompt for prompt in prompts[-split_cli.REVIEWERS :])
     reviews = agents.log.split(split_cli.MERGE)
-    assert [[line for line in review.splitlines() if line.startswith(ISSUE_COMMANDS)] for review in reviews] == [
-        [CARD_READ]
-    ] * (len(OWNERS) + 1)
+    issue_commands = [[line for line in review.splitlines() if line.startswith(ISSUE_COMMANDS)] for review in reviews]
+    # why: only the combined pull request compares the card with the intent before its first review
+    assert issue_commands == [*([CARD_READ] for _part in OWNERS), [CARD_READ, CARD_READ]]
     assert checked_git(split.host, "status", "--porcelain", "--untracked-files=no") == ""

@@ -77,7 +77,9 @@ def asked_on(context: FlowContext, issue_state: AskedIssueState, base_branch: st
     claimed = _claimed_criteria(issue_state.criteria, part)
     owned_boxes = tuple(box for place, box in enumerate(issue_state.boxes) if place in claimed)
     judged_at_root = tuple(text for place, text in enumerate(issue_state.criteria) if place not in claimed)
-    _log_judged_at_root_once(context, part.slug, judged_at_root)
+    if owned_boxes:
+        # why: a part that is asked nothing keeps the one line of a plan without owners, the note that names them
+        _log_judged_at_root_once(context, part.slug, judged_at_root)
     return replace(issue_state, boxes=owned_boxes, split_part=part.slug, judged_at_root=judged_at_root)
 
 
@@ -95,6 +97,10 @@ def met_note(record: dict[str, Any] | None, head_sha: str | None) -> str:
     part = (record or {}).get(SPLIT_PART_KEY)
     if record is None or not part:
         return f"[Review Loop] Acceptance check: every asked criterion is met at {head_sha}."
-    if not record.get("criteria"):
-        return f"[Review Loop] Acceptance check: no criterion of the card is asked of part '{part}' at {head_sha}."
-    return f"[Review Loop] Acceptance check: every criterion owned by part '{part}' is met at {head_sha}."
+    if record.get("criteria"):
+        return f"[Review Loop] Acceptance check: every criterion owned by part '{part}' is met at {head_sha}."
+    left = record[JUDGED_AT_ROOT_KEY]
+    return (
+        f"[Review Loop] Acceptance check: no criterion of the card is asked of part '{part}' at {head_sha}; "
+        f"{len(left)} judged at the root: {'; '.join(left)}"
+    )

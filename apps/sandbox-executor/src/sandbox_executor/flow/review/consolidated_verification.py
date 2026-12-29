@@ -159,6 +159,28 @@ def _unmeasured_fix_refusal(worktree: str) -> str:
     return "" if all(map(_is_documentation, fix_files)) else _UNTESTED_CODE_FIX_REASON
 
 
+def _merged_single_verdict(verdicts: Sequence[_ConsolidatedTreeVerdict]) -> _ConsolidatedTreeVerdict:
+    last = verdicts[-1]
+    measured = any(v.tests_measured for v in verdicts)
+    seconds = [v.test_seconds for v in verdicts if v.test_seconds is not None]
+    mode = next((v.test_mode for v in reversed(verdicts) if v.test_mode), last.test_mode)
+    return _ConsolidatedTreeVerdict(
+        True, True, tests_measured=measured, test_mode=mode, test_seconds=sum(seconds) if seconds else None
+    )
+
+
+def _first_failure_message(ctx: Any, fallback: str | None) -> str:
+    if ctx.initial_verdict is not None:
+        return f"{ctx.initial_verdict.step} failed on the consolidated tree: {ctx.initial_verdict.output_tail}"
+    return fallback or "all single-patch tries failed verification"
+
+
+def _is_full_suite_verdict(verdict: _ConsolidatedTreeVerdict | None) -> bool:
+    if verdict is None:
+        return False
+    return verdict.test_mode == "full" or "task test" in (verdict.step or "")
+
+
 def _verify_targeted_tree(measure: _TreeMeasure, worktree: str) -> _ConsolidatedTreeVerdict:
     if (failed := _failed_lint(worktree)) is not None:
         return failed

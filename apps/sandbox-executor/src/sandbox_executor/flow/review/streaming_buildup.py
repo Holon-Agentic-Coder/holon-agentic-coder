@@ -69,7 +69,7 @@ def _fixed_round_selection(
 
 
 def _single_try_files(
-    worktree: str, applied_patches: Sequence[tuple[str, str]], verifier: _CombinedVerifier
+    worktree: str, applied_patches: Sequence[tuple[str, str]], verifier: _CombinedVerifier | None
 ) -> set[str]:
     if not isinstance(verifier, _CombinedTreeVerifier):
         return set()

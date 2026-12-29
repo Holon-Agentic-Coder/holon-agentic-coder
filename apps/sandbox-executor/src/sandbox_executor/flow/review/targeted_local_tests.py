@@ -12,6 +12,7 @@ from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_REVIEW_LOCAL,
     TEST_SOURCE_STAGE_3,
+    TestMeasurement,
     _LocalTestOutcome,
 )
 from sandbox_executor.flow.review.test_run_record import (
@@ -71,6 +72,16 @@ def _review_test_request(
     if select(repo_dir, union, []):
         return {"targeted": (union, [])}
     return {"targeted": (sorted({*fix, *named}), [])}
+
+
+def _measured_fix(
+    measure: Callable[..., TestMeasurement], tree: str, changed: list[str], named: list[str]
+) -> TestMeasurement:
+    measurement = measure(tree, targeted=(changed, named))
+    if measurement.rate is not None or measurement.exit_code != 0:
+        return measurement
+    # why: a branch over the impacted-test limit selects nothing, although the files of the fix alone may select tests.
+    return measure(tree, targeted=(sorted({*(_committed_fix_files(tree) or ()), *named}), []))
 
 
 def _gate_test_request(

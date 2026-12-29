@@ -443,3 +443,23 @@ def test_a_targeted_pass_as_the_only_run_of_the_stage_leaves_the_stage_3_names(r
     _assert_the_remote_refused_the_push(review, outcome)
     recorded = _halt(review, _review_halt_carrying_stage_3_names())
     assert_names_logged_and_saved(recorded, FlowStage.REVIEW, (STAGE_3_ID,))
+
+
+@pytest.mark.parametrize("scan_exit", [0, 1])
+def test_documentation_only_scan_run_records_the_targeted_mode_and_its_seconds(tmp_path, monkeypatch, scan_exit):
+    readings = [10.0, 12.5]
+    monkeypatch.setattr(review_loop_verify, "time", SimpleNamespace(monotonic=lambda: readings.pop(0)))
+    monkeypatch.setattr(review_loop_verify, "_documentation_only_change", lambda *_args: ["docs/guide.md"])
+    monkeypatch.setattr(review_loop_verify, "_repo_wide_scan_tests", lambda _repo: ["tests/test_scan.py"])
+    monkeypatch.setattr(review_loop_verify, "_register_untracked", lambda *_args: None)
+    monkeypatch.setattr(review_loop_verify, "frozen_env", lambda cwd: {})
+    scan = subprocess.CompletedProcess(["pytest"], scan_exit, stdout="scan output", stderr="")
+    callbacks = review_loop_verify.VerifyCallbacks(
+        lambda *_a, **_k: scan, lambda *_a, **_k: None, lambda *_a, **_k: None
+    )
+    tests = ReviewTestRun()
+
+    verified = review_loop_verify._verify_tests(str(tmp_path), None, callbacks=callbacks, test_run=tests)
+
+    assert verified[:2] == (True, scan_exit == 0)
+    assert tests.outcome_fields() == {"test_mode": "targeted", "test_seconds": 2.5}

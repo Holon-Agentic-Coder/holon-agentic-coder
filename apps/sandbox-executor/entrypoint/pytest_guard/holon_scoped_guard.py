@@ -3,6 +3,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import shlex
 import sys
 import time
 from collections.abc import Iterable
@@ -18,6 +19,8 @@ ALLOWED = "allowed"
 REFUSED = "refused"
 COLLECT_ONLY = "collect_only"
 _TARGETED_SUITE_RATIO = 0.85
+_MAX_UNRECOMMENDED_NAMED_FILES = 100
+_VALUELESS_PYTEST_FLAGS = frozenset({"-q", "-qq", "-v", "-vv", "-x", "-s", "--quiet", "--verbose", "--exitfirst"})
 _SKIP_DIRS = frozenset({".git", ".venv", "__pycache__", ".pytest_cache", "node_modules", ".tox"})
 
 
@@ -163,10 +166,65 @@ def _positional_args_narrow(config: pytest.Config, tree: Path) -> bool:
     return saw_arg
 
 
+def _test_file_patterns(config: pytest.Config) -> tuple[str, ...]:
+    raw_patterns = config.getini("python_files") or ()
+    return tuple(str(pat) for pat in raw_patterns if str(pat).strip()) or ("test_*.py", "*_test.py")
+
+
+def _all_positional_args_are_test_files(config: pytest.Config, tree: Path) -> bool:
+    if not _has_explicit_args(config) or not config.args:
+        return False
+    patterns = _test_file_patterns(config)
+    base_dir = Path(config.invocation_params.dir)
+    for raw_arg in config.args:
+        path_part = str(raw_arg).split("::", 1)[0]
+        resolved = (base_dir / path_part).resolve()
+        if not path_part or not resolved.is_file() or not resolved.is_relative_to(tree):
+            return False
+        if not any(fnmatch.fnmatch(resolved.name, pat) for pat in patterns):
+            return False
+    return True
+
+
+def _positional_command_tokens(tokens: list[str]) -> list[str]:
+    positional: list[str] = []
+    value_expected = False
+    for token in tokens:
+        if token.startswith("-"):
+            # why: the word after an option not known to stand alone is its value, so it is never read as a file
+            value_expected = "=" not in token and token not in _VALUELESS_PYTEST_FLAGS
+        elif value_expected:
+            value_expected = False
+        else:
+            positional.append(token)
+    return positional
+
+
+def _recommended_test_files(command: str, tree: Path) -> set[str] | None:
+    if not command.strip() or command == DEFAULT_TARGETED_COMMAND:
+        return None
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        # why: a command that cannot be read recommends nothing, so no wide run is taken as recommended
+        return set()
+    named = (token.split("::", 1)[0] for token in _positional_command_tokens(tokens))
+    files = _tree_files((tree / name for name in named if name.endswith(".py")), tree)
+    return set(files) or None
+
+
+def _wide_targeted_run_allowed(config: pytest.Config, files: list[str], tree: Path, command: str) -> bool:
+    if not _all_positional_args_are_test_files(config, tree):
+        return False
+    recommended = _recommended_test_files(command, tree)
+    if recommended is None:
+        return len(files) <= _MAX_UNRECOMMENDED_NAMED_FILES
+    return bool(files) and set(files) <= recommended
+
+
 def _suite_test_files(config: pytest.Config, tree: Path) -> list[str]:
     roots = _configured_test_roots(config) or (config.rootpath.resolve(),)
-    raw_patterns = config.getini("python_files") or ()
-    patterns = tuple(str(pat) for pat in raw_patterns if str(pat).strip()) or ("test_*.py", "*_test.py")
+    patterns = _test_file_patterns(config)
     found: list[Path] = []
     for root in roots:
         if not root.exists():
@@ -188,7 +246,8 @@ def _judge_targeted_collection(
             _append_record(record, COLLECT_ONLY, files=files, count=len(files))
         return
     total = len(_suite_test_files(config, tree))
-    if total >= 2 and (len(files) >= total or len(files) / total >= _TARGETED_SUITE_RATIO):
+    wide = total >= 2 and (len(files) >= total or len(files) / total >= _TARGETED_SUITE_RATIO)
+    if wide and not _wide_targeted_run_allowed(config, files, tree, command):
         if record is not None:
             _append_record(record, REFUSED, files=files, count=len(files), total=total, command=command)
         pytest.exit(

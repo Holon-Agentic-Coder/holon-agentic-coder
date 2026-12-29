@@ -20,6 +20,10 @@ TARGETED_VERIFICATION_STEP = (
 
 # why: stated once in targeted guidance so both template and fallback prompts state it without repetition.
 _NO_FULL_SUITE_NOTE = "The full suite is not run here: merge-request CI runs every test before the merge."
+_ADDED_TEST_FILE_NOTE = (
+    "Run a test file that the plan adds in a `uv run pytest <path>` command of its own, not together with the "
+    "targeted test command."
+)
 
 
 def targeted_test_guidance(repo_dir: str, plan_content: str) -> str:
@@ -29,13 +33,14 @@ def targeted_test_guidance(repo_dir: str, plan_content: str) -> str:
     if not selection:
         return (
             "\n\nTargeted tests: no targeted tests were found for this plan, so none need to be run unless the plan "
-            f"itself adds a test file. {_NO_FULL_SUITE_NOTE}"
+            f"itself adds a test file. {_ADDED_TEST_FILE_NOTE} {_NO_FULL_SUITE_NOTE}"
         )
     listed = "\n".join(f"- {path}" for path in selection)
     return (
         "\n\nTargeted tests for this plan (the tests it names plus the tests that import its changed modules); run "
-        f"these and any test file the plan adds:\n{listed}\n\n"
-        f"Targeted test command: `{shlex.join(targeted_impacted_command(selection))}`\n\n{_NO_FULL_SUITE_NOTE}"
+        f"these:\n{listed}\n\n"
+        f"Targeted test command: `{shlex.join(targeted_impacted_command(selection))}`\n\n"
+        f"{_ADDED_TEST_FILE_NOTE} {_NO_FULL_SUITE_NOTE}"
     )
 
 

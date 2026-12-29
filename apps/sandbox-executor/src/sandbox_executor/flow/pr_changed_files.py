@@ -146,13 +146,8 @@ def _pull_request_changed_files(
     )
     if result.returncode == 0:
         return _normalise_changed_paths(patch_paths(result.stdout or ""))
-    if is_graphql_rate_limit_refusal(result):
+    if is_graphql_rate_limit_refusal(result) or _is_diff_too_large(result):
         return _changed_files_over_rest(run_gh, number, repo_dir, sleep_fn)
-    if _is_diff_too_large(result):
-        listed_files = _pull_request_files_via_api(run_gh, number, repo_dir, sleep_fn)
-        if isinstance(listed_files, str):
-            return listed_files
-        return _normalise_changed_paths(name for listed in listed_files for name in listed.names)
     return _format_command_failure(f"gh pr diff {number}", result)
 
 

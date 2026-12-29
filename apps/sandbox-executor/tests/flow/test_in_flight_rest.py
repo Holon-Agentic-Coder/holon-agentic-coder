@@ -166,6 +166,25 @@ def test_a_files_listing_that_may_be_cut_off_refuses_and_keeps_the_refusal_unans
     assert deferred.entries == [UNANSWERED_GRAPHQL_REFUSAL]
 
 
+def test_a_diff_too_large_after_the_wait_still_refuses_a_files_listing_that_may_be_cut_off(own_plan):
+    clock = SleepHookClock()
+    listed_files = tuple(f"docs/page_{number}.py" for number in range(FILES_LISTING_LIMIT))
+    cli = FakeGitHubCli(
+        clock.now,
+        [RemotePullRequest(7, OTHER_HEAD, listed_files)],
+        {GRAPHQL_RESOURCE: float(RESET)},
+        diffs_are_too_large=True,
+    )
+
+    decision = check_admission(own_context(target_worktree=str(own_plan)), rate_limited_gh(cli, clock), no_worktrees)
+
+    assert not decision.admitted and not decision.overridden
+    assert f"limit of {FILES_LISTING_LIMIT} files" in str(decision.reason)
+    assert clock.slept == [EXPECTED_WAIT_SECONDS] and cli.decisions == 2
+    assert cli.rest_reads == [OPEN_ENDPOINT, FILES_ENDPOINT % 7, FILES_ENDPOINT % 7]
+    assert _default_checkpoint_admission(own_plan) is None
+
+
 def test_a_complete_files_listing_names_every_file_and_answers_the_refusal():
     files = [{"filename": "assets/logo.png"}, {"filename": "src/new.py", "previous_filename": "src/old.py"}]
     gh = _ScriptedGh([GRAPHQL_REFUSED, _answered([files])])

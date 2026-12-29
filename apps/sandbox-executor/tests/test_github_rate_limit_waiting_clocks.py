@@ -21,6 +21,7 @@ from sandbox_executor.github_rate_limit_scope import (
 )
 from sandbox_executor.github_rate_limit_wait import (
     PRIMARY_QUOTA_WINDOW_SECONDS,
+    REST_RESOURCE,
     GitHubRateLimitWait,
     rate_limit_wait_bound,
     watcher_wait_scope,
@@ -39,6 +40,8 @@ from tests.test_github_rate_limit_wait import (
 
 _JOIN_TIMEOUT_SECONDS = 5.0
 _CREATED = gh_answer(0, stdout="https://github.com/o/r/pull/7\n")
+_REFUSED = gh_answer(1, stderr=GRAPHQL_REFUSAL)
+_REFUSED_WITH_QUOTA_LEFT = (_REFUSED, quota_headers(4999), quota_headers(4999, resource=REST_RESOURCE))
 _E2E_PREFIX = "I-123456-e2e-run"
 _STRAY_E2E_PR = {"number": 77, "headRefName": f"{_E2E_PREFIX}/_", "baseRefName": "main", "state": "OPEN"}
 
@@ -211,10 +214,11 @@ def test_a_refusal_inside_the_deferring_scope_returns_without_a_sleep_and_record
 @pytest.mark.parametrize(
     ("answers", "bound_seconds", "reason"),
     [
-        ((gh_answer(1, stderr=GRAPHQL_REFUSAL), gh_answer(0)), 900.0, "no reset time could be read"),
+        ((_REFUSED, gh_answer(0)), 900.0, "no reset time could be read"),
         ((quota_headers(0),), 60.0, "beyond the wait bound of 60 s"),
+        ((*_REFUSED_WITH_QUOTA_LEFT, *_REFUSED_WITH_QUOTA_LEFT, _REFUSED), 900.0, "no quota is exhausted"),
     ],
-    ids=["unreadable-reset", "reset-beyond-the-bound"],
+    ids=["unreadable-reset", "reset-beyond-the-bound", "refused-with-quota-left"],
 )
 def test_a_refusal_that_stands_inside_the_deferring_scope_records_that_no_wait_is_possible(
     answers: tuple[subprocess.CompletedProcess[str], ...], bound_seconds: float, reason: str

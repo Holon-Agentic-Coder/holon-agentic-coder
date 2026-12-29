@@ -91,6 +91,7 @@ class NoWaitCase:
     surrounding_scope: Callable[[], contextlib.AbstractContextManager[None]]
     why_no_wait_is_made: str
     reset_headers_hidden: bool = False
+    quota_headers_show_quota_left: bool = False
 
 
 @dataclass(frozen=True)
@@ -166,14 +167,16 @@ def test_the_refusal_message_of_a_rate_limit_names_no_lock_holder(own_plan, cloc
         NoWaitCase(contextlib.nullcontext, "no reset time could be read from GitHub", reset_headers_hidden=True),
         NoWaitCase(lambda: rate_limit_wait_bound(lambda: WAIT_BOUND_BELOW_THE_RESET), "beyond the wait bound of 60 s"),
         NoWaitCase(_stopped_watcher, "the rate-limit wait was stopped"),
+        NoWaitCase(contextlib.nullcontext, "no quota is exhausted", quota_headers_show_quota_left=True),
     ],
-    ids=["unreadable-reset", "reset-beyond-the-wait-bound", "stopped-wait"],
+    ids=["unreadable-reset", "reset-beyond-the-wait-bound", "stopped-wait", "refused-with-quota-left"],
 )
 def test_a_refused_read_no_wait_can_answer_is_a_retryable_refusal_without_a_sleep(
     no_wait: NoWaitCase, own_plan, clock_and_cli
 ):
     clock, cli = clock_and_cli
     cli.reset_headers_hidden = no_wait.reset_headers_hidden
+    cli.quota_headers_show_quota_left = no_wait.quota_headers_show_quota_left
 
     with no_wait.surrounding_scope():
         decision = check_admission(

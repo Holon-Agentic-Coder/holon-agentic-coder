@@ -18,6 +18,7 @@ from sandbox_executor.flow.in_flight import PULL_REQUEST_OPEN, GitRunner
 from sandbox_executor.github_rate_limit_wait import GRAPHQL_RESOURCE, REST_RESOURCE, GitHubRateLimitWait
 
 from tests.flow.helpers import OTHER_HEAD, FakeGh, no_worktrees, patch_of
+from tests.flow.test_pr_changed_files_retry import DIFF_TOO_LARGE
 from tests.test_github_rate_limit_wait import (
     GRAPHQL_REFUSAL,
     NOW,
@@ -118,6 +119,8 @@ class FakeGitHubCli:
     exhausted_until: dict[str, float] = field(default_factory=dict)
     quota_never_returns: bool = False
     reset_headers_hidden: bool = False
+    quota_headers_show_quota_left: bool = False
+    diffs_are_too_large: bool = False
     page_size: int = 100
     quotas_run_out_at_read: list[str] | None = None
     calls: list[list[str]] = field(default_factory=list)
@@ -157,7 +160,7 @@ class FakeGitHubCli:
     def _quota_answer(self, resource: str) -> subprocess.CompletedProcess[str]:
         if self.reset_headers_hidden:
             return gh_answer(0, stdout="{}\n")
-        reset = self._reset_of(resource)
+        reset = None if self.quota_headers_show_quota_left else self._reset_of(resource)
         if reset is None:
             return quota_headers(4999, int(self.now()) + _QUOTA_WINDOW_SECONDS, resource)
         return quota_headers(0, reset, resource)
@@ -165,6 +168,8 @@ class FakeGitHubCli:
     def _graphql_answer(self, args: list[str]) -> subprocess.CompletedProcess[str]:
         if self._reset_of(GRAPHQL_RESOURCE) is not None:
             return gh_answer(1, stdout="", stderr=GRAPHQL_REFUSAL)
+        if args[:2] == ["pr", "diff"] and self.diffs_are_too_large:
+            return gh_answer(1, stdout="", stderr=DIFF_TOO_LARGE)
         if args[:2] == ["pr", "diff"]:
             return gh_answer(0, stdout=self._by_number[int(args[2])].patch(), stderr="")
         if "--head" in args:

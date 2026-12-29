@@ -54,6 +54,7 @@ _HEADER_PRINTING_CALLS: Mapping[str, tuple[str, ...]] = {
 _OTHER_RESOURCE = {GRAPHQL_RESOURCE: REST_RESOURCE, REST_RESOURCE: GRAPHQL_RESOURCE}
 _SPAWN_ERRORS = (OSError, subprocess.SubprocessError, ValueError)
 _NO_RESET_READ = "no reset time could be read from GitHub"
+_NO_QUOTA_EXHAUSTED = "GitHub still refuses the read although no quota is exhausted"
 _ISO_UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 Runner = Callable[..., Any]
@@ -264,4 +265,7 @@ class GitHubRateLimitWait:
                 )
                 return result
             result = self.run(argv, **spawn_options)
+        deferred = deferred_refusals_of_scope()
+        if deferred is not None and _is_primary_refusal(result):
+            deferred.entries.append(DeferredRefusal(None, clock.sleep, _NO_QUOTA_EXHAUSTED))
         return result

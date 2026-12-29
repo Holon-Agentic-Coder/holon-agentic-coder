@@ -47,21 +47,10 @@ def agy_step_event(step: int, tool: str | None, place: str, payload: dict[str, A
     return {"event": "step_update", "step_update": update}
 
 
-def codex_event(**arguments: Any) -> dict[str, Any]:
-    return {"type": "item.completed", "item": {"type": "command_execution", "exit_code": 0, **arguments}}
-
-
-def generic_event(tool: str, **arguments: Any) -> dict[str, Any]:
-    return {"type": "tool_call", "tool_name": tool, "input": arguments}
-
-
-def turn_record(*events: dict[str, Any]) -> dict[str, Any]:
-    stdout = "\n".join(json.dumps(event) for event in events)
-    return build_turn_record(TurnConfig(), TurnResult(0), stdout, "2026-12-25T00:00:00Z")
-
-
 def recorded_calls(*events: dict[str, Any]) -> tuple[dict[str, Any], ...]:
-    return tuple(turn_record(*events)["tool_calls"])
+    stdout = "\n".join(json.dumps(event) for event in events)
+    record = build_turn_record(TurnConfig(), TurnResult(0), stdout, "2026-12-25T00:00:00Z")
+    return tuple(record["tool_calls"])
 
 
 def scoped_refusal(*events: dict[str, Any]) -> str | None:

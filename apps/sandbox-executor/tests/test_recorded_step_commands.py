@@ -8,21 +8,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.flow_observability import NOT_MEASURED, default_observability_log_path, record_turn_observability
+from sandbox_executor.flow_observability import (
+    NOT_MEASURED,
+    build_turn_record,
+    default_observability_log_path,
+    record_turn_observability,
+)
 from sandbox_executor.redaction import REDACTION_MARKER
 from sandbox_executor.review_turn_trace import UNMEASURED_REFUSAL, log_scoped_turns, logger
 from sandbox_executor.turns import TurnConfig, TurnResult
 
 from tests import seeded_secrets
-from tests.review_scoped_fixtures import (
-    agy_step_event,
-    claude_event,
-    codex_event,
-    generic_event,
-    recorded_calls,
-    scoped_refusal,
-    turn_record,
-)
+from tests.review_scoped_fixtures import agy_step_event, claude_event, recorded_calls, scoped_refusal
 
 TARGETED = "uv run pytest tests/test_app.py"
 FULL_SUITE = "uv run task test"
@@ -44,12 +41,16 @@ def _claude_run(**arguments: Any) -> dict[str, Any]:
     return claude_event("Bash", **arguments)
 
 
+def _codex_run(**arguments: Any) -> dict[str, Any]:
+    return {"type": "item.completed", "item": {"type": "command_execution", "exit_code": 0, **arguments}}
+
+
 def _codex_function_run(**arguments: Any) -> dict[str, Any]:
-    return codex_event(arguments=json.dumps(arguments))
+    return _codex_run(arguments=json.dumps(arguments))
 
 
 def _generic_run(**arguments: Any) -> dict[str, Any]:
-    return generic_event("shell", **arguments)
+    return {"type": "tool_call", "tool_name": "shell", "input": arguments}
 
 
 def _update(step: int = 1, **fields: Any) -> dict[str, Any]:
@@ -60,7 +61,7 @@ def _commands(*events: dict[str, Any]) -> list[list[str]]:
     return [[call["command"], *call.get("further_commands", ())] for call in recorded_calls(*events)]
 
 
-RUNNERS = pytest.mark.parametrize("run", [_claude_run, codex_event, _agy_run, _generic_run])
+RUNNERS = pytest.mark.parametrize("run", [_claude_run, _codex_run, _agy_run, _generic_run])
 Runner = Callable[..., dict[str, Any]]
 
 
@@ -81,13 +82,13 @@ def test_a_value_that_is_no_list_of_words_is_no_command(run: Runner, words: Any)
 
 def test_a_value_that_spans_two_words_of_a_list_is_masked() -> None:
     value = _random_text("spanning value")
-    ((command,),) = _commands(codex_event(command=["curl", "-H", "password:", value]))
+    ((command,),) = _commands(_codex_run(command=["curl", "-H", "password:", value]))
     assert value not in command
 
 
 def test_a_masked_header_keeps_the_closing_quote_of_its_script() -> None:
     script = f"{FULL_SUITE}; curl -H Authorization:Bearer {_random_text('header')}"
-    ((command,),) = _commands(codex_event(command=["bash", "-lc", script]))
+    ((command,),) = _commands(_codex_run(command=["bash", "-lc", script]))
     assert command == f"bash -lc '{FULL_SUITE}; curl -H Authorization:Bearer {REDACTION_MARKER}'"
 
 
@@ -110,7 +111,8 @@ def test_a_call_with_one_command_keeps_the_known_row_shape() -> None:
 
 def test_every_command_of_a_call_is_recorded_and_only_test_commands_make_test_runs() -> None:
     parameters = {"command": HARMLESS, "cmd": FULL_SUITE, "CommandLine": TARGETED}
-    record = turn_record(_update(tool_name="run_command", duration_seconds=2.0, tool_info={"parameters": parameters}))
+    event = _update(tool_name="run_command", duration_seconds=2.0, tool_info={"parameters": parameters})
+    record = build_turn_record(TurnConfig(), TurnResult(0), json.dumps(event), "2026-12-25T00:00:00Z")
     (call,) = record["tool_calls"]
     assert (call["command"], call["further_commands"]) == (HARMLESS, [FULL_SUITE, TARGETED])
     assert call["kind"] == "test_run"

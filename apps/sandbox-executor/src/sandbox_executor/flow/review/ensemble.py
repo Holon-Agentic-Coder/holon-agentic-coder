@@ -165,6 +165,27 @@ def _record_reviewer_copy_timing(context: FlowContext, iteration: int, reviewers
     )
 
 
+def _ensemble_iteration(  # noqa: PLR0913
+    context: FlowContext,
+    target: ReviewTarget,
+    target_branch: str,
+    iteration: int,
+    pr_text: tuple[str, str],
+    ensemble_fn: Callable[..., list[ReviewerResult]],
+    ensemble_size: int,
+) -> tuple[list[ReviewerResult], str | None]:
+    def one_pass() -> tuple[list[ReviewerResult], str | None]:
+        request, error = _build_pass_request(context, target, target_branch, iteration, pr_text)
+        if error is not None:
+            return [], error
+        return _run_ensemble_pass(context, request, iteration, ensemble_fn, ensemble_size)
+
+    results, error = one_pass()
+    if error is None and _full_review_must_follow(context, target.head_sha, iteration, results):
+        return one_pass()
+    return results, error
+
+
 def _build_pass_request(
     context: FlowContext, target: ReviewTarget, target_branch: str, iteration: int, pr_text: tuple[str, str]
 ) -> tuple[ReviewRequest | None, str | None]:
@@ -199,27 +220,6 @@ def _run_ensemble_pass(
     _record_reviewer_copy_timing(context, iteration, results)
     _log_reviewer_verdicts(context, results)
     return list(results), None
-
-
-def _ensemble_iteration(  # noqa: PLR0913
-    context: FlowContext,
-    target: ReviewTarget,
-    target_branch: str,
-    iteration: int,
-    pr_text: tuple[str, str],
-    ensemble_fn: Callable[..., list[ReviewerResult]],
-    ensemble_size: int,
-) -> tuple[list[ReviewerResult], str | None]:
-    def one_pass() -> tuple[list[ReviewerResult], str | None]:
-        request, error = _build_pass_request(context, target, target_branch, iteration, pr_text)
-        if error is not None:
-            return [], error
-        return _run_ensemble_pass(context, request, iteration, ensemble_fn, ensemble_size)
-
-    results, error = one_pass()
-    if error is None and _full_review_must_follow(context, target.head_sha, iteration, results):
-        return one_pass()
-    return results, error
 
 
 def _quota_stopped(context: FlowContext, state: Any) -> bool:

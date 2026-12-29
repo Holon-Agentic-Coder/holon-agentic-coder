@@ -20,11 +20,10 @@ from tests.flow.review.test_conflict_halt import (
     NEXT_STEP,
     ConflictResolver,
     ReviewRun,
-    history,
     install_resolver,
 )
 from tests.flow.sync_boundary_repos import APP, APP_RESOLVED, CLEAN_TARGET_MOVE, CODE_BASE, FLOW_CODE
-from tests.flow_repo_templates import FlowCommit, flow_history_copy
+from tests.flow_repo_templates import FlowCommit, build_flow_history, flow_history_copy
 from tests.ledger_conflict_repos import FLOW_BRANCH, commit_on
 from tests.review_fakes import FakeEnsemble, objecting_reviewer, with_clean_peers
 
@@ -200,7 +199,7 @@ class StepLog:
     def _resolver(self, target: ReviewTarget, findings: list[FindingRow], **_kwargs: Any) -> dict[str, Any]:
         self.steps.append("resolver")
         self.resolver_heads.append(target.head_sha)
-        self.origin_heads.append(self.review_run.origin_head())
+        self.origin_heads.append(self.review_run.origin_head)
         rejected = {"disposition": "rejected", "rejection_reason": "the guard exists"}
         return {"dispositions": [{"id": finding.id, **rejected} for finding in findings], "pushed": False}
 
@@ -210,7 +209,7 @@ class StepLog:
 
 
 def test_every_iteration_syncs_before_its_reviewers_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    run = ReviewRun(history(tmp_path, CLEAN_TARGET_MOVE, FLOW_CODE), ConflictResolver())
+    run = ReviewRun(build_flow_history(tmp_path, CODE_BASE, (CLEAN_TARGET_MOVE, FLOW_CODE)), ConflictResolver())
     log = StepLog(monkeypatch, run, objecting_reviewer(1))
 
     log.loop()
@@ -229,7 +228,7 @@ def test_a_resume_with_carried_findings_syncs_before_the_resolver_and_again_befo
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     resolver = install_resolver(monkeypatch, ConflictResolver(edit=APP_RESOLVED[0]))
-    run = ReviewRun(history(tmp_path, *APP_CONFLICT), resolver)
+    run = ReviewRun(build_flow_history(tmp_path, CODE_BASE, APP_CONFLICT), resolver)
     main_sha, head_before = run.repos.shas
     log = StepLog(monkeypatch, run)
 
@@ -252,7 +251,7 @@ def test_a_resume_with_carried_findings_syncs_before_the_resolver_and_again_befo
 def test_a_clean_target_move_is_left_to_the_iteration_sync_when_findings_are_carried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run = ReviewRun(history(tmp_path, CLEAN_TARGET_MOVE, FLOW_CODE), ConflictResolver())
+    run = ReviewRun(build_flow_history(tmp_path, CODE_BASE, (CLEAN_TARGET_MOVE, FLOW_CODE)), ConflictResolver())
     log = StepLog(monkeypatch, run)
 
     log.loop(CODE_FINDING)
@@ -271,7 +270,7 @@ def test_a_failing_sync_starts_no_reviewer_and_no_resolver(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, carried: tuple[FindingRow, ...], boundary: str
 ) -> None:
     resolver = install_resolver(monkeypatch, ConflictResolver("cannot_decide"))
-    run = ReviewRun(history(tmp_path, *APP_CONFLICT), resolver)
+    run = ReviewRun(build_flow_history(tmp_path, CODE_BASE, APP_CONFLICT), resolver)
     log = StepLog(monkeypatch, run)
 
     res = log.loop(*carried)
@@ -282,7 +281,8 @@ def test_a_failing_sync_starts_no_reviewer_and_no_resolver(
 
 
 def test_the_host_sync_uses_the_target_branch_of_the_intent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    repos = history(tmp_path, FLOW_CODE, FlowCommit("main", {APP: "z = 3\n"}, "change on main (#40)"))
+    main_change = FlowCommit("main", {APP: "z = 3\n"}, "change on main (#40)")
+    repos = build_flow_history(tmp_path, CODE_BASE, (FLOW_CODE, main_change))
     _git(repos.origin, "branch", "develop", "main~1")
     _git(repos.work, "fetch", "-q", "origin")
     develop_sha = commit_on(repos.work, "develop", {APP: "y = 2\n"}, "change on develop (#41)")

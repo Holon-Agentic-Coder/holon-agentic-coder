@@ -17,8 +17,9 @@ from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
 from tests.flow.helpers import _git
-from tests.flow.review.test_conflict_halt import ConflictResolver, ReviewRun, history, install_resolver
-from tests.flow.sync_boundary_repos import APP, FLOW_CODE, LEDGER, ledger_conflict
+from tests.flow.review.test_conflict_halt import ConflictResolver, ReviewRun, install_resolver
+from tests.flow.sync_boundary_repos import APP, CODE_BASE, FLOW_CODE, LEDGER, ledger_conflict
+from tests.flow_repo_templates import build_flow_history
 from tests.ledger_conflict_repos import FLOW_BRANCH, commit_on
 from tests.review_fakes import FakeEnsemble, objecting_reviewer, with_clean_peers
 from tests.review_loop_stubs import _rows, ledger_rows
@@ -53,7 +54,7 @@ class GateRace:
 
     def _review(self, size: int) -> list[ReviewerResult]:
         turn = len(self.origin_heads)
-        self.origin_heads.append(self.run.origin_head())
+        self.origin_heads.append(self.run.origin_head)
         if turn < len(self.during_reviews):
             self.during_reviews[turn]()
         review = self.reviews[turn] if turn < len(self.reviews) else None
@@ -71,9 +72,6 @@ class GateRace:
 
     def approvals(self) -> list[str]:
         return [body for _target, flag, body in self.run.posts() if flag == "--approve"]
-
-    def rows(self, prefix: str) -> list[dict[str, Any]]:
-        return _rows(self.run.repos.work, prefix)
 
 
 def _keep_both_sides(worktree: Path) -> None:
@@ -99,7 +97,7 @@ def race(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GateRace:
     monkeypatch.setattr(local_tests, "run_git", run_git)
     green = TestMeasurement(1.0, 1, 1, 0, 0, None, "")
     monkeypatch.setattr(local_tests, "run_measurement", lambda _workspace: green)
-    run = ReviewRun(history(tmp_path, FLOW_CODE), resolver)
+    run = ReviewRun(build_flow_history(tmp_path, CODE_BASE, (FLOW_CODE,)), resolver)
     run.github = OriginGitHub(origin=run.repos.origin, checks=ci_checks_payload(passed=1))
     _git(tmp_path, "clone", "-q", str(run.repos.origin), "peer")
     return GateRace(run, tmp_path / "peer")
@@ -115,7 +113,9 @@ def test_the_merged_head_is_reviewed_again_in_the_same_run_and_approved_once(rac
     _git(race.run.repos.origin, "merge-base", "--is-ancestor", "main", merged)
     assert res["approved"] is True and res["consensus"]["target_commit"] == merged
     assert len(race.approvals()) == len(race.run.posts()) == 1 and merged[:7] in race.approvals()[0]
-    assert len(race.rows("ACT-GATE")) == len(ledger_rows(race.run.repos.work, entry_type="summary")) == 1
+    assert (
+        len(_rows(race.run.repos.work, "ACT-GATE")) == len(ledger_rows(race.run.repos.work, entry_type="summary")) == 1
+    )
 
 
 def test_a_rejection_from_before_the_merge_is_recorded_once_and_still_counts(race: GateRace) -> None:
@@ -127,7 +127,7 @@ def test_a_rejection_from_before_the_merge_is_recorded_once_and_still_counts(rac
 
     assert len(race.reviewed_heads()) == 3 and len(resolver.heads) == 1
     assert res["approved"] is True and len(race.approvals()) == 1
-    assert [row["review_disposition"] for row in race.rows("ACT-RES")] == ["rejected"]
+    assert [row["review_disposition"] for row in _rows(race.run.repos.work, "ACT-RES")] == ["rejected"]
 
 
 def test_a_carried_fix_recorded_with_the_merged_approval_blocks_no_later_approval(race: GateRace) -> None:
@@ -140,7 +140,7 @@ def test_a_carried_fix_recorded_with_the_merged_approval_blocks_no_later_approva
 
     assert len(race.reviewed_heads()) == 2 and len(resolver.heads) == 1
     assert res["approved"] is True and len(race.approvals()) == 1 and res["open_findings"] == []
-    assert [row["review_disposition"] for row in race.rows("ACT-RES")] == ["applied"]
+    assert [row["review_disposition"] for row in _rows(race.run.repos.work, "ACT-RES")] == ["applied"]
 
 
 def test_an_objection_on_the_merged_head_posts_no_approval_and_starts_the_resolver(race: GateRace) -> None:
@@ -187,11 +187,7 @@ def test_a_resume_after_the_budget_halt_reviews_a_merged_head_that_differs_only_
     race: GateRace,
 ) -> None:
     notes = "holon-knowledge/notes.md"
-
-    def keep_both_notes(worktree: Path) -> None:
-        (worktree / notes).write_text("own and target\n", encoding="utf-8")
-
-    race.run.resolver.edit = keep_both_notes
+    race.run.resolver.edit = lambda worktree: (worktree / notes).write_text("own and target\n", encoding="utf-8")
     commit_on(race.run.repos.work, FLOW_BRANCH, {notes: "own\n"}, "own notes")
     race.during_reviews = [race.land(notes, "target\n", "docs (#41)")]
     halted = race.loop(max_iterations=1)
@@ -221,8 +217,8 @@ def test_a_merge_without_a_code_change_carries_the_approval_over_without_reviewe
 
     res = race.loop()
 
-    assert len(race.reviewed_heads()) == len(race.approvals()) == len(race.rows("ACT-CARRY")) == 1
-    assert res["approved"] is True and race.rows("ACT-GATE") == []
+    assert len(race.reviewed_heads()) == len(race.approvals()) == len(_rows(race.run.repos.work, "ACT-CARRY")) == 1
+    assert res["approved"] is True and _rows(race.run.repos.work, "ACT-GATE") == []
 
 
 @pytest.mark.parametrize(("option", "reviews"), [("skip_post", 1), ("dry_run", 0)])
@@ -247,6 +243,6 @@ def test_a_second_conflict_at_the_gate_is_handled_again_until_the_budget_is_spen
 
     res = race.loop(max_iterations=budget)
 
-    assert len(race.reviewed_heads()) == budget and len(race.rows("ACT-GATE")) == 2
+    assert len(race.reviewed_heads()) == budget and len(_rows(race.run.repos.work, "ACT-GATE")) == 2
     assert res["approved"] is approved and len(race.approvals()) == int(approved)
     assert ("review budget of 2 iteration(s) is spent" in str(res.get("error"))) is not approved

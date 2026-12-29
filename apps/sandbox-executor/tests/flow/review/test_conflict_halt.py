@@ -26,15 +26,8 @@ NEXT_STEP = (
     f". Next step: merge 'main' into '{FLOW_BRANCH}' by hand, settle these files, push, and resume with "
     "holon flow --checkpoint <the flow checkpoint> --from-stage review"
 )
-Edit = Callable[[Path], None]
-
-
-def target_change(subject: str, files: dict[str, str] | None = None) -> FlowCommit:
-    return FlowCommit("main", files or {APP: "y = 2\n"}, subject)
-
-
-def history(tmp_path: Path, *commits: FlowCommit) -> FlowRepos:
-    return build_flow_history(tmp_path, CODE_BASE, commits)
+Edit = Callable[[Path], object]
+APP_CONFLICT = (FlowCommit("main", {APP: "y = 2\n"}, "feat (#41)"), FLOW_CODE)
 
 
 def blocked_result(repos: FlowRepos, *paths: str) -> SyncResult:
@@ -44,7 +37,8 @@ def blocked_result(repos: FlowRepos, *paths: str) -> SyncResult:
     return SyncResult("blocked", head, head, target, probe=probe, code_paths=paths, conflicted_paths=paths)
 
 
-def halt_reason(repos: FlowRepos, result: SyncResult) -> str:
+def halt_reason(repos: FlowRepos, *paths: str) -> str:
+    result = blocked_result(repos, *paths)
     return _conflict_halt_reason(str(repos.work), result, FLOW_BRANCH, "main")
 
 
@@ -59,10 +53,9 @@ def halt_reason(repos: FlowRepos, result: SyncResult) -> str:
 def test_the_pull_request_is_read_from_the_subject_of_the_target_commit(
     tmp_path: Path, subject: str, named: str
 ) -> None:
-    repos = history(tmp_path, target_change(subject), FLOW_CODE)
-    result = blocked_result(repos, APP)
+    repos = build_flow_history(tmp_path, CODE_BASE, (FlowCommit("main", {APP: "y = 2\n"}, subject), FLOW_CODE))
 
-    assert halt_reason(repos, result) == (
+    assert halt_reason(repos, APP) == (
         f"code conflicts with main in: {APP}; changed on main by: {APP} ({named}){NEXT_STEP}"
     )
 
@@ -77,17 +70,17 @@ def test_the_pull_request_is_read_from_the_subject_of_the_target_commit(
     ],
 )
 def test_any_other_subject_is_named_by_its_short_sha_and_never_printed(tmp_path: Path, subject: str) -> None:
-    repos = history(tmp_path, target_change(subject), FLOW_CODE)
+    repos = build_flow_history(tmp_path, CODE_BASE, (FlowCommit("main", {APP: "y = 2\n"}, subject), FLOW_CODE))
     short_sha = _git(repos.work, "rev-parse", "--short", repos.shas[0])
 
-    reason = halt_reason(repos, blocked_result(repos, APP))
+    reason = halt_reason(repos, APP)
 
     assert f"{APP} (commit {short_sha})" in reason
     assert subject not in reason and "\x1b" not in reason and "instructions" not in reason
 
 
 def test_a_merge_commit_names_its_pull_request_and_not_the_commits_of_the_merged_branch(tmp_path: Path) -> None:
-    repos = history(tmp_path, FLOW_CODE)
+    repos = build_flow_history(tmp_path, CODE_BASE, (FLOW_CODE,))
     _git(repos.work, "checkout", "-q", "-b", "topic", "origin/main")
     (repos.work / APP).write_text("y = 2\n", encoding="utf-8")
     _git(repos.work, "commit", "-q", "-am", "inner commit (#7)")
@@ -95,43 +88,42 @@ def test_a_merge_commit_names_its_pull_request_and_not_the_commits_of_the_merged
     _git(repos.work, "merge", "-q", "--no-ff", "-m", "Merge pull request #44 from holon/topic", "topic")
     _git(repos.work, "push", "-q", "origin", "main")
 
-    reason = halt_reason(repos, blocked_result(repos, APP))
+    reason = halt_reason(repos, APP)
 
     assert f"{APP} (PR #44)" in reason and "#7" not in reason
 
 
 def test_every_conflicting_file_gets_its_own_newest_first_commits_up_to_three(tmp_path: Path) -> None:
     other = "src/other [1].py"
-    numbered = [target_change(f"change {n} (#{n})", {APP: f"y = {n}\n"}) for n in range(1, 6)]
-    repos = history(tmp_path, *numbered, target_change("other (#9)", {other: "o = 1\n"}), FLOW_CODE)
+    numbered = [FlowCommit("main", {APP: f"y = {n}\n"}, f"change {n} (#{n})") for n in range(1, 6)]
+    other_change = FlowCommit("main", {other: "o = 1\n"}, "other (#9)")
+    repos = build_flow_history(tmp_path, CODE_BASE, (*numbered, other_change, FLOW_CODE))
 
-    reason = halt_reason(repos, blocked_result(repos, APP, other))
+    reason = halt_reason(repos, APP, other)
 
     assert f"{APP} (PR #5, PR #4, PR #3 and 2 more), src/other ?1?.py (PR #9)" in reason
 
 
 def test_at_most_ten_files_are_named_and_the_rest_is_counted(tmp_path: Path) -> None:
     paths = [f"src/m{n:02}.py" for n in range(13)]
-    repos = history(tmp_path, target_change("all (#8)", dict.fromkeys(paths, "y = 1\n")), FLOW_CODE)
+    all_files = FlowCommit("main", dict.fromkeys(paths, "y = 1\n"), "all (#8)")
+    repos = build_flow_history(tmp_path, CODE_BASE, (all_files, FLOW_CODE))
 
-    reason = halt_reason(repos, blocked_result(repos, *paths))
+    reason = halt_reason(repos, *paths)
 
     assert reason.count("(PR #8)") == 10 and "src/m09.py (PR #8) and 3 more files. Next step" in reason
 
 
 def test_a_long_reason_loses_files_and_never_the_next_step(tmp_path: Path) -> None:
     paths = [f"src/{'deep/' * 40}m{n:02}.py" for n in range(12)]
-    repos = history(tmp_path, target_change("all (#8)", dict.fromkeys(paths, "y = 1\n")), FLOW_CODE)
+    all_files = FlowCommit("main", dict.fromkeys(paths, "y = 1\n"), "all (#8)")
+    repos = build_flow_history(tmp_path, CODE_BASE, (all_files, FLOW_CODE))
 
-    reason = halt_reason(repos, blocked_result(repos, *paths))
+    reason = halt_reason(repos, *paths)
 
     assert len(reason) <= 1800
     assert reason.startswith("code conflicts with main in: src/deep/") and reason.endswith(NEXT_STEP)
     assert "(PR #8)" in reason and " more files. Next step" in reason
-
-
-def _without_probe(result: SyncResult) -> SyncResult:
-    return SyncResult("blocked", "", "", "", conflicted_paths=result.conflicted_paths, error="ledger append failed")
 
 
 def _with_unknown_target(result: SyncResult) -> SyncResult:
@@ -139,14 +131,23 @@ def _with_unknown_target(result: SyncResult) -> SyncResult:
     return SyncResult("blocked", "", "", "", probe=probe, code_paths=(APP,))
 
 
-@pytest.mark.parametrize("unreadable", [_without_probe, _with_unknown_target])
+@pytest.mark.parametrize(
+    "unreadable",
+    [
+        lambda result: SyncResult("blocked", "", "", "", conflicted_paths=result.conflicted_paths, error="ledger"),
+        _with_unknown_target,
+    ],
+    ids=["without-probe", "with-unknown-target"],
+)
 def test_without_a_readable_target_log_the_plain_reason_and_the_next_step_remain(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, unreadable: Callable[[SyncResult], SyncResult]
 ) -> None:
-    repos = history(tmp_path, target_change("feat (#41)"), FLOW_CODE)
+    repos = build_flow_history(tmp_path, CODE_BASE, APP_CONFLICT)
     result = unreadable(blocked_result(repos, APP))
 
-    assert halt_reason(repos, result) == f"{format_conflict_block_reason(result, 'main')}{NEXT_STEP}"
+    reason = _conflict_halt_reason(str(repos.work), result, FLOW_BRANCH, "main")
+
+    assert reason == f"{format_conflict_block_reason(result, 'main')}{NEXT_STEP}"
     assert "The conflict halt names no pull request" in caplog.text
 
 
@@ -205,6 +206,7 @@ class ReviewRun:
         options = {"max_iterations": 3, "run_ensemble_fn": self.ensemble, "github": self.github, **options}
         return run_review_loop(self.context, target=FLOW_BRANCH, **options)
 
+    @property
     def origin_head(self) -> str:
         return _git(self.repos.origin, "rev-parse", f"refs/heads/{FLOW_BRANCH}")
 
@@ -218,9 +220,8 @@ def install_resolver(monkeypatch: pytest.MonkeyPatch, resolver: ConflictResolver
     return resolver
 
 
-APP_CONFLICT = (target_change("feat (#41)"), FLOW_CODE)
 BUDGET_CONFLICT = (
-    target_change("budget (#41)", {MODULE_BUDGET_CONFIG: "{}\n"}),
+    FlowCommit("main", {MODULE_BUDGET_CONFIG: "{}\n"}, "budget (#41)"),
     FlowCommit(FLOW_BRANCH, {MODULE_BUDGET_CONFIG: '{"x": 1}\n'}, "flow budget"),
 )
 
@@ -243,8 +244,8 @@ def test_a_review_that_cannot_settle_a_conflict_halts_naming_file_pull_request_a
 ) -> None:
     ((path, own_text),) = commits[1].files.items()
     resolver = install_resolver(monkeypatch, ConflictResolver(verdict))
-    run = ReviewRun(history(tmp_path, *commits), resolver)
-    pushed_before = run.origin_head()
+    run = ReviewRun(build_flow_history(tmp_path, CODE_BASE, commits), resolver)
+    pushed_before = run.origin_head
 
     res = run.loop()
 
@@ -253,6 +254,6 @@ def test_a_review_that_cannot_settle_a_conflict_halts_naming_file_pull_request_a
         assert f"code conflicts with main in: {path}" in text
         assert f"{path} (PR #41)" in text and NEXT_STEP in text
     assert not merge_in_progress(str(run.repos.work))
-    _git(run.repos.origin, "merge-base", "--is-ancestor", pushed_before, run.origin_head())
-    assert _git(run.repos.origin, "rev-list", "--merges", f"{pushed_before}..{run.origin_head()}") == ""
-    assert _git(run.repos.origin, "show", f"{run.origin_head()}:{path}") == str(own_text).strip()
+    _git(run.repos.origin, "merge-base", "--is-ancestor", pushed_before, run.origin_head)
+    assert _git(run.repos.origin, "rev-list", "--merges", f"{pushed_before}..{run.origin_head}") == ""
+    assert _git(run.repos.origin, "show", f"{run.origin_head}:{path}") == str(own_text).strip()

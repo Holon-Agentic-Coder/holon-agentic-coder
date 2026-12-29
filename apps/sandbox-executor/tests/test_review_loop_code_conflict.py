@@ -41,9 +41,11 @@ class ReviewContainer:
     def result_file(self) -> Path:
         return self.directory / "result.json"
 
+    @property
     def head(self) -> str:
         return _git(self.work, "rev-parse", "HEAD")
 
+    @property
     def merge_in_progress(self) -> bool:
         return (self.work / ".git" / "MERGE_HEAD").exists() or bool(_git(self.work, "ls-files", "--unmerged"))
 
@@ -52,7 +54,7 @@ class ReviewContainer:
         verdict = {"criterion": CRITERION, "verdict": "met", "reason": "the diff shows it"}
         reply = self.work / acceptance_check.REPLY_RELATIVE_PATH
         reply.parent.mkdir(parents=True, exist_ok=True)
-        reply.write_text(json.dumps({"head_sha": self.head(), "criteria": [verdict]}), encoding="utf-8")
+        reply.write_text(json.dumps({"head_sha": self.head, "criteria": [verdict]}), encoding="utf-8")
         return TurnResult(returncode=0)
 
     def written(self, name: str, payload: dict[str, Any]) -> Path:
@@ -64,7 +66,7 @@ class ReviewContainer:
         if mode == "resolve":
             return ["--resolve", f"--findings-file={self.written('findings.json', {'findings': [FINDING]})}"]
         if mode == "acceptance":
-            request = acceptance_request((CRITERION,), "diff --git a/x b/x\n", self.head())
+            request = acceptance_request((CRITERION,), "diff --git a/x b/x\n", self.head)
             return ["--acceptance-check", f"--acceptance-request-file={self.written('request.json', request)}"]
         return ["--skip-post"]
 
@@ -91,7 +93,7 @@ def container(
 def test_a_mode_started_by_the_host_runs_despite_a_predicted_code_conflict(
     mode: str, container: ReviewContainer, caplog: pytest.LogCaptureFixture
 ) -> None:
-    head = container.head()
+    head = container.head
 
     with pytest.raises(SystemExit), caplog.at_level("WARNING"):
         container.run(*container.mode_flags(mode), f"--result-file={container.result_file}")
@@ -101,8 +103,8 @@ def test_a_mode_started_by_the_host_runs_despite_a_predicted_code_conflict(
     assert container.result_file.is_file()
     assert f"Unresolvable code conflicts detected in stage 'review': {APP}" in caplog.text
     assert "the target sync of the host settles the conflict" in caplog.text
-    assert not container.merge_in_progress()
-    assert container.head() == head
+    assert not container.merge_in_progress
+    assert container.head == head
 
 
 def test_without_a_result_file_a_predicted_code_conflict_ends_the_run(container: ReviewContainer) -> None:
@@ -115,7 +117,7 @@ def test_without_a_result_file_a_predicted_code_conflict_ends_the_run(container:
 def test_an_unmerged_file_ends_the_run_despite_a_result_file(container: ReviewContainer) -> None:
     merge = ["git", "merge", "--no-commit", "origin/main"]
     subprocess.run(merge, cwd=container.work, capture_output=True, check=False)
-    assert container.merge_in_progress()
+    assert container.merge_in_progress
 
     with pytest.raises(ConflictResolutionError, match=f"Unresolvable code conflicts .*: {APP}"):
         container.run(f"--result-file={container.result_file}")

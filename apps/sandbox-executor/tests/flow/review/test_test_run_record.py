@@ -3,16 +3,24 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.entrypoint.failed_test_names import NO_COMMIT
+from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.pipeline_failed_tests import _attach_failed_tests
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
-from sandbox_executor.flow.review.head_test_evidence import _LocalTestOutcome
+from sandbox_executor.flow.review.head_test_evidence import (
+    _LocalTestOutcome,
+    _record_diagnosed_run,
+    _record_stage_3_failure,
+)
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverInput, _dispatch_review_resolver
@@ -36,6 +44,14 @@ from sandbox_executor.flow.review.test_run_record import (
     _run_ledger_fields,
     _started_test_run,
     _StartedTestRun,
+)
+from sandbox_executor.last_test_run import (
+    KIND_LOCAL,
+    NO_FAILED_TEST_NAMED,
+    SuiteRun,
+    forget_test_runs,
+    last_failed_tests,
+    record_suite_run,
 )
 from sandbox_executor.ledger.merged import read_merged_rows
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, TEST_RUNS_KEY
@@ -566,3 +582,74 @@ def test_a_refusal_before_any_rerun_names_its_failures_on_the_pre_push_row_and_a
     assert rows[0]["refused_failures"] == ["tests/test_a.py::test_alpha"]
     assert "cleared_failures" not in rows[0]
     assert len(_test_run_logs(rt.context)) == 1
+
+
+STORED_NAMES = {"names": ["tests/test_app.py::test_a", "tests/test_app.py::test_b"], "omitted": 3}
+NO_NAMES = {"names": [], "omitted": 0, "no_test_name_found": True}
+
+
+@pytest.fixture
+def no_earlier_runs() -> Iterator[None]:
+    forget_test_runs()
+    yield
+    forget_test_runs()
+
+
+def _resumed_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **stage_3: Any) -> local_tests._ReviewTestGate:
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: pytest.fail("the suite ran again"))
+    monkeypatch.setattr(local_tests, "run_git", _git_at(HEAD))
+    context = _runtime(tmp_path).context
+    payload = {"head_sha": HEAD, "test_source": "stage_3", "exit_code": 0, **stage_3}
+    context.stage_results["execute"] = StageResult(FlowStage.EXECUTE, StageStatus.SUCCESS, payload=payload)
+    return local_tests._ReviewTestGate(context, str(tmp_path), pr_head=lambda _target: HEAD)
+
+
+@pytest.mark.usefixtures("no_earlier_runs")
+@pytest.mark.parametrize(
+    ("stored", "at_the_halt"), [({"test_failed_names": STORED_NAMES}, STORED_NAMES), ({}, NO_NAMES)]
+)
+def test_a_review_that_rests_on_a_failing_stage_3_result_halts_with_its_stored_names(
+    tmp_path, monkeypatch, stored, at_the_halt
+):
+    gate = _resumed_gate(tmp_path, monkeypatch, test_pass_rate=0.5, test_exit_code=1, **stored)
+    ci_status = {"source": "local_tests"}
+
+    for _iteration in range(2):
+        _rate, failed = gate.evidence(ci_status)
+    halted = StageResult(FlowStage.REVIEW, StageStatus.HALTED_FOR_HUMAN, payload={})
+    _attach_failed_tests(gate._context, FlowStage.REVIEW, halted)
+
+    assert (ci_status["test_source"], failed) == ("stage_3", True)
+    assert halted.payload["failed_tests"] == at_the_halt
+
+
+@pytest.mark.usefixtures("no_earlier_runs")
+def test_a_review_that_rests_on_a_passing_stage_3_result_names_nothing(tmp_path, monkeypatch):
+    gate = _resumed_gate(tmp_path, monkeypatch, test_pass_rate=1.0, test_exit_code=0)
+    ci_status = {"source": "local_tests"}
+
+    gate.evidence(ci_status)
+
+    assert ci_status["test_source"] == "stage_3"
+    assert last_failed_tests() is None
+
+
+@pytest.mark.usefixtures("no_earlier_runs")
+@pytest.mark.parametrize(("failed", "named"), [(True, ("tests/test_app.py::test_a",)), (False, None)])
+def test_the_diagnosis_of_a_local_run_decides_which_names_stay(tmp_path, failed, named):
+    failing = TestMeasurement(0.5, 1, 1, 0, 1, None, "")
+    outcome = LoopOutcome("blocked", failing, "introduced", failing_ids=("tests/test_app.py::test_a",))
+    record_suite_run(SuiteRun(KIND_LOCAL, NO_COMMIT, NO_COMMIT, False, ("tests/test_app.py::test_a",)))
+
+    _record_diagnosed_run(str(tmp_path), outcome, failed)
+
+    recorded = last_failed_tests()
+    assert (recorded.names if recorded else None) == named
+
+
+@pytest.mark.usefixtures("no_earlier_runs")
+def test_a_later_head_of_the_same_kind_never_reads_the_stored_names_of_the_head_before(tmp_path):
+    _record_stage_3_failure("head-1", {"test_failed_names": STORED_NAMES}, True)
+    _record_stage_3_failure("head-2", {}, True)
+
+    assert last_failed_tests() == NO_FAILED_TEST_NAMED

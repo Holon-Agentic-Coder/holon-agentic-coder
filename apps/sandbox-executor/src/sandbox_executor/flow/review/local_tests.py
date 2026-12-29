@@ -12,7 +12,6 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     ShortSummaryRunner,
     changed_paths_since_merge_base,
     pre_existing_untouched,
-    run_failing_ids,
 )
 from sandbox_executor.entrypoint.test_failure_loop import (
     MAX_FLAKY_RERUNS,
@@ -32,6 +31,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
 from sandbox_executor.entrypoint.test_measurement import (
     TestMeasurement,
     configured_timeout,
+    run_failing_ids,
     run_in_process_group,
     run_test_task,
 )
@@ -50,6 +50,7 @@ from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_STAGE_3,
     HeadEvidenceDecisionInput,
     PrHeadLookup,
+    _attach_failure_outcome,
     _attach_local_counts,
     _attribute_test_source,
     _discard_stale_github_pass,
@@ -60,6 +61,8 @@ from sandbox_executor.flow.review.head_test_evidence import (
     _measured_failed,
     _MeasurementWithOutput,
     _needs_pr_head,
+    _record_diagnosed_run,
+    _record_stage_3_failure,
     attach_stage_3_evidence,
     choose_evidence,
     head_pre_existing_ids,
@@ -80,6 +83,7 @@ from sandbox_executor.flow.review.resolver_test_head import (
 )
 from sandbox_executor.flow.review.targeted_local_tests import _attach_test_run, _review_test_request, _stage_3_head
 from sandbox_executor.git import run_git
+from sandbox_executor.last_test_run import KIND_LOCAL, suite_run_kind
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +158,7 @@ class _ReviewLocalTests:
         res = run_git(["rev-parse", "HEAD"], cwd=self._repo_dir, check=False)
         return res.stdout.strip() if res.returncode == 0 and res.stdout.strip() else self._head_sha
 
+    @suite_run_kind(KIND_LOCAL)
     def measure(self) -> _LocalTestOutcome:
         head = self._head() or "unknown"
         if head not in self._cache:
@@ -166,6 +171,8 @@ class _ReviewLocalTests:
             settled = self.background.finished_result() if self.background and background else None
             measurement = settled.measurement if settled and settled.blocks else measurement
             failed = _measured_failed(settled, measurement, self.pre_existing_failures, head)
+            if background is None:
+                _record_diagnosed_run(self._repo_dir, self.loop_outcomes.get(head), failed)
             self._cache[head] = _LocalTestOutcome(measurement.rate, failed, measurement)
         return self._cache[head]
 
@@ -188,26 +195,7 @@ class _ReviewLocalTests:
         return outcome.measurement
 
 
-def _attach_test_failure(
-    ci_status: dict[str, Any], outcome: LoopOutcome | None, *, checkpoint_path: str | None = None
-) -> None:
-    if outcome is None:
-        return
-    payload: dict[str, Any] = {
-        "classification": outcome.classification,
-        "status": outcome.status,
-        "failing_ids": list(outcome.failing_ids),
-        "excerpts": dict(outcome.excerpts),
-        "signature": outcome.signature,
-        "rows": [row.get("action_id") for row in outcome.rows],
-    }
-    if outcome.status == "blocked" and outcome.classification in BLOCKED_CLASSIFICATIONS:
-        payload["blocked_evidence"] = outcome.evidence_text
-    if outcome.parked and (record := outcome.parked_record()) is not None:
-        record["checkpoint_path"] = record.get("checkpoint_path") or checkpoint_path
-        payload["blocked_on"] = record["blocked_on"]
-        payload["parked_record"] = record
-    ci_status["test_failure"] = payload
+_attach_test_failure = functools.partial(_attach_failure_outcome, BLOCKED_CLASSIFICATIONS)
 
 
 class _ReviewTestGate:
@@ -333,6 +321,7 @@ class _ReviewTestGate:
         elif source == TEST_SOURCE_STAGE_3:
             rate, failed = self.stage_3_evidence
             detail = attach_stage_3_evidence(ci_status, self._stage_3, (rate, failed), self._stage_3_pre_existing)
+            _record_stage_3_failure(current_head, self._stage_3, failed)
         else:
             outcome = self._tester.measure()
             rate, failed = outcome.rate, outcome.failed

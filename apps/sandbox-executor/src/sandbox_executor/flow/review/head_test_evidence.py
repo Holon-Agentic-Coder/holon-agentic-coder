@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import re
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, checkout_identity, record_finished_run
 from sandbox_executor.flow.review.local_test_excerpt import _pre_existing_detail
+from sandbox_executor.flow.test_evidence import _recorded_failed_names
+from sandbox_executor.last_test_run import KIND_STAGE_3, SuiteRun, record_suite_run
 from sandbox_executor.resolver_evidence import names_checked_code
 
 TEST_SOURCE_STAGE_3 = "stage_3"
@@ -30,9 +32,26 @@ class _LocalTestOutcome:
     measurement: TestMeasurement
 
 
-def record_tree_run(worktree: str, result: subprocess.CompletedProcess[str]) -> None:
+def _record_tree_run(worktree: str, result: subprocess.CompletedProcess[str]) -> None:
     output = "\n".join(part for part in (result.stderr, result.stdout) if part)
     record_finished_run(checkout_identity(worktree), result.returncode == 0, output)
+
+
+def _record_diagnosed_run(repo_dir: str, outcome: Any, failed: bool) -> None:
+    if outcome is None or not outcome.failing_ids or outcome.measurement.run_error:
+        return
+    # why: the diagnosis decides, so its last re-run neither retires the names of a head it blocks nor keeps the rest.
+    checkout, ids = checkout_identity(repo_dir), outcome.failing_ids
+    judged = SuiteRun(checkout.kind, checkout.target, checkout.base, not failed, ids if failed else (), ids)
+    record_suite_run(judged)
+
+
+def _record_stage_3_failure(head: str, stage_3: Mapping[str, Any], failed: bool) -> None:
+    if not failed:
+        return
+    stored = _recorded_failed_names(stage_3.get("test_failed_names")) or {"names": [], "omitted": 0}
+    names, omitted = tuple(stored["names"]), stored["omitted"]
+    record_suite_run(SuiteRun(KIND_STAGE_3, head, head, False, names, full_suite=True, omitted=omitted))
 
 
 def _failed(measurement: TestMeasurement) -> bool:
@@ -122,6 +141,32 @@ def attach_stage_3_evidence(
         return f"rate {rate}, failed={failed}"
     ci_status["pre_existing_test_failures"] = list(pre_existing)
     return _pre_existing_detail(rate, pre_existing)
+
+
+def _attach_failure_outcome(
+    blocked_classifications: Collection[str],
+    ci_status: dict[str, Any],
+    outcome: Any,
+    *,
+    checkpoint_path: str | None = None,
+) -> None:
+    if outcome is None:
+        return
+    payload: dict[str, Any] = {
+        "classification": outcome.classification,
+        "status": outcome.status,
+        "failing_ids": list(outcome.failing_ids),
+        "excerpts": dict(outcome.excerpts),
+        "signature": outcome.signature,
+        "rows": [row.get("action_id") for row in outcome.rows],
+    }
+    if outcome.status == "blocked" and outcome.classification in blocked_classifications:
+        payload["blocked_evidence"] = outcome.evidence_text
+    if outcome.parked and (record := outcome.parked_record()) is not None:
+        record["checkpoint_path"] = record.get("checkpoint_path") or checkpoint_path
+        payload["blocked_on"] = record["blocked_on"]
+        payload["parked_record"] = record
+    ci_status["test_failure"] = payload
 
 
 class PrHeadLookup:

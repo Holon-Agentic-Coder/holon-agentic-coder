@@ -24,6 +24,7 @@ from sandbox_executor.flow.review.background_suite_process import (
     suite_record_path,
 )
 from sandbox_executor.git import run_git
+from sandbox_executor.last_test_run import KIND_BACKGROUND, SuiteRun, record_suite_run
 from sandbox_executor.test_slots import SlotSettings
 
 logger = logging.getLogger(__name__)
@@ -148,6 +149,13 @@ class BackgroundTestMeasurement:
         self._result = result
         if self._on_result is not None and self._on_result(result) is False:
             self._result = self._unsaved_result(result)
+        self._record_tests(self._result)
+
+    def _record_tests(self, result: BackgroundResult) -> None:
+        failing_ids = () if result.passed else result.failing_ids
+        record_suite_run(
+            SuiteRun(KIND_BACKGROUND, self.commit, self.commit, result.passed, failing_ids, full_suite=True)
+        )
 
     def flaky_ids_for(self, head: str) -> tuple[str, ...]:
         return self._result.flaky_ids if self._result is not None and self.measures(head) else ()
@@ -162,6 +170,11 @@ class BackgroundTestMeasurement:
         return self._code_states[head]
 
     def result_for(self, head: str) -> BackgroundResult | None:
+        if (result := self._consulted_result(head)) is not None:
+            self._record_tests(result)
+        return result
+
+    def _consulted_result(self, head: str) -> BackgroundResult | None:
         if not self.measures(head):
             self.close()
             return None

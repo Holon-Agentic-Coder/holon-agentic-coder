@@ -96,12 +96,13 @@ class SuiteRun:
     selected_tests: tuple[str, ...] = ()
     full_suite: bool = False
     not_measured: bool = False
+    omitted: int = 0
 
 
 @dataclass(frozen=True)
 class _KeptRun:
     latest: SuiteRun
-    # why: a failing run that named no test leaves the names incomplete, so only a full run can clear the record.
+    # why: a failing run that did not name every test leaves the names incomplete, so only a full run can clear it.
     names_incomplete: bool = False
 
     def ran_by(self, passing: SuiteRun) -> bool:
@@ -118,14 +119,19 @@ _runs_lock = threading.Lock()
 _kept_runs: dict[tuple[str, str], _KeptRun] = {}
 
 
+def _names_too_few(failing: SuiteRun) -> bool:
+    return not failing.failing_ids or failing.omitted > 0
+
+
 def _kept_after(earlier: _KeptRun | None, run: SuiteRun) -> _KeptRun:
     if earlier is None or earlier.latest.passed:
-        return _KeptRun(run, names_incomplete=not run.passed and not run.failing_ids)
+        return _KeptRun(run, names_incomplete=not run.passed and _names_too_few(run))
     if run.passed:
         return _KeptRun(run) if earlier.ran_by(run) else earlier
     joined = dict.fromkeys((*earlier.latest.failing_ids, *run.failing_ids))
-    names_incomplete = earlier.names_incomplete or not run.failing_ids
-    return _KeptRun(replace(run, failing_ids=tuple(joined)), names_incomplete)
+    names_incomplete = earlier.names_incomplete or _names_too_few(run)
+    omitted = max(earlier.latest.omitted, run.omitted)
+    return _KeptRun(replace(run, failing_ids=tuple(joined), omitted=omitted), names_incomplete)
 
 
 def record_suite_run(run: SuiteRun) -> None:
@@ -154,7 +160,8 @@ def last_failed_tests(is_current: Callable[[str], bool] = lambda _base: True) ->
         return None
     newest = current[-1]
     named = [run for run in current if (run.kind, run.base) == (newest.kind, newest.base)]
-    return bounded_failed_tests(list(dict.fromkeys(test_id for run in named for test_id in run.failing_ids)))
+    failed = bounded_failed_tests(list(dict.fromkeys(test_id for run in named for test_id in run.failing_ids)))
+    return replace(failed, omitted=failed.omitted + max(run.omitted for run in named))
 
 
 def ran_tests() -> bool:

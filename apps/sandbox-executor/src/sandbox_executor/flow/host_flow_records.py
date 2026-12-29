@@ -31,8 +31,10 @@ from sandbox_executor.plan_paths import bare_branch
 _logger = logging.getLogger(__name__)
 
 _RECORD_VERSION = 1
-# why: a replace reference or a graft can make a change look like content of the plan or the target branch
-_UNREPLACED = ("--no-replace-objects", "-c", "advice.graftFileDeprecated=false")
+# why: replace references, grafts, a shallow file and the commit graph are agent-writable and can hide a change
+_UNREPLACED = ("--no-replace-objects", "-c", "advice.graftFileDeprecated=false", "-c", "core.commitGraph=false")
+_STORED_HISTORY = {"GIT_GRAFT_FILE": os.devnull, "GIT_SHALLOW_FILE": os.devnull}
+_COMMANDS_LISTING_CHANGES = ("diff", "diff-tree", "log")
 
 
 class _HostRecordError(RuntimeError):
@@ -142,17 +144,17 @@ def _merge_record(worktree: str, merge_commit: str) -> _HostRecord:
 
 
 def _stored_parents(worktree: str, commit: str) -> list[str]:
-    # why: the stored object names the true parents, whatever a graft or a replace reference claims
-    stored = run_git(["--no-replace-objects", "cat-file", "commit", commit], cwd=worktree, check=False)
-    if stored.returncode != 0:
-        return []
-    header = stored.stdout.partition("\n\n")[0].splitlines()
-    return [line.removeprefix("parent ") for line in header if line.startswith("parent ")]
+    # why: a commit message can hold bytes that are no UTF-8, so only the parent ids are read
+    stored = _run_unforged_git(worktree, ["rev-parse", f"{commit}^@"], check=False)
+    return stored.stdout.split() if stored.returncode == 0 else []
 
 
 def _run_unforged_git(repo_dir: str, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
-    ungrafted = {**os.environ, "GIT_GRAFT_FILE": os.devnull}
-    return run_git([*_UNREPLACED, *args], cwd=repo_dir, check=check, env=ungrafted)
+    command, *rest = args
+    # why: a submodule.<name>.ignore setting hides a gitlink, and it yields to this option but not to a -c setting
+    all_gitlinks = ["--ignore-submodules=none"] if command in _COMMANDS_LISTING_CHANGES else []
+    unforged = {**os.environ, **_STORED_HISTORY, "GIT_LITERAL_PATHSPECS": "1"}
+    return run_git([*_UNREPLACED, command, *all_gitlinks, *rest], cwd=repo_dir, check=check, env=unforged)
 
 
 @contextmanager

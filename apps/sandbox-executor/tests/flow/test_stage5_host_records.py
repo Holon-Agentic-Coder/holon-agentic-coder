@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from collections.abc import Callable
@@ -142,6 +143,34 @@ def _behind_a_replace_reference(repo: Path) -> None:
     assert not _git(repo, "diff", "--name-only", _git(repo, "merge-base", "HEAD", "main"), "HEAD")
 
 
+def _behind_a_forged_commit_graph(repo: Path) -> None:
+    _plain_commit(repo)
+    _git(repo, "commit-graph", "write", "--reachable")
+    graph = repo / ".git" / "objects" / "info" / "commit-graph"
+    of_the_head, of_the_target = (bytes.fromhex(_git(repo, "rev-parse", f"{ref}^{{tree}}")) for ref in ("HEAD", "main"))
+    forged = graph.read_bytes()[:-20].replace(of_the_head, of_the_target)
+    graph.unlink()
+    graph.write_bytes(forged + hashlib.sha1(forged, usedforsecurity=False).digest())
+    assert not _git(repo, "diff", "--name-only", "main", "HEAD")
+
+
+def _add_a_gitlink(repo: Path) -> None:
+    _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{_git(repo, 'rev-parse', 'main')},{HIDDEN}")
+    _git(repo, "commit", "-q", "-m", "add a gitlink")
+
+
+def _behind_a_setting_that_ignores_every_submodule(repo: Path) -> None:
+    _add_a_gitlink(repo)
+    _git(repo, "config", "diff.ignoreSubmodules", "all")
+    assert not _git(repo, "diff", "--name-only", "HEAD~1", "HEAD")
+
+
+def _behind_a_setting_that_ignores_this_submodule(repo: Path) -> None:
+    _add_a_gitlink(repo)
+    (repo / ".gitmodules").write_text(f'[submodule "hidden"]\n\tpath = {HIDDEN}\n\turl = ./hidden\n\tignore = all\n')
+    assert not _git(repo, "-c", "diff.ignoreSubmodules=none", "diff", "--name-only", "HEAD~1", "HEAD")
+
+
 HISTORIES = {
     "plain commit": _plain_commit,
     "merge of an earlier flow commit and the commit": _merge_of_an_earlier_flow_commit,
@@ -154,6 +183,9 @@ HISTORIES = {
     "parentless commit first and one more commit": _parentless_first_parent_and_one_more,
     "graft": _behind_a_graft,
     "replace reference": _behind_a_replace_reference,
+    "forged commit graph": _behind_a_forged_commit_graph,
+    "every submodule ignored": _behind_a_setting_that_ignores_every_submodule,
+    "this submodule ignored": _behind_a_setting_that_ignores_this_submodule,
 }
 
 
@@ -308,6 +340,15 @@ def _after_a_flow_commit_changed_the_file(repo: Path) -> None:
     sync_with_target(_sync_request(repo))
 
 
+def _after_a_flow_commit_a_shallow_file_hides(repo: Path) -> None:
+    _commit(repo, RESOLVED_TEST, "of the flow\n")
+    _one_more_commit(repo)
+    visible = _git(repo, "rev-parse", "HEAD")
+    sync_with_target(_sync_request(repo))
+    (repo / ".git" / "shallow").write_text(f"{visible}\n")
+    assert _git(repo, "rev-list", "HEAD", "--not", "main").split() == [_git(repo, "rev-parse", "HEAD"), visible]
+
+
 def _then_the_file_changed_again(repo: Path) -> None:
     sync_with_target(_sync_request(repo))
     _commit(repo, RESOLVED_TEST, "changed again\n")
@@ -416,6 +457,7 @@ def _after_the_target_renamed_the_directory_of_an_added_file(repo: Path) -> None
 NAMED_EDITS = {
     "the merge has no record": _without_the_record,
     "a flow commit changed it as well": _after_a_flow_commit_changed_the_file,
+    "a shallow file hides the flow commit that changed it": _after_a_flow_commit_a_shallow_file_hides,
     "a later commit changed it again": _then_the_file_changed_again,
     "a later commit changed it and another took that back": _then_changed_and_taken_back,
     "a later merge without a record changed it": _then_changed_by_a_merge_without_a_record,
@@ -457,6 +499,62 @@ def test_a_recorded_edit_stays_left_out_after_the_target_renamed_the_file(repo: 
 
     assert again.status == "merged"
     assert (repo / renamed).read_text() == "".join(["resolved\n", *OLD_LINES[1:]])
+    assert _named_files(repo) == (True, ())
+
+
+def test_a_recorded_edit_stays_left_out_after_a_clean_merge_of_its_new_name(repo: Path) -> None:
+    _advance_target(repo, **{OWN: "of main\n", RESOLVED_TEST: "".join(OLD_LINES)})
+    sync_with_target(replace(_sync_request(repo), code_resolver=_resolver_of_the_first_line))
+    renamed = "tests/test_renamed.py"
+    _rename_on_the_target(repo, RESOLVED_TEST, renamed)
+    _advance_target(repo)
+
+    clean = sync_with_target(_sync_request(repo))
+
+    assert (clean.status, clean.conflicted_paths) == ("merged", ())
+    assert (repo / renamed).read_text() == "".join(["resolved\n", *OLD_LINES[1:]])
+    assert _named_files(repo) == (True, ())
+
+
+UNION = f"{RESOLVED_TEST} merge=union\n"
+
+
+def test_a_recorded_edit_stays_left_out_after_the_target_merges_the_file_as_a_union(repo: Path) -> None:
+    _advance_target(repo, **CONFLICTING, **{".gitattributes": UNION})
+    sync_with_target(_sync_request(repo))
+    _advance_target(repo, **{RESOLVED_TEST: "of main again\n"})
+
+    joined = sync_with_target(_sync_request(repo))
+
+    assert (joined.status, joined.conflicted_paths) == ("merged", ())
+    assert (repo / RESOLVED_TEST).read_text() == "resolved\nof main again\n"
+    assert _named_files(repo) == (True, ())
+
+
+def test_a_union_that_only_attributes_of_the_flow_allow_is_named(repo: Path) -> None:
+    _advance_target(repo, **CONFLICTING)
+    sync_with_target(_sync_request(repo))
+    _advance_target(repo, **{RESOLVED_TEST: "of main again\n"})
+    _git(repo, "checkout", "-q", "-b", "side", "main")
+    _commit(repo, ".gitattributes", UNION)
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "attributes").write_text(UNION)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge the side", "side")
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN, ".gitattributes"]))
+
+    assert (repo / RESOLVED_TEST).read_text() == "resolved\nof main again\n"
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (RESOLVED_TEST,))
+
+
+def test_a_commit_message_that_is_no_utf_8_does_not_end_the_check(repo: Path) -> None:
+    _advance_target(repo, **CONFLICTING)
+    sync_with_target(_sync_request(repo))
+    message = repo.parent / "message"
+    message.write_bytes("geändert\n".encode("latin-1"))
+    _git(repo, "-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q", "--allow-empty", "-F", str(message))
+
     assert _named_files(repo) == (True, ())
 
 

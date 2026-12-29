@@ -198,13 +198,15 @@ def _comparison_of(context: FlowContext, plan_branch: str | None, head_ref: str)
 
 
 def _tree_entries(repo_dir: str, ref: str, paths: list[str]) -> dict[str, str]:
-    args = ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", ref, "--", *paths]
+    args = ["ls-tree", "-z", "--full-tree", ref, "--", *paths]
     listed = _run_unforged_git(repo_dir, args).stdout
     return {path: entry for entry, _tab, path in (line.partition("\t") for line in listed.split("\0") if line)}
 
 
-def _differing_from_automatic_merge(scratch: str, commit: str, parents: list[str], paths: list[str]) -> set[str]:
-    merged = _automatic_merge(scratch, parents)
+def _differing_from_automatic_merge(
+    scratch: str, commit: str, parents: list[str], paths: list[str], attributes_of: str | None = None
+) -> set[str]:
+    merged = _automatic_merge(scratch, parents, attributes_of)
     # why: without any result nothing shows that the merge was clean
     if merged is None:
         return set(paths)
@@ -213,13 +215,17 @@ def _differing_from_automatic_merge(scratch: str, commit: str, parents: list[str
     return {path for path in paths if path in conflicted or automatic.get(path) != at_commit.get(path)}
 
 
-def _paths_changed_by(scratch: str, commit: str, paths: list[str]) -> set[str]:
-    parents = _stored_parents(scratch, commit)
+def _paths_changed_by(scratch: str, commit: str, own_parents: dict[str, list[str]], paths: list[str]) -> set[str]:
+    parents = own_parents[commit]
     if len(parents) == 2:
-        return _differing_from_automatic_merge(scratch, commit, parents, paths)
+        differing = _differing_from_automatic_merge(scratch, commit, parents, paths)
+        # why: a target branch can have files merged as a union, but the flow could forge attributes in its own commits
+        if differing and parents[1] not in own_parents:
+            differing &= _differing_from_automatic_merge(scratch, commit, parents, paths, parents[1])
+        return differing
     # why: diff-tree ignores the display settings of the repository, and -m lists what differs from any parent
-    shown = ["--literal-pathspecs", "diff-tree", "--root", "-m", "-r", "--no-commit-id", "--name-only", "--no-renames"]
-    listed = _run_unforged_git(scratch, [*shown, "-z", commit, "--", *paths]).stdout
+    shown = ["diff-tree", "--root", "-m", "-r", "--no-commit-id", "--name-only", "--no-renames", "-z"]
+    listed = _run_unforged_git(scratch, [*shown, commit, "--", *paths]).stdout
     return {path for path in listed.split("\0") if path}
 
 
@@ -303,18 +309,16 @@ def _names_at_commits(
     return names
 
 
-def _recorded_resolver_edits(repo_dir: str, changed: list[str], own_commits: list[str]) -> set[str]:
-    recorded = {commit: set(_merge_record(repo_dir, commit).read() or ()) for commit in own_commits}
-    edits = set().union(*recorded.values()) & set(changed)
-    if not edits:
-        return set()
+def _recorded_resolver_edits(repo_dir: str, changed: list[str], recorded: dict[str, set[str]]) -> set[str]:
     with _scratch_repository(repo_dir) as scratch:
-        parents = {commit: _stored_parents(scratch, commit) for commit in own_commits}
+        parents = {commit: _stored_parents(scratch, commit) for commit in recorded}
         earlier = {commit: _earlier_names(scratch, linked) for commit, linked in parents.items()}
-        names = {edit: _names_at_commits(edit, parents, earlier) for edit in edits}
+        names = {path: _names_at_commits(path, parents, earlier) for path in changed}
+        # why: a target branch that renames a resolved file leaves only its old name in the record
+        edits = {path for path in changed if any(names[path][commit] & recorded[commit] for commit in recorded)}
         for commit, paths in recorded.items():
             if unexplained := sorted(set().union(*(names[edit][commit] for edit in edits)) - paths):
-                changed_names = _paths_changed_by(scratch, commit, unexplained)
+                changed_names = _paths_changed_by(scratch, commit, parents, unexplained)
                 edits -= {edit for edit in edits if names[edit][commit] & changed_names}
     return edits
 
@@ -327,8 +331,10 @@ def _without_recorded_resolver_edits(
     repo_dir = context.target_worktree
     own = ["rev-list", "--topo-order", head_ref, "--not", comparison.own_commits_after, "--"]
     own_commits = _run_unforged_git(repo_dir, own).stdout.split()
-    edits = _recorded_resolver_edits(repo_dir, changed, own_commits)
-    if edits:
+    recorded = {commit: set(_merge_record(repo_dir, commit).read() or ()) for commit in own_commits}
+    if not any(recorded.values()):
+        return changed
+    if edits := _recorded_resolver_edits(repo_dir, changed, recorded):
         context.log(
             "Stage 5: not a change of this pull request, a merge of the target branch the host recorded resolved: "
             f"{', '.join(sorted(edits))}"

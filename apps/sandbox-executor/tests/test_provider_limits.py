@@ -502,3 +502,54 @@ def test_the_part_of_a_python_payload_that_can_be_decoded_is_read_however_deep_t
     line = "{'error': " * 250 + "'usage limit reached'" + "}" * 250
 
     assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Quota exceeded code can't be reached",
+        "Rate limit metrics in client.py are wrong",
+        "Rate limit error crashed the worker",
+        "Rate limit errors never reached the caller",
+        "Rate limit errors got swallowed",
+        "Quota exceeded errors in client.py crashed the worker",
+        "Quota exceeded code raised the wrong error",
+        "Quota exceeded function returned 0 instead of raising",
+        "Rate limit failures killed the worker",
+        "Quota exceeded `branch` is untested",
+        'Too many requests are sent by "the poller"',
+        "Rate limit errors are retried after 30s in `client.py`",
+    ],
+)
+def test_a_limit_followed_by_what_our_code_did_or_by_a_quoted_name_is_only_a_mention(line):
+    assert limit_stop_of_turn(1, line, "", NOW) is None
+    assert limit_stop_of_turn(1, "", line, NOW) is None
+    assert limit_scope_of_probe(1, line) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Rate limit reached while the function runs",
+        "Usage limit credits are used until 9am UTC",
+        "Rate limit credits were lost",
+        "HTTP 429 connection was dropped",
+        "HTTP 429 payment method is missing",
+        "Rate limit feature disabled until 9am UTC",
+        "Rate limit step reached",
+        "Rate limit fallback has been reached",
+        "Rate limit error triggered by the API",
+        "Rate limit error blocked the request",
+        "HTTP 429 response returned",
+        "Quota exceeded code returned",
+        "Rate limit block resets at `9am UTC`",
+        'Too many requests were made by "9am UTC"',
+        'Rate limit exceeded "the branch of the poller is untested"',
+    ],
+)
+def test_a_limit_followed_by_its_own_state_or_a_quoted_reset_or_text_stays_a_limit(line):
+    stated = LimitVerdict(LimitScope.UNNAMED, parse_reset_time(line, NOW))
+
+    assert limit_stop_of_turn(1, line, "", NOW) == stated
+    assert limit_stop_of_turn(1, "", line, NOW) == stated
+    assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED

@@ -122,7 +122,8 @@ def _json_error_field(key: str, value: object) -> str:
         return f"code {stated}" if stated else ""
     if key == "status" and stated.isdigit():
         return f"status {stated}"
-    return _opening_statement(strip_quoted_spans(stated)) if isinstance(value, str) else ""
+    unquoted_lines = [line for line in stated.splitlines() if strip_quoted_spans(line).strip()]
+    return _opening_statement("\n".join(unquoted_lines)) if isinstance(value, str) else ""
 
 
 def _json_error_fields(payload: dict[str, object]) -> list[str]:
@@ -257,11 +258,11 @@ def _opening_statement(text: str) -> str:
 def _line_statements(line: str) -> list[str]:
     decoded = _unquoted_json_payload(line)
     if decoded is None:
-        return [strip_quoted_spans(line)]
+        return [line]
     payload, payload_start, payload_end = decoded
-    label = strip_quoted_spans(line[:payload_start])
-    fields = [] if introduces_printed_data(label) else _json_error_fields(payload)
-    return [stated for stated in (label, *fields, strip_quoted_spans(line[payload_end:])) if stated.strip()]
+    label = line[:payload_start]
+    fields = [] if introduces_printed_data(strip_quoted_spans(label)) else _json_error_fields(payload)
+    return [stated for stated in (label, *fields, line[payload_end:]) if strip_quoted_spans(stated).strip()]
 
 
 def _first_wording(statement: str, wording: tuple[re.Pattern[str], ...]) -> re.Match[str] | None:
@@ -271,8 +272,9 @@ def _first_wording(statement: str, wording: tuple[re.Pattern[str], ...]) -> re.M
 
 def _leads_with_wording(stated: str, wording: tuple[re.Pattern[str], ...]) -> bool:
     statement = _EXCEPTION_MODULE_RE.sub("", stated)
-    first = _first_wording(statement, wording)
-    return first is not None and not is_copied_line(stated) and not only_mentions_a_limit(statement, first)
+    unquoted = strip_quoted_spans(statement, keep_length=True)
+    first = _first_wording(unquoted, wording)
+    return first is not None and not is_copied_line(unquoted) and not only_mentions_a_limit(statement, first)
 
 
 def _stated_limit(text: str, wording: tuple[re.Pattern[str], ...]) -> list[str]:
@@ -281,9 +283,10 @@ def _stated_limit(text: str, wording: tuple[re.Pattern[str], ...]) -> list[str]:
     for line in (line for line in (text or "").splitlines() if line.strip()):
         # why: a runner error line whose payload was cut short cannot be decoded, and it is still the runner's own line.
         is_cut = line.lstrip().startswith(_AGY_ERROR_PREFIX) and "{" in line and _unquoted_json_payload(line) is None
-        for statement in [line] if is_cut else _line_statements(line):
+        for stated in [line] if is_cut else _line_statements(line):
+            statement = stated if is_cut else strip_quoted_spans(stated)
             found = _first_wording(statement, wording)
-            if found and (is_cut or _leads_with_wording(statement, wording)):
+            if found and (is_cut or _leads_with_wording(stated, wording)):
                 stating.append(statement)
             # why: text beside the limit may name its account or its reset, but a mention of another limit may not.
             elif _first_wording(statement, _ALL_WORDING) is None and not has_words_of_a_mention(statement):

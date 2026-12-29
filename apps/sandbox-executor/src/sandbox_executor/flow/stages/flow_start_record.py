@@ -10,6 +10,7 @@ from typing import Any
 
 from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names, get_default_checkpoint_path
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
+from sandbox_executor.flow.host_flow_records import _cause
 from sandbox_executor.flow.trusted_widenings import (
     _DIR_MODE,
     _LOOSE_MODE_BITS,
@@ -24,19 +25,23 @@ from sandbox_executor.ledger.order import utc_now_z
 
 _RECORD_VERSION = 1
 _RECORD_SUBDIR = "flow-starts"
+_SPLITS_RECORDED = "splits_recorded"
 _RECORD_MISSING_NOTE = "flow_start_record_missing"
 _CHECKPOINT_DIR_PARTS = (".holon", "flow")
 _INTENT_NAME_FIELDS = ("slug", "intent_id", "branch", "parent_intent_id")
 
 
 class _FlowStartRecordError(RuntimeError):
-    pass
+    def __init__(self, message: str, cause: str) -> None:
+        self.cause = cause
+        super().__init__(message)
 
 
 @dataclass(frozen=True)
 class _FlowStartRecord:
     target_branch: str
     record_file: str
+    splits_recorded: bool = False
 
 
 def _record_dir_path() -> str:
@@ -84,15 +89,16 @@ def _write_flow_start_record(worktree: str, key: str, target_branch: str) -> str
             "version": _RECORD_VERSION,
             "checkpoint_path": key,
             "target_branch": target_branch,
+            _SPLITS_RECORDED: True,
             "recorded_at": utc_now_z(),
         },
     )
     return record_file
 
 
-def _unreadable(record_file: str, reason: object) -> _FlowStartRecordError:
+def _unreadable(record_file: str, reason: str | Exception) -> _FlowStartRecordError:
     message = f"the record of the flow start {record_file} cannot be read: {reason}"
-    return _FlowStartRecordError(message)
+    return _FlowStartRecordError(message, reason if isinstance(reason, str) else _cause(reason))
 
 
 def _refuse_open_record(record_file: str, file_mode: int) -> None:
@@ -104,7 +110,7 @@ def _refuse_open_record(record_file: str, file_mode: int) -> None:
         raise _unreadable(record_file, "group or other permission bits are set on its directory")
 
 
-def _recorded_target_branch(record_file: str) -> str:
+def _recorded_start(record_file: str) -> _FlowStartRecord:
     with open(record_file, encoding="utf-8") as handle:
         data = json.load(handle)
     if not isinstance(data, dict):
@@ -116,7 +122,10 @@ def _recorded_target_branch(record_file: str) -> str:
     target_branch = data.get("target_branch")
     if not isinstance(target_branch, str) or not target_branch:
         raise _unreadable(record_file, "its target_branch is no non-empty text")
-    return target_branch
+    splits_recorded = data.get(_SPLITS_RECORDED, False)
+    if not isinstance(splits_recorded, bool):
+        raise _unreadable(record_file, f"its {_SPLITS_RECORDED} is neither true nor false")
+    return _FlowStartRecord(target_branch, record_file, splits_recorded)
 
 
 def _read_flow_start_record(key: str) -> _FlowStartRecord | None:
@@ -129,7 +138,7 @@ def _read_flow_start_record(key: str) -> _FlowStartRecord | None:
         raise _unreadable(record_file, exc) from exc
     try:
         _refuse_open_record(record_file, file_mode)
-        return _FlowStartRecord(_recorded_target_branch(record_file), record_file)
+        return _recorded_start(record_file)
     except (OSError, ValueError) as exc:
         raise _unreadable(record_file, exc) from exc
 

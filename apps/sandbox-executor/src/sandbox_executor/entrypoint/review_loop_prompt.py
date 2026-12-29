@@ -9,10 +9,9 @@ from typing import Any
 from sandbox_executor.entrypoint.executor.impacted_tests import resolve_impacted_tests
 from sandbox_executor.entrypoint.targeted_test_mode import UNIT_TEST_MARKER_SELECTION as UNIT_TEST_MARKER_SELECTION
 from sandbox_executor.entrypoint.targeted_test_mode import select_targeted_tests, targeted_impacted_command
-from sandbox_executor.entrypoint.widened_test_guard import widened_test_files
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
-from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_REASON
+from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_REASON, widened_test_files
 from sandbox_executor.plan_artifact_format import own_plan_artifacts_for_branch
 from sandbox_executor.review_intent_section import intent_section_at_head, place_intent_section
 from sandbox_executor.review_report import (
@@ -156,15 +155,18 @@ def _widened_test_prompt_section(repo_dir: str, head_branch: str) -> str:
         "\n## Tests From Main You May Repair\n"
         f"The engine added these files to the Touch Set for one reason: {CONTRADICTING_TEST_REASON}.\n"
         f"{listed}\n"
-        "Repair only their set-up, so the same checks hold for this change: fixtures, input data, imports and helper "
-        "arguments. The pre-commit guard compares each file with main and refuses the whole commit when a repair "
+        "Repair only their set-up, so the same checks hold for this change: fixtures, input data, imports, the helper "
+        "arguments that the helper does not compare and the arguments of a call that is passed to a helper. The "
+        "pre-commit guard compares each file with main and refuses the whole commit when a repair "
         "removes or changes an `assert`, `raises`, `warns` or `assert...` call or the condition or loop around it; "
         "removes, renames or redefines a test function or class; removes a call of a helper that checks, or redefines "
         "that helper; changes a `parametrize` list, a decorator of a test or a function in the file that supplies the "
         "cases; changes a constant of the module or test class that a check reads, except in the free forms below, a"
-        " literal expected value, or how many rows a checked loop goes over; removes or replaces a call inside a "
-        "`raises` or `warns` block, or adds a `raise` to it; adds `skip`, `skipif`, `xfail`, `importorskip` or an "
-        "early `return`, or changes the condition of one; or deletes or renames the file.\n"
+        " literal expected value (also by an item assignment or a method such as `update` or `sort`, as an argument "
+        "that a helper of this file compares, or as the default of one), or how many rows a checked loop goes over; "
+        "removes or replaces a call inside a `raises` or `warns` block, or adds a `raise` to it; adds `skip`, "
+        "`skipif`, `xfail`, `importorskip` or an early `return`, or changes the condition of one; or deletes or "
+        "renames the file.\n"
         "A constant that an `assert` reads is free only as an argument of the call under test, in two forms. (1) A "
         "comparison whose other side is a plain value: a literal, a directly parametrized name, or a name that this "
         "file sets only to such values (a list, dict or set that is only compared or looped over), as in "

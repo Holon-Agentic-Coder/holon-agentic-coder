@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import review_loop, review_loop_resolver
+from sandbox_executor.entrypoint import review_loop, review_loop_resolver, review_loop_test_repair
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.flow import (
     FlowContext,
@@ -85,6 +85,7 @@ HELD = "tests/test_store_titles.py"
 APP_RESOLVED = "x = 2\n"
 
 REAL_DISCOVERY = in_flight.discover_in_flight_flows
+REAL_REPAIR_TURNS = review_loop_test_repair.MAX_TEST_REPAIR_TURNS
 
 AgentTurn = Callable[[Path], str | None]
 
@@ -183,6 +184,8 @@ class _ContainerResolver:
 
 def _branch_worktree(tmp_path: Path, copies: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
     enable_real_resolver(monkeypatch)
+    # why: each repair turn runs the failing tests five more times, and only the repair itself depends on these turns.
+    monkeypatch.setattr(review_loop_test_repair, "MAX_TEST_REPAIR_TURNS", 0)
     RESOLVER_PRE_PUSH_RUNS.clear()
     monkeypatch.setattr(in_flight, "discover_in_flight_flows", lambda *_args, **_options: [])
     _, worktree = flow_worktree_copy(copies, tmp_path)
@@ -242,6 +245,8 @@ def _reviewer_of_both_files() -> ReviewerResult:
 def test_a_test_from_main_that_contradicts_the_change_is_added_repaired_and_reviewed(
     first_pass: AgentTurn, work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(review_loop_test_repair, "MAX_TEST_REPAIR_TURNS", REAL_REPAIR_TURNS)
+
     res, ctx, resolver = _run_loop(work, monkeypatch, [first_pass, REPAIRS_THE_TEST])
 
     halted = [line for line in ctx.logs if "resolver failed" in line]

@@ -71,8 +71,8 @@ def _outside_calls(node: ast.AST) -> Iterator[ast.AST]:
             yield from _outside_calls(child)
 
 
-def names_outside_calls(node: ast.AST) -> Iterator[str]:
-    yield from (part.id for part in _outside_calls(node) if isinstance(part, ast.Name))
+def names_outside_calls(node: ast.AST) -> Iterator[ast.Name]:
+    yield from (part for part in _outside_calls(node) if isinstance(part, ast.Name))
 
 
 def is_check(node: ast.AST) -> bool:
@@ -255,7 +255,7 @@ def module_set_up(tree: ast.Module) -> SetUp:
     return setup
 
 
-class _WithoutArguments(ast.NodeTransformer):
+class WithoutArguments(ast.NodeTransformer):
     def __init__(self, setup: SetUp) -> None:
         self.setup = setup
 
@@ -263,13 +263,13 @@ class _WithoutArguments(ast.NodeTransformer):
         return ast.Call(self.visit(node.func), [], []) if self.setup.runs_code(node) else self.generic_visit(node)
 
 
-class _WithoutInputs(_WithoutArguments):
+class _WithoutInputs(WithoutArguments):
     def visit_Compare(self, node: ast.Compare) -> ast.AST:
         sides = [node.left, *node.comparators]
         results = [side for side in sides if not self.setup.is_made_of(side, self.setup.fixed)]
         # why: next to a second side that may be the result a call may build the expected value.
         if len(results) == 1:
-            node.left, *node.comparators = [_WithoutArguments(self.setup).visit(side) for side in sides]
+            node.left, *node.comparators = [WithoutArguments(self.setup).visit(side) for side in sides]
         return node
 
     def visit_Call(self, node: ast.Call) -> ast.AST:

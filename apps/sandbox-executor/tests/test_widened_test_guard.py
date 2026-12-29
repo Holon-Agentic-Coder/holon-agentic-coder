@@ -22,8 +22,8 @@ from sandbox_executor.entrypoint.weakened_test_rules import (
     STOP_RULE,
     STRUCTURE_RULE,
 )
-from sandbox_executor.entrypoint.widened_test_guard import weakened_test_refusal, weakenings, widened_test_files
-from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_REASON
+from sandbox_executor.entrypoint.widened_test_guard import weakened_test_refusal, weakenings
+from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_REASON, widened_test_files
 from sandbox_executor.review_report import FindingDisposition
 
 from tests.git_global_isolation import isolate_git_global_config
@@ -139,6 +139,8 @@ COUNTED = ["a", "b"]
 KEY = "key"
 SHAPED = {"name": "a"}
 HOME = "home"
+HANDED = "a"
+LISTED = {"title": "a"}
 RESULT = title_of({"name": "home"})
 TABLE = [({"name": "a"}, "a"), ({"name": "b"}, "b")]
 
@@ -160,6 +162,14 @@ def stored(tmp_path):
 @pytest.fixture
 def titled():
     return title_of({"name": "a"})
+
+
+def _check_found(found, wanted="a"):
+    assert found == wanted
+
+
+def _check_handed_on(found, *, title):
+    _check_found(found, title)
 
 
 def _letters():
@@ -230,6 +240,16 @@ def test_expected():
     expected = "a"
     found = title_of(row)
     assert found == expected
+    _check_found(title_of(row), expected)
+    listed = {"title": "a"}
+    listed["size"] = 1
+    listed.setdefault("kind", "row")
+    assert found == listed
+    assert found == LISTED
+    _check_found(title_of(row), "a")
+    _check_found(title_of(row), HANDED)
+    _check_found(title_of(row))
+    _check_handed_on(title_of(row), title="b")
 
 
 def test_flag():
@@ -482,22 +502,9 @@ REFUSED: dict[str, tuple[Repair, str]] = {
 }
 # why: these are the refused forms the acceptance criterion names, so they are proven on the whole commit path.
 REFUSED_ON_THE_COMMIT_PATH = [
-    "assert-removed",
-    "assert-changed",
-    "raises-changed",
-    "raises-match-removed",
-    "warns-removed",
-    "test-renamed",
-    "class-renamed",
-    "case-removed",
-    "case-renamed",
-    "skip-mark",
-    "skipif-mark",
-    "xfail-mark",
-    "importorskip",
-    "early-return",
-    "conditional-skip-always",
-    "helper-defined-again",
+    *("assert-removed", "assert-changed", "raises-changed", "raises-match-removed", "warns-removed", "test-renamed"),
+    *("class-renamed", "case-removed", "case-renamed", "skip-mark", "skipif-mark", "xfail-mark", "importorskip"),
+    *("early-return", "conditional-skip-always", "helper-defined-again"),
 ]
 ACCEPTED: dict[str, Repair] = {
     "unchanged": ("", ""),
@@ -519,6 +526,11 @@ ACCEPTED: dict[str, Repair] = {
     ),
     "formatting-of-a-check": (_FIRST_CHECK, "    assert (title_of(row)\n            == FIRST)  # same check\n"),
 }
+_LISTED_CHECK = "    assert found == listed\n"
+_CHANGES_IN_PLACE = [
+    *("listed['a'] = 9", "listed['a']['b'] = 9", "del listed['size']", "listed.update(a=9)", "listed.sort()"),
+    *("old = listed.setdefault('a', 9)", "LISTED['a'] = 9", "LISTED.update(a=9)", "LISTED.clear()"),
+]
 _LOCAL_ROWS = 'rows = [{"name": "a"}, {"name": "b"}]'
 REFUSED_IN_A_SCOPE: dict[str, tuple[Repair, str]] = {
     "suppressed-error-changed": (("suppress(KeyError)", "suppress(AssertionError)"), CHECK_RULE),
@@ -568,6 +580,18 @@ REFUSED_IN_A_SCOPE: dict[str, tuple[Repair, str]] = {
     "constant-counted-by-a-builtin": (('COUNTED = ["a", "b"]', 'COUNTED = ["a"]'), CONSTANT_RULE),
     "call-in-a-raises-block-replaced": (("        title_of({})\n", '        {}["name"]\n'), CHECK_RULE),
     "wrapped-call-in-a-raises-block-replaced": (("list(Store({}).titles({}))", 'list({}["name"])'), CHECK_RULE),
+    **{line: ((_LISTED_CHECK, f"    {line}\n{_LISTED_CHECK}"), CONSTANT_RULE) for line in _CHANGES_IN_PLACE},
+    "item-of-an-expected-value-changed": (('listed["size"] = 1', 'listed["size"] = 2'), CONSTANT_RULE),
+    "default-item-of-an-expected-value-changed": (('("kind", "row")', '("kind", "title")'), CONSTANT_RULE),
+    "class-value-changed-in-a-test": (
+        ("== self.WANTED\n", "== self.WANTED\n        self.WANTED.pop()\n"),
+        CONSTANT_RULE,
+    ),
+    "literal-given-to-a-helper": (('_check_found(title_of(row), "a")', '_check_found(title_of(row), "b")'), CHECK_RULE),
+    "constant-given-to-a-helper": (('HANDED = "a"', 'HANDED = "b"'), CONSTANT_RULE),
+    "default-of-a-helper-replaced": (("_check_found(title_of(row))", '_check_found(title_of(row), "b")'), CHECK_RULE),
+    "default-of-a-helper-changed": (('wanted="a"', 'wanted="b"'), CONSTANT_RULE),
+    "literal-that-a-helper-hands-on": (('title="b")', 'title="a")'), CHECK_RULE),
     "local-flag-of-a-skip": (("old = False", "old = True"), CONSTANT_RULE),
 }
 ACCEPTED_IN_A_SCOPE: dict[str, Repair] = {
@@ -577,6 +601,8 @@ ACCEPTED_IN_A_SCOPE: dict[str, Repair] = {
     "filled-row-data": ('filled.append({"name": name})', 'filled.append({"title": name})'),
     "supplied-row-data": ('return [{"name": "a"}, {"name": "b"}]', 'return [{"title": "a"}, {"title": "b"}]'),
     "yielded-row-data": ('yield {"name": name}', 'yield {"title": name}'),
+    "row-given-to-a-helper": ("_check_found(title_of(row), HANDED)", '_check_found(title_of({"title": "a"}), HANDED)'),
+    "row-changed-for-a-helper": ("    found = title_of(row)\n", '    row["title"] = 1\n    found = title_of(row)\n'),
     "local-set-up-object": ("store = Store()", 'store = Store("title")'),
     "row-behind-an-expected-value": ('    row = {"name": "a"}', '    row = {"title": "a"}'),
     "argument-of-the-measured-call": ("found = title_of(row)", 'found = title_of({"title": "a"})'),

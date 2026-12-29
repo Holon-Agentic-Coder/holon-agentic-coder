@@ -3,13 +3,14 @@ from __future__ import annotations
 import ast
 import copy
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import NamedTuple
 
 from sandbox_executor.entrypoint.contradicting_test_proof import (
     SetUp,
+    WithoutArguments,
     called_names,
     is_check,
     is_fixture,
@@ -28,22 +29,10 @@ STOP_RULE = "skip or early end added or its condition changed"
 COLLECTION_RULE = "collection setting changed"
 CONSTANT_RULE = "value that a check, a loop around it or a case list reads changed"
 
-_STOP_NAMES = frozenset(
-    {
-        "skip",
-        "skipif",
-        "skipIf",
-        "skipUnless",
-        "skipTest",
-        "SkipTest",
-        "Skipped",
-        "xfail",
-        "expectedFailure",
-        "importorskip",
-        "exit",
-        "_exit",
-    }
-)
+_SKIP_NAMES = {"skip", "skipif", "skipIf", "skipUnless", "skipTest", "SkipTest", "Skipped", "importorskip"}
+_STOP_NAMES = frozenset({*_SKIP_NAMES, "xfail", "expectedFailure", "exit", "_exit"})
+RESIZE_METHODS = frozenset({"append", "clear", "extend", "insert", "pop", "remove"})
+_IN_PLACE_METHODS = RESIZE_METHODS | {"add", "discard", "popitem", "reverse", "setdefault", "sort", "update"}
 _MARKING_METHODS = frozenset({"add_marker", "applymarker"})
 COLLECTION_NAMES = frozenset({"pytestmark", "__test__", "collect_ignore", "collect_ignore_glob"})
 _COLLECTION_METHODS = frozenset({"__init__", "__new__"})
@@ -59,19 +48,16 @@ IMPORTS = (ast.Import, ast.ImportFrom)
 _ASSIGNMENTS = (ast.Assign, ast.AnnAssign, ast.AugAssign)
 
 _DECIDING_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {
-    ast.If: ("test",),
-    ast.IfExp: ("test",),
-    ast.While: ("test",),
-    ast.For: ("target", "iter"),
-    ast.AsyncFor: ("target", "iter"),
+    **dict.fromkeys((ast.If, ast.IfExp, ast.While), ("test",)),
+    **dict.fromkeys((ast.For, ast.AsyncFor), ("target", "iter")),
     ast.Match: ("subject",),
     ast.match_case: ("pattern", "guard"),
     ast.ExceptHandler: ("type",),
-    ast.Lambda: (),
-    ast.BoolOp: (),
+    **dict.fromkeys((ast.Lambda, ast.BoolOp), ()),
 }
 
 Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+Places = dict[str, set[int | str | None]]
 
 
 @dataclass(frozen=True)
@@ -193,10 +179,7 @@ def _signature(node: Definition) -> str:
 
 def _child_groups(node: ast.AST) -> Iterator[tuple[str, list[ast.AST]]]:
     for name, value in ast.iter_fields(node):
-        if isinstance(value, ast.AST):
-            yield name, [value]
-        elif isinstance(value, list):
-            yield name, [child for child in value if isinstance(child, ast.AST)]
+        yield name, [child for child in (value if isinstance(value, list) else [value]) if isinstance(child, ast.AST)]
 
 
 def _sets_collection(node: ast.AST) -> bool:
@@ -228,14 +211,33 @@ def _fixture_cases(decorator: ast.expr) -> Iterator[tuple[str, list[ast.AST]]]:
             yield f"fixture {keyword.arg}={ast.unparse(keyword.value)}", [keyword.value]
 
 
-def _only_compared(function: ast.AST) -> set[str]:
+def changed_in_place(node: ast.AST) -> ast.AST | None:
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _IN_PLACE_METHODS:
+        node = node.func
+    elif not isinstance(node, ast.Subscript) or isinstance(node.ctx, ast.Load):
+        return None
+    while isinstance(node := node.value, ast.Subscript):
+        pass
+    return node
+
+
+def _compared_parts(node: ast.AST, places: Places) -> Sequence[ast.AST]:
+    if not isinstance(node, ast.Call):
+        return [node] if is_check(node) else []
+    if is_check(node):
+        return node.args
+    given = [*enumerate(node.args), *((keyword.arg, keyword.value) for keyword in node.keywords)]
+    return [value for place, value in given if place in places.get(last_name(node.func), ())]
+
+
+def only_compared(function: ast.AST, places: Places) -> set[str]:
     nodes = list(ast.walk(function))
-    checks = [node for node in nodes if is_check(node)]
-    operands = [part for check in checks for part in (check.args if isinstance(check, ast.Call) else [check])]
-    compared = Counter(name for operand in operands for name in names_outside_calls(operand))
-    loaded = Counter(node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))
+    compared = {name for node in nodes for part in _compared_parts(node, places) for name in names_outside_calls(part)}
+    received = {node.arg for node in nodes if isinstance(node, ast.arg)}
+    changed = {part for part in map(changed_in_place, nodes) if part and last_name(part) not in received}
+    loaded = {node for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
     # why: a local that is also used outside the checks is set-up data, which a repair may change.
-    return {name for name, count in compared.items() if loaded[name] == count}
+    return {name.id for name in compared} - {name.id for name in loaded - compared - changed}
 
 
 def _names_given_by(node: ast.AST) -> list[str]:
@@ -247,9 +249,9 @@ def _names_given_by(node: ast.AST) -> list[str]:
 
 
 class _FactReader:
-    def __init__(self, helpers: frozenset[str], functions: frozenset[str], setup: SetUp) -> None:
+    def __init__(self, places: Places, functions: frozenset[str], setup: SetUp) -> None:
         self.facts = _Facts()
-        self.checking_helpers = helpers
+        self.helpers = places
         self.functions = functions
         self.setups: dict[tuple[str, ...], SetUp] = {(): setup}
 
@@ -283,11 +285,10 @@ class _FactReader:
 
     def _read_definition(self, node: Definition, scope: tuple[str, ...], flow: tuple[_Branch, ...]) -> None:
         test = ".".join((*scope, node.name))
-        if is_test_definition(node) or node.name in self.checking_helpers:
+        if is_test_definition(node) or node.name in self.helpers:
             self._note_flow(scope, flow)
             if isinstance(node, FUNCTIONS):
-                compared = (ast.Name(name) for name in _only_compared(node))
-                self._note(Mode.EXPECTED, (*scope, node.name), compared)
+                self._note(Mode.EXPECTED, (*scope, node.name), map(ast.Name, only_compared(node, self.helpers)))
             for decorator in _frozen_decorators(node):
                 self.facts.freeze(Weakening(test, CASE_RULE, f"@{ast.unparse(decorator)}"))
                 self._note(Mode.CASES, scope, [decorator])
@@ -310,8 +311,11 @@ class _FactReader:
             self._note(Mode.CHECK, scope, [without_inputs(node, self.setups[scope])])
             loops = (inner.iter for inner in ast.walk(node) if isinstance(inner, ast.comprehension))
             self._note(Mode.LOOP, scope, sized(loops, self.functions))
-        elif isinstance(node, ast.Call) and last_name(node.func) in self.checking_helpers:
-            check = f"{last_name(node.func)}(...)"
+        elif isinstance(node, ast.Call) and last_name(node.func) in self.helpers:
+            elided = WithoutArguments(self.setups[scope])
+            given = [elided.visit(copy.deepcopy(part)) for part in _compared_parts(node, self.helpers)]
+            self._note(Mode.CHECK, scope, given)
+            check = f"{last_name(node.func)}({', '.join(['...', *map(ast.unparse, given)])})"
         else:
             return
         self._note_flow(scope, flow)
@@ -319,9 +323,7 @@ class _FactReader:
         self.facts.kept[Weakening(test, CHECK_RULE, detail)] += 1
 
     def _read_checked_block(self, node: ast.AST, test: str) -> None:
-        if not isinstance(node, ast.With | ast.AsyncWith):
-            return
-        if not any(is_check(item.context_expr) for item in node.items):
+        if not (isinstance(node, ast.With | ast.AsyncWith) and any(is_check(item.context_expr) for item in node.items)):
             return
         for statement in node.body:
             for called in called_names(statement):
@@ -331,7 +333,7 @@ class _FactReader:
 
     def _read_stop(self, node: ast.AST, test: str, scope: tuple[str, ...], flow: tuple[_Branch, ...]) -> None:
         stops = [name for name in _names_given_by(node) if name in _STOP_NAMES]
-        holds_checks = bool(scope) and (scope[-1].startswith("test") or scope[-1] in self.checking_helpers)
+        holds_checks = bool(scope) and (scope[-1].startswith("test") or scope[-1] in self.helpers)
         if holds_checks and isinstance(node, _STOP_STATEMENTS):
             stops.append(type(node).__name__.lower())
         if stops:
@@ -341,7 +343,7 @@ class _FactReader:
             self.facts.capped[Weakening(test, STOP_RULE, " in ".join([stop, *conditions]))] += 1
 
 
-def facts_of(tree: ast.Module, helpers: frozenset[str], functions: frozenset[str]) -> _Facts:
-    reader = _FactReader(helpers, functions, module_set_up(tree))
+def facts_of(tree: ast.Module, places: Places, functions: frozenset[str]) -> _Facts:
+    reader = _FactReader(places, functions, module_set_up(tree))
     reader.read(tree, (), ())
     return reader.facts

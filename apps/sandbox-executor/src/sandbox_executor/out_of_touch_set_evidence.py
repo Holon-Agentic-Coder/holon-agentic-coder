@@ -18,8 +18,9 @@ from sandbox_executor.excluded_paths import (
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.intent_payload_rules import scope_path
-from sandbox_executor.ledger.merged import plan_row_rank, plans_row_revision
+from sandbox_executor.ledger.merged import plan_row_rank, plans_row_revision, read_merged_rows_at_ref
 from sandbox_executor.plan_metric_fields import with_plan_metrics
+from sandbox_executor.plan_paths import is_row_of_plan, plan_branch_of
 from sandbox_executor.resolver_evidence import OPEN
 from sandbox_executor.review_report_dispositions import (
     OUT_OF_TOUCH_SET_MARKER,
@@ -114,6 +115,22 @@ def _regular_file_at(repo_dir: str, commit: str, path: str) -> str:
 def is_unchanged_since(repo_dir: str, merge_base: str, path: str) -> bool:
     on_main = _regular_file_at(repo_dir, merge_base, path)
     return bool(on_main) and on_main == _regular_file_at(repo_dir, "HEAD", path)
+
+
+def widened_test_files(repo_dir: str, head_branch: str, commit: str = "HEAD") -> tuple[str, ...]:
+    if not head_branch or not os.path.isdir(repo_dir):
+        return ()
+    plan_branch = plan_branch_of(head_branch)
+    # why: rows are read at a commit, so an edit the agent makes to the plan rows in the worktree cannot hide a file.
+    rows = read_merged_rows_at_ref(repo_dir, commit, "plans.jsonl")
+    entries = [
+        entry
+        for row in rows
+        if is_row_of_plan(row, plan_branch) and isinstance(row.get("scope_widening"), list)
+        for entry in row["scope_widening"]
+        if isinstance(entry, dict) and str(entry.get("reason") or "").endswith(CONTRADICTING_TEST_REASON)
+    ]
+    return tuple(dict.fromkeys(str(entry["path"]) for entry in entries if entry.get("path")))
 
 
 class UncheckableTestError(Exception):

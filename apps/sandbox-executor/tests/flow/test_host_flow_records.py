@@ -11,7 +11,15 @@ from typing import Any
 
 import pytest
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
-from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, target_sync_merge
+from sandbox_executor.flow import (
+    FlowContext,
+    FlowStage,
+    PipelineEngine,
+    StageResult,
+    StageStatus,
+    stage5,
+    target_sync_merge,
+)
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import MERGED, PROGRESS_KEY
@@ -20,6 +28,7 @@ from sandbox_executor.flow.host_flow_records import (
     _HostRecordError,
     _merge_record,
     _split_record,
+    _stored_parents,
 )
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow.target_sync import sync_with_target
@@ -28,6 +37,19 @@ from sandbox_executor.flow.target_sync_resume import adopt_merge_in_progress
 
 from tests.flow.decomposition_fakes import NestedRoleAgents, decomposed_flow
 from tests.flow.helpers import SUB_INTENT_LIST, _budget_context, _git
+from tests.flow.test_stage5_host_records import (
+    CONFLICTING,
+    HIDDEN,
+    RESOLVED_TEST,
+    _advance_target,
+    _move_head_to,
+    _named_files,
+    _no_start,
+    _plain_commit,
+    _sync_request,
+)
+from tests.flow.test_stage5_target_content import EXECUTION_BRANCH, OWN, PART, PLAN_BRANCH, _commit, _context
+from tests.flow.test_stage5_target_content import repo as repo
 from tests.flow.test_target_sync import (
     BASE_FILES,
     BASE_ROW,
@@ -499,3 +521,83 @@ def test_a_refused_merge_record_keeps_the_merge_and_logs_the_commit_and_the_caus
     assert "cannot be written: File exists" in logged
     assert "flow-trust" not in logged
     assert str(home) not in logged
+
+
+def _start_in_a_shallow_clone(repo: Path, depth: int = 1) -> Path:
+    clone = repo.parent / "shallow"
+    _git(repo.parent, "clone", "-q", "--depth", str(depth), f"file://{repo.parent / 'origin.git'}", str(clone))
+    _git(clone, "checkout", "-q", "-b", PLAN_BRANCH)
+    _git(clone, "push", "-q", "--force", "origin", PLAN_BRANCH)
+    _git(clone, "checkout", "-q", "-b", EXECUTION_BRANCH)
+    _commit(clone, OWN, "own\n")
+    return clone
+
+
+def _parents_in_the_clone(clone: Path, commit: str) -> dict[str, bool]:
+    stored = _git(clone, "cat-file", "commit", commit).split("\n\n")[0]
+    parents = [line[7:] for line in stored.splitlines() if line.startswith("parent ")]
+    present = _git(clone, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split()
+    return {parent: parent in present for parent in parents}
+
+
+SHALLOW_FLOWS = ["earlier flow", "one flow", "split"]
+
+
+def _readiness_in_a_clone(clone: Path, flow: str) -> tuple[bool, tuple[str, ...]]:
+    context = _context(clone, scope=[OWN])
+    if flow == "earlier flow":
+        _no_start(clone)
+    if flow == "split":
+        _split_record(str(clone), PLAN_BRANCH).write([PART])
+    readiness = stage5._check_stage5_readiness(context)
+    return readiness.ready, readiness.out_of_scope_files
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["healthy", "with a file outside the touch set"])
+@pytest.mark.parametrize("flow", SHALLOW_FLOWS)
+def test_a_flow_in_a_shallow_clone_is_compared_like_any_other(repo: Path, flow: str, hidden: bool) -> None:
+    clone = _start_in_a_shallow_clone(repo)
+    assert list(_parents_in_the_clone(clone, "main").values()) == [False]
+    if hidden:
+        _plain_commit(clone)
+
+    assert _readiness_in_a_clone(clone, flow) == (not hidden, (HIDDEN,) if hidden else ())
+
+
+@pytest.mark.parametrize("flow", SHALLOW_FLOWS)
+def test_a_shallow_clone_that_holds_one_parent_of_its_oldest_merge_is_compared(repo: Path, flow: str) -> None:
+    _git(repo, "checkout", "-q", "main")
+    shared = _git(repo, "rev-parse", "HEAD")
+    _move_head_to(repo, "HEAD", shared, "main~1")
+    oldest_merge = _git(repo, "rev-parse", "HEAD")
+    _move_head_to(repo, "HEAD", oldest_merge, shared)
+    _git(repo, "push", "-q", "origin", "main")
+    clone = _start_in_a_shallow_clone(repo, depth=2)
+    assert list(_parents_in_the_clone(clone, oldest_merge).values()) == [True, False]
+    assert _stored_parents(str(clone), oldest_merge) == [shared]
+
+    assert _readiness_in_a_clone(clone, flow) == (True, ())
+
+
+def test_a_recorded_merge_in_a_shallow_clone_leaves_its_resolved_files_out(repo: Path) -> None:
+    clone = _start_in_a_shallow_clone(repo)
+    _advance_target(repo, **CONFLICTING)
+
+    result = sync_with_target(_sync_request(clone))
+
+    assert result.status == "merged"
+    assert _merge_record(str(clone), result.head_after).read() == (OWN, RESOLVED_TEST)
+    assert _named_files(clone) == (True, ())
+
+
+def test_a_damaged_parent_does_not_let_a_shallow_file_hide_the_other_one(repo: Path) -> None:
+    present = _git(repo, "rev-parse", "HEAD")
+    damaged = _git(repo, "commit-tree", "HEAD^{tree}", "-m", "damaged")
+    _move_head_to(repo, "HEAD", present, damaged)
+    head = _git(repo, "rev-parse", "HEAD")
+    stored_object = repo / ".git" / "objects" / damaged[:2] / damaged[2:]
+    stored_object.chmod(0o644)
+    stored_object.write_bytes(b"damaged")
+    (repo / ".git" / "shallow").write_text(f"{head}\n")
+
+    assert _stored_parents(str(repo), head) == [present, damaged]

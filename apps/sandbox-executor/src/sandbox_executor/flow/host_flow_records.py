@@ -4,10 +4,11 @@ import hashlib
 import json
 import logging
 import os
+import re
 import stat
 import subprocess
 import tempfile
-from collections.abc import Generator, Iterable
+from collections.abc import Collection, Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +34,8 @@ _logger = logging.getLogger(__name__)
 _RECORD_VERSION = 1
 # why: replace references, grafts, a shallow file and the commit graph are agent-writable and can hide a change
 _UNREPLACED = ("--no-replace-objects", "-c", "advice.graftFileDeprecated=false", "-c", "core.commitGraph=false")
-_STORED_HISTORY = {"GIT_GRAFT_FILE": os.devnull, "GIT_SHALLOW_FILE": os.devnull}
+_STORED_HISTORY: dict[str, str] = {"GIT_GRAFT_FILE": os.devnull, "GIT_SHALLOW_FILE": os.devnull}
+_COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _COMMANDS_LISTING_CHANGES = ("diff", "diff-tree", "log")
 
 
@@ -149,12 +151,49 @@ def _stored_parents(worktree: str, commit: str) -> list[str]:
     return stored.stdout.split() if stored.returncode == 0 else []
 
 
+def _shallow_commits(repo_dir: str) -> list[str]:
+    located = run_git(["rev-parse", "--path-format=absolute", "--git-path", "shallow"], cwd=repo_dir, check=False)
+    shallow_file = Path(located.stdout.strip())
+    if located.returncode != 0 or not shallow_file.is_file():
+        return []
+    lines = shallow_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    return [line for line in lines if _COMMIT_ID.fullmatch(line)]
+
+
+def _existing_commits(repo_dir: str, commits: Collection[str]) -> dict[str, list[str]]:
+    args = [*_UNREPLACED, "rev-list", "--no-walk", "--ignore-missing", "--parents", *commits]
+    listed = run_git(args, cwd=repo_dir, check=False, env={**os.environ, **_STORED_HISTORY})
+    # why: a damaged object ends the listing early, and the commits after it must not count as absent
+    if listed.returncode != 0:
+        return {commit: [] for commit in commits}
+    return {commit: parents for commit, *parents in (line.split() for line in listed.stdout.splitlines())}
+
+
+@contextmanager
+def _stored_history(repo_dir: str) -> Generator[dict[str, str]]:
+    shallow = _shallow_commits(repo_dir)
+    stored = _existing_commits(repo_dir, shallow) if shallow else {}
+    linked = {parent for parents in stored.values() for parent in parents}
+    absent = linked - _existing_commits(repo_dir, linked).keys() if linked else set()
+    cut = {commit: parents for commit, parents in stored.items() if absent.intersection(parents)}
+    if not cut:
+        yield _STORED_HISTORY
+        return
+    # why: git fails on the parents a shallow clone lacks, and a shallow entry would hide the present ones as well
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8") as grafts:
+        for commit, parents in cut.items():
+            print(commit, *(parent for parent in parents if parent not in absent), file=grafts)
+        grafts.flush()
+        yield {**_STORED_HISTORY, "GIT_GRAFT_FILE": grafts.name}
+
+
 def _run_unforged_git(repo_dir: str, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
     command, *rest = args
     # why: a submodule.<name>.ignore setting hides a gitlink, and it yields to this option but not to a -c setting
     all_gitlinks = ["--ignore-submodules=none"] if command in _COMMANDS_LISTING_CHANGES else []
-    unforged = {**os.environ, **_STORED_HISTORY, "GIT_LITERAL_PATHSPECS": "1"}
-    return run_git([*_UNREPLACED, command, *all_gitlinks, *rest], cwd=repo_dir, check=check, env=unforged)
+    with _stored_history(repo_dir) as history:
+        unforged = {**os.environ, **history, "GIT_LITERAL_PATHSPECS": "1"}
+        return run_git([*_UNREPLACED, command, *all_gitlinks, *rest], cwd=repo_dir, check=check, env=unforged)
 
 
 @contextmanager
@@ -166,6 +205,7 @@ def _scratch_repository(repo_dir: str) -> Generator[str]:
         alternates = Path(scratch, "objects", "info", "alternates")
         alternates.parent.mkdir(exist_ok=True)
         alternates.write_text(f"{objects}\n", encoding="utf-8")
+        Path(scratch, "shallow").write_text("".join(f"{commit}\n" for commit in _shallow_commits(repo_dir)))
         yield scratch
 
 

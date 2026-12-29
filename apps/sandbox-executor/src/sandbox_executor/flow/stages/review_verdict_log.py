@@ -18,6 +18,10 @@ def _ci_blockers_left_unnamed(loop_res: Mapping[str, Any], named: Sequence[str])
         return []
     if any(_CI_FINDING_PREFIX in blocker or _CI_BLOCKER_LABEL in blocker for blocker in named):
         return []
+    return _ci_blockers_of_result(loop_res)
+
+
+def _ci_blockers_of_result(loop_res: Mapping[str, Any]) -> list[str]:
     ci_checks = loop_res.get("ci_checks") or {}
     failed = _extract_failed_ci_check_names(ci_checks, bool(loop_res.get("tests_failed")))
     ci_ids = [str(fid) for fid in loop_res.get("findings") or () if str(fid).startswith(_CI_FINDING_PREFIX)]

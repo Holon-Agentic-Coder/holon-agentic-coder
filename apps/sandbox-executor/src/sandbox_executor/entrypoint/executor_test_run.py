@@ -273,12 +273,19 @@ def _run_failure_loop(
 def failed_names_fields(
     measurement: TestMeasurement, first: tuple[TestMeasurement, str], outcome: LoopOutcome | None
 ) -> dict[str, Any]:
-    if (failed := failed_tests_of(measurement, first[1])) is None:
-        return {}
-    loop_ids = outcome.failing_ids if outcome is not None else ()
+    output = first[1]
     # why: once the loop ends on a later run, the first run's names are stale even when that run named no test.
-    ended_on_a_rerun = outcome is not None and outcome.measurement is not first[0]
-    return {"test_failed_names": (bounded_failed_tests(loop_ids) if loop_ids or ended_on_a_rerun else failed).record()}
+    if outcome is not None and outcome.measurement is not first[0]:
+        output = outcome.selection_output or ""
+    if (printed := failed_tests_of(measurement, output)) is None:
+        return {}
+    failed = printed
+    if outcome is not None and outcome.failing_ids:
+        # why: the loop caps its ids, so the output of the run it ended on tells how many tests failed.
+        named = bounded_failed_tests(outcome.failing_ids)
+        left_out = len(printed.names) + printed.omitted - len(named.names)
+        failed = replace(named, omitted=max(named.omitted, left_out))
+    return {"test_failed_names": failed.record()}
 
 
 @suite_run_kind(KIND_STAGE_3)

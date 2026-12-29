@@ -49,6 +49,7 @@ class Verdict:
     # why: the measured test run is excluded from equality, so two verdicts with the same outcome stay equal.
     test_mode: str = field(default="", compare=False)
     test_seconds: float | None = field(default=None, compare=False)
+    failing_tests_omitted: int = 0
 
 
 def run_cmd(args: list[str], cwd: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -97,13 +98,15 @@ def _resolution_paths(repo_dir: str, conflict_paths: Sequence[str]) -> list[str]
 
 def _failed_tests_verdict(reason: str, test: subprocess.CompletedProcess[str]) -> Verdict:
     output = "\n".join(part for part in (test.stderr, test.stdout) if part)
+    failing_ids = failed_test_ids(output)
     return Verdict(
         TESTS_FAILED,
         reason=reason,
         lint_exit=0,
         test_exit=test.returncode,
-        failing_tests=failed_test_ids(output)[:MAX_FAILING_TESTS],
+        failing_tests=failing_ids[:MAX_FAILING_TESTS],
         output_tail=bounded_output_tail(output),
+        failing_tests_omitted=max(0, len(failing_ids) - MAX_FAILING_TESTS),
     )
 
 

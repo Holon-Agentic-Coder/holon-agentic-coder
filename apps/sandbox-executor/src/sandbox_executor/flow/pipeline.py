@@ -234,8 +234,8 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
         self.context.log(f"Pipeline halted due to failure in stage '{result.stage.value}'.")
 
     def _run_stages(self) -> dict[str, StageResult]:
-        _start_test_run_record()
         start_idx = self._start_index()
+        _start_test_run_record(self.context, self.STAGE_ORDER[start_idx:])
         # why: cli.py sets from_stage from the checkpoint, so a --checkpoint resume at Stage 3 counts too.
         self._resume_partial_pending = self.from_stage == FlowStage.EXECUTE
         first_stage = self.STAGE_ORDER[start_idx]

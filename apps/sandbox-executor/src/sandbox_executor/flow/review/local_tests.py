@@ -15,6 +15,7 @@ from sandbox_executor.entrypoint.test_failure_classify import (
 )
 from sandbox_executor.entrypoint.test_failure_loop import (
     MAX_FLAKY_RERUNS,
+    NO_TARGETED_TESTS_REASON,
     LoopOutcome,
     LoopPorts,
     SelectionRun,
@@ -86,6 +87,7 @@ from sandbox_executor.git import run_git
 from sandbox_executor.last_test_run import KIND_LOCAL, suite_run_kind
 
 logger = logging.getLogger(__name__)
+_NO_TARGETED_TESTS_REASON = NO_TARGETED_TESTS_REASON
 
 
 def _measure_with_short_summary(repo_dir: str, **targeted: Any) -> TestMeasurement:

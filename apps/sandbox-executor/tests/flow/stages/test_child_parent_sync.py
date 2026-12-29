@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -161,6 +161,29 @@ def test_a_selection_without_a_test_halts_the_child_and_names_the_changed_file(r
 
     assert [call["request"] for call in ready.reviews.synced_tests.calls] == [{"targeted": (["NOTES.md", path], [])}]
     _assert_halted_as_not_measured(ready, gate, f"no test was selected for the changed files {path}")
+
+
+NO_SUMMARY = "no pytest summary line found in the test output"
+
+
+@pytest.mark.parametrize(
+    ("measurement", "reason"),
+    [
+        (replace(NOT_MEASURED, seconds=1.5), "none of them ran"),
+        (TestMeasurement(None, None, None, None, 0, NO_SUMMARY, "", seconds=1.5), NO_SUMMARY),
+    ],
+    ids=["every-test-skipped", "no-summary"],
+)
+def test_a_selection_that_ran_without_a_result_halts_and_does_not_say_that_no_test_was_selected(
+    ready, measurement, reason
+):
+    ready.context.targeted_review_tests = True
+    ready.reviews.synced_tests.outcomes.append(measurement)
+
+    gate = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
+
+    assert len(ready.reviews.synced_tests.calls) == 1
+    _assert_halted_as_not_measured(ready, gate, f"the selected tests gave no result: {reason}")
 
 
 def test_a_child_that_only_deletes_a_test_file_halts_and_names_it(ready):

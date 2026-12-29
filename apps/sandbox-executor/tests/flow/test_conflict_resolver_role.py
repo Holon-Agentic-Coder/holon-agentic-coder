@@ -445,6 +445,14 @@ def test_a_conflict_halt_carries_the_failed_tests_of_the_verification_run(work_w
     assert any("halted: failed tests: tests/test_app.py::test_x" in line for line in logs)
 
 
+@pytest.mark.parametrize(("left_out", "omitted"), [(100, 100), (None, 0), ("100", 0), (True, 0), (-1, 0)])
+def test_a_conflict_halt_counts_the_failed_tests_that_the_verdict_left_out(work_with, pushes, left_out, omitted):
+    verification = {"test_mode": "full", "test_exit": 1, "failing_tests_omitted": left_out}
+    halt, _logs = _halt_after_sync(work_with(), FakeDispatcher([(_resolve, "tests_failed")] * 3, verification))
+
+    assert halt.payload[FAILED_TESTS_KEY] == {"names": ["tests/test_app.py::test_x"], "omitted": omitted}
+
+
 def test_a_conflict_halt_whose_failing_run_named_no_test_says_so(work_with, pushes):
     unnamed = {"verdict": "tests_failed", "reason": "crashed", "failing_tests": None, "test_exit": 3}
     halt, logs = _halt_after_sync(work_with(), FakeDispatcher([(_resolve, unnamed)] * 3))

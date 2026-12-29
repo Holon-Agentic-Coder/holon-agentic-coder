@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import functools
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sandbox_executor.flow.child_progress import PROGRESS_KEY
@@ -72,9 +72,13 @@ def _halt_failed_tests(context: FlowContext, result: StageResult) -> dict[str, A
     return _review_failed_tests(result.payload)
 
 
-def _attach_failed_tests(context: FlowContext, stage: FlowStage, result: StageResult) -> None:
+def _drop_failed_tests(result: StageResult) -> None:
     if _FAILED_TESTS_KEY in result.payload:
         result.payload = {key: value for key, value in result.payload.items() if key != _FAILED_TESTS_KEY}
+
+
+def _attach_failed_tests(context: FlowContext, stage: FlowStage, result: StageResult) -> None:
+    _drop_failed_tests(result)
     if result.status not in _HALTED_STATUSES or (record := _halt_failed_tests(context, result)) is None:
         return
     result.payload = {**result.payload, _FAILED_TESTS_KEY: record}
@@ -82,4 +86,9 @@ def _attach_failed_tests(context: FlowContext, stage: FlowStage, result: StageRe
     context.log(f"Stage '{stage.value}' halted: {failed.log_text()}")
 
 
-_start_test_run_record = forget_test_runs
+def _start_test_run_record(context: FlowContext | None = None, stages: Sequence[FlowStage] = ()) -> None:
+    forget_test_runs()
+    earlier_results = context.stage_results if context is not None else {}
+    for stage in stages:
+        if (earlier := earlier_results.get(stage.value)) is not None:
+            _drop_failed_tests(earlier)

@@ -297,7 +297,7 @@ def test_a_rerun_keeps_its_result_when_its_names_cannot_be_recorded(two_checkout
         raise ValueError("record")
 
     monkeypatch.setattr(last_test_run, "_kept_after", broken)
-    failed = subprocess.CompletedProcess([], 1, f"FAILED {A} - AssertionError\\n1 failed in 0.1s", "")
+    failed = subprocess.CompletedProcess([], 1, f"FAILED {A} - AssertionError\n1 failed in 0.1s", "")
 
     rerun = run_failing_ids((A,), {}, str(two_checkouts[0]), lambda *_: failed)
 

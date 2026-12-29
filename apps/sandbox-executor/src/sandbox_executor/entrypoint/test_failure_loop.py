@@ -10,6 +10,7 @@ from typing import Any
 
 from sandbox_executor.entrypoint.failed_test_names import run_failing_ids as run_failing_ids
 from sandbox_executor.entrypoint.failure_records import extract_failing_ids
+from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON as NO_TARGETED_TESTS_REASON
 from sandbox_executor.entrypoint.targeted_test_mode import run_targeted_selection, select_targeted_tests
 from sandbox_executor.entrypoint.test_failure_blocker import blocker_from_text
 from sandbox_executor.entrypoint.test_failure_classify import (

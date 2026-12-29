@@ -681,6 +681,27 @@ def test_a_resume_that_takes_over_a_stored_failing_result_names_its_tests_at_the
 
 
 @pytest.mark.usefixtures("no_earlier_runs")
+@pytest.mark.parametrize(("failed", "errored", "omitted"), [(120, 0, 110), (100, 20, 110), (12, 3, 2)])
+def test_a_stored_failing_result_counts_the_tests_that_its_row_left_out(repo, failed, errored, omitted):
+    context = _context(repo)
+    head = _git(repo, "rev-parse", "HEAD")
+    # why: in the last case three tests fail and then error in their teardown, so the counts exceed the tests.
+    ids = [f"tests/test_a.py::test_{number:03}" for number in range(12 if failed == 12 else failed + errored)]
+    output = "\n".join(f"FAILED {test_id}" for test_id in ids)
+    counts = TestMeasurement(0.5, failed + errored, failed, errored, 1, None, "", seconds=5.0)
+    measured = local_tests._MeasurementWithOutput(**vars(counts), full_output=output)
+    record_background_result(context, BackgroundResult(head, measured, 5.0, 0.0, True, recorded_failures(output)[0]))
+
+    _in_stage(
+        context,
+        lambda: stage_measurement(context).result_for(head),
+        lambda: SUITE(lambda *_a, **_k: pytest.fail("spawned")),
+    )
+
+    assert _names_of_a_halt(context) == {"names": ids[:10], "omitted": omitted}
+
+
+@pytest.mark.usefixtures("no_earlier_runs")
 def test_a_stored_failing_result_without_names_says_that_no_test_name_was_found(repo):
     context = _context(repo)
     suite = SUITE(lambda *_a, **_k: pytest.fail("spawned"))

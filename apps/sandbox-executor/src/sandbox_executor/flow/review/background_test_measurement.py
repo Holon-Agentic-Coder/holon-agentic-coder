@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.flow.github.stage5_test_failure import _MAX_RECORDED_IDS, _failed_test_ids_from_output
 from sandbox_executor.flow.review.background_code_state import same_code_state
 from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, measurement_output
 from sandbox_executor.flow.review.background_suite_process import (
@@ -39,6 +40,16 @@ _NO_RECORD_REASON = "the background suite record could not be written"
 def suite_wait_bound(timeout_seconds: float) -> float:
     # why: the suite may first wait for a host full-suite slot, and its own timeout starts only once it holds one.
     return timeout_seconds + SlotSettings.from_environment().wait_seconds + _KILL_GRACE_SECONDS
+
+
+def _left_out_count(result: BackgroundResult) -> int:
+    named, measurement = len(result.failing_ids), result.measurement
+    if full_output := getattr(measurement, "full_output", ""):
+        return max(0, len(_failed_test_ids_from_output(full_output)) - named)
+    # why: a stored result keeps the capped ids and the counts only, and a test that fails and errors counts twice.
+    if result.blocks or named < _MAX_RECORDED_IDS:
+        return 0
+    return max(0, measurement.failed + measurement.errored - named)
 
 
 @dataclass(frozen=True)
@@ -153,9 +164,8 @@ class BackgroundTestMeasurement:
 
     def _record_tests(self, result: BackgroundResult) -> None:
         failing_ids = () if result.passed else result.failing_ids
-        record_suite_run(
-            SuiteRun(KIND_BACKGROUND, self.commit, self.commit, result.passed, failing_ids, full_suite=True)
-        )
+        run = SuiteRun(KIND_BACKGROUND, self.commit, self.commit, result.passed, failing_ids, full_suite=True)
+        record_suite_run(dataclasses.replace(run, omitted=0 if result.passed else _left_out_count(result)))
 
     def flaky_ids_for(self, head: str) -> tuple[str, ...]:
         return self._result.flaky_ids if self._result is not None and self.measures(head) else ()

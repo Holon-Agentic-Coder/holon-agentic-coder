@@ -36,6 +36,7 @@ from sandbox_executor.flow.review.test_run_record import (
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync_branch import _checked_out_branch
 from sandbox_executor.flow.target_sync_result import CodeResolution
+from sandbox_executor.flow.test_evidence import _int
 from sandbox_executor.last_test_run import KIND_CONFLICT_RESOLVER as _KIND_CONFLICT_RESOLVER
 from sandbox_executor.last_test_run import SuiteRun, record_suite_run
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG, module_budget_change_authorised
@@ -94,7 +95,8 @@ def _record_verdict_tests(verdict: Mapping[str, Any], head_sha: str, branch: str
     # why: only the names cross from the container, so a targeted pass cannot say that it ran an earlier failed test.
     full_suite = verdict.get("test_mode") == "full"
     run = SuiteRun(_KIND_CONFLICT_RESOLVER, head_sha, head_sha, not failed, failing_ids, full_suite=full_suite)
-    record_suite_run(replace(run, branch=branch))
+    omitted = _int(verdict.get("failing_tests_omitted"), 0) or 0
+    record_suite_run(replace(run, omitted=omitted, branch=branch))
 
 
 def _describe(verdict: dict[str, Any], reason: str = "") -> str:

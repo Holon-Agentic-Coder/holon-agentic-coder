@@ -16,7 +16,7 @@ from sandbox_executor.flow.github.merge import (
     view_pr,
 )
 from sandbox_executor.flow.review import local_tests
-from sandbox_executor.flow.review.head_test_evidence import paths_needing_a_test
+from sandbox_executor.flow.review.head_test_evidence import _paths_needing_a_test
 from sandbox_executor.flow.review.streaming_consolidation import _create_worktree, _remove_worktree
 from sandbox_executor.flow.stages.stage_test_record import (
     _ParentSyncRetest,
@@ -162,12 +162,25 @@ def _naming_failed_tests(failure: str, failed: FailedTests | None) -> str:
     return f"{failure}; {failed.log_text()}" if failed is not None and failed.names else failure
 
 
-def _measured_nothing(synced_head: str, request: _TestRequest | None, attempts: list[_RetestAttempt]) -> _RetestOutcome:
+def _why_no_result(measurement: _Measurement) -> str:
+    # why: an empty selection starts no test process, so only a selection that ran reports seconds.
+    if not measurement.seconds or not measurement.run_error:
+        return ""
+    # why: a selection whose tests were all skipped carries the reason of an empty one, which is untrue for it.
+    none_ran = measurement.run_error == local_tests._NO_TARGETED_TESTS_REASON
+    return "none of them ran" if none_ran else measurement.run_error
+
+
+def _measured_nothing(
+    synced_head: str, request: _TestRequest | None, attempts: list[_RetestAttempt], no_result: str = ""
+) -> _RetestOutcome:
     head, changed = synced_head[:12], request[_TARGETED][0] if request else []
-    if changed and not (untested := paths_needing_a_test(changed)):
+    if changed and not (untested := _paths_needing_a_test(changed)):
         note = f"not measured on the synced head {head}: only documentation or record files changed"
         return _RetestOutcome(_TARGETED, attempts, not_measured=note)
-    if changed:
+    if no_result:
+        reason = f"the selected tests gave no result: {no_result}"
+    elif changed:
         shown = bounded_failed_tests(untested)
         more = f" (+{shown.omitted} more)" if shown.omitted else ""
         reason = f"no test was selected for the changed files {', '.join(shown.names)}{more}"
@@ -201,7 +214,7 @@ def _retest(repo_dir: str, synced_head: str, request: _TestRequest | None) -> _R
         failed = last_failed_tests()
         return _RetestOutcome(mode, attempts, _naming_failed_tests(failure, failed), failed)
     if request and measurement.run_error and measurement.rate is None and measurement.exit_code == 0:
-        return _measured_nothing(synced_head, request, attempts)
+        return _measured_nothing(synced_head, request, attempts, _why_no_result(measurement))
     failed = last_failed_tests() or NO_FAILED_TEST_NAMED
     if measurement.run_error:
         failure = f"the tests could not run on the synced head {head}: {measurement.run_error}"

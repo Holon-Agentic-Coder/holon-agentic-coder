@@ -17,8 +17,7 @@ from sandbox_executor.flow.test_evidence import _recorded_failed_names
 from sandbox_executor.last_test_run import KIND_STAGE_3, SuiteRun, record_suite_run
 from sandbox_executor.resolver_evidence import names_checked_code
 
-__all__ = ["paths_needing_a_test"]
-
+_paths_needing_a_test = paths_needing_a_test
 TEST_SOURCE_STAGE_3 = "stage_3"
 TEST_SOURCE_CI_HEAD = "ci_head"
 TEST_SOURCE_REVIEW_LOCAL = "review_local"

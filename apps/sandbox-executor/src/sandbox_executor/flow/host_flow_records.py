@@ -167,8 +167,9 @@ def _scratch_repository(repo_dir: str) -> Generator[str]:
         yield scratch
 
 
-def _automatic_merge(scratch: str, parents: list[str]) -> tuple[str, set[str]] | None:
-    merging = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", *parents]
+def _automatic_merge(scratch: str, parents: list[str], attributes_of: str | None = None) -> tuple[str, set[str]] | None:
+    attributes = [f"--attr-source={attributes_of}"] if attributes_of else []
+    merging = [*attributes, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", *parents]
     merged = _run_unforged_git(scratch, merging, check=False)
     # why: merge-tree exits 1 for a merge with conflicts, and any other failure leaves no tree
     if merged.returncode not in (0, 1):
@@ -182,10 +183,11 @@ def _confirmed_conflicts(worktree: str, merge_commit: str, parents: list[str], r
         return set()
     # why: the index of the worktree is agent-writable, so an unmerged entry in it does not prove a conflict
     with _scratch_repository(worktree) as scratch:
-        merged = _automatic_merge(scratch, parents)
+        # why: a path the target branch marks as not mergeable conflicts although its text would merge cleanly
+        merged = _automatic_merge(scratch, parents, attributes_of=parents[1])
     confirmed = resolved & merged[1] if merged else set()
     if unconfirmed := sorted(resolved - confirmed):
-        cause = "an automatic merge of its parents shows no conflict in them"
+        cause = f"an automatic merge of its parents {'shows no conflict in them' if merged else 'gave no result'}"
         _logger.warning("%s in merge commit %s count as edits: %s", ", ".join(unconfirmed), merge_commit, cause)
     return confirmed
 

@@ -201,8 +201,9 @@ def _tree_entries(repo_dir: str, ref: str, paths: list[str]) -> dict[str, str]:
     return {path: entry for entry, _tab, path in (line.partition("\t") for line in listed.split("\0") if line)}
 
 
-def _differing_from_automatic_merge(scratch: str, commit: str, parents: list[str], paths: list[str]) -> set[str]:
-    merged = _automatic_merge(scratch, parents)
+def _differing_from_automatic_merge(
+    scratch: str, commit: str, merged: tuple[str, set[str]] | None, paths: list[str]
+) -> set[str]:
     # why: without any result nothing shows that the merge was clean
     if merged is None:
         return set(paths)
@@ -214,31 +215,11 @@ def _differing_from_automatic_merge(scratch: str, commit: str, parents: list[str
 def _paths_changed_by(scratch: str, commit: str, paths: list[str]) -> set[str]:
     parents = _stored_parents(scratch, commit)
     if len(parents) == 2:
-        return _differing_from_automatic_merge(scratch, commit, parents, paths)
+        return _differing_from_automatic_merge(scratch, commit, _automatic_merge(scratch, parents), paths)
     # why: diff-tree ignores the display settings of the repository, and -m lists what differs from any parent
     shown = ["--literal-pathspecs", "diff-tree", "--root", "-m", "-r", "--no-commit-id", "--name-only", "--no-renames"]
     listed = _run_unforged_git(scratch, [*shown, "-z", commit, "--", *paths]).stdout
     return {path for path in listed.split("\0") if path}
-
-
-def _held_by_target_branch(repo_dir: str, comparison: _Comparison, paths: list[str], head_ref: str) -> set[str]:
-    tip = comparison.own_commits_after
-    # why: a merge base older than another one names what only the target branch changed between the two
-    if not paths or not tip or len(comparison.merge_bases) < 2:
-        return set()
-    at_head, at_tip = _tree_entries(repo_dir, head_ref, paths), _tree_entries(repo_dir, tip, paths)
-    held = {path for path in paths if at_head.get(path) == at_tip.get(path)}
-    target_line = _run_unforged_git(repo_dir, ["rev-list", "--first-parent", tip, "--"]).stdout.split()
-    taken: set[str] = set()
-    for base in set(comparison.merge_bases) & set(target_line):
-        at_base = _tree_entries(repo_dir, base, paths)
-        taken |= {path for path in paths if path not in held and at_head.get(path) == at_base.get(path)}
-    if not taken:
-        return held
-    head = _run_unforged_git(repo_dir, ["rev-parse", "--verify", f"{head_ref}^{{commit}}"]).stdout.strip()
-    with _scratch_repository(repo_dir) as scratch:
-        # why: a flow that takes back its own merged change also holds an older entry, but it would change the target
-        return held | (taken - _differing_from_automatic_merge(scratch, tip, [tip, head], sorted(taken)))
 
 
 def _renames_between(scratch: str, old: str, new: str) -> list[tuple[str, str]]:
@@ -247,28 +228,74 @@ def _renames_between(scratch: str, old: str, new: str) -> list[tuple[str, str]]:
     return list(zip(fields[1::3], fields[2::3], strict=False))
 
 
-def _names_before_merges(scratch: str, commits: list[str]) -> dict[str, set[str]]:
+def _changing_the_target(scratch: str, tip: str, head: str, merge_bases: list[str], paths: list[str]) -> set[str]:
+    merged = _automatic_merge(scratch, [tip, head])
+    if merged is None:
+        return set(paths)
+    names = {path: {path} for path in paths}
+    # why: a change of a file the target branch renamed lands at the new name, and the old one is absent on both sides
+    for old, new in [*((base, tip) for base in merge_bases), (head, merged[0])]:
+        for before, after in _renames_between(scratch, old, new):
+            if before in names:
+                names[before].add(after)
+    listed = sorted(set().union(*names.values()))
+    differing = _differing_from_automatic_merge(scratch, tip, merged, listed)
+    # why: a new name the head has too is a changed file of its own, which may lie in the touch set
+    at_head = _tree_entries(scratch, head, listed).keys()
+    return {path for path in paths if path in differing or (names[path] & differing) - at_head}
+
+
+def _held_by_target_branch(repo_dir: str, comparison: _Comparison, paths: list[str], head_ref: str) -> set[str]:
+    tip = comparison.own_commits_after
+    # why: a merge base older than another one names what only the target branch changed between the two
+    if not paths or not tip or len(comparison.merge_bases) < 2:
+        return set()
+    target_line = _run_unforged_git(repo_dir, ["rev-list", "--first-parent", tip, "--"]).stdout.split()
+    older = set(comparison.merge_bases) & set(target_line)
+    at_head = _tree_entries(repo_dir, head_ref, paths)
+    at_tip, *at_older = [_tree_entries(repo_dir, ref, paths) for ref in (tip, *older)]
+    held = {path for path, entry in at_head.items() if at_tip.get(path) == entry}
+    taken = {path for path in paths if any(at_head.get(path) == entries.get(path) for entries in (at_tip, *at_older))}
+    if not taken - held:
+        return held
+    head = _run_unforged_git(repo_dir, ["rev-parse", "--verify", f"{head_ref}^{{commit}}"]).stdout.strip()
+    with _scratch_repository(repo_dir) as scratch:
+        # why: a flow that takes back its own merged change also holds an older entry, but it would change the target
+        return taken - _changing_the_target(scratch, tip, head, comparison.merge_bases, sorted(taken - held))
+
+
+def _earlier_names(scratch: str, parents: list[str]) -> dict[str, set[str]]:
     earlier: dict[str, set[str]] = defaultdict(set)
-    for commit in commits:
-        parents = _stored_parents(scratch, commit)
-        if len(parents) != 2:
-            continue
-        steps = [(base, parent) for base in _merge_bases(scratch, *parents) for parent in parents]
-        # why: a file added to a directory that the other side renamed moves only in the automatic merge
-        if merged := _automatic_merge(scratch, parents):
-            steps += [(parent, merged[0]) for parent in parents]
-        for old, new in steps:
-            for before, after in _renames_between(scratch, old, new):
-                earlier[after].add(before)
+    if len(parents) != 2:
+        return earlier
+    steps = [(base, parent) for base in _merge_bases(scratch, *parents) for parent in parents]
+    # why: a file added to a directory that the other side renamed moves only in the automatic merge
+    if merged := _automatic_merge(scratch, parents):
+        steps += [(parent, merged[0]) for parent in parents]
+    for old, new in steps:
+        for before, after in _renames_between(scratch, old, new):
+            earlier[after].add(before)
     return earlier
 
 
-def _all_names_of(path: str, earlier: dict[str, set[str]]) -> set[str]:
-    names, unvisited = {path}, [path]
+def _with_earlier_names(names: set[str], earlier: dict[str, set[str]]) -> set[str]:
+    found, unvisited = set(names), [*names]
     while unvisited:
-        added = earlier.get(unvisited.pop(), set()) - names
-        names |= added
+        added = earlier.get(unvisited.pop(), set()) - found
+        found |= added
         unvisited += added
+    return found
+
+
+def _names_at_commits(
+    path: str, parents: dict[str, list[str]], earlier: dict[str, dict[str, set[str]]]
+) -> dict[str, set[str]]:
+    names: dict[str, set[str]] = defaultdict(lambda: {path})
+    # why: after the merge that brought a rename, the old name can belong to another file
+    for commit, linked in parents.items():
+        before_commit = _with_earlier_names(names[commit], earlier[commit])
+        for parent in linked:
+            names[parent] |= before_commit
     return names
 
 
@@ -278,12 +305,13 @@ def _recorded_resolver_edits(repo_dir: str, changed: list[str], own_commits: lis
     if not edits:
         return set()
     with _scratch_repository(repo_dir) as scratch:
-        earlier = _names_before_merges(scratch, own_commits)
-        names = {edit: _all_names_of(edit, earlier) for edit in edits}
+        parents = {commit: _stored_parents(scratch, commit) for commit in own_commits}
+        earlier = {commit: _earlier_names(scratch, linked) for commit, linked in parents.items()}
+        names = {edit: _names_at_commits(edit, parents, earlier) for edit in edits}
         for commit, paths in recorded.items():
-            if unexplained := sorted(set().union(*names.values()) - paths):
+            if unexplained := sorted(set().union(*(names[edit][commit] for edit in edits)) - paths):
                 changed_names = _paths_changed_by(scratch, commit, unexplained)
-                edits -= {edit for edit in edits if names[edit] & changed_names}
+                edits -= {edit for edit in edits if names[edit][commit] & changed_names}
     return edits
 
 
@@ -293,7 +321,7 @@ def _without_recorded_resolver_edits(
     if not changed or not comparison.own_commits_after:
         return changed
     repo_dir = context.target_worktree
-    own = ["rev-list", head_ref, "--not", comparison.own_commits_after, "--"]
+    own = ["rev-list", "--topo-order", head_ref, "--not", comparison.own_commits_after, "--"]
     own_commits = _run_unforged_git(repo_dir, own).stdout.split()
     edits = _recorded_resolver_edits(repo_dir, changed, own_commits)
     if edits:

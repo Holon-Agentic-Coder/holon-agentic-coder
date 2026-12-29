@@ -459,6 +459,37 @@ def test_a_recorded_edit_stays_left_out_after_the_target_renamed_the_file(repo: 
     assert _named_files(repo) == (True, ())
 
 
+def _the_flow_creates_the_old_name(repo: Path) -> None:
+    _commit(repo, OLD_NAME, "a new file of the flow\n")
+
+
+def _the_flow_edits_what_the_target_creates_at_the_old_name(repo: Path) -> None:
+    _advance_target(repo, **{OLD_NAME: "a new file of main\n"})
+    assert sync_with_target(_sync_request(repo)).status == "merged"
+    _commit(repo, OLD_NAME, "a new file of main\nedited by the flow\n")
+
+
+@pytest.mark.parametrize(
+    "reuse",
+    [_the_flow_creates_the_old_name, _the_flow_edits_what_the_target_creates_at_the_old_name],
+    ids=["created by the flow", "created by the target and edited by the flow"],
+)
+def test_a_new_file_at_the_old_name_of_a_recorded_edit_does_not_stop_the_flow(
+    repo: Path, reuse: Callable[[Path], None]
+) -> None:
+    _advance_target(repo, **CONFLICTING)
+    _start_from_the_old_name(repo)
+    _rename_on_the_target(repo, OLD_NAME, RESOLVED_TEST)
+    _advance_target(repo, **{OWN: "of main again\n"})
+    merge_commit = sync_with_target(_sync_request(repo)).head_after
+    assert RESOLVED_TEST in (_merge_record(str(repo), merge_commit).read() or ())
+
+    reuse(repo)
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN, OLD_NAME]))
+    assert (readiness.ready, readiness.out_of_scope_files) == (True, ())
+
+
 def _forge_an_unmerged_entry(repo: Path, path: str) -> None:
     blobs = [_git(repo, "rev-parse", f"HEAD:{TAKEN}"), _git(repo, "rev-parse", f"HEAD:{OWN}")]
     entries = "".join(f"100644 {blob} {stage}\t{path}\n" for stage, blob in enumerate(blobs, start=2))

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import stat
 from collections.abc import Callable
 from pathlib import Path
@@ -388,6 +389,45 @@ def test_a_ledger_file_the_host_merged_is_recorded_too(
 
     assert result.status == "merged"
     assert _merge_record(str(work), result.head_after).read() == (LEDGER,)
+
+
+def test_a_conflict_in_a_file_the_target_marks_as_not_mergeable_is_recorded(
+    home: Path, tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    lines = [f"line {number}\n" for number in range(20)]
+    base = {**BASE_FILES, ".gitattributes": "src/app.py -merge\n", "src/app.py": "".join(lines)}
+    commits = [
+        FlowCommit("main", {"src/app.py": "".join(["of main\n", *lines[1:]])}, "target"),
+        FlowCommit(FLOW_BRANCH, {"src/app.py": "".join([*lines[:-1], "of the flow\n"])}, "flow"),
+    ]
+    work = flow_history_copy(tmp_path_factory, tmp_path, base, commits).work
+
+    result = sync_with_target(_request(work, resolver=RecordingResolver(resolve=True)))
+
+    assert (result.status, result.conflicted_paths) == ("merged", ("src/app.py",))
+    assert _merge_record(str(work), result.head_after).read() == ("src/app.py",)
+
+
+def test_a_failed_automatic_merge_is_logged_as_such_and_not_as_a_missing_conflict(
+    conflicted: SyncRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "git").write_text(
+        f"""#!/bin/sh
+case "$*" in *--attr-source=*merge-tree*) exit 128;; esac
+exec "{shutil.which("git")}" "$@"
+"""
+    )
+    (shim / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+
+    result = sync_with_target(conflicted)
+
+    assert _merge_record(conflicted.worktree, result.head_after).read() == ("tests/test_app.py",)
+    (logged,) = [record.getMessage() for record in caplog.records if record.name.endswith("host_flow_records")]
+    assert "src/app.py" in logged and result.head_after in logged
+    assert "gave no result" in logged and "shows no conflict" not in logged
 
 
 def test_a_sync_without_a_resolved_merge_leaves_no_record(

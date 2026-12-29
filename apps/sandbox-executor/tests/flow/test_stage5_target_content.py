@@ -354,6 +354,49 @@ def test_a_merged_change_the_flow_takes_back_is_named_although_an_older_target_h
     assert _changed(repo) == ["src/cross.py"]
 
 
+def _rename_on_the_target(repo: Path, old: str, new: str) -> None:
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "mv", old, new)
+    _git(repo, "commit", "-q", "-m", "rename on main")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["taken back", "deleted"])
+def test_a_change_that_lands_at_the_new_name_of_the_target_is_named(repo: Path, deleted: bool) -> None:
+    _change_on_the_target(repo, "src/cross.py", "of main\n")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    _commit(repo, "src/cross.py", "of the flow\n")
+    _merge_flow_and_target_into_each_other(repo)
+    if deleted:
+        _git(repo, "rm", "-q", "--", "src/cross.py")
+        _git(repo, "commit", "-q", "-m", "delete")
+    else:
+        _commit(repo, "src/cross.py", "of main\n")
+    _rename_on_the_target(repo, "src/cross.py", "src/renamed.py")
+
+    assert _changed(repo) == ["src/cross.py"]
+
+
+def test_a_file_only_the_target_changed_and_later_renamed_does_not_stop_the_flow(repo: Path) -> None:
+    _merge_flow_and_target_into_each_other(repo)
+    _rename_on_the_target(repo, "src/side.py", "src/renamed.py")
+
+    assert _changed(repo) == []
+
+
+def test_an_edit_at_the_new_name_does_not_bring_back_the_old_name(repo: Path) -> None:
+    lines = [f"line {number}\n" for number in range(20)]
+    _change_on_the_target(repo, "src/before.py", "".join(lines))
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    _commit(repo, OWN, "own, once more\n")
+    _rename_on_the_target(repo, "src/before.py", "src/renamed.py")
+    _merge_flow_and_target_into_each_other(repo)
+    _commit(repo, "src/renamed.py", "".join([*lines, "of the flow\n"]))
+
+    assert _changed(repo) == ["src/renamed.py"]
+
+
 def test_the_target_branch_of_the_intent_is_the_one_compared(repo: Path) -> None:
     _git(repo, "checkout", "-q", "-b", "release", "main")
     _commit(repo, TAKEN, "released\n")

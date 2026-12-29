@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -187,6 +188,19 @@ def test_the_text_prints_one_line_per_model_directly_below_its_stage_line(
         block = _stage_block(text, stage)
         assert block[1 : 1 + len(entries)] == [_model_line(model, entry) for model, entry in entries.items()]
         assert block[1 + len(entries)].startswith("  buckets: ")
+
+
+def test_the_schema_document_shows_the_figures_and_lines_that_flow_timing_gives(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document = (Path(__file__).resolve().parents[3] / "docs" / "observability_schema.md").read_text(encoding="utf-8")
+    json_examples = re.findall(r"```json\n(.*?)\n```", document, flags=re.DOTALL)
+    (shown,) = [json.loads(example)["stages"]["execute"] for example in json_examples if "tokens_by_model" in example]
+    given = summarise_flow_observability(PER_MODEL_ROWS)["stages"]["execute"]
+    assert shown == {key: given[key] for key in shown}
+    assert list(shown["tokens_by_model"]) == list(given["tokens_by_model"])
+    text = _flow_timing_output(capsys, *_flow_timing_arguments(tmp_path, PER_MODEL_ROWS, None))
+    assert "\n".join(_stage_block(text, "execute")[:3]) in document
 
 
 SUM_OF_THE_MEASURED_TURNS = ("7331", "8340", "9173")

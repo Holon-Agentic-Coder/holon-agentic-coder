@@ -83,10 +83,18 @@ def test_text_output_prints_stage_breakdown_largest_bucket_not_measured_and_cycl
     log_path = _write_log(tmp_path)
     output = _timing_output(capsys, "--log", log_path)
     assert "stage plan: turns 1, wall 4.0s, tokens in 120 out 40, largest bucket model_wait" in output
+    assert (
+        "  model claude-sonnet-4-6: turns 1, tokens_in 120, tokens_out 40, "
+        "tokens_cached_read not_measured, tokens_cache_write not_measured\n  buckets: "
+    ) in output
     assert "model_wait 3.0s (75.0%)" in output
     assert (
         "stage execute: turns 1, wall 6.0s, tokens in not_measured out not_measured, largest bucket test_run" in output
     )
+    assert (
+        "  model gpt-5: turns 1, tokens_in not_measured, tokens_out not_measured, "
+        "tokens_cached_read not_measured, tokens_cache_write not_measured\n  buckets: "
+    ) in output
     assert "model_wait not_measured" in output
     assert "test_run 3.0s (50.0%)" in output
     assert "cycles: count 1, median 10.0s, time to first green 10.0s" in output

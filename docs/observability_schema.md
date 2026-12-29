@@ -151,6 +151,68 @@ Backward compatibility:
   `outside_agent_seconds`, `largest_overhead_bucket`, and `buckets` (mapping each of the five buckets to `seconds` and
   `percent`). Text output appends a matching `  outside_agent: ...` line under that stage.
 
+### Token Types per Stage and Model
+
+Each stage entry of `holon flow-timing --json` holds the key `tokens_by_model`. It maps each model that the turn rows of
+the stage name, in order of first appearance, to `turns` and to one figure per token type: `tokens_in`, `tokens_out`,
+`tokens_cached_read` and `tokens_cache_write`. The example shows these keys of one stage entry:
+
+```json
+{
+  "stages": {
+    "execute": {
+      "turns": 3,
+      "tokens_in": 5213,
+      "tokens_out": 1031,
+      "tokens_by_model": {
+        "claude-opus-5-5": {
+          "turns": 2,
+          "tokens_in": 210,
+          "tokens_out": 430,
+          "tokens_cached_read": 6308,
+          "tokens_cache_write": 81028
+        },
+        "gpt-5-codex": {
+          "turns": 1,
+          "tokens_in": 5003,
+          "tokens_out": 601,
+          "tokens_cached_read": 70001,
+          "tokens_cache_write": 811
+        }
+      }
+    }
+  }
+}
+```
+
+Text output prints one line per model directly below the stage line and above the `  buckets: ...` line:
+
+```text
+stage execute: turns 3, wall 3.0s, tokens in 5213 out 1031, largest bucket not_measured
+  model claude-opus-5-5: turns 2, tokens_in 210, tokens_out 430, tokens_cached_read 6308, tokens_cache_write 81028
+  model gpt-5-codex: turns 1, tokens_in 5003, tokens_out 601, tokens_cached_read 70001, tokens_cache_write 811
+```
+
+How the figures are made:
+
+- **Completeness rule.** A figure is the sum over the turns of its group only when every turn of the group has a whole
+  number for that token type. When one turn has no count, the figure is `"not_measured"`; the sum of the other turns is
+  never shown. A reported `0` is a count and stays `0`.
+- **Stage totals.** `stages.<stage>.tokens_in` and `stages.<stage>.tokens_out` follow the same rule over all turns of
+  the stage. There is no stage total for the two cache types.
+- **No figure adds two token types.** Each count is recorded as the runner reports it. Some runners count cached input
+  inside the input count and others report it apart, so the four figures are shown side by side and never added up.
+- **Turns that name no model.** Rows whose `model` is missing, empty or `"not_measured"` form one group under the key
+  `not_measured`. It shows `turns`, and its four figures are all `"not_measured"`, because the turns may come from
+  different models.
+- **One model per turn.** A turn reports one usage. Its counts go to the model that its row names, also when the runner
+  used a helper model inside the turn.
+- **Stage without a turn.** A stage that has overhead rows and no turn row has `"tokens_by_model": {}` and prints no
+  model line.
+- **Old logs.** A row written before `tokens_cached_read` and `tokens_cache_write` existed stays readable: a missing
+  count is read as `"not_measured"`. Old rows, new rows and logs that mix both are summarised with and without
+  `--overhead-log`. The schema version stays `1`; the two row fields and the key `tokens_by_model` are additive.
+
 ## Ecosystem-Audit Consumption
 
 The ecosystem audit can evaluate the agent-loop efficiency aspect with zero LLM tokens either by reading
@@ -159,6 +221,8 @@ by invoking `holon flow-timing --json`:
 
 - **In-agent execution** is read from `stages.<stage>.buckets` (`model_wait`, `read`, `search`, `edit`, `shell`,
   `test_run`, `idle`) and `cycles` (`cycle_count`, `median_cycle_seconds`, `time_to_first_green_seconds`).
+- **Token types** are read per stage and model from `stages.<stage>.tokens_by_model` (`turns`, `tokens_in`,
+  `tokens_out`, `tokens_cached_read`, `tokens_cache_write`).
 - **Outside-agent overhead** is read from `stages.<stage>.outside_agent` (`outside_agent_seconds`,
   `largest_overhead_bucket`, and the five buckets `container_start`, `git_sync_push`, `ci_wait`, `quota_wait`,
   `slot_wait`).

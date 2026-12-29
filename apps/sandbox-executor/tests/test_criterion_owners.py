@@ -8,6 +8,7 @@ import pytest
 from sandbox_executor import criterion_owners
 from sandbox_executor.criterion_owners import (
     DELIVERS_KEY,
+    description_without_recorded_owners,
     exclusive_owned_criteria,
     intent_acceptance_criteria,
     numbered_criteria_section,
@@ -201,6 +202,19 @@ def test_one_damaged_owner_list_switches_off_the_owners_of_the_whole_row(damaged
     parts = [*_parts([AS_JSON]), {**_item(slug="damaged"), DELIVERS_KEY: damaged}]
 
     assert [exclusive_owned_criteria(parts, position) for position in range(2)] == [(), ()]
+
+
+def test_a_text_about_a_part_with_recorded_owners_shows_its_description_without_the_owner_line() -> None:
+    recorded, _warnings = _resolved("with its tests", "- Delivers: 1, 3", "- Touches `parser.py`")
+
+    assert description_without_recorded_owners(recorded) == "Add the parser\nwith its tests\n- Touches `parser.py`"
+
+
+@pytest.mark.parametrize("owners", [{}, {DELIVERS_KEY: PRINTS}], ids=["no-owner-list", "damaged-owner-list"])
+def test_a_description_without_a_recorded_owner_list_is_shown_as_written(owners: dict[str, Any]) -> None:
+    written = _item("- Delivers: the report", "- Touches `parser.py`")
+
+    assert description_without_recorded_owners({**written, **owners}) == written["description"]
 
 
 def test_the_module_imports_nothing_from_the_flow_package() -> None:

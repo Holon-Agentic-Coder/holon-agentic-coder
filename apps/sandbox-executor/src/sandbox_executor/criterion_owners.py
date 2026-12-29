@@ -112,6 +112,18 @@ def resolve_sub_intent_delivers(
     return resolved_items, warnings
 
 
+# why: the line may name a text that a second part names too, so a text about the part shows the owners another way
+def description_without_recorded_owners(part: Mapping[str, Any]) -> str:
+    description = str(part.get("description") or "")
+    if not isinstance(part.get(DELIVERS_KEY), list):
+        return description
+    first_line, *detail_lines = description.split("\n")
+    kept = [
+        line for block in _detail_blocks(detail_lines) if _entries_of_delivers_bullet(block) is None for line in block
+    ]
+    return "\n".join([first_line, *kept])
+
+
 def _is_damaged(part: Mapping[str, Any]) -> bool:
     if DELIVERS_KEY not in part:
         return False

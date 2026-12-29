@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.criterion_owners import description_without_recorded_owners, exclusive_owned_criteria
 from sandbox_executor.decomposition_rule import DecompositionDecision, InvalidPlanDecisionError
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.plan_paths import bare_branch, is_row_of_plan
@@ -19,6 +20,7 @@ class SplitPart:
     description: str
     earlier: tuple[tuple[str, str], ...]
     later: tuple[tuple[str, str], ...]
+    owned_criteria: tuple[str, ...] = ()
 
 
 def _recorded_parts(repo_dir: str, plan_branch: str) -> list[dict[str, Any]]:
@@ -48,6 +50,7 @@ def split_part_of(repo_dir: str, intent: Mapping[str, Any] | None) -> SplitPart 
     position = _position_of(intent, parts)
     if position is None:
         return None
-    named = tuple((str(part["slug"]), str(part["description"])) for part in parts)
+    named = tuple((str(part["slug"]), description_without_recorded_owners(part)) for part in parts)
     slug, description = named[position]
-    return SplitPart(plan_branch, slug, description, named[:position], named[position + 1 :])
+    owned = exclusive_owned_criteria(parts, position)
+    return SplitPart(plan_branch, slug, description, named[:position], named[position + 1 :], owned)

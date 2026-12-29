@@ -232,6 +232,11 @@ RUN_CLOSED = agy_step_event(1, "run_command", "input", {})
 MEASURED = agy_step_event(1, "run_command", "input", {"command": TARGETED})
 NAMELESS_CLOSED = agy_step_event(1, None, "input", {})
 NAMELESS_UNREAD = agy_step_event(1, None, "input", {"script": "x"})
+WRITE_CLOSED = agy_step_event(1, "write_to_file", "input", {})
+WROTE_A, WROTE_B = (
+    agy_step_event(1, "write_to_file", "input", {"TargetFile": path, "content": "x = 1\n"})
+    for path in ("src/a.py", "src/b.py")
+)
 
 
 @pytest.mark.parametrize(
@@ -245,6 +250,8 @@ NAMELESS_UNREAD = agy_step_event(1, None, "input", {"script": "x"})
         ((NAMELESS_UNREAD, NAMELESS_CLOSED, VIEWED), ["", "view_file"]),
         ((UNREAD, VIEWED, MEASURED), ["run_command", "view_file", "run_command"]),
         ((UNREAD, VIEWED, RUN_CLOSED), ["run_command", "view_file"]),
+        ((VIEW_CLOSED, MEASURED, NAMELESS_UNREAD), ["view_file", "run_command", ""]),
+        ((WRITE_CLOSED, UNREAD, WROTE_A, MEASURED), ["run_command", "write_to_file", "run_command"]),
     ],
 )
 def test_an_update_of_another_tool_never_hides_a_call_without_a_command(
@@ -260,10 +267,10 @@ def test_an_update_of_another_tool_never_hides_a_call_without_a_command(
     [
         ((MEASURED, VIEWED, RUN_CLOSED), [("run_command", TARGETED), ("view_file", "")]),
         ((MEASURED, VIEW_CLOSED, RUN_CLOSED), [("run_command", TARGETED), ("view_file", "")]),
-        ((MEASURED, VIEWED, MEASURED), [("run_command", TARGETED), ("view_file", "")]),
+        ((MEASURED, VIEWED, MEASURED), [("view_file", ""), ("run_command", TARGETED)]),
         ((VIEWED, MEASURED), [("view_file", ""), ("run_command", TARGETED)]),
         ((RUN_CLOSED, MEASURED), [("run_command", TARGETED)]),
-        ((RUN_CLOSED, VIEWED, MEASURED), [("run_command", TARGETED), ("view_file", "")]),
+        ((RUN_CLOSED, VIEWED, MEASURED), [("view_file", ""), ("run_command", TARGETED)]),
         ((UNREAD, MEASURED), [("run_command", TARGETED)]),
         ((NAMELESS_CLOSED, MEASURED), [("run_command", TARGETED)]),
     ],
@@ -275,13 +282,13 @@ def test_a_measured_step_stays_measured_through_its_later_updates(
     assert scoped_refusal(*updates) is None
 
 
-def test_a_file_written_before_another_tool_stays_recorded_beside_a_later_one() -> None:
-    first, second = (
-        agy_step_event(1, "write_to_file", "input", {"TargetFile": path, "content": "x = 1\n"})
-        for path in ("src/a.py", "src/b.py")
-    )
-    calls = recorded_calls(first, MEASURED, second)
-    assert [(call["tool"], call["files"]) for call in calls] == [
+@pytest.mark.parametrize(
+    "updates", [(WROTE_A, MEASURED, WROTE_B), (RUN_CLOSED, WROTE_A, MEASURED, WROTE_B)], ids=["adjacent", "filled"]
+)
+def test_a_file_written_before_another_tool_stays_recorded_beside_a_later_one(
+    updates: tuple[dict[str, Any], ...],
+) -> None:
+    assert [(call["tool"], call["files"]) for call in recorded_calls(*updates)] == [
         ("write_to_file", ["src/a.py"]),
         ("run_command", []),
         ("write_to_file", ["src/b.py"]),

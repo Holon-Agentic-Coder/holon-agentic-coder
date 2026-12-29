@@ -152,7 +152,7 @@ def _assert_halted_as_not_measured(ready: _ReadyChild, gate: child_parent_sync._
         "pyproject.toml",
         "plans/I-1-parent/P-3-agent-model.md",
     ],
-    ids=["source", "test-data", "readme", "docs-page", "conftest", "pyproject", "plan"],
+    ids=["source", "test-data", "readme", "docs-page", "conftest", "pyproject", "plan-of-another-plan"],
 )
 def test_a_selection_without_a_test_halts_the_child_and_names_the_changed_file(ready, path):
     _change_the_child(ready, {path: "changed\n", "NOTES.md": "notes\n"})

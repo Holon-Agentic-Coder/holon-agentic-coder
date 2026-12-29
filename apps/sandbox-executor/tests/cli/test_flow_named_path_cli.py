@@ -28,8 +28,11 @@ __all__ = ["flow", "person", "review"]
 
 WORKFLOW = ".github/workflows/release.yml"
 SCRIPT = "scripts/measure.sh"
+ROOT_FILE = "greetings.toml"
 TURNS = ".holon/observability/turns.jsonl"
+SETTINGS = ".holon/settings.json"
 UNCHANGED_FILES = (
+    ROOT_FILE,
     WORKFLOW,
     SCRIPT,
     "src/jobs/__init__.py",
@@ -159,13 +162,23 @@ def assert_open_in_stage_4_and_at_the_gate(
     [
         Judged(f"A push to main starts `{WORKFLOW}` and prints the greeting", (WORKFLOW,)),
         Judged(f"The greeting has the format that `{SCRIPT}` reads", (SCRIPT,)),
-        Judged("Running `measure.sh` shows the greeting", ("measure.sh",), run_only=("measure.sh",)),
+        Judged(f"The greeting is the one `{ROOT_FILE}` holds", (ROOT_FILE,)),
+        Judged(f"Running `{SCRIPT}` shows the greeting", (SCRIPT,), run_only=(SCRIPT,)),
         Judged("The greeting is the one `jobs/nightly.py` expects", ("jobs/nightly.py",)),
         Judged("The greeting is printed when `jobs.nightly` calls the handler", ("jobs.nightly",)),
         Judged("The greeting is the same for every `config/*.json` file", ("config/*.json",)),
         Judged("The greeting is the one every *_test.py file **must** expect", ("*_test.py",)),
     ],
-    ids=["trigger", "read-file", "run-only-short-path", "short-path", "dotted-module", "pattern", "unquoted-pattern"],
+    ids=[
+        "trigger",
+        "read-file",
+        "root-file",
+        "run-only-script",
+        "short-path",
+        "dotted-module",
+        "pattern",
+        "unquoted-pattern",
+    ],
 )
 def test_a_listed_name_of_a_tracked_file_leaves_the_criterion_met(
     named: NamedPathReview, monkeypatch: pytest.MonkeyPatch, judged: Judged
@@ -178,10 +191,10 @@ def test_a_listed_name_of_a_tracked_file_leaves_the_criterion_met(
 
 
 @pytest.mark.parametrize("run_only", [(), (TURNS,)], ids=["named", "named-and-run-only"])
-def test_a_file_the_repository_ignores_leaves_the_criterion_met(
+def test_a_listed_file_the_repository_ignores_leaves_the_criterion_met(
     named: NamedPathReview, monkeypatch: pytest.MonkeyPatch, run_only: tuple[str, ...]
 ) -> None:
-    judged = Judged(f"Each turn of the greeting adds a row to `{TURNS}`", run_only=run_only)
+    judged = Judged(f"Each turn of the greeting adds a row to `{TURNS}`", (TURNS,), run_only=run_only)
     named.ask(judged)
 
     exit_code = named.person.run()
@@ -196,8 +209,24 @@ def test_a_file_the_repository_ignores_leaves_the_criterion_met(
         (Judged("The greeting is sent to `10.0.0.0/8` alone", ("10.0.0.0/8",)), "10.0.0.0/8"),
         (Judged(f"`{SCRIPT}` prints the greeting"), SCRIPT),
         (Judged("The new `src/parser.py` reads the greeting", ("src/parser.py",)), "src/parser.py"),
+        (
+            Judged("Running `measure.sh` shows the greeting", ("measure.sh",), run_only=("measure.sh",)),
+            "measure.sh",
+        ),
+        (Judged(f"Each turn of the greeting adds a row to `{TURNS}`"), TURNS),
+        (Judged(f"A new file {SETTINGS} is added"), SETTINGS),
+        (Judged("A new script `nightly.py` in the root folder prints the greeting", ("nightly.py",)), "nightly.py"),
     ],
-    ids=["installer-script", "address-range", "file-to-change-not-listed", "file-to-add-missing-at-the-head"],
+    ids=[
+        "installer-script",
+        "address-range",
+        "file-to-change-not-listed",
+        "file-to-add-missing-at-the-head",
+        "run-only-bare-name-of-a-file-in-a-folder",
+        "ignored-file-not-listed",
+        "ignored-file-to-add-not-listed",
+        "root-file-to-add-with-the-name-of-a-file-in-a-folder",
+    ],
 )
 def test_a_name_nothing_settles_is_left_open_for_a_person_on_every_run(
     named: NamedPathReview, monkeypatch: pytest.MonkeyPatch, judged: Judged, name: str

@@ -12,7 +12,12 @@ from typing import Any
 
 from sandbox_executor.budgets import StageTimer, load_budgets
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
-from sandbox_executor.entrypoint.failed_test_names import failed_tests_of
+from sandbox_executor.entrypoint.failed_test_names import (
+    checkout_identity,
+    failed_tests_of,
+    record_measurement,
+    run_failing_ids,
+)
 from sandbox_executor.entrypoint.suite_budget import (
     PEAK_MEMORY_BUDGET_FRACTION,
     SUITE_DURATION_BUDGET_FRACTION,
@@ -26,7 +31,6 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     ShortSummaryRunner,
     pre_existing_untouched,
-    run_failing_ids,
 )
 from sandbox_executor.entrypoint.test_failure_loop import (
     FixRequest,
@@ -49,7 +53,7 @@ from sandbox_executor.entrypoint.test_measurement import (
 )
 from sandbox_executor.entrypoint.test_run_entries import mode_and_seconds, printed_test_runs, run_entry
 from sandbox_executor.env_resolve import env_value
-from sandbox_executor.last_test_run import bounded_failed_tests
+from sandbox_executor.last_test_run import KIND_STAGE_3, bounded_failed_tests, suite_run_kind
 from sandbox_executor.model_tiers import start_tier, tier_ladder
 
 TEST_SOURCE_STAGE_3 = "stage_3"
@@ -73,6 +77,8 @@ def measurement_fields(measurement: TestMeasurement) -> dict[str, Any]:
         fields["test_run_error"] = measurement.run_error
     if measurement.seconds is not None:
         fields["test_seconds"] = round(measurement.seconds, 3)
+    if measurement.failed_names is not None:
+        fields["test_failed_names"] = measurement.failed_names.record()
     return fields
 
 
@@ -158,6 +164,7 @@ def default_failure_loop(
     return TestFailureLoop(ports)
 
 
+@suite_run_kind(KIND_STAGE_3)
 def run_impacted_precheck(
     workspace: str,
     touched_paths: Sequence[str],
@@ -173,6 +180,7 @@ def run_impacted_precheck(
         return None
     limit = timeout if timeout is not None else configured_timeout()
     timed = TimedRun(session)
+    checkout = checkout_identity(workspace)
     try:
         result = timed(list(selection.command), workspace, limit)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -184,7 +192,9 @@ def run_impacted_precheck(
         if precheck_runs is not None:
             precheck_runs.append(run_entry("impacted_precheck", TEST_MODE_TARGETED, timed.seconds))
         return None
-    measurement = replace(measure_from_result(result), mode=TEST_MODE_TARGETED, seconds=timed.seconds)
+    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    measured = replace(measure_from_result(result), mode=TEST_MODE_TARGETED, seconds=timed.seconds)
+    measurement = record_measurement(checkout, measured, output, selection.files)
     print(f"Impacted-test pre-check: {mode_and_seconds(measurement)}; exit code {measurement.exit_code}")
     return measurement
 
@@ -274,6 +284,7 @@ def failed_names_fields(
     return {"test_failed_names": (bounded_failed_tests(loop_ids) if loop_ids or ended_on_a_rerun else failed).record()}
 
 
+@suite_run_kind(KIND_STAGE_3)
 def measure_executor_tests(
     workspace: str,
     repo: Any,

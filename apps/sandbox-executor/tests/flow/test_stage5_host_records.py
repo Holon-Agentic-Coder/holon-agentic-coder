@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sandbox_executor.flow import PipelineEngine, stage5, target_sync_merge
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.stages.flow_start_record import _new_start_key
+from sandbox_executor.flow.host_flow_records import _split_record
+from sandbox_executor.flow.stages.flow_start_record import _new_start_key, _write_flow_start_record
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import CodeResolution, SyncBoundary, SyncRequest, SyncResult
@@ -26,15 +28,13 @@ from tests.flow.test_stage5_target_content import (
     _context,
     _fail_reads_matching,
     _git,
-    _publish_a_part,
-    _record_a_flow_start,
-    _record_a_split,
 )
 from tests.flow.test_stage5_target_content import repo as repo
 from tests.flow.test_target_sync_resume import _interrupted_merge
 
 HIDDEN = "src/hidden.py"
 RESOLVED_TEST = "tests/test_app.py"
+CONFLICTING = {OWN: "of main\n", RESOLVED_TEST: "of main\n"}
 OF_A_PART = "src/of_a_part.py"
 PLAN_FILE = "plans/I-1-demo/P-2-ANA-G4N.md"
 NOTES = "executions/E-3-ANA-G4N.md"
@@ -43,17 +43,13 @@ PENDING_ROWS = "holon-knowledge/ledger/pending/plans/I-1-demo.jsonl"
 REFUSED = "fatal: Authentication failed"
 
 
-def _head(repo: Path, revision: str = "HEAD") -> str:
-    return _git(repo, "rev-parse", revision)
-
-
 def _assert_parents(repo: Path, *expected: str) -> None:
     stored = _git(repo, "--no-replace-objects", "cat-file", "commit", "HEAD").split("\n\n")[0]
     assert tuple(line[7:] for line in stored.splitlines() if line.startswith("parent ")) == expected
 
 
 def _move_head_to(repo: Path, tree_of: str, *parents: str) -> None:
-    commits = [_head(repo, parent) for parent in parents]
+    commits = [_git(repo, "rev-parse", parent) for parent in parents]
     linked = [argument for commit in commits for argument in ("-p", commit)]
     head = _git(repo, "commit-tree", f"{tree_of}^{{tree}}", *linked, "-m", "another shape")
     _git(repo, "reset", "-q", "--hard", head)
@@ -61,7 +57,7 @@ def _move_head_to(repo: Path, tree_of: str, *parents: str) -> None:
 
 
 def _one_more_commit(repo: Path) -> None:
-    before = _head(repo)
+    before = _git(repo, "rev-parse", "HEAD")
     _commit(repo, OWN, "own, once more\n")
     _assert_parents(repo, before)
 
@@ -75,13 +71,13 @@ def _advance_target(repo: Path, **files: str) -> None:
 
 
 def _plain_commit(repo: Path) -> None:
-    before = _head(repo)
+    before = _git(repo, "rev-parse", "HEAD")
     _commit(repo, HIDDEN, "hidden\n")
     _assert_parents(repo, before)
 
 
 def _merge_of_an_earlier_flow_commit(repo: Path) -> None:
-    earlier = _head(repo)
+    earlier = _git(repo, "rev-parse", "HEAD")
     _plain_commit(repo)
     _move_head_to(repo, "HEAD", earlier, "HEAD")
 
@@ -103,12 +99,12 @@ def _older_target_as_first_parent(repo: Path) -> None:
 
 def _merge_of_the_target_adding_the_file(repo: Path) -> None:
     _advance_target(repo)
-    before = _head(repo)
+    before = _git(repo, "rev-parse", "HEAD")
     _git(repo, "merge", "-q", "--no-ff", "--no-commit", "main")
     (repo / HIDDEN).write_text("hidden\n")
     _git(repo, "add", "--", HIDDEN)
     _git(repo, "commit", "-q", "-m", "merge main")
-    _assert_parents(repo, before, _head(repo, "main"))
+    _assert_parents(repo, before, _git(repo, "rev-parse", "main"))
 
 
 def _one_commit_on_the_target(repo: Path) -> None:
@@ -131,14 +127,16 @@ def _behind_a_graft(repo: Path) -> None:
     _advance_target(repo)
     _plain_commit(repo)
     (repo / ".git" / "info").mkdir(exist_ok=True)
-    (repo / ".git" / "info" / "grafts").write_text(f"{_head(repo, 'main')} {_head(repo)}\n")
-    assert _git(repo, "merge-base", "HEAD", "main") == _head(repo)
+    (repo / ".git" / "info" / "grafts").write_text(
+        f"{_git(repo, 'rev-parse', 'main')} {_git(repo, 'rev-parse', 'HEAD')}\n"
+    )
+    assert _git(repo, "merge-base", "HEAD", "main") == _git(repo, "rev-parse", "HEAD")
 
 
 def _behind_a_replace_reference(repo: Path) -> None:
     _plain_commit(repo)
     same_tree = _git(repo, "commit-tree", "HEAD^{tree}", "-p", "main~1", "-m", "the tree of the head")
-    _git(repo, "replace", _head(repo, "main"), same_tree)
+    _git(repo, "replace", _git(repo, "rev-parse", "main"), same_tree)
     assert not _git(repo, "diff", "--name-only", _git(repo, "merge-base", "HEAD", "main"), "HEAD")
 
 
@@ -200,7 +198,7 @@ def test_a_head_without_a_common_commit_stops_with_the_reason(repo: Path, split:
     _move_head_to(repo, "HEAD")
     _move_the_plan_to_the_head(repo)
     if split:
-        _record_a_split(repo)
+        _split_record(str(repo), PLAN_BRANCH).write([PART])
 
     readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
 
@@ -220,7 +218,7 @@ def _publish_code_on_the_plan(repo: Path, path: str = HIDDEN) -> None:
 def test_code_on_the_published_plan_branch_of_an_unsplit_flow_is_named(repo: Path, second_branch: bool) -> None:
     _publish_code_on_the_plan(repo)
     if second_branch:
-        _publish_a_part(repo)
+        _git(repo, "push", "-q", "origin", f"main:refs/heads/{PART}")
 
     assert _named_files(repo) == (False, (HIDDEN,))
 
@@ -259,13 +257,9 @@ def _sync_request(repo: Path) -> SyncRequest:
     )
 
 
-def _synced(repo: Path) -> SyncResult:
-    return sync_with_target(_sync_request(repo))
-
-
-def _adopted(repo: Path) -> SyncResult:
-    _interrupted_merge(repo, "origin/main")
-    adoption = adopt_merge_in_progress(_sync_request(repo))
+def _adopted(request: SyncRequest) -> SyncResult:
+    _interrupted_merge(Path(request.worktree), "origin/main")
+    adoption = adopt_merge_in_progress(request)
     assert adoption is not None and adoption.result is not None
     return adoption.result
 
@@ -274,46 +268,46 @@ def _push_refused(*_args: object, **_kwargs: object) -> None:
     raise TimeoutError("push rejected: timed out")
 
 
-def _move_target_into_a_conflict(repo: Path) -> None:
-    _advance_target(repo, **{OWN: "of main\n", RESOLVED_TEST: "of main\n"})
-
-
 def _merge_record_file(repo: Path, commit: str) -> Path:
     return repo.parent / "home" / ".holon" / "flow-trust" / "flow-merges" / f"{commit}.json"
 
 
 @pytest.mark.parametrize("split", [False, True], ids=["one flow", "split"])
 @pytest.mark.parametrize("push_fails", [False, True], ids=["pushed", "push failed"])
-@pytest.mark.parametrize("sync", [_synced, _adopted], ids=["synced", "adopted"])
+@pytest.mark.parametrize("sync", [sync_with_target, _adopted], ids=["synced", "adopted"])
 def test_a_file_only_a_recorded_merge_of_the_target_edited_is_not_named(
-    repo: Path, sync: Callable[[Path], SyncResult], push_fails: bool, split: bool, monkeypatch: pytest.MonkeyPatch
+    repo: Path,
+    sync: Callable[[SyncRequest], SyncResult],
+    push_fails: bool,
+    split: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     if split:
-        _record_a_split(repo)
+        _split_record(str(repo), PLAN_BRANCH).write([PART])
     if push_fails:
         monkeypatch.setattr(target_sync_merge, "push_commit", _push_refused)
-    _move_target_into_a_conflict(repo)
-    before = _head(repo)
+    _advance_target(repo, **CONFLICTING)
+    before = _git(repo, "rev-parse", "HEAD")
 
-    result = sync(repo)
+    result = sync(_sync_request(repo))
 
     assert result.status == ("blocked" if push_fails else "merged")
-    _assert_parents(repo, before, _head(repo, "main"))
+    _assert_parents(repo, before, _git(repo, "rev-parse", "main"))
     assert _named_files(repo) == (True, ())
 
 
 def _without_the_record(repo: Path) -> None:
-    result = _synced(repo)
+    result = sync_with_target(_sync_request(repo))
     _merge_record_file(repo, result.head_after).unlink()
 
 
 def _after_a_flow_commit_changed_the_file(repo: Path) -> None:
     _commit(repo, RESOLVED_TEST, "of the flow\n")
-    _synced(repo)
+    sync_with_target(_sync_request(repo))
 
 
 def _then_the_file_changed_again(repo: Path) -> None:
-    _synced(repo)
+    sync_with_target(_sync_request(repo))
     _commit(repo, RESOLVED_TEST, "changed again\n")
 
 
@@ -323,22 +317,38 @@ def _then_changed_and_taken_back(repo: Path) -> None:
 
 
 def _then_changed_by_a_merge_without_a_record(repo: Path) -> None:
-    _synced(repo)
-    recorded = _head(repo)
+    sync_with_target(_sync_request(repo))
+    recorded = _git(repo, "rev-parse", "HEAD")
     _then_the_file_changed_again(repo)
-    changed = _head(repo)
+    changed = _git(repo, "rev-parse", "HEAD")
     _git(repo, "reset", "-q", "--hard", recorded)
     _one_more_commit(repo)
     _move_head_to(repo, changed, "HEAD", recorded)
 
 
 def _then_a_merge_dropped_it_again(repo: Path) -> None:
-    _synced(repo)
+    sync_with_target(_sync_request(repo))
     _git(repo, "rm", "-q", "--", RESOLVED_TEST)
     _git(repo, "commit", "-q", "-m", "dropped")
-    dropped = _head(repo)
+    dropped = _git(repo, "rev-parse", "HEAD")
     _git(repo, "reset", "-q", "--hard", "HEAD~1")
     _move_head_to(repo, dropped, "HEAD", "main~1")
+
+
+def _after_a_merge_took_nothing_of_the_target(repo: Path) -> None:
+    _git(repo, "merge", "-q", "-s", "ours", "-m", "merge main, keep the flow", "main")
+    _advance_target(repo, **{OWN: "of main again\n", RESOLVED_TEST: "of main again\n"})
+    sync_with_target(_sync_request(repo))
+
+
+def _then_a_merge_driver_kept_it(repo: Path) -> None:
+    sync_with_target(_sync_request(repo))
+    _advance_target(repo, **{RESOLVED_TEST: "of main again\n"})
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "attributes").write_text(f"{RESOLVED_TEST} merge=keep\n")
+    _git(repo, "config", "merge.keep.driver", "true")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    assert (repo / RESOLVED_TEST).read_text() == "resolved\n"
 
 
 NAMED_EDITS = {
@@ -348,21 +358,46 @@ NAMED_EDITS = {
     "a later commit changed it and another took that back": _then_changed_and_taken_back,
     "a later merge without a record changed it": _then_changed_by_a_merge_without_a_record,
     "a later merge took the older version of the target": _then_a_merge_dropped_it_again,
+    "an earlier merge took nothing of the target": _after_a_merge_took_nothing_of_the_target,
+    "a merge driver of the repository kept it in a later merge": _then_a_merge_driver_kept_it,
 }
 
 
 @pytest.mark.parametrize("edit", NAMED_EDITS.values(), ids=NAMED_EDITS.keys())
 def test_an_edit_that_is_not_only_of_a_recorded_merge_is_named(repo: Path, edit: Callable[[Path], None]) -> None:
-    _move_target_into_a_conflict(repo)
+    _advance_target(repo, **CONFLICTING)
 
     edit(repo)
 
     assert _named_files(repo) == (False, (RESOLVED_TEST,))
 
 
+def _resolver_of_the_first_line(worktree: str, code_paths: list[str], probe: TargetProbe) -> CodeResolution:
+    of_the_target = (Path(worktree) / RESOLVED_TEST).read_text()
+    resolution = _resolver(worktree, code_paths, probe)
+    (Path(worktree) / RESOLVED_TEST).write_text(of_the_target.replace("line 0\n", "resolved\n"))
+    _git(Path(worktree), "add", "--", RESOLVED_TEST)
+    return resolution
+
+
+def test_a_recorded_edit_stays_left_out_after_a_clean_merge_of_the_same_file(repo: Path) -> None:
+    lines = [f"line {number}\n" for number in range(20)]
+    _advance_target(repo, **{OWN: "of main\n", RESOLVED_TEST: "".join(lines)})
+    resolved = sync_with_target(replace(_sync_request(repo), code_resolver=_resolver_of_the_first_line))
+    _advance_target(repo, **{RESOLVED_TEST: "".join([*lines[:-1], "later\n"])})
+
+    clean = sync_with_target(_sync_request(repo))
+
+    assert (resolved.status, clean.status) == ("merged", "merged")
+    assert _merge_record_file(repo, resolved.head_after).exists()
+    assert not _merge_record_file(repo, clean.head_after).exists()
+    assert (repo / RESOLVED_TEST).read_text() == "".join(["resolved\n", *lines[1:-1], "later\n"])
+    assert _named_files(repo) == (True, ())
+
+
 def test_the_left_out_files_are_logged(repo: Path) -> None:
-    _move_target_into_a_conflict(repo)
-    _synced(repo)
+    _advance_target(repo, **CONFLICTING)
+    sync_with_target(_sync_request(repo))
     context, lines = _context(repo, scope=[OWN]), []
     context.log = lines.append
 
@@ -371,19 +406,20 @@ def test_the_left_out_files_are_logged(repo: Path) -> None:
     assert "the host recorded" in line
 
 
-def _record_files(repo: Path, kind: str) -> list[Path]:
-    return list((repo.parent / "home" / ".holon" / "flow-trust" / kind).glob("*.json"))
+def _only_record_file(repo: Path, kind: str) -> Path:
+    (record_file,) = (repo.parent / "home" / ".holon" / "flow-trust" / kind).glob("*.json")
+    return record_file
 
 
 def _start_without_the_field(repo: Path) -> None:
-    (record_file,) = _record_files(repo, "flow-starts")
+    record_file = _only_record_file(repo, "flow-starts")
     fields = json.loads(record_file.read_text())
     del fields["splits_recorded"]
     record_file.write_text(json.dumps(fields))
 
 
 def _no_start(repo: Path) -> None:
-    (record_file,) = _record_files(repo, "flow-starts")
+    record_file = _only_record_file(repo, "flow-starts")
     record_file.unlink()
 
 
@@ -392,7 +428,7 @@ def test_an_earlier_split_flow_with_merged_parts_keeps_the_old_rule(
     repo: Path, earlier: Callable[[Path], None]
 ) -> None:
     _publish_code_on_the_plan(repo, OF_A_PART)
-    _publish_a_part(repo)
+    _git(repo, "push", "-q", "origin", f"main:refs/heads/{PART}")
     context = _context(repo, scope=[OWN])
     earlier(repo)
 
@@ -421,8 +457,8 @@ def test_an_earlier_flow_without_its_plan_branch_is_compared_with_the_target_on_
 
 @pytest.mark.parametrize("earlier", [_no_start, _start_without_the_field], ids=["no record", "record without field"])
 def test_the_old_rule_leaves_out_no_recorded_edit(repo: Path, earlier: Callable[[Path], None]) -> None:
-    _move_target_into_a_conflict(repo)
-    _synced(repo)
+    _advance_target(repo, **CONFLICTING)
+    sync_with_target(_sync_request(repo))
     context = _context(repo, scope=[OWN])
     earlier(repo)
 
@@ -431,11 +467,11 @@ def test_the_old_rule_leaves_out_no_recorded_edit(repo: Path, earlier: Callable[
 
 @pytest.mark.parametrize("kind", ["flow-starts", "flow-splits", "flow-merges"])
 def test_an_unreadable_record_stops_with_the_reason_and_without_a_path(repo: Path, kind: str) -> None:
-    _record_a_split(repo)
-    _move_target_into_a_conflict(repo)
-    merge_commit = _synced(repo).head_after
+    _split_record(str(repo), PLAN_BRANCH).write([PART])
+    _advance_target(repo, **CONFLICTING)
+    merge_commit = sync_with_target(_sync_request(repo)).head_after
     context = _context(repo, scope=[OWN])
-    (record_file,) = _record_files(repo, kind)
+    record_file = _only_record_file(repo, kind)
     record_file.write_text("{")
 
     readiness = stage5._check_stage5_readiness(context)
@@ -456,13 +492,13 @@ def test_unpushed_plan_notes_and_ledger_commits_do_not_stop_an_unsplit_flow(repo
     _git(repo, "checkout", "-q", EXECUTION_BRANCH)
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge the plan", PLAN_BRANCH)
 
-    assert _head(repo, PLAN_BRANCH) != _git(repo, "ls-remote", "origin", PLAN_BRANCH).split()[0]
+    assert _git(repo, "rev-parse", PLAN_BRANCH) != _git(repo, "ls-remote", "origin", PLAN_BRANCH).split()[0]
     assert _named_files(repo) == (True, ())
 
 
 def test_a_recorded_split_parent_with_merged_parts_is_ready(repo: Path) -> None:
     _publish_code_on_the_plan(repo, OF_A_PART)
-    _record_a_split(repo)
+    _split_record(str(repo), PLAN_BRANCH).write([PART])
 
     assert _named_files(repo) == (True, ())
 
@@ -475,7 +511,7 @@ def _context_of_a_part(repo: Path) -> FlowContext:
     _git(repo, "checkout", "-q", "-b", execution)
     _commit(repo, HIDDEN, "hidden\n")
     intent = {"branch": PART, "parent_intent_id": "I-1-demo", "target_branch": PLAN_BRANCH, "scope": [OWN]}
-    _record_a_flow_start(repo, intent, PLAN_BRANCH)
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), intent), PLAN_BRANCH)
     return FlowContext(target_worktree=str(repo), plan_branch=PART, execution_branch=execution, intent_data=intent)
 
 
@@ -488,11 +524,42 @@ def test_only_a_part_its_parent_recorded_is_compared_with_its_own_plan_branch(
     repo: Path, listed: str, named: tuple[str, ...]
 ) -> None:
     context = _context_of_a_part(repo)
-    _record_a_split(repo, listed)
+    _split_record(str(repo), PLAN_BRANCH).write([listed])
 
     readiness = stage5._check_stage5_readiness(context)
 
     assert (readiness.ready, readiness.out_of_scope_files) == (False, named)
+
+
+def _of_its_branches_only(repo: Path, execution_branch: str) -> list[str]:
+    context = FlowContext(target_worktree=str(repo), execution_branch=execution_branch)
+    files, _head_ref, error = stage5._stage5_diff_files(context)
+    assert error is None
+    return files
+
+
+@pytest.mark.parametrize(("recorded", "files"), [(True, [HIDDEN, OWN]), (False, [])], ids=["recorded", "earlier flow"])
+def test_a_calibration_that_knows_only_its_branches_finds_the_record_of_the_flow_start(
+    repo: Path, recorded: bool, files: list[str]
+) -> None:
+    _plain_commit(repo)
+    _move_the_plan_to_the_head(repo)
+    if recorded:
+        _write_flow_start_record(
+            str(repo),
+            _new_start_key(str(repo), {"branch": "I-1-demo", "slug": "demo", "target_branch": "main"}),
+            "main",
+        )
+
+    assert _of_its_branches_only(repo, EXECUTION_BRANCH) == files
+
+
+def test_a_calibration_of_a_part_that_knows_only_its_branches_finds_its_record(repo: Path) -> None:
+    execution_branch = str(_context_of_a_part(repo).execution_branch)
+    _split_record(str(repo), PLAN_BRANCH).write([PART])
+    _git(repo, "branch", "-f", PART, "HEAD")
+
+    assert _of_its_branches_only(repo, execution_branch) == [HIDDEN]
 
 
 def test_a_real_split_flow_compares_parent_and_parts_with_their_published_plan_branches(
@@ -505,8 +572,8 @@ def test_a_real_split_flow_compares_parent_and_parts_with_their_published_plan_b
     with decomposed_flow(origin, tmp_path) as reviews:
 
         def observed(context: FlowContext, *args: Any, **kwargs: Any) -> StageResult:
-            plan, head = str(context.plan_branch), _head(host, str(context.execution_branch))
-            bases[plan] = (stage5._comparison_of(context, plan, head).plan_base, _head(origin, plan))
+            plan, head = str(context.plan_branch), _git(host, "rev-parse", str(context.execution_branch))
+            bases[plan] = (stage5._comparison_of(context, plan, head).plan_base, _git(origin, "rev-parse", plan))
             return reviews(context, *args, **kwargs)
 
         monkeypatch.setattr("sandbox_executor.flow.pipeline.run_review_stage", observed)
@@ -516,28 +583,21 @@ def test_a_real_split_flow_compares_parent_and_parts_with_their_published_plan_b
     assert all(compared == published for compared, published in bases.values())
 
 
-Gap = Callable[[Path, pytest.MonkeyPatch], None]
+MISSING, UNREADABLE = "missing", "unreadable"
 
 
-def _delete_on_origin(branch: str) -> Gap:
-    def gap(repo: Path, _monkeypatch: pytest.MonkeyPatch) -> None:
+def _open_a_gap(repo: Path, monkeypatch: pytest.MonkeyPatch, branch: str, gap: str) -> None:
+    if gap == MISSING:
         _git(repo.parent / "origin.git", "update-ref", "-d", f"refs/heads/{branch}")
-
-    return gap
-
-
-def _refuse_reads_of(branch: str) -> Gap:
-    def gap(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        _fail_reads_matching(repo, monkeypatch, branch, REFUSED, 99)
-
-    return gap
+    else:
+        _fail_reads_matching(repo, monkeypatch, f"refs/heads/{branch}", REFUSED, 99)
 
 
 GAPS = {
-    "plan branch missing": (_delete_on_origin(PLAN_BRANCH), (HIDDEN,)),
-    "plan branch unreadable": (_refuse_reads_of(PLAN_BRANCH), (HIDDEN,)),
-    "target branch missing": (_delete_on_origin("main"), (HIDDEN, TAKEN)),
-    "target branch unreadable": (_refuse_reads_of("refs/heads/main"), (HIDDEN, TAKEN)),
+    "plan branch missing": ((PLAN_BRANCH, MISSING), (HIDDEN,)),
+    "plan branch unreadable": ((PLAN_BRANCH, UNREADABLE), (HIDDEN,)),
+    "target branch missing": (("main", MISSING), (HIDDEN, TAKEN)),
+    "target branch unreadable": (("main", UNREADABLE), (HIDDEN, TAKEN)),
 }
 
 
@@ -546,15 +606,15 @@ GAPS = {
 def test_one_gap_on_origin_does_not_bring_the_local_plan_branch_back(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
-    gap: Gap,
+    gap: tuple[str, str],
     named: tuple[str, ...],
     split: bool,
 ) -> None:
     _plain_commit(repo)
     _move_the_plan_to_the_head(repo)
     if split:
-        _record_a_split(repo)
-    gap(repo, monkeypatch)
+        _split_record(str(repo), PLAN_BRANCH).write([PART])
+    _open_a_gap(repo, monkeypatch, *gap)
 
     assert _named_files(repo) == (False, named)
 
@@ -562,17 +622,17 @@ def test_one_gap_on_origin_does_not_bring_the_local_plan_branch_back(
 @pytest.mark.parametrize(
     "gaps",
     [
-        (_delete_on_origin("main"), _delete_on_origin(PLAN_BRANCH)),
-        (_delete_on_origin("main"), _refuse_reads_of(PLAN_BRANCH)),
-        (_delete_on_origin(PLAN_BRANCH), _refuse_reads_of("refs/heads/main")),
+        (("main", MISSING), (PLAN_BRANCH, MISSING)),
+        (("main", MISSING), (PLAN_BRANCH, UNREADABLE)),
+        ((PLAN_BRANCH, MISSING), ("main", UNREADABLE)),
     ],
     ids=["both missing", "plan branch unreadable", "target branch unreadable"],
 )
 def test_an_origin_that_answers_without_any_base_stops_with_the_reason(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, gaps: tuple[Gap, ...]
+    repo: Path, monkeypatch: pytest.MonkeyPatch, gaps: tuple[tuple[str, str], ...]
 ) -> None:
     for gap in gaps:
-        gap(repo, monkeypatch)
+        _open_a_gap(repo, monkeypatch, *gap)
 
     readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
 

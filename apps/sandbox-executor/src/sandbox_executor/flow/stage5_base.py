@@ -2,14 +2,19 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
-from sandbox_executor.flow.host_flow_records import _HostRecordError, _merge_record, _split_record
+from sandbox_executor.flow.host_flow_records import _HostRecordError, _merge_record, _split_record, _stored_parents
 from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip
 from sandbox_executor.git import run_git
 from sandbox_executor.plan_paths import bare_branch, is_child_plan_branch, split_plan_branch
+from sandbox_executor.ref_names import lineage_root
 
 # why: a replace reference or a graft can make a change look like content of the plan or the target branch
 _UNREPLACED = ("--no-replace-objects", "-c", "advice.graftFileDeprecated=false")
@@ -99,6 +104,20 @@ def _common_commits(repo_dir: str, head_ref: str, other: str, branch: str) -> li
     return bases
 
 
+def _intent_of(plan_branch: str) -> str:
+    return bare_branch(plan_branch) if is_child_plan_branch(plan_branch) else split_plan_branch(plan_branch)[0]
+
+
+def _intent_names(context: FlowContext, plan_branch: str | None) -> dict[str, str]:
+    if context.intent_data or not plan_branch:
+        return context.intent_data or {}
+    # why: a calibration on its own knows only its branches, and Stage 1 takes the slug of a new flow from the branch
+    intent = _intent_of(plan_branch)
+    if lineage_root(intent) != intent:
+        return {"branch": intent, "parent_intent_id": lineage_root(intent)}
+    return {"branch": intent, "slug": intent.split("-", 2)[-1]}
+
+
 def _recorded_target(context: FlowContext, plan_branch: str | None) -> str | None:
     # why: container entry points load this module, and the start record would bring the whole stage package with it
     from sandbox_executor.flow.stages.flow_start_record import (
@@ -108,7 +127,8 @@ def _recorded_target(context: FlowContext, plan_branch: str | None) -> str | Non
     )
 
     names = {"target_worktree": context.target_worktree, "intent_data": context.intent_data or {}}
-    checkpoint = context.checkpoint_path or _new_start_key(context.target_worktree, context.intent_data or {})
+    named_key = _new_start_key(context.target_worktree, _intent_names(context, plan_branch))
+    checkpoint = context.checkpoint_path or named_key
     try:
         start = _recorded_flow_start(checkpoint, {"context": names})
     except _FlowStartRecordError as exc:
@@ -121,8 +141,7 @@ def _is_recorded_split_or_part(repo_dir: str, plan_branch: str, target_branch: s
     if _split_record(repo_dir, plan_branch).read() is not None:
         return True
     parts = _split_record(repo_dir, target_branch).read() or ()
-    intent = bare_branch(plan_branch) if is_child_plan_branch(plan_branch) else split_plan_branch(plan_branch)[0]
-    return intent in {bare_branch(part) for part in parts}
+    return _intent_of(plan_branch) in {bare_branch(part) for part in parts}
 
 
 def _local_comparison(
@@ -187,26 +206,57 @@ def _tree_entries(repo_dir: str, ref: str, paths: list[str]) -> dict[str, str]:
     return {path: entry for entry, _tab, path in (line.partition("\t") for line in listed.split("\0") if line)}
 
 
-def _paths_changed_by(repo_dir: str, commit: str, paths: set[str]) -> set[str]:
-    # why: diff-tree ignores the display settings of the repository, and -c lists what differs from every parent
-    shown = ["--literal-pathspecs", "diff-tree", "--root", "-c", "-r", "--no-commit-id", "--name-only", "--no-renames"]
-    listed = _run_unforged_git(repo_dir, [*shown, "-z", commit, "--", *sorted(paths)]).stdout
+def _held_at_target_tip(repo_dir: str, comparison: _Comparison, paths: list[str], head_ref: str) -> set[str]:
+    tip = comparison.own_commits_after
+    # why: a merge base older than another one names what only the target branch changed between the two
+    if not paths or not tip or len(comparison.merge_bases) < 2:
+        return set()
+    at_head, at_tip = _tree_entries(repo_dir, head_ref, paths), _tree_entries(repo_dir, tip, paths)
+    return {path for path in paths if at_head.get(path) == at_tip.get(path)}
+
+
+@contextmanager
+def _scratch_repository(repo_dir: str) -> Generator[str]:
+    objects = run_git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], cwd=repo_dir).stdout.strip()
+    # why: merge drivers and attributes of the repository are agent-writable and could forge an automatic merge
+    with tempfile.TemporaryDirectory() as scratch:
+        run_git(["init", "-q", "--bare", "--template=", scratch], cwd=repo_dir)
+        alternates = Path(scratch, "objects", "info", "alternates")
+        alternates.parent.mkdir(exist_ok=True)
+        alternates.write_text(f"{objects}\n", encoding="utf-8")
+        yield scratch
+
+
+def _differing_from_automatic_merge(scratch: str, commit: str, parents: list[str], paths: list[str]) -> set[str]:
+    merging = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", *parents]
+    merged = _run_unforged_git(scratch, merging, check=False)
+    # why: merge-tree exits 1 for a merge with conflicts; without any result nothing shows that the merge was clean
+    if merged.returncode not in (0, 1):
+        return set(paths)
+    tree, *conflicted = [entry for entry in merged.stdout.split("\0") if entry]
+    automatic, at_commit = _tree_entries(scratch, tree, paths), _tree_entries(scratch, commit, paths)
+    return {path for path in paths if path in conflicted or automatic.get(path) != at_commit.get(path)}
+
+
+def _paths_changed_by(scratch: str, commit: str, paths: list[str]) -> set[str]:
+    parents = _stored_parents(scratch, commit)
+    if len(parents) == 2:
+        return _differing_from_automatic_merge(scratch, commit, parents, paths)
+    # why: diff-tree ignores the display settings of the repository, and -m lists what differs from any parent
+    shown = ["--literal-pathspecs", "diff-tree", "--root", "-m", "-r", "--no-commit-id", "--name-only", "--no-renames"]
+    listed = _run_unforged_git(scratch, [*shown, "-z", commit, "--", *paths]).stdout
     return {path for path in listed.split("\0") if path}
 
 
-def _recorded_resolver_edits(repo_dir: str, changed: list[str], own_commits: list[str], head_ref: str) -> set[str]:
+def _recorded_resolver_edits(repo_dir: str, changed: list[str], own_commits: list[str]) -> set[str]:
     recorded = {commit: set(_merge_record(repo_dir, commit).read() or ()) & set(changed) for commit in own_commits}
-    named = sorted(set().union(*recorded.values()))
-    if not named:
+    edits = set().union(*recorded.values())
+    if not edits:
         return set()
-    at_head = _tree_entries(repo_dir, head_ref, named)
-    edits: set[str] = set()
-    for commit, paths in recorded.items():
-        at_merge = _tree_entries(repo_dir, commit, sorted(paths)) if paths else {}
-        edits |= {path for path in paths if at_merge.get(path) == at_head.get(path)}
-    for commit, paths in recorded.items():
-        if unexplained := edits - paths:
-            edits -= _paths_changed_by(repo_dir, commit, unexplained)
+    with _scratch_repository(repo_dir) as scratch:
+        for commit, paths in recorded.items():
+            if unexplained := sorted(edits - paths):
+                edits -= _paths_changed_by(scratch, commit, unexplained)
     return edits
 
 
@@ -218,7 +268,7 @@ def _without_recorded_resolver_edits(
     repo_dir = context.target_worktree
     own = ["rev-list", head_ref, "--not", comparison.own_commits_after, "--"]
     own_commits = _run_unforged_git(repo_dir, own).stdout.split()
-    edits = _recorded_resolver_edits(repo_dir, changed, own_commits, head_ref)
+    edits = _recorded_resolver_edits(repo_dir, changed, own_commits)
     if edits:
         context.log(
             "Stage 5: not a change of this pull request, a merge of the target branch the host recorded resolved: "

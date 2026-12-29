@@ -56,27 +56,15 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return work
 
 
-def _record_a_flow_start(repo: Path, intent_data: dict[str, object], target_branch: str) -> None:
-    _write_flow_start_record(str(repo), _new_start_key(str(repo), intent_data), target_branch)
-
-
 def _context(repo: Path, **intent: object) -> FlowContext:
     intent_data = {"target_branch": "main", **intent}
-    _record_a_flow_start(repo, intent_data, str(intent_data["target_branch"]))
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), intent_data), str(intent_data["target_branch"]))
     return FlowContext(
         target_worktree=str(repo),
         plan_branch=PLAN_BRANCH,
         execution_branch=EXECUTION_BRANCH,
         intent_data=intent_data,
     )
-
-
-def _publish_a_part(repo: Path) -> None:
-    _git(repo, "push", "-q", "origin", f"main:refs/heads/{PART}")
-
-
-def _record_a_split(repo: Path, part: str = PART) -> None:
-    _split_record(str(repo), PLAN_BRANCH).write([part])
 
 
 def _changed(repo: Path) -> list[str]:
@@ -223,7 +211,7 @@ def test_a_file_only_the_plan_branch_added_is_a_change_unless_the_flow_is_split(
     _git(repo, "checkout", "-q", "-B", EXECUTION_BRANCH)
     _commit(repo, OWN, "own\n")
     if split:
-        _record_a_split(repo)
+        _split_record(str(repo), PLAN_BRANCH).write([PART])
 
     readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
 
@@ -238,8 +226,8 @@ def test_a_file_only_the_plan_branch_added_is_a_change_unless_the_flow_is_split(
 def test_a_part_is_compared_with_its_own_plan_branch_also_without_its_intent(
     repo: Path, part: str, plan_branch: str
 ) -> None:
-    _record_a_flow_start(repo, {}, PLAN_BRANCH)
-    _record_a_split(repo, part)
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), {}), PLAN_BRANCH)
+    _split_record(str(repo), PLAN_BRANCH).write([part])
     _commit(repo, "src/earlier_part.py", "earlier\n")
     _git(repo, "push", "-q", "origin", f"HEAD:refs/heads/{plan_branch}")
     _commit(repo, "src/part.py", "part\n")
@@ -259,7 +247,7 @@ def test_a_file_only_a_merge_of_the_target_edited_stays_unlisted(repo: Path, spl
     _git(repo, "add", "--", "tests/test_app.py")
     _git(repo, "commit", "-q", "-m", "merge main, resolved")
     if split:
-        _record_a_split(repo)
+        _split_record(str(repo), PLAN_BRANCH).write([PART])
     else:
         _merge_record(str(repo), _git(repo, "rev-parse", "HEAD")).write(["tests/test_app.py"])
     _commit(repo, TAKEN, "other\n")
@@ -286,7 +274,7 @@ def test_whatever_origin_holds_as_the_plan_branch_cannot_hide_a_change(repo: Pat
 
 
 def test_an_unreadable_split_record_stops_with_the_reason(repo: Path) -> None:
-    _record_a_split(repo)
+    _split_record(str(repo), PLAN_BRANCH).write([PART])
     (record_file,) = (repo.parent / "home" / ".holon" / "flow-trust" / "flow-splits").iterdir()
     record_file.write_text("{")
 
@@ -305,10 +293,7 @@ def test_the_comparison_uses_the_merge_base_and_not_a_later_target_tip(repo: Pat
     assert _changed(repo) == [OWN]
 
 
-def test_every_merge_base_must_hold_the_file(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("GIT_COMMITTER_DATE", "2040-01-01T00:00:00Z")
-    _commit(repo, "src/cross.py", "cross\n")
-    monkeypatch.delenv("GIT_COMMITTER_DATE")
+def _merge_flow_and_target_into_each_other(repo: Path) -> None:
     flow_tip = _git(repo, "rev-parse", "HEAD")
     _git(repo, "checkout", "-q", "main")
     _commit(repo, "src/side.py", "side\n")
@@ -317,8 +302,34 @@ def test_every_merge_base_must_hold_the_file(repo: Path, monkeypatch: pytest.Mon
     _git(repo, "push", "-q", "origin", "main")
     _git(repo, "checkout", "-q", EXECUTION_BRANCH)
     _git(repo, "merge", "-q", "--no-ff", "-m", "the flow takes main", target_tip)
+    assert set(_git(repo, "merge-base", "--all", "HEAD", "main").split()) == {flow_tip, target_tip}
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["one flow", "split"])
+def test_every_merge_base_must_hold_the_file(repo: Path, monkeypatch: pytest.MonkeyPatch, split: bool) -> None:
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2040-01-01T00:00:00Z")
+    _commit(repo, "src/cross.py", "cross\n")
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+    _merge_flow_and_target_into_each_other(repo)
+    if split:
+        _split_record(str(repo), PLAN_BRANCH).write([PART])
+    else:
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "rm", "-q", "--", "src/cross.py")
+        _git(repo, "commit", "-q", "-m", "main drops the file again")
+        _git(repo, "push", "-q", "origin", "main")
+        _git(repo, "checkout", "-q", EXECUTION_BRANCH)
 
     assert "src/cross.py" in _changed(repo)
+
+
+def test_a_file_only_the_target_changed_between_two_merge_bases_does_not_stop_the_flow(repo: Path) -> None:
+    _merge_flow_and_target_into_each_other(repo)
+    _commit(repo, OWN, "own, once more\n")
+
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert (_changed(repo), readiness.ready) == ([OWN], True)
 
 
 def test_the_target_branch_of_the_intent_is_the_one_compared(repo: Path) -> None:
@@ -433,14 +444,14 @@ def _publish_a_plan_commit_from_elsewhere(repo: Path, other: Path) -> str:
 
 def test_a_plan_tip_missing_in_the_worktree_is_fetched(repo: Path, tmp_path: Path) -> None:
     tip = _publish_a_plan_commit_from_elsewhere(repo, tmp_path / "other")
-    _record_a_split(repo)
+    _split_record(str(repo), PLAN_BRANCH).write([PART])
 
     assert _changed(repo) == [OWN]
     assert _git(repo, "cat-file", "-t", tip) == "commit"
 
 
 def test_a_plan_commit_that_cannot_be_fetched_stops_with_the_reason(repo: Path, tmp_path: Path) -> None:
-    _record_a_split(repo)
+    _split_record(str(repo), PLAN_BRANCH).write([PART])
     tip = _publish_a_plan_commit_from_elsewhere(repo, tmp_path / "other")
     (repo.parent / "origin.git" / "objects" / tip[:2] / tip[2:]).unlink()
 
@@ -483,7 +494,7 @@ def test_an_unreadable_plan_branch_of_a_split_flow_cannot_hide_a_change(
     repo: Path, monkeypatch: pytest.MonkeyPatch, message: str, failures: int, expected_reads: int
 ) -> None:
     _commit(repo, TAKEN, "other\n")
-    _record_a_split(repo)
+    _split_record(str(repo), PLAN_BRANCH).write([PART])
     _git(repo, "branch", "-f", PLAN_BRANCH, "HEAD")
     reads = _fail_reads_matching(repo, monkeypatch, PLAN_BRANCH, message, failures)
 
@@ -497,7 +508,7 @@ def test_an_unreadable_plan_branch_of_a_split_flow_cannot_hide_a_change(
 def test_a_healthy_split_flow_is_ready_although_the_plan_branch_cannot_be_read(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _record_a_split(repo)
+    _split_record(str(repo), PLAN_BRANCH).write([PART])
     _fail_reads_matching(repo, monkeypatch, PLAN_BRANCH, "fatal: Authentication failed", 99)
 
     readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))

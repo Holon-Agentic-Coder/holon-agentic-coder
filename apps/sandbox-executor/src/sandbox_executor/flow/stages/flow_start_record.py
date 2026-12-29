@@ -10,14 +10,10 @@ from typing import Any
 
 from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names, get_default_checkpoint_path
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
-from sandbox_executor.flow.host_flow_records import _cause
+from sandbox_executor.flow.host_flow_records import _cause, _owner_only_record_dir
 from sandbox_executor.flow.trusted_widenings import (
-    _DIR_MODE,
     _LOOSE_MODE_BITS,
     _TRUSTED_STATE_DIR,
-    _mounted_roots,
-    _owner_only_state_dir,
-    _refuse_mounted_location,
     _TrustedStateLocationError,
     _write_atomically,
 )
@@ -49,15 +45,6 @@ def _record_dir_path() -> str:
     return os.path.join(trusted_state_dir, _RECORD_SUBDIR)
 
 
-def _owner_only_record_dir(worktree: str) -> str:
-    record_dir = os.path.join(_owner_only_state_dir(worktree), _RECORD_SUBDIR)
-    _refuse_mounted_location(record_dir, _mounted_roots(worktree))
-    os.makedirs(record_dir, mode=_DIR_MODE, exist_ok=True)
-    if stat.S_IMODE(os.stat(record_dir).st_mode) != _DIR_MODE:
-        os.chmod(record_dir, _DIR_MODE)
-    return record_dir
-
-
 def _checkpoint_key(checkpoint_path: str) -> str:
     flow_dir, file_name = os.path.split(os.path.abspath(checkpoint_path))
     holon_dir, flow_name = os.path.split(flow_dir)
@@ -82,7 +69,7 @@ def _record_file(key: str) -> str:
 
 
 def _write_flow_start_record(worktree: str, key: str, target_branch: str) -> str:
-    record_file = os.path.join(_owner_only_record_dir(worktree), _record_file_name(key))
+    record_file = os.path.join(_owner_only_record_dir(worktree, _RECORD_SUBDIR), _record_file_name(key))
     _write_atomically(
         record_file,
         {

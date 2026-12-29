@@ -5,13 +5,23 @@ import json
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import review_loop, review_loop_resolver
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.flow import FlowContext, in_flight, run_review_loop
+from sandbox_executor.flow.github import merge
+from sandbox_executor.flow.in_flight import AdmissionUnavailable, InFlightFlow
+from sandbox_executor.flow.review import out_of_touch_set_rounds
+from sandbox_executor.flow.review.contradicting_test_widening import _pre_resolver_refusal, _recorded_files
 from sandbox_executor.flow.review.resolver import ResolverInput, ResolverOutcome, _dispatch_review_resolver
+from sandbox_executor.out_of_touch_set_evidence import (
+    CONTRADICTING_TEST_PROOF_FILE,
+    CONTRADICTING_TEST_PROOF_VERSION,
+    CONTRADICTING_TEST_REASON,
+)
 from sandbox_executor.review_ensemble import (
     ParsedTrailer,
     ReviewCounts,
@@ -20,7 +30,10 @@ from sandbox_executor.review_ensemble import (
     ReviewFinding,
     reviewer_report_rel,
 )
+from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
+from sandbox_executor.saved_fix_handover import handover_waits
+from sandbox_executor.touch_set import TouchSet, TouchSetEntry
 
 from tests.flow.helpers import _git
 from tests.flow.review.test_loop_out_of_touch_set import PLAN_ROW, _seed_plan_rows
@@ -55,7 +68,14 @@ TOUCH_SET = [{"path": path} for path in REVIEWED]
 INTENT = {"scope": REVIEWED}
 NEEDS_CONTRADICTING = f"requires out-of-touch-set edit: {CONTRADICTING}"
 
+HIDDEN_ON_MAIN = CONTRADICTING_ON_MAIN.replace(
+    "from src.store import title_of", 'title_of = import_module(".".join(("src", "store"))).title_of'
+).replace("import pytest", "from importlib import import_module\n\nimport pytest")
+HIDDEN_REPAIRED = HIDDEN_ON_MAIN.replace('"name"', '"title"')
+HELD = "tests/test_store_titles.py"
 APP_RESOLVED = "x = 2\n"
+
+REAL_DISCOVERY = in_flight.discover_in_flight_flows
 
 AgentTurn = Callable[[Path], str | None]
 
@@ -79,12 +99,12 @@ def _push_main(work: Path, files: dict[str, str]) -> None:
     _git(work, "checkout", "-q", EXEC_TARGET)
 
 
-def _merge_main_with_contradicting_test(work: Path) -> None:
+def _merge_main_with_contradicting_test(work: Path, files: dict[str, str] | None = None) -> None:
     ignored = "holon-knowledge/.index/\n.holon/\n__pycache__/\n"
     _push_main(work, {".gitignore": ignored, "pyproject.toml": _PYPROJECT, STORE: STORE_ON_MAIN})
     _git(work, "merge", "-q", "--no-edit", "main")
     _commit(work, {STORE: STORE_ON_BRANCH}, "read the title")
-    _push_main(work, {CONTRADICTING: CONTRADICTING_ON_MAIN})
+    _push_main(work, files or {CONTRADICTING: CONTRADICTING_ON_MAIN})
     _git(work, "merge", "-q", "--no-edit", "main")
     _seed_plan_rows(work, [{**PLAN_ROW, "touch_set": TOUCH_SET}])
 
@@ -98,7 +118,9 @@ def edits(files: dict[str, str], evidence: str | None = None) -> AgentTurn:
 
 
 LEAVES_THE_TEST = edits({STORE: STORE_RESOLVED})
+ASKS_FOR_THE_TEST = edits({"src/app.py": APP_RESOLVED, STORE: STORE_RESOLVED}, NEEDS_CONTRADICTING)
 ONLY_REPORTS = edits({STORE: STORE_RESOLVED}, NEEDS_CONTRADICTING)
+WEAKENS_THE_TEST = edits({STORE: STORE_RESOLVED, CONTRADICTING: CONTRADICTING_WEAKENED})
 REPAIRS_THE_TEST = edits({"src/app.py": APP_RESOLVED, STORE: STORE_RESOLVED, CONTRADICTING: CONTRADICTING_REPAIRED})
 
 
@@ -150,14 +172,23 @@ class _ContainerResolver:
         return [payload["touch_set"] for payload in self.payloads]
 
 
+def _other_flows(monkeypatch: pytest.MonkeyPatch, found: list[InFlightFlow] | AdmissionUnavailable) -> None:
+    monkeypatch.setattr(in_flight, "discover_in_flight_flows", lambda *_args, **_options: found)
+
+
 @pytest.fixture
-def work(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+def branch(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
     enable_real_resolver(monkeypatch)
     RESOLVER_PRE_PUSH_RUNS.clear()
-    monkeypatch.setattr(in_flight, "discover_in_flight_flows", lambda *_args, **_options: [])
+    _other_flows(monkeypatch, [])
     _, worktree = flow_worktree_copy(tmp_path_factory, tmp_path)
-    _merge_main_with_contradicting_test(worktree)
     return worktree
+
+
+@pytest.fixture
+def work(branch: Path) -> Path:
+    _merge_main_with_contradicting_test(branch)
+    return branch
 
 
 def _run_loop(
@@ -215,3 +246,222 @@ def test_a_test_from_main_that_contradicts_the_change_is_added_repaired_and_revi
     assert correction["touch_set"] == [*TOUCH_SET, {"path": CONTRADICTING}]
     assert _git(work, "show", f"refs/remotes/origin/{EXEC_TARGET}:{CONTRADICTING}") == CONTRADICTING_REPAIRED.strip()
     assert _started_iterations(ctx) == 2
+    assert correction["scope_widening"] == [
+        {"path": CONTRADICTING, "reason": f"finding R1-F1: {CONTRADICTING_TEST_REASON}", "stage": "review"}
+    ]
+
+
+def test_the_second_pass_gets_the_edits_that_the_failed_pass_left(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    handed_on: list[str] = []
+
+    def repair(repo: Path) -> None:
+        handed_on.append((repo / ".holon" / "review" / "rejected" / "saved-fix.patch").read_text(encoding="utf-8"))
+        REPAIRS_THE_TEST(repo)
+
+    _res, ctx, resolver = _run_loop(work, monkeypatch, [LEAVES_THE_TEST, repair])
+
+    first, second = resolver.prompts[0][0], resolver.prompts[1][0]
+    assert "Saved fix of the stopped resolver" in second and "Saved fix" not in first
+    assert STORE_RESOLVED.splitlines()[1] in handed_on[0]
+    assert "saved_resolver_fix" not in ctx.review_state
+    assert not handover_waits(str(work))
+
+
+def _assert_halted(work: Path, run: tuple[dict[str, Any], FlowContext, _ContainerResolver], *named: str) -> None:
+    res, ctx, _resolver = run
+    halted = [line for line in ctx.logs if "resolver failed" in line]
+    assert len(halted) == 1 and all(text in halted[0] and text in res["resolver_error"] for text in named)
+    assert _started_iterations(ctx) == 1
+    assert Path(ctx.review_state["saved_resolver_fix"]).is_file()
+    assert not handover_waits(str(work))
+    on_origin = _git(work, "show", f"refs/remotes/origin/{EXEC_TARGET}:{CONTRADICTING}")
+    assert on_origin == CONTRADICTING_ON_MAIN.strip()
+
+
+@pytest.mark.parametrize("second_pass", [LEAVES_THE_TEST, WEAKENS_THE_TEST], ids=["leaves-it-alone", "weakens-it"])
+def test_a_second_pass_that_does_not_repair_the_added_test_halts(
+    second_pass: AgentTurn, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _run_loop(work, monkeypatch, [LEAVES_THE_TEST, second_pass])
+
+    _assert_halted(work, run, "weakened_test_violation" if second_pass is WEAKENS_THE_TEST else CONTRADICTING)
+    assert len(run[2].payloads) == 2 and len(plan_rows_on_origin(work)) == 2
+
+
+PULL_REQUEST = InFlightFlow("pull request #7 (branch other)", "other", changed_files=(CONTRADICTING,), number=7)
+LOCAL_FLOW = InFlightFlow("local flow on branch other", "other", declared=TouchSet((TouchSetEntry("tests/"),)))
+UNREADABLE_FLOW = InFlightFlow("local flow on branch other", "other")
+
+
+@pytest.mark.parametrize(
+    ("found", "reason"),
+    [
+        ([PULL_REQUEST], f"it is held by {PULL_REQUEST.label}"),
+        ([UNREADABLE_FLOW, LOCAL_FLOW], f"it is held by {LOCAL_FLOW.label}"),
+        ([UNREADABLE_FLOW], f"the touch set of {UNREADABLE_FLOW.label} could not be read"),
+        (AdmissionUnavailable("gh pr list failed"), "the files held by other flows could not be read: gh pr list"),
+    ],
+    ids=["pull-request", "local-flow", "unreadable-flow", "no-discovery"],
+)
+def test_a_test_that_another_flow_may_hold_is_not_added(
+    found: list[InFlightFlow] | AdmissionUnavailable, reason: str, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _other_flows(monkeypatch, found)
+
+    run = _run_loop(work, monkeypatch, [LEAVES_THE_TEST])
+
+    _assert_halted(work, run, CONTRADICTING, reason)
+    assert len(run[2].payloads) == len(plan_rows_on_origin(work)) == 1
+
+
+def test_a_pull_request_of_the_own_flow_does_not_hold_the_test(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    listed = [{"number": 9, "headRefName": EXEC_TARGET, "baseRefName": "main"}]
+
+    def run_gh(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
+        assert args[:2] == ["pr", "list"]
+        return subprocess.CompletedProcess(args, 0, json.dumps(listed), "")
+
+    monkeypatch.setattr(in_flight, "discover_in_flight_flows", REAL_DISCOVERY)
+    monkeypatch.setattr(merge, "gh_runner", lambda *_args: run_gh)
+
+    res, _ctx, resolver = _run_loop(work, monkeypatch, [LEAVES_THE_TEST, REPAIRS_THE_TEST])
+
+    assert res["resolver_error"] is None
+    assert resolver.touch_sets()[1] == [*REVIEWED, CONTRADICTING]
+
+
+def test_an_excluded_test_is_not_added(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    intent = {**INTENT, "out_of_scope": ["tests/"]}
+
+    run = _run_loop(work, monkeypatch, [LEAVES_THE_TEST], intent)
+
+    _assert_halted(work, run, CONTRADICTING, "excluded by the intent")
+    assert len(run[2].payloads) == len(plan_rows_on_origin(work)) == 1
+
+
+def test_a_test_that_was_added_once_is_not_added_again(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    added_before = {"path": CONTRADICTING, "reason": f"finding R0-F1: {CONTRADICTING_TEST_REASON}"}
+    row = {**PLAN_ROW, "touch_set": TOUCH_SET, "ledger_revision": 2, "scope_expansion": [added_before]}
+    _seed_plan_rows(work, [{**PLAN_ROW, "touch_set": TOUCH_SET}, row])
+
+    run = _run_loop(work, monkeypatch, [LEAVES_THE_TEST])
+
+    _assert_halted(work, run, f"widening already tried for {CONTRADICTING}")
+    assert len(run[2].payloads) == 1 and len(plan_rows_on_origin(work)) == 2
+
+
+def test_the_widening_counts_against_the_limit_of_the_round(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(out_of_touch_set_rounds, "_MAX_WIDENINGS_PER_ITERATION", 0)
+
+    run = _run_loop(work, monkeypatch, [LEAVES_THE_TEST])
+
+    _assert_halted(work, run, CONTRADICTING, "limit of 0 widenings per review iteration")
+
+
+def test_a_free_test_is_added_while_a_held_one_is_refused(branch: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _merge_main_with_contradicting_test(
+        branch, {CONTRADICTING: CONTRADICTING_ON_MAIN, HELD: CONTRADICTING_ON_MAIN.replace("reads", "keeps")}
+    )
+    holder = InFlightFlow("pull request #8 (branch other)", "other", changed_files=(HELD,), number=8)
+    _other_flows(monkeypatch, [holder])
+
+    run = _run_loop(branch, monkeypatch, [LEAVES_THE_TEST, REPAIRS_THE_TEST])
+
+    _assert_halted(branch, run, HELD, f"it is held by {holder.label}")
+    assert run[2].touch_sets() == [REVIEWED, [*REVIEWED, CONTRADICTING]]
+
+
+def test_a_sub_intent_adds_the_test_outside_its_root_scope(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    res, ctx, resolver = _run_loop(
+        work, monkeypatch, [LEAVES_THE_TEST, REPAIRS_THE_TEST], {"root_scope": [*REVIEWED, "holon-knowledge/"]}
+    )
+
+    assert res["resolver_error"] is None and _started_iterations(ctx) == 2
+    assert resolver.touch_sets() == [REVIEWED, [*REVIEWED, CONTRADICTING]]
+
+
+@pytest.mark.parametrize(
+    "first_pass",
+    [ASKS_FOR_THE_TEST, edits({STORE: STORE_RESOLVED, CONTRADICTING: HIDDEN_REPAIRED})],
+    ids=["names-it", "edits-it"],
+)
+def test_a_test_that_only_ci_runs_is_added_when_the_resolver_names_or_edits_it(
+    first_pass: AgentTurn, branch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _merge_main_with_contradicting_test(branch, {CONTRADICTING: HIDDEN_ON_MAIN})
+    repair = edits({"src/app.py": "x = 3\n", CONTRADICTING: HIDDEN_REPAIRED})
+
+    res, _ctx, resolver = _run_loop(branch, monkeypatch, [first_pass, repair])
+
+    assert res["resolver_error"] is None and not res.get("blocked_on")
+    assert resolver.outcomes[0]["failed_tests"] == []
+    assert resolver.touch_sets() == [REVIEWED, [*REVIEWED, CONTRADICTING]]
+    assert CONTRADICTING_TEST_REASON in plan_rows_on_origin(branch)[-1]["scope_widening"][0]["reason"]
+    on_origin = _git(branch, "show", f"refs/remotes/origin/{EXEC_TARGET}:{CONTRADICTING}")
+    assert on_origin == HIDDEN_REPAIRED.strip()
+
+
+@pytest.mark.parametrize(
+    ("intent", "path", "refusal"),
+    [
+        ({"root_scope": REVIEWED}, CONTRADICTING, None),
+        ({"root_scope": REVIEWED}, "src/other.py", "outside the root scope"),
+        ({"root_scope": REVIEWED, "reserved": ["tests/"]}, CONTRADICTING, "excluded by the intent"),
+    ],
+    ids=["test-file", "source-file", "excluded-test-file"],
+)
+def test_a_sub_intent_halts_before_the_pass_only_for_what_no_pass_can_prove(
+    intent: dict[str, Any], path: str, refusal: str | None
+) -> None:
+    rt: Any = SimpleNamespace(context=SimpleNamespace(intent_data=intent))
+    finding = FindingRow("R1-F1", "important", path, 1, (1,), "it contradicts the change", "repair it")
+
+    refused = _pre_resolver_refusal(rt, [finding], TouchSet(tuple(TouchSetEntry(name) for name in REVIEWED)))
+
+    assert (refused is None) if refusal is None else (refused is not None and refusal in refused[1])
+
+
+def _record_proof(work: Path, **changes: Any) -> str:
+    head = _git(work, "rev-parse", "HEAD")
+    proof = {"version": CONTRADICTING_TEST_PROOF_VERSION, "iteration": 1, "head_sha": head, "files": [CONTRADICTING]}
+    _write(work, {CONTRADICTING_TEST_PROOF_FILE: json.dumps({**proof, **changes})})
+    return head
+
+
+def test_a_proof_holds_when_only_ledger_rows_moved_the_head(work: Path) -> None:
+    _record_proof(work)
+    _commit(work, {"holon-knowledge/ledger/executions.jsonl": "{}\n"}, "ledger rows")
+
+    assert _recorded_files(str(work), 1, _git(work, "rev-parse", "HEAD")) == (CONTRADICTING,)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"version": 0},
+        {"iteration": 2},
+        {"head_sha": None},
+        {"head_sha": "0" * 40},
+        {"files": CONTRADICTING},
+        {"files": [CONTRADICTING, STORE]},
+        {"files": ["tests/../test_store_rows.py"]},
+    ],
+    ids=["version", "iteration", "no-head", "unknown-head", "shape", "no-test-file", "unsafe-path"],
+)
+def test_a_proof_that_does_not_fit_names_no_file(changes: dict[str, Any], work: Path) -> None:
+    head = _record_proof(work, **changes)
+
+    assert _recorded_files(str(work), 1, head) == ()
+
+
+def test_a_missing_unreadable_or_older_proof_names_no_file(work: Path) -> None:
+    head = _git(work, "rev-parse", "HEAD")
+    assert _recorded_files(str(work), 1, head) == ()
+
+    for content in ("{", "[]"):
+        _write(work, {CONTRADICTING_TEST_PROOF_FILE: content})
+        assert _recorded_files(str(work), 1, head) == ()
+
+    _record_proof(work)
+    _commit(work, {STORE: STORE_RESOLVED}, "newer code")
+    assert _recorded_files(str(work), 1, _git(work, "rev-parse", "HEAD")) == ()

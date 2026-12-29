@@ -9,6 +9,7 @@ from typing import Any, NamedTuple
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_policy import _is_passed, _is_pending
 from sandbox_executor.flow.review import delta_review
+from sandbox_executor.flow.review.blocked_on_record import _BLOCKED_ON_KEY, _active_blocked_on, _set_blocked_on
 from sandbox_executor.flow.review.carried_settlement import await_green_ci, forget_awaiting_green_ci, settle_on_green_ci
 from sandbox_executor.flow.review.carried_settlement import ci_status_is_green as _ci_status_is_green
 from sandbox_executor.flow.review.resolver import (
@@ -31,7 +32,6 @@ from sandbox_executor.review_target import ReviewTarget
 logger = logging.getLogger(__name__)
 
 _DECIDED = frozenset({"applied", REJECTED})
-_BLOCKED_ON_KEY = "blocked_on"
 _CLEAN_TREE_REASON = "pre-iteration carried-finding resolver produced no code diff (nothing to commit)"
 _CARRIED_CI_RUN_ID = re.compile(r"FIND-CI-.+-RUN\Z")
 _FLAKY_NOTE = "as a non-blocking flaky observation (the resolver could not reproduce)"
@@ -160,20 +160,6 @@ def _carried_ci_flake_cleared_on_newer_head(
         and "could not reproduce" in (disposition.evidence or "").lower()
         for row in rows
     )
-
-
-def _active_blocked_on(context: FlowContext, head_sha: str) -> dict[str, Any] | None:
-    record = context.review_state.get(_BLOCKED_ON_KEY)
-    if isinstance(record, Mapping) and record.get("head_sha") == head_sha:
-        return dict(record)
-    context.review_state.pop(_BLOCKED_ON_KEY, None)
-    return None
-
-
-def _set_blocked_on(context: FlowContext, head_sha: str, carried: Sequence[FindingRow], reason: str) -> dict[str, Any]:
-    record = {"head_sha": head_sha, "finding_ids": [row.id for row in carried], "reason": reason}
-    context.review_state[_BLOCKED_ON_KEY] = record
-    return dict(record)
 
 
 def _clear_stale_ci_finding(

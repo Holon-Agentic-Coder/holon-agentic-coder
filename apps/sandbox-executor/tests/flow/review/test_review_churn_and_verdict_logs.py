@@ -36,6 +36,7 @@ from tests.review_fakes import (
     fake_review_request,
     objecting_reviewer,
 )
+from tests.test_review_ci_wait import FAILED_CHECK, PENDING, FakeTime, _run_loop
 
 REVIEW_TARGET = ReviewTarget(raw="feature", head_branch="feature", head_sha=FAKE_HEAD_SHA)
 
@@ -281,6 +282,11 @@ def test_ensemble_iteration_logs_all_reviewer_verdicts(tmp_path: Path, monkeypat
 SETTLED_CI_CHECKS = {"total": 13, "passed": 12, "failed": 1, "pending": 0, "source": "github_cli"}
 CI_AT_VERDICT_LINE = "  CI at verdict  : 13 total, 12 passed, 1 failed, 0 pending (github_cli)"
 NAMED_CI_BLOCKER_LINE = "  Consensus blockers: external CI blocker: lint job red"
+RED_CI_CHECKS = {**SETTLED_CI_CHECKS, "checks": [{"name": "lint", "bucket": "fail", "state": "FAILURE"}]}
+UNRESOLVED_CI_FINDING = (
+    "1 finding(s) without a resolver outcome (applied with a commit or rejected with a reason): FIND-CI-001"
+)
+VERDICT_COUNT_BLOCKER = "2 reviewer verdict(s) returned; approval needs exactly 3"
 REVIEW_STAGE = "sandbox_executor.flow.stages.review"
 
 
@@ -296,6 +302,22 @@ def _clean_reviewers_blocked_by_ci() -> tuple[list[Any], list[str]]:
     reviewers = [clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)]
     blockers = consensus_blockers(reviewers, ConsensusVerdict.CHANGES_REQUESTED, Adjudication(), ("lint job red",))
     return reviewers, blockers
+
+
+def _loop_result_blocked_by_a_ci_finding(**overrides: Any) -> dict[str, Any]:
+    reviewers = [clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)]
+    return {
+        "consensus": {"approved": False},
+        "reviewers": reviewers,
+        "consensus_blockers": consensus_blockers(reviewers, ConsensusVerdict.CHANGES_REQUESTED, Adjudication()),
+        "findings": ["FIND-CI-002"],
+        "ci_checks": RED_CI_CHECKS,
+        **overrides,
+    }
+
+
+def _consensus_blocker_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if "Consensus blockers: " in line]
 
 
 def test_count_ci_noise_churn_counts_once_per_head_and_detail():
@@ -392,19 +414,88 @@ def test_review_loop_log_lines_without_reviewers_or_blockers_are_the_earlier_sum
     ]
 
 
+def test_review_loop_log_lines_name_a_ci_finding_the_loop_left_out_of_its_blockers():
+    loop_res = _loop_result_blocked_by_a_ci_finding()
+    assert loop_res["consensus_blockers"] == []
+    lines = _format_review_loop_log_lines(loop_res, CI_AT_VERDICT_LINE)
+    assert lines == [
+        *_indented_verdicts(loop_res["reviewers"]),
+        "  Consensus blockers: external CI blocker: FIND-CI-002 (lint)",
+        *render_accounting_lines(None),
+        CI_AT_VERDICT_LINE,
+    ]
+    assert all("APPROVED" in line for line in lines[:3])
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        pytest.param(
+            {"ci_checks": SETTLED_CI_CHECKS},
+            "  Consensus blockers: external CI blocker: FIND-CI-002",
+            id="finding-without-check-names",
+        ),
+        pytest.param(
+            {"ci_checks": None, "tests_failed": True},
+            "  Consensus blockers: external CI blocker: FIND-CI-002 (local_tests)",
+            id="finding-of-failed-local-tests",
+        ),
+        pytest.param(
+            {"findings": ["FIND-CI-002", "FIND-CI-0021-RUN", "R1-F1"], "ci_checks": SETTLED_CI_CHECKS},
+            "  Consensus blockers: external CI blocker: FIND-CI-002; external CI blocker: FIND-CI-0021-RUN",
+            id="several-ci-findings",
+        ),
+        pytest.param({"findings": []}, "  Consensus blockers: external CI blocker: lint", id="red-check-only"),
+        pytest.param(
+            {"consensus_blockers": [VERDICT_COUNT_BLOCKER]},
+            f"  Consensus blockers: {VERDICT_COUNT_BLOCKER}; external CI blocker: FIND-CI-002 (lint)",
+            id="after-the-loop-blockers",
+        ),
+    ],
+)
+def test_review_loop_log_lines_name_the_ci_blocker_from_the_loop_result(overrides: dict[str, Any], expected: str):
+    lines = _format_review_loop_log_lines(_loop_result_blocked_by_a_ci_finding(**overrides), CI_AT_VERDICT_LINE)
+    assert _consensus_blocker_lines(lines) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        pytest.param({"consensus": {"approved": True}}, [], id="approved-loop"),
+        pytest.param({"reviewers": []}, [], id="no-reviewers"),
+        pytest.param({"findings": [], "ci_checks": SETTLED_CI_CHECKS}, [], id="no-ci-finding-and-no-check-name"),
+        pytest.param(
+            {"consensus_blockers": ["external CI blocker: lint job red"]},
+            [NAMED_CI_BLOCKER_LINE],
+            id="ci-blocker-already-named",
+        ),
+        pytest.param(
+            {"consensus_blockers": [UNRESOLVED_CI_FINDING]},
+            [f"  Consensus blockers: {UNRESOLVED_CI_FINDING}"],
+            id="ci-finding-already-named",
+        ),
+    ],
+)
+def test_review_loop_log_lines_add_no_ci_blocker_when_none_is_missing(overrides: dict[str, Any], expected: list[str]):
+    lines = _format_review_loop_log_lines(_loop_result_blocked_by_a_ci_finding(**overrides), CI_AT_VERDICT_LINE)
+    assert _consensus_blocker_lines(lines) == expected
+
+
+def test_review_loop_log_lines_of_a_ci_finding_without_reviewers_are_the_earlier_summary():
+    loop_res = _loop_result_blocked_by_a_ci_finding(reviewers=[])
+    assert _format_review_loop_log_lines(loop_res, CI_AT_VERDICT_LINE) == [
+        *render_accounting_lines(None),
+        CI_AT_VERDICT_LINE,
+    ]
+
+
 def test_stage_four_logs_every_verdict_the_ci_blocker_and_the_ci_noise_count(
-    routed_context: FlowContext, monkeypatch: pytest.MonkeyPatch
+    routed_context: FlowContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     context = routed_context
+    measured = _run_loop(tmp_path, monkeypatch, [PENDING, FAILED_CHECK], FakeTime(), ci_wait_budget=600.0)
     record_routing(context, "sha-head", NOISE_TIMING, RERUN, _noise_runs("12", "11"))
-    reviewers, blockers = _clean_reviewers_blocked_by_ci()
-    loop_res = {
-        "consensus": {"approved": False},
-        "reviewers": reviewers,
-        "consensus_blockers": blockers,
-        "review_accounting": accounting_of(context),
-        "ci_checks": SETTLED_CI_CHECKS,
-    }
+    loop_res = {**measured, "accounting": accounting_of(context)}
     monkeypatch.setattr(f"{REVIEW_STAGE}.GitHubAdapter", lambda *_a, **_kw: object())
     monkeypatch.setattr(f"{REVIEW_STAGE}._run_engine_review_loop", lambda *_a, **_kw: loop_res)
     monkeypatch.setattr(f"{REVIEW_STAGE}.next_review_step_down", lambda _ctx, _loop_res: None)
@@ -415,10 +506,17 @@ def test_stage_four_logs_every_verdict_the_ci_blocker_and_the_ci_noise_count(
 
     assert returned is loop_res
     assert step_downs == []
+    assert loop_res["consensus"]["approved"] is False
+    assert not any("CI" in blocker for blocker in loop_res["consensus_blockers"])
     stage_logs = context.logs[logged_before:]
-    for line in [*_indented_verdicts(reviewers), NAMED_CI_BLOCKER_LINE, _ci_at_verdict_line(loop_res)]:
+    verdict_lines = _indented_verdicts(loop_res["reviewers"])
+    assert len(verdict_lines) == 3
+    for line in [*verdict_lines, _ci_at_verdict_line(loop_res)]:
         assert any(entry.endswith(f"[Review Loop]{line}") for entry in stage_logs)
-    assert _ci_at_verdict_line(loop_res) == CI_AT_VERDICT_LINE
     assert sum("APPROVED" in entry for entry in stage_logs) == 3
+    blocker_logs = _consensus_blocker_lines(stage_logs)
+    assert len(blocker_logs) == 1
+    ci_finding = next(finding for finding in loop_res["findings"] if finding.startswith("FIND-CI"))
+    assert f"external CI blocker: {ci_finding}" in blocker_logs[0]
     assert any("CI noise 1" in entry for entry in stage_logs)
     assert not any("CI noise 0" in entry for entry in stage_logs)

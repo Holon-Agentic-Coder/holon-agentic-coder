@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import records
 from sandbox_executor.flow.review.background_measurement_record import background_suite_deferred
+from sandbox_executor.flow.review.consolidated_verification import _committed_fix_files
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_REVIEW_LOCAL,
@@ -32,6 +33,8 @@ _TARGETED, _FULL = _TEST_MODES
 
 _TargetedRequest = dict[str, tuple[list[str], list[str]]]
 _ChangedPathsSince = Callable[[str, str], Iterable[str] | None]
+_SelectTests = Callable[[str, list[str], list[str]], Sequence[str]]
+_EMPTY_SELECTION: tuple[list[str], list[str]] = ([], [])
 
 
 class _GatedIterationLedger(_IterationLedger, Protocol):
@@ -44,21 +47,44 @@ class _RunReportingGate(Protocol):
 
 
 def _review_test_request(
-    context: FlowContext, repo_dir: str, named_paths: Iterable[str] = (), *, changed_paths_since: _ChangedPathsSince
+    context: FlowContext,
+    repo_dir: str,
+    named_paths: Iterable[str] = (),
+    *,
+    changed_paths_since: _ChangedPathsSince,
+    select: _SelectTests | None = None,
 ) -> _TargetedRequest:
     if not context.targeted_review_tests:
         return {}
-    # why: targeted review never falls back to the full suite, even when Stage 3 deferred its background suite.
-    if background_suite_deferred(context):
-        return {"targeted": ([], [])}
     # why: the reader of the branch's changed paths lives in the container entrypoints, so the caller that already
     # why: imports it hands it in; a new import from here would grow the flow -> entrypoint import-cycle edge.
-    changed = changed_paths_since(repo_dir, str(context.intent_data.get("target_branch") or "main"))
-    # why: a failed changed-path lookup must end as NOT_MEASURED rather than widening to the full suite.
-    if changed is None:
-        return {"targeted": ([], [])}
+    # why: branch paths that cannot be read count as none, so the files of the fix and the named paths still select.
+    branch = changed_paths_since(repo_dir, str(context.intent_data.get("target_branch") or "main")) or ()
+    fix, named = _committed_fix_files(repo_dir) or [], list(named_paths)
+    changed = sorted({*branch, *fix})
     # why: only the plain pair crosses to the measurement seam, where the one selection rule lives.
-    return {"targeted": (sorted(changed), list(named_paths))}
+    if select is None:
+        return {"targeted": (changed, named)}
+    union = sorted({*changed, *named})
+    # why: asked without named paths, the shared rule selects nothing for a union over the limit, so the request
+    # why: narrows to the fix and the findings instead of to a named test file that leaves the fix untested.
+    if select(repo_dir, union, []):
+        return {"targeted": (union, [])}
+    return {"targeted": (sorted({*fix, *named}), [])}
+
+
+def _gate_test_request(
+    request: Callable[[FlowContext, str], _TargetedRequest],
+    context: FlowContext,
+    repo_dir: str,
+    *,
+    deferred_shortcut: bool,
+) -> _TargetedRequest:
+    # why: the review test gate never falls back to the full suite, even when Stage 3 deferred its background suite;
+    # why: a fix on its way to a push asks without the shortcut, so its tests are selected all the same.
+    if deferred_shortcut and context.targeted_review_tests and background_suite_deferred(context):
+        return {"targeted": _EMPTY_SELECTION}
+    return request(context, repo_dir)
 
 
 def _stage_3_head(context: FlowContext, stage_3: Mapping[str, Any]) -> str:

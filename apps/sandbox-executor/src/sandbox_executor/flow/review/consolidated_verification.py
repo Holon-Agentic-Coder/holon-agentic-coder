@@ -7,10 +7,12 @@ import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import PurePosixPath
 from typing import Any
 
 from sandbox_executor.flow.review.head_test_evidence import TestMeasurement, _record_tree_run
 from sandbox_executor.flow.test_evidence import _TEST_MODES
+from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_command
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.test_slots import full_suite_slot
@@ -21,6 +23,16 @@ _LINT_COMMAND = ("uv", "run", "task", "lint")
 _TEST_COMMAND = ("uv", "run", "task", "test")
 _TARGETED_STEP = "targeted tests"
 _NOT_MEASURED_REASON = "tests not measured"
+_UNTESTED_CODE_FIX_REASON = "no test was selected for a fix that changes code, so tests were not measured"
+_UNREADABLE_FIX_REASON = "the files of the fix could not be read, so tests were not measured"
+_FIX_FILES_DIFF = ["diff", "--name-only", "-z", "--no-renames", "HEAD^", "HEAD"]
+_CONFIGURATION_DIRECTORY = "holon-config"
+_DOCUMENTATION_DIRECTORY = "docs"
+_TEMPLATE_SUFFIX = ".template"
+_README_STEM = "readme"
+_MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
+_README_SUFFIXES = _MARKDOWN_SUFFIXES | {"", ".rst", ".txt"}
+_DOCUMENTATION_TREE_SUFFIXES = _MARKDOWN_SUFFIXES | {".rst", ".png", ".jpg", ".jpeg", ".gif", ".svg"}
 _FULL_MODE = _TEST_MODES[1]
 _LOCK_FILE = "uv.lock"
 _FROZEN_ENV_NAME = "UV_FROZEN"
@@ -112,16 +124,49 @@ def _failed_lint(worktree: str) -> _ConsolidatedTreeVerdict | None:
     return _failed_verdict_of(_LINT_COMMAND, lint) if lint.returncode != 0 else None
 
 
+def _committed_fix_files(tree: str) -> list[str] | None:
+    try:
+        diff = run_git(_FIX_FILES_DIFF, cwd=tree, check=False)
+    except OSError:
+        return None
+    return [path for path in diff.stdout.split("\0") if path] if diff.returncode == 0 else None
+
+
+def _is_documentation(path: str) -> bool:
+    pure = PurePosixPath(path.replace("\\", "/"))
+    suffixes = [suffix.lower() for suffix in pure.suffixes]
+    # why: a prompt template and every file of the configuration tree steer the agents, so they count like code.
+    if _CONFIGURATION_DIRECTORY in pure.parts or _TEMPLATE_SUFFIX in suffixes:
+        return False
+    suffix = pure.suffix.lower()
+    if pure.stem.lower() == _README_STEM:
+        return suffix in _README_SUFFIXES
+    if suffix in _MARKDOWN_SUFFIXES:
+        return True
+    # why: only the listed suffixes count below docs/, so a script or a configuration file there stays code.
+    return _DOCUMENTATION_DIRECTORY in pure.parts[:-1] and suffix in _DOCUMENTATION_TREE_SUFFIXES
+
+
+def _unmeasured_fix_refusal(worktree: str) -> str:
+    fix_files = _committed_fix_files(worktree)
+    if not fix_files:
+        return _UNREADABLE_FIX_REASON
+    return "" if all(map(_is_documentation, fix_files)) else _UNTESTED_CODE_FIX_REASON
+
+
 def _verify_targeted_tree(measure: _TreeMeasure, worktree: str) -> _ConsolidatedTreeVerdict:
     if (failed := _failed_lint(worktree)) is not None:
         return failed
     # why: the targeted measurement takes no full-suite slot and never starts the full-suite command.
     measurement = measure(worktree)
-    # why: no selected test is not a failure, so the fixes still consolidate; the verdict says it measured nothing.
+    # why: no selected test is not a failure for a fix that changes documentation only; the verdict says it
+    # why: measured nothing. Any other fix without a measured test is refused, so it is never pushed as passed.
     verdict = _ConsolidatedTreeVerdict(True, True, tests_measured=measurement.rate is not None)
     if measurement.exit_code != 0 or (measurement.rate is not None and measurement.rate < 1.0):
         detail = measurement.run_error or measurement.output_excerpt or ""
         verdict = _ConsolidatedTreeVerdict(False, False, _TARGETED_STEP, bounded_output_tail(detail))
+    elif measurement.rate is None and (refusal := _unmeasured_fix_refusal(worktree)):
+        verdict = _ConsolidatedTreeVerdict(False, False, _TARGETED_STEP, refusal, tests_measured=False)
     return replace(verdict, test_mode=measurement.mode, test_seconds=measurement.seconds)
 
 

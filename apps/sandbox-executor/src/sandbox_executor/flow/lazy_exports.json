@@ -1246,6 +1246,12 @@
     "landed_answers",
     "publish_and_list_missing"
   ],
+  "sandbox_executor.flow.review.recorded_test_blockers": [
+    "RecordedTestRun",
+    "recorded_run_location",
+    "recorded_test_blockers",
+    "recorded_test_run"
+  ],
   "sandbox_executor.flow.review.records": [
     "POSTING_ERROR_CONTEXT_MAX_CHARS",
     "_SEVERITY_RANK",

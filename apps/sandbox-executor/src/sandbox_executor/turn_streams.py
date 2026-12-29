@@ -59,8 +59,6 @@ _COMMAND_FLAG = re.compile(r"(?<![\w-])--?[\w-]+")
 _FLAG_VALUE = rf"""(?=\S)(?:{_agy_args.QUOTED})?(?:(?!\\?["'][\s;&|)]){_agy_args.QUOTED}|\\.|\S)*"""
 _AFTER_CLOSING_QUOTE = re.compile(r"[\s;&|)]")
 _JOINED_START = re.compile(r"[^\s=:;&|]+$")
-# why: the script of a shell is one whole argument, so it never starts inside a quote that an earlier word left open.
-_BEFORE_SCRIPT = re.compile(r"(?:^|[\s/])(?:ba|z)?sh -[A-Za-z]*c[A-Za-z]*$")
 _COLON_KEY = re.compile(r"(?i)(?::|(?:authorization:|:\s+)bearer)\s*$")
 
 
@@ -144,8 +142,10 @@ def _masked_words(words: Sequence[str]) -> list[str]:
     # why: the flag values are found before the text form strips a word, which would turn the value ` -x` into a flag.
     flag_swept = redact_command_args(whole)
     texts = [
-        swept if swept == REDACTION_MARKER or _is_secret_flag(word.partition("=")[0]) else recorded_command(word)
-        for word, swept in zip(whole, flag_swept, strict=True)
+        swept
+        if swept == REDACTION_MARKER or _is_secret_flag(word.partition("=")[0])
+        else _agy_args.with_whole_value_masked(recorded_command(word), whole, at)
+        for at, (word, swept) in enumerate(zip(whole, flag_swept, strict=True))
     ]
     recorded: list[str] = []
     for at, (word, swept) in enumerate(zip(texts, redact_command_args(texts), strict=True)):
@@ -163,17 +163,17 @@ def _masked_words(words: Sequence[str]) -> list[str]:
 def _mask_split_quotes(words: Sequence[str]) -> list[str]:
     masked = list(words)
     open_quotes: set[str] = set()
-    for index in range(len(masked)):
-        word, before = masked[index], " ".join(masked[max(0, index - 2) : index])
-        opened, open_quotes = _agy_args.opened_quotes(word, set() if _BEFORE_SCRIPT.search(before) else open_quotes)
+    for at in range(len(masked)):
+        word, before = masked[at], " ".join(masked[max(0, at - 2) : at])
+        opened, open_quotes = _agy_args.opened_quotes(word, _agy_args.quotes_before(masked, at, open_quotes))
         for match, certain in opened:
-            end, closing = _agy_args.closing_quote(masked, index + 1, match[1])
+            end, closing = _agy_args.closing_quote(masked, at + 1, match[1])
             if closing is None:
                 continue
-            value = " ".join([word[match.end() :], *masked[index + 1 : end], closing.string[: closing.start()]])
+            value = " ".join([word[match.end() :], *masked[at + 1 : end], closing.string[: closing.start()]])
             if _opens_masked_value(f"{before} {word[: match.start()]}", match[1], value, certain):
-                masked[index] = f"{word[: match.start()]}{match[1]}{REDACTION_MARKER}{match[1]}"
-                masked[index + 1 : end + 1] = [REDACTION_MARKER] * (end - index)
+                masked[at] = f"{word[: match.start()]}{match[1]}{REDACTION_MARKER}{match[1]}"
+                masked[at + 1 : end + 1] = [REDACTION_MARKER] * (end - at)
                 masked[end] += _agy_args.text_after_value(closing.string[closing.end() :])
                 open_quotes = set()
                 break

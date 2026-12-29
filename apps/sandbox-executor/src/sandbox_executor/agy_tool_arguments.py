@@ -7,7 +7,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any, TypeGuard
 
 from sandbox_executor.redaction import REDACTION_MARKER, _is_secret_flag, is_secret_env_name, redact_text
-from sandbox_executor.review_full_suite_command import acting_segments, kind_of_test_run, runs_full_suite
+from sandbox_executor.review_command_words import program_index
+from sandbox_executor.review_full_suite_command import (
+    _inline_script,
+    _segments,
+    acting_segments,
+    kind_of_test_run,
+    runs_full_suite,
+)
 from sandbox_executor.review_scoped_guard import judge_scoped_turn
 from sandbox_executor.review_test_selection import SELECTION_FLAGS, narrows_tests
 
@@ -31,6 +38,8 @@ _SWEPT_VALUE = re.compile(r"""(["']).*?\1|[^&\s'"{}\[\],]+""")
 _QUOTE_SIGN = re.compile(r"""\\?["']""")
 _JOINED_QUOTE = re.compile(r"""\\?["'](?=[^\s;&|()<>])""")
 _NAMED_PART = re.compile("=|::")
+_BEFORE_SCRIPT = re.compile(r"(?:^|[\s/])(?:ba|z)?sh -[A-Za-z]*c[A-Za-z]*$")
+_ASSIGNED_NAME = re.compile(r"[\w.-]+")
 _Span = tuple[int, int]
 # why: a comment line is skipped, because a quote in it (`# 5" wide`) pairs with nothing in the commands after it.
 _QUOTE_TOKEN = rf"""(?<!\S)#[^\n]*\n|{QUOTED}|(\\?["'])|\\."""
@@ -137,6 +146,30 @@ def text_after_value(rest: str) -> str:
     return f"{next(filter(is_secret_env_name, suffixes))}{rest[key.end() :]}"
 
 
+def shell_script(words: Sequence[str]) -> str | None:
+    at = program_index(words)
+    return None if at is None else _inline_script(words[at:])
+
+
+# why: the script of a shell is one whole argument, so it never starts inside a quote that an earlier word left open,
+# why: and only in it can a command follow the value of an assignment.
+def is_script(words: Sequence[str], at: int) -> bool:
+    before = " ".join(words[max(0, at - 2) : at])
+    return _BEFORE_SCRIPT.search(before) is not None or words[at] == shell_script(words)
+
+
+def quotes_before(words: Sequence[str], at: int, open_quotes: set[str]) -> set[str]:
+    return set() if open_quotes and is_script(words, at) else open_quotes
+
+
+# why: the value of any other argument ends with its word, while the shared sweep stops at a space or a comma.
+def with_whole_value_masked(text: str, words: Sequence[str], at: int) -> str:
+    name, _, value = text.partition("=")
+    if value.strip("\"'") in ("", REDACTION_MARKER) or not _ASSIGNED_NAME.fullmatch(name):
+        return text
+    return f"{name}={REDACTION_MARKER}" if is_secret_env_name(name) and not is_script(words, at) else text
+
+
 # why: a mask may neither hide nor invent a test run, a removed test guard or a word that narrows a run; the text of
 # why: such a word is not compared, because a test id (`test_x[<value>]`) still narrows it when its value is masked.
 def scoped_reading(command: str) -> tuple[str | None, list[bool], list[str | bool]]:
@@ -157,7 +190,17 @@ def text_masked_like(text: str, masked: str) -> str:
 
 
 def named_values(text: str) -> list[_Span]:
-    return [match.span(1) for at in _value_places(text) if (match := _VALUE_START.match(text, at))]
+    values = [match.span(1) for at in _value_places(text) if (match := _VALUE_START.match(text, at))]
+    # why: a word whose mask changes nothing for the scoped check stays a value: it can be text in a here-document.
+    harmless = {*_maskable_spans(text, [], values, scoped_reading(text))}
+    return [value for value in values if value in harmless or not _is_program_after_setting(text, value)]
+
+
+# why: a setting can end in a colon key (`PYTHONPATH=/src/auth: uv run ...`), and the program after it is no value.
+def _is_program_after_setting(text: str, value: _Span) -> bool:
+    segments = _segments(text[text.rfind("\n", 0, value[0]) + 1 : value[1]])
+    words = segments[-1].words if segments else []
+    return len(words) > 1 and words[-2].endswith(":") and program_index(words) in (None, len(words) - 1)
 
 
 def _value_places(text: str) -> list[int]:

@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import logging
+import shlex
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.agy_tool_arguments import call_commands
+from sandbox_executor.agy_tool_arguments import call_commands, shell_script
 from sandbox_executor.redaction import TRUNCATION_MARKER, redact_command_args
 from sandbox_executor.review_command_words import is_command_call
 from sandbox_executor.review_ensemble_trailer import (
@@ -125,7 +127,20 @@ def scoped_commands(turns: Sequence[TurnResult]) -> list[str]:
 def _judged_commands(call: Any) -> list[str]:
     if not isinstance(call, Mapping) or not is_command_call(call):
         return []
-    return call_commands(call) or [""]
+    return [text for command in call_commands(call) or [""] for text in _judged_texts(command)]
+
+
+# why: the scoped check drops here-document lines before it reads quotes, so it can lose the script of a recorded list;
+# why: the script is judged beside its command only when that hides a part of it, so one run is not counted twice.
+def _judged_texts(command: str) -> list[str]:
+    with contextlib.suppress(ValueError):
+        words = shlex.split(command)
+        # why: only a recorded list is one single command; in other text the words of a later command could be mixed in.
+        script = shell_script(words) if shlex.join(words) == command else None
+        shown = acting_segments(command) if script else []
+        if script and any(segment not in shown for segment in acting_segments(script)):
+            return [command, script]
+    return [command]
 
 
 # why: a refused report is discarded, so this line is all that says what the turn found; only numbers leave the report.
@@ -170,7 +185,8 @@ def _ending(turn: TurnResult) -> str:
 
 def _call_text(call: Mapping[str, Any]) -> str:
     kind, commands = str(call.get("kind") or "unknown"), call_commands(call)
-    full_suite = any(runs_full_suite(words) for command in commands for words in acting_segments(command))
+    judged = itertools.chain.from_iterable(map(_judged_texts, commands))
+    full_suite = any(runs_full_suite(words) for text in judged for words in acting_segments(text))
     scope = f" ({'full_suite' if full_suite else 'targeted'})" if kind == "test_run" else ""
     seconds = _measured_seconds(call)
     time_taken = "not measured" if seconds is None else f"{seconds:.3f}s"

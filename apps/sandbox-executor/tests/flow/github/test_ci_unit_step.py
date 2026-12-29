@@ -47,6 +47,7 @@ from tests.process_helpers import checked_git
 
 RUN_URL_HEAD = "https://github.com/org/repo/actions/runs/9001/job/1"
 RUN_URL_PREV = "https://github.com/org/repo/actions/runs/8001/job/2"
+RUN_URL_FIRST_LABEL = "https://github.com/org/repo/actions/runs/8501/job/3"
 ROUTES_FILE_NAME = "gh_routes.json"
 CHECK_READS_FILE_NAME = "gh_pr_checks_reads"
 TARGETED = (True, True)
@@ -130,10 +131,11 @@ def _jobs_payload(step_conclusion: str) -> str:
     )
 
 
-def _commit_check_runs_line(sha: str, run_url: str, conclusion: str = "success") -> str:
+def _commit_check_runs_line(sha: str, run_url: str, conclusion: str = "success", suite_id: int = 1) -> str:
     return json.dumps(
         {
-            "id": 101,
+            "id": 100 + suite_id,
+            "check_suite_id": suite_id,
             "name": _UNIT_JOB_NAME,
             "status": "completed",
             "conclusion": conclusion,
@@ -660,6 +662,46 @@ def test_earlier_bookkeeping_only_head_with_a_passed_unit_step_is_accepted_by_ev
     outcomes = _run_three_gates(repo, head, _flow_context(repo, head, targeted), doubles)
 
     _assert_every_gate_goes_on(outcomes)
+
+
+@pytest.mark.parametrize(
+    ("first_run_step", "check_runs_code", "goes_on"),
+    [
+        pytest.param("success", 0, True, id="first-run-passed-the-step"),
+        pytest.param("skipped", 0, False, id="every-run-skipped-the-step"),
+        pytest.param("failure", 0, False, id="first-run-failed-the-step"),
+        pytest.param("success", 1, False, id="check-runs-cannot-be-read"),
+    ],
+)
+def test_labelled_head_counts_in_every_gate_only_when_an_earlier_run_of_it_passed_the_unit_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_run_step: str, check_runs_code: int, goes_on: bool
+) -> None:
+    repo, _first, head = _init_repo(tmp_path, "src/other.py")
+    runs_of_the_head = [
+        _commit_check_runs_line(head, run_url, suite_id=suite_id)
+        for suite_id, run_url in enumerate([RUN_URL_PREV, RUN_URL_FIRST_LABEL, RUN_URL_HEAD], start=1)
+    ]
+    _install_fake_gh(
+        tmp_path,
+        monkeypatch,
+        {
+            "pr_checks": {"code": 0, "out": json.dumps([LINT_PASSED, _unit_check("pass", "SUCCESS")])},
+            "run_view": {
+                "9001": {"code": 0, "out": _jobs_payload("skipped")},
+                "8501": {"code": 0, "out": _jobs_payload("skipped")},
+                "8001": {"code": 0, "out": _jobs_payload(first_run_step)},
+            },
+            "commit_checks": {head: {"code": check_runs_code, "out": "\n".join(reversed(runs_of_the_head))}},
+        },
+    )
+    doubles = _GateDoubles(test_gate=_PassedLocalTestGate())
+
+    outcomes = _run_three_gates(repo, head, _flow_context(repo, head), doubles)
+
+    if goes_on:
+        _assert_every_gate_goes_on(outcomes)
+    else:
+        _assert_no_gate_goes_on(outcomes)
 
 
 @pytest.mark.parametrize("targeted", MIXED_MODES)

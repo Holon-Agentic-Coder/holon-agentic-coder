@@ -171,20 +171,22 @@ def _job_unit_step_passed(github: Any, run_id: str, repo_dir: str) -> bool | Non
     return _unit_step_passed_in_jobs(jobs) if isinstance(jobs, list) else None
 
 
-def _commit_unit_run_id(github: Any, sha: str, repo_dir: str) -> str | None:
+def _commit_unit_run_ids(github: Any, sha: str, repo_dir: str) -> list[str]:
     argv = ["api", "--paginate", f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs", "--jq", CHECK_RUNS_JQ]
     proc = _gh_view(github, argv, repo_dir)
     if proc is None or getattr(proc, "returncode", 1) != 0:
-        return None
+        return []
     try:
         checks = latest_checks_for_head(parse_check_runs(str(getattr(proc, "stdout", "") or "")), sha)
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
-        return None
-    for check in checks:
-        conclusion = str(check.get("conclusion") or "").strip().lower()
-        if str(check.get("name") or "").strip() == _UNIT_JOB_NAME and conclusion == "success":
-            return check.get("run_id")
-    return None
+        return []
+    return [
+        check["run_id"]
+        for check in checks
+        if str(check.get("name") or "").strip() == _UNIT_JOB_NAME
+        and check.get("conclusion") == "success"
+        and check.get("run_id")
+    ]
 
 
 def _resolve_head_sha(repo_dir: str, head_sha: str | None) -> str:
@@ -197,7 +199,9 @@ def _resolve_head_sha(repo_dir: str, head_sha: str | None) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def _bookkeeping_only_ancestors(repo_dir: str, head_sha: str) -> Iterator[str]:
+def _same_code_commits(repo_dir: str, head_sha: str) -> Iterator[str]:
+    # why: a label event starts a new run that skips the step on a head whose earlier run already passed it
+    yield head_sha
     rev_list = run_git(
         ["rev-list", "--first-parent", f"--max-count={_MAX_BOOKKEEPING_ANCESTORS + 1}", head_sha],
         cwd=repo_dir,
@@ -215,13 +219,13 @@ def _bookkeeping_only_ancestors(repo_dir: str, head_sha: str) -> Iterator[str]:
         yield ancestor
 
 
-def _earlier_head_unit_step_passed(repo_dir: str, head_sha: str, github: Any) -> bool:
+def _same_code_unit_step_passed(repo_dir: str, head_sha: str, github: Any) -> bool:
     if not head_sha:
         return False
     try:
-        for ancestor in _bookkeeping_only_ancestors(repo_dir, head_sha):
-            run_id = _commit_unit_run_id(github, ancestor, repo_dir)
-            if run_id and _job_unit_step_passed(github, run_id, repo_dir) is True:
+        for commit in _same_code_commits(repo_dir, head_sha):
+            run_ids = _commit_unit_run_ids(github, commit, repo_dir)
+            if any(_job_unit_step_passed(github, run_id, repo_dir) is True for run_id in run_ids):
                 return True
     except OSError:
         return False
@@ -249,16 +253,14 @@ def _is_unit_check_success(unit_check: Mapping[str, Any]) -> bool:
 
 def _unit_check_unmeasured_reason(unit_check: dict[str, Any], repo_dir: str, resolved_head: str, github: Any) -> str:
     if _is_skipped(unit_check):
-        if _earlier_head_unit_step_passed(repo_dir, resolved_head, github):
+        if _same_code_unit_step_passed(repo_dir, resolved_head, github):
             return ""
         return f"{_UNIT_JOB_NAME} was skipped with no earlier passing unit test head; tests not measured"
     if not _is_unit_check_success(unit_check):
         return f"{_UNIT_JOB_NAME} did not pass; tests not measured"
     run_id = parse_run_id(unit_check.get("link"))
     step_passed = _job_unit_step_passed(github, run_id, repo_dir) if run_id else None
-    if step_passed is True or (
-        step_passed is False and _earlier_head_unit_step_passed(repo_dir, resolved_head, github)
-    ):
+    if step_passed is True or (step_passed is False and _same_code_unit_step_passed(repo_dir, resolved_head, github)):
         return ""
     if step_passed is False:
         return (
@@ -277,7 +279,7 @@ def _passed_check_count(ci_status: Mapping[str, Any]) -> int:
 def _absent_unit_job_verdict(
     ci_status: dict[str, Any], repo_dir: str, head_sha: str | None, github: Any
 ) -> tuple[bool, str]:
-    if _earlier_head_unit_step_passed(repo_dir, _resolve_head_sha(repo_dir, head_sha), github):
+    if _same_code_unit_step_passed(repo_dir, _resolve_head_sha(repo_dir, head_sha), github):
         return True, ""
     return _mark_unmeasured(ci_status, f"{_UNIT_JOB_NAME} job is absent; tests not measured")
 

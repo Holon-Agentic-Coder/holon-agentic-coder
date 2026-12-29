@@ -18,9 +18,9 @@ def _still_asked_of_the_part(rt: _LoopRuntime, part: SplitPart, pr_number: str, 
     card = read_asked_issue_state(rt.context, rt.github, pr_number)
     if not isinstance(card, AskedIssueState):
         # why: the later check reports the card that cannot be read, and until then no finding the part owns is lost
-        return _claimed_criteria(criteria, part.owned_criteria)
+        return _claimed_criteria(criteria, part)
     on_the_card = card.criteria
-    asked = {normalised_criterion(on_the_card[place]) for place in _claimed_criteria(on_the_card, part.owned_criteria)}
+    asked = {normalised_criterion(on_the_card[place]) for place in _claimed_criteria(on_the_card, part)}
     return {place for place, text in enumerate(criteria) if normalised_criterion(text) in asked}
 
 

@@ -36,6 +36,7 @@ TESTED = "A test covers the flag `--json`"
 HELP = "The help text names the flag"
 CARD = [PRINTS, AS_JSON, TESTED, HELP]
 AS_JSON_AS_PLANNED = f"{AS_JSON} on one line"
+AS_JSON_IN_ONE_FILE = f"{AS_JSON} in one file"
 REWORDED_BEYOND_THE_MATCHING = f"{PRINTS} in colour"
 ADDED_AFTER_PLANNING = "The command exits with 0"
 REVIEWED_HEAD = "reviewed-head"
@@ -95,6 +96,20 @@ ASKED_OF_A_PART = {
     "a-text-two-parts-name-seen-by-the-first": (([PRINTS, TESTED], [PRINTS, AS_JSON]), 0, CARD, [TESTED]),
     "a-text-two-parts-name-seen-by-the-second": (([PRINTS, TESTED], [PRINTS, AS_JSON]), 1, CARD, [AS_JSON]),
     "a-card-text-shortened-within-the-matching": (([AS_JSON_AS_PLANNED],), 0, [AS_JSON, TESTED], [AS_JSON]),
+    "the-longer-text-off-the-card-beside-the-owner-of-the-shorter": (([AS_JSON], [PRINTS]), 0, [PRINTS], []),
+    "the-shorter-text-owned-beside-the-longer-off-the-card": (([AS_JSON], [PRINTS]), 1, [PRINTS], [PRINTS]),
+    "the-longer-text-off-the-card-beside-two-parts-naming-the-shorter": (
+        ([AS_JSON], [PRINTS], [PRINTS]),
+        0,
+        [PRINTS],
+        [],
+    ),
+    "a-card-text-shortened-within-the-matching-of-two-parts": (
+        ([AS_JSON_AS_PLANNED], [AS_JSON_IN_ONE_FILE]),
+        0,
+        [AS_JSON, TESTED],
+        [],
+    ),
     "a-card-in-another-order": (([PRINTS, TESTED],), 0, [HELP, TESTED, AS_JSON, PRINTS], [TESTED, PRINTS]),
     "a-part-that-owns-every-criterion": ((CARD, []), 0, CARD, CARD),
     "a-card-reworded-extended-and-shortened": (
@@ -268,6 +283,26 @@ def test_a_resumed_part_keeps_only_the_saved_finding_of_a_criterion_it_owns_that
     assert flow.asked == [[PRINTS]] and flow.record[JUDGED_AT_ROOT_KEY] == [AS_JSON, HELP]
 
 
+@pytest.mark.parametrize(("position", "kept"), [(0, []), (1, [PRINTS])], ids=["longer-text-off-the-card", "owner"])
+def test_a_resumed_part_drops_the_saved_finding_of_a_card_criterion_that_the_text_of_another_part_claims(
+    review: Any, position: int, kept: list[str]
+) -> None:
+    flow = review(
+        _part(position),
+        PLAN_BRANCH,
+        unmet=(PRINTS,),
+        plan_rows=(_plan_with_owners([AS_JSON], [PRINTS]),),
+        body=_issue_body([PRINTS]),
+        checkpoint=_saved(_record_of_part(position, [], [PRINTS])),
+        carried_review_findings=[*_carried(PRINTS), REVIEW_FINDING],
+    )
+
+    assert flow.summaries[0] == [*(f"{UNMET_LEAD}{text}" for text in kept), REVIEW_FINDING["summary"]]
+    assert ("drops 1 carried acceptance finding(s)" in flow.log) is not kept
+    assert flow.asked[:1] == ([kept] if kept else [])
+    assert flow.record[JUDGED_AT_ROOT_KEY] == [text for text in [PRINTS] if text not in kept]
+
+
 def _card_that_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     answered_by, attempts = recorded_split._github, []
 
@@ -408,10 +443,10 @@ def test_the_intent_of_a_part_keeps_slug_and_goal_and_takes_no_criteria_from_a_r
     parent = FlowContext(token_reduce=False, intent_data={"slug": ROOT_INTENT["slug"], "acceptance_criteria": CARD})
     entry = {"index": 1, "slug": PARTS[0]["slug"], "intent_branch": f"{CHILD_INTENT['branch']}/_"}
 
-    def built_from(plan_row: dict[str, Any]) -> dict[str, Any]:
-        return _build_child_intent(parent, {"plan_branch": PLAN_BRANCH, "sub_intents": plan_row["sub_intents"]}, entry)
-
-    part, as_before = built_from(OWNERS_AS_PLANNED), built_from(PLAN_ROW)
+    part, as_before = (
+        _build_child_intent(parent, {"plan_branch": PLAN_BRANCH, "sub_intents": plan_row["sub_intents"]}, entry)
+        for plan_row in (OWNERS_AS_PLANNED, PLAN_ROW)
+    )
 
     assert (part["slug"], part["goal"]) == (as_before["slug"], as_before["goal"])
     assert part["description"] == f"{as_before['description']}\n- Delivers: {PRINTS}; {TESTED}"

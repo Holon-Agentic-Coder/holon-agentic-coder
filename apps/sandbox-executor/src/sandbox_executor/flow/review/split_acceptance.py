@@ -30,16 +30,26 @@ def part_reviewed_on(context: FlowContext, base_branch: str | None) -> str:
     return part.slug if part is not None else ""
 
 
-def _claimed_criteria(card_criteria: Sequence[str], owned_criteria: Sequence[str]) -> set[int]:
+def _equal_criteria(card_criteria: Sequence[str], named_criteria: Sequence[str]) -> set[int]:
+    wanted = {normalised_criterion(named) for named in named_criteria}
+    return {place for place, text in enumerate(card_criteria) if normalised_criterion(text) in wanted}
+
+
+def _criteria_claimed_by_texts(card_criteria: Sequence[str], named_criteria: Sequence[str]) -> set[int]:
     claimed: set[int] = set()
-    # why: no owned text claims nothing, although the partial matching answers yes for an empty list
-    for owned in owned_criteria:
-        wanted = normalised_criterion(owned)
-        equal = {place for place, text in enumerate(card_criteria) if normalised_criterion(text) == wanted}
-        claimed |= equal or {
-            place for place, text in enumerate(card_criteria) if is_among_intent_criteria(text, (owned,))
+    # why: no named text claims nothing, although the partial matching answers yes for an empty list
+    for named in named_criteria:
+        claimed |= _equal_criteria(card_criteria, (named,)) or {
+            place for place, text in enumerate(card_criteria) if is_among_intent_criteria(text, (named,))
         }
     return claimed
+
+
+def _claimed_criteria(card_criteria: Sequence[str], part: SplitPart) -> set[int]:
+    claimed_by_others = _criteria_claimed_by_texts(card_criteria, part.criteria_of_other_parts)
+    # why: a text whose own criterion left the card must not take the one that a text of another part claims
+    claimed_alone = _criteria_claimed_by_texts(card_criteria, part.owned_criteria) - claimed_by_others
+    return _equal_criteria(card_criteria, part.owned_criteria) | claimed_alone
 
 
 def _log_judged_at_root_once(context: FlowContext, part_slug: str, judged_at_root: tuple[str, ...]) -> None:
@@ -64,7 +74,7 @@ def asked_on(context: FlowContext, issue_state: AskedIssueState, base_branch: st
     part = _split_part_reviewed_on(context, base_branch)
     if part is None:
         return issue_state
-    claimed = _claimed_criteria(issue_state.criteria, part.owned_criteria)
+    claimed = _claimed_criteria(issue_state.criteria, part)
     owned_boxes = tuple(box for place, box in enumerate(issue_state.boxes) if place in claimed)
     judged_at_root = tuple(text for place, text in enumerate(issue_state.criteria) if place not in claimed)
     _log_judged_at_root_once(context, part.slug, judged_at_root)

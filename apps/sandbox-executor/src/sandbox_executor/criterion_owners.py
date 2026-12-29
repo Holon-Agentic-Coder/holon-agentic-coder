@@ -146,3 +146,10 @@ def exclusive_owned_criteria(parts: Sequence[Mapping[str, Any]], position: int) 
         if criterion and naming_parts[criterion] == 1:
             owned.setdefault(criterion, text)
     return tuple(owned.values())
+
+
+def criteria_named_by_other_parts(parts: Sequence[Mapping[str, Any]], position: int) -> tuple[str, ...]:
+    if any(_is_damaged(part) for part in parts):
+        return ()
+    other_parts = [part for place, part in enumerate(parts) if place != position]
+    return tuple(text for part in other_parts for text in part.get(DELIVERS_KEY, ()) if normalised_criterion(text))

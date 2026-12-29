@@ -45,13 +45,9 @@ view["body"], view["baseRefName"] = {issue!r}, "main" if branch == {root!r} else
 """
 
 
-@pytest.fixture
-def planned(request: pytest.FixtureRequest) -> Planned:
-    return getattr(request, "param", WITHOUT_OWNERS)
-
-
 @pytest.fixture(autouse=True)
-def _split_plan_and_linked_issue(monkeypatch: pytest.MonkeyPatch, planned: Planned) -> None:
+def _split_plan_and_linked_issue(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    planned: Planned = getattr(request, "param", WITHOUT_OWNERS)
     issue = "## Acceptance\n" + "".join(f"- [ ] {text}\n" for text in planned.card)
     answers = BRANCH_OF_THE_VIEW.format(issue=issue, root=in_place._EXECUTION_BRANCH, plan=in_place._PLAN_BRANCH)
     source = split_cli.GH_SOURCE.replace(VIEW_ANSWER, answers.replace("{", "{{").replace("}", "}}") + VIEW_ANSWER)
@@ -111,10 +107,16 @@ def test_only_the_combined_pull_request_is_asked_the_criteria_of_the_card(
     assert checked_git(split.host, "status", "--porcelain", "--untracked-files=no") == ""
 
 
-@pytest.mark.parametrize("planned", [WITH_OWNERS], indirect=True, ids=["two-owning-parts-and-a-criterion-of-no-part"])
+@pytest.mark.parametrize(
+    "_split_plan_and_linked_issue",
+    [WITH_OWNERS],
+    indirect=True,
+    ids=["two-owning-parts-and-a-criterion-of-no-part"],
+)
 def test_each_part_is_asked_the_criteria_it_alone_owns_and_the_combined_pull_request_every_criterion(
-    split: InPlaceRepos, agents: RoleAgents, monkeypatch: pytest.MonkeyPatch, caplog: Any, planned: Planned
+    split: InPlaceRepos, agents: RoleAgents, monkeypatch: pytest.MonkeyPatch, caplog: Any
 ) -> None:
+    planned = WITH_OWNERS
     asked = _asked_of_a_judge_that_finds_everything_met(monkeypatch)
     checkpoint = _halted_split_linked_to_the_issue(split, planned.card)
 

@@ -8,6 +8,7 @@ import pytest
 from sandbox_executor import criterion_owners
 from sandbox_executor.criterion_owners import (
     DELIVERS_KEY,
+    criteria_named_by_other_parts,
     description_without_recorded_owners,
     exclusive_owned_criteria,
     intent_acceptance_criteria,
@@ -191,6 +192,18 @@ def test_a_row_without_owner_lists_names_no_owner() -> None:
     parts = _parts(None, None)
 
     assert [exclusive_owned_criteria(parts, position) for position in range(2)] == [(), ()]
+    assert [criteria_named_by_other_parts(parts, position) for position in range(2)] == [(), ()]
+
+
+def test_the_texts_of_the_other_parts_hold_also_a_text_that_two_parts_name() -> None:
+    parts = _parts([PRINTS, AS_JSON], [PRINTS, " "], None, [TESTED])
+
+    named_by_others = [criteria_named_by_other_parts(parts, position) for position in range(len(parts))]
+
+    assert named_by_others[0] == (PRINTS, TESTED)
+    assert named_by_others[1] == (PRINTS, AS_JSON, TESTED)
+    assert named_by_others[2] == (PRINTS, AS_JSON, PRINTS, TESTED)
+    assert named_by_others[3] == (PRINTS, AS_JSON, PRINTS)
 
 
 @pytest.mark.parametrize(
@@ -202,6 +215,7 @@ def test_one_damaged_owner_list_switches_off_the_owners_of_the_whole_row(damaged
     parts = [*_parts([AS_JSON]), {**_item(slug="damaged"), DELIVERS_KEY: damaged}]
 
     assert [exclusive_owned_criteria(parts, position) for position in range(2)] == [(), ()]
+    assert [criteria_named_by_other_parts(parts, position) for position in range(2)] == [(), ()]
 
 
 def test_a_text_about_a_part_with_recorded_owners_shows_its_description_without_the_owner_line() -> None:

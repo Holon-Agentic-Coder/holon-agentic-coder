@@ -215,7 +215,9 @@ class CardFlowLauncher(SubprocessLauncher):
             return None
         checkpoint_data = read_checkpoint_data(checkpoint)
         drafted_intent = _read_intent(self._intent_files(entry)[0])
-        refusal = launch_copy_with_target_branch(launch_copy, checkpoint_data, _ENGINE_DEFAULT_TARGET_BRANCH)
+        refusal = launch_copy_with_target_branch(
+            launch_copy, checkpoint_data, _ENGINE_DEFAULT_TARGET_BRANCH, checkpoint
+        )
         amended = refusal or launch_copy_with_amended_intent(launch_copy, drafted_intent)
         if isinstance(amended, str):
             launch_stderr.write(f"{amended}\n".encode())

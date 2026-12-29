@@ -7,6 +7,7 @@ from typing import Any
 
 from sandbox_executor.agent_runner import get_runner as get_runner
 from sandbox_executor.agent_runner import get_workspace_dir as get_workspace_dir
+from sandbox_executor.configuration_read_retry import run_read_with_configuration_retry
 from sandbox_executor.entrypoint.agent_output_block import prepare_agent_output_block as prepare_agent_output_block
 from sandbox_executor.entrypoint.changed_markdown import markdown_to_format as markdown_to_format
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs as ExecutionArgs
@@ -138,7 +139,9 @@ _FALLBACK_SAFE_DIRECTORIES: set[str] = set()
 
 def _get_local_safe_directories(repo_dir: str) -> list[str]:
     cmd = ["git", "-c", f"safe.directory={repo_dir}", "config", "--local", "--get-all", "safe.directory"]
-    res = subprocess.run(cmd, cwd=repo_dir, capture_output=True, text=True)
+    res = run_read_with_configuration_retry(
+        cmd, lambda: subprocess.run(cmd, cwd=repo_dir, capture_output=True, text=True)
+    )
     if res.returncode == 0:
         return [line.strip() for line in res.stdout.splitlines() if line.strip()]
     return []
@@ -164,13 +167,15 @@ def run_cmd(
         cmd_str = cmd_str[: _MAX_PRINT_LEN - 3] + "..."
     print(f"Running: {cmd_str}")
 
-    cmd_env = env
-    cmd_args = list(args)
-    if cmd_args and cmd_args[0] == "git":
-        cmd_env = _get_clean_git_env(env)
-        cmd_args = _inject_safe_directory_if_needed(cmd_args, cwd)
+    is_git = bool(args) and args[0] == "git"
+    cmd_env = _get_clean_git_env(env) if is_git else env
 
-    result = subprocess.run(cmd_args, cwd=cwd, capture_output=True, text=True, env=cmd_env)
+    def run_once() -> subprocess.CompletedProcess[str]:
+        # why: this lookup reads the same configuration file, so it belongs to the attempt and is made again with it
+        cmd_args = _inject_safe_directory_if_needed(list(args), cwd) if is_git else list(args)
+        return subprocess.run(cmd_args, cwd=cwd, capture_output=True, text=True, env=cmd_env)
+
+    result = run_read_with_configuration_retry(args, run_once)
     if result.returncode != 0 and check:
         print(f"Command failed with code {result.returncode}", file=sys.stderr)
         print(f"Command args: {cmd_str}", file=sys.stderr)

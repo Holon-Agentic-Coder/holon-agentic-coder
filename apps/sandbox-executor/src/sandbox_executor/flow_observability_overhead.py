@@ -212,6 +212,7 @@ def merge_overhead_into_summary(
                 "tokens_out": NOT_MEASURED,
                 "buckets": {},
                 "largest_bucket": NOT_MEASURED,
+                "tokens_by_model": {},
                 "outside_agent": overhead_entry,
             }
     return merged

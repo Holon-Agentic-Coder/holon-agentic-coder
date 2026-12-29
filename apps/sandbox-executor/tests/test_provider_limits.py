@@ -1,4 +1,6 @@
 import ast
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -15,6 +17,7 @@ from sandbox_executor.provider_limits import (
     limit_scope_in_text,
     limit_scope_of_probe,
     limit_stop_of_turn,
+    limit_text_of_probe,
     named_limit,
     parse_reset_time,
 )
@@ -352,3 +355,57 @@ def test_the_classifier_imports_only_the_standard_library():
             for alias in node.names
         }
         assert imported == allowed
+
+
+REPEATED_FORMS = ["a", "9", "{", "{a}", '{"a":', "{'a':"]
+ANSWERS_ABOUT_ONE_LINE = [
+    pytest.param(lambda line: limit_stop_of_turn(1, line, line, NOW), id="turn"),
+    pytest.param(lambda line: limit_text_of_probe(1, line) is not None, id="probe"),
+]
+
+
+def _line_of(form: str, length: int) -> str:
+    return form * (length // len(form)) + " quota exceeded"
+
+
+def _best_cpu_seconds_of_three(answer: Callable[[str], object], line: str) -> float:
+    seconds = []
+    for _ in range(3):
+        started = time.process_time()
+        answer(line)
+        seconds.append(time.process_time() - started)
+    return min(seconds)
+
+
+@pytest.mark.parametrize("answer", ANSWERS_ABOUT_ONE_LINE)
+@pytest.mark.parametrize("form", REPEATED_FORMS)
+def test_the_run_time_grows_linearly_with_the_length_of_one_line_and_the_answer_stays_the_same(form, answer):
+    quarter, whole = _line_of(form, 250_000), _line_of(form, 1_000_000)
+
+    assert _best_cpu_seconds_of_three(answer, whole) <= 8 * _best_cpu_seconds_of_three(answer, quarter)
+    assert answer(whole) == answer(quarter) == answer(form * 100 + " quota exceeded")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param('{"a":' * 100_000 + "1" + "}" * 100_000, id="closed-objects"),
+        pytest.param('{"a":' * 100_000, id="unclosed-objects"),
+        pytest.param('{"a":' + "[" * 100_000 + "]" * 100_000 + "}", id="lists"),
+        pytest.param('{"error":' * 2_000 + "1" + "}" * 2_000, id="error-fields"),
+        pytest.param("{'a':" * 5_000 + "1" + "}" * 5_000, id="python-dicts"),
+        pytest.param("{{}}", id="unhashable-set-member"),
+        pytest.param('{"a":' + "9" * 5_000 + "}", id="number-past-the-digit-limit"),
+    ],
+)
+def test_a_payload_that_is_nested_too_deeply_or_cannot_be_decoded_hides_no_limit_beside_it(payload):
+    line = f"{payload} quota exceeded"
+
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+    assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED
+
+
+def test_the_part_of_a_python_payload_that_can_be_decoded_is_read_however_deep_the_whole_is():
+    line = "{'error': " * 250 + "'usage limit reached'" + "}" * 250
+
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)

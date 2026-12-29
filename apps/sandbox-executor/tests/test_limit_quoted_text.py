@@ -565,3 +565,33 @@ def test_a_429_python_dict_body_with_single_quotes_keeps_account_scope_and_reset
 def test_a_single_quoted_dict_behind_a_mention_or_code_prefix_is_not_a_limit(line: str) -> None:
     assert limit_stop_of_turn(1, line, "", NOW) is None
     assert limit_scope_of_probe(1, line) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "HTTP 429 Too many requests are sent by the poller",
+        "429 insufficient_quota branch is untested",
+        "Rate limit retry callback never fires",
+        "Too many requests have recently been issued by our nightly job",
+    ],
+)
+def test_limit_wording_that_goes_on_as_a_sentence_about_code_or_a_sender_is_not_a_limit(line: str) -> None:
+    assert limit_stop_of_turn(1, line, "", NOW) is None
+    assert limit_stop_of_turn(1, "", line, NOW) is None
+    assert limit_scope_of_probe(1, line) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Rate limit error occurred",
+        "HTTP 429 response received",
+        "Rate limit window is exhausted",
+        "Too many requests are sent, slow down by half",
+    ],
+)
+def test_limit_wording_without_a_verb_behind_a_code_noun_or_a_named_sender_stays_a_limit(line: str) -> None:
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+    assert limit_stop_of_turn(1, "", line, NOW) == LimitVerdict(LimitScope.UNNAMED)
+    assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED

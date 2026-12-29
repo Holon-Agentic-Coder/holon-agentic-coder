@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import git_object_retry, merge_commit_guard
+from sandbox_executor.flow.stages import codemod_continuation
 from sandbox_executor.git import run_git
 from sandbox_executor.git_object_retry import WaitBudget
 from sandbox_executor.merge_commit_guard import (
@@ -24,6 +25,7 @@ from sandbox_executor.merge_commit_guard import (
     record_merge,
     recorded_merge,
     resumed_merge,
+    settle_leftover_merge,
     start_merge,
     verify_merge_commit,
 )
@@ -631,6 +633,64 @@ def test_leftover_record_is_settled_before_the_next_merge_is_recorded(repo: Path
     assert git(CONCLUDE).returncode == 0
     assert verify_merge_commit(git, fresh).landed
     assert checked_git(repo, *PARENTS, "HEAD").split()[1:] == [leftover.head, leftover.merged_tip]
+
+
+def _record_the_next_merge(_repo: Path, git: SpyGit) -> None:
+    assert recorded_merge(git) != record_merge(git, "main")
+
+
+def _resume_a_merge_on_the_stray_commit(repo: Path, git: SpyGit) -> None:
+    checked_git(repo, "merge", "--no-ff", "--no-commit", "--allow-unrelated-histories", "main")
+    # why: the resumed merge was built on the stray commit, so it ends together with the put-back
+    with pytest.raises(MergeGuardError, match="MERGE_HEAD cannot be read"):
+        resumed_merge(git)
+
+
+@pytest.mark.parametrize(
+    "next_step",
+    [lambda _repo, git: settle_leftover_merge(git), _record_the_next_merge, _resume_a_merge_on_the_stray_commit],
+    ids=["settle_leftover_merge", "record_merge", "resumed_merge"],
+)
+def test_put_back_of_a_leftover_record_is_logged_with_both_commits_and_the_stray_ref(
+    repo: Path, git: SpyGit, caplog: pytest.LogCaptureFixture, next_step: Callable[[Path, SpyGit], None]
+) -> None:
+    leftover, stray = _merge_with_stray_commit(repo, git)
+    with caplog.at_level(logging.WARNING, logger="sandbox_executor.merge_commit_guard"):
+        next_step(repo, git)
+    assert checked_git(repo, "rev-parse", "HEAD") == leftover.head
+    (line,) = [entry.getMessage() for entry in caplog.records if "was put back" in entry.getMessage()]
+    assert f"Branch 'work' was put back from {stray} to {leftover.head}" in line
+    assert f"{STRAY_COMMIT_REF_PREFIX}{stray}" in line and "unchanged" not in line
+
+
+def test_leftover_record_of_a_right_merge_is_settled_without_a_log_line(
+    repo: Path, git: SpyGit, caplog: pytest.LogCaptureFixture
+) -> None:
+    start_merge(git, record_merge(git, "target"), MERGE_TARGET)
+    assert git(CONCLUDE).returncode == 0
+    merged = checked_git(repo, "rev-parse", "HEAD")
+    with caplog.at_level(logging.WARNING, logger="sandbox_executor.merge_commit_guard"):
+        settle_leftover_merge(git)
+    assert caplog.records == [] and refs_under(repo, "refs/holon/") == {}
+    assert checked_git(repo, "rev-parse", "HEAD") == merged
+
+
+def test_codemod_plan_merge_puts_a_wrong_branch_back_when_it_already_holds_the_plan_tip(
+    repo: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    git = SpyGit(repo)
+    codemod_continuation._merge_plan_tip(str(repo), "work", "target", "main")
+    # why: the plan tip is in the recorded HEAD already, so only a leftover record shows that the branch is wrong
+    merged = record_merge(git, "target").head
+    assert checked_git(repo, *PARENTS, merged).split()[2:] == [checked_git(repo, "rev-parse", "target")]
+    wrong = commit_file(repo, "wrong.txt", "wrong\n")
+    with caplog.at_level(logging.WARNING, logger="sandbox_executor.merge_commit_guard"):
+        codemod_continuation._merge_plan_tip(str(repo), "work", "target", "main")
+    assert checked_git(repo, "symbolic-ref", "--short", "HEAD") == "work"
+    assert checked_git(repo, "rev-parse", "HEAD") == merged
+    assert refs_under(repo, "refs/holon/") == {f"{STRAY_COMMIT_REF_PREFIX}{wrong}": wrong}
+    assert not (repo / "wrong.txt").exists() and checked_git(repo, "status", "--porcelain") == ""
+    assert f"was put back from {wrong} to {merged}" in caplog.text
 
 
 def test_leftover_record_that_cannot_be_settled_starts_no_merge(repo: Path, git: SpyGit) -> None:

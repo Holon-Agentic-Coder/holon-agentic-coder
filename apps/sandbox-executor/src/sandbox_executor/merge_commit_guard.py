@@ -124,10 +124,16 @@ def recorded_merge(git: GitCommand) -> MergeRecord | None:
     return _stored_record(git, branch) if branch else None
 
 
+def _settle(git: GitCommand, leftover: MergeRecord) -> None:
+    ending = verify_merge_commit(git, leftover)
+    if not ending.landed:
+        logger.warning("the merge record left on branch '%s' was settled: %s", leftover.branch, ending.message)
+
+
 def settle_leftover_merge(git: GitCommand) -> None:
     leftover = recorded_merge(git)
     if leftover is not None:
-        verify_merge_commit(git, leftover)
+        _settle(git, leftover)
 
 
 def record_merge(git: GitCommand, merged_tip: str) -> MergeRecord:
@@ -136,7 +142,7 @@ def record_merge(git: GitCommand, merged_tip: str) -> MergeRecord:
         raise MergeGuardError(f"no merge of {merged_tip} was started: the checked-out branch or HEAD cannot be read")
     leftover = _stored_record(git, branch)
     if leftover is not None:
-        verify_merge_commit(git, leftover)
+        _settle(git, leftover)
     head = _answer(git, _HEAD)
     tip = _answer(git, ["rev-parse", "--verify", f"{merged_tip}^{{commit}}"])
     if head is None or tip is None:
@@ -156,7 +162,7 @@ def resumed_merge(git: GitCommand) -> MergeRecord:
         )
     stored = _stored_record(git, branch)
     if stored is not None and stored.head != head:
-        verify_merge_commit(git, stored)
+        _settle(git, stored)
         return resumed_merge(git)
     record = MergeRecord(branch, head, merge_head)
     if record != stored:

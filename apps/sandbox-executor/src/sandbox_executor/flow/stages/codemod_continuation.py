@@ -14,7 +14,13 @@ from sandbox_executor.flow.stages.targeted_codemod import _codemod_test_note
 from sandbox_executor.git import GitCommandError, run_git
 from sandbox_executor.ledger.index_merge import is_ledger_path, resolve_ledger_conflicts, unmerged_paths
 from sandbox_executor.ledger.reconcile import ConflictResolutionError
-from sandbox_executor.merge_commit_guard import MergeGuardError, record_merge, start_merge, verify_merge_commit
+from sandbox_executor.merge_commit_guard import (
+    MergeGuardError,
+    record_merge,
+    settle_leftover_merge,
+    start_merge,
+    verify_merge_commit,
+)
 from sandbox_executor.plan_ev_sync import restore_files
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import execution_id_of
@@ -80,6 +86,8 @@ def _reconcile_ledger_conflicts(repo_dir: str, env: dict[str, str]) -> str | Non
 def _plan_merge_failure(repo_dir: str, branch: str, plan_tip: str) -> str | None:
     env = {**os.environ, **_CODEMOD_IDENTITY}
     git = functools.partial(run_git, cwd=repo_dir, check=False, env=env)
+    # why: a continued run must not start on a branch that an earlier run left wrong
+    settle_leftover_merge(git)
     # why: a plan tip the branch already holds gives no merge commit to judge
     if git(["merge-base", "--is-ancestor", plan_tip, "HEAD"]).returncode == 0:
         return None

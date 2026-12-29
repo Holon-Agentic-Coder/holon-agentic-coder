@@ -14,6 +14,7 @@ from sandbox_executor.image_build_commit import UNKNOWN_SOURCE_COMMIT, resolve_s
 from sandbox_executor.image_build_context import (
     CONTEXT_APP_DIR,
     PACKAGE_DIR,
+    ImageContextError,
     assemble_image_build_context,
     content_digest,
 )
@@ -249,3 +250,99 @@ def test_checkout_context_holds_every_dockerfile_and_bake_reference(tmp_path: Pa
     assert_dispatcher_executable(context.directory)
     assert_holds_no_excluded_files(context.directory)
     assert (context.directory / CONTEXT_APP_DIR / "src/sandbox_executor/image_build_context.py").is_file()
+
+
+def run_git(repository: Path, *arguments: str) -> None:
+    subprocess.run(["git", *arguments], cwd=repository, check=True, capture_output=True, timeout=30)
+
+
+def track_everything(repository: Path) -> None:
+    run_git(repository, "init", "-q")
+    run_git(repository, "add", "-A")
+    run_git(repository, "commit", "-q", "-m", "image build inputs")
+
+
+@pytest.fixture
+def tracked_package_dir(tmp_path: Path) -> Path:
+    package = write_fake_package(tmp_path / "tracked")
+    for name in PACKAGE_FILES:
+        if f"{CONTEXT_APP_DIR}/src/sandbox_executor/{name}" not in EXPECTED_CONTEXT_FILES:
+            (package / name).unlink()
+    track_everything(tmp_path / "tracked")
+    return package
+
+
+def test_checkout_context_takes_only_tracked_files(tracked_package_dir: Path, tmp_path: Path) -> None:
+    for untracked_name in ("local_notes.json", "flow/scratch.py", "../../entrypoint/scratch.sh"):
+        (tracked_package_dir / untracked_name).write_text("{}\n", encoding="utf-8")
+    (tracked_package_dir / "test_slots.py").write_text("SLOTS = 2\n", encoding="utf-8")
+    context = assemble_image_build_context(tmp_path / "context", tracked_package_dir)
+    assert assembled_files(context.directory) == EXPECTED_CONTEXT_FILES
+    copied_edit = context.directory / CONTEXT_APP_DIR / "src/sandbox_executor/test_slots.py"
+    assert copied_edit.read_text(encoding="utf-8") == "SLOTS = 2\n"
+
+
+def test_tracked_selection_gives_the_digest_of_the_directory_walk(tracked_package_dir: Path, tmp_path: Path) -> None:
+    tracked = assemble_image_build_context(tmp_path / "from-git", tracked_package_dir)
+    walked = assemble_image_build_context(tmp_path / "from-walk", tracked_package_dir, UNTRACKED)
+    assert tracked.digest == walked.digest
+
+
+def test_tracked_file_deleted_from_the_working_tree_is_left_out(tracked_package_dir: Path, tmp_path: Path) -> None:
+    (tracked_package_dir / "test_slots.py").unlink()
+    context = assemble_image_build_context(tmp_path / "context", tracked_package_dir)
+    deleted = f"{CONTEXT_APP_DIR}/src/sandbox_executor/test_slots.py"
+    assert assembled_files(context.directory) == EXPECTED_CONTEXT_FILES - {deleted}
+
+
+@pytest.mark.parametrize("listing", ["fails", "times out", "is empty"])
+def test_unlistable_checkout_is_refused_without_copying(package_dir: Path, tmp_path: Path, listing: str) -> None:
+    def run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        if "-z" not in cmd or listing == "is empty":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if listing == "times out":
+            raise subprocess.TimeoutExpired(cmd, 10)
+        return subprocess.CompletedProcess(cmd, 128, "", "fatal: index file corrupt")
+
+    with pytest.raises(ImageContextError, match="git"):
+        assemble_image_build_context(tmp_path / "context", package_dir, run)
+    assert not (tmp_path / "context").exists()
+
+
+@pytest.mark.parametrize(
+    "refused_name",
+    [
+        "src/sandbox_executor/flow/schema.yaml",
+        "src/sandbox_executor/tests/test_x.py",
+        "src/sandbox_executor/credentials.json",
+        "entrypoint/helper.pl",
+    ],
+)
+def test_tracked_file_the_context_cannot_hold_is_named(
+    tracked_package_dir: Path, tmp_path: Path, refused_name: str
+) -> None:
+    refused = tracked_package_dir.parents[1] / refused_name
+    refused.parent.mkdir(exist_ok=True)
+    refused.write_text("x\n", encoding="utf-8")
+    run_git(refused.parent, "add", refused.name)
+    with pytest.raises(ImageContextError, match=re.escape(refused_name)):
+        assemble_image_build_context(tmp_path / "context", tracked_package_dir)
+
+
+def test_untracked_bake_file_is_refused(tracked_package_dir: Path, tmp_path: Path) -> None:
+    run_git(tracked_package_dir.parents[1], "rm", "-q", "--cached", "docker-bake.hcl")
+    with pytest.raises(ImageContextError, match=re.escape("docker-bake.hcl")):
+        assemble_image_build_context(tmp_path / "context", tracked_package_dir)
+
+
+def test_installed_package_inside_an_unrelated_repository_is_copied_whole(package_dir: Path, tmp_path: Path) -> None:
+    repository = tmp_path / "unrelated"
+    installed_package = repository / "site/sandbox_executor"
+    shutil.copytree(package_dir, installed_package)
+    shutil.copytree(package_dir.parents[1] / "entrypoint", installed_package / "image_build_inputs/entrypoint")
+    for name in ("Dockerfile", "docker-bake.hcl"):
+        shutil.copyfile(package_dir.parents[1] / name, installed_package / "image_build_inputs" / name)
+    run_git(tmp_path, "init", "-q", str(repository))
+    run_git(repository, "add", "site/sandbox_executor/image_build_inputs/Dockerfile")
+    context = assemble_image_build_context(tmp_path / "context", installed_package)
+    assert assembled_files(context.directory) == EXPECTED_CONTEXT_FILES

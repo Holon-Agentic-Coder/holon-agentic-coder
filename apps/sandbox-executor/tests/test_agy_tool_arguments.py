@@ -263,6 +263,7 @@ def test_an_update_of_another_tool_never_hides_a_call_without_a_command(
         ((MEASURED, VIEWED, MEASURED), [("run_command", TARGETED), ("view_file", "")]),
         ((VIEWED, MEASURED), [("view_file", ""), ("run_command", TARGETED)]),
         ((RUN_CLOSED, MEASURED), [("run_command", TARGETED)]),
+        ((RUN_CLOSED, VIEWED, MEASURED), [("run_command", TARGETED), ("view_file", "")]),
         ((UNREAD, MEASURED), [("run_command", TARGETED)]),
         ((NAMELESS_CLOSED, MEASURED), [("run_command", TARGETED)]),
     ],

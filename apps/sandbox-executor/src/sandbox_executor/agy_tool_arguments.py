@@ -234,10 +234,14 @@ def add_step_tool_call(
     calls: list[dict[str, Any]], current: dict[str, Any], classify_kind: Callable[[str, Sequence[str]], str]
 ) -> None:
     # why: the closing update of a tool can come after an update of another tool in the same step, but an update with
-    # why: arguments of its own is then a new call, and would hide an earlier call without a command.
+    # why: arguments of its own is then a new call, and would hide an earlier call whose arguments hold no command.
     last = len(calls) - 1
     reachable = (
-        at for at in range(last, -1, -1) if at == last or not current["_carries_arguments"] or call_commands(calls[at])
+        at
+        for at in range(last, -1, -1)
+        if at == last
+        or not (current["_carries_arguments"] and calls[at]["_carries_arguments"])
+        or call_commands(calls[at])
     )
     at = next((at for at in reachable if _continues_call(calls[at], current)), None)
     if at is None:

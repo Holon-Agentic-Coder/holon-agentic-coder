@@ -1,4 +1,6 @@
 import argparse
+import json
+import os
 import subprocess
 from collections.abc import Iterator
 from functools import partial
@@ -19,14 +21,30 @@ from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailure
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
 from sandbox_executor.entrypoint.test_measurement import measure_from_result
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
-from sandbox_executor.resolver_result import TEST_RUNS_KEY
+from sandbox_executor.last_test_run import (
+    KIND_RESOLVER_PRE_PUSH,
+    FailedTests,
+    forget_test_runs,
+    last_failed_tests,
+    ran_tests,
+    suite_run_kind,
+)
+from sandbox_executor.resolver_result import (
+    PREPARATION_FAILED,
+    RAN_FULL_SUITE_KEY,
+    RAN_TEST_FILES_KEY,
+    TEST_RUNS_KEY,
+    read_container_resolver_result,
+)
 
 
 @pytest.fixture(autouse=True)
 def _no_leaked_pre_push_runs() -> Iterator[None]:
     RESOLVER_PRE_PUSH_RUNS.clear()
+    forget_test_runs()
     yield
     RESOLVER_PRE_PUSH_RUNS.clear()
+    forget_test_runs()
 
 
 ALPHA = "tests/test_a.py::test_alpha"
@@ -347,4 +365,264 @@ def test_the_primary_pre_push_seconds_leave_the_reruns_out(tmp_path: Path, monke
     verify_tests(review_loop_verify._PrePushTests(("uv", "run", "task", "test"), {}), tests)
 
     assert tests.seconds is not None and tests.seconds < 40.0
-    assert [entry["test_seconds"] for entry in drained(RESOLVER_PRE_PUSH_RUNS)] == [40.0]
+    reported = drained(RESOLVER_PRE_PUSH_RUNS)
+    assert [entry.get("test_seconds") for entry in reported] == [40.0, None]
+    assert reported[-1] == {RAN_FULL_SUITE_KEY: True}
+
+
+BETA = "tests/test_b.py::test_beta"
+HEAD = "a" * 40
+
+
+def _container_result(**reported) -> dict:
+    return {"resolver": True, "dispositions": [], "head_sha": HEAD, "lint_passed": True, **reported}
+
+
+@pytest.mark.parametrize("rerun_with", ["serial", "loop"])
+@pytest.mark.parametrize(("exit_code", "expected"), [(0, None), (1, FailedTests((ALPHA,)))])
+def test_a_resolver_rerun_is_recorded_whichever_path_starts_it(
+    tmp_path: Path, monkeypatch, rerun_with: str, exit_code: int, expected: FailedTests | None
+) -> None:
+    def session(argv, _cwd, _timeout, _env):
+        stdout = FAILING_OUTPUT if exit_code else "1 passed in 0.1s"
+        return subprocess.CompletedProcess(argv, exit_code, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(test_failure_classify, "run_in_process_group", session)
+
+    with suite_run_kind(KIND_RESOLVER_PRE_PUSH):
+        if rerun_with == "serial":
+            resolver_test_failure._default_resolver_serial_rerun(str(tmp_path), (ALPHA,))
+        else:
+            loop = resolver_test_failure._default_resolver_failure_loop(str(tmp_path))
+            loop.ports.rerun_ids((ALPHA,), dict(os.environ))
+
+    assert ran_tests()
+    assert last_failed_tests() == expected
+
+
+def test_two_parallel_passes_that_fail_on_different_tests_are_both_named() -> None:
+    for failed_test in (ALPHA, BETA):
+        read_container_resolver_result(_container_result(tests_passed=False, failed_tests=[failed_test]), 1, HEAD)
+
+    assert last_failed_tests() == FailedTests((ALPHA, BETA))
+
+
+def test_a_passing_pass_beside_a_failing_one_keeps_the_failed_test_named() -> None:
+    read_container_resolver_result(_container_result(tests_passed=False, failed_tests=[ALPHA]), 1, HEAD)
+    passing = _container_result(tests_passed=True, test_mode="full", test_seconds=2.0)
+    read_container_resolver_result(passing, 0, HEAD)
+    read_container_resolver_result({**passing, "head_sha": "b" * 40}, 0, HEAD)
+
+    assert last_failed_tests() == FailedTests((ALPHA,))
+
+
+def test_a_passing_full_pass_is_recorded_without_a_name() -> None:
+    read_container_resolver_result(_container_result(tests_passed=True, test_mode="full", test_seconds=2.0), 0, HEAD)
+
+    assert ran_tests() and last_failed_tests() is None
+
+
+def test_a_failing_pass_without_ids_says_that_no_test_name_was_found() -> None:
+    read_container_resolver_result(_container_result(tests_passed=False, error="tests failed"), 1, HEAD)
+
+    assert last_failed_tests() == FailedTests(())
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"error": f"{PREPARATION_FAILED} (checkout): no such commit", "dispositions": [], "tests_passed": False},
+        {"iteration": 1, "findings": []},
+        _container_result(lint_passed=False, tests_passed=False, test_mode="full"),
+        _container_result(tests_passed=False, test_mode="full", error="could not register new files"),
+        _container_result(tests_passed=True, test_mode="targeted", test_seconds=0.0, test_run_error="no tests"),
+    ],
+    ids=["failed_preparation", "no_result", "failed_lint", "not_started", "not_measured"],
+)
+def test_a_pass_that_ran_no_test_records_nothing(data: dict) -> None:
+    read_container_resolver_result(data, 1, HEAD)
+
+    assert not ran_tests()
+
+
+OTHER_HEAD = "b" * 40
+FILE_OF_ALPHA, FILE_OF_BETA = "tests/test_a.py", "tests/test_b.py"
+RAN_EVERYTHING = {RAN_FULL_SUITE_KEY: True}
+FAILING_PASS = _container_result(tests_passed=False, failed_tests=[ALPHA], iteration=1)
+
+
+def _passing_pass(*test_runs: object, mode: str = "full", **reported) -> dict:
+    measured = {"tests_passed": True, "test_mode": mode, "test_seconds": 2.0, "head_sha": OTHER_HEAD}
+    return _container_result(**{**measured, TEST_RUNS_KEY: list(test_runs), **reported})
+
+
+def _pass_built_by_the_container(repo: Path, iteration: int, mode: str, entry: dict) -> dict:
+    args = argparse.Namespace(target="pr", iteration=iteration)
+    measured = {"test_mode": mode, "test_seconds": 10.0}
+    result = review_loop_resolver._ResolverRunOutcome((), OTHER_HEAD, True, True, None, "", test_fields=measured)
+    RESOLVER_PRE_PUSH_RUNS.append(entry)
+    payload = review_loop_resolver._build_resolver_outcome(args, "branch", str(repo), [], result)
+    return json.loads(json.dumps(payload))
+
+
+@pytest.mark.parametrize("failing_head", [HEAD, OTHER_HEAD], ids=["another_commit", "same_commit"])
+@pytest.mark.parametrize(
+    ("passing_iteration", "expected"),
+    [(3, None), (2, FailedTests((ALPHA,))), (1, FailedTests((ALPHA,)))],
+    ids=["higher", "equal", "lower"],
+)
+def test_a_pass_built_by_the_container_removes_only_the_names_of_a_lower_iteration(
+    tmp_path: Path, failing_head: str, passing_iteration: int, expected: FailedTests | None
+) -> None:
+    read_container_resolver_result({**FAILING_PASS, "iteration": 2, "head_sha": failing_head}, 1, HEAD)
+    passing = _pass_built_by_the_container(tmp_path, passing_iteration, "full", RAN_EVERYTHING)
+
+    read_container_resolver_result(passing, 0, HEAD)
+
+    assert passing["iteration"] == passing_iteration
+    assert last_failed_tests() == expected
+
+
+@pytest.mark.parametrize(
+    ("ran_files", "expected"),
+    [([FILE_OF_ALPHA], None), ([FILE_OF_BETA, FILE_OF_ALPHA], None), ([FILE_OF_BETA], FailedTests((ALPHA,)))],
+    ids=["file_of_the_failed_test", "both_files", "another_file"],
+)
+@pytest.mark.parametrize("mode", ["targeted", "full"])
+def test_a_pass_of_selected_files_removes_the_names_only_when_its_files_hold_the_failed_test(
+    tmp_path: Path, mode: str, ran_files: list[str], expected: FailedTests | None
+) -> None:
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
+    passing = _pass_built_by_the_container(tmp_path, 2, mode, {RAN_TEST_FILES_KEY: ran_files})
+
+    read_container_resolver_result(passing, 0, HEAD)
+
+    assert last_failed_tests() == expected
+
+
+def test_a_targeted_pass_keeps_a_record_of_two_files_of_which_it_ran_one() -> None:
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
+    read_container_resolver_result({**FAILING_PASS, "failed_tests": [BETA]}, 1, HEAD)
+
+    read_container_resolver_result(
+        _passing_pass({RAN_TEST_FILES_KEY: [FILE_OF_ALPHA]}, mode="targeted", iteration=2), 0, HEAD
+    )
+
+    assert last_failed_tests() == FailedTests((ALPHA, BETA))
+
+
+@pytest.mark.parametrize("mode", ["targeted", "full"])
+def test_a_passing_pass_without_the_entry_removes_nothing(mode: str) -> None:
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
+    served_by_an_older_image = _passing_pass(mode=mode, iteration=2)
+    del served_by_an_older_image[TEST_RUNS_KEY]
+
+    read_container_resolver_result(served_by_an_older_image, 0, HEAD)
+    read_container_resolver_result({**served_by_an_older_image, "head_sha": HEAD}, 0, HEAD)
+
+    assert last_failed_tests() == FailedTests((ALPHA,))
+
+
+@pytest.mark.parametrize(
+    "test_runs",
+    [
+        [{RAN_FULL_SUITE_KEY: "true"}],
+        [{RAN_FULL_SUITE_KEY: 1}],
+        [{RAN_FULL_SUITE_KEY: False, RAN_TEST_FILES_KEY: [FILE_OF_ALPHA]}],
+        [{RAN_TEST_FILES_KEY: FILE_OF_ALPHA}],
+        [{RAN_TEST_FILES_KEY: []}],
+        [{RAN_TEST_FILES_KEY: [FILE_OF_ALPHA, 7]}],
+        [{RAN_TEST_FILES_KEY: [FILE_OF_ALPHA, " "]}],
+        [{RAN_TEST_FILES_KEY: {FILE_OF_ALPHA: True}}],
+        RAN_EVERYTHING,
+        "ran_full_suite",
+        [[RAN_FULL_SUITE_KEY, True]],
+        [{**RAN_EVERYTHING, "source": "serial_rerun"}],
+        [{**RAN_EVERYTHING, "source": "unknown"}],
+        [RAN_EVERYTHING, {RAN_FULL_SUITE_KEY: None}],
+    ],
+    ids=[
+        "full_flag_as_text",
+        "full_flag_as_a_number",
+        "full_flag_false_beside_files",
+        "files_as_text",
+        "no_file",
+        "a_file_that_is_no_text",
+        "a_blank_file",
+        "files_as_a_mapping",
+        "runs_as_a_mapping",
+        "runs_as_text",
+        "an_entry_that_is_no_mapping",
+        "keys_on_an_entry_of_a_run",
+        "keys_on_an_entry_of_an_unknown_source",
+        "a_last_entry_with_a_wrong_type",
+    ],
+)
+def test_an_entry_with_wrong_types_is_ignored(test_runs: object) -> None:
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
+    passing = {**_passing_pass(iteration=2), TEST_RUNS_KEY: test_runs}
+
+    parsed = read_container_resolver_result(passing, 0, HEAD)
+
+    assert parsed.tests_passed and parsed.error is None
+    assert last_failed_tests() == FailedTests((ALPHA,))
+
+
+def test_the_entry_of_a_result_that_failed_or_measured_no_test_is_not_used() -> None:
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
+
+    read_container_resolver_result(_passing_pass(RAN_EVERYTHING, iteration=2, tests_passed=False), 1, HEAD)
+    assert last_failed_tests() == FailedTests((ALPHA,))
+
+    forget_test_runs()
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
+    for unmeasured in ({"test_seconds": None}, {"test_run_error": "no tests", "test_seconds": 0.0}):
+        read_container_resolver_result(
+            _passing_pass(RAN_EVERYTHING, iteration=2, mode="targeted", **unmeasured), 0, HEAD
+        )
+    assert last_failed_tests() == FailedTests((ALPHA,))
+
+
+@pytest.mark.parametrize("iteration", [None, "2", True, 2.0], ids=["missing", "text", "bool", "float"])
+def test_a_result_whose_iteration_is_no_whole_number_is_read_as_before_and_removes_nothing_of_another_commit(
+    iteration: object,
+) -> None:
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
+    passing = _passing_pass(RAN_EVERYTHING)
+    with_iteration = passing if iteration is None else {**passing, "iteration": iteration}
+
+    parsed = read_container_resolver_result(with_iteration, 0, HEAD)
+
+    assert parsed == read_container_resolver_result({**passing, "iteration": 2}, 0, "c" * 40)
+    forget_test_runs()
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
+    read_container_resolver_result(with_iteration, 0, HEAD)
+    assert last_failed_tests() == FailedTests((ALPHA,))
+
+
+@pytest.mark.parametrize("iteration", [None, "1", True, 1.0], ids=["missing", "text", "bool", "float"])
+def test_a_failing_pass_whose_iteration_is_no_whole_number_is_kept_by_a_later_pass(iteration: object) -> None:
+    read_container_resolver_result({**FAILING_PASS, "iteration": iteration}, 1, HEAD)
+
+    read_container_resolver_result(_passing_pass(RAN_EVERYTHING, iteration=2), 0, HEAD)
+
+    assert last_failed_tests() == FailedTests((ALPHA,))
+
+
+def test_a_failing_pass_of_a_later_iteration_removes_nothing() -> None:
+    read_container_resolver_result(FAILING_PASS, 1, HEAD)
+
+    later = {**FAILING_PASS, "iteration": 2, "failed_tests": [BETA], "head_sha": OTHER_HEAD}
+    read_container_resolver_result(later, 1, HEAD)
+
+    assert last_failed_tests() == FailedTests((ALPHA, BETA))
+
+
+def test_a_targeted_pass_with_the_entry_and_no_earlier_run_is_not_recorded() -> None:
+    targeted = _passing_pass({RAN_TEST_FILES_KEY: [FILE_OF_ALPHA]}, mode="targeted", iteration=2)
+
+    read_container_resolver_result(targeted, 0, HEAD)
+    assert not ran_tests()
+
+    read_container_resolver_result(_passing_pass(RAN_EVERYTHING, iteration=2), 0, HEAD)
+    assert ran_tests() and last_failed_tests() is None

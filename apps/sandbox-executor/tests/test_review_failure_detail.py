@@ -4,12 +4,16 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from sandbox_executor.entrypoint import review_loop
+from sandbox_executor import last_test_run
+from sandbox_executor.entrypoint import review_failure_detail, review_loop
+from sandbox_executor.entrypoint.failure_records import extract_failing_ids
 from sandbox_executor.entrypoint.review_failure_detail import (
     MAX_NAMED_FAILURES,
     MESSAGE_MAX_CHARS,
+    NAMES_MAX_CHARS,
     clear_full_output,
     failed_test_ids,
+    names_block,
     with_short_summary,
 )
 from sandbox_executor.entrypoint.review_verification import verification_error
@@ -118,3 +122,24 @@ def test_excerpt_tail_is_stdout_and_stale_log_cleared_on_pass(tmp_path: Path) ->
     clear_full_output(str(tmp_path), "test")
     assert not log.exists()
     clear_full_output(str(tmp_path), "test")
+
+
+def test_the_reader_is_the_shared_one_and_the_limits_have_one_definition() -> None:
+    output = "=== short test summary info ===\nFAILED tests/a.py::t1 - boom\n=== 1 failed in 0.1s ===\n"
+    two_sessions = output + output.replace("t1", "t2")
+    assert failed_test_ids(two_sessions) == list(extract_failing_ids(two_sessions, every_session=True))
+    assert failed_test_ids(two_sessions) == ["tests/a.py::t1", "tests/a.py::t2"]
+    assert review_failure_detail.MAX_NAMED_FAILURES is last_test_run.MAX_NAMED_FAILURES
+    assert review_failure_detail.NAMES_MAX_CHARS is last_test_run.NAMES_MAX_CHARS
+
+
+def test_the_names_block_shortens_one_name_longer_than_the_limit() -> None:
+    block = names_block(["tests/a.py::t_" + "x" * 1000])
+    assert block.startswith("failed: tests/a.py::t_x")
+    assert block.endswith(last_test_run.SHORTENED_MARKER)
+    assert len(block) == len("failed: ") + NAMES_MAX_CHARS
+
+
+def test_the_names_block_keeps_its_text_and_says_nothing_without_ids() -> None:
+    assert names_block(["tests/a.py::t1", "tests/b.py::t2"]) == "failed: tests/a.py::t1, tests/b.py::t2"
+    assert names_block([]) == ""

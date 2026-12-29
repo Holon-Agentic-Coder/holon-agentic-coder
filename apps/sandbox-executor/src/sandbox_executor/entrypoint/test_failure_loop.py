@@ -8,7 +8,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from sandbox_executor.entrypoint.failed_test_names import run_failing_ids as run_failing_ids
 from sandbox_executor.entrypoint.failure_records import extract_failing_ids
+from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON as NO_TARGETED_TESTS_REASON
 from sandbox_executor.entrypoint.targeted_test_mode import run_targeted_selection, select_targeted_tests
 from sandbox_executor.entrypoint.test_failure_blocker import blocker_from_text
 from sandbox_executor.entrypoint.test_failure_classify import (
@@ -25,7 +27,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
     failure_signature,
     recorded_failures,
 )
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement, measurement_passed, run_test_task
 from sandbox_executor.entrypoint.test_run_entries import diagnosis_entries, rerun_entry, run_entry
 from sandbox_executor.model_tiers import next_tier
 
@@ -143,10 +145,6 @@ class _Case:
     excerpts: Mapping[str, str]
     signature: str
     diagnosis: Diagnosis | None = None
-
-
-def measurement_passed(measurement: TestMeasurement) -> bool:
-    return measurement.run_error is None and measurement.exit_code == 0 and (measurement.rate or 0.0) >= 1.0
 
 
 TargetedPaths = tuple[Sequence[str], Sequence[str]]

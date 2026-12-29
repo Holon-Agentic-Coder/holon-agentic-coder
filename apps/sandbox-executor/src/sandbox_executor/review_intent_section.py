@@ -23,6 +23,13 @@ _PART_LEAD = (
     "This flow delivers one part of a split intent. The goal and the criteria above may describe the whole parent "
     "intent: they are judged on the pull request of the parent, after every part is merged."
 )
+_OWNED_CRITERIA_TITLE = "Criteria of your part alone"
+_OWNING_PART_LEAD = (
+    f"This flow delivers one part of a split intent. The plan gives the criteria under '{_OWNED_CRITERIA_TITLE}' to "
+    "this part and to no other part: they are judged on this pull request, where the acceptance check with the present "
+    "card of the linked issue decides. Every other criterion of the parent intent is judged on the pull request of the "
+    "parent, after every part is merged."
+)
 _OTHER_PARTS_RULE = (
     "Work that belongs to another part is not a finding: never ask for it and never build it here. A defect in the "
     "change of this part stays a finding."
@@ -53,8 +60,10 @@ def _part_fields(part: SplitPart) -> list[tuple[str, str]]:
         for place, parts in (("earlier part", part.earlier), ("later part", part.later))
         for slug, description in parts
     ]
+    lead = _OWNING_PART_LEAD if part.owned_criteria else _PART_LEAD
     return [
-        ("Your part", f"{_PART_LEAD}\n\n{_field_text(f'{part.slug}: {part.description}')}"),
+        ("Your part", f"{lead}\n\n{_field_text(f'{part.slug}: {part.description}')}"),
+        (_OWNED_CRITERIA_TITLE, _field_text(part.owned_criteria)),
         ("Other parts", f"{_field_text(others)}\n\n{_OTHER_PARTS_RULE}"),
     ]
 

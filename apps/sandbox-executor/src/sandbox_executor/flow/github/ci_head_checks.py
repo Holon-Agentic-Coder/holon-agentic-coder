@@ -7,7 +7,12 @@ from typing import Any
 
 from sandbox_executor.base_ci_capacity import CapacityRerun
 from sandbox_executor.flow.github.adapter import GitHubAdapter
-from sandbox_executor.flow.github.ci_failure_detail import STEP_LOOKUP_TIMEOUT_SECONDS, parse_run_id
+from sandbox_executor.flow.github.ci_failure_detail import (
+    STEP_LOOKUP_TIMEOUT_SECONDS,
+    _red_shard_jobs,
+    parse_run_id,
+)
+from sandbox_executor.flow.github.ci_shard_fold import _fold_shard_checks
 from sandbox_executor.github_token import GhCli
 
 logger = logging.getLogger(__name__)
@@ -70,7 +75,7 @@ def latest_checks_for_head(checks: list[HeadCheck], sha: str) -> list[HeadCheck]
         ):
             newest_by_suite_and_name[suite_and_name_key] = check
     return sorted(
-        newest_by_suite_and_name.values(),
+        _fold_shard_checks(list(newest_by_suite_and_name.values())),
         key=lambda check: (str(check.get("name")), int(check.get("check_suite_id") or 0)),
     )
 
@@ -220,7 +225,7 @@ def _fetch_run_jobs(repo_dir: str, run_id: str, proxy_env: Mapping[str, str] | N
 
 def _no_step_ran_in_job(jobs: list[Any], job_name: str) -> bool:
     try:
-        named_jobs = [job for job in jobs if job.get("name") == job_name]
+        named_jobs = _red_shard_jobs(job_name, jobs) or [job for job in jobs if job.get("name") == job_name]
         step_conclusions = {
             str(step.get("conclusion") or "").lower() for job in named_jobs for step in job.get("steps") or []
         }

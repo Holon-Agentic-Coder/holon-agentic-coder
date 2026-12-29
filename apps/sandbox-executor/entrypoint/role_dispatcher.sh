@@ -101,6 +101,9 @@ case "$ROLE" in
     conflict-resolver)
         exec python3 -m sandbox_executor.entrypoint.conflict_resolver "$@"
         ;;
+    saved-fix-check)
+        exec python3 -m sandbox_executor.entrypoint.saved_fix_check "$@"
+        ;;
     *)
         exec "$@"
         ;;

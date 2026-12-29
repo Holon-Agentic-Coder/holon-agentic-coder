@@ -70,7 +70,8 @@ class _HostRecord:
     file_name: str
 
     def _failure(self, action: str, cause: str) -> _HostRecordError:
-        return _HostRecordError(f"{self.kind.label} '{self.subject}' cannot be {action}: {cause}")
+        record = f"{self.kind.label} '{self.subject}'"
+        return _HostRecordError(f"{record} cannot be {action}: {cause}")
 
     def write(self, listed: Iterable[str]) -> None:
         data = {

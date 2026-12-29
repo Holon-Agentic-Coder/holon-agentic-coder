@@ -9,11 +9,14 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow import stage5
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.host_flow_records import _merge_record, _split_record
+from sandbox_executor.flow.stages.flow_start_record import _new_start_key, _write_flow_start_record
 
 from tests.flow.sleep_patch import scoped_sleep_patch
 
 PLAN_BRANCH = "I-1-demo/P-2-ANA-G4N/_"
 EXECUTION_BRANCH = "I-1-demo/P-2-ANA-G4N/E-3-ANA-G4N/_"
+PART = "I-1-demo/P-2-ANA-G4N/P-4-ANA-G4N/_"
 TAKEN = "src/taken.py"
 OWN = "src/own.py"
 
@@ -32,8 +35,10 @@ def _commit(repo: Path, path: str, text: str) -> None:
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> Path:
-    origin, work = tmp_path / "origin.git", tmp_path / "work"
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    origin, work, home = tmp_path / "origin.git", tmp_path / "work", tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
     _git(work, "remote", "add", "origin", str(origin))
@@ -51,18 +56,23 @@ def repo(tmp_path: Path) -> Path:
     return work
 
 
+def _record_a_flow_start(repo: Path, intent_data: dict[str, object], target_branch: str) -> None:
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), intent_data), target_branch)
+
+
 def _context(repo: Path, **intent: object) -> FlowContext:
+    intent_data = {"target_branch": "main", **intent}
+    _record_a_flow_start(repo, intent_data, str(intent_data["target_branch"]))
     return FlowContext(
         target_worktree=str(repo),
         plan_branch=PLAN_BRANCH,
         execution_branch=EXECUTION_BRANCH,
-        intent_data={"target_branch": "main", **intent},
+        intent_data=intent_data,
     )
 
 
-def _publish_a_part(repo: Path) -> None:
-    part = f"{PLAN_BRANCH.removesuffix('_')}P-4-ANA-G4N/_"
-    _git(repo, "push", "-q", "origin", f"main:refs/heads/{part}")
+def _record_a_split(repo: Path, part: str = PART) -> None:
+    _split_record(str(repo), PLAN_BRANCH).write([part])
 
 
 def _changed(repo: Path) -> list[str]:
@@ -189,13 +199,16 @@ def test_a_replace_reference_cannot_hide_a_change(repo: Path) -> None:
     assert _changed(repo) == [OWN, TAKEN]
 
 
-def test_a_target_without_a_common_commit_changes_nothing(repo: Path) -> None:
+def test_a_target_without_a_common_commit_stops_with_the_reason(repo: Path) -> None:
     empty_tree = _git(repo, "hash-object", "-t", "tree", "-w", "/dev/null")
     unrelated = _git(repo, "commit-tree", empty_tree, "-m", "unrelated history")
     _git(repo, "push", "-q", "origin", f"{unrelated}:refs/heads/unrelated")
     _git(repo.parent / "origin.git", "update-ref", "refs/heads/main", unrelated)
 
-    assert _changed(repo) == [OWN, TAKEN]
+    readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, ())
+    assert "no common commit with 'main'" in str(readiness.detail)
 
 
 @pytest.mark.parametrize("split", [True, False], ids=["a merged part", "no part"])
@@ -206,7 +219,7 @@ def test_a_file_only_the_plan_branch_added_is_a_change_unless_the_flow_is_split(
     _git(repo, "checkout", "-q", "-B", EXECUTION_BRANCH)
     _commit(repo, OWN, "own\n")
     if split:
-        _publish_a_part(repo)
+        _record_a_split(repo)
 
     readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
 
@@ -214,11 +227,15 @@ def test_a_file_only_the_plan_branch_added_is_a_change_unless_the_flow_is_split(
 
 
 @pytest.mark.parametrize(
-    "plan_branch",
-    ["I-1-demo/P-2-ANA-G4N/P-4-ANA-G4N/_", "I-1-demo/P-2-ANA-G4N--1-first/P-4-ANA-G4N/_"],
+    ("part", "plan_branch"),
+    [(PART, PART), ("I-1-demo/P-2-ANA-G4N--1-first/_", "I-1-demo/P-2-ANA-G4N--1-first/P-4-ANA-G4N/_")],
     ids=["nested", "named after its part"],
 )
-def test_a_part_is_compared_with_its_own_plan_branch_also_without_its_intent(repo: Path, plan_branch: str) -> None:
+def test_a_part_is_compared_with_its_own_plan_branch_also_without_its_intent(
+    repo: Path, part: str, plan_branch: str
+) -> None:
+    _record_a_flow_start(repo, {}, PLAN_BRANCH)
+    _record_a_split(repo, part)
     _commit(repo, "src/earlier_part.py", "earlier\n")
     _git(repo, "push", "-q", "origin", f"HEAD:refs/heads/{plan_branch}")
     _commit(repo, "src/part.py", "part\n")
@@ -237,9 +254,11 @@ def test_a_file_only_a_merge_of_the_target_edited_stays_unlisted(repo: Path, spl
     (repo / "tests/test_app.py").write_text("resolved\n")
     _git(repo, "add", "--", "tests/test_app.py")
     _git(repo, "commit", "-q", "-m", "merge main, resolved")
-    _commit(repo, TAKEN, "other\n")
     if split:
-        _publish_a_part(repo)
+        _record_a_split(repo)
+    else:
+        _merge_record(str(repo), _git(repo, "rev-parse", "HEAD")).write(["tests/test_app.py"])
+    _commit(repo, TAKEN, "other\n")
 
     assert _changed(repo) == [OWN, TAKEN]
 
@@ -262,12 +281,15 @@ def test_whatever_origin_holds_as_the_plan_branch_cannot_hide_a_change(repo: Pat
     assert (readiness.ready, readiness.out_of_scope_files) == (False, (TAKEN,))
 
 
-def test_unreadable_parts_stop_with_the_reason(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _fail_reads_matching(repo, monkeypatch, "P-2-ANA-G4N/P-", "fatal: Authentication failed", 99)
+def test_an_unreadable_split_record_stops_with_the_reason(repo: Path) -> None:
+    _record_a_split(repo)
+    (record_file,) = (repo.parent / "home" / ".holon" / "flow-trust" / "flow-splits").iterdir()
+    record_file.write_text("{")
 
     readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))
 
-    assert not readiness.ready and "Authentication failed" in str(readiness.detail)
+    assert not readiness.ready and "it holds no valid JSON" in str(readiness.detail)
+    assert "I-1-demo/P-2-ANA-G4N" in str(readiness.detail) and "flow-trust" not in str(readiness.detail)
 
 
 def test_the_comparison_uses_the_merge_base_and_not_a_later_target_tip(repo: Path) -> None:
@@ -407,14 +429,14 @@ def _publish_a_plan_commit_from_elsewhere(repo: Path, other: Path) -> str:
 
 def test_a_plan_tip_missing_in_the_worktree_is_fetched(repo: Path, tmp_path: Path) -> None:
     tip = _publish_a_plan_commit_from_elsewhere(repo, tmp_path / "other")
-    _publish_a_part(repo)
+    _record_a_split(repo)
 
     assert _changed(repo) == [OWN]
     assert _git(repo, "cat-file", "-t", tip) == "commit"
 
 
 def test_a_plan_commit_that_cannot_be_fetched_stops_with_the_reason(repo: Path, tmp_path: Path) -> None:
-    _publish_a_part(repo)
+    _record_a_split(repo)
     tip = _publish_a_plan_commit_from_elsewhere(repo, tmp_path / "other")
     (repo.parent / "origin.git" / "objects" / tip[:2] / tip[2:]).unlink()
 
@@ -457,7 +479,7 @@ def test_an_unreadable_plan_branch_of_a_split_flow_cannot_hide_a_change(
     repo: Path, monkeypatch: pytest.MonkeyPatch, message: str, failures: int, expected_reads: int
 ) -> None:
     _commit(repo, TAKEN, "other\n")
-    _publish_a_part(repo)
+    _record_a_split(repo)
     _git(repo, "branch", "-f", PLAN_BRANCH, "HEAD")
     reads = _fail_reads_matching(repo, monkeypatch, PLAN_BRANCH, message, failures)
 
@@ -471,7 +493,7 @@ def test_an_unreadable_plan_branch_of_a_split_flow_cannot_hide_a_change(
 def test_a_healthy_split_flow_is_ready_although_the_plan_branch_cannot_be_read(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _publish_a_part(repo)
+    _record_a_split(repo)
     _fail_reads_matching(repo, monkeypatch, PLAN_BRANCH, "fatal: Authentication failed", 99)
 
     readiness = stage5._check_stage5_readiness(_context(repo, scope=[OWN]))

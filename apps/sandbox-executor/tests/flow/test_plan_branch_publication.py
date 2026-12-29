@@ -17,7 +17,7 @@ from tests.flow.test_stage5_target_content import (
     _commit,
     _context,
     _git,
-    _publish_a_part,
+    _record_a_split,
     _tree_of_the_plan_after,
 )
 from tests.flow.test_stage5_target_content import repo as repo
@@ -70,7 +70,7 @@ def test_code_only_the_local_plan_branch_holds_is_not_published(repo: Path) -> N
 
 @pytest.mark.parametrize("joined", [False, True], ids=["taken back", "joined"])
 def test_a_history_that_holds_the_code_is_not_published(repo: Path, joined: bool) -> None:
-    _publish_a_part(repo)
+    _record_a_split(repo)
     _git(repo, "checkout", "-q", "-B", EXECUTION_BRANCH, PLAN_BRANCH)
     _commit(repo, HIDDEN, "hidden\n")
     hidden = _git(repo, "rev-parse", "HEAD")

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import os
 import subprocess
+from dataclasses import dataclass, field
 
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.git_refs import _resolve_branch_ref
+from sandbox_executor.flow.host_flow_records import _HostRecordError, _merge_record, _split_record
 from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip
 from sandbox_executor.git import run_git
-from sandbox_executor.plan_paths import bare_branch, split_plan_branch
+from sandbox_executor.plan_paths import bare_branch, is_child_plan_branch, split_plan_branch
 
 # why: a replace reference or a graft can make a change look like content of the plan or the target branch
 _UNREPLACED = ("--no-replace-objects", "-c", "advice.graftFileDeprecated=false")
@@ -30,20 +33,57 @@ def _fetch_missing_commit(repo_dir: str, branch: str, commit: str) -> None:
         raise HostRemoteError("fetch", branch, "origin", detail)
 
 
-def _target_tip(context: FlowContext) -> str | None:
+@dataclass(frozen=True)
+class _OriginRead:
+    tip: str | None = None
+    failed: bool = False
+
+
+@dataclass(frozen=True)
+class _Comparison:
+    plan_base: str | None = None
+    merge_bases: list[str] = field(default_factory=list)
+    own_commits_after: str | None = None
+
+
+def _named_target(context: FlowContext) -> str:
+    named = (context.intent_data or {}).get("target_branch")
+    return str(named or "main")
+
+
+def _read_target(context: FlowContext, target_branch: str) -> _OriginRead:
     repo_dir = context.target_worktree
-    target_branch = str((context.intent_data or {}).get("target_branch") or "main")
     try:
         # why: local and remote-tracking refs are agent-writable, so the target is the tip origin itself reports
         tip = _origin_branch_tip(repo_dir, target_branch, context.log)
     except HostRemoteError as exc:
         context.log(f"The target branch '{target_branch}' cannot be read on origin: {exc}")
-        return None
+        return _OriginRead(failed=True)
     if not tip:
         context.log(f"Origin has no target branch '{target_branch}'")
-        return None
+        return _OriginRead()
     _fetch_missing_commit(repo_dir, target_branch, tip)
-    return tip
+    return _OriginRead(tip)
+
+
+def _target_tip(context: FlowContext) -> str | None:
+    target = _read_target(context, _named_target(context))
+    return target.tip
+
+
+def _read_plan(context: FlowContext, plan_branch: str) -> _OriginRead:
+    repo_dir = context.target_worktree
+    try:
+        # why: an agent can move the local plan branch past its own change, which would leave an empty diff
+        tip = _origin_branch_tip(repo_dir, plan_branch, context.log)
+    except HostRemoteError as exc:
+        context.log(f"Stage 5: the plan branch '{plan_branch}' is no base, it cannot be read on origin: {exc}")
+        return _OriginRead(failed=True)
+    if not tip:
+        context.log(f"Stage 5: the plan branch '{plan_branch}' is no base, origin does not have it")
+        return _OriginRead()
+    _fetch_missing_commit(repo_dir, plan_branch, tip)
+    return _OriginRead(tip)
 
 
 def _merge_bases(repo_dir: str, one: str, other: str) -> list[str]:
@@ -51,55 +91,135 @@ def _merge_bases(repo_dir: str, one: str, other: str) -> list[str]:
     return found.stdout.split() if found.returncode == 0 else []
 
 
-def _target_merge_bases(context: FlowContext, head_ref: str) -> list[str]:
-    tip = _target_tip(context)
-    bases = _merge_bases(context.target_worktree, head_ref, tip) if tip else []
-    if tip and not bases:
-        context.log(f"No merge base of {head_ref} and the target branch '{context.target_branch}'")
+def _common_commits(repo_dir: str, head_ref: str, other: str, branch: str) -> list[str]:
+    bases = _merge_bases(repo_dir, head_ref, other)
+    if not bases:
+        detail = f"{head_ref} has no common commit with '{branch}', so its changed files cannot be told"
+        raise HostRemoteError("comparison", branch, "origin", detail)
     return bases
 
 
-def _is_split(context: FlowContext, plan_branch: str) -> bool:
-    if "/" in split_plan_branch(plan_branch)[0]:
-        return True
-    # why: only the host publishes branches below a plan, so an agent cannot make its flow look split
-    plan = bare_branch(plan_branch)
-    parts = (f"{plan}/P-*", f"{plan}--*")
-    return any(_origin_branch_tip(context.target_worktree, part, context.log) for part in parts)
+def _recorded_target(context: FlowContext, plan_branch: str | None) -> str | None:
+    # why: container entry points load this module, and the start record would bring the whole stage package with it
+    from sandbox_executor.flow.stages.flow_start_record import (
+        _FlowStartRecordError,
+        _new_start_key,
+        _recorded_flow_start,
+    )
 
-
-def _fork_from_target(context: FlowContext, head_ref: str) -> str | None:
-    repo_dir, tip = context.target_worktree, _target_tip(context)
-    bases = _merge_bases(repo_dir, head_ref, tip) if tip else []
-    if not bases:
-        return None
-    if len(bases) > 1:
-        shared = _run_unforged_git(repo_dir, ["merge-base", "--octopus", *bases], check=False).stdout.strip()
-        return shared or bases[0]
-    # why: a merge of the target is part of the flow, so the base is where the flow left the target and not that merge
-    own = _run_unforged_git(repo_dir, ["rev-list", "--first-parent", head_ref, "--not", str(tip), "--"]).stdout.split()
-    start = [f"{own[-1]}^1"] if own else [head_ref]
-    forked = _run_unforged_git(repo_dir, ["rev-parse", "--verify", "--quiet", *start], check=False).stdout.strip()
-    return forked or bases[0]
-
-
-def _published_base(context: FlowContext, plan_branch: str | None, head_ref: str) -> str | None:
-    target_base = _fork_from_target(context, head_ref)
-    if not plan_branch or (target_base and not _is_split(context, plan_branch)):
-        return target_base
-    return _published_plan_base(context, plan_branch, target_base)
-
-
-def _published_plan_base(context: FlowContext, plan_branch: str, target_base: str | None) -> str | None:
-    repo_dir = context.target_worktree
+    names = {"target_worktree": context.target_worktree, "intent_data": context.intent_data or {}}
+    checkpoint = context.checkpoint_path or _new_start_key(context.target_worktree, context.intent_data or {})
     try:
-        # why: an agent can move the local plan branch past its own change, which would leave an empty diff
-        tip = _origin_branch_tip(repo_dir, plan_branch, context.log)
-    except HostRemoteError as exc:
-        context.log(f"Stage 5: the target branch is the base, '{plan_branch}' cannot be read on origin: {exc}")
-    else:
-        if tip:
-            _fetch_missing_commit(repo_dir, plan_branch, tip)
-            return tip
-        context.log(f"Stage 5: origin has no plan branch '{plan_branch}', so the target branch is the base")
-    return target_base
+        start = _recorded_flow_start(checkpoint, {"context": names})
+    except _FlowStartRecordError as exc:
+        flow = f"plan branch '{bare_branch(plan_branch)}'" if plan_branch else "this flow"
+        raise _HostRecordError(f"the record of the flow start of {flow} cannot be read: {exc.cause}") from exc
+    return start.target_branch if start is not None and start.splits_recorded else None
+
+
+def _is_recorded_split_or_part(repo_dir: str, plan_branch: str, target_branch: str) -> bool:
+    if _split_record(repo_dir, plan_branch).read() is not None:
+        return True
+    parts = _split_record(repo_dir, target_branch).read() or ()
+    intent = bare_branch(plan_branch) if is_child_plan_branch(plan_branch) else split_plan_branch(plan_branch)[0]
+    return intent in {bare_branch(part) for part in parts}
+
+
+def _local_comparison(
+    context: FlowContext, plan_branch: str | None, head_ref: str, target_branch: str, merge_bases: list[str]
+) -> _Comparison:
+    repo_dir = context.target_worktree
+    base = _resolve_branch_ref(repo_dir, plan_branch, prefer_remote=False) if plan_branch else None
+    base = base or _resolve_branch_ref(repo_dir, target_branch, prefer_remote=False)
+    if base:
+        _common_commits(repo_dir, head_ref, base, plan_branch or target_branch)
+    return _Comparison(base, merge_bases)
+
+
+def _comparison_without_target(
+    context: FlowContext, plan_branch: str | None, head_ref: str, target_branch: str, reads: list[_OriginRead]
+) -> _Comparison:
+    if all(read.failed for read in reads):
+        context.log("Stage 5: origin cannot be read at all, so the local plan branch is the base")
+        return _local_comparison(context, plan_branch, head_ref, target_branch, [])
+    published = next((read.tip for read in reads if read.tip), None)
+    if not published or not plan_branch:
+        detail = "origin has no target branch and no plan branch that the changed files can be compared with"
+        raise HostRemoteError("comparison", plan_branch or target_branch, "origin", detail)
+    context.log("Stage 5: the changed files are not compared with the target branch, but with origin's plan branch")
+    return _Comparison(merge_bases=_common_commits(context.target_worktree, head_ref, published, plan_branch))
+
+
+def _comparison_by_records(
+    context: FlowContext, plan_branch: str | None, head_ref: str, target_branch: str
+) -> _Comparison:
+    repo_dir = context.target_worktree
+    has_parts = plan_branch is not None and _is_recorded_split_or_part(repo_dir, plan_branch, target_branch)
+    target = _read_target(context, target_branch)
+    reads = [target]
+    if plan_branch and (has_parts or not target.tip):
+        plan = _read_plan(context, plan_branch)
+        reads.append(plan)
+        if has_parts and plan.tip:
+            _common_commits(repo_dir, head_ref, plan.tip, plan_branch)
+            merge_bases = _merge_bases(repo_dir, head_ref, target.tip) if target.tip else []
+            return _Comparison(plan.tip, merge_bases, target.tip)
+    if target.tip:
+        merge_bases = _common_commits(repo_dir, head_ref, target.tip, target_branch)
+        return _Comparison(None, merge_bases, target.tip)
+    return _comparison_without_target(context, plan_branch, head_ref, target_branch, reads)
+
+
+def _comparison_of(context: FlowContext, plan_branch: str | None, head_ref: str) -> _Comparison:
+    recorded_target = _recorded_target(context, plan_branch)
+    if recorded_target is not None:
+        return _comparison_by_records(context, plan_branch, head_ref, recorded_target)
+    tip = _target_tip(context)
+    merge_bases = _merge_bases(context.target_worktree, head_ref, tip) if tip else []
+    return _local_comparison(context, plan_branch, head_ref, _named_target(context), merge_bases)
+
+
+def _tree_entries(repo_dir: str, ref: str, paths: list[str]) -> dict[str, str]:
+    args = ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", ref, "--", *paths]
+    listed = _run_unforged_git(repo_dir, args).stdout
+    return {path: entry for entry, _tab, path in (line.partition("\t") for line in listed.split("\0") if line)}
+
+
+def _paths_changed_by(repo_dir: str, commit: str, paths: set[str]) -> set[str]:
+    # why: diff-tree ignores the display settings of the repository, and -c lists what differs from every parent
+    shown = ["--literal-pathspecs", "diff-tree", "--root", "-c", "-r", "--no-commit-id", "--name-only", "--no-renames"]
+    listed = _run_unforged_git(repo_dir, [*shown, "-z", commit, "--", *sorted(paths)]).stdout
+    return {path for path in listed.split("\0") if path}
+
+
+def _recorded_resolver_edits(repo_dir: str, changed: list[str], own_commits: list[str], head_ref: str) -> set[str]:
+    recorded = {commit: set(_merge_record(repo_dir, commit).read() or ()) & set(changed) for commit in own_commits}
+    named = sorted(set().union(*recorded.values()))
+    if not named:
+        return set()
+    at_head = _tree_entries(repo_dir, head_ref, named)
+    edits: set[str] = set()
+    for commit, paths in recorded.items():
+        at_merge = _tree_entries(repo_dir, commit, sorted(paths)) if paths else {}
+        edits |= {path for path in paths if at_merge.get(path) == at_head.get(path)}
+    for commit, paths in recorded.items():
+        if unexplained := edits - paths:
+            edits -= _paths_changed_by(repo_dir, commit, unexplained)
+    return edits
+
+
+def _without_recorded_resolver_edits(
+    context: FlowContext, comparison: _Comparison, changed: list[str], head_ref: str
+) -> list[str]:
+    if not changed or not comparison.own_commits_after:
+        return changed
+    repo_dir = context.target_worktree
+    own = ["rev-list", head_ref, "--not", comparison.own_commits_after, "--"]
+    own_commits = _run_unforged_git(repo_dir, own).stdout.split()
+    edits = _recorded_resolver_edits(repo_dir, changed, own_commits, head_ref)
+    if edits:
+        context.log(
+            "Stage 5: not a change of this pull request, a merge of the target branch the host recorded resolved: "
+            f"{', '.join(sorted(edits))}"
+        )
+    return [path for path in changed if path not in edits]

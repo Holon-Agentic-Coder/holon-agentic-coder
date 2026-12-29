@@ -229,12 +229,17 @@ def _token_counts(reported: Iterable[Any]) -> dict[str, int | str]:
     return {field: NOT_MEASURED if count is None else count for field, count in counts}
 
 
-def _token_counts_of_several_models(events: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int | str]]:
+def _token_counts_by_reported_model(
+    events: Sequence[Mapping[str, Any]], row_model: str
+) -> dict[str, dict[str, int | str]]:
     last_result = next((ev for ev in reversed(events) if ev.get("type") == "result"), {})
     usages = {m: u for m, u in _map(last_result.get("modelUsage")).items() if isinstance(u, Mapping)}
-    # why: the row's own counts add up the models of the turn, so only this split can give each model its share.
-    several = usages if len(usages) > 1 else {}
-    return {model: _token_counts(usage.get(key) for key in _MODEL_USAGE_KEYS) for model, usage in several.items()}
+    # why: the row's counts cover the whole turn under the model named at its start; only a split says who used them.
+    split = {model: _token_counts(usage.get(key) for key in _MODEL_USAGE_KEYS) for model, usage in usages.items()}
+    if len(split) > 1:
+        return split
+    # why: a lone model without any count would hide the counts that the usage block of the result reports.
+    return {m: counts for m, counts in split.items() if m != row_model and set(counts.values()) != {NOT_MEASURED}}
 
 
 def build_turn_record(
@@ -253,7 +258,7 @@ def build_turn_record(
         "model": model,
         "model_wait_seconds": model_wait,
         **_token_counts(getattr(u, attribute, None) for attribute in _TOKEN_USAGE_ATTRIBUTES),
-        **({"tokens_by_model": split} if (split := _token_counts_of_several_models(events)) else {}),
+        **({"tokens_by_model": split} if (split := _token_counts_by_reported_model(events, model)) else {}),
         "tool_calls": tool_calls,
         "edits": edits,
         "test_runs": test_runs,

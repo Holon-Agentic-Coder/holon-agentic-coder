@@ -3,15 +3,18 @@ from __future__ import annotations
 import contextlib
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sandbox_executor.budgets import StageTimer
-from sandbox_executor.flow.admission import check_admission, format_refusal
+from sandbox_executor.flow import FlowContext, admission
+from sandbox_executor.flow.admission import AdmissionDecision, check_admission, format_refusal
 from sandbox_executor.flow.admission_lock import admission_lock
 from sandbox_executor.flow.admission_rate_limit import MAX_RATE_LIMIT_WAITS_PER_ADMISSION, RATE_LIMIT_REFUSAL_KIND
-from sandbox_executor.flow.run_lock import release_flow_run_lock
+from sandbox_executor.flow.checkpoint import save_admission
+from sandbox_executor.flow.run_lock import acquire_flow_run_lock, release_flow_run_lock
 from sandbox_executor.github_rate_limit_scope import deferred_refusals_of_scope
 from sandbox_executor.github_rate_limit_wait import (
     PRIMARY_QUOTA_WINDOW_SECONDS,
@@ -23,6 +26,7 @@ from tests.flow.admission_scenarios import (
     BOTH_QUOTAS_EXHAUSTED,
     OPEN_PULL_REQUESTS_READ,
     OWN_PLAN,
+    PULL_REQUEST_MERGED,
     FakeGitHubCli,
     RemotePullRequest,
     SleepHookClock,
@@ -31,12 +35,17 @@ from tests.flow.admission_scenarios import (
     rate_limited_gh,
     run_stage_admission,
 )
-from tests.flow.helpers import OTHER_HEAD, _git, make_plan_branch, no_worktrees
-from tests.flow.test_admission import _default_checkpoint_admission
+from tests.flow.helpers import OTHER_HEAD, OTHER_PLAN, _git, make_plan_branch, no_worktrees
+from tests.flow.test_admission import _default_checkpoint_admission, _flow_at_stage_3
+from tests.flow.test_admission_remote_in_flight import local_flow_at_execute, publish
 from tests.test_github_rate_limit_wait import EXPECTED_WAIT_SECONDS
 
 OVERLAPPING_PULL_REQUEST = RemotePullRequest(7, OTHER_HEAD, ("src/app.py",))
 WAIT_BOUND_BELOW_THE_RESET = 60.0
+BLOCKED_AT = "2026-11-20T01:00:00.000Z"
+ADMITTED_AT = "2026-11-20T01:30:00.000Z"
+SECONDS_FROM_BLOCKED_TO_ADMITTED = 1800.0
+BARRIER_TIMEOUT_SECONDS = 30
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +83,13 @@ class NoWaitCase:
     surrounding_scope: Callable[[], contextlib.AbstractContextManager[None]]
     why_no_wait_is_made: str
     reset_headers_hidden: bool = False
+
+
+@dataclass(frozen=True)
+class RefusedRead:
+    read: list[str]
+    pull_request: RemotePullRequest
+    admitted_after_the_wait: bool
 
 
 def test_the_wait_runs_with_the_lock_released_and_the_flow_is_then_admitted(own_plan, clock, exhausted_cli):
@@ -193,3 +209,119 @@ def test_the_lock_alone_defers_the_wait_and_the_same_call_after_the_hold_sleeps(
     assert answered_after_the_hold.returncode == 0
     assert clock.slept == [EXPECTED_WAIT_SECONDS]
     assert deferred_refusals_of_scope() is None
+
+
+def test_a_decision_is_recorded_under_the_hold_that_made_it_and_a_wait_records_nothing(
+    own_plan, clock, exhausted_cli, monkeypatch
+):
+    lock_could_be_taken_at_each_save: list[bool] = []
+    saves_when_the_sleep_starts: list[int] = []
+
+    def save_probing_the_lock(context: FlowContext, record: dict[str, Any] | None) -> str | None:
+        lock_could_be_taken_at_each_save.append(admission_lock_can_be_taken(own_plan))
+        return save_admission(context, record)
+
+    monkeypatch.setattr(admission, "save_admission", save_probing_the_lock)
+    clock.during_sleep.append(lambda: saves_when_the_sleep_starts.append(len(lock_could_be_taken_at_each_save)))
+
+    decision = check_admission(
+        own_context(target_worktree=str(own_plan)), rate_limited_gh(exhausted_cli, clock), no_worktrees
+    )
+
+    assert decision.admitted
+    assert saves_when_the_sleep_starts == [0]
+    assert lock_could_be_taken_at_each_save == [False]
+    assert _default_checkpoint_admission(own_plan) == {"state": "admitted"}
+
+
+def test_a_blocked_flow_that_waits_for_a_rate_limit_has_one_overlap_wait_from_its_first_refusal(
+    own_plan, clock, monkeypatch
+):
+    monkeypatch.setattr(admission, "utc_now_z", lambda: ADMITTED_AT if clock.slept else BLOCKED_AT)
+    cli = FakeGitHubCli(clock.now, [OVERLAPPING_PULL_REQUEST])
+    gh = rate_limited_gh(cli, clock)
+    context = own_context(target_worktree=str(own_plan))
+    assert not check_admission(context, gh, no_worktrees).admitted
+    cli.pull_requests.clear()
+    cli.exhausted_until.update(BOTH_QUOTAS_EXHAUSTED)
+    recorded_during_the_wait: list[dict | None] = []
+    clock.during_sleep.append(lambda: recorded_during_the_wait.append(_default_checkpoint_admission(own_plan)))
+
+    decision = check_admission(context, gh, no_worktrees)
+
+    assert decision.admitted and clock.slept == [EXPECTED_WAIT_SECONDS]
+    (waiting,) = recorded_during_the_wait
+    assert waiting is not None and (waiting["state"], waiting["blocked_since"]) == ("blocked", BLOCKED_AT)
+    waited = {"waited_since": BLOCKED_AT, "waited_until": ADMITTED_AT}
+    assert _default_checkpoint_admission(own_plan) == {"state": "admitted", **waited}
+    assert context.step_timings["overlap_wait"] == {
+        "wall_seconds": SECONDS_FROM_BLOCKED_TO_ADMITTED,
+        "stage": "execute",
+        "metadata": {"start_time": BLOCKED_AT, "end_time": ADMITTED_AT},
+    }
+    assert len([line for line in context.logs if "overlap wait ended" in line]) == 1
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        RefusedRead(OPEN_PULL_REQUESTS_READ, OVERLAPPING_PULL_REQUEST, admitted_after_the_wait=False),
+        RefusedRead(["pr", "diff"], OVERLAPPING_PULL_REQUEST, admitted_after_the_wait=False),
+        RefusedRead(
+            ["pr", "list", "--state", "all"],
+            replace(OVERLAPPING_PULL_REQUEST, state=PULL_REQUEST_MERGED),
+            admitted_after_the_wait=True,
+        ),
+    ],
+    ids=["open-pull-requests", "changed-files", "pull-request-of-a-branch"],
+)
+def test_whichever_read_is_refused_the_sleep_runs_with_the_lock_free(refused: RefusedRead, own_plan, tmp_path, clock):
+    other_worktree = local_flow_at_execute(own_plan, tmp_path, execution_branch=OTHER_HEAD)
+    publish(own_plan, OTHER_PLAN, OTHER_HEAD)
+    assert acquire_flow_run_lock(str(other_worktree), "other", "live-other") is not None
+    cli = FakeGitHubCli(clock.now, [refused.pull_request], quotas_run_out_at_read=refused.read)
+    lock_could_be_taken: list[bool] = []
+    clock.during_sleep.append(lambda: lock_could_be_taken.append(admission_lock_can_be_taken(own_plan)))
+
+    decision = check_admission(own_context(target_worktree=str(own_plan)), rate_limited_gh(cli, clock))
+
+    assert clock.slept == [EXPECTED_WAIT_SECONDS] and lock_could_be_taken == [True]
+    assert sum(1 for args in cli.calls if args[: len(refused.read)] == refused.read) == 2
+    assert len(cli.rest_reads) == 1
+    assert decision.admitted is refused.admitted_after_the_wait and decision.refusal_kind is None
+    assert cli.decisions == 2
+
+
+def test_two_flows_that_waited_for_the_same_reset_are_never_both_admitted(flow_repos, tmp_path):
+    host, _origin = flow_repos
+    worktrees = {OWN_PLAN: host, OTHER_PLAN: tmp_path / "second"}
+    for plan_branch in worktrees:
+        make_plan_branch(host, plan_branch, [{"path": "src/app.py"}])
+    _git(host, "push", "-q", "origin", *worktrees)
+    _git(host, "worktree", "add", "-q", "--detach", str(worktrees[OTHER_PLAN]), "main")
+    clocks = {plan_branch: SleepHookClock() for plan_branch in worktrees}
+    cli = FakeGitHubCli(
+        lambda: max(clock.now() for clock in clocks.values()), exhausted_until=dict(BOTH_QUOTAS_EXHAUSTED)
+    )
+    both_flows_sleep = threading.Barrier(len(worktrees), timeout=BARRIER_TIMEOUT_SECONDS)
+    decisions: dict[str, AdmissionDecision] = {}
+
+    def admit(context: FlowContext, clock: SleepHookClock) -> None:
+        clock.during_sleep.append(both_flows_sleep.wait)
+        decisions[str(context.plan_branch)] = check_admission(context, rate_limited_gh(cli, clock))
+
+    threads = []
+    for number, (plan_branch, worktree) in enumerate(worktrees.items()):
+        assert acquire_flow_run_lock(str(worktree), f"flow-{number}", f"live-{number}") is not None
+        context = _flow_at_stage_3(worktree, plan_branch, f"flow-{number}")
+        threads.append(threading.Thread(target=admit, args=(context, clocks[plan_branch])))
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=2 * BARRIER_TIMEOUT_SECONDS)
+
+    assert not any(thread.is_alive() for thread in threads), "an admission check hung"
+    assert [clock.slept for clock in clocks.values()] == [[EXPECTED_WAIT_SECONDS], [EXPECTED_WAIT_SECONDS]]
+    (admitted_plan,) = [plan_branch for plan_branch, decision in decisions.items() if decision.admitted]
+    (refused_plan,) = [plan_branch for plan_branch in worktrees if plan_branch != admitted_plan]
+    assert [entry.plan_branch for entry in decisions[refused_plan].blocked_by] == [admitted_plan]

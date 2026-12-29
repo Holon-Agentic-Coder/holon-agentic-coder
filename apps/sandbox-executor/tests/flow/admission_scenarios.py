@@ -61,7 +61,7 @@ _HUNK = "@@ -1 +1 @@\n-old\n+new\n"
 class SleepHookClock(WallClock):
     def __init__(self, instant: float = NOW) -> None:
         super().__init__(instant)
-        self.during_sleep: list[Callable[[], None]] = []
+        self.during_sleep: list[Callable[[], object]] = []
 
     def sleep(self, seconds: float) -> None:
         for hook in self.during_sleep:
@@ -118,11 +118,15 @@ class FakeGitHubCli:
     quota_never_returns: bool = False
     reset_headers_hidden: bool = False
     page_size: int = 100
+    quotas_run_out_at_read: list[str] | None = None
     calls: list[list[str]] = field(default_factory=list)
 
     def __call__(self, argv: list[str], **_spawn_options: Any) -> subprocess.CompletedProcess[str]:
         args = list(argv[1:])
         self.calls.append(args)
+        run_out_at = self.quotas_run_out_at_read
+        if run_out_at is not None and args[: len(run_out_at)] == run_out_at:
+            self.exhausted_until, self.quotas_run_out_at_read = dict(BOTH_QUOTAS_EXHAUSTED), None
         if args[:2] == ["api", "--include"]:
             return self._quota_answer(GRAPHQL_RESOURCE if args[2] == GRAPHQL_RESOURCE else REST_RESOURCE)
         if args[0] == "api":

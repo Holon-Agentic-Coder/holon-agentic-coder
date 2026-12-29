@@ -247,9 +247,9 @@ def test_copy_raises_naming_attempts_when_timeouts_exhausted(tmp_path: Path) -> 
     assert not tree.exists()
 
 
-def test_copy_does_not_retry_non_timeout_git_error(tmp_path: Path) -> None:
+def test_copy_retries_a_git_error_and_names_it_after_the_last_attempt(tmp_path: Path) -> None:
     repo, head_sha = _init_repo_with_lineage(tmp_path)
-    tree = tmp_path / "copy_fail_fast"
+    tree = tmp_path / "copy_git_error"
     fetch_attempts = 0
     waits: list[float] = []
 
@@ -262,11 +262,11 @@ def test_copy_does_not_retry_non_timeout_git_error(tmp_path: Path) -> None:
 
     config = CopyConfig(max_attempts=3, sleep=waits.append, git=failing_git)
 
-    with pytest.raises(GitCommandError, match="bad object"):
+    with pytest.raises(RuntimeError, match=r"copy failed after 3 attempts \(waited 20s .*\): fatal: bad object"):
         prepare_reviewer_copy(_make_request(repo, head_sha), str(tree), config=config)
 
-    assert fetch_attempts == 1
-    assert waits == []
+    assert fetch_attempts == 3
+    assert waits == list(COPY_RETRY_WAITS_SECONDS)
     assert not tree.exists()
 
 

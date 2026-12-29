@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.flow.review.loop_state import _apply_resolver_outcome, _ReviewLoopState
+from sandbox_executor.flow.review.resolver import DispositionRecorder
 from sandbox_executor.flow.review.verdict import _finding_outcome_blockers
 from sandbox_executor.review_finding_outcomes import (
     REQUIRED_VERDICTS,
@@ -118,3 +119,23 @@ def test_an_unpushed_resolution_leaves_an_applied_fix_without_a_commit() -> None
     transition = _apply_resolver_outcome(_ReviewLoopState(1, 1, 1, 1), outcome, [], "before")
 
     assert not is_disposed(*transition.to_record)
+
+
+@pytest.mark.parametrize(
+    ("later", "kept"),
+    [
+        (nit_outcome("applied", commit_sha="second"), ("applied", "second")),
+        (nit_outcome("rejected", rejection_reason="inaccurate"), ("rejected", None)),
+        (nit_outcome("rejected", rejection_reason="no-convergence"), ("applied", "first")),
+        (nit_outcome("open"), ("applied", "first")),
+    ],
+)
+def test_a_later_answer_replaces_the_commit_of_an_applied_fix(
+    later: FindingDisposition, kept: tuple[str, str | None]
+) -> None:
+    recorder = DispositionRecorder(SimpleNamespace(), "", "target", {}, set(), [], effective_dry_run=True)
+    recorder.record(1, [nit_outcome("applied", commit_sha="first")])
+
+    recorder.record(2, [later])
+
+    assert [(d.disposition, d.commit_sha) for d in recorder.all_dispositions] == [kept]

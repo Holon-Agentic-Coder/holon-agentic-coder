@@ -3,8 +3,11 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import time
 
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
+from sandbox_executor.bounded_retry import BoundedRetry, FailedAttempt
+from sandbox_executor.configuration_read_retry import CONFIGURATION_READ_ERROR, ConfigurationUnreadableError
 from sandbox_executor.entrypoint.partial_resume import (
     ResumeStart,
     intent_branch_tip,
@@ -163,7 +166,15 @@ def _foreign_status_entries(repo: GitRepository) -> tuple[list[str] | None, str 
     return _foreign_status_lines(expanded.stdout or ""), None
 
 
+def _workspace_error(message: str, detail: str) -> RuntimeError:
+    kind = ConfigurationUnreadableError if CONFIGURATION_READ_ERROR in detail else RuntimeError
+    return kind(f"{message}: {detail}" if detail else message)
+
+
 def _resolve_plan_branch_tip(repo: GitRepository, plan_branch: str) -> str:
+    unresolved = (
+        f"branch '{plan_branch}' does not resolve in the mounted workspace; the host fetches it before dispatch"
+    )
     unreadable_detail = ""
     last_detail = ""
     for ref in (f"refs/remotes/origin/{plan_branch}", f"refs/heads/{plan_branch}"):
@@ -171,33 +182,47 @@ def _resolve_plan_branch_tip(repo: GitRepository, plan_branch: str) -> str:
         if tip.returncode == 0 and (tip.stdout or "").strip():
             return tip.stdout.strip()
         detail = _stderr_detail(tip)
+        # why: the local branch can be older than the fetched one, so an unread fetched ref never falls back to it
+        if CONFIGURATION_READ_ERROR in detail:
+            raise _workspace_error(unresolved, detail)
         if detail:
             last_detail = detail
             if not unreadable_detail and is_unreadable_object_text(detail):
                 unreadable_detail = detail
-    tip_detail = unreadable_detail or last_detail
-    suffix = f": {tip_detail}" if tip_detail else ""
-    raise RuntimeError(
-        f"branch '{plan_branch}' does not resolve in the mounted workspace; the host fetches it before dispatch{suffix}"
-    )
+    raise _workspace_error(unresolved, unreadable_detail or last_detail)
 
 
-def validate_mounted_workspace(repo: GitRepository, repo_dir: str, plan_branch: str) -> str:
-    repo.run(["config", "--global", "--add", "safe.directory", repo_dir], check=False)
+def _validated_branch_tip(repo: GitRepository, repo_dir: str, plan_branch: str) -> str:
+    trusted = repo.run(["config", "--global", "--add", "safe.directory", repo_dir], check=False)
+    trust_detail = _stderr_detail(trusted)
+    if trusted.returncode != 0 and CONFIGURATION_READ_ERROR in trust_detail:
+        raise _workspace_error(f"mounted workspace at '{repo_dir}' could not be trusted", trust_detail)
     head_proc = repo.rev_parse("HEAD^{commit}", verify=True)
     if head_proc.returncode != 0:
-        detail = _stderr_detail(head_proc)
-        suffix = f": {detail}" if detail else ""
-        raise RuntimeError(f"mounted workspace at '{repo_dir}' has no readable HEAD commit{suffix}")
+        raise _workspace_error(
+            f"mounted workspace at '{repo_dir}' has no readable HEAD commit", _stderr_detail(head_proc)
+        )
     foreign, status_err = _foreign_status_entries(repo)
     if status_err is not None:
-        raise RuntimeError(f"mounted workspace at '{repo_dir}' could not read git status: {status_err}")
+        raise _workspace_error(f"mounted workspace at '{repo_dir}' could not read git status", status_err)
     if foreign:
         raise RuntimeError(
             f"mounted workspace at '{repo_dir}' has uncommitted changes, which are kept on the host; commit, stash or "
             "discard them in the host worktree before executing"
         )
     return _resolve_plan_branch_tip(repo, plan_branch)
+
+
+def validate_mounted_workspace(repo: GitRepository, repo_dir: str, plan_branch: str) -> str:
+    def report_failed_check(error: Exception, failure: FailedAttempt) -> None:
+        if failure.next_wait is None:
+            raise RuntimeError(
+                f"{error} ({failure.number} attempts, waited {failure.waited:g}s between them)"
+            ) from error
+        print(f"Workspace check failed on attempt {failure.number} ({error}); next try in {failure.next_wait:g}s.")
+
+    retry = BoundedRetry((ConfigurationUnreadableError,), on_failure=report_failed_check, sleep=time.sleep)
+    return retry.run(lambda _attempt: _validated_branch_tip(repo, repo_dir, plan_branch))
 
 
 def _resume_refusal(partial_branch: str, plan_branch_prefix: str) -> str | None:

@@ -231,7 +231,7 @@ def test_an_amended_completed_parent_is_reviewed_in_full(split: InPlaceRepos, ag
     reviews, prompts = agents.log.split("gh pr edit")[1:], agents.prompts()
     assert [review.count(RUN) for review in reviews] == [REVIEWERS, REVIEWERS, 0, REVIEWERS]
     assert all(_reviewed_in_full(review) for review in (reviews[0], reviews[1], reviews[3]))
-    assert "gh pr ready" in reviews[0] and "--approve" in reviews[2]
+    assert "gh pr ready" not in agents.log and "--approve" in reviews[2]
     earlier, first, second = (prompts[start : start + REVIEWERS] for start in range(0, 3 * REVIEWERS, REVIEWERS))
     assert not any(goal in prompt for prompt in earlier for goal in (EARLIER_GOAL, in_place._AMENDED_GOAL))
     assert all(_holds_the_amended_section_once(prompt, EARLIER_GOAL) for prompt in first)

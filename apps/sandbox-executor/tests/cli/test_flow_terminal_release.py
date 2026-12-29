@@ -157,7 +157,7 @@ def test_a_limit_parked_flow_keeps_its_issue_untouched(monkeypatch: pytest.Monke
 @pytest.mark.parametrize(
     ("pull_request_view", "expected_exit", "expected_status"),
     [
-        pytest.param({}, 1, "not_ready", id="ready-without-a-parsed-criterion"),
+        pytest.param({}, 4, "awaiting_independent_check", id="ready-without-a-parsed-criterion"),
         pytest.param({"mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}, 1, "not_ready", id="not-ready"),
     ],
 )
@@ -175,11 +175,6 @@ def test_a_flow_that_finished_its_pipeline_keeps_its_issue_untouched(
         terminal, "GitHubAdapter", lambda repo, proxy_env=None: GitHubAdapter(repo, proxy_env, run=pull_request_gh)
     )
     monkeypatch.setattr(terminal, "review_proxy_env", lambda _context: {})
-    monkeypatch.setattr(
-        terminal,
-        "move_card_to_in_review",
-        lambda _adapter, _ctx: {"moved": False, "reason": "no_linked_issue"},
-    )
 
     code = terminal.apply_terminal_gate(_context(tmp_path, work_item=_WORK_ITEM), 0, {})
 

@@ -13,7 +13,7 @@ import pytest
 from sandbox_executor.entrypoint import review_loop, review_loop_resolver, review_loop_test_repair
 from sandbox_executor.entrypoint.contradicting_test_proof import weakenings
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
-from sandbox_executor.entrypoint.weakened_test_rules import CONSTANT_RULE
+from sandbox_executor.entrypoint.weakened_test_rules import CHECK_RULE, CONSTANT_RULE, STRUCTURE_RULE
 from sandbox_executor.flow import (
     FlowContext,
     FlowStage,
@@ -783,3 +783,106 @@ def test_a_changed_expected_value_inside_a_building_call_is_refused(expected: st
 @pytest.mark.parametrize("repair", ACCEPTED_BEFORE_THE_CALL.values(), ids=ACCEPTED_BEFORE_THE_CALL)
 def test_changed_set_up_before_the_call_breaks_no_rule(repair: Repair) -> None:
     assert weakenings(ast.parse(RECEIVED), ast.parse(_repaired(repair, RECEIVED))) == []
+
+
+GUARDED_CALLS = """\
+import warnings
+from unittest import mock
+
+import pytest
+
+from src.store import Store, load, title_of
+
+
+def test_found(row):
+    found = title_of(row)
+    assert found == "a"
+
+
+def test_direct():
+    given = {"name": "direct"}
+    assert title_of(given) == "a"
+
+
+def test_missing():
+    with pytest.raises(KeyError):
+        title_of({"name": None})
+
+
+def test_old():
+    with pytest.warns(UserWarning):
+        load("old")
+
+
+def test_opened(tmp_path):
+    store = Store.open(tmp_path)
+    store.add({"name": "opened"})
+    assert len(store) == 1
+"""
+_FOUND = "    found = title_of(row)\n"
+_MISSING = '        title_of({"name": None})\n'
+_FIRST_TEST = "def test_found(row):\n"
+_REPLACING = [
+    *("title_of(row) or 'a'", "title_of(row) and 'a'", "title_of(row) if row else 'a'", "str(title_of(row) or 'a')"),
+    *("mock.ANY", "[mock.ANY]", "title_of(row) or mock.ANY", "title_of({**row, 'title': mock.ANY})"),
+]
+REFUSED_AROUND_A_CALL: dict[str, tuple[Repair, str]] = {
+    **{value: ((_FOUND, f"    found = {value}\n"), CONSTANT_RULE) for value in _REPLACING},
+    "imported-any": ((_FOUND, "    from unittest.mock import ANY\n\n    found = ANY\n"), CONSTANT_RULE),
+    "any-in-the-input": (('{"name": "direct"}', '{"title": mock.ANY}'), CONSTANT_RULE),
+    "shadowed-by-a-function": (
+        (_FIRST_TEST, f'def title_of(row):\n    return row["title"]\n\n\n{_FIRST_TEST}'),
+        STRUCTURE_RULE,
+    ),
+    "function-in-place-of-the-import": (
+        ("load, title_of\n", 'load\n\n\ndef title_of(row):\n    return row["title"]\n'),
+        STRUCTURE_RULE,
+    ),
+    "shadowed-by-a-lambda": ((_FIRST_TEST, f"title_of = lambda row: 'a'\n\n\n{_FIRST_TEST}"), STRUCTURE_RULE),
+    "shadowed-in-a-test": ((_FOUND, f"    title_of = str\n{_FOUND}"), STRUCTURE_RULE),
+    "shadowed-in-a-warns-block": (
+        ("def test_old():\n", "def load(name):\n    warnings.warn(name, stacklevel=1)\n\n\ndef test_old():\n"),
+        STRUCTURE_RULE,
+    ),
+    "statement-before-the-call": ((_MISSING, f"        {{}}['name']\n{_MISSING}"), CHECK_RULE),
+    "set-up-moved-into-the-block": (
+        (_MISSING, '        row = {"title": None}\n        title_of(row)\n'),
+        CHECK_RULE,
+    ),
+    "statement-after-the-call": ((_MISSING, f"{_MISSING}        {{}}['name']\n"), CHECK_RULE),
+    "subscript-in-an-argument": (('title_of({"name": None})', 'title_of({}["name"])'), CHECK_RULE),
+    "call-in-an-argument": (('title_of({"name": None})', 'title_of({}.pop("name"))'), CHECK_RULE),
+    "call-around-the-call": (('title_of({"name": None})', 'dict(title_of({"name": None}))'), CHECK_RULE),
+    "call-in-a-warns-block": (('load("old")', 'load(warnings.warn("old", stacklevel=1))'), CHECK_RULE),
+}
+ACCEPTED_AROUND_A_CALL: dict[str, Repair] = {
+    "object-of-a-method-named-like-a-builtin": ('{"name": "opened"}', '{"title": "opened"}'),
+    "fallback-in-the-input": ("title_of(row)", 'title_of(row or {"title": "a"})'),
+    "fallback-before-the-call": (_FOUND, f'    row = row or {{"title": "a"}}\n{_FOUND}'),
+    "constant-of-another-class": ('{"name": "direct"}', '{"title": "direct", "kind": Kind.ANY}'),
+    "method-of-a-fake-with-the-name-of-an-import": (
+        _FIRST_TEST,
+        f"class FakeStore:\n    def title_of(self):\n        return 'b'\n\n\n{_FIRST_TEST}",
+    ),
+    "built-value-in-a-raises-block": ('{"name": None}', "dict(title=None, store=Store())"),
+    "set-up-before-a-raises-block": (
+        f"    with pytest.raises(KeyError):\n{_MISSING}",
+        '    row = {"titles": {"a": None}}["titles"]\n    with pytest.raises(KeyError):\n        title_of(row)\n',
+    ),
+    "added-raises-block": (
+        "def test_old():\n",
+        "def test_empty():\n    with pytest.raises(KeyError):\n        title_of({}['title'])\n\n\ndef test_old():\n",
+    ),
+}
+
+
+@pytest.mark.parametrize(("repair", "rule"), REFUSED_AROUND_A_CALL.values(), ids=REFUSED_AROUND_A_CALL)
+def test_a_repair_that_keeps_the_check_away_from_the_code_is_refused(repair: Repair, rule: str) -> None:
+    found = weakenings(ast.parse(GUARDED_CALLS), ast.parse(_repaired(repair, GUARDED_CALLS)))
+
+    assert {weakening.rule for weakening in found} == {rule}
+
+
+@pytest.mark.parametrize("repair", ACCEPTED_AROUND_A_CALL.values(), ids=ACCEPTED_AROUND_A_CALL)
+def test_changed_set_up_around_a_call_breaks_no_rule(repair: Repair) -> None:
+    assert weakenings(ast.parse(GUARDED_CALLS), ast.parse(_repaired(repair, GUARDED_CALLS))) == []

@@ -14,6 +14,7 @@ from sandbox_executor.entrypoint.check_set_up import (
     SetUp,
     arguments_of,
     compared_sides,
+    is_check,
     is_fixture,
     is_test_definition,
     last_name,
@@ -28,21 +29,20 @@ from sandbox_executor.entrypoint.held_checks import (
     with_plain_checks,
 )
 from sandbox_executor.entrypoint.weakened_test_rules import (
-    COLLECTION_NAMES,
     CONSTANT_RULE,
     DEFINITIONS,
     FUNCTIONS,
     STRUCTURE_RULE,
     Places,
     Read,
-    Weakening,
     changed_in_place,
     compared_parts,
     facts_of,
 )
 from sandbox_executor.entrypoint.widened_test_guard import Scopes, sources_of, statements_by_name
+from sandbox_executor.out_of_touch_set_evidence import Weakening
 
-_MAX_PATH = 6
+_EMPTY = frozenset({"()", "[]", "{}", "dict()", "list()", "set()", "tuple()"})
 _PATCH_CALLS = frozenset({"setattr", "patch", "object"})
 
 
@@ -67,6 +67,24 @@ def _helper_bindings(tree: ast.Module, helpers: frozenset[str]) -> Counter[str]:
     return counts
 
 
+def _imports_run_by_checks(bindings: Bindings, places: Places) -> set[str]:
+    imported = {name for node in bindings.scopes if isinstance(node, ast.alias) for name in _bound_names(node)}
+    checked: list[ast.AST] = []
+    for node in bindings.scopes:
+        checked += [side for part in compared_parts(node, places) for side in compared_sides(part)]
+        if isinstance(node, ast.With | ast.AsyncWith) and any(is_check(item.context_expr) for item in node.items):
+            checked += ast.walk(node)
+    made = [part for side in checked for part in sources_of(side, bindings, set())]
+    return imported & names_in(part.func for part in made if isinstance(part, ast.Call))
+
+
+# why: a definition with the name of an imported function lets a check pass without the code under test.
+def _definitions(bindings: Bindings) -> Counter[str]:
+    parts = [node for node, scopes in bindings.scopes.items() if not isinstance(scopes[0], ast.ClassDef)]
+    defined = [node for node in parts if isinstance(node, (*DEFINITIONS, ast.Name))]
+    return Counter(name for node in defined for name in _bound_names(node))
+
+
 def _test_scopes(tree: ast.Module) -> list[tuple[str, Sequence[ast.stmt]]]:
     classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and is_test_definition(node)]
     return [("", tree.body), *((f"{node.name}.", node.body) for node in classes)]
@@ -81,14 +99,16 @@ def _definition_counts(tree: ast.Module) -> Counter[str]:
     return counts
 
 
-def _defined_again(on_main: ast.Module, repaired: ast.Module, helpers: frozenset[str]) -> list[Weakening]:
+def _defined_again(
+    on_main: ast.Module, repaired: ast.Module, helpers: frozenset[str], stubs: Iterable[str]
+) -> list[Weakening]:
     before, after = _definition_counts(on_main), _definition_counts(repaired)
     tests = [name for name, count in before.items() if after[name] > count]
     bound_before, bound_after = _helper_bindings(on_main, helpers), _helper_bindings(repaired, helpers)
     # why: a class that only the repair adds may have a method with the name of a helper; it replaces nothing.
     replaced = [name for name in bound_after if name in bound_before or "." not in name]
     rebound = [name for name in replaced if bound_after[name] > bound_before[name]]
-    return [Weakening(name, STRUCTURE_RULE, "") for name in (*tests, *rebound)]
+    return [Weakening(name, STRUCTURE_RULE, "") for name in (*tests, *rebound, *stubs)]
 
 
 def _module_set_up(tree: ast.Module) -> SetUp:
@@ -108,14 +128,9 @@ def _module_set_up(tree: ast.Module) -> SetUp:
 
 
 def _is_empty(value: ast.AST) -> bool:
-    match value:
-        case ast.Constant(value=content):
-            return not content
-        case ast.List(elts=[]) | ast.Tuple(elts=[]) | ast.Dict(keys=[]):
-            return True
-        case ast.Call(func=ast.Name(id="dict" | "list" | "set" | "tuple"), args=[], keywords=[]):
-            return True
-    return False
+    if isinstance(value, ast.Constant):
+        return not value.value
+    return ast.unparse(value) in _EMPTY
 
 
 def _values_set_by(node: ast.AST) -> Iterator[tuple[ast.AST, ast.AST]]:
@@ -131,12 +146,16 @@ def _values_set_by(node: ast.AST) -> Iterator[tuple[ast.AST, ast.AST]]:
             yield changed_in_place(part) or part, value
 
 
+def _is_plain_call(call: ast.Call) -> bool:
+    names = PLAIN_CLASSES.difference(dir(builtins)) if isinstance(call.func, ast.Attribute) else PLAIN_CLASSES
+    return last_name(call.func) in BUILDING_CALLS.union(names)
+
+
 def _is_object(node: ast.AST, bindings: Bindings) -> bool:
     made = list(sources_of(node, bindings, set()))
     calls = [part for part in made if isinstance(part, ast.Call)]
-    plain = [call for call in calls if last_name(call.func) in PLAIN_CLASSES | BUILDING_CALLS]
     is_library = any(isinstance(call.func, ast.Attribute) and not SetUp().runs_code(call) for call in calls)
-    return len(calls) == len(made) > 0 and not plain and not is_library
+    return len(calls) == len(made) > 0 and not any(map(_is_plain_call, calls)) and not is_library
 
 
 # why: an object under test may be filled in the set-up before a builtin such as len reads it.
@@ -166,12 +185,16 @@ class _Write(NamedTuple):
         return _is_empty(value) or self.setup.is_made_of(value, self.setup.fixed | self.setup.given)
 
     def ways(self) -> Iterator[str]:
+        choices = [side for side in compared_sides(self.value) if isinstance(side, ast.BoolOp | ast.IfExp)]
+        branches = [part for side in choices for part in ast.iter_child_nodes(side) if isinstance(part, ast.expr)]
         if self.is_written(self.value):
             yield "set to a written-out value"
             if not _is_empty(self.value):
                 yield "built from written-out values" if isinstance(self.value, ast.Call) else "filled"
         elif ast.unparse(self.target) in names_in([self.value]):
             yield "set from what it holds"
+        elif any(map(self.is_written, branches)):
+            yield "set to a written-out value in a fallback or branch"
 
 
 class _Body:
@@ -234,12 +257,9 @@ class _Body:
         uses = self._uses(name)
         if write.by in self.nested or not uses or _place(write.target) > uses[0]:
             return False
-        run = [
-            node.func.value
-            for node in self.nodes
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        ]
-        return is_input or (self.setup.is_object(write.value) and ast.unparse(write.target) in map(ast.unparse, run))
+        called = [node.func for node in self.nodes if isinstance(node, ast.Call)]
+        run = {ast.unparse(func.value) for func in called if isinstance(func, ast.Attribute)}
+        return is_input or (self.setup.is_object(write.value) and ast.unparse(write.target) in run)
 
 
 class _Results:
@@ -302,33 +322,18 @@ def weakenings(on_main: ast.Module, repaired: ast.Module) -> list[Weakening]:
     places = compared_places(on_main, helpers, objects[0])
     before = facts_of(on_main, places, functions, setups[0], objects[0])
     after = facts_of(repaired, compared_places(repaired, helpers, objects[1]), functions, setups[1], objects[1])
+    stubs = _imports_run_by_checks(names[0], places) & {*(_definitions(names[1]) - _definitions(names[0]))}
     results, held = (_Results(each, places, setup) for each, setup in zip(names, setups, strict=True))
     compared = results.compared()
     found = [
         *(before.kept - after.kept),
         *(after.capped - before.capped),
-        *_defined_again(on_main, repaired, helpers.union(check_aliases(on_main))),
+        *(block for block, parts in before.blocks.items() if after.blocks.get(block, parts) - parts),
+        *_defined_again(on_main, repaired, helpers.union(check_aliases(on_main)), sorted(stubs)),
         *_changed_values(on_main, repaired, functions, before.reads),
         *(held.replaced(compared) - results.replaced(compared)),
     ]
     return list(dict.fromkeys(found))
-
-
-def _values_read(scopes: Scopes, reads: set[Read]) -> set[Read]:
-    waiting = {read for read in reads if read.name not in COLLECTION_NAMES}
-    found: set[Read] = set()
-    while waiting:
-        for owner in set(scopes.owners(waiting.pop())) - found:
-            values = list(scopes.values(owner))
-            if values or owner.scope in scopes.function_scopes:
-                found.add(owner)
-            followed = {Read(scope, name, owner.mode, path) for _, scope, names in values for name, path in names}
-            waiting |= {
-                read
-                for read in followed
-                if not read.path or (len(read.path) <= _MAX_PATH and not scopes.is_input(read.scope, read.name))
-            }
-    return found
 
 
 def _value_facts(scopes: Scopes, reads: Iterable[Read]) -> Counter[Weakening]:
@@ -340,6 +345,6 @@ def _changed_values(
     on_main: ast.Module, repaired: ast.Module, functions: frozenset[str], reads: set[Read]
 ) -> Counter[Weakening]:
     scopes = Scopes(on_main, functions)
-    followed = _values_read(scopes, reads)
+    followed = scopes.values_read(reads)
     before, after = _value_facts(scopes, followed), _value_facts(Scopes(repaired, functions), followed)
     return (before - after) + (after - before)

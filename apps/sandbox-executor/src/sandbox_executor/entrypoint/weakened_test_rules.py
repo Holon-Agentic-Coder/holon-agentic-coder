@@ -22,9 +22,11 @@ from sandbox_executor.entrypoint.check_set_up import (
     is_test_definition,
     last_name,
     names_in,
+    parts_that_may_fail,
     set_up_of,
     without_inputs,
 )
+from sandbox_executor.out_of_touch_set_evidence import Weakening
 
 STRUCTURE_RULE = "test removed, renamed, moved or defined again"
 CHECK_RULE = "check removed or changed"
@@ -61,13 +63,6 @@ _Named = ast.Name | ast.Attribute
 Places = dict[str, set[int | str | None]]
 
 
-@dataclass(frozen=True)
-class Weakening:
-    test: str
-    rule: str
-    detail: str
-
-
 class Mode(StrEnum):
     CHECK = "check"
     EXPECTED = "expected"
@@ -87,6 +82,7 @@ class _Facts:
     reads: set[Read] = field(default_factory=set)
     kept: Counter[Weakening] = field(default_factory=Counter)
     capped: Counter[Weakening] = field(default_factory=Counter)
+    blocks: dict[Weakening, Counter[str]] = field(default_factory=dict)
 
     def freeze(self, fact: Weakening) -> None:
         self.kept[fact] += 1
@@ -101,9 +97,8 @@ class _Sized(ast.NodeTransformer):
         if isinstance(node, ast.List | ast.Tuple | ast.Set):
             node.elts = [case if isinstance(case, ast.Starred) else ast.Constant(...) for case in node.elts]
         elif isinstance(node, ast.Dict):
-            node.values = [
-                ast.Constant(...) if key else value for key, value in zip(node.keys, node.values, strict=True)
-            ]
+            pairs = zip(node.keys, node.values, strict=True)
+            node.values = [ast.Constant(...) if key else value for key, value in pairs]
             node.keys = [key and ast.Constant(...) for key in node.keys]
         elif isinstance(node, _LISTING):
             node.elt = ast.Constant(...)
@@ -273,6 +268,8 @@ class _FactReader:
         self._read_check(node, test, scope, flow)
         self._read_checked_block(node, test)
         self._read_stop(node, test, scope, flow)
+        is_any = last_name(node) == "ANY" and last_name(getattr(node, "value", node)) in ("ANY", "mock")
+        self.facts.capped[Weakening(test, CONSTANT_RULE, "ANY, which equals every value")] += is_any
         heading, decides = _heading(node), type(node) in _DECIDING_FIELDS
         reads = [part for part in _deciding_parts(node) if not isinstance(getattr(part, "ctx", None), ast.Store)]
         for branch, children in child_groups(node):
@@ -327,11 +324,12 @@ class _FactReader:
     def _read_checked_block(self, node: ast.AST, test: str) -> None:
         if not (isinstance(node, ast.With | ast.AsyncWith) and any(is_check(item.context_expr) for item in node.items)):
             return
-        for statement in node.body:
-            for called in _called_names(statement):
-                self.facts.kept[Weakening(test, CHECK_RULE, f"{called}(...) in {_heading(node)}")] += 1
-            raised = sum(isinstance(part, ast.Raise | ast.Assert) for part in ast.walk(statement))
-            self.facts.capped[Weakening(test, STOP_RULE, f"raise in {_heading(node)}")] += raised
+        heading, parts = _heading(node), parts_that_may_fail(node)
+        called = [name for statement in node.body for name in _called_names(statement)]
+        self.facts.kept.update(Weakening(test, CHECK_RULE, f"{name}(...) in {heading}") for name in called)
+        self.facts.capped[Weakening(test, STOP_RULE, f"raise in {heading}")] += parts["Raise"] + parts["Assert"]
+        added = Weakening(test, CHECK_RULE, f"statement, call or subscript added in {heading}")
+        self.facts.blocks.setdefault(added, Counter()).update(parts)
 
     def _read_stop(self, node: ast.AST, test: str, scope: tuple[str, ...], flow: tuple[_Branch, ...]) -> None:
         stops = [name for name in _names_given_by(node) if name in _STOP_NAMES]

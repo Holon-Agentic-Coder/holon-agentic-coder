@@ -18,13 +18,13 @@ from sandbox_executor.entrypoint.check_set_up import (
 )
 from sandbox_executor.entrypoint.held_checks import Bindings, Key, defaults_of
 from sandbox_executor.entrypoint.weakened_test_rules import (
+    COLLECTION_NAMES,
     DEFINITIONS,
     FUNCTIONS,
     IMPORTS,
     RESIZE_METHODS,
     Mode,
     Read,
-    Weakening,
     changed_in_place,
     sized,
 )
@@ -34,8 +34,7 @@ _IN_PLACE = "[...]"
 _OWN_CLASS = ("self", "cls", "type(self)", "self.__class__")
 _ONE_ITEM_METHODS = frozenset({"add", "append", "insert"})
 _COMPUTED = "a computed value"
-_MAX_NAMED_WEAKENINGS = 5
-_MAX_DETAIL_CHARS = 160
+_MAX_PATH = 6
 _COMPUTING = (ast.Call, ast.Await, ast.Attribute, ast.Subscript, ast.Compare, ast.comprehension)
 
 Scope = tuple[str, ...]
@@ -264,11 +263,8 @@ class Scopes:
             elif read.mode != Mode.CHECK:
                 for text, scope, followed in self.values(read._replace(scope=inner, name=_RETURNED)):
                     is_expected = read.mode == Mode.EXPECTED
-                    yield (
-                        text,
-                        scope,
-                        {each for each in followed if not is_expected or not self.is_input(scope, each[0])},
-                    )
+                    inputs = {each for each in followed if is_expected and self.is_input(scope, each[0])}
+                    yield text, scope, followed - inputs
 
     def _size(self, node: ast.AST, scope: Scope) -> Value:
         [size] = sized([node], self.functions)
@@ -329,6 +325,19 @@ class Scopes:
         given = [part for call in calls if SetUp().runs_code(call) for part in arguments_of(call)]
         return any(isinstance(part, ast.Name | ast.Attribute) and ast.unparse(part) == name for part in given)
 
+    def values_read(self, reads: Iterable[Read]) -> set[Read]:
+        waiting = {read for read in reads if read.name not in COLLECTION_NAMES}
+        found: set[Read] = set()
+        while waiting:
+            for owner in set(self.owners(waiting.pop())) - found:
+                values = list(self.values(owner))
+                if values or owner.scope in self.function_scopes:
+                    found.add(owner)
+                followed = {Read(scope, name, owner.mode, path) for _, scope, names in values for name, path in names}
+                near = [read for read in followed if len(read.path) <= _MAX_PATH]
+                waiting |= {read for read in near if not (read.path and self.is_input(read.scope, read.name))}
+        return found
+
 
 def _source_of(statement: ast.stmt) -> ast.AST:
     if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
@@ -336,13 +345,3 @@ def _source_of(statement: ast.stmt) -> ast.AST:
     if isinstance(statement, ast.For | ast.AsyncFor):
         return statement.iter
     return getattr(statement, "value", None) or ast.Constant(type(statement).__name__)
-
-
-def _named(weakening: Weakening) -> str:
-    first_line = weakening.detail.partition("\n")[0][:_MAX_DETAIL_CHARS]
-    return f"{weakening.test}: {weakening.rule}" + (f" ({first_line})" if first_line else "")
-
-
-def described(found: Sequence[Weakening]) -> str:
-    more = len(found) - _MAX_NAMED_WEAKENINGS
-    return "; ".join(map(_named, found[:_MAX_NAMED_WEAKENINGS])) + (f"; and {more} more" if more > 0 else "")

@@ -34,6 +34,8 @@ REVIEW_WIDENING_STAGE = "review"
 CONTRADICTING_TEST_REASON = "test from main that passes on main and fails with the branch merged"
 CONTRADICTING_TEST_PROOF_FILE = os.path.join(".holon", "review", "contradicting-tests.json")
 CONTRADICTING_TEST_PROOF_VERSION = 1
+_MAX_NAMED_WEAKENINGS = 5
+_MAX_DETAIL_CHARS = 160
 _REGULAR_FILE_MODES = ("100644 ", "100755 ")
 _MARKER_LINE_RE = OUT_OF_TOUCH_SET_MARKER_RE
 _TOKEN_SEPARATOR_RE = re.compile(r"[,;\s]+")
@@ -133,6 +135,13 @@ def widened_test_files(repo_dir: str, head_branch: str, commit: str = "HEAD") ->
     return tuple(dict.fromkeys(str(entry["path"]) for entry in entries if entry.get("path")))
 
 
+@dataclass(frozen=True)
+class Weakening:
+    test: str
+    rule: str
+    detail: str
+
+
 class UncheckableTestError(Exception):
     pass
 
@@ -167,6 +176,16 @@ def parsed_test(source: str) -> ast.Module:
         return ast.parse(source)
     except (SyntaxError, ValueError, RecursionError) as exc:
         raise UncheckableTestError("the file cannot be parsed") from exc
+
+
+def _named(weakening: Weakening) -> str:
+    first_line = weakening.detail.partition("\n")[0][:_MAX_DETAIL_CHARS]
+    return f"{weakening.test}: {weakening.rule}" + (f" ({first_line})" if first_line else "")
+
+
+def described(found: Sequence[Weakening]) -> str:
+    more = len(found) - _MAX_NAMED_WEAKENINGS
+    return "; ".join(map(_named, found[:_MAX_NAMED_WEAKENINGS])) + (f"; and {more} more" if more > 0 else "")
 
 
 def named_paths(evidence: str | None) -> tuple[tuple[str, ...], tuple[str, ...]]:

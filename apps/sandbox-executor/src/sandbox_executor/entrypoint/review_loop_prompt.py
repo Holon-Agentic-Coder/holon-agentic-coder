@@ -11,13 +11,13 @@ from sandbox_executor.entrypoint.executor.impacted_tests import resolve_impacted
 from sandbox_executor.entrypoint.targeted_test_mode import UNIT_TEST_MARKER_SELECTION as UNIT_TEST_MARKER_SELECTION
 from sandbox_executor.entrypoint.targeted_test_mode import select_targeted_tests, targeted_impacted_command
 from sandbox_executor.entrypoint.test_failure_classify import _merge_base
-from sandbox_executor.entrypoint.widened_test_guard import described
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 from sandbox_executor.out_of_touch_set_evidence import (
     CONTRADICTING_TEST_REASON,
     UncheckableTestError,
+    described,
     parsed_test,
     repaired_source,
     source_on_main,
@@ -180,12 +180,12 @@ def _widened_test_prompt_section(repo_dir: str, head_branch: str) -> str:
         "the test only compares, in a row of a local list or table that a checked loop goes over, or on an "
         "attribute that the test only compares, such as `self.expected`, set in the test or in `setup_method`), how "
         "many rows a checked loop goes over, or the size or plain value of a fixture that such a loop, a skip or a "
-        "branch around a check reads; writes a plain value over a name that a check compares, puts one into it or "
-        "sets it from itself, as in `waits = [5]`, `found = SimpleNamespace(title='a')` or `waits = waits[:1]` "
-        "before the check, also in `setup_method` or a class of this file such as a fake with `self.calls`; gives a "
-        "parameter of a test a default; removes or replaces a call inside a `raises` or `warns` block, or adds a "
-        "`raise` or an `assert` to it; adds `skip`, `skipif`, `xfail`, `importorskip` or an early `return`, or "
-        "changes the condition of one; or deletes or renames the file.\n"
+        "branch around a check reads; writes a plain value over a name that a check compares (also `title_of(row) or "
+        "'a'`), puts one into it or sets it from itself, as in `waits = waits[:1]` before the check, also in "
+        "`setup_method` or a class of this file; adds `mock.ANY` or redefines an import that a check calls; gives a "
+        "parameter of a test a default; removes or replaces a call in a `raises` or `warns` block, or adds a "
+        "statement, a subscript or a call that does more than build a value; adds `skip`, `skipif`, `xfail`, "
+        "`importorskip` or an early `return`, or changes the condition of one; or deletes or renames the file.\n"
         "A constant that an `assert` reads is free only as an argument of the call under test, in two forms. (1) A "
         "comparison whose other side is a plain value: a literal, a directly parametrized name, or a name that this "
         "file sets only to such values (a list, dict or set that is only compared or looped over), as in "

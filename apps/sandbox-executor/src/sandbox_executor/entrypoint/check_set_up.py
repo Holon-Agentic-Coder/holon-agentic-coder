@@ -22,7 +22,6 @@ _COMPARING_METHODS = _SET_METHODS | {"count", "endswith", "index", "join", "star
 BUILDING_CALLS = frozenset({"deepcopy", "dumps", "fromisoformat", "loads"})
 _FILLING = frozenset({ast.Constant, ast.Name, ast.Attribute})
 _CHANGEABLE = frozenset({ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp, ast.Call})
-_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _SOURCE_FIELDS: dict[type[ast.AST], str] = {
     **dict.fromkeys((ast.Assign, ast.AnnAssign, ast.NamedExpr), "value"),
     **dict.fromkeys((ast.For, ast.AsyncFor, ast.comprehension), "iter"),
@@ -67,6 +66,19 @@ def is_check(node: ast.AST) -> bool:
     return isinstance(node, ast.Call) and CHECK_NAME.match(last_name(node.func)) is not None
 
 
+def _only_builds(call: ast.Call) -> bool:
+    is_filled = all(isinstance(part, ast.Dict | ast.List | ast.Set | ast.Tuple) for part in call.args)
+    return bool(CLASS_NAME.match(last_name(call.func))) or (last_name(call.func) in _SAME_ITEMS and is_filled)
+
+
+# why: in a raises block each of these may raise the expected error before the code under test runs.
+def parts_that_may_fail(block: ast.AST) -> collections.Counter[str]:
+    parts = list(ast.walk(block))
+    calls = [last_name(part.func) for part in parts if isinstance(part, ast.Call) and not _only_builds(part)]
+    kinds = (ast.stmt, ast.Raise, ast.Assert, ast.Subscript)
+    return collections.Counter([*calls, *(kind.__name__ for part in parts for kind in kinds if isinstance(part, kind))])
+
+
 def _is_building(call: ast.Call) -> bool:
     names = {last_name(call.func), last_name(getattr(call.func, "value", call.func))}
     return not BUILDING_CALLS.isdisjoint(names) or any(map(CLASS_NAME.match, names))
@@ -105,11 +117,11 @@ def compared_sides(node: ast.AST, objects: Collection[ast.AST] = (), is_expected
 
 
 def is_test_definition(node: ast.AST) -> bool:
-    if isinstance(node, _FUNCTIONS):
+    if isinstance(node, Function):
         return node.name.startswith("test")
     if not isinstance(node, ast.ClassDef):
         return False
-    methods = [child for child in node.body if isinstance(child, _FUNCTIONS)]
+    methods = [child for child in node.body if isinstance(child, Function)]
     return node.name.startswith("Test") or any(is_test_definition(method) for method in methods)
 
 
@@ -123,9 +135,7 @@ def listed_cases(value: ast.AST) -> list[ast.expr] | None:
 
 
 def fixture_cases(decorator: ast.expr) -> Iterator[tuple[str, list[ast.AST]]]:
-    if not isinstance(decorator, ast.Call) or not is_fixture(decorator):
-        return
-    for keyword in decorator.keywords:
+    for keyword in decorator.keywords if isinstance(decorator, ast.Call) and is_fixture(decorator) else ():
         cases = listed_cases(keyword.value)
         if keyword.arg == "params" and cases is not None:
             yield f"fixture with {len(cases)} params", []
@@ -135,11 +145,6 @@ def fixture_cases(decorator: ast.expr) -> Iterator[tuple[str, list[ast.AST]]]:
 
 def _key(node: ast.AST) -> str:
     return f".{node.attr}" if isinstance(node, ast.Attribute) else last_name(node)
-
-
-def _is_built(node: ast.AST) -> bool:
-    name = last_name(node.func) if isinstance(node, ast.Call) else ""
-    return CLASS_NAME.match(name) is not None and name not in PLAIN_CLASSES
 
 
 def arguments_of(node: ast.Call) -> list[ast.expr]:
@@ -162,18 +167,18 @@ class SetUp(NamedTuple):
             return self._lists(node, names)
         if not isinstance(node, ast.Call):
             return all(self.is_made_of(part, names) for part in ast.iter_child_nodes(node))
-        parts = arguments_of(node)
-        is_method = isinstance(node.func, ast.Attribute) and node.func.attr != "approx"
-        if last_name(node.func) not in (_BUILTIN_METHODS if is_method else _PLAIN_CALLS):
+        owner = [node.func.value] if isinstance(node.func, ast.Attribute) and node.func.attr != "approx" else []
+        if last_name(node.func) not in (_BUILTIN_METHODS if owner else _PLAIN_CALLS):
             return False
-        if isinstance(node.func, ast.Attribute) and is_method:
-            parts.append(node.func.value)
+        parts = [*arguments_of(node), *owner]
         return bool(parts) and all(self.is_made_of(part, names) for part in parts)
 
     def _builds(self, node: ast.AST) -> bool:
         if not isinstance(node, ast.Call):
             return self.is_made_of(node, self.fixed | self.given | self.objects)
-        return _is_built(node) and all(self._builds(part) for part in arguments_of(node))
+        name = last_name(node.func)
+        is_built = CLASS_NAME.match(name) is not None and name not in PLAIN_CLASSES
+        return is_built and all(self._builds(part) for part in arguments_of(node))
 
     def is_object(self, node: ast.AST | None) -> bool:
         if isinstance(node, ast.alias):
@@ -303,7 +308,7 @@ def _used_names(nodes: Sequence[ast.AST]) -> set[str]:
 
 def set_up_of(scope: ast.AST, outer: SetUp) -> SetUp:
     nodes = list(ast.walk(scope))
-    received = _received(scope) if isinstance(scope, _FUNCTIONS) else {}
+    received = _received(scope) if isinstance(scope, Function) else {}
     values: dict[str, list[ast.AST | None]] = {}
     # why: an assignment is understood only when the arguments and imports that it reads are already known.
     for node in sorted(nodes, key=lambda node: not isinstance(node, ast.arg | ast.alias)):
@@ -311,11 +316,10 @@ def set_up_of(scope: ast.AST, outer: SetUp) -> SetUp:
             if isinstance(scope, ast.Module) or not name.startswith("."):
                 values.setdefault(name, []).append(value)
     used = _used_names(nodes)
-    altered = {_key(node.value) for node in nodes if isinstance(node, ast.Attribute)}
     setup = SetUp(*(names.difference(values) for names in outer[:3]), outer.classes)
     for name, bound in values.items():
         setup = setup.binding(name, bound, name not in used)
-    return setup._replace(given=setup.given - altered)
+    return setup._replace(given=setup.given - {_key(node.value) for node in nodes if isinstance(node, ast.Attribute)})
 
 
 class WithoutArguments(ast.NodeTransformer):

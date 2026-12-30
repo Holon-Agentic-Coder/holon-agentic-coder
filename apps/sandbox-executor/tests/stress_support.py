@@ -119,30 +119,34 @@ def _pytest_summary(stdout: str) -> str:
     return lines[-1] if lines else "<no output>"
 
 
+def _bytecode_failure(module: Sequence[str], root: str, env: Mapping[str, str]) -> str | None:
+    cmd = [sys.executable, "-m", *module]
+    try:
+        stored = subprocess.run(cmd, cwd=root, env=env, check=False, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired as expired:
+        return f"{module[0]} timed out after {expired.timeout} seconds"
+    return f"{module[0]} exited {stored.returncode}: {stored.stdout}{stored.stderr}" if stored.returncode else None
+
+
 # why: a child may write no bytecode, so without this every pytest it starts rewrites the hypothesis plugin again,
 # why: which more than doubles the start of each of its many pytest processes.
+# why: the changed environment reaches three child processes: compileall, pytest and the xdist worker of that pytest.
+# why: each runs without PYTHONDONTWRITEBYTECODE, which would stop the storing, and without PYTEST_*, which would hand
+# why: over the options and worker identity of the outer run; PYTHONPYCACHEPREFIX is set only when the child has it.
 @functools.cache
 def _store_bytecode_for_children(bytecode_prefix: str | None) -> None:
     env = {name: value for name, value in os.environ.items() if name != _NO_BYTECODE and not name.startswith("PYTEST_")}
     if bytecode_prefix is not None:
         env[_BYTECODE_PREFIX] = bytecode_prefix
-    with tempfile.TemporaryDirectory(prefix="holon-stress-bytecode-") as root:
+    # why: a pytest stopped by the timeout can leave a worker that still writes here, which must not fail the guard.
+    with tempfile.TemporaryDirectory(prefix="holon-stress-bytecode-", ignore_cleanup_errors=True) as root:
         Path(root, "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
         Path(root, "test_start.py").write_text("def test_start():\n    assert True\n", encoding="utf-8")
         pytest_start = ["pytest", "-q", "-n", "1", "-p", "no:cacheprovider", "--basetemp", os.path.join(root, "tmp")]
         for module in (["compileall", "-q", _SOURCE_DIR], pytest_start):
-            stored = subprocess.run(
-                [sys.executable, "-m", *module],
-                cwd=root,
-                env=env,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=300,
-            )
             # why: a child without stored bytecode is slower but still valid, so the guard goes on and says so.
-            if stored.returncode:
-                print(f"stress-child bytecode not stored, {module[0]} exited {stored.returncode}: {stored.stdout}")
+            if failure := _bytecode_failure(module, root, env):
+                print(f"stress-child bytecode not stored, {failure}")
 
 
 def run_child(cmd: list[str], *, label: str, cwd: str, env: dict[str, str], timeout: int) -> ChildRun:

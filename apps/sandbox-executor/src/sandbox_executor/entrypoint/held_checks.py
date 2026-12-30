@@ -124,15 +124,7 @@ class Bindings:
         self.opened: dict[Key, ast.AST | None] = {}
         self.attributes: dict[str, set[Key]] = {}
         for node, scopes in list(self.scopes.items()):
-            for name, value in bound_by(node):
-                is_opened = isinstance(node, ast.withitem)
-                # why: what a with block hands out is not the check that the block runs.
-                self._bind(scopes, name, None if is_opened else value)
-                self.opened.update({(scopes[0], name): value} if is_opened else {})
-            if isinstance(node, ast.Call):
-                self._bind_call(node)
-            for name, value in defaults_of(node) if isinstance(node, ast.Lambda) else ():
-                self._bind(scopes, name, value)
+            self._bind_node(node, scopes)
         for function in self.functions:
             self._bind_function(function)
 
@@ -156,6 +148,17 @@ class Bindings:
         for key in keys:
             self.values.setdefault(key, []).extend([value] if value else [])
             self.attributes.setdefault(key[1], set()).add(key)
+
+    def _bind_node(self, node: ast.AST, scopes: Sequence[ast.AST]) -> None:
+        for name, value in bound_by(node):
+            is_opened = isinstance(node, ast.withitem)
+            # why: what a with block hands out is not the check that the block runs.
+            self._bind(scopes, name, None if is_opened else value)
+            self.opened.update({(scopes[0], name): value} if is_opened else {})
+        if isinstance(node, ast.Call):
+            self._bind_call(node)
+        for name, value in defaults_of(node) if isinstance(node, ast.Lambda) else ():
+            self._bind(scopes, name, value)
 
     def _bind_function(self, function: Function) -> None:
         inner = (function, *self.scopes[function])

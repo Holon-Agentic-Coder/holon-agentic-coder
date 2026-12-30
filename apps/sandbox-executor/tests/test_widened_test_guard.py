@@ -792,6 +792,7 @@ def test_the_prompt_names_the_file_and_the_limits_only_when_a_file_is_guarded(tm
     assert "## Tests From Main You May Repair" in guarded and f"- `{GUARDED}`" in guarded
     assert CONTRADICTING_TEST_REASON in guarded
     assert all(form in guarded for form in ("assert store.has(GIVEN)", "client.get(GIVEN)", "matches(found, WANTED)"))
+    assert all(form in guarded for form in ("removed call under test", "`setattr`", "stub, patch or local function"))
     assert "Tests From Main" not in elsewhere
 
 

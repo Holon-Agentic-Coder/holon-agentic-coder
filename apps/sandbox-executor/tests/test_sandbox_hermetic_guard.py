@@ -20,6 +20,7 @@ from tests.hermetic_fixtures import (
 )
 from tests.stress_selection import canary_selection
 from tests.stress_support import (
+    ChildContext,
     canary_violations,
     child_context,
     child_env,
@@ -48,6 +49,12 @@ def canary_targets(selection: Sequence[str], env: Mapping[str, str]) -> list[str
     if not targets:
         raise ValueError(f"canary shard {value} holds no test module")
     return targets
+
+
+def canary_child_env(context: ChildContext) -> dict[str, str]:
+    env = child_env(context, CHILD_ENV_VAR)
+    env.pop(CANARY_SHARD_VAR, None)
+    return env
 
 
 class TestSandboxHermeticGuard:
@@ -82,7 +89,7 @@ class TestSandboxHermeticGuard:
                 cmd,
                 label=context.label,
                 cwd=REPO_ROOT,
-                env=child_env(context, CHILD_ENV_VAR),
+                env=canary_child_env(context),
                 timeout=CHILD_TIMEOUT_SECONDS,
             ).completed
             assert res.returncode == 0, (
@@ -146,6 +153,27 @@ class TestCanaryTargets:
     def test_a_shard_without_a_test_module_is_refused(self) -> None:
         with pytest.raises(ValueError, match="canary shard 1 of 2 holds no test module"):
             canary_targets([], {CANARY_SHARD_VAR: "1 of 2"})
+
+    def test_a_test_of_the_child_suite_sees_no_canary_shard(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        if not shutil.which(UV):
+            pytest.skip(f"{UV} is not available; the child suite runs only under '{UV} run pytest'.")
+        monkeypatch.setenv(CANARY_SHARD_VAR, "1 of 3")
+        generated = tmp_path / "test_generated_child.py"
+        generated.write_text(
+            f"import os\n\n\ndef test_generated_child():\n    assert {CANARY_SHARD_VAR!r} not in os.environ\n"
+        )
+        with child_context("canary") as context:
+            res = run_child(
+                child_suite_command(context, "-n", "1", targets=[str(generated)]),
+                label=context.label,
+                cwd=REPO_ROOT,
+                env=canary_child_env(context),
+                timeout=CHILD_TIMEOUT_SECONDS,
+            ).completed
+        assert res.returncode == 0, f"Stdout:\n{res.stdout}\nStderr:\n{res.stderr}"
+        assert "1 passed" in res.stdout
 
 
 class TestKnowledgeIndexSnapshotHelpers:

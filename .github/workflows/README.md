@@ -130,6 +130,11 @@ The canary guard uses the same shard count. `Hermetic canary guard (ubuntu-lates
 workspace after them. Without `CANARY_SHARD`, as in a local run, it runs the whole selection. A value that names no
 shard and a shard without a file fail the test.
 
+Only the guard test itself reads `CANARY_SHARD`. It removes the variable from the environment of the child suite, so
+none of the processes below the guard sees it: the `uv run pytest` child, its xdist workers, and the `git`, `uv` and
+Python processes that the tests of the child suite start. `test_a_test_of_the_child_suite_sees_no_canary_shard` runs
+such a child and checks this.
+
 The canary shards have no roll-up job, because no required check depends on them: each shard is a check of its own. Each
 one also decides alone in the bookkeeping gate whether it may skip. The files are therefore split by the hash of the
 path alone, like the macOS shards: a split by timings could move a file from a failed shard into one that skips.

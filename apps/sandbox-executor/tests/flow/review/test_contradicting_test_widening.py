@@ -787,8 +787,8 @@ def test_changed_set_up_before_the_call_breaks_no_rule(repair: Repair) -> None:
 
 GUARDED_CALLS = """\
 import warnings
-from unittest import mock
 
+import mock
 import pytest
 
 from src.store import Store, load, title_of
@@ -828,7 +828,7 @@ _REPLACING = [
 ]
 REFUSED_AROUND_A_CALL: dict[str, tuple[Repair, str]] = {
     **{value: ((_FOUND, f"    found = {value}\n"), CONSTANT_RULE) for value in _REPLACING},
-    "imported-any": ((_FOUND, "    from unittest.mock import ANY\n\n    found = ANY\n"), CONSTANT_RULE),
+    "imported-any": ((_FOUND, "    from mock import ANY\n\n    found = ANY\n"), CONSTANT_RULE),
     "any-in-the-input": (('{"name": "direct"}', '{"title": mock.ANY}'), CONSTANT_RULE),
     "shadowed-by-a-function": (
         (_FIRST_TEST, f'def title_of(row):\n    return row["title"]\n\n\n{_FIRST_TEST}'),

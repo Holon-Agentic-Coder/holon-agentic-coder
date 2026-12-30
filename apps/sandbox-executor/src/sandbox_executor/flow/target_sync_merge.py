@@ -72,7 +72,7 @@ def abort_merge(worktree: str) -> None:
         end_failed_merge(git, resumed_merge(git))
 
 
-def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> SyncResult:
+def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult, record: MergeRecord) -> SyncResult:
     conflicted = unmerged_paths(request.worktree)
     try:
         outcome = resolve_mechanical(request.worktree, classify_merge_conflicts(request.worktree, conflicted))
@@ -83,6 +83,9 @@ def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> Sy
     if not outcome.code_paths:
         return result
     code = request.code_resolver(request.worktree, list(outcome.code_paths), probe)
+    if code.resolved:
+        # why: a resumed merge finds its conflicts again, but nothing else tells which other files the resolver edited
+        _record_staged_merge(request.worktree, record, sorted(code.test_edits))
     result = replace(
         result,
         code_paths=tuple(outcome.code_paths),
@@ -115,11 +118,12 @@ def _commit_and_push(request: SyncRequest, probe: TargetProbe, result: SyncResul
         # why: host publishes
         started, found = (f"{merge.merged_tip} into {merge.head}" for merge in (opened.record, record))
         raise RuntimeError(f"the open merge on branch '{request.branch}' was changed from {started} to {found}")
-    # why: recorded before the row and again with it, so no stop of the host leaves the merge without its record
+    # why: recorded for each content before the worktree gets it, so no stop of the host leaves it without its record
     resolved = _record_resolved_merge(request.worktree, record, result, opened.is_adopted)
     result = append_sync_row(request, replace(result, status="merged"))
-    git(["add", "--", *ledger_commit_paths(request.worktree, "executions.jsonl")])
-    resolved = _record_staged_merge(request.worktree, record, resolved)
+    ledger_paths = list(ledger_commit_paths(request.worktree, "executions.jsonl"))
+    resolved = _record_staged_merge(request.worktree, record, resolved, ledger_paths)
+    git(["add", "--", *ledger_paths])
     commit = git(["commit", "--no-edit", "-m", _commit_message(probe, result)])
     ending = verify_merge_commit(git, record)
     if not ending.landed:
@@ -151,7 +155,7 @@ def _changed_on_both_sides(worktree: str) -> tuple[str, ...]:
 
 
 def _complete(request: SyncRequest, probe: TargetProbe, result: SyncResult, opened: _OpenedMerge) -> SyncResult:
-    result = _resolve(request, probe, result)
+    result = _resolve(request, probe, result, opened.record)
     if result.status == "blocked":
         return result
     error = merge_verification_error(request.worktree, tuple(dict.fromkeys((*result.conflicted_paths, *opened.scan))))

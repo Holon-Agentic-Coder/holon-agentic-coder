@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import tempfile
 
 from sandbox_executor.flow.host_flow_records import (
     _automatic_merge,
@@ -66,17 +69,30 @@ def _record_resolved_merge(worktree: str, merge: MergeRecord, result: SyncResult
     return _record_staged_merge(worktree, merge, listed)
 
 
-def _staged_merge_record(worktree: str, merge: MergeRecord) -> _HostRecord:
-    tree = run_git(["write-tree"], cwd=worktree).stdout.strip()
+def _tree_with(worktree: str, added: list[str]) -> str:
+    if not added:
+        return run_git(["write-tree"], cwd=worktree).stdout.strip()
+    located = run_git(["rev-parse", "--path-format=absolute", "--git-path", "index"], cwd=worktree).stdout.strip()
+    with tempfile.TemporaryDirectory() as scratch:
+        # why: a host that stops between staging the files and recording them would leave a tree without a record
+        env = {**os.environ, "GIT_INDEX_FILE": shutil.copy(located, scratch)}
+        run_git(["add", "--", *added], cwd=worktree, env=env)
+        return run_git(["write-tree"], cwd=worktree, env=env).stdout.strip()
+
+
+def _staged_merge_record(worktree: str, merge: MergeRecord, added: list[str] | None = None) -> _HostRecord:
+    tree = _tree_with(worktree, added or [])
     parents = [merge.head, merge.merged_tip]
     return _merge_content_record(worktree, tree, parents, f"{merge.merged_tip} into {merge.head}")
 
 
-def _record_staged_merge(worktree: str, merge: MergeRecord, listed: list[str]) -> list[str]:
+def _record_staged_merge(
+    worktree: str, merge: MergeRecord, listed: list[str], added: list[str] | None = None
+) -> list[str]:
     if not listed:
         return []
     try:
-        _staged_merge_record(worktree, merge).write(listed)
+        _staged_merge_record(worktree, merge, added).write(listed)
     except (_HostRecordError, GitCommandError, OSError) as exc:
         _log_unrecorded(f"{merge.merged_tip} into {merge.head}", exc)
         return []

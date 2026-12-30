@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor import merge_commit_guard
-from sandbox_executor.flow import target_sync_merge
+from sandbox_executor.flow import resolved_merge_record, target_sync_merge
 from sandbox_executor.flow.target_probe import probe_target
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import SyncRequest, SyncResult
@@ -103,8 +103,35 @@ def _killed_at_the_commit(monkeypatch: Patch) -> None:
     monkeypatch.setattr(target_sync_merge, "run_git", killed)
 
 
+def _killed_while_conflicts_are_confirmed(monkeypatch: Patch) -> None:
+    def killed(*_args: object, **_kwargs: object) -> None:
+        raise HostKilled
+
+    monkeypatch.setattr(resolved_merge_record, "_confirmed_conflicts", killed)
+
+
+def _killed_once_the_ledger_row_is_staged(monkeypatch: Patch) -> None:
+    real_git = target_sync_merge.run_git
+
+    def killed(args: list[str], *rest: Any, **options: Any) -> subprocess.CompletedProcess[str]:
+        answer = real_git(args, *rest, **options)
+        if args[:1] == ["add"]:
+            raise HostKilled
+        return answer
+
+    monkeypatch.setattr(target_sync_merge, "run_git", killed)
+
+
 @pytest.mark.parametrize("edited_afterwards", [False, True], ids=["resumed as it was", "edited before the resume"])
-@pytest.mark.parametrize("kill", [_killed_at_the_ledger_row, _killed_at_the_commit])
+@pytest.mark.parametrize(
+    "kill",
+    [
+        _killed_while_conflicts_are_confirmed,
+        _killed_at_the_ledger_row,
+        _killed_once_the_ledger_row_is_staged,
+        _killed_at_the_commit,
+    ],
+)
 def test_a_resume_after_a_stop_before_the_commit_keeps_only_the_edits_of_the_resolver(
     repo: Path, kill: Callable[[Patch], None], edited_afterwards: bool, monkeypatch: Patch
 ) -> None:

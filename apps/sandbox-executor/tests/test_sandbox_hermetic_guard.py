@@ -1,10 +1,13 @@
 import os
 import pathlib
+import re
 import shutil
 import subprocess
+from collections.abc import Mapping, Sequence
 
 import pytest
 
+from scripts.unit_test_shard import files_in_shard
 from tests.hermetic_fixtures import (
     CHILD_SUITE_SENTINEL,
     KNOWLEDGE_INDEX_SUBDIR,
@@ -26,9 +29,25 @@ from tests.stress_support import (
 )
 
 CHILD_ENV_VAR = "HOLON_HERMETIC_GUARD_CHILD"
+CANARY_SHARD_VAR = "CANARY_SHARD"
 
 # why: generous ceiling because the child runs the canary selection plus the nested negative-control harness
 CHILD_TIMEOUT_SECONDS = 1800
+
+
+def canary_targets(selection: Sequence[str], env: Mapping[str, str]) -> list[str]:
+    value = env.get(CANARY_SHARD_VAR)
+    if value is None:
+        return list(selection)
+    shard = re.fullmatch(r"(\d+) of (\d+)", value)
+    if shard is None:
+        raise ValueError(f"{CANARY_SHARD_VAR} names no shard: {value!r}")
+    # why: a canary shard skips on its own evidence, and a split by timings could move a file into one that skips
+    targets = files_in_shard(selection, int(shard[1]), int(shard[2]))
+    # why: pytest without a target would run another selection and hide the empty shard
+    if not targets:
+        raise ValueError(f"canary shard {value} holds no test module")
+    return targets
 
 
 class TestSandboxHermeticGuard:
@@ -57,7 +76,8 @@ class TestSandboxHermeticGuard:
         with child_context("canary") as context:
             seed = seed_canary_workspace(context)
             index_before = knowledge_index_snapshot(REPO_ROOT)
-            cmd = child_suite_command(context, targets=canary_selection(REPO_ROOT, TESTS_DIR))
+            targets = canary_targets(canary_selection(REPO_ROOT, TESTS_DIR), os.environ)
+            cmd = child_suite_command(context, targets=targets)
             res = run_child(
                 cmd,
                 label=context.label,
@@ -110,6 +130,22 @@ class TestSandboxHermeticGuard:
         assert not os.path.exists(canary_marker), (
             "Negative control canary survived an unpatched cleanup_repo_dir() call."
         )
+
+
+class TestCanaryTargets:
+    SELECTION = ("tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "tests/test_d.py")
+
+    def test_the_whole_selection_runs_without_a_shard(self) -> None:
+        assert canary_targets(self.SELECTION, {}) == list(self.SELECTION)
+
+    @pytest.mark.parametrize("value", ["", "1", "1/3", "0 of 3", "4 of 3", "1 of 0"])
+    def test_a_value_that_names_no_shard_is_refused(self, value: str) -> None:
+        with pytest.raises(ValueError):
+            canary_targets(self.SELECTION, {CANARY_SHARD_VAR: value})
+
+    def test_a_shard_without_a_test_module_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="canary shard 1 of 2 holds no test module"):
+            canary_targets([], {CANARY_SHARD_VAR: "1 of 2"})
 
 
 class TestKnowledgeIndexSnapshotHelpers:

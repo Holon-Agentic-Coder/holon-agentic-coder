@@ -7,7 +7,8 @@ from typing import Any
 
 from sandbox_executor.flow.admission import record_admission
 from sandbox_executor.flow.admission_decision import AdmissionDecision, decide_admission
-from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_lock
+from sandbox_executor.flow.admission_lock import admission_lock
+from sandbox_executor.flow.admission_rate_limit import admit_with_rate_limit_waits_outside_the_lock
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _append_ledger_row, _has_origin_remote
 from sandbox_executor.flow.stages.excluded_retry_support import _context_excluded_refusals
@@ -157,11 +158,12 @@ def widen_touch_set(declared: TouchSet, files: Sequence[str]) -> TouchSet:
 def readmit_widened_touch_set(context: FlowContext, widened: TouchSet) -> AdmissionDecision:
     if context.dry_run:
         return decide_admission(context, None, None, None, own=widened)
-    try:
-        with admission_lock(context.target_worktree, None, report=context.log):
-            return record_admission(context, decide_admission(context, None, None, None, own=widened))
-    except AdmissionLockError as exc:
-        return AdmissionDecision(False, reason=f"the admission lock could not be taken: {exc}", refusal_kind=exc.kind)
+    return admit_with_rate_limit_waits_outside_the_lock(
+        context,
+        lambda: admission_lock(context.target_worktree, None, report=context.log),
+        lambda ordered_context: decide_admission(ordered_context, None, None, None, own=widened),
+        lambda decision: record_admission(context, decision),
+    )
 
 
 def _persist_widened_plan_touch_set(

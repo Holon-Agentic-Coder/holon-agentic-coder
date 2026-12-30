@@ -16,11 +16,11 @@ from sandbox_executor.agy_event_shapes import (
     agy_step_key,
     collect_agy_event_shapes,
     extract_tool_files,
+    recorded_command,
 )
 from sandbox_executor.flow_observability_summary import NOT_MEASURED, TOKEN_FIELDS, _as_float, _as_int, _map
 from sandbox_executor.flow_observability_summary import summarise_flow_observability as summarise_flow_observability
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
-from sandbox_executor.turn_streams import TOOL_CALL_ROW, recorded_command, tool_call_fields, tool_fields
 
 DEFAULT_LOG_RELPATH = Path(".holon") / "observability" / "turns.jsonl"
 TOOL_KINDS, TEST_SCOPES = ("read", "search", "edit", "shell", "test_run"), ("targeted", "full_suite")
@@ -40,7 +40,15 @@ _TARGETED_RE = re.compile(r"(?:\btest_[\w./-]+\.py\b|::|\btests/[\w./-]+\.py\b|\
 _WAIT_KEYS = ("model_wait_seconds", "model_duration_seconds", "duration_api_ms", "api_duration_ms", "model_wait_ms")
 _TOKEN_USAGE_ATTRIBUTES = ("input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens")
 _MODEL_USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
-_TOOL_ROW = {"kind": list(TOOL_KINDS), **TOOL_CALL_ROW}
+_EVENT_TYPES = frozenset({"tool", "tool_call", "tool_use", "function_call", "mcp_tool_use", "server_tool_use"})
+_TOOL_ROW = {
+    "kind": list(TOOL_KINDS),
+    "tool": "str",
+    "duration_seconds": "float|not_measured",
+    "command": "str",
+    "files": ["str"],
+    "argument_keys": ["str"],
+}
 _TEST_ROW = {"command": "str", "duration_seconds": "float|not_measured", "passed": "bool|not_measured"}
 TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
     "version": 1,
@@ -169,10 +177,28 @@ def _model_wait(events: Sequence[Mapping[str, Any]]) -> float | str:
     return round(sum(measured), 6) if measured else NOT_MEASURED
 
 
+# why: a nameless event is kept nameless, so the scoped check treats it as a command tool and never as harmless;
+# why: the name is read from the event itself, never from its arguments, which a caller controls.
+def _tool_call_fields(raw: Mapping[str, Any], commands: Sequence[str | list[str]]) -> dict[str, Any]:
+    tool_info, function = _map(raw.get("tool_info")), _map(raw.get("function"))
+    named = (
+        raw.get("tool_name")
+        or raw.get("name")
+        or tool_info.get("tool_name")
+        or tool_info.get("name")
+        or function.get("name")
+    )
+    event_type = raw.get("type")
+    tool = named or ("" if event_type in _EVENT_TYPES else event_type) or ""
+    # why: a line continuation alone is recorded as blank text, and as the first command it would hide the further ones.
+    first, *further = dict.fromkeys(filter(str.strip, map(recorded_command, commands))) or ("",)
+    return {"tool": str(tool), "command": first, **({"further_commands": further} if further else {})}
+
+
 def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    comb = tool_fields(raw, extra)
+    comb = _agy_args.merged_tool_fields(raw, extra)
     name = str(comb.get("tool_name") or comb.get("name") or comb.get("type") or "shell")
-    fields, dur = tool_call_fields(raw, _agy_args.extract_tool_commands(raw, extra)), _duration(comb)
+    fields, dur = _tool_call_fields(raw, _agy_args.extract_tool_commands(raw, extra)), _duration(comb)
     return {
         "kind": _call_kind(name, _agy_args.call_commands(fields)),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,

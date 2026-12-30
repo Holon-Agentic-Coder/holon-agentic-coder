@@ -1,8 +1,10 @@
 import os
 import shutil
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -146,6 +148,59 @@ def test_canary_check_is_clean_for_a_hermetic_child(tmp_path: Path) -> None:
 
 def test_survival_check_is_clean_for_a_hermetic_child(tmp_path: Path) -> None:
     assert _survival_check(HERMETIC_BODY, tmp_path) == []
+
+
+def test_child_finds_stored_bytecode_and_writes_none_itself(tmp_path: Path) -> None:
+    prefix = tmp_path / "bytecode"
+    with child_context("canary") as context:
+        run_generated_child(context, HERMETIC_BODY, tmp_path, {"PYTHONPYCACHEPREFIX": str(prefix)})
+    stored = {path.relative_to(prefix).as_posix() for path in prefix.rglob("*.pyc")}
+    assert any("/hypothesis/core.cpython-" in path and "-pytest-" in path for path in stored), sorted(stored)
+    assert any("/sandbox_executor/cli/" in path for path in stored), sorted(stored)
+    assert not any("test_generated_child" in path for path in stored), sorted(stored)
+
+
+def test_child_still_runs_and_the_reason_is_printed_when_no_bytecode_can_be_stored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prefix = tmp_path / "bytecode"
+    prefix.write_text("a file where the bytecode directory belongs")
+    with child_context("canary") as context:
+        run_generated_child(context, HERMETIC_BODY, tmp_path, {"PYTHONPYCACHEPREFIX": str(prefix)})
+    assert "stress-child bytecode not stored, compileall exited 1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason"),
+    [
+        (subprocess.CompletedProcess([], 4, "", "unrecognized arguments: -n"), "exited 4: unrecognized arguments: -n"),
+        (subprocess.TimeoutExpired([], 300), "timed out after 300 seconds"),
+    ],
+    ids=["error-on-stderr", "timeout"],
+)
+def test_child_still_runs_when_storing_bytecode_fails(
+    outcome: subprocess.CompletedProcess | subprocess.TimeoutExpired,
+    reason: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    real_run = subprocess.run
+
+    def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        if cmd[1] != "-m":
+            return real_run(cmd, **kwargs)
+        if isinstance(outcome, subprocess.TimeoutExpired):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(subprocess, "run", run)
+    env = os.environ | {"PYTHONPYCACHEPREFIX": str(tmp_path / "bytecode")}
+    child = run_child([sys.executable, "-c", "print('ran')"], label="plain", cwd=str(tmp_path), env=env, timeout=60)
+    assert child.completed.stdout == "ran\n"
+    printed = capsys.readouterr().out
+    for module in ("compileall", "pytest"):
+        assert f"stress-child bytecode not stored, {module} {reason}" in printed
 
 
 def _paths(context: ChildContext) -> list[str]:

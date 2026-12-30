@@ -543,11 +543,10 @@ def test_a_refused_merge_record_keeps_the_merge_and_logs_the_merged_commit_and_t
 
     assert (result.status, result.error) == ("merged", "")
     assert _git(Path(conflicted.worktree), "rev-parse", "HEAD") == result.head_after
-    (logged,) = [record.getMessage() for record in caplog.records if record.name.endswith("resolved_merge_record")]
-    assert f"{result.target_sha} into {result.head_before}" in logged
-    assert "cannot be written: File exists" in logged
-    assert "flow-trust" not in logged
-    assert str(home) not in logged
+    messages = [record.getMessage() for record in caplog.records if record.name.endswith("resolved_merge_record")]
+    assert all(f"{result.target_sha} into {result.head_before}" in message for message in messages)
+    assert "cannot be written: File exists" in messages[-1]
+    assert not [message for message in messages if "flow-trust" in message or str(home) in message]
 
 
 def _start_in_a_shallow_clone(repo: Path, depth: int = 1) -> Path:

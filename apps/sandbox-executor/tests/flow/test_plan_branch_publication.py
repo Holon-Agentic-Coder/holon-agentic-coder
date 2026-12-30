@@ -196,6 +196,25 @@ def test_a_forged_leftover_merge_record_publishes_no_code_on_the_branch_of_a_par
     assert stage5._check_stage5_readiness(context).out_of_scope_files == (HIDDEN,)
 
 
+@pytest.mark.parametrize("flow", ["one flow", "split", "part"])
+def test_a_forged_record_behind_a_staged_deletion_publishes_no_code(repo: Path, flow: str) -> None:
+    if flow != "one flow":
+        _split_record(str(repo), PLAN_BRANCH).write([PART])
+    context = _context_of_a_part(repo) if flow == "part" else _context(repo, scope=[OWN])
+    branch, target = (PART, PLAN_BRANCH) if flow == "part" else (PLAN_BRANCH, "main")
+    _git(repo, "checkout", "-q", branch)
+    _commit(repo, HIDDEN, "hidden\n")
+    hidden = _git(repo, "rev-parse", "HEAD")
+    _forge_a_leftover_record(repo, branch, hidden, target)
+    _git(repo, "rm", "-q", "--", HIDDEN)
+    _move_target(repo, target, PLAN_FILE)
+
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
+
+    assert failure is not None and "uncommitted tracked changes" in str(failure.error)
+    assert not _is_published(repo, hidden, branch)
+
+
 @pytest.mark.parametrize("parents", [(), ("HEAD",)], ids=["parentless", "single parent"])
 def test_an_honest_leftover_merge_record_puts_the_plan_branch_back_and_keeps_its_commits(
     repo: Path, parents: tuple[str, ...]

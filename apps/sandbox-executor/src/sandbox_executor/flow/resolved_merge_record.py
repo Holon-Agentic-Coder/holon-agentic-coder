@@ -5,6 +5,7 @@ import logging
 from sandbox_executor.flow.host_flow_records import (
     _automatic_merge,
     _cause,
+    _HostRecord,
     _HostRecordError,
     _merge_content_record,
     _merge_record,
@@ -54,16 +55,30 @@ def _record_resolved_merge(worktree: str, merge: MergeRecord, result: SyncResult
     needs_merging = adopted or bool(result.resolutions)
     if not (needs_merging or result.resolver_test_edits):
         return []
-    shown = f"{merge.merged_tip} into {merge.head}"
     confirmed = _confirmed_conflicts(worktree, result, merge, adopted) if needs_merging else set()
-    listed = sorted(confirmed | set(result.resolver_test_edits))
+    try:
+        # why: a host that stopped before the commit recorded this same content, and only it knew the resolver's edits
+        earlier = _staged_merge_record(worktree, merge).read() if adopted else None
+    except (_HostRecordError, GitCommandError, OSError) as exc:
+        _log_unrecorded(f"{merge.merged_tip} into {merge.head}", exc)
+        earlier = None
+    listed = sorted(confirmed | set(result.resolver_test_edits) | set(earlier or ()))
+    return _record_staged_merge(worktree, merge, listed)
+
+
+def _staged_merge_record(worktree: str, merge: MergeRecord) -> _HostRecord:
+    tree = run_git(["write-tree"], cwd=worktree).stdout.strip()
+    parents = [merge.head, merge.merged_tip]
+    return _merge_content_record(worktree, tree, parents, f"{merge.merged_tip} into {merge.head}")
+
+
+def _record_staged_merge(worktree: str, merge: MergeRecord, listed: list[str]) -> list[str]:
     if not listed:
         return []
     try:
-        tree = run_git(["write-tree"], cwd=worktree).stdout.strip()
-        _merge_content_record(worktree, tree, [merge.head, merge.merged_tip], shown).write(listed)
+        _staged_merge_record(worktree, merge).write(listed)
     except (_HostRecordError, GitCommandError, OSError) as exc:
-        _log_unrecorded(shown, exc)
+        _log_unrecorded(f"{merge.merged_tip} into {merge.head}", exc)
         return []
     return listed
 

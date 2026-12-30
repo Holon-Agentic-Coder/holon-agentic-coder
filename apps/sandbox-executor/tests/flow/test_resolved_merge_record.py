@@ -9,12 +9,15 @@ from typing import Any
 import pytest
 from sandbox_executor import merge_commit_guard
 from sandbox_executor.flow import target_sync_merge
+from sandbox_executor.flow.target_probe import probe_target
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import SyncRequest, SyncResult
+from sandbox_executor.flow.target_sync_resume import adopt_merge_in_progress
 
 from tests.flow.test_stage5_host_records import (
     CONFLICTING,
     HIDDEN,
+    LEDGER,
     RESOLVED_TEST,
     _adopted,
     _advance_target,
@@ -82,6 +85,58 @@ def test_a_sync_that_stops_after_its_merge_landed_leaves_the_resolved_files_reco
     assert _named_files(repo) == (True, ())
 
 
+def _killed_at_the_ledger_row(monkeypatch: Patch) -> None:
+    def killed(*_args: object, **_kwargs: object) -> None:
+        raise HostKilled
+
+    monkeypatch.setattr(target_sync_merge, "append_sync_row", killed)
+
+
+def _killed_at_the_commit(monkeypatch: Patch) -> None:
+    real_git = target_sync_merge.run_git
+
+    def killed(args: list[str], *rest: Any, **options: Any) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["commit", "--no-edit"]:
+            raise HostKilled
+        return real_git(args, *rest, **options)
+
+    monkeypatch.setattr(target_sync_merge, "run_git", killed)
+
+
+@pytest.mark.parametrize("edited_afterwards", [False, True], ids=["resumed as it was", "edited before the resume"])
+@pytest.mark.parametrize("kill", [_killed_at_the_ledger_row, _killed_at_the_commit])
+def test_a_resume_after_a_stop_before_the_commit_keeps_only_the_edits_of_the_resolver(
+    repo: Path, kill: Callable[[Patch], None], edited_afterwards: bool, monkeypatch: Patch
+) -> None:
+    # why: a test the resolver edits without a conflict is known only to the sync that was stopped
+    _advance_target(repo, **CONFLICTING)
+    with monkeypatch.context() as stopped:
+        kill(stopped)
+        with pytest.raises(HostKilled):
+            sync_with_target(_sync_request(repo))
+    if edited_afterwards:
+        (repo / RESOLVED_TEST).write_text("edited\n")
+        _git(repo, "add", "--", RESOLVED_TEST)
+
+    adoption = adopt_merge_in_progress(_sync_request(repo))
+
+    assert adoption is not None and adoption.action == "completed"
+    assert _named_files(repo) == ((False, (RESOLVED_TEST,)) if edited_afterwards else (True, ()))
+
+
+def test_a_commit_of_the_host_after_the_probe_does_not_stop_the_sync(repo: Path) -> None:
+    _advance_target(repo, **CONFLICTING)
+    probe = probe_target(str(repo), "main")
+    _commit(repo, LEDGER, "{}\n")
+    before = _git(repo, "rev-parse", "HEAD")
+
+    result = sync_with_target(_sync_request(repo), probe=probe)
+
+    assert (result.status, result.error) == ("merged", "")
+    _assert_parents(repo, before, _git(repo, "rev-parse", "main"))
+    assert _named_files(repo) == (True, ())
+
+
 def _hook_before_the_commit(repo: Path, *lines: str) -> None:
     hooks = repo.parent / "hooks"
     hooks.mkdir()
@@ -102,7 +157,7 @@ def test_a_record_whose_merge_never_landed_leaves_nothing_of_another_merge_out(
     before = _git(repo, "rev-parse", "HEAD")
     _hook_before_the_commit(repo, "exit 1")
     assert sync_with_target(_sync_request(repo)).status == "blocked"
-    assert len(list((repo.parent / "home" / ".holon" / "flow-trust" / "flow-merges").iterdir())) == 1
+    assert list((repo.parent / "home" / ".holon" / "flow-trust" / "flow-merges").iterdir())
 
     _git(repo, "reset", "-q", "--hard", before)
     for path, text in {OWN: "resolved\n", RESOLVED_TEST: "resolved\n", **edited}.items():

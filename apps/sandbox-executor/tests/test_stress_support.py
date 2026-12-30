@@ -148,6 +148,16 @@ def test_survival_check_is_clean_for_a_hermetic_child(tmp_path: Path) -> None:
     assert _survival_check(HERMETIC_BODY, tmp_path) == []
 
 
+def test_child_finds_stored_bytecode_and_writes_none_itself(tmp_path: Path) -> None:
+    prefix = tmp_path / "bytecode"
+    with child_context("canary") as context:
+        run_generated_child(context, HERMETIC_BODY, tmp_path, {"PYTHONPYCACHEPREFIX": str(prefix)})
+    stored = {path.relative_to(prefix).as_posix() for path in prefix.rglob("*.pyc")}
+    assert any("/hypothesis/core.cpython-" in path and "-pytest-" in path for path in stored), sorted(stored)
+    assert any("/sandbox_executor/cli/" in path for path in stored), sorted(stored)
+    assert not any("test_generated_child" in path for path in stored), sorted(stored)
+
+
 def _paths(context: ChildContext) -> list[str]:
     return [context.root, context.home, context.workspace, context.tmpdir, context.basetemp]
 

@@ -14,6 +14,7 @@ from sandbox_executor.flow.in_flight import GitRunner
 from sandbox_executor.flow.run_lock import RUN_LOCK_PREFIX
 from sandbox_executor.flow.run_lock_record import RunLockHolder
 from sandbox_executor.git import run_git as _run_git
+from sandbox_executor.github_rate_limit_scope import deferring_rate_limit_waits
 
 # why: the common git dir is shared by every worktree and never holds a tracked path
 ADMISSION_LOCK_NAME = "holon-admission.lock"
@@ -217,7 +218,9 @@ def admission_lock(
     descriptor = _LockWait(path, repo_dir, timeout_seconds, poll_seconds, report or _ignore_report).acquire()
     try:
         try:
-            yield path
+            # why: a holder that slept for a GitHub rate limit would stop every admission of the workspace
+            with deferring_rate_limit_waits():
+                yield path
         finally:
             _clear_holder(descriptor)
             fcntl.flock(descriptor, fcntl.LOCK_UN)

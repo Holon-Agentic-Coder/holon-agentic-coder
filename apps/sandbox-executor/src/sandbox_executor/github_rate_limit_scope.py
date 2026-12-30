@@ -4,7 +4,7 @@ import contextlib
 import contextvars
 import threading
 from collections.abc import Callable, Generator
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Protocol
 
 SecondsAWaitMayTake = Callable[[], float]
@@ -18,11 +18,28 @@ class RateLimitCreditedTimer(Protocol):
 
 
 @dataclass(frozen=True)
+class DeferredRefusal:
+    seconds: float | None
+    sleep: Callable[[float], None]
+    reason: str
+
+
+@dataclass
+class DeferredRefusals:
+    entries: list[DeferredRefusal] = field(default_factory=list)
+
+    def shortest_wait(self) -> DeferredRefusal | None:
+        waitable = [entry for entry in self.entries if entry.seconds is not None]
+        return min(waitable, key=lambda entry: entry.seconds or 0.0, default=None)
+
+
+@dataclass(frozen=True)
 class _WaitScope:
     bound: _ScopeBound
     timers: tuple[RateLimitCreditedTimer, ...] = ()
     stop_event: threading.Event | None = None
     ci_wait_timer: RateLimitCreditedTimer | None = None
+    deferred: DeferredRefusals | None = None
 
 
 _INNERMOST_SCOPE: contextvars.ContextVar[_WaitScope | None] = contextvars.ContextVar(
@@ -71,6 +88,7 @@ def _nested_scope(
         timers=(*outer_timers, *own_timers),
         stop_event=outer.stop_event if outer is not None else None,
         ci_wait_timer=credit_timer if credits_ci_wait and credit_timer is not None else outer_ci_wait_timer,
+        deferred=outer.deferred if outer is not None else None,
     )
 
 
@@ -96,7 +114,8 @@ def rate_limit_wait_bound(
     scope = _nested_scope(_current_scope(), seconds_a_wait_may_take, credit_timer, credits_ci_wait)
     owner = threading.get_ident()
     token = _INNERMOST_SCOPE.set(scope)
-    _push_owner_scope(owner, scope)
+    # why: a worker thread that opens its own bound reads the owner stack and must keep its own waiting
+    _push_owner_scope(owner, replace(scope, deferred=None))
     try:
         yield
     finally:
@@ -108,11 +127,29 @@ def rate_limit_wait_bound(
 def watcher_wait_scope(stop_event: threading.Event) -> Generator[None]:
     inherited = _INNERMOST_SCOPE.get()
     inherited_bound: _ScopeBound = inherited.bound if inherited is not None else lambda: None
-    token = _INNERMOST_SCOPE.set(_WaitScope(bound=inherited_bound, stop_event=stop_event))
+    inherited_deferred = inherited.deferred if inherited is not None else None
+    token = _INNERMOST_SCOPE.set(_WaitScope(bound=inherited_bound, stop_event=stop_event, deferred=inherited_deferred))
     try:
         yield
     finally:
         _INNERMOST_SCOPE.reset(token)
+
+
+@contextlib.contextmanager
+def deferring_rate_limit_waits() -> Generator[DeferredRefusals]:
+    inherited = _current_scope() or _WaitScope(bound=lambda: None)
+    deferred = DeferredRefusals()
+    # why: worker threads and other flows of the process must keep their own waiting, so no owner stack sees this scope
+    token = _INNERMOST_SCOPE.set(replace(inherited, deferred=deferred))
+    try:
+        yield deferred
+    finally:
+        _INNERMOST_SCOPE.reset(token)
+
+
+def deferred_refusals_of_scope() -> DeferredRefusals | None:
+    scope = _INNERMOST_SCOPE.get()
+    return None if scope is None else scope.deferred
 
 
 def scope_wait_bound_seconds() -> float | None:

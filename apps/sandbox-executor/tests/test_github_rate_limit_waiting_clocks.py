@@ -14,8 +14,14 @@ from sandbox_executor.e2e_types import ZeroPRGuardViolationError
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.pipeline_stage_scope import _stage_scope
 from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration
+from sandbox_executor.github_rate_limit_scope import (
+    deferred_refusals_of_scope,
+    deferring_rate_limit_waits,
+    stopped_while_waiting,
+)
 from sandbox_executor.github_rate_limit_wait import (
     PRIMARY_QUOTA_WINDOW_SECONDS,
+    REST_RESOURCE,
     GitHubRateLimitWait,
     rate_limit_wait_bound,
     watcher_wait_scope,
@@ -24,6 +30,7 @@ from sandbox_executor.github_rate_limit_wait import (
 from tests.test_flow_e2e_harness import FakeE2EGhRunner
 from tests.test_github_rate_limit_wait import (
     EXPECTED_WAIT_SECONDS,
+    GRAPHQL_REFUSAL,
     PR_CREATE,
     ScriptedGh,
     WallClock,
@@ -33,6 +40,8 @@ from tests.test_github_rate_limit_wait import (
 
 _JOIN_TIMEOUT_SECONDS = 5.0
 _CREATED = gh_answer(0, stdout="https://github.com/o/r/pull/7\n")
+_REFUSED = gh_answer(1, stderr=GRAPHQL_REFUSAL)
+_REFUSED_WITH_QUOTA_LEFT = (_REFUSED, quota_headers(4999), quota_headers(4999, resource=REST_RESOURCE))
 _E2E_PREFIX = "I-123456-e2e-run"
 _STRAY_E2E_PR = {"number": 77, "headRefName": f"{_E2E_PREFIX}/_", "baseRefName": "main", "state": "OPEN"}
 
@@ -186,6 +195,109 @@ def test_a_stopped_watcher_wait_returns_the_refusal_after_one_call_and_credits_n
     assert clock.slept == []
     assert stage_timer.rate_limit_wait_seconds == 0.0
     assert stage_timer.elapsed() == 0.0
+
+
+def test_a_refusal_inside_the_deferring_scope_returns_without_a_sleep_and_records_the_wait() -> None:
+    clock = WallClock()
+    gh = ScriptedGh(quota_headers(0), _CREATED)
+
+    with deferring_rate_limit_waits() as deferred:
+        result = GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE)
+
+    assert result is not _CREATED
+    assert clock.slept == []
+    assert gh.commands == [PR_CREATE]
+    assert [(entry.seconds, entry.sleep) for entry in deferred.entries] == [(EXPECTED_WAIT_SECONDS, clock.sleep)]
+    assert deferred.shortest_wait() is deferred.entries[0]
+
+
+@pytest.mark.parametrize(
+    ("answers", "bound_seconds", "reason"),
+    [
+        ((_REFUSED, gh_answer(0)), 900.0, "no reset time could be read"),
+        ((quota_headers(0),), 60.0, "beyond the wait bound of 60 s"),
+        ((*_REFUSED_WITH_QUOTA_LEFT, *_REFUSED_WITH_QUOTA_LEFT, _REFUSED), 900.0, "no quota is exhausted"),
+    ],
+    ids=["unreadable-reset", "reset-beyond-the-bound", "refused-with-quota-left"],
+)
+def test_a_refusal_that_stands_inside_the_deferring_scope_records_that_no_wait_is_possible(
+    answers: tuple[subprocess.CompletedProcess[str], ...], bound_seconds: float, reason: str
+) -> None:
+    clock = WallClock()
+
+    with rate_limit_wait_bound(lambda: bound_seconds), deferring_rate_limit_waits() as deferred:
+        result = GitHubRateLimitWait(ScriptedGh(*answers), clock.rate_limit_clock)(PR_CREATE)
+
+    assert result is answers[0]
+    assert clock.slept == []
+    assert [entry.seconds for entry in deferred.entries] == [None]
+    assert reason in deferred.entries[0].reason
+    assert deferred.shortest_wait() is None
+
+
+def test_the_same_wrapper_sleeps_again_once_the_deferring_scope_is_left() -> None:
+    clock = WallClock()
+    waiting_gh = GitHubRateLimitWait(ScriptedGh(quota_headers(0), quota_headers(0), _CREATED), clock.rate_limit_clock)
+
+    with deferring_rate_limit_waits():
+        refused_inside_the_scope = waiting_gh(PR_CREATE)
+    answered_after_the_scope = waiting_gh(PR_CREATE)
+
+    assert refused_inside_the_scope is not _CREATED
+    assert answered_after_the_scope is _CREATED
+    assert clock.slept == [EXPECTED_WAIT_SECONDS]
+    assert deferred_refusals_of_scope() is None
+
+
+def test_a_plain_thread_started_inside_the_deferring_scope_still_sleeps_on_its_own_clock() -> None:
+    clock = WallClock()
+    seen_on_worker: list[object] = []
+
+    def worker() -> None:
+        waiting_gh = GitHubRateLimitWait(ScriptedGh(quota_headers(0), _CREATED), clock.rate_limit_clock)
+        seen_on_worker.append(waiting_gh(PR_CREATE))
+
+    with deferring_rate_limit_waits() as deferred, rate_limit_wait_bound(lambda: 900.0):
+        worker_thread = threading.Thread(target=worker)
+        worker_thread.start()
+        worker_thread.join(timeout=_JOIN_TIMEOUT_SECONDS)
+
+    assert seen_on_worker == [_CREATED]
+    assert clock.slept == [EXPECTED_WAIT_SECONDS]
+    assert deferred.entries == []
+
+
+def test_a_worker_that_opens_its_own_bound_inside_the_deferring_scope_still_sleeps_on_its_own_clock() -> None:
+    clock = WallClock()
+    seen_on_worker: list[tuple[object, object]] = []
+
+    def worker() -> None:
+        waiting_gh = GitHubRateLimitWait(ScriptedGh(quota_headers(0), _CREATED), clock.rate_limit_clock)
+        with rate_limit_wait_bound(lambda: 800.0):
+            seen_on_worker.append((deferred_refusals_of_scope(), waiting_gh(PR_CREATE)))
+
+    with deferring_rate_limit_waits() as deferred, rate_limit_wait_bound(lambda: 900.0):
+        worker_thread = threading.Thread(target=worker)
+        worker_thread.start()
+        worker_thread.join(timeout=_JOIN_TIMEOUT_SECONDS)
+        collector_of_the_holder = deferred_refusals_of_scope()
+
+    assert seen_on_worker == [(None, _CREATED)]
+    assert clock.slept == [EXPECTED_WAIT_SECONDS]
+    assert deferred.entries == []
+    assert collector_of_the_holder is deferred
+
+
+def test_a_deferring_scope_inside_a_watcher_scope_keeps_the_stop_event() -> None:
+    clock = WallClock()
+    stop_event = threading.Event()
+    stop_event.set()
+
+    with watcher_wait_scope(stop_event), deferring_rate_limit_waits():
+        stopped = stopped_while_waiting(30.0, clock.sleep)
+
+    assert stopped is True
+    assert clock.slept == []
 
 
 def _pr_commands(fake_gh: FakeE2EGhRunner, command: str) -> list[list[str]]:

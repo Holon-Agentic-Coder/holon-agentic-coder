@@ -17,6 +17,7 @@ from sandbox_executor.cli import run_docker_container
 from sandbox_executor.flow import PipelineEngine, StageStatus
 from sandbox_executor.flow.review.resolver import _push_resolver_head
 from sandbox_executor.flow.stages.intent import run_intent_stage
+from sandbox_executor.git_container_common_dir import LAUNCH_DIR_PREFIX
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.launcher import env_files as env_files_module
 from sandbox_executor.launcher import mounts as mounts_module
@@ -92,6 +93,19 @@ def _docker_run(role: str, worktree: Path, tmp_path: Path, env: dict[str, str] |
     return docker[0], secrets
 
 
+def _launch_dir_sources(arguments: list[str]) -> set[str]:
+    return {source for source in (argument.split(":")[0] for argument in arguments) if LAUNCH_DIR_PREFIX in source}
+
+
+def _without_launch_dir_sources(arguments: list[str]) -> list[str]:
+    launch_sources = _launch_dir_sources(arguments)
+    return [
+        target if source in launch_sources else argument
+        for argument in arguments
+        for source, _, target in [argument.partition(":")]
+    ]
+
+
 @pytest.mark.parametrize("role", ["intent-creator", "planner"])
 def test_the_intent_and_plan_containers_mount_the_worktree_exactly_as_the_executor_does(role, sandbox_repo, tmp_path):
     _main, flow = sandbox_repo
@@ -99,9 +113,14 @@ def test_the_intent_and_plan_containers_mount_the_worktree_exactly_as_the_execut
 
     argv, env_file = _docker_run(role, flow, tmp_path)
 
-    assert git_flow.sandbox_worktree_mounts(str(flow), SANDBOX_WORKSPACE_MOUNT, role) == executor_mounts
-    for pair in _mount_pairs(executor_mounts):
-        assert pair in argv
+    role_mounts = git_flow.sandbox_worktree_mounts(str(flow), SANDBOX_WORKSPACE_MOUNT, role)
+    assert _without_launch_dir_sources(role_mounts) == _without_launch_dir_sources(executor_mounts)
+    for pair in _without_launch_dir_sources(_mount_pairs(executor_mounts)):
+        assert pair in _without_launch_dir_sources(argv)
+    # why: every container has its own configuration copy, so only the host side of these two mounts differs
+    launch_sources = [_launch_dir_sources(arguments) for arguments in (executor_mounts, role_mounts, argv)]
+    assert [len(sources) for sources in launch_sources] == [2, 2, 2]
+    assert len(set.union(*launch_sources)) == 6
     # why: the workspace pin travels in the env-file with every other HOLON_* item, never on the argv
     assert env_file["HOLON_TARGET_WORKTREE"] == SANDBOX_WORKSPACE_MOUNT
     assert not any(a.startswith("HOLON_") for a in argv)
@@ -300,7 +319,7 @@ def test_a_stale_repository_url_in_the_environment_changes_nothing(roles, sandbo
         clean_argv, clean_secrets = _docker_run(role, flow, tmp_path)
         stale_argv, stale_secrets = _docker_run(role, flow, tmp_path, env=stale)
 
-        assert stale_argv == clean_argv, role
+        assert _without_launch_dir_sources(stale_argv) == _without_launch_dir_sources(clean_argv), role
         assert stale_secrets == clean_secrets, role
         assert "stale-secret-value" not in " ".join(stale_argv) + " ".join(stale_secrets.values()), role
 

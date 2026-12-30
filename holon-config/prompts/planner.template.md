@@ -55,8 +55,7 @@ into their immediate parent. If the step is small, not risky you can propose an 
 
 - Plan repeated test runs only when the intent requires measuring performance or timing behaviour (test-suite speed, a
   timing-sensitive or flaky test, a stated performance target).
-- Otherwise plan the affected tests first with `uv run pytest <paths>`, then the full suite once with
-  `uv run task test`.
+- {test_run_rule}
 - When repetition is required, take N from the intent, or state N and the reason in the plan; never open-ended or "many"
   runs.
 - Each repetition runs with `-n auto --dist worksteal`, including runs under CPU load. Serial runs happen only when
@@ -73,7 +72,7 @@ into their immediate parent. If the step is small, not risky you can propose an 
   list the child processes affected and carry a test that runs one of them under the new environment.
 - The plan lists those child processes and names that test in the step that makes the change; a plan step that changes
   such an environment without both is incomplete.
-- Typical children are `git`, `uv run task test`, `pytest` and the agent runners.
+- Typical children are `git`, `uv run pytest`, `pytest` and the agent runners.
 
 You will be eliminated from the selection process if you:
 

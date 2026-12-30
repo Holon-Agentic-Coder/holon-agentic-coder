@@ -6,12 +6,12 @@ from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_failure_detail import parse_run_id
-from sandbox_executor.flow.github.ci_head_checks import green_head_ran_unit_tests
 from sandbox_executor.flow.review import records
-from sandbox_executor.flow.review.acceptance_gate import REPORTED_FAILURE_PREFIX, acceptance_gate_blockers
+from sandbox_executor.flow.review.acceptance_gate import acceptance_gate_blockers
 from sandbox_executor.flow.review.approval_coverage import approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import _INTENT_REVISION_KEY, approval_fingerprint_of
 from sandbox_executor.flow.review.approval_revision import _approval_counts, _seen_intent_revision
+from sandbox_executor.flow.review.recorded_test_blockers import recorded_test_blockers
 from sandbox_executor.flow.review.scope_gate import scope_gate_blockers
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
@@ -194,21 +194,11 @@ def reusable_approved_reviewers(
     return restored
 
 
-def _current_acceptance_blockers(context: FlowContext, head: str) -> list[str]:
-    blockers = list(acceptance_gate_blockers(context, context.target_worktree))
-    counts = [blocker for blocker in blockers if blocker.startswith(REPORTED_FAILURE_PREFIX)]
-    # why: a count in the notes reports an earlier run, and only CI that ran the unit tests of this head replaces it.
-    if not counts or not green_head_ran_unit_tests(context.target_worktree, head):
-        return blockers
-    context.log(
-        f"[Review Loop] Green CI ran the unit tests at {head[:9]}, so {len(counts)} test failure count(s) in the "
-        "execution notes do not block."
-    )
-    return [blocker for blocker in blockers if blocker not in counts]
-
-
 def _iteration_blockers(facts: IterationGates, context: FlowContext) -> list[str]:
-    acceptance = _current_acceptance_blockers(context, facts.head)
+    acceptance = [
+        *acceptance_gate_blockers(context, context.target_worktree),
+        *recorded_test_blockers(context, facts.head, facts.ci_green, facts.ci_status),
+    ]
     for blocker in acceptance:
         context.log(f"[Review Loop] Acceptance gate blocker: {blocker}")
     scope = scope_gate_blockers(context, context.target_worktree, facts.head, base_branch=facts.base_branch)

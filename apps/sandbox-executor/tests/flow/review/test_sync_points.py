@@ -179,6 +179,22 @@ def test_stage4_iteration_and_resolver_turn_boundaries_resolve_injected_conflict
     assert updated2 is not None and updated2.head_sha != before_turn
 
 
+def test_a_blocked_turn_sync_names_the_target_commit_and_the_next_step(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    repos = flow_history_copy(tmp_path_factory, tmp_path, CODE_BASE, (TARGET_CODE, FLOW_CODE))
+    target_sha, head_sha = repos.shas
+    ctx = _ctx(repos.work, dispatcher=FakeResolverDispatcher([(None, "cannot_decide")] * 3))
+    target = ReviewTarget(raw=FLOW_BRANCH, head_branch=FLOW_BRANCH, head_sha=head_sha)
+
+    updated, err = sync_after_resolver_turn(ctx, target, "main", 1)
+
+    assert updated == target and err is not None
+    assert err.startswith(f"target sync blocked: code conflicts with main in: {APP}")
+    assert f"{APP} (commit {_git(repos.work, 'rev-parse', '--short', target_sha)})" in err
+    assert f"merge 'main' into '{FLOW_BRANCH}' by hand" in err and err.endswith("--from-stage review")
+
+
 def test_agent_resolved_merge_never_carries_approval_and_preserves_scope_across_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

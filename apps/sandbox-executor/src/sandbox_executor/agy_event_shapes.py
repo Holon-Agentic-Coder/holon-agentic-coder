@@ -64,15 +64,6 @@ def _safe_key(key: Any) -> str:
     return key if plain and redact_command_args([key]) == [key] else MASKED_KEY
 
 
-def _scalar_type_name(value: Any) -> str:
-    if value is None:
-        return "null"
-    for typ, label in ((bool, "bool"), (int, "int"), (float, "float"), (str, "str")):
-        if isinstance(value, typ):
-            return label
-    return type(value).__name__
-
-
 def _mapping_shape(mapping: Mapping[Any, Any], depth: int, budget: list[int]) -> dict[str, Any] | str:
     if depth >= MAX_SHAPE_DEPTH:
         return "object"
@@ -95,7 +86,7 @@ def _shape_of(value: Any, depth: int, budget: list[int]) -> Any:
         if depth >= MAX_SHAPE_DEPTH:
             return "list"
         return [_shape_of(value[0], depth + 1, budget)] if value else []
-    return _scalar_type_name(value)
+    return "null" if value is None else type(value).__name__
 
 
 def collect_agy_event_shapes(events: Sequence[Any]) -> list[dict[str, Any]]:
@@ -274,16 +265,23 @@ def _masked_words(words: Sequence[str]) -> list[str]:
         for at, (word, swept) in enumerate(zip(whole, flag_swept, strict=True))
     ]
     recorded: list[str] = []
-    for at, (word, swept) in enumerate(zip(texts, redact_command_args(texts), strict=True)):
-        # why: a key masked as a value itself still names the next word, so the word before is also probed unmasked.
-        keys = [key for key in (" ".join(recorded[-2:]), *whole[at - 1 : at]) if _holds_value_of(key, word)]
-        # why: up to the program, or without a colon, the word before (`X=auth:`, `apps/bearer`) may wait for no value.
-        if keys and (at <= (program := program_index(words) or 0) or not any(map(_COLON_KEY.search, keys))):
-            shapes = (shlex.join([*recorded, shape, *words[at + 1 :]]) for shape in (word, REDACTION_MARKER))
-            shown, hidden = map(_agy_args.scoped_reading, shapes)
-            keys = keys if at != program and shown == hidden else []
-        recorded.append(REDACTION_MARKER if keys or swept == REDACTION_MARKER else word)
+    for word, swept in zip(texts, redact_command_args(texts), strict=True):
+        is_value = swept == REDACTION_MARKER or _fills_key_before(words, whole, recorded, word)
+        recorded.append(REDACTION_MARKER if is_value else word)
     return recorded
+
+
+def _fills_key_before(words: Sequence[str], whole: Sequence[str], recorded: Sequence[str], word: str) -> bool:
+    at = len(recorded)
+    # why: a key masked as a value itself still names the next word, so the words before are also probed unmasked.
+    heads = {" ".join(recorded[-2:]), " ".join(whole[max(at - 2, 0) : at]), *whole[at - 1 : at]}
+    keys = [head for head in heads if _holds_value_of(head, word)]
+    # why: up to the program, or without a colon, the word before (`X=auth:`, `apps/bearer`) may wait for no value.
+    if not keys or (at > (program := program_index(words) or 0) and any(map(_COLON_KEY.search, keys))):
+        return bool(keys)
+    shapes = (shlex.join([*recorded, shape, *words[at + 1 :]]) for shape in (word, REDACTION_MARKER))
+    shown, hidden = map(_agy_args.scoped_reading, shapes)
+    return at != program and shown == hidden
 
 
 # why: a quoted value can open in one word and close in a later one, and each word alone shows no complete value.

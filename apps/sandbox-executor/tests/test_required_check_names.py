@@ -249,9 +249,7 @@ def test_the_derived_unit_and_build_names_match_the_required_ones() -> None:
         "Workspace survival shard (ubuntu-latest, shard 1 of 3)",
         "Workspace survival shard (ubuntu-latest, shard 2 of 3)",
         "Workspace survival shard (ubuntu-latest, shard 3 of 3)",
-        "Hermetic canary guard (ubuntu-latest, shard 1 of 3)",
-        "Hermetic canary guard (ubuntu-latest, shard 2 of 3)",
-        "Hermetic canary guard (ubuntu-latest, shard 3 of 3)",
+        "Hermetic canary guard (ubuntu-latest)",
     }
 
 

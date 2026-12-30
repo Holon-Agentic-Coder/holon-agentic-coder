@@ -165,7 +165,7 @@ jobs:
         run: echo "Every step of the full run passed."
 
   hermetic-canary-guard:
-    name: Hermetic canary guard (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})
+    name: Hermetic canary guard
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -175,10 +175,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        shard: [1, 2, 3]
-        include:
-          - os: ubuntu-latest
-            shards: 3
 
     steps:
       - name: Record job start time
@@ -194,7 +190,7 @@ jobs:
         uses: ./.github/actions/bookkeeping-gate
         with:
           job-name: Hermetic canary guard
-          os: shard ${{ matrix.shard }} of ${{ matrix.shards }}
+          os: ${{ matrix.os }}
 
       - name: Install uv
         if: steps.bookkeeping.outputs.skip != 'true'
@@ -207,7 +203,6 @@ jobs:
         if: steps.bookkeeping.outputs.skip != 'true'
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-          CANARY_SHARD: ${{ matrix.shard }} of ${{ matrix.shards }}
         run: |
           uv sync --locked
           time uv run pytest -v -l -rP --tb=short -m stress apps/sandbox-executor/tests/test_sandbox_hermetic_guard.py --junitxml=stress-report.xml
@@ -246,7 +241,7 @@ jobs:
           TIMING_OVERRIDE: ${{ contains(github.event.pull_request.labels.*.name, 'timing-regression-accepted') }}
         run: |
           python3 scripts/ci_timing_gate.py "$TIMING_MODE" \
-            --workflow test-stress --job "hermetic-canary-guard-shard-${{ matrix.shard }}" --os "${{ matrix.os }}" --start "$CI_TIMING_START" \
+            --workflow test-stress --job hermetic-canary-guard --os "${{ matrix.os }}" --start "$CI_TIMING_START" \
             --runs 5 --tolerance 0.5 --min-delta 120 --ceiling 900 \
             --ceiling-advisory true \
             --junit stress-report.xml --repo "$GITHUB_REPOSITORY" --output ci-timing/record.json \
@@ -256,7 +251,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # why: v4
         with:
-          name: ci-timing-test-stress-hermetic-canary-guard-shard-${{ matrix.shard }}-${{ matrix.os }}
+          name: ci-timing-test-stress-hermetic-canary-guard-${{ matrix.os }}
           path: ci-timing/record.json
           retention-days: 30
           if-no-files-found: ${{ steps.bookkeeping.outputs.skip != 'true' && 'error' || 'ignore' }}

@@ -15,8 +15,7 @@ import pytest
 
 import tests.test_stress_support as controls
 from scripts.ci_timing_shards import UBUNTU_SHARDS
-from tests.hermetic_fixtures import REPO_ROOT, TESTS_DIR, UNIT_MARKER_EXPRESSION
-from tests.stress_selection import canary_selection
+from tests.hermetic_fixtures import REPO_ROOT, UNIT_MARKER_EXPRESSION
 from tests.stress_support import SURVIVAL_CHILD_JUNIT_VAR, SURVIVAL_SHARD_FILES_VAR
 from tests.test_ci_bookkeeping_wiring import WORKFLOWS, Step, job_lines, split_steps
 from tests.test_ci_shard_rollup import (
@@ -34,16 +33,13 @@ from tests.test_required_check_names import (
     parse_matrix,
     rendered_per_leg,
 )
-from tests.test_sandbox_hermetic_guard import CANARY_SHARD_VAR, canary_targets
 from tests.test_unit_test_shard import collection_output, real_unit_test_files, unit_test_commands
 
 STRESS_WORKFLOW = "test-stress.yml"
 COMMITTED_WORKFLOW = (WORKFLOWS / STRESS_WORKFLOW).read_text(encoding="utf-8")
 SHARD_JOB = "workspace-survival-shard"
-CANARY_JOB = "hermetic-canary-guard"
 ROLL_UP_JOB = "workspace-survival"
 SURVIVAL_STEP = "Run workspace-survival stress suite"
-CANARY_STEP = "Run hermetic-canary-guard stress suite"
 GUARD_STEP = "Assert the stress suite really ran"
 SURVIVAL_TEST_FILE = "apps/sandbox-executor/tests/test_workspace_survival_stress.py"
 CONTROLS_FILE = "apps/sandbox-executor/tests/test_stress_support.py"
@@ -84,13 +80,13 @@ STRESS_JOBS = (
         artifact_name="ci-timing-test-stress-workspace-survival-shard-${{ matrix.shard }}-${{ matrix.os }}",
     ),
     StressJobSpec(
-        job_key=CANARY_JOB,
-        display_name="Hermetic canary guard (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})",
-        pytest_step=CANARY_STEP,
+        job_key="hermetic-canary-guard",
+        display_name="Hermetic canary guard",
+        pytest_step="Run hermetic-canary-guard stress suite",
         test_files=("apps/sandbox-executor/tests/test_sandbox_hermetic_guard.py",),
         expected_tests=("test_canary_workspace_survives_entrypoint_tests",),
-        timing_job='"hermetic-canary-guard-shard-${{ matrix.shard }}"',
-        artifact_name="ci-timing-test-stress-hermetic-canary-guard-shard-${{ matrix.shard }}-${{ matrix.os }}",
+        timing_job="hermetic-canary-guard",
+        artifact_name="ci-timing-test-stress-hermetic-canary-guard-${{ matrix.os }}",
     ),
 )
 
@@ -215,13 +211,8 @@ def _replaced(text: str, old: str, new: str) -> str:
     return text.replace(old, new)
 
 
-def _replaced_in_job(text: str, job_key: str, old: str, new: str) -> str:
-    job = "\n".join(job_lines(text, job_key))
-    return _replaced(text, job, _replaced(job, old, new))
-
-
 def test_serialized_stress_workflow_with_needs_fails_validation() -> None:
-    header = f"  {CANARY_JOB}:\n"
+    header = "  hermetic-canary-guard:\n    name: Hermetic canary guard\n"
     serialized = _replaced(COMMITTED_WORKFLOW, header, f"{header}    needs: {SHARD_JOB}\n")
     with pytest.raises(AssertionError, match="without needs"):
         validate_stress_workflow(serialized)
@@ -267,39 +258,17 @@ def test_the_survival_shards_collect_with_the_command_of_the_unit_shards() -> No
     ]
 
 
-def _canary_shards(text: str) -> list[str]:
-    values = re.findall(rf"^ +{CANARY_SHARD_VAR}: (.+)$", _steps_by_name(text, CANARY_JOB)[CANARY_STEP].text, re.M)
-    assert len(values) == 1
-    return rendered_per_leg(values[0], expand_matrix(*parse_matrix(matrix_lines(jobs_of(text)[CANARY_JOB]))))
-
-
-def test_the_committed_canary_shards_run_every_selected_test_file_in_exactly_one_shard() -> None:
-    selection = canary_selection(REPO_ROOT, TESTS_DIR)
-
-    targets = [canary_targets(selection, {CANARY_SHARD_VAR: shard}) for shard in _canary_shards(COMMITTED_WORKFLOW)]
-
-    assert sorted(path for shard in targets for path in shard) == sorted(selection)
-
-
-def _validate_matrix(text: str, job_key: str, shown_name: str) -> None:
-    job = jobs_of(text)[job_key]
-    axes, include, exclude = parse_matrix(matrix_lines(job))
-    shards = list(range(1, UBUNTU_SHARDS + 1))
-
-    assert axes["shard"] == shards
-    assert [leg["shards"] for leg in expand_matrix(axes, include, exclude)] == [UBUNTU_SHARDS] * UBUNTU_SHARDS
-    assert check_names(job_key, job) == [
-        f"{shown_name} (ubuntu-latest, shard {shard} of {UBUNTU_SHARDS})" for shard in shards
-    ]
-
-
 def validate_shard_count(text: str) -> None:
+    job = jobs_of(text)[SHARD_JOB]
+    axes, include, exclude = parse_matrix(matrix_lines(job))
     shards = list(range(1, UBUNTU_SHARDS + 1))
     arguments = _shard_split_arguments(text)
 
-    _validate_matrix(text, SHARD_JOB, "Workspace survival shard")
-    _validate_matrix(text, CANARY_JOB, "Hermetic canary guard")
-    assert _canary_shards(text) == [f"{shard} of {UBUNTU_SHARDS}" for shard in shards]
+    assert axes["shard"] == shards
+    assert [leg["shards"] for leg in expand_matrix(axes, include, exclude)] == [UBUNTU_SHARDS] * UBUNTU_SHARDS
+    assert check_names(SHARD_JOB, job) == [
+        f"Workspace survival shard (ubuntu-latest, shard {shard} of {UBUNTU_SHARDS})" for shard in shards
+    ]
     assert [leg[leg.index("--shard") + 1] for leg in arguments] == [str(shard) for shard in shards]
     assert [leg[leg.index("--shards") + 1] for leg in arguments] == [str(UBUNTU_SHARDS)] * UBUNTU_SHARDS
     assert set(re.findall(r"--expected-shards[ =](\S+)", text)) <= {str(UBUNTU_SHARDS)}
@@ -311,35 +280,20 @@ def test_every_shard_count_of_the_workflow_is_the_ubuntu_shard_count() -> None:
 
 
 @pytest.mark.parametrize(
-    ("job_key", "old", "new"),
+    ("old", "new"),
     [
-        *(
-            pytest.param(job_key, old, new, id=f"{job_key} {name}")
-            for job_key in (SHARD_JOB, CANARY_JOB)
-            for old, new, name in (
-                ("        shard: [1, 2, 3]\n", "        shard: [1, 2]\n", "matrix list"),
-                ("            shards: 3\n", "            shards: 4\n", "matrix count"),
-                ("of ${{ matrix.shards }})\n", "of 4)\n", "job name"),
-            )
-        ),
-        pytest.param(SHARD_JOB, '--shards "${{ matrix.shards }}"', "--shards 4", id="split argument"),
+        pytest.param("        shard: [1, 2, 3]\n", "        shard: [1, 2]\n", id="matrix list"),
+        pytest.param("            shards: 3\n", "            shards: 4\n", id="matrix count"),
+        pytest.param("of ${{ matrix.shards }})\n", "of 4)\n", id="job name"),
+        pytest.param('--shards "${{ matrix.shards }}"', "--shards 4", id="split argument"),
         pytest.param(
-            CANARY_JOB,
-            f"{CANARY_SHARD_VAR}: ${{{{ matrix.shard }}}} of ${{{{ matrix.shards }}}}",
-            f"{CANARY_SHARD_VAR}: ${{{{ matrix.shard }}}} of 4",
-            id="canary shard",
-        ),
-        pytest.param(
-            ROLL_UP_JOB,
-            "ci_shard_rollup.py verify ",
-            "ci_shard_rollup.py verify --expected-shards 2 ",
-            id="roll-up count",
+            "ci_shard_rollup.py verify ", "ci_shard_rollup.py verify --expected-shards 2 ", id="roll-up count"
         ),
     ],
 )
-def test_one_other_shard_count_in_the_workflow_fails_validation(job_key: str, old: str, new: str) -> None:
+def test_one_other_shard_count_in_the_workflow_fails_validation(old: str, new: str) -> None:
     with pytest.raises(AssertionError):
-        validate_shard_count(_replaced_in_job(COMMITTED_WORKFLOW, job_key, old, new))
+        validate_shard_count(_replaced(COMMITTED_WORKFLOW, old, new))
 
 
 def test_the_survival_step_runs_the_survival_test_itself_on_the_files_of_the_shard() -> None:

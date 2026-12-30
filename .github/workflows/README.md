@@ -36,8 +36,7 @@ This directory contains the CI/CD workflows for the `holon-agentic-coder` projec
   - Three parallel `Workspace survival shard` jobs run the workspace-survival test, each on its part of the unit suite.
     Every shard makes all survival checks and runs all negative controls. The required check
     `Workspace survival (ubuntu-latest)` is the roll-up job behind them; see "Ubuntu Shards" below.
-  - Three parallel `Hermetic canary guard` jobs run the test files that can reach the workspace against the canary
-    workspace, each on its part of them; see "The canary shards" below.
+  - `Hermetic canary guard` runs the complete unit suite against the canary workspace in one job, without shards.
 - `test-integration.yml`: Runs on pushes to `main` and on pull requests into any base branch on `ubuntu-latest`. It
   builds all sandbox Docker images via `./apps/sandbox-executor/build_all_images.sh --output-log` and executes
   integration tests that require Docker services. For why containerized tests run exclusively on Linux, see
@@ -122,24 +121,6 @@ skipped every shard. A failed, cancelled, timed-out or skipped shard fails the r
 - "Re-run failed jobs" is right when one shard failed: the new summary of that shard replaces the old one.
 - "Re-run all jobs" is needed when the roll-up reports `Mixed skipped and executed shards`: some shards were skipped by
   the bookkeeping gate and others ran. A second attempt always runs every shard in full.
-
-### The canary shards
-
-The canary guard uses the same shard count. `Hermetic canary guard (ubuntu-latest, shard N of 3)` gets its shard in
-`CANARY_SHARD`, as `N of 3`. The test computes the canary selection, keeps the files of its shard and checks the canary
-workspace after them. Without `CANARY_SHARD`, as in a local run, it runs the whole selection. A value that names no
-shard and a shard without a file fail the test.
-
-Only the guard test itself reads `CANARY_SHARD`. It removes the variable from the environment of the child suite, so
-none of the processes below the guard sees it: the `uv run pytest` child, its xdist workers, and the `git`, `uv` and
-Python processes that the tests of the child suite start. `test_a_test_of_the_child_suite_sees_no_canary_shard` runs
-such a child and checks this.
-
-The canary shards have no roll-up job, because no required check depends on them: each shard is a check of its own. Each
-one also decides alone in the bookkeeping gate whether it may skip. The files are therefore split by the hash of the
-path alone, like the macOS shards: a split by timings could move a file from a failed shard into one that skips.
-
-### Timing gates and roll-ups
 
 A roll-up job asks no bookkeeping gate, has no `Full run completed` step and has no timing gate. The flow counts a red
 shard and its red roll-up as one failing check, so one cause is handed over once.
@@ -711,25 +692,23 @@ standard library only and runs on the runner's own `python3`.
   for their first 5 `main` pushes. Records are never committed and are never a ledger.
 - Each ubuntu shard has a record and a baseline of its own too, for example
   `ci-timing-test-unit-unit-ubuntu-shard-1-ubuntu-latest` and
-  `ci-timing-test-stress-workspace-survival-shard-1-ubuntu-latest`; a canary shard has
-  `ci-timing-test-stress-hermetic-canary-guard-shard-1-ubuntu-latest`. The first runs find no baseline, say so and check
-  only the ceiling. The records of the time before the split (`ci-timing-test-unit-unit-ubuntu-latest`,
-  `ci-timing-test-stress-workspace-survival-ubuntu-latest` and
-  `ci-timing-test-stress-hermetic-canary-guard-ubuntu-latest`) are no longer compared with any job.
+  `ci-timing-test-stress-workspace-survival-shard-1-ubuntu-latest`. The first runs find no baseline, say so and check
+  only the ceiling. The records of the time before the split (`ci-timing-test-unit-unit-ubuntu-latest` and
+  `ci-timing-test-stress-workspace-survival-ubuntu-latest`) are no longer compared with any job.
 - On a pull request the gate runs in `compare` mode: it reads the last 5 records for the same artefact name from
   successful `main` runs with the job's `GITHUB_TOKEN` (`actions: read`) and compares against their median.
 
 ### Defaults and why
 
 The thresholds are flags spelt out in every workflow command, so changing one is a committed edit to the workflow file:
-`--runs 5 --tolerance 0.5 --min-delta 120 --ceiling 600`. The image build runs with `--ceiling 600`; the unit jobs, the
-Workspace survival shards and the canary shards run with `--ceiling 900`.
+`--runs 5 --tolerance 0.5 --min-delta 120 --ceiling 600`. The image build runs with `--ceiling 600`; the unit jobs and
+the Workspace survival shards run with `--ceiling 900`.
 
 - A job fails the relative check only when its duration exceeds the baseline median by more than 50 % AND by more than
   120 s, that is `duration > median * 1.5` and `duration - median > 120`.
 - Every job also fails above its absolute ceiling, whatever the baseline — with one exception: the unit macOS legs, the
-  Workspace survival shards, the canary shards and the image build pass `--ceiling-advisory true`, so their ceiling
-  breach prints the advisory warning and exits 0 while the relative check still fails. The ubuntu unit shards pass
+  Workspace survival shards and the image build pass `--ceiling-advisory true`, so their ceiling breach prints the
+  advisory warning and exits 0 while the relative check still fails. The ubuntu unit shards pass
   `--ceiling-advisory false`. The hard ceiling stays the gate's default for every other caller, because the flag
   defaults to `false`.
 - While fewer than 5 records exist (cold start, a new job, or records older than 30 days) the relative check is skipped
@@ -749,9 +728,8 @@ today's `main` (the largest of the last six runs of any job is 278 s) and would 
 - `Timing gate passed: ...`: the duration, the baseline median and the thresholds, all within limits.
 - `::error::Timing regression ...` or `::error::Job took ... above the 600 s ceiling`: the job failed the gate.
 - `::warning::Job took N s, above the N s ceiling. The ceiling is advisory for this job, so the gate does not fail.`:
-  the unit macOS legs, the Workspace survival shards, the canary shards and the image build make their ceiling advisory,
-  so a breach prints this warning and exits 0; the relative check still fails those jobs. Every other caller keeps the
-  hard ceiling.
+  the unit macOS legs, the Workspace survival shards and the image build make their ceiling advisory, so a breach prints
+  this warning and exits 0; the relative check still fails those jobs. Every other caller keeps the hard ceiling.
 - `::warning::Timing regression accepted by the 'timing-regression-accepted' label ...`: a relative failure was
   overridden (see below).
 - `::warning::Could not fetch the timing baseline ...`: the GitHub API or an artefact could not be read; the gate treats
@@ -772,8 +750,8 @@ the relative-check failure becomes a printed warning that names the label, so ev
 request. The label still only overrides the relative check. The ceiling cannot be overridden by label: it changes only
 through a committed edit to the `--ceiling` flag in the workflow file. That is also how to raise the ceiling for
 `build-images.yml` if its multi-architecture build ever exceeds 600 s. The ceiling flag itself is advisory for the unit
-macOS legs, the Workspace survival shards, the canary shards and the image build through their committed
-`--ceiling-advisory true` edit; turning the advisory off is again a committed edit to the workflow file, never a label.
+macOS legs, the Workspace survival shards and the image build through their committed `--ceiling-advisory true` edit;
+turning the advisory off is again a committed edit to the workflow file, never a label.
 
 ## CI Duration Report
 
@@ -907,8 +885,7 @@ The two macOS unit shards replaced the former `Test - Unit / unit (macos-latest)
 ruleset when the sharded workflow merges, or the old check stays "Expected" and blocks merges. The `macOS gate` jobs
 (`Test - Unit / macOS gate` and `Run Make / macOS gate`) need not be required: a failed gate job runs every leg in full.
 The ubuntu shard jobs (`unit-shard (...)` and `Workspace survival shard (...)`) need not be required either: the roll-up
-jobs carry the names of the checks and fail when a shard does. The `Hermetic canary guard (...)` shards are not required
-and have no roll-up.
+jobs carry the names of the checks and fail when a shard does.
 
 ## Composite Actions
 
@@ -928,7 +905,7 @@ and have no roll-up.
     - `job-name`: (required) The job's base name as the jobs API shows it, without the matrix part, for example `unit`
       or `Workspace survival shard`.
     - `os`: (optional, default: empty) The value that tells the matrix leg apart among the values of its job name: the
-      runner label, for example `ubuntu-latest`, or `shard N of M` for a unit, survival or canary shard. A `macOS gate`
+      runner label, for example `ubuntu-latest`, or `shard N of M` for a unit shard or a survival shard. A `macOS gate`
       job passes the value of the macOS leg it decides, such as `shard 1 of 2` or `macos-latest`.
   - **Outputs:**
     - `skip`: `true` when the job may skip its expensive steps, `false` in every other case.

@@ -595,28 +595,21 @@ def test_every_ubuntu_unit_shard_has_a_hard_ceiling_and_a_baseline_of_its_own(sh
 
 
 @pytest.mark.parametrize("shard", range(1, UBUNTU_SHARDS + 1))
-@pytest.mark.parametrize(
-    ("job_key", "timing_job"),
-    [
-        ("workspace-survival-shard", "workspace-survival-shard"),
-        ("hermetic-canary-guard", "hermetic-canary-guard-shard"),
-    ],
-)
-def test_every_stress_shard_has_a_baseline_of_its_own(job_key: str, timing_job: str, shard: int) -> None:
+def test_every_survival_shard_has_a_baseline_of_its_own(shard: int) -> None:
     text = (Path(__file__).resolve().parents[3] / ".github" / "workflows" / "test-stress.yml").read_text("utf-8")
-    job = "\n".join(job_lines(text, job_key))
+    job = "\n".join(job_lines(text, "workspace-survival-shard"))
     job = job.replace("${{ matrix.shard }}", str(shard)).replace("${{ matrix.os }}", "ubuntu-latest")
     steps = {step.name: step.text for step in split_steps(job)}
 
-    assert f'--workflow test-stress --job "{timing_job}-{shard}" --os "ubuntu-latest" ' in steps["Timing gate"]
     assert (
-        f"          name: {artefact_name('test-stress', f'{timing_job}-{shard}', 'ubuntu-latest')}\n"
+        f'--workflow test-stress --job "workspace-survival-shard-{shard}" --os "ubuntu-latest" '
+        in (steps["Timing gate"])
+    )
+    assert (
+        f"          name: {artefact_name('test-stress', f'workspace-survival-shard-{shard}', 'ubuntu-latest')}\n"
         in steps["Upload timing record"]
     )
-    assert re.findall(r"--job (\S+)", text) == [
-        '"workspace-survival-shard-${{',
-        '"hermetic-canary-guard-shard-${{',
-    ]
+    assert re.findall(r"--job (\S+)", text) == ['"workspace-survival-shard-${{', "hermetic-canary-guard"]
 
 
 @pytest.mark.parametrize(

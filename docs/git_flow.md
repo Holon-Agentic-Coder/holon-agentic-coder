@@ -581,6 +581,33 @@ resolver head fast-forward only). Before the Stage 4 review-loop container start
 execution and base branches, so the container's diff check resolves them without fetching. A failed host fetch or push
 names the operation, branch and remote. No `ssh-agent` or repository URL variable is involved, so an SSH `origin` works.
 
+**Repository configuration in a container.** All worktrees of a repository share one configuration file, and git changes
+it by putting a new file in its place. That can detach a mount on the old file, and git in a container then fails for
+some seconds with `unknown error occurred while reading the configuration files`. So a container that works on a linked
+worktree never looks the file up in the shared directory. For each launch the host makes a small directory below
+`~/.holon/tmp` with a copy of the configuration and links to everything else in the repository's git directory. The
+container sees it read-only beside the workspace, and the worktree's pointer to the common git directory names it there.
+Commits, refs and test slots therefore still reach the repository itself.
+
+- A setting changed on the host during a run reaches the next container, not the running one.
+- The copy ends with `branch.autoSetupMerge = false`. Without it, a checkout that creates a branch from a
+  remote-tracking branch would try to write the upstream into the read-only copy and fail. An explicit `--track` still
+  fails.
+- A plain local `git clone` of the workspace fails in the container with exit code 128, because `objects` is a link
+  there and git refuses to clone it with `--local`. Use `git clone --no-local` or `git clone --shared`.
+- The launcher removes the directory when the container has ended. If the launcher was killed, a later launch removes
+  the directory once it is older than seven days.
+- When the directory cannot be made, the launch stops before any container starts and names the cause.
+
+Three cases are not covered:
+
+- **`packed-refs`:** `git branch -D` and `git pack-refs` on the host replace this file too, and it stays a single
+  mounted file, so a read of a packed ref can still fail for a moment.
+- **A primary checkout as the workspace:** its git directory lies inside the checkout, so its configuration is still the
+  shared file, mounted on its own.
+- **Containers that already run when this version is installed:** mounts are fixed when a container starts, so they keep
+  the shared file until they end.
+
 #### CI wait budget and outcomes
 
 Waiting for CI and judging code run on different clocks. After the reviewers approve, the review loop waits for pending

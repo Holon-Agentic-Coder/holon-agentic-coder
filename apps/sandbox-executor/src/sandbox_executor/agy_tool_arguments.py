@@ -129,6 +129,12 @@ def _closing_pattern(quote: str) -> str:
     return r'(?<!\\)"' if quote == '"' else re.escape(quote)
 
 
+# why: the shared sweep reads a text that starts with `--flag=` as one value up to its end, but the word ends the value.
+def text_before(words: Sequence[str], at: int) -> str:
+    parts = ((word, *word.partition("=")) for word in words[max(0, at - 2) : at])
+    return " ".join(value if value and _is_secret_flag(flag) else word for word, flag, _, value in parts)
+
+
 # why: a value whose own closing quote never comes still ends at the next quote of its kind, escaped or not.
 def closing_quote(words: Sequence[str], start: int, quote: str) -> tuple[int, re.Match[str] | None]:
     for pattern in (_closing_pattern(quote), quote[-1]):

@@ -290,7 +290,7 @@ def _mask_split_quotes(words: Sequence[str]) -> list[str]:
     masked = list(words)
     open_quotes: set[str] = set()
     for at in range(len(masked)):
-        word, before = masked[at], " ".join(masked[max(0, at - 2) : at])
+        word, before = masked[at], _agy_args.text_before(masked, at)
         opened, open_quotes = _agy_args.opened_quotes(word, _agy_args.quotes_before(masked, at, open_quotes))
         for match, certain in opened:
             end, closing = _agy_args.closing_quote(masked, at + 1, match[1])
@@ -299,11 +299,27 @@ def _mask_split_quotes(words: Sequence[str]) -> list[str]:
             value = " ".join([word[match.end() :], *masked[at + 1 : end], closing.string[: closing.start()]])
             if _opens_masked_value(f"{before} {word[: match.start()]}", match[1], value, certain):
                 masked[at] = f"{word[: match.start()]}{match[1]}{REDACTION_MARKER}{match[1]}"
+                end, rest = _end_and_rest(masked, end, closing, value)
                 masked[at + 1 : end + 1] = [REDACTION_MARKER] * (end - at)
-                masked[end] += _agy_args.text_after_value(closing.string[closing.end() :])
+                masked[end] += rest
                 open_quotes = set()
                 break
     return masked
+
+
+# why: an apostrophe of prose (`don't`) can seem to close at the quote that opens a later value. Behind a key name the
+# why: whole closing word is masked, and so are the words up to the end of a value that starts there.
+def _end_and_rest(words: Sequence[str], end: int, closing: re.Match[str], value: str) -> tuple[int, str]:
+    quote, rest = closing[0], closing.string[closing.end() :]
+    if REDACTION_MARKER not in _masked_text(f"{value}X"):
+        return end, _agy_args.text_after_value(rest)
+    while quote not in rest and _opens_masked_value(value, quote, "X", True):
+        later, found = _agy_args.closing_quote(words, end + 1, quote)
+        if found is None:
+            break
+        value = " ".join([rest, *words[end + 1 : later], found.string[: found.start()]])
+        end, rest = later, found.string[found.end() :]
+    return min(end + _holds_value_of(rest, "x"), len(words) - 1), ""
 
 
 # why: a short stand-in with the same line break is probed, because the masking rules differ only in that and the

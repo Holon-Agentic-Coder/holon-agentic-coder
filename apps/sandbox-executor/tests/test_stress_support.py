@@ -158,6 +158,16 @@ def test_child_finds_stored_bytecode_and_writes_none_itself(tmp_path: Path) -> N
     assert not any("test_generated_child" in path for path in stored), sorted(stored)
 
 
+def test_child_still_runs_and_the_reason_is_printed_when_no_bytecode_can_be_stored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prefix = tmp_path / "bytecode"
+    prefix.write_text("a file where the bytecode directory belongs")
+    with child_context("canary") as context:
+        run_generated_child(context, HERMETIC_BODY, tmp_path, {"PYTHONPYCACHEPREFIX": str(prefix)})
+    assert "stress-child bytecode not stored, compileall exited 1" in capsys.readouterr().out
+
+
 def _paths(context: ChildContext) -> list[str]:
     return [context.root, context.home, context.workspace, context.tmpdir, context.basetemp]
 

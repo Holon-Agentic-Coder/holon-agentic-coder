@@ -131,9 +131,18 @@ def _store_bytecode_for_children(bytecode_prefix: str | None) -> None:
         Path(root, "test_start.py").write_text("def test_start():\n    assert True\n", encoding="utf-8")
         pytest_start = ["pytest", "-q", "-n", "1", "-p", "no:cacheprovider", "--basetemp", os.path.join(root, "tmp")]
         for module in (["compileall", "-q", _SOURCE_DIR], pytest_start):
-            subprocess.run(
-                [sys.executable, "-m", *module], cwd=root, env=env, check=True, capture_output=True, timeout=300
+            stored = subprocess.run(
+                [sys.executable, "-m", *module],
+                cwd=root,
+                env=env,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=300,
             )
+            # why: a child without stored bytecode is slower but still valid, so the guard goes on and says so.
+            if stored.returncode:
+                print(f"stress-child bytecode not stored, {module[0]} exited {stored.returncode}: {stored.stdout}")
 
 
 def run_child(cmd: list[str], *, label: str, cwd: str, env: dict[str, str], timeout: int) -> ChildRun:

@@ -62,14 +62,15 @@ def _fixed_round_selection(
     named: Sequence[str],
     target_branch: str,
 ) -> tuple[str, ...]:
-    changed = set(local_tests.changed_paths_since_merge_base(worktree, target_branch) or ())
-    for _key, patch_text in applied_patches:
-        changed.update(_patch_diff_paths(patch_text))
-    return tuple(sorted(_select_targeted_tests(worktree, sorted(changed), named)))
+    fix = set(named).union(*(_patch_diff_paths(patch_text) for _key, patch_text in applied_patches))
+    union = fix.union(local_tests.changed_paths_since_merge_base(worktree, target_branch) or ())
+    # why: asked with named paths, a branch over the test file cap narrows to a named test file and leaves the fix out.
+    selected = _select_targeted_tests(worktree, union, []) or _select_targeted_tests(worktree, fix, [])
+    return tuple(sorted(selected))
 
 
 def _single_try_files(
-    worktree: str, applied_patches: Sequence[tuple[str, str]], verifier: _CombinedVerifier
+    worktree: str, applied_patches: Sequence[tuple[str, str]], verifier: _CombinedVerifier | None
 ) -> set[str]:
     if not isinstance(verifier, _CombinedTreeVerifier):
         return set()

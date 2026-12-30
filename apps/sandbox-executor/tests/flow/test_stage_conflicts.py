@@ -21,6 +21,7 @@ from sandbox_executor.flow.stage_conflict_resolution import (
 from sandbox_executor.flow.stage_conflicts import (
     ConflictDetection,
     _parse_porcelain_unmerged,
+    _PredictedCodeConflictError,
     detect_stage_conflicts,
 )
 
@@ -210,6 +211,43 @@ class TestClassifyAndResolveConflicts:
         with pytest.raises(ConflictResolutionError) as raised:
             check_and_resolve_stage_conflicts(str(tmp_path), stage_name="plan")
         assert str(raised.value) == f"Unresolvable merge conflicts detected in stage 'plan': b.py, {LEDGER}, a.py"
+
+    @pytest.mark.parametrize(
+        ("files", "probed", "error_type"),
+        [
+            (["a.py", "b.py"], {"a.py", "b.py"}, _PredictedCodeConflictError),
+            (["a.py", "b.py"], set(), ConflictResolutionError),
+            (["a.py", "b.py"], {"a.py"}, ConflictResolutionError),
+        ],
+        ids=["probed-only", "unmerged", "probed-and-unmerged"],
+    )
+    def test_only_a_conflict_that_is_probed_everywhere_counts_as_predicted(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        files: list[str],
+        probed: set[str],
+        error_type: type[ConflictResolutionError],
+    ):
+        detection = ConflictDetection(files, frozenset(probed), "HEAD")
+        monkeypatch.setattr(conflicts_mod, "detect_stage_conflicts", lambda *_args, **_kwargs: detection)
+
+        with pytest.raises(ConflictResolutionError) as raised:
+            check_and_resolve_stage_conflicts(str(tmp_path), stage_name="review")
+
+        assert type(raised.value) is error_type
+        assert str(raised.value) == "Unresolvable code conflicts detected in stage 'review': a.py, b.py"
+
+    def test_a_probed_ledger_that_is_missing_is_no_predicted_code_conflict(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        detection = ConflictDetection(["a.py", LEDGER], frozenset({"a.py", LEDGER}), "HEAD")
+        monkeypatch.setattr(conflicts_mod, "detect_stage_conflicts", lambda *_args, **_kwargs: detection)
+
+        with pytest.raises(ConflictResolutionError) as raised:
+            check_and_resolve_stage_conflicts(str(tmp_path), stage_name="review")
+
+        assert type(raised.value) is ConflictResolutionError
 
 
 class TestMechanicalClassesInTheWrapper:

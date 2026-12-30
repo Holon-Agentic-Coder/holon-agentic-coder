@@ -8,13 +8,21 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow import trusted_widenings
 from sandbox_executor.flow.trusted_widenings import (
+    _read_amended_intent,
+    _read_origin_widened_paths,
+    _read_origin_withdrawn_paths,
     _read_plan_record,
     _record_accepted,
+    _record_amended_intent,
+    _record_origin_widening,
     _record_widening,
     _refuse_mounted_location,
     _repository_key,
+    _restore_plan_widenings,
+    _snapshot_plan_widenings,
     _trusted_state_dir,
     _TrustedStateLocationError,
+    _withdraw_widening,
 )
 from sandbox_executor.launcher.mounts import get_agent_session_mounts
 from sandbox_executor.launcher.role_session_mounts import role_session_mounts
@@ -192,3 +200,79 @@ def test_no_role_session_mount_covers_the_state_dir(home: Path, agent_id: str, r
         if not part.startswith("-")
     ]
     assert all(not (state_dir + os.sep).startswith(source.rstrip(os.sep) + os.sep) for source in sources)
+
+
+def test_different_origins_with_same_paths_stay_separate_and_withdraw_only_matching_origin(
+    home: Path, tmp_path: Path
+) -> None:
+    repo = _repo(tmp_path / "repo")
+    _record_origin_widening(str(repo), "P-1", ["src/a.py"], "amendment", ("run-1", "amendment"))
+    _record_widening(str(repo), "P-1", ["src/a.py"], "sub-intent takeover", "run-2")
+    plan = json.loads(_state_path(repo).read_text())["plans"]["P-1"]
+    assert len(plan["widenings"]) == 2
+    _withdraw_widening(str(repo), "P-1", ["src/a.py"], "amendment")
+    record = _read_plan_record(str(repo), "P-1")
+    assert record is not None
+    assert record.widened == ("src/a.py",)
+    assert _read_origin_widened_paths(str(repo), "P-1", "amendment") == ()
+    assert _read_origin_widened_paths(str(repo), "P-1", "amendment", other_origins=True) == ("src/a.py",)
+
+
+def test_add_remove_and_add_again_for_same_origin(home: Path, tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo")
+    _record_origin_widening(str(repo), "P-1", ["src/a.py"], "amendment 1", ("run-1", "amendment"))
+    assert _read_plan_record(str(repo), "P-1").widened == ("src/a.py",)
+    _withdraw_widening(str(repo), "P-1", ["src/a.py"], "amendment")
+    assert _read_plan_record(str(repo), "P-1").widened == ()
+    assert _read_origin_withdrawn_paths(str(repo), "P-1", "amendment") == ("src/a.py",)
+    assert _read_origin_withdrawn_paths(str(repo), "P-1", "review") == ()
+    _record_origin_widening(str(repo), "P-1", ["src/a.py"], "amendment 2", ("run-2", "amendment"))
+    assert _read_origin_withdrawn_paths(str(repo), "P-1", "amendment") == ()
+    assert _read_plan_record(str(repo), "P-1").widened == ("src/a.py",)
+    assert _read_origin_widened_paths(str(repo), "P-1", "amendment") == ("src/a.py",)
+
+
+def test_legacy_record_without_origin_or_withdrawn_paths_survives_amendment_withdrawal(
+    home: Path, tmp_path: Path
+) -> None:
+    repo = _repo(tmp_path / "repo")
+    _record_widening(str(repo), "P-1", ["src/legacy.py"], "review widening", "run-legacy")
+    state = json.loads(_state_path(repo).read_text())
+    entry = state["plans"]["P-1"]["widenings"][0]
+    assert "origin" not in entry and "withdrawn_paths" not in entry
+    _withdraw_widening(str(repo), "P-1", ["src/legacy.py"], "amendment")
+    assert _read_plan_record(str(repo), "P-1").widened == ("src/legacy.py",)
+
+
+def test_malformed_withdrawn_paths_is_read_as_missing(home: Path, tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo")
+    _record_origin_widening(str(repo), "P-1", ["src/a.py"], "amendment", ("run-1", "amendment"))
+    state = json.loads(_state_path(repo).read_text())
+    state["plans"]["P-1"]["widenings"][0]["withdrawn_paths"] = "src/a.py"
+    _state_path(repo).write_text(json.dumps(state))
+    assert _read_plan_record(str(repo), "P-1") is None
+
+
+def test_snapshot_and_restore_rolls_back_widenings(home: Path, tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo")
+    empty_snapshot = _snapshot_plan_widenings(str(repo), "P-new")
+    assert empty_snapshot is None
+    _record_origin_widening(str(repo), "P-new", ["src/a.py"], "amendment", ("run-1", "amendment"))
+    assert _read_plan_record(str(repo), "P-new").widened == ("src/a.py",)
+    _restore_plan_widenings(str(repo), "P-new", empty_snapshot)
+    assert _read_plan_record(str(repo), "P-new") is None
+
+    _record_widening(str(repo), "P-1", ["src/kept.py"], "review", "run-1")
+    before = _snapshot_plan_widenings(str(repo), "P-1")
+    _record_origin_widening(str(repo), "P-1", ["src/extra.py"], "amendment", ("run-2", "amendment"))
+    assert _read_plan_record(str(repo), "P-1").widened == ("src/kept.py", "src/extra.py")
+    _record_amended_intent(str(repo), "P-1", {"scope": ["src/extra.py"]})
+    _restore_plan_widenings(str(repo), "P-1", before)
+    assert _read_plan_record(str(repo), "P-1").widened == ("src/kept.py",)
+    assert _read_amended_intent(str(repo), "P-1") is None
+
+    _record_amended_intent(str(repo), "P-1", {"scope": ["src/kept.py"]})
+    before = _snapshot_plan_widenings(str(repo), "P-1")
+    _record_amended_intent(str(repo), "P-1", {"scope": ["src/extra.py"]})
+    _restore_plan_widenings(str(repo), "P-1", before)
+    assert _read_amended_intent(str(repo), "P-1")["scope"] == ["src/kept.py"]

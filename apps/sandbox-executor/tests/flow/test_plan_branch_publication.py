@@ -233,6 +233,28 @@ def test_an_honest_leftover_merge_record_puts_the_plan_branch_back_and_keeps_its
     assert _git(repo, "for-each-ref", "refs/holon/merge-record/") == ""
 
 
+@pytest.mark.parametrize("stage", [FlowStage.PLAN, FlowStage.EXECUTE])
+def test_an_honest_record_of_a_branch_that_holds_the_target_already_does_not_stop_the_flow(
+    repo: Path, stage: FlowStage
+) -> None:
+    _split_record(str(repo), PLAN_BRANCH).write([PART])
+    _publish_child_code(repo)
+    published = _git(repo, "rev-parse", "HEAD")
+    _move_target(repo)
+    _git(repo, "reset", "-q", "--hard", "HEAD^")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "sync: merge main", "origin/main")
+    recorded = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "sync: take in the part", published)
+    _git(repo, "reset", "-q", "--hard", _git(repo, "commit-tree", "HEAD^{tree}", "-p", published, "-m", "stray"))
+    _forge_a_leftover_record(repo, PLAN_BRANCH, recorded, published)
+    context = _context(repo, scope=[OWN])
+
+    assert at_stage_boundary(context, stage, SyncBoundary.FLOW_START) is None
+
+    assert _git(repo, "rev-parse", PLAN_BRANCH) == recorded
+    assert at_stage_boundary(context, stage, SyncBoundary.STAGE_START) is None
+
+
 def _move_the_branch(repo: Path, hidden: str) -> None:
     _git(repo, "update-ref", f"refs/heads/{PLAN_BRANCH}", hidden)
     _forge_a_leftover_record(repo, PLAN_BRANCH, hidden, "MERGE_HEAD")

@@ -184,6 +184,9 @@ def _sync_after_salvage(context: FlowContext, stage: FlowStage, req: SyncRequest
     reprobed = _reprobed_after_local_commits(context, req, probe)
     if isinstance(reprobed, SyncResult):
         return reprobed
+    if not reprobed.moved:
+        # why: a leftover merge record can put the branch back on a commit that holds the target already
+        return SyncResult("unchanged", reprobed.head_sha, reprobed.head_sha, reprobed.target_sha, probe=reprobed)
     return sync_with_target(req, probe=reprobed)
 
 

@@ -2,6 +2,23 @@ from __future__ import annotations
 
 import re
 
+from sandbox_executor.provider_limit_times import (
+    AUXILIARY,
+    DETERMINER,
+    END_OF_STATEMENT,
+    FUNCTION_WORD,
+    MODAL,
+    NEGATION,
+    NO_NOUN_BEHIND,
+    NUMBER,
+    PERIOD,
+    SOON_OR_WHEN,
+    SPAN,
+    STATED_TIME,
+    TIME_WORD,
+    WHEN,
+)
+
 CLAUDE_MODEL_FAMILIES = ("fable", "opus", "sonnet", "haiku")
 # why: a runner words its limits freely, so only a review, a test, a bug, a negation or a longer name shows a mention.
 _MENTION_RE = re.compile(
@@ -93,24 +110,16 @@ _FURTHER_LIMIT_WORDS = (
     r"|(?:[\s_:-]+|\s*/\s*|\s+(?:and|or|and/or)\s+)(?:http|429|50[1-4]|[45](?:xx|\d\d(?!\s+(?:case|class|component"
     rf"|flow|function|job|line|method|module|scenario|script|statement|step|worker)e?s\b))){_NOUN_FOLLOWS})(?![^\W_]))*"
 )
-_DETERMINER = r"(?:an?|the|this|that|its|our)"
 _ASIDE = r"\s*\((?:[^()\n]|\(\)){1,120}\)"
-_INSERTS = (
-    r"(?:\s+(?:(?:raised|returned|thrown)\s+by|at|during"
-    rf"|each|every|for|from|in(?:side)?|of|on|per|through|to|via|with(?:in|out)?)(?:\s+{_DETERMINER})?+(?:\s+(?!(?:ends"
-    rf"|expires|lasts|please|resets|you)\b)[\w./:-]*\w(?:\(\))?){{0,3}}?(?=\s)|{_ASIDE}){{1,3}}?"
+_PLACE = (
+    r"\s+(?:(?:raised|returned|thrown)\s+by|at|during|each|every|for|from|in(?:side)?|of|on|per|through|to|via|with"
+    rf"(?:in|out)?)(?:\s+{DETERMINER})?+(?:\s+(?!(?:ends|expires|lasts|please|resets|you)\b)[\w./:-]*\w"
+    rf"(?:\(\))?){{0,3}}?(?=\s)"
 )
+_INSERTS = rf"(?:{_PLACE}|{_ASIDE}){{1,3}}?"
 _PASSIVE_LEAD = r"(?:\s+(?:be|been|being|not|never|always|also|still|now|often|[a-z]+ly)){0,3}\s+"
 _ADVERB = r"\s+(?:(?:never|always|still|also|now|often|sometimes|only|just|then|[a-z]+ly)\s+)?"
-_NEGATION = r"(?:n['\u2019]?t)?"
-_MODAL = rf"(?:(?:can|could|will|would|should|might|must|ca|wo){_NEGATION}|may|cannot)"
-_AUXILIARY = rf"(?:(?:are|did|do|does|had|has|have|is|was|were){_NEGATION}|{_MODAL})"
-_FUNCTION_WORD = (
-    rf"(?:(?:{_DETERMINER}|{_AUXILIARY}|after|and|as|at|be"
-    r"|because|been|before|but|by|due|during|each|every|for|from|if|in|into|it|my|no|not|of|on|once|or|over|per|please"
-    r"|since|so|than|their|then|these|they|those|to|until|via|we|when|which|while|with|within|without|your?)(?![\w-]))"
-)
-_WORDS_BEFORE_A_NOUN = rf"(?:(?!{_FUNCTION_WORD}|payment\b)(?-i:[a-z]+)[\s_-]+){{0,3}}?"
+_WORDS_BEFORE_A_NOUN = rf"(?:(?!{FUNCTION_WORD}|payment\b)(?-i:[a-z]+)[\s_-]+){{0,3}}?"
 _VERB_THAT_IS_NO_NOUN = (
     r"(?:appear|assume|become|come|corrupt|depend|disappear|expect|fail|go"
     r"|happen|hide|ignore|keep|lack|lose|occur|overwrite|prevent|propagate|raise|seem|swallow|terminate|throw|vanish)"
@@ -129,48 +138,6 @@ _WORD_ABOUT_CODE = (
 _THIRD_PERSON_VERB = (
     r"(?!(?:its|(?:attempt|day|detail|hour|limit|minute|model|request|second|time|token)s)\b)[a-z]+(?<![aisu])s"
 )
-_END_OF_STATEMENT = r"\s*(?:$|[^\w\s'\u2019-]|-(?!\w))"
-_NUMBER = r"\d++(?:[.,:]\d++)*+"
-_WEEKDAY = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:days?)?"
-_MONTH = r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)(?:r?uary|ch|il|ust|ember|ober)?\b"
-_DATE = rf"(?:\d{{4}}-\d\d-\d\d(?!\d)|{_MONTH}\.?\s+\d|\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH})"
-# why: a digit may follow a unit at once, as in 28m42s.
-_PERIOD = r"(?:ms|[smhdw]|(?:(?:milli)?second|sec|min(?:ute)?|hr|hour|day|week|month|year)s?)(?:\b|(?=\d))"
-_CLOCK_OR_DATE = (
-    rf"(?:{_NUMBER}\s*(?:{_PERIOD}|(?:[ap]\.?m"
-    rf"|utc|gmt|today|tomorrow|tonight|o['\u2019]?clock)\b)|\d{{1,2}}:\d\d|{_DATE}|(?:noon|midnight|today|tomorrow"
-    rf"|tonight|{_WEEKDAY})\b(?!['\u2019])|(?:the\s+)?next\s+(?:\d|{_PERIOD}|(?:reset|window|morning|{_WEEKDAY})\b))"
-)
-_TIME_LEAD = (
-    r"(?:~\s*|(?:about|almost|another|approx\.|around|exactly|fewer|just|less|local|nearly|over|some|the|under|utc|gmt"
-    r"|pacific|at\s+(?:least|most)|(?:more|no\s+(?:later|more)|later)(?=\s+than)|than|up\s+to|approx|[a-z]+ly)\s+){0,5}"
-)
-_STATED_TIME = (
-    rf"(?:{_TIME_LEAD}(?:{_CLOCK_OR_DATE}|{_NUMBER}(?:{_END_OF_STATEMENT}"
-    rf"|\s*(?:x|times|percent|per|requests?|tokens?)\b))|(?:the\s+)?end(?:\s+of\b|{_END_OF_STATEMENT}))"
-)
-_TIME_WORD = r"(?:after|at|before|by|for|in|on|till|through|until|within)"
-# why: "the second step" and "the month view" name a thing and no time, so no noun may follow the word for a period.
-_NO_NOUN_BEHIND = rf"(?!-?\w|\s+(?!{_FUNCTION_WORD}|(?:re(?:try|maining)|try|unless|utc|wait|[a-z]+ly)\b)[a-z])"
-_SPAN = (
-    rf"(?:{_PERIOD}|(?:cool-?down"
-    rf"|cycle|(?<=billing\s)date|(?<=reset\s)date|moment|morning|night|period|reset|while|window)\b){_NO_NOUN_BEHIND}"
-)
-_COUNT = (
-    r"(?:(?:\d+|an?|another|brief|couple|few|half|last|more|next|of"
-    r"|other|past|several|short|this|one|two|three|four|five|six|seven|eight|nine|ten|twelve|[a-z]+t(?:een|y))[\s-]+)"
-)
-# why: a bare "last week" is history, and a limit that a message states ends in the future.
-_WHEN = (
-    rf"(?:(?:{_TIME_WORD}\s+|(?!(?:the\s+)?(?:last|past)\s)){_TIME_LEAD}(?:{_CLOCK_OR_DATE}"
-    rf"|{_COUNT}{{1,4}}{_SPAN}|\d{{1,2}}(?:st|nd|rd|th)\b{_NO_NOUN_BEHIND})|{_TIME_WORD}\s+(?:(?:its"
-    r"|the|this|your)\s+(?!second))?(?:(?:end|first|rest|start|top)\s+of\s+(?:[a-z]+\s+){1,3}|(?:(?:billing"
-    rf"|current|limit|next|quota|rate|reset|rolling|session|usage|(?:dai|hour|month|week)ly)\s+){{0,3}}){_SPAN}"
-    rf"|{_TIME_WORD}\s+(?:{_TIME_LEAD}{_NUMBER}{_END_OF_STATEMENT}|(?!may){_MONTH})|until\s+further\s+notice\b|(?:once"
-    r"|till|until|when)\s+(?:(?:[a-z]+\s+){0,3}?(?:block|cool-?down|cycle|hour|day|it|limit|month|period|quota|week"
-    r"|window)s?\s+(?:(?:has|have|is|will)\s+)?(?:elapse|end|expire|over|pass|refill|renew|reset)(?:e?[ds])?\b|you\b))"
-)
-_SOON_OR_WHEN = rf"(?:(?:soon|shortly)\b|{_WHEN})"
 _OUR_CODE = (
     rf"(?:[\w/.-]+(?:\(\)|\.(?:go|py|r[bs]|sh|[jt]sx?)\b)|(?:(?!case){_CODE_NOUN}|build|cache|caller|ci|client|code"
     r"|constructor|fake|mock|parser|pipeline|poller|restart|runner|startup|stub|suite|test)e?s?\b)"
@@ -185,23 +152,23 @@ _BESIDE_OUR_CODE = (
 _IN_RUNNING_TEXT = r"(?-i:(?=[a-z]))"
 _VERB_END = r"(?![\w'\u2019-]|\s*[:=])"
 _RESET_CONTINUATION = (
-    rf"(?:(?:\s+{_TIME_WORD})?{_END_OF_STATEMENT}|\s+(?:(?:again|automatically"
-    rf"|later|soon|shortly|daily|hourly|weekly|monthly)\b|(?:(?:each|every)\s+)?{_WHEN}|(?:each|every)\s+{_SPAN}))"
+    rf"(?:(?:\s+{TIME_WORD})?{END_OF_STATEMENT}|\s+(?:(?:again|automatically"
+    rf"|later|soon|shortly|daily|hourly|weekly|monthly)\b|(?:(?:each|every)\s+)?{WHEN}|(?:each|every)\s+{SPAN}))"
 )
 _STATED_RESET = rf"(?:resets?|expires?|lasts?){_RESET_CONTINUATION}"
 # why: a long quote is cut out before a line is judged, so a statement may end behind the verb.
 _STATED_VALUE = (
     r"(?:is|are|was|were)(?:\s+(?:[a-z\d]+_\w|(?:(?=[a-z-]*\d)[\w.,-]*\w|(?:[a-z]+-)*(?:limit|quota"
     r"|rate|request|resource)s?-[a-z-]*[a-z]|(?-i:(?:[A-Z][a-z]+){2,}(?<!Error)(?<!Errors)(?<!Exception)(?<!Exceptions)"
-    rf"|[A-Z][a-z]+Limit\w*))(?=\s*(?:$|[^\w\s])))|\s*(?:$|[.,;:!?]))|{_AUXILIARY}\s+(?:re)?try\b"
+    rf"|[A-Z][a-z]+Limit\w*))(?=\s*(?:$|[^\w\s])))|\s*(?:$|[.,;:!?]))|{AUXILIARY}\s+(?:re)?try\b"
 )
 _STRUCK_LIMIT = (
-    rf"(?![a-z]+no?['\u2019]?t\b){_AUXILIARY}\s+(?:be(?:en)?\s+)?(?:exceed|exhaust|reach)\w*(?:{_END_OF_STATEMENT}"
+    rf"(?![a-z]+no?['\u2019]?t\b){AUXILIARY}\s+(?:be(?:en)?\s+)?(?:exceed|exhaust|reach)\w*(?:{END_OF_STATEMENT}"
     r"|\s+(?:\d|(?:again|at|by|for|in|on|per|please|until|your|today|(?:[a-z]+\s+){0,2}(?:limit|quota))\b))"
 )
 _COURSE_ADVERBS = r"(?:\s+(?:be|been|being|just|now|still|[a-z]+ly)){0,3}"
 _PRESENT_COURSE = (
-    rf"(?:(?:is|are|do|does){_NEGATION}|{_MODAL}|stays?|remains?)(?:\s+not(?=(?:\s+[a-z]+){{1,5}}\s+(?:before"
+    rf"(?:(?:is|are|do|does){NEGATION}|{MODAL}|stays?|remains?)(?:\s+not(?=(?:\s+[a-z]+){{1,5}}\s+(?:before"
     rf"|until)\b))?{_COURSE_ADVERBS}(?:\s+(?:about|due|expected|going|scheduled|set|supposed)\s+to{_COURSE_ADVERBS})?"
 )
 _END = r"(?:reset|expired?|last|end|lift(?:ed)?|clear|finish|over)"
@@ -210,34 +177,39 @@ _IN_FORCE = (
     r"|enforced|extended(?:\s+to)?|imposed|valid|in\s+(?:effect|force|place))"
 )
 # why: a second clause behind "and" or "but" tells what our code did with the message.
-_ARRIVAL_CONTINUATION = (
+_NO_CLAUSE_ABOUT_OUR_CODE = (
     r"(?!(?:[^.;:!?]|\.(?=\w))*?\b(?:but\s+(?!(?:can|may|please|re?try|should|will|your?)\b)|and\s+(?:(?:are|has|have"
     r"|is|never|not|then|was|we|were)\b|(?:(?:an?|its|our|the)\s+)?(?!(?:access|account|limit|quota|requests?)\b)[a-z]+"
-    rf"\s+[a-z]+(?:ed|(?<!s)s)\b|[a-z]+ed(?:{_END_OF_STATEMENT}|\s+(?:again|as|by|in|on|to|twice)\b))))(?:\s+[a-z]+ly)?"
-    rf"(?:{_END_OF_STATEMENT}|\s+(?:{_WHEN}|again\b|\d+\s+times\b|(?:after|and|at|because|but|by|due\s+to|for|from"
-    r"|since|via|when|while|with)\s|(?:during|in|on)\s+(?:(?:the\s+(?:current|last|past|same)|this|your)\b|[a-z]+://)))"
+    rf"\s+[a-z]+(?:ed|(?<!s)s)\b|[a-z]+ed(?:{END_OF_STATEMENT}|\s+(?:again|as|by|in|on|to|twice)\b))))"
 )
-_IN_FORCE_NOW = rf"{_IN_FORCE}(?:{_END_OF_STATEMENT}|\s+and\s+(?:will\s+)?(?:end|expire|reset)s?\b)"
+_ARRIVAL_CONTINUATION = (
+    rf"{_NO_CLAUSE_ABOUT_OUR_CODE}(?:\s+[a-z]+ly)?(?:{END_OF_STATEMENT}|\s+(?:{WHEN}|again\b|\d+\s+times\b"
+    r"|(?:after|and|at|because|but|by|due\s+to|for|from|since|via|when|while|with)\s|(?:during|in|on)\s+"
+    r"(?:(?:the\s+(?:current|last|past|same)|this|your)\b|[a-z]+://)))"
+)
+_IN_FORCE_NOW = rf"{_IN_FORCE}(?:{END_OF_STATEMENT}|\s+and\s+(?:will\s+)?(?:end|expire|reset)s?\b)"
 _STATED_CODE = (
-    rf"(?:is|was)\s+\d{{3,}}\b(?!\s+lines)|(?:{_AUXILIARY}{_COURSE_ADVERBS}\s+(?:detected|encountered|included|occurred"
+    rf"(?:is|was)\s+\d{{3,}}\b(?!\s+lines)|(?:{AUXILIARY}{_COURSE_ADVERBS}\s+(?:detected|encountered|included|occurred"
     rf"|raised|received|reported|returned|sent|set(?:\s+to\s+\d+)?)|appears|comes|occurs|persists|remains)"
     rf"{_ARRIVAL_CONTINUATION}|(?:applies\s+to|denotes|indicates|means|says|signals|stands\s+for)\s+"
     r"(?!(?:no|some)thing\b)\w"
 )
 # why: behind an auxiliary these say when the limit ends or that it has struck, which a message states about itself.
-_STATED_BY_A_MESSAGE = (
-    rf"ends?\s+{_SOON_OR_WHEN}|[a-z]+\s+(?:(?:per|until)\b"
-    rf"|(?:at|in|on|after|for|within)\s+{_STATED_TIME}|{_NUMBER}\s*(?:{_PERIOD}|(?:[ap]\.?m|per)\b))"
-    rf"|(?:{_PRESENT_COURSE}\s+(?:{_END}|remain|stay|continue|persist|retr(?:y|ied|yable)|tried|allowed|attempted"
-    rf"|available|permitted|possible|resumed?|scheduled|start(?:ed)?)(?:\s+again)?|{_IN_FORCE})\s+{_WHEN}|(?:(?:will"
-    rf"|wo){_NEGATION}{_COURSE_ADVERBS}|{_PRESENT_COURSE}(?<=\sto))\s+{_END}{_RESET_CONTINUATION}|(?:is|are|was|were"
+_STATED_COURSE = (
+    rf"(?:{_PRESENT_COURSE}\s+(?:{_END}|remain|stay|continue|persist|retr(?:y|ied|yable)|tried|allowed|attempted"
+    rf"|available|permitted|possible|resumed?|scheduled|start(?:ed)?)(?:\s+again)?|{_IN_FORCE})\s+{WHEN}|(?:(?:will"
+    rf"|wo){NEGATION}{_COURSE_ADVERBS}|{_PRESENT_COURSE}(?<=\sto))\s+{_END}{_RESET_CONTINUATION}|(?:is|are|was|were"
     rf"|has|have|had){_COURSE_ADVERBS}\s+(?:occurred|received)\b{_ARRIVAL_CONTINUATION}|{_IN_FORCE_NOW}"
+)
+_STATED_BY_A_MESSAGE = (
+    rf"ends?\s+{SOON_OR_WHEN}|[a-z]+\s+(?:(?:per|until)\b"
+    rf"|(?:at|in|on|after|for|within)\s+{STATED_TIME}|{NUMBER}\s*(?:{PERIOD}|(?:[ap]\.?m|per)\b))|{_STATED_COURSE}"
 )
 # why: a block is the limit itself, so it can be removed or set, while a retry or a counter is removed from our code.
 _STATED_BY_A_BLOCK = (
-    rf"{_STATED_BY_A_MESSAGE}|{_PRESENT_COURSE}\s+(?:cleared|dropped|released|removed|revoked|waived)\s+{_SOON_OR_WHEN}"
+    rf"{_STATED_BY_A_MESSAGE}|{_PRESENT_COURSE}\s+(?:cleared|dropped|released|removed|revoked|waived)\s+{SOON_OR_WHEN}"
     rf"|(?:{_PRESENT_COURSE}|(?:(?:has|have)\s+been|was|were){_COURSE_ADVERBS})\s+(?:activated|applied|kept|placed|set"
-    rf"|triggered)\s+{_WHEN}"
+    rf"|triggered)\s+{WHEN}"
 )
 _STATEMENT_OF_A_LIMIT_RES = {
     noun: re.compile(rf"(?i:{_STATED_VALUE}|(?!{_BESIDE_OUR_CODE})(?:{_STATED_RESET}|{_STRUCK_LIMIT}|{stated}))")
@@ -253,12 +225,12 @@ _PAST = (
 )
 _PAST_OF_A_MESSAGE = (
     rf"(?:crashed|leaked|ran|vanished|(?:reached|(?!re(?:ceived|ported|turned)\b){_PAST})(?=\s+(?:{_OUR_CODE}"
-    rf"|{_WORD_ABOUT_CODE}|(?:{_DETERMINER}|all|each|every|no|\d+)\s+(?!(?:[a-z]+\s+){{0,3}}?(?:access"
-    rf"|accounts?|cap|last|limits?|maximum|quota|requests?|threshold|times?|{_PERIOD}){_NO_NOUN_BEHIND})[a-z])))"
+    rf"|{_WORD_ABOUT_CODE}|(?:{DETERMINER}|all|each|every|no|\d+)\s+(?!(?:[a-z]+\s+){{0,3}}?(?:access"
+    rf"|accounts?|cap|last|limits?|maximum|quota|requests?|threshold|times?|{PERIOD}){NO_NOUN_BEHIND})[a-z])))"
 )
 _NOUN_AND_ITS_VERB = "|".join(
-    rf"{noun}(?:{_INSERTS}{_ADVERB}{_IN_RUNNING_TEXT}(?=(?:{_AUXILIARY}|{past}|{_VERB_THAT_IS_NO_NOUN}"
-    rf"(?:e?s)?){_VERB_END})|(?:{_ASIDE})?{_ADVERB}{_IN_RUNNING_TEXT}(?=(?:{_AUXILIARY}|{past}|{verb}){_VERB_END}))"
+    rf"{noun}(?:{_INSERTS}{_ADVERB}{_IN_RUNNING_TEXT}(?=(?:{AUXILIARY}|{past}|{_VERB_THAT_IS_NO_NOUN}"
+    rf"(?:e?s)?){_VERB_END})|(?:{_ASIDE})?{_ADVERB}{_IN_RUNNING_TEXT}(?=(?:{AUXILIARY}|{past}|{verb}){_VERB_END}))"
     for noun, past, verb in (
         (_CODE_NOUN, _PAST, _THIRD_PERSON_VERB),
         (f"{_CODE_NOUN}e?s", _PAST, _VERB),
@@ -275,25 +247,25 @@ _REPORTED_AND_ITS_VERB = (
 )
 # why: a provider says of its own things that they are used up, dropped or missing, so those are no nouns for code.
 _ANY_NOUN_AND_A_WORD_ABOUT_CODE = (
-    rf"(?!{_FUNCTION_WORD}|(?:access|account|allowance|balance|billing|block|budget|call|condition|connect(?:ion)?"
+    rf"(?!{FUNCTION_WORD}|(?:access|account|allowance|balance|billing|block|budget|call|condition|connect(?:ion)?"
     r"|credential|credit|exceeded|exhausted|hit|key|limit|message|output|period|plan|prompt|quota|reached|request"
     rf"|packet|session|subscription|token|traffic|turn|usage|window)s?\b)[a-z][\w-]{{0,80}}(?![\w-])(?:{_INSERTS})??\s+"
-    rf"{_IN_RUNNING_TEXT}{_AUXILIARY}{_PASSIVE_LEAD}(?!used\b){_WORD_ABOUT_CODE}(?!\s+un?til\b)"
+    rf"{_IN_RUNNING_TEXT}{AUXILIARY}{_PASSIVE_LEAD}(?!used\b){_WORD_ABOUT_CODE}(?!\s+un?til\b)"
 )
 _SENT_BY_A_NAMED_SENDER = (
-    rf"(?<=requests)(?:{_INSERTS}|\s+an?\s+[a-z]+)??\s+(?:gets?|got|{_AUXILIARY}){_PASSIVE_LEAD}"
+    rf"(?<=requests)(?:{_INSERTS}|\s+an?\s+[a-z]+)??\s+(?:gets?|got|{AUXILIARY}){_PASSIVE_LEAD}"
     r"(?:sent|made|issued|fired|triggered|generated|caused|produced|started|submitted)(?:\s+(?!(?:please|slow|retry"
     r"|try|wait|reduce|pause|stop|lower|limit|cut|throttle|decrease|increase|upgrade|spread|back\s+off)\b)"
-    rf"[\w'\u2019./-]*\w){{0,6}}?\s+by\s+(?!{_STATED_TIME}|half\b(?!\s+(?:of\s+)?(?:our|the)\b)"
-    rf"|an?\s+(?:factor|quarter|half)\b|a\s+third\b(?![\s-]+party)|a\s+few\s+{_PERIOD}"
-    rf"|[a-z]+ing(?:{_END_OF_STATEMENT}|\s+(?:\d|{_FUNCTION_WORD}|(?:again|all|less|more|them|too|[a-z]+ly)\b)))\w"
+    rf"[\w'\u2019./-]*\w){{0,6}}?\s+by\s+(?!{STATED_TIME}|half\b(?!\s+(?:of\s+)?(?:our|the)\b)"
+    rf"|an?\s+(?:factor|quarter|half)\b|a\s+third\b(?![\s-]+party)|a\s+few\s+{PERIOD}"
+    rf"|[a-z]+ing(?:{END_OF_STATEMENT}|\s+(?:\d|{FUNCTION_WORD}|(?:again|all|less|more|them|too|[a-z]+ly)\b)))\w"
 )
 # why: a sentence about a limit names our code or who sent the requests; a block on a client is the provider's own.
 _SENTENCE_ABOUT_A_LIMIT_RE = re.compile(
     rf"(?i:{_FURTHER_LIMIT_WORDS}(?:(?:(?:{_ASIDE})?\s+|[_-]){_WORDS_BEFORE_A_NOUN}(?:(?:(?:backoff|fallback)s?"
     rf"(?:{_ASIDE})?(?=\s+(?:(?:for|of)\s+(?:[a-z]+\s+){{0,4}}?{_OUR_CODE}|{_BESIDE_OUR_CODE}))|(?:error|block"
     rf"|condition)s?(?:{_ASIDE})?(?=\s+(?!on\b){_BESIDE_OUR_CODE})){_INSERTS}{_ADVERB}{_IN_FORCE_NOW}|(?:response|event"
-    rf"|exception|counter|retry|retries)s?(?:{_INSERTS})??{_ADVERB}{_IN_FORCE}{_END_OF_STATEMENT}(?!\W*{_STATED_RESET})"
+    rf"|exception|counter|retry|retries)s?(?:{_INSERTS})??{_ADVERB}{_IN_FORCE}{END_OF_STATEMENT}(?!\W*{_STATED_RESET})"
     rf"|{_NOUN_AND_ITS_VERB}|{_REPORTED_AND_ITS_VERB}|{_ANY_NOUN_AND_A_WORD_ABOUT_CODE})|{_SENT_BY_A_NAMED_SENDER}))"
 )
 

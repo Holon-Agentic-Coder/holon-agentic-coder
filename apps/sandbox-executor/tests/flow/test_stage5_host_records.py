@@ -303,7 +303,7 @@ def _push_refused(*_args: object, **_kwargs: object) -> None:
 
 
 def _merge_record_file(repo: Path, commit: str) -> Path:
-    return repo.parent / "home" / ".holon" / "flow-trust" / "flow-merges" / f"{commit}.json"
+    return repo.parent / "home" / ".holon" / "flow-trust" / "flow-merges" / _merge_record(str(repo), commit).file_name
 
 
 @pytest.mark.parametrize("split", [False, True], ids=["one flow", "split"])

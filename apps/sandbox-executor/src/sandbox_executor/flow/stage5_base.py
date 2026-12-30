@@ -9,7 +9,7 @@ from sandbox_executor.flow.host_flow_records import (
     _automatic_merge,
     _common_base,
     _HostRecordError,
-    _merge_record,
+    _merge_records_of,
     _renames_between,
     _restore_cut_history,
     _run_unforged_git,
@@ -334,9 +334,8 @@ def _without_recorded_resolver_edits(
     if not changed or not comparison.own_commits_after:
         return changed
     repo_dir = context.target_worktree
-    own = ["rev-list", "--topo-order", head_ref, "--not", comparison.own_commits_after, "--"]
-    own_commits = _run_unforged_git(repo_dir, own).stdout.split()
-    recorded = {commit: set(_merge_record(repo_dir, commit).read() or ()) for commit in own_commits}
+    own_commits = _merge_records_of(repo_dir, ["--topo-order", head_ref, "--not", comparison.own_commits_after])
+    recorded = {commit: set(record.read() or ()) for commit, record in own_commits.items()}
     if not any(recorded.values()):
         return changed
     if edits := _recorded_resolver_edits(repo_dir, changed, recorded):

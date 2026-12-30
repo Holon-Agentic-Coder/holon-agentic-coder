@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from sandbox_executor.flow.host_flow_records import _record_resolved_merge
 from sandbox_executor.flow.host_remote import HostRemoteError, fetch_base
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync_merge import (
@@ -78,7 +77,6 @@ def adopt_merge_in_progress(request: SyncRequest) -> MergeAdoption | None:
     target_ref, conflicted = f"origin/{request.target_branch}", tuple(unmerged_paths(worktree))
     probe = TargetProbe(target_ref, target_sha, _sha(worktree, "HEAD"), "", True, conflicted)
     result = complete_merge(request, probe)
-    _record_resolved_merge(worktree, result, adopted=True)
     # why: a failed push keeps the recorded merge commit
     if result.status == "merged" or result.ledger_row_id:
         return MergeAdoption("completed", result, result.error)

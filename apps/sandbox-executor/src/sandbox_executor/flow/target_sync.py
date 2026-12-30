@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import time
 
-from sandbox_executor.flow.host_flow_records import _record_resolved_merge
 from sandbox_executor.flow.target_probe import TargetProbe, probe_target
 from sandbox_executor.flow.target_sync_merge import merge_target
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, SyncResult
@@ -48,7 +47,6 @@ def sync_with_target(request: SyncRequest, *, probe: TargetProbe | None = None) 
         elapsed = time.monotonic() - started
         merge_detail = f"merge {request.branch} with {request.target_branch}: {status}"
         record_overhead_to_dir(request.worktree, request.boundary.value, "git_sync_push", elapsed, detail=merge_detail)
-    _record_resolved_merge(request.worktree, result)
     logger.info(
         "target sync of '%s' with '%s' at %s: %s in %.1f s",
         request.branch,

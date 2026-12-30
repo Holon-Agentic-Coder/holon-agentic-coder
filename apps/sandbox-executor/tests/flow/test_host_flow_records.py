@@ -27,16 +27,18 @@ from sandbox_executor.flow.child_progress import MERGED, PROGRESS_KEY
 from sandbox_executor.flow.host_flow_records import (
     _HostRecord,
     _HostRecordError,
+    _merge_content_record,
     _merge_record,
-    _record_resolved_merge,
     _split_record,
     _stored_parents,
 )
+from sandbox_executor.flow.resolved_merge_record import _record_resolved_merge
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import CodeResolution, SyncRequest, SyncResult
 from sandbox_executor.flow.target_sync_resume import adopt_merge_in_progress
+from sandbox_executor.merge_commit_guard import MergeRecord
 
 from tests.flow.decomposition_fakes import NestedRoleAgents, decomposed_flow
 from tests.flow.helpers import SUB_INTENT_LIST, _budget_context, _git
@@ -70,11 +72,11 @@ from tests.ledger_conflict_repos import FLOW_BRANCH
 
 PLAN = "I-100-recorded/P-200-A-B"
 PARTS = (f"{PLAN}--301-first/_", f"{PLAN}--302-second/_")
-MERGE = "c" * 40
+MERGE = " ".join(("c" * 40, "d" * 40, "e" * 40))
 RESOLVED = ("src/app.py", "tests/test_app.py")
 SPLIT_KIND, MERGE_KIND = "split", "merge"
 LISTED = {SPLIT_KIND: PARTS, MERGE_KIND: RESOLVED}
-SUBJECT_FIELDS = {SPLIT_KIND: "plan_branch", MERGE_KIND: "merge_commit"}
+SUBJECT_FIELDS = {SPLIT_KIND: "plan_branch", MERGE_KIND: "tree_and_parents"}
 SPLIT_PLANS = [(9.0, SUB_INTENT_LIST), (2.0, "")]
 ROLES_BEFORE_THE_PARTS = ["intent-creator", "planner", "executor"]
 SPLIT_SLUG = "budget-test"
@@ -99,7 +101,10 @@ def worktree(tmp_path: Path) -> Path:
 
 
 def _record(kind: str, worktree: Path) -> _HostRecord:
-    return _split_record(str(worktree), f"{PLAN}/_") if kind == SPLIT_KIND else _merge_record(str(worktree), MERGE)
+    if kind == SPLIT_KIND:
+        return _split_record(str(worktree), f"{PLAN}/_")
+    tree, *parents = MERGE.split()
+    return _merge_content_record(str(worktree), tree, parents)
 
 
 def _record_dir(home: Path, kind: str) -> Path:
@@ -175,7 +180,7 @@ def test_only_a_record_that_does_not_exist_reads_as_none(kind: str, home: Path, 
 def _changed(**fields: object) -> Callable[[Path], object]:
     def change(record_file: Path) -> None:
         data = json.loads(record_file.read_text())
-        subject = "plan_branch" if "plan_branch" in data else "merge_commit"
+        subject = "plan_branch" if "plan_branch" in data else "tree_and_parents"
         listed = "intent_branches" if "intent_branches" in data else "resolved_paths"
         names = {"subject": subject, "listed": listed}
         record_file.write_text(json.dumps({**data, **{names.get(key, key): value for key, value in fields.items()}}))
@@ -504,8 +509,8 @@ def test_a_failed_automatic_merge_is_logged_as_such_and_not_as_a_missing_conflic
     result = sync(conflicted)
 
     assert _merge_record(conflicted.worktree, result.head_after).read() == ("tests/test_app.py",)
-    (logged,) = [record.getMessage() for record in caplog.records if record.name.endswith("host_flow_records")]
-    assert "src/app.py" in logged and result.head_after in logged
+    (logged,) = [record.getMessage() for record in caplog.records if record.name.endswith("resolved_merge_record")]
+    assert "src/app.py" in logged and f"{result.target_sha} into {result.head_before}" in logged
     assert "gave no result" in logged and "shows no conflict" not in logged
 
 
@@ -526,20 +531,20 @@ def test_a_sync_without_a_resolved_merge_leaves_no_record(
 
 
 @pytest.mark.parametrize("sync", SYNCS.values(), ids=SYNCS.keys())
-def test_a_refused_merge_record_keeps_the_merge_and_logs_the_commit_and_the_cause(
+def test_a_refused_merge_record_keeps_the_merge_and_logs_the_merged_commit_and_the_cause(
     sync: Callable[[SyncRequest], SyncResult], conflicted: SyncRequest, home: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     blocked = _record_dir(home, MERGE_KIND)
     blocked.parent.mkdir(parents=True, mode=0o700)
     blocked.write_text("not a directory")
 
-    with caplog.at_level("WARNING", logger="sandbox_executor.flow.host_flow_records"):
+    with caplog.at_level("WARNING", logger="sandbox_executor.flow.resolved_merge_record"):
         result = sync(conflicted)
 
     assert (result.status, result.error) == ("merged", "")
     assert _git(Path(conflicted.worktree), "rev-parse", "HEAD") == result.head_after
-    (logged,) = [record.getMessage() for record in caplog.records if record.name.endswith("host_flow_records")]
-    assert result.head_after in logged
+    (logged,) = [record.getMessage() for record in caplog.records if record.name.endswith("resolved_merge_record")]
+    assert f"{result.target_sha} into {result.head_before}" in logged
     assert "cannot be written: File exists" in logged
     assert "flow-trust" not in logged
     assert str(home) not in logged
@@ -731,7 +736,7 @@ def test_a_history_that_stays_cut_confirms_no_resolved_file(repo: Path, caplog: 
     _cut_off(repo, absent, earlier_merge, _git(repo, "rev-parse", "main~1"))
     (repo.parent / "origin.git" / "objects" / absent[:2] / absent[2:]).unlink()
 
-    _record_resolved_merge(str(repo), result)
+    _record_resolved_merge(str(repo), MergeRecord(EXECUTION_BRANCH, result.head_before, result.target_sha), result)
 
     assert _merge_record(str(repo), result.head_after).read() == (RESOLVED_TEST,)
     assert any(absent in line and "count as edits" in line for line in caplog.messages)

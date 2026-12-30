@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import os
 import re
 import stat
@@ -16,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.flow.host_remote import HostRemoteError
-from sandbox_executor.flow.target_sync_result import SyncResult
 from sandbox_executor.flow.trusted_widenings import (
     _DIR_MODE,
     _LOOSE_MODE_BITS,
@@ -30,8 +28,6 @@ from sandbox_executor.flow.trusted_widenings import (
 from sandbox_executor.git import GitCommandError, run_git
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_paths import bare_branch
-
-_logger = logging.getLogger(__name__)
 
 _RECORD_VERSION = 1
 # why: replace references, grafts, a shallow file and the commit graph are agent-writable and can hide a change
@@ -57,7 +53,7 @@ class _RecordKind:
 
 
 _SPLIT = _RecordKind("flow-splits", "the record of the split of plan branch", "plan_branch", "intent_branches")
-_MERGE = _RecordKind("flow-merges", "the record of the merge commit", "merge_commit", "resolved_paths")
+_MERGE = _RecordKind("flow-merges", "the record of the merge commit", "tree_and_parents", "resolved_paths")
 
 
 def _cause(exc: Exception) -> str:
@@ -85,9 +81,10 @@ class _HostRecord:
     kind: _RecordKind
     subject: str
     file_name: str
+    shown_as: str = ""
 
     def _failure(self, action: str, cause: str) -> _HostRecordError:
-        record = f"{self.kind.label} '{self.subject}'"
+        record = f"{self.kind.label} '{self.shown_as or self.subject}'"
         return _HostRecordError(f"{record} cannot be {action}: {cause}")
 
     def write(self, listed: Iterable[str]) -> None:
@@ -145,9 +142,25 @@ def _split_record(worktree: str, plan_branch: str) -> _HostRecord:
     return _HostRecord(worktree, _SPLIT, plan, hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json")
 
 
+def _merge_content_record(worktree: str, tree: str, parents: Iterable[str], shown_as: str = "") -> _HostRecord:
+    # why: the id of a merge commit exists only once it has landed, and a host that stops there would never record it
+    content = " ".join([tree, *parents])
+    return _HostRecord(worktree, _MERGE, content, hashlib.sha256(content.encode()).hexdigest() + ".json", shown_as)
+
+
+def _merge_records_of(worktree: str, revisions: list[str]) -> dict[str, _HostRecord]:
+    listed = _run_unforged_git(worktree, ["rev-list", "--format=%T %P", *revisions, "--"]).stdout.splitlines()
+    commits = [line.removeprefix("commit ") for line in listed[::2]]
+    contents = [line.split() for line in listed[1::2]]
+    return {
+        commit: _merge_content_record(worktree, tree, parents, commit)
+        for commit, (tree, *parents) in zip(commits, contents, strict=True)
+    }
+
+
 def _merge_record(worktree: str, merge_commit: str) -> _HostRecord:
-    file_name = f"{merge_commit}.json"
-    return _HostRecord(worktree, _MERGE, merge_commit, file_name)
+    stored = _run_unforged_git(worktree, ["rev-parse", "--verify", f"{merge_commit}^{{tree}}"]).stdout.strip()
+    return _merge_content_record(worktree, stored, _stored_parents(worktree, merge_commit), merge_commit)
 
 
 def _stored_parents(worktree: str, commit: str) -> list[str]:
@@ -302,49 +315,3 @@ def _common_base(scratch: str, merge_bases: list[str]) -> tuple[str, set[str]] |
         joined = [*identity, "commit-tree", tree, "-p", common, "-p", base, "-m", "common base"]
         common = _run_unforged_git(scratch, joined).stdout.strip()
     return common, conflicted
-
-
-def _log_unrecorded(merge_commit: str, exc: Exception) -> None:
-    reason = str(exc) if isinstance(exc, (_HostRecordError, HostRemoteError)) else _cause(exc)
-    _logger.warning("The files resolved in merge commit %s count as edits: %s", merge_commit, reason)
-
-
-def _confirmed_conflicts(worktree: str, result: SyncResult, parents: list[str], adopted: bool) -> set[str]:
-    merge_commit, resolved = result.head_after, {path for path, _conflict_class, _tier in result.resolutions}
-    try:
-        _restore_cut_history(worktree, merge_commit, parents)
-        # why: the index of the worktree is agent-writable, so an unmerged entry in it does not prove a conflict
-        with _scratch_repository(worktree) as scratch:
-            bases = _run_unforged_git(scratch, ["merge-base", "--all", *parents]).stdout.split()
-            # why: git takes the attributes of the first parent, but the flow could forge a conflict with its own ones
-            sources = [parents[0], *bases] if adopted else [None, parents[1]]
-            merges = [_automatic_merge(scratch, parents, attributes_of) for attributes_of in sources]
-    except (HostRemoteError, GitCommandError, OSError) as exc:
-        _log_unrecorded(merge_commit, exc)
-        return set()
-    told = all(merges) if adopted else any(merges)
-    found = [merged[1] if merged else set() for merged in merges]
-    conflicts = set.intersection(*found) if adopted else set.union(*found)
-    if (unconfirmed := sorted(resolved - conflicts)) or not told:
-        cause = f"an automatic merge of its parents {'shows no conflict in them' if told else 'gave no result'}"
-        named = ", ".join(unconfirmed) or "The files resolved"
-        _logger.warning("%s in merge commit %s count as edits: %s", named, merge_commit, cause)
-    # why: a conflict staged before the interruption is no longer unmerged, so no resolution names it
-    return conflicts if adopted else resolved & conflicts
-
-
-def _record_resolved_merge(worktree: str, result: SyncResult, adopted: bool = False) -> None:
-    needs_merging = adopted or bool(result.resolutions)
-    # why: a sync that made no commit leaves the head on a merge that is not the host's
-    if not (needs_merging or result.resolver_test_edits) or result.head_after in ("", result.head_before):
-        return
-    try:
-        parents = _stored_parents(worktree, result.head_after)
-        # why: a blocked sync commits only its ledger row, and that commit is no merge of the target
-        if len(parents) != 2 or parents[1] != result.target_sha:
-            return
-        confirmed = _confirmed_conflicts(worktree, result, parents, adopted) if needs_merging else set()
-        if listed := sorted(confirmed | set(result.resolver_test_edits)):
-            _merge_record(worktree, result.head_after).write(listed)
-    except (_HostRecordError, GitCommandError, OSError) as exc:
-        _log_unrecorded(result.head_after, exc)

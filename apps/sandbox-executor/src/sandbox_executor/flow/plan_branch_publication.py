@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import functools
+
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip
 from sandbox_executor.flow.stage5_base import _fetch_missing_commit, _merge_bases, _run_unforged_git, _target_tip
 from sandbox_executor.git import run_git
+from sandbox_executor.merge_commit_guard import MergeGuardError, settle_leftover_merge
 from sandbox_executor.touch_set import code_paths
 
 
@@ -43,10 +46,15 @@ def _unpublished_code(context: FlowContext, branch: str, local: str) -> tuple[st
 
 def _leave_out_unpublished_code(context: FlowContext, branch: str) -> str | None:
     repo_dir = context.target_worktree
+    git = functools.partial(run_git, cwd=repo_dir, check=False)
     try:
+        # why: settling puts the branch on the commit an agent-writable record names, so it comes before the comparison;
+        # why: it would drop staged changes, and with uncommitted ones the target sync refuses the branch anyway
+        if not git(["status", "--porcelain", "--untracked-files=no"]).stdout.strip():
+            settle_leftover_merge(git)
         local = run_git(["rev-parse", "HEAD"], cwd=repo_dir).stdout.strip()
         tip, code = _unpublished_code(context, branch, local)
-    except HostRemoteError as exc:
+    except (HostRemoteError, MergeGuardError) as exc:
         return str(exc)
     if not code:
         return None

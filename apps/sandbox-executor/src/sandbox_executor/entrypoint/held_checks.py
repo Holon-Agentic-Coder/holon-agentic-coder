@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ast
 import copy
-from collections import Counter
 from collections.abc import Iterator, Sequence
 from itertools import product
 
@@ -17,7 +16,6 @@ from sandbox_executor.entrypoint.check_set_up import (
     is_test_definition,
     last_name,
     listed_cases,
-    names_in,
     names_listed_in,
 )
 from sandbox_executor.entrypoint.weakened_test_rules import (
@@ -27,8 +25,6 @@ from sandbox_executor.entrypoint.weakened_test_rules import (
     only_compared,
 )
 
-_PATCH_CALLS = frozenset({"setattr", "patch", "object"})
-
 _Key = tuple[ast.AST, str]
 _Named = tuple[str, ast.AST]
 
@@ -37,21 +33,6 @@ def check_aliases(tree: ast.Module) -> dict[str, str]:
     bound = [pair for node in ast.walk(tree) if isinstance(node, ast.alias | ast.Assign) for pair in bound_by(node)]
     named = {name: last_name(value) or str(getattr(value, "name", "")) for name, value in bound if value}
     return {name: called for name, called in named.items() if name != called and CHECK_NAME.match(called)}
-
-
-def fixture_name(function: Function) -> str:
-    for mark in filter(is_fixture, function.decorator_list):
-        named = [each.value for each in getattr(mark, "keywords", []) if each.arg == "name"]
-        return str(named[0].value) if named and isinstance(named[0], ast.Constant) else function.name
-    return ""
-
-
-# why: a branch asks a row only whether there is one, so a repair may add a key to a row that no loop goes over.
-def asked_of(asker: Function, name: str, value: ast.AST) -> ast.AST:
-    loops = [node.iter for node in ast.walk(asker) if isinstance(node, ast.For | ast.AsyncFor | ast.comprehension)]
-    if isinstance(value, ast.Dict) and is_test_definition(asker) and name not in names_in(loops):
-        return ast.Dict(value.keys[:1], value.values[:1])
-    return value
 
 
 def _parameters_of(function: Function) -> list[str]:
@@ -128,27 +109,6 @@ def compared_places(tree: ast.Module, helpers: frozenset[str]) -> Places:
             compared = only_compared(function, places)
             places[function.name] |= compared | {place for place, name in enumerate(given) if name in compared}
     return places
-
-
-def _bound_names(node: ast.AST) -> set[str]:
-    if isinstance(node, DEFINITIONS):
-        return {node.name}
-    if isinstance(node, ast.alias):
-        return {(node.asname or node.name).split(".")[0]}
-    if isinstance(node, ast.Call) and last_name(node.func) in _PATCH_CALLS:
-        return {str(part.value).rpartition(".")[2] for part in node.args if isinstance(part, ast.Constant)}
-    stored = isinstance(node, ast.Name | ast.Attribute) and not isinstance(node.ctx, ast.Load)
-    return {last_name(node)} if stored else set()
-
-
-def helper_bindings(tree: ast.Module, helpers: frozenset[str]) -> Counter[str]:
-    counts: Counter[str] = Counter()
-    for parent in ast.walk(tree):
-        in_class = isinstance(parent, ast.ClassDef) and not is_test_definition(parent)
-        for child in ast.iter_child_nodes(parent):
-            prefix = f"{parent.name}." if in_class and isinstance(child, FUNCTIONS) else ""
-            counts.update(f"{prefix}{name}" for name in _bound_names(child) & helpers)
-    return counts
 
 
 class _Bindings:
@@ -297,11 +257,44 @@ class _Bindings:
         parts = {node: [run, *(arguments_of(run) if isinstance(run, ast.Call) else [])] for node, run in blocks.items()}
         return {node for node, inner in parts.items() if any(self._is_held(part, held) for part in inner)}
 
+    def _called_from(self, functions: set[Function]) -> set[Function]:
+        calls = [node for node in self.scopes if isinstance(node, ast.Call) and self.scopes[node][0] in functions]
+        called = [node.func for node in calls]
+        own = [func for func in called if last_name(getattr(func, "value", func)) in ("self", "cls", last_name(func))]
+        keys = {key for func in own for key in self.keys_read(func)}
+        return {node for node in self.functions for dot in ("", ".") if (self.scopes[node][0], dot + node.name) in keys}
+
+    # why: a fake raises for a call that must not come, which is set-up; what a test runs itself raises as a check.
+    def raised_checks(self) -> set[ast.AST]:
+        helpers = checking_helpers(self.tree)
+        outer = [node for node in self.functions if not isinstance(self.scopes[node][0], FUNCTIONS)]
+        run = {node for node in outer if is_test_definition(node) or node.name in helpers}
+        while more := self._called_from(run) - run:
+            run |= more
+        raised = {node: node.exc for node in self.scopes if isinstance(node, ast.Raise) and self.scopes[node][0] in run}
+        return {
+            node for node, exc in raised.items() if exc and last_name(getattr(exc, "func", exc)) == "AssertionError"
+        }
+
 
 class _PlainChecks(ast.NodeTransformer):
     def __init__(self, tree: ast.Module) -> None:
+        bindings = _Bindings(tree)
         self.aliases = check_aliases(tree)
-        self.held = _Bindings(tree).held_checks()
+        self.held, self.raised = bindings.held_checks(), bindings.raised_checks()
+
+    def visit_Raise(self, node: ast.Raise) -> ast.AST:
+        self.generic_visit(node)
+        message = node.exc.args[:1] if isinstance(node.exc, ast.Call) else []
+        return ast.Assert(ast.Constant(False), *message) if node in self.raised else node
+
+    # why: a branch that only fails is an assert of the opposite, so its condition is compared as that assert is.
+    def visit_If(self, node: ast.If) -> ast.AST:
+        self.generic_visit(node)
+        match node:
+            case ast.If(body=[ast.Assert(test=ast.Constant(value=False)) as failure], orelse=[]):
+                return ast.Assert(ast.UnaryOp(ast.Not(), node.test), failure.msg)
+        return node
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
         self.generic_visit(node)

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import resolver_test_failure, review_loop, saved_fix_check
-from sandbox_executor.entrypoint.contradicting_test_proof import weakened_test_refusal
+from sandbox_executor.entrypoint.contradicting_test_proof import weakened_test_refusal, weakenings
 from sandbox_executor.entrypoint.review_loop_commit import CommitCallbacks, CommitOptions, _commit_resolution
 from sandbox_executor.entrypoint.review_loop_prompt import _build_resolver_prompt
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
@@ -23,7 +23,6 @@ from sandbox_executor.entrypoint.weakened_test_rules import (
     STOP_RULE,
     STRUCTURE_RULE,
 )
-from sandbox_executor.entrypoint.widened_test_guard import weakenings
 from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_REASON, widened_test_files
 from sandbox_executor.review_report import FindingDisposition
 

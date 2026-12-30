@@ -14,6 +14,7 @@ from sandbox_executor.entrypoint.contradicting_test_proof import (
     MAX_PROVEN_FILES,
     record_contradicting_tests,
     remove_contradicting_test_proof,
+    weakenings,
 )
 from sandbox_executor.entrypoint.review_loop_resolver import (
     _build_resolver_outcome,
@@ -27,7 +28,6 @@ from sandbox_executor.entrypoint.weakened_test_rules import (
     STOP_RULE,
     STRUCTURE_RULE,
 )
-from sandbox_executor.entrypoint.widened_test_guard import weakenings
 from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_PROOF_FILE
 from sandbox_executor.review_report import FindingDisposition
 

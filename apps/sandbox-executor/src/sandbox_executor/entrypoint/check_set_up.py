@@ -48,15 +48,15 @@ def names_in(nodes: Iterable[ast.AST]) -> set[str]:
     return names | {f"{ast.unparse(part.func)}()" for part in inner if isinstance(part, ast.Call)}
 
 
-def _outside_calls(node: ast.AST) -> Iterator[ast.AST]:
-    if not isinstance(node, ast.Call):
-        yield node
-        for child in ast.iter_child_nodes(node):
-            yield from _outside_calls(child)
+def child_groups(node: ast.AST) -> Iterator[tuple[str, list[ast.AST]]]:
+    for name, value in ast.iter_fields(node):
+        yield name, [child for child in (value if isinstance(value, list) else [value]) if isinstance(child, ast.AST)]
 
 
-def names_outside_calls(node: ast.AST) -> Iterator[ast.Name | ast.Attribute]:
-    yield from (part for part in _outside_calls(node) if isinstance(part, ast.Name | ast.Attribute))
+def parts_outside_calls(node: ast.AST) -> Iterator[ast.AST]:
+    yield node
+    for child in ast.iter_child_nodes(node) if not isinstance(node, ast.Call) else ():
+        yield from parts_outside_calls(child)
 
 
 def is_check(node: ast.AST) -> bool:
@@ -283,7 +283,7 @@ def _received(function: Function) -> dict[ast.AST, list[tuple[str, ast.AST | Non
 def _used_names(nodes: Sequence[ast.AST]) -> set[str]:
     read = [side for node in nodes if isinstance(node, ast.Compare) for side in (node.left, *node.comparators)]
     read += [node.iter for node in nodes if isinstance(node, ast.For | ast.AsyncFor | ast.comprehension)]
-    only_read = {part for side in read for part in _outside_calls(side)}
+    only_read = {part for side in read for part in parts_outside_calls(side)}
     loaded = (node for node in nodes if isinstance(getattr(node, "ctx", None), ast.Load))
     return {_key(node) for node in loaded if node not in only_read}
 

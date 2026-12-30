@@ -13,6 +13,8 @@ from sandbox_executor.entrypoint.check_set_up import (
     Path,
     SetUp,
     WithoutArguments,
+    arguments_of,
+    child_groups,
     fixture_cases,
     is_check,
     is_fixture,
@@ -20,7 +22,7 @@ from sandbox_executor.entrypoint.check_set_up import (
     last_name,
     module_set_up,
     names_in,
-    names_outside_calls,
+    parts_outside_calls,
     set_up_of,
     without_inputs,
 )
@@ -43,7 +45,8 @@ _SIZE_CALLS = frozenset(
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 DEFINITIONS = (*FUNCTIONS, ast.ClassDef)
 IMPORTS = (ast.Import, ast.ImportFrom)
-_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_LISTING = (ast.ListComp, ast.SetComp, ast.GeneratorExp)
+_COMPREHENSIONS = (*_LISTING, ast.DictComp)
 
 _DECIDING_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {
     **dict.fromkeys((ast.If, ast.IfExp, ast.While), ("test",)),
@@ -103,7 +106,7 @@ class _Sized(ast.NodeTransformer):
                 ast.Constant(...) if key else value for key, value in zip(node.keys, node.values, strict=True)
             ]
             node.keys = [key and ast.Constant(...) for key in node.keys]
-        elif isinstance(node, ast.ListComp | ast.SetComp | ast.GeneratorExp):
+        elif isinstance(node, _LISTING):
             node.elt = ast.Constant(...)
         elif isinstance(node, ast.DictComp):
             node.key = node.value = ast.Constant(...)
@@ -122,8 +125,7 @@ class _Sized(ast.NodeTransformer):
 
 # why: a local or a fixture may get other input rows, but not another number of rows, so what sets the size is kept.
 def sized(nodes: Iterable[ast.AST], functions: frozenset[str]) -> list[ast.AST]:
-    elided = _Sized(functions)
-    return [elided.visit(copy.deepcopy(node)) for node in nodes]
+    return [_Sized(functions).visit(copy.deepcopy(node)) for node in nodes]
 
 
 class _Branch(NamedTuple):
@@ -167,11 +169,6 @@ def _signature(node: Definition) -> str:
     return " ".join([type(node).__name__, *(ast.unparse(base) for base in bases)])
 
 
-def _child_groups(node: ast.AST) -> Iterator[tuple[str, list[ast.AST]]]:
-    for name, value in ast.iter_fields(node):
-        yield name, [child for child in (value if isinstance(value, list) else [value]) if isinstance(child, ast.AST)]
-
-
 def _called_names(node: ast.AST) -> Iterator[str]:
     if isinstance(node, ast.Call):
         yield last_name(node.func)
@@ -204,10 +201,8 @@ def changed_in_place(node: ast.AST) -> ast.AST | None:
 
 def _compared_parts(node: ast.AST, places: Places) -> Sequence[ast.AST]:
     if is_check(node):
-        listed = [
-            part.elt for part in ast.walk(node) if isinstance(part, ast.ListComp | ast.SetComp | ast.GeneratorExp)
-        ]
-        return [*(node.args if isinstance(node, ast.Call) else [node]), *listed]
+        listed = [part.elt for part in ast.walk(node) if isinstance(part, _LISTING)]
+        return [*(arguments_of(node) if isinstance(node, ast.Call) else [node]), *listed]
     if not isinstance(node, ast.Call):
         return []
     given = [*enumerate(node.args), *((keyword.arg, keyword.value) for keyword in node.keywords)]
@@ -215,7 +210,7 @@ def _compared_parts(node: ast.AST, places: Places) -> Sequence[ast.AST]:
 
 
 # why: code that receives an object or runs a method of it also gets its attributes, so these are input.
-def _own_values(compared: set[_Named], nodes: Sequence[ast.AST], used: set[_Named]) -> Iterator[_Named]:
+def _own_values(compared: set[_Named], nodes: Sequence[ast.AST], used: set[_Named]) -> Iterator[str]:
     called = {node.func.value for node in nodes if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
     read = {node.value for node in nodes if isinstance(node, ast.Attribute)}
     handed_on = set(map(ast.unparse, (used - read) | called)) - {"self", "cls"}
@@ -223,17 +218,23 @@ def _own_values(compared: set[_Named], nodes: Sequence[ast.AST], used: set[_Name
     for node in compared:
         holders = names_in([node]) - {ast.unparse(node)}
         if not holders or (holders & {"self", "cls", *made} and not holders & handed_on):
-            yield node
+            yield ast.unparse(node)
+
+
+def _compared_calls(nodes: Sequence[ast.AST], sides: set[ast.AST]) -> set[str]:
+    calls: dict[ast.AST, str] = {node: f"{_callee(node)}()" for node in nodes if isinstance(node, ast.Call)}
+    return {calls[side] for side in sides if side in calls} - {calls[node] for node in {*calls} - sides}
 
 
 def only_compared(function: ast.AST, places: Places) -> set[str]:
     nodes = list(ast.walk(function))
-    compared = {name for node in nodes for part in _compared_parts(node, places) for name in names_outside_calls(part)}
+    sides = [side for node in nodes for part in _compared_parts(node, places) for side in parts_outside_calls(part)]
+    compared = {side for side in sides if isinstance(side, _Named)}
     received = {node.arg for node in nodes if isinstance(node, ast.arg)}
     changed = {part for part in map(changed_in_place, nodes) if part and ast.unparse(part) not in received}
     used = {node for node in nodes if isinstance(node, _Named) and isinstance(node.ctx, ast.Load)} - compared - changed
     # why: a local that is also used outside the checks is set-up data, which a repair may change.
-    return set(map(ast.unparse, _own_values(compared, nodes, used))) - set(map(ast.unparse, used))
+    return {*_own_values(compared, nodes, used)} - {*map(ast.unparse, used)} | _compared_calls(nodes, {*sides})
 
 
 def _names_given_by(node: ast.AST) -> list[str]:
@@ -274,7 +275,7 @@ class _FactReader:
         self._read_stop(node, test, scope, flow)
         heading, decides = _heading(node), type(node) in _DECIDING_FIELDS
         reads = [part for part in _deciding_parts(node) if not isinstance(getattr(part, "ctx", None), ast.Store)]
-        for branch, children in _child_groups(node):
+        for branch, children in child_groups(node):
             inner = (*flow, _Branch(f"{heading} {branch}", decides, reads)) if heading else flow
             for child in children:
                 self.read(child, scope, inner)
@@ -329,7 +330,7 @@ class _FactReader:
         for statement in node.body:
             for called in _called_names(statement):
                 self.facts.kept[Weakening(test, CHECK_RULE, f"{called}(...) in {_heading(node)}")] += 1
-            raised = sum(isinstance(part, ast.Raise) for part in ast.walk(statement))
+            raised = sum(isinstance(part, ast.Raise | ast.Assert) for part in ast.walk(statement))
             self.facts.capped[Weakening(test, STOP_RULE, f"raise in {_heading(node)}")] += raised
 
     def _read_stop(self, node: ast.AST, test: str, scope: tuple[str, ...], flow: tuple[_Branch, ...]) -> None:
@@ -340,8 +341,7 @@ class _FactReader:
         if stops:
             self._note_flow(scope, flow)
         conditions = [branch.text for branch in reversed(flow) if branch.decides]
-        for stop in stops:
-            self.facts.capped[Weakening(test, STOP_RULE, " in ".join([stop, *conditions]))] += 1
+        self.facts.capped.update(Weakening(test, STOP_RULE, " in ".join([stop, *conditions])) for stop in stops)
 
 
 def facts_of(tree: ast.Module, places: Places, functions: frozenset[str]) -> _Facts:

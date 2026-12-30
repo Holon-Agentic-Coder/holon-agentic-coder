@@ -14,18 +14,12 @@ from sandbox_executor.entrypoint.check_set_up import (
     cells,
     cells_bound_by,
     cells_put_in_place,
+    is_fixture,
     is_test_definition,
     names_in,
 )
 from sandbox_executor.entrypoint.held_checks import (
-    asked_of,
-    check_aliases,
-    checking_helpers,
-    compared_places,
     defaults_of,
-    fixture_name,
-    helper_bindings,
-    with_plain_checks,
 )
 from sandbox_executor.entrypoint.weakened_test_rules import (
     COLLECTION_NAMES,
@@ -34,12 +28,10 @@ from sandbox_executor.entrypoint.weakened_test_rules import (
     FUNCTIONS,
     IMPORTS,
     RESIZE_METHODS,
-    STRUCTURE_RULE,
     Mode,
     Read,
     Weakening,
     changed_in_place,
-    facts_of,
     sized,
 )
 
@@ -62,9 +54,9 @@ def _scope_statements(body: Iterable[ast.AST]) -> Iterator[ast.stmt]:
             yield from _scope_statements(ast.iter_child_nodes(node))
 
 
-def _head_parts(statement: ast.stmt) -> list[ast.AST]:
-    heads = (child for child in ast.iter_child_nodes(statement) if not isinstance(child, ast.stmt))
-    return [part for head in heads for part in ast.walk(head)]
+def _head_parts(node: ast.AST) -> list[ast.AST]:
+    heads = [child for child in ast.iter_child_nodes(node) if not isinstance(child, ast.stmt | ast.Lambda)]
+    return heads + [part for head in heads for part in _head_parts(head)]
 
 
 def _changed_names(statement: ast.stmt) -> set[str]:
@@ -79,7 +71,7 @@ def _changed_names(statement: ast.stmt) -> set[str]:
     return {part.id for part in _head_parts(statement) if isinstance(part, ast.Name) and type(part.ctx) is not ast.Load}
 
 
-def _statements_by_name(body: Sequence[ast.stmt]) -> dict[str, list[ast.stmt]]:
+def statements_by_name(body: Sequence[ast.stmt]) -> dict[str, list[ast.stmt]]:
     by_name: dict[str, list[ast.stmt]] = {}
     for statement in _scope_statements(body):
         for name in _changed_names(statement):
@@ -137,11 +129,26 @@ def _expected(found: Iterable[Cell], scope: Scope) -> Value:
     for node, path in found:
         is_computed = any(isinstance(part, _COMPUTING) for part in ast.walk(node))
         texts.append(_COMPUTED if is_computed else ast.unparse(node))
-        if path and isinstance(node, ast.Name | ast.Attribute | ast.Call):
+        if isinstance(node, ast.Call) or (path and isinstance(node, ast.Name | ast.Attribute)):
             followed.add((f"{ast.unparse(node.func)}()" if isinstance(node, ast.Call) else ast.unparse(node), path))
         elif not is_computed:
             followed |= _names_followed([node])
     return ", ".join(texts) or _COMPUTED, scope, followed
+
+
+def fixture_name(function: Function) -> str:
+    for mark in filter(is_fixture, function.decorator_list):
+        named = [each.value for each in getattr(mark, "keywords", []) if each.arg == "name"]
+        return str(named[0].value) if named and isinstance(named[0], ast.Constant) else function.name
+    return ""
+
+
+# why: a branch asks a row only whether there is one, so a repair may add a key to a row that no loop goes over.
+def asked_of(asker: Function, name: str, value: ast.AST) -> ast.AST:
+    loops = [node.iter for node in ast.walk(asker) if isinstance(node, ast.For | ast.AsyncFor | ast.comprehension)]
+    if isinstance(value, ast.Dict) and is_test_definition(asker) and name not in names_in(loops):
+        return ast.Dict(value.keys[:1], value.values[:1])
+    return value
 
 
 class _Scopes:
@@ -216,8 +223,14 @@ class _Scopes:
             inner = (*read.scope, function.name)
             if read.mode == Mode.CASES:
                 yield ast.unparse(function), inner, _names_followed([function])
-            elif read.mode == Mode.LOOP or read.path:
-                yield from self.values(read._replace(scope=inner, name=_RETURNED))
+            elif read.mode != Mode.CHECK:
+                for text, scope, followed in self.values(read._replace(scope=inner, name=_RETURNED)):
+                    is_expected = read.mode == Mode.EXPECTED
+                    yield (
+                        text,
+                        scope,
+                        {each for each in followed if not is_expected or not self.is_input(scope, each[0])},
+                    )
 
     def _size(self, node: ast.AST, scope: Scope) -> Value:
         [size] = sized([node], self.functions)
@@ -309,42 +322,10 @@ def _value_facts(scopes: _Scopes, reads: Iterable[Read]) -> Counter[Weakening]:
     return Counter(Weakening(scope, CONSTANT_RULE, f"{name}: {text}") for scope, name, text in named)
 
 
-def _test_scopes(tree: ast.Module) -> list[tuple[str, Sequence[ast.stmt]]]:
-    classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and is_test_definition(node)]
-    return [("", tree.body), *((f"{node.name}.", node.body) for node in classes)]
-
-
-def _definition_counts(tree: ast.Module) -> Counter[str]:
-    counts: Counter[str] = Counter()
-    for prefix, body in _test_scopes(tree):
-        for name, statements in _statements_by_name(body).items():
-            if name.startswith(("test", "Test")) or any(is_test_definition(node) for node in statements):
-                counts[f"{prefix}{name}"] += len(statements)
-    return counts
-
-
-def _defined_again(on_main: ast.Module, repaired: ast.Module, helpers: frozenset[str]) -> list[Weakening]:
-    before, after = _definition_counts(on_main), _definition_counts(repaired)
-    tests = [name for name, count in before.items() if after[name] > count]
-    bound_before, bound_after = helper_bindings(on_main, helpers), helper_bindings(repaired, helpers)
-    # why: a class that only the repair adds may have a method with the name of a helper; it replaces nothing.
-    replaced = [name for name in bound_after if name in bound_before or "." not in name]
-    rebound = [name for name in replaced if bound_after[name] > bound_before[name]]
-    return [Weakening(name, STRUCTURE_RULE, "") for name in (*tests, *rebound)]
-
-
-def weakenings(on_main: ast.Module, repaired: ast.Module) -> list[Weakening]:
-    on_main, repaired = with_plain_checks(on_main), with_plain_checks(repaired)
-    helpers = checking_helpers(on_main)
-    functions = frozenset(node.name for node in ast.walk(on_main) if isinstance(node, FUNCTIONS))
-    before, after = (facts_of(tree, compared_places(tree, helpers), functions) for tree in (on_main, repaired))
+def changed_values(
+    on_main: ast.Module, repaired: ast.Module, functions: frozenset[str], reads: set[Read]
+) -> Counter[Weakening]:
     scopes = _Scopes(on_main, functions)
-    reads = _values_read(scopes, before.reads)
-    values_before, values_after = _value_facts(scopes, reads), _value_facts(_Scopes(repaired, functions), reads)
-    found = [
-        *(before.kept - after.kept),
-        *(after.capped - before.capped),
-        *_defined_again(on_main, repaired, helpers.union(check_aliases(on_main))),
-        *((values_before - values_after) + (values_after - values_before)),
-    ]
-    return list(dict.fromkeys(found))
+    followed = _values_read(scopes, reads)
+    before, after = _value_facts(scopes, followed), _value_facts(_Scopes(repaired, functions), followed)
+    return (before - after) + (after - before)

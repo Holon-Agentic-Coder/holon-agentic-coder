@@ -1,10 +1,19 @@
 from __future__ import annotations
 
+import ast
 import logging
 import subprocess
+from collections import Counter
 from collections.abc import Iterable, Sequence
 
 from sandbox_executor.entrypoint.base_snapshot import RerunResult
+from sandbox_executor.entrypoint.check_set_up import is_test_definition, last_name
+from sandbox_executor.entrypoint.held_checks import (
+    check_aliases,
+    checking_helpers,
+    compared_places,
+    with_plain_checks,
+)
 from sandbox_executor.entrypoint.review_loop_commit_status import parse_porcelain_z_paths
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
@@ -12,8 +21,8 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     base_check_of,
     file_of_test_node,
 )
-from sandbox_executor.entrypoint.weakened_test_rules import Weakening
-from sandbox_executor.entrypoint.widened_test_guard import weakenings
+from sandbox_executor.entrypoint.weakened_test_rules import DEFINITIONS, FUNCTIONS, STRUCTURE_RULE, Weakening, facts_of
+from sandbox_executor.entrypoint.widened_test_guard import changed_values, statements_by_name
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import run_git
 from sandbox_executor.out_of_touch_set_evidence import (
@@ -39,6 +48,7 @@ _RUN_INTERRUPTED = 2
 _VIOLATION = "weakened_test_violation"
 _MAX_NAMED_WEAKENINGS = 5
 _MAX_DETAIL_CHARS = 160
+_PATCH_CALLS = frozenset({"setattr", "patch", "object"})
 
 
 def _named_files(
@@ -107,6 +117,65 @@ def record_contradicting_tests(
             _prove(repo_dir, iteration, candidates)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("Resolver: contradicting tests could not be measured (%s).", type(exc).__name__)
+
+
+def _bound_names(node: ast.AST) -> set[str]:
+    if isinstance(node, DEFINITIONS):
+        return {node.name}
+    if isinstance(node, ast.alias):
+        return {(node.asname or node.name).split(".")[0]}
+    if isinstance(node, ast.Call) and last_name(node.func) in _PATCH_CALLS:
+        return {str(part.value).rpartition(".")[2] for part in node.args if isinstance(part, ast.Constant)}
+    stored = isinstance(node, ast.Name | ast.Attribute) and not isinstance(node.ctx, ast.Load)
+    return {last_name(node)} if stored else set()
+
+
+def _helper_bindings(tree: ast.Module, helpers: frozenset[str]) -> Counter[str]:
+    counts: Counter[str] = Counter()
+    for parent in ast.walk(tree):
+        in_class = isinstance(parent, ast.ClassDef) and not is_test_definition(parent)
+        for child in ast.iter_child_nodes(parent):
+            prefix = f"{parent.name}." if in_class and isinstance(child, FUNCTIONS) else ""
+            counts.update(f"{prefix}{name}" for name in _bound_names(child) & helpers)
+    return counts
+
+
+def _test_scopes(tree: ast.Module) -> list[tuple[str, Sequence[ast.stmt]]]:
+    classes = [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and is_test_definition(node)]
+    return [("", tree.body), *((f"{node.name}.", node.body) for node in classes)]
+
+
+def _definition_counts(tree: ast.Module) -> Counter[str]:
+    counts: Counter[str] = Counter()
+    for prefix, body in _test_scopes(tree):
+        for name, statements in statements_by_name(body).items():
+            if name.startswith(("test", "Test")) or any(is_test_definition(node) for node in statements):
+                counts[f"{prefix}{name}"] += len(statements)
+    return counts
+
+
+def _defined_again(on_main: ast.Module, repaired: ast.Module, helpers: frozenset[str]) -> list[Weakening]:
+    before, after = _definition_counts(on_main), _definition_counts(repaired)
+    tests = [name for name, count in before.items() if after[name] > count]
+    bound_before, bound_after = _helper_bindings(on_main, helpers), _helper_bindings(repaired, helpers)
+    # why: a class that only the repair adds may have a method with the name of a helper; it replaces nothing.
+    replaced = [name for name in bound_after if name in bound_before or "." not in name]
+    rebound = [name for name in replaced if bound_after[name] > bound_before[name]]
+    return [Weakening(name, STRUCTURE_RULE, "") for name in (*tests, *rebound)]
+
+
+def weakenings(on_main: ast.Module, repaired: ast.Module) -> list[Weakening]:
+    on_main, repaired = with_plain_checks(on_main), with_plain_checks(repaired)
+    helpers = checking_helpers(on_main)
+    functions = frozenset(node.name for node in ast.walk(on_main) if isinstance(node, FUNCTIONS))
+    before, after = (facts_of(tree, compared_places(tree, helpers), functions) for tree in (on_main, repaired))
+    found = [
+        *(before.kept - after.kept),
+        *(after.capped - before.capped),
+        *_defined_again(on_main, repaired, helpers.union(check_aliases(on_main))),
+        *changed_values(on_main, repaired, functions, before.reads),
+    ]
+    return list(dict.fromkeys(found))
 
 
 def _named(weakening: Weakening) -> str:

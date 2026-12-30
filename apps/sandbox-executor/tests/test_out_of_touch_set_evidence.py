@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 from sandbox_executor.calibration_predicted import select_metrics_row, select_plans_row
-from sandbox_executor.entrypoint.weakened_test_rules import CONSTANT_RULE
-from sandbox_executor.entrypoint.widened_test_guard import weakenings
+from sandbox_executor.entrypoint.contradicting_test_proof import weakenings
+from sandbox_executor.entrypoint.weakened_test_rules import CHECK_RULE, CONSTANT_RULE, STOP_RULE
 from sandbox_executor.out_of_touch_set_evidence import (
     CONTRADICTING_TEST_REASON,
     CORRECTION_RECORDED_BY,
@@ -694,3 +694,201 @@ def test_a_changed_expected_value_on_an_attribute_is_refused(expected: str) -> N
 @pytest.mark.parametrize("repair", INPUT_ON_AN_ATTRIBUTE.values(), ids=INPUT_ON_AN_ATTRIBUTE)
 def test_changed_input_on_an_attribute_breaks_no_rule(repair: Repair) -> None:
     assert weakenings(ast.parse(ATTRIBUTES), ast.parse(_repaired(repair, ATTRIBUTES))) == []
+
+
+RAISED_CHECKS = """\
+import pytest
+
+from src.store import Store, load, title_of
+
+
+def _refuse_call(*args):
+    raise AssertionError("no call may come here")
+
+
+def _require_title(row):
+    if not title_of(row):
+        raise AssertionError("a row needs a title")
+
+
+def test_refused_table(monkeypatch):
+    def fake_read(path):
+        raise AssertionError("nothing is read")
+
+    monkeypatch.setattr("src.store.read", fake_read)
+    monkeypatch.setattr("src.store.write", _refuse_call)
+    try:
+        load({"name": "a"})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a malformed table must be refused")
+
+
+def test_wanted_title():
+    given = {"name": "b"}
+    wanted = "only compared"
+    if title_of(given) != wanted:
+        raise AssertionError
+    _require_title({"name": "c"})
+
+
+def test_raising_block():
+    with pytest.raises(AssertionError):
+        load({"name": "d"})
+"""
+ELSE_BRANCH = """\
+    else:
+        raise AssertionError("a malformed table must be refused")
+"""
+WEAKENED_RAISES: dict[str, tuple[Repair, str]] = {
+    "raise": (('raise AssertionError("a malformed table must be refused")', "pass"), CHECK_RULE),
+    "branch-of-the-raise": ((ELSE_BRANCH, ""), CHECK_RULE),
+    "error-type-before-the-raise": (("except ValueError", "except Exception"), CHECK_RULE),
+    "condition": (("!= wanted", "== wanted"), CHECK_RULE),
+    "expected-value-in-the-condition": (("only compared", "other"), CONSTANT_RULE),
+    "condition-in-a-called-function": (("if not title_of(row)", "if title_of(row) is None"), CHECK_RULE),
+    "raise-added-to-a-raises-block": (
+        ('load({"name": "d"})', 'load({"name": "d"})\n        raise AssertionError'),
+        STOP_RULE,
+    ),
+}
+FREE_AROUND_RAISES: dict[str, Repair] = {
+    "input-row": ('load({"name": "a"})', 'load({"title": "a"})'),
+    "row-in-the-condition": ('{"name": "b"}', '{"title": "b"}'),
+    "row-of-a-called-function": ('{"name": "c"}', '{"title": "c"}'),
+    "nested-fake": ('raise AssertionError("nothing is read")', 'return ""'),
+    "fake-of-the-module": ('raise AssertionError("no call may come here")', "return None"),
+}
+
+
+@pytest.mark.parametrize(("repair", "rule"), WEAKENED_RAISES.values(), ids=WEAKENED_RAISES)
+def test_a_weakened_raise_of_an_assertion_error_is_refused(repair: Repair, rule: str) -> None:
+    found = weakenings(ast.parse(RAISED_CHECKS), ast.parse(_repaired(repair, RAISED_CHECKS)))
+
+    assert rule in {weakening.rule for weakening in found}
+
+
+@pytest.mark.parametrize("repair", FREE_AROUND_RAISES.values(), ids=FREE_AROUND_RAISES)
+def test_changed_set_up_around_a_raised_check_breaks_no_rule(repair: Repair) -> None:
+    assert weakenings(ast.parse(RAISED_CHECKS), ast.parse(_repaired(repair, RAISED_CHECKS))) == []
+
+
+RETURNED_VALUES = """\
+import pytest
+
+from src.store import Store, load, title_of
+
+MODULE_TITLE = "from a constant"
+
+
+def _title():
+    return "compared at once"
+
+
+def _local_title():
+    wanted = "through a local"
+    return wanted
+
+
+def _outer_title():
+    return _inner_title()
+
+
+def _inner_title():
+    return "from an inner function"
+
+
+def _constant_title():
+    return MODULE_TITLE
+
+
+def _row():
+    return {"name": "input row"}
+
+
+def _loaded():
+    return load({"name": "loaded row"})
+
+
+def _shared():
+    return "input and expected"
+
+
+def _helper_title():
+    return "given to a helper"
+
+
+def _keyword_title():
+    return "given by keyword"
+
+
+def _check_title(found, expected):
+    assert found == expected
+
+
+@pytest.fixture
+def wanted():
+    return "from a fixture"
+
+
+class TestReturned:
+    def _expected(self):
+        return "from a method"
+
+    def test_method(self):
+        assert title_of(_row()) == self._expected()
+
+
+def test_returned(store, wanted):
+    assert title_of(_row()) == _title()
+    expected = _local_title()
+    assert title_of(_row()) == expected
+    assert title_of(_row()) == _outer_title()
+    assert title_of(_row()) == _constant_title()
+    _check_title(title_of(_row()), _helper_title())
+    store.save.assert_called_with(title=_keyword_title())
+    assert _loaded() == {}
+    assert title_of({"name": _shared()}) == _shared()
+    assert title_of(_row()) == wanted
+"""
+RETURNED_EXPECTED_VALUES = [
+    *("compared at once", "through a local", "from an inner function", "from a constant", "given to a helper"),
+    *("given by keyword", "from a method"),
+]
+RETURNED_INPUT: dict[str, Repair] = {
+    "row": ('{"name": "input row"}', '{"title": "input row"}'),
+    "row-of-a-result": ('{"name": "loaded row"}', '{"title": "loaded row"}'),
+    "value-that-is-also-an-input": ("input and expected", "title"),
+    "value-of-a-fixture": ("from a fixture", "title"),
+}
+
+
+@pytest.mark.parametrize("expected", RETURNED_EXPECTED_VALUES)
+def test_a_changed_expected_value_that_a_function_returns_is_refused(expected: str) -> None:
+    found = weakenings(ast.parse(RETURNED_VALUES), ast.parse(_repaired((expected, "other"), RETURNED_VALUES)))
+
+    assert {weakening.rule for weakening in found} == {CONSTANT_RULE}
+
+
+def test_an_expected_value_replaced_by_the_result_under_test_is_refused() -> None:
+    repair = ('return "compared at once"', "return title_of(_row())")
+    found = weakenings(ast.parse(RETURNED_VALUES), ast.parse(_repaired(repair, RETURNED_VALUES)))
+
+    assert {weakening.rule for weakening in found} == {CONSTANT_RULE}
+
+
+@pytest.mark.parametrize("repair", RETURNED_INPUT.values(), ids=RETURNED_INPUT)
+def test_changed_input_that_a_function_returns_breaks_no_rule(repair: Repair) -> None:
+    assert weakenings(ast.parse(RETURNED_VALUES), ast.parse(_repaired(repair, RETURNED_VALUES))) == []
+
+
+def test_a_moved_patch_target_of_a_recording_lambda_breaks_no_rule() -> None:
+    source = """\
+def test_recorded(monkeypatch, store):
+    calls = []
+    monkeypatch.setattr(store, "read", lambda path: calls.append(path))
+    store.load()
+    assert calls == ["a"]
+"""
+    assert weakenings(ast.parse(source), ast.parse(_repaired(('"read"', '"fetch"'), source))) == []

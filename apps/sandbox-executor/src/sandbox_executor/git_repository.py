@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor.configuration_read_retry import run_read_with_configuration_retry
 from sandbox_executor.git_object_retry import (
     RetriedOutcome,
     annotated_called_process_error,
@@ -75,7 +76,11 @@ def run_git(
             logger.error(f"Git command timed out after {applied_timeout}s: git {cmd_str}")
             raise TimeoutError(f"Git command timed out after {applied_timeout}s: git {cmd_str}") from exc
 
-    retried = run_with_object_retry(command, attempt, subprocess_probe(working_dir, env, applied_timeout))
+    retried = run_with_object_retry(
+        command,
+        lambda: run_read_with_configuration_retry(command, attempt),
+        subprocess_probe(working_dir, env, applied_timeout),
+    )
     if check and retried.outcome.returncode != 0 and not retried.landed:
         raise _settled_git_error(args, retried)
     return annotated_result(retried)

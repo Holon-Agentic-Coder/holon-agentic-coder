@@ -5,6 +5,7 @@ from typing import Any
 
 from sandbox_executor.acceptance_contract import normalised_criterion
 from sandbox_executor.flow.criterion_evidence import AskedIssueState
+from sandbox_executor.flow.review.open_for_person import _unmet_words
 from sandbox_executor.flow.review.split_acceptance import SPLIT_PART_KEY, evaluated_asked_record, met_note
 
 _UNASKED_CRITERIA_KEY = "unasked_criteria"
@@ -64,5 +65,4 @@ def _unmet_line(unmet_words: str, record: dict[str, Any] | None) -> str:
 def _result_line(record: dict[str, Any] | None, unmet: Sequence[tuple[str, str]], head_sha: str | None) -> str:
     if not unmet:
         return _met_line(record, head_sha)
-    named = "; ".join(f"{criterion} ({reason})" for criterion, reason in unmet)
-    return _unmet_line(f"{len(unmet)} acceptance criteria unmet: {named}", record)
+    return _unmet_line(_unmet_words(unmet), record)

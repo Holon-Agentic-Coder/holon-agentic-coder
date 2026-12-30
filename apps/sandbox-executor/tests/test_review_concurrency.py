@@ -199,6 +199,7 @@ def test_concurrent_reviewer_children_run_in_their_own_tree_venv_and_agent_state
     assert list(shared_state.iterdir()) == []
     turn_rows = read_observability_rows(Path(request_on_git.repo_dir) / DEFAULT_LOG_RELPATH)
     assert [row["stage"] for row in turn_rows] == ["review"] * REVIEWERS
+    assert all({"tokens_cached_read", "tokens_cache_write"} <= row.keys() for row in turn_rows)
 
 
 @pytest.mark.parametrize(

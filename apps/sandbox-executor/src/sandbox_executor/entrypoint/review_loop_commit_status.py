@@ -6,6 +6,7 @@ import subprocess
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from sandbox_executor.configuration_read_retry import CONFIGURATION_READ_ERROR
 from sandbox_executor.failure_mode_leftovers import has_changes_besides_leftovers, is_failure_mode_leftover
 from sandbox_executor.git_object_retry import is_unreadable_object_text
 from sandbox_executor.module_budget_guard import (
@@ -170,7 +171,9 @@ def restore_budget_config_checked(
     if not (status.stdout or "").strip():
         return None
     tracked = run_cmd(["git", "cat-file", "-e", f"HEAD:{MODULE_BUDGET_CONFIG}"], cwd=repo_dir, check=False)
-    if tracked.returncode != 0 and is_unreadable_object_text(tracked.stderr or ""):
+    unread = CONFIGURATION_READ_ERROR in (tracked.stderr or "") or is_unreadable_object_text(tracked.stderr or "")
+    # why: a file git could not look up is not a new file, so it is never removed as one
+    if tracked.returncode != 0 and unread:
         return f"Resolver budget check failed: {status_failure_detail(tracked, 'git cat-file failed')}"
     restore_err = _restore_or_remove_budget_file(repo_dir, tracked.returncode == 0, run_cmd)
     if restore_err is not None:

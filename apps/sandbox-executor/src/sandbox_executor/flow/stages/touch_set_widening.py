@@ -7,11 +7,12 @@ from typing import Any
 
 from sandbox_executor.flow.admission import record_admission
 from sandbox_executor.flow.admission_decision import AdmissionDecision, decide_admission
-from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_lock
+from sandbox_executor.flow.admission_lock import admission_lock
+from sandbox_executor.flow.admission_rate_limit import admit_with_rate_limit_waits_outside_the_lock
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _append_ledger_row, _has_origin_remote
 from sandbox_executor.flow.stages.excluded_retry_support import _context_excluded_refusals
-from sandbox_executor.flow.stages.recorded_touch_sets import _record_host_widening
+from sandbox_executor.flow.stages.recorded_touch_sets import _record_host_widening, _without_amendment_only_paths
 from sandbox_executor.flow.stages.root_scope_widening import decide_root_scope_admission
 from sandbox_executor.flow.stages.widened_plan_row_write import (
     _latest_plan_row,
@@ -157,11 +158,12 @@ def widen_touch_set(declared: TouchSet, files: Sequence[str]) -> TouchSet:
 def readmit_widened_touch_set(context: FlowContext, widened: TouchSet) -> AdmissionDecision:
     if context.dry_run:
         return decide_admission(context, None, None, None, own=widened)
-    try:
-        with admission_lock(context.target_worktree, None, report=context.log):
-            return record_admission(context, decide_admission(context, None, None, None, own=widened))
-    except AdmissionLockError as exc:
-        return AdmissionDecision(False, reason=f"the admission lock could not be taken: {exc}", refusal_kind=exc.kind)
+    return admit_with_rate_limit_waits_outside_the_lock(
+        context,
+        lambda: admission_lock(context.target_worktree, None, report=context.log),
+        lambda ordered_context: decide_admission(ordered_context, None, None, None, own=widened),
+        lambda decision: record_admission(context, decision),
+    )
 
 
 def _persist_widened_plan_touch_set(
@@ -184,13 +186,15 @@ def _persist_widened_plan_touch_set(
     latest = _latest_plan_row(repo_dir, plan_branch)
     if latest is None:
         return None
-    superseding = _superseding_plan_row(repo_dir, (plan_branch, exec_branch), latest, widened, widening)
+    paths = [str(entry["path"]) for entry in widening]
+    # why: a plan row cannot be withdrawn, so a file only an amendment holds would outlive its removal from the scope
+    planned = _without_amendment_only_paths(context, plan_branch, widened, paths)
+    superseding = _superseding_plan_row(repo_dir, (plan_branch, exec_branch), latest, planned, widening)
     plan_id = str(latest.get("plan_id") or plan_branch)
     message = f"execute: widen touch set of {plan_id} for preserved passing execution"
     write_error = _append_ledger_row(context, plan_branch, "plans.jsonl", superseding, message)
     if write_error is not None:
         return f"could not persist widened touch set on '{plan_branch}': {write_error}"
-    paths = [str(entry["path"]) for entry in widening]
     return _record_host_widening(context, plan_branch, paths, f"execution widening of {plan_id}")
 
 

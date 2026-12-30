@@ -3,6 +3,7 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 _RunCmd = Callable[..., subprocess.CompletedProcess[str]]
+_OnFailure = Callable[[subprocess.CompletedProcess[str]], None]
 
 # why: tests read prompts, fixtures and docs/ references here; docs/ is whole because a per-file allowlist drifts
 _CODE_DIRECTORIES = frozenset({"src", "tests", "holon-config", "scripts", ".github", "docs"})
@@ -32,16 +33,22 @@ def _is_documentation(path: str) -> bool:
 _UNTRACKED_STATUS = "??"
 
 
-def _status_entries(repo_dir: str, run_cmd: _RunCmd, pathspec: list[str]) -> list[str] | None:
+def _status_entries(
+    repo_dir: str, run_cmd: _RunCmd, pathspec: list[str], on_failure: _OnFailure | None = None
+) -> list[str] | None:
     status = ["git", "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", *pathspec]
     proc = run_cmd(status, cwd=repo_dir, check=False)
     if proc.returncode != 0:
+        if on_failure is not None:
+            on_failure(proc)
         return None
     return [entry for entry in (proc.stdout or "").split("\0") if entry]
 
 
-def _changed_paths(repo_dir: str, run_cmd: _RunCmd, pathspec: list[str]) -> list[str] | None:
-    entries = _status_entries(repo_dir, run_cmd, pathspec)
+def _changed_paths(
+    repo_dir: str, run_cmd: _RunCmd, pathspec: list[str], on_failure: _OnFailure | None = None
+) -> list[str] | None:
+    entries = _status_entries(repo_dir, run_cmd, pathspec, on_failure)
     if entries is None:
         return None
     return [entry[_PORCELAIN_STATUS_WIDTH:] for entry in entries]

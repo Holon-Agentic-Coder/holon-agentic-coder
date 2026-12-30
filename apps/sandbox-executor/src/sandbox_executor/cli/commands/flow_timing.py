@@ -18,6 +18,7 @@ from sandbox_executor.flow_observability_overhead import (
     merge_overhead_into_summary,
     read_overhead_rows,
 )
+from sandbox_executor.flow_observability_summary import TOKEN_FIELDS
 
 ORDER = 73
 _HELP = (
@@ -76,6 +77,11 @@ def _overhead_line(overhead: dict[str, Any]) -> str:
     )
 
 
+def _model_line(model: str, figures: dict[str, Any]) -> str:
+    token_text = ", ".join(f"{field} {figures[field]}" for field in TOKEN_FIELDS)
+    return f"  model {model}: turns {figures['turns']}, {token_text}"
+
+
 def _stage_lines(stage: str, totals: dict[str, Any]) -> list[str]:
     header = (
         f"stage {stage}: turns {totals['turns']}, wall {_format_seconds(totals['wall_seconds'])}, "
@@ -83,7 +89,9 @@ def _stage_lines(stage: str, totals: dict[str, Any]) -> list[str]:
     )
     buckets = cast("dict[str, dict[str, Any]]", totals["buckets"])
     bucket_text = ", ".join(_format_bucket(name, entry) for name, entry in buckets.items())
-    lines = [header, f"  buckets: {bucket_text}"]
+    tokens_by_model = cast("dict[str, dict[str, Any]]", totals["tokens_by_model"])
+    model_lines = [_model_line(model, figures) for model, figures in tokens_by_model.items()]
+    lines = [header, *model_lines, f"  buckets: {bucket_text}"]
     if isinstance(overhead := totals.get("outside_agent"), dict):
         lines.append(_overhead_line(overhead))
     return lines

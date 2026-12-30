@@ -12,6 +12,7 @@ from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition, F
 SAVED_FIX_FINDING_ID = "saved-resolver-fix"
 SAVED_FIX_SEVERITY = "important"
 SAVED_FIX_SUMMARY = "Fix which the stopped resolver of this flow saved as a patch"
+UNREAD_CHANGES_ERROR = "Saved fix check refused: git status failed, so the changed paths are not known"
 NO_CHANGED_PATH_ERROR = "Saved fix check refused: the worktree holds no changed path, so there is no fix to check"
 
 
@@ -56,9 +57,10 @@ def _check_saved_fix(args: argparse.Namespace, repo_dir: str, head_branch: str) 
         error = f"Saved fix HEAD read failed: {review_loop._bounded_error_context(str(exc))}"
     intent_data = review_loop._intent_row(repo_dir, head_branch)
     review_loop.with_module_budget_flag(os.environ, intent_data)
-    changed_paths = review_loop._worktree_changed_paths(repo_dir) or []
+    read_paths = review_loop._worktree_changed_paths(repo_dir)
+    changed_paths = read_paths or []
     if error is None and not changed_paths:
-        error = NO_CHANGED_PATH_ERROR
+        error = UNREAD_CHANGES_ERROR if read_paths is None else NO_CHANGED_PATH_ERROR
     finding, applied = _saved_fix_rows(changed_paths)
     dispositions: tuple[FindingDisposition, ...] = (applied,)
     head_sha, lint_ok, tests_ok = pre_check_head, False, False

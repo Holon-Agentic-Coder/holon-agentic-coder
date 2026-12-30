@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from sandbox_executor.git import run_git
+from sandbox_executor.merge_commit_guard import push_refusal
 from sandbox_executor.plan_ledger_agent_edit import (
     PUBLISHED_TIPS_ARGS,
     published_tips_of,
@@ -88,10 +89,18 @@ def _push_subject(source: str, branch: str, remote: str) -> str:
     return f"host push of {shown} to '{branch}' through '{remote}'"
 
 
+def _refuse_unproven_merge(repo_dir: str, source: str, branch: str, remote: str, commit_follows: bool = False) -> None:
+    # why: only a plain branch name becomes part of a ref name, and no merge record exists under any other name
+    refusal = push_refusal(repo_dir, branch, source, commit_follows) if _is_branch_name(branch) else None
+    if refusal:
+        raise HostRemoteError("push", branch, remote, f"refusing to push: {refusal}")
+
+
 def _push_commit_once(repo_dir: str, source: str, branch: str, remote: str = DEFAULT_REMOTE) -> None:
     unsafe = _push_input_error(source, branch, remote)
     if unsafe:
         raise HostRemoteError("push", branch, remote, unsafe)
+    _refuse_unproven_merge(repo_dir, source, branch, remote)
     res = run_git(["push", "--", remote, f"{source}:refs/heads/{branch}"], cwd=repo_dir, check=False, timeout=300)
     if res.returncode != 0:
         detail = (res.stderr or "").strip() if isinstance(res.stderr, str) else ""
@@ -257,6 +266,7 @@ def _origin_branch_tip(repo_dir: str, branch: str, log: Callable[[str], None] | 
 def _refuse_agent_plan_ledger_edit(
     repo_dir: str, source: str, branch: str, log: Callable[[str], None] | None = None
 ) -> None:
+    _refuse_unproven_merge(repo_dir, source, branch, DEFAULT_REMOTE, commit_follows=True)
     tips = _origin_published_tips(repo_dir, branch, log or logger.warning)
     refusal = unpublished_plan_ledger_refusal(repo_dir, source, tips)
     if refusal:

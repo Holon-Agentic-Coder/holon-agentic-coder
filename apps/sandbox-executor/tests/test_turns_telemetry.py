@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ import pytest
 from sandbox_executor import turn_telemetry
 from sandbox_executor.artefacts import EXECUTION_SPEC
 from sandbox_executor.budgets import StageTimer, TurnBudgets
+from sandbox_executor.flow_observability import build_turn_record
 from sandbox_executor.turns import (
     AuthoringOutcome,
     TokenUsage,
@@ -761,3 +763,39 @@ class TestStreamJsonToolCallStats:
             total_tokens=455,
         )
         assert result.tool_call_stats == expected_stats
+
+
+CACHE_ROW_FIELDS = {"tokens_cached_read", "tokens_cache_write"}
+
+
+def _cache_counts_on_turn_row(reported_usage: dict[str, int]) -> dict[str, int | str]:
+    usage = parse_token_usage(json.dumps({"usage": {"input_tokens": 7, "output_tokens": 3, **reported_usage}}))
+    result = TurnResult(returncode=0, elapsed_seconds=1.0, token_usage=usage)
+    row = build_turn_record(SimpleNamespace(stage="execute"), result, "", "2026-12-29T09:00:00+00:00")
+    return {field: row[field] for field in CACHE_ROW_FIELDS}
+
+
+@pytest.mark.parametrize(
+    ("reported_name", "row_field"),
+    [
+        ("cache_read_input_tokens", "tokens_cached_read"),
+        ("cached_input_tokens", "tokens_cached_read"),
+        ("cache_read_tokens", "tokens_cached_read"),
+        ("cachedContentTokenCount", "tokens_cached_read"),
+        ("cache_creation_input_tokens", "tokens_cache_write"),
+        ("cache_write_tokens", "tokens_cache_write"),
+    ],
+)
+@pytest.mark.parametrize("reported_count", [4096, 0])
+def test_reported_cache_count_reaches_its_turn_row_field(
+    reported_name: str, row_field: str, reported_count: int
+) -> None:
+    (unreported_field,) = CACHE_ROW_FIELDS - {row_field}
+    assert _cache_counts_on_turn_row({reported_name: reported_count}) == {
+        row_field: reported_count,
+        unreported_field: "not_measured",
+    }
+
+
+def test_usage_without_cache_names_leaves_both_cache_row_fields_not_measured() -> None:
+    assert _cache_counts_on_turn_row({}) == dict.fromkeys(CACHE_ROW_FIELDS, "not_measured")

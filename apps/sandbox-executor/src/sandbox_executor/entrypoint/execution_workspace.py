@@ -7,7 +7,11 @@ import time
 
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.bounded_retry import BoundedRetry, FailedAttempt
-from sandbox_executor.configuration_read_retry import CONFIGURATION_READ_ERROR, ConfigurationUnreadableError
+from sandbox_executor.configuration_read_retry import (
+    CONFIGURATION_READ_ERROR,
+    ConfigurationUnreadableError,
+    the_caller_tries_again,
+)
 from sandbox_executor.entrypoint.partial_resume import (
     ResumeStart,
     intent_branch_tip,
@@ -222,7 +226,8 @@ def validate_mounted_workspace(repo: GitRepository, repo_dir: str, plan_branch: 
         print(f"Workspace check failed on attempt {failure.number} ({error}); next try in {failure.next_wait:g}s.")
 
     retry = BoundedRetry((ConfigurationUnreadableError,), on_failure=report_failed_check, sleep=time.sleep)
-    return retry.run(lambda _attempt: _validated_branch_tip(repo, repo_dir, plan_branch))
+    with the_caller_tries_again():
+        return retry.run(lambda _attempt: _validated_branch_tip(repo, repo_dir, plan_branch))
 
 
 def _resume_refusal(partial_branch: str, plan_branch_prefix: str) -> str | None:

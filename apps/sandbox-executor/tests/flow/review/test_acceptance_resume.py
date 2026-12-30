@@ -13,6 +13,7 @@ from sandbox_executor.acceptance_contract import (
     NOT_SHOWN_BY_DIFF,
     CriterionVerdict,
     acceptance_record,
+    unmet_in_record,
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
@@ -180,7 +181,7 @@ def test_edited_criteria_after_approval_reruns_standalone_check_without_reviewer
     assert result["consensus"][ACCEPTANCE_RECORD_KEY]["criteria"] == new_criteria
 
 
-def test_not_shown_by_diff_approves_pure_ci_criterion_on_green_ci_and_rejects_non_ci(tmp_path: Path) -> None:
+def test_not_shown_by_diff_approves_pure_ci_on_green_ci_and_leaves_non_ci_for_a_person(tmp_path: Path) -> None:
     repo, head = _init_repo(tmp_path)
     ci_only = ["`uv run pytest` passes"]
     context = _approved_context(repo, head, record=None, iterations_done=3, max_iterations=3)
@@ -199,9 +200,11 @@ def test_not_shown_by_diff_approves_pure_ci_criterion_on_green_ci_and_rejects_no
 
     non_ci = ["An interrupted re-run is never recorded as passed by CI"]
     non_ci_ctx = _approved_context(repo, head, record=None, iterations_done=3, max_iterations=3)
-    halted = _run_engine_review_loop(non_ci_ctx, github=_fake_github(repo, non_ci), run_acceptance_check_fn=_check)
-    assert halted["approved"] is False
-    assert "An interrupted re-run is never recorded as passed by CI" in halted["error"]
+    left_open = _run_engine_review_loop(non_ci_ctx, github=_fake_github(repo, non_ci), run_acceptance_check_fn=_check)
+    open_entry = (non_ci[0], "open for a person: requires runtime execution")
+    assert left_open["approved"] is True
+    assert unmet_in_record(left_open["consensus"][ACCEPTANCE_RECORD_KEY]) == [open_entry]
+    assert any(f"1 left open for a person: {open_entry[0]} ({open_entry[1]})" in line for line in non_ci_ctx.logs)
 
 
 CI_ONLY_CRITERION = "`uv run pytest` passes"

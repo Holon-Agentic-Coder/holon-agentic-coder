@@ -22,6 +22,7 @@ from sandbox_executor.flow.github.pr_halt_classify import (
     format_on_hold_body,
     last_record_unmet_criteria,
 )
+from sandbox_executor.flow.github.pr_halt_open import _name_left_open, _unmet_hold
 from sandbox_executor.flow.github.pr_hold_clear import clear_held_pr
 from sandbox_executor.flow.github.pr_lifecycle import open_pr_lifecycle
 from sandbox_executor.flow.github.pr_links import superseded_by_sentence
@@ -87,12 +88,11 @@ def _acceptance_hold(context: FlowContext) -> tuple[str, str] | None:
     if context.dry_run or consensus.get("status") == _MERGED_STATUS or resolve_issue_number(context) is None:
         return None
     head = consensus.get("target_commit")
-    unmet = _unmet_at_head(consensus.get(ACCEPTANCE_RECORD_KEY), head)
+    record = consensus.get(ACCEPTANCE_RECORD_KEY) or {}
+    unmet = _unmet_at_head(record, head)
     if unmet is None:
         return "acceptance-unverified", f"No acceptance record covers head {head}."
-    if not unmet:
-        return None
-    return "acceptance-unmet", f"{len(unmet)} acceptance criteria unmet"
+    return _unmet_hold(record, unmet)
 
 
 def is_flow_approved(context: FlowContext) -> bool:
@@ -277,7 +277,10 @@ def hold_halted_pr(context: FlowContext, *, github: GitHubAdapter | None = None)
         adapter = github or GitHubAdapter(context.target_worktree, review_proxy_env(context))
         hold_cause = _hold_cause(context)
         if hold_cause is None:
-            return clear_held_pr(adapter, target, context.log)
+            cleared = clear_held_pr(adapter, target, context.log)
+            if cleared.get("reason") != "superseded":
+                _name_left_open(context, adapter, target)
+            return cleared
         classification = classify_halt_cause(context, hold_cause.cause_key, hold_cause.description)
         if classification.root_cause is HaltRootCause.RESOURCING:
             context.log(

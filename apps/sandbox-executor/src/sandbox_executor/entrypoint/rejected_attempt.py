@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 
+from sandbox_executor.configuration_read_retry import run_read_with_configuration_retry
 from sandbox_executor.entrypoint.pytest_summary import counts_line, summary_excerpt
 from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.git_object_retry import annotated_result, run_with_object_retry
@@ -43,7 +44,10 @@ def _git(workspace: str, args: list[str], env: dict[str, str]) -> str | None:
     try:
         retried = run_with_object_retry(
             command,
-            lambda: subprocess.run(command, cwd=workspace, env=env, capture_output=True, text=True, check=False),
+            lambda: run_read_with_configuration_retry(
+                command,
+                lambda: subprocess.run(command, cwd=workspace, env=env, capture_output=True, text=True, check=False),
+            ),
             subprocess_probe(workspace, env),
         )
     except OSError:

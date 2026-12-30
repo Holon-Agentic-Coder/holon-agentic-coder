@@ -5,6 +5,7 @@ import subprocess
 from typing import Any
 
 import pytest
+from sandbox_executor.acceptance_contract import CriterionVerdict, acceptance_record, evaluated_record
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import (
     PR_TIMEOUT_SECONDS,
@@ -667,3 +668,94 @@ def test_superseded_comment_gh_failures_are_fail_soft() -> None:
     failures = hold_superseded_prs(raising, pr_res, github=_adapter(RecordingRun(OSError("gh crashed"))))
     assert failures[0]["ok"] is False
     assert any("WARNING" in line for line in raising.logs)
+
+
+APPROVED_HEAD = "a" * 40
+OPEN_FOR_A_PERSON = ("The answer is written on the card", "open for a person: runtime")
+CODE_CAN_MEET = ("The parser reads the flag", "the diff does not touch the parser")
+
+
+def _approved_with_unmet(*unmet: tuple[str, str], evaluated: bool = True) -> FlowContext:
+    criteria = [criterion for criterion, _reason in unmet]
+    record = acceptance_record(APPROVED_HEAD, criteria, [CriterionVerdict(text, "unmet", why) for text, why in unmet])
+    consensus = {
+        "approved": True,
+        "target_commit": APPROVED_HEAD,
+        "acceptance_record": evaluated_record(record, APPROVED_HEAD, unmet) if evaluated else record,
+    }
+    payload = {"pr": {"pr_number": 42}, "consensus": consensus}
+    review = StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload=payload)
+    context = _context(stage_results={"review": review})
+    context.closing_issue = "#7"
+    return context
+
+
+def _comments_of(run: RecordingRun) -> list[str]:
+    return [argv[argv.index("--body") + 1] for argv, _ in run.calls if argv[:3] == ["gh", "pr", "comment"]]
+
+
+def _posted_comment(context: FlowContext) -> str:
+    run = RecordingRun((0, _pr_view_json(is_draft=True), ""))
+    hold_halted_pr(context, github=_adapter(run))
+    [body] = _comments_of(run)
+    return body
+
+
+def test_criteria_that_only_wait_for_a_person_do_not_hold_an_approved_pull_request() -> None:
+    context = _approved_with_unmet(OPEN_FOR_A_PERSON)
+
+    view = (0, _pr_view_json(is_draft=True), "")
+    run = RecordingRun(view, (0, "", ""), view, (0, "", ""))
+
+    outcome = hold_halted_pr(context, github=_adapter(run))
+
+    assert is_flow_approved(context) is True and outcome["ok"] is True
+    cleared, named = _comments_of(run)
+    assert "halted before approval" not in f"{cleared}{named}"
+    criterion, reason = OPEN_FOR_A_PERSON
+    assert f"- {criterion}: {reason}; to be confirmed by a person on #7\n" in named
+    assert APPROVED_HEAD in named
+    assert any(f"1 left open for a person: {criterion} ({reason})" in line for line in context.logs)
+
+    commented = (0, _pr_view_json(is_draft=False, comments=[{"body": cleared}, {"body": named}]), "")
+    again = RecordingRun(commented, commented)
+    hold_halted_pr(context, github=_adapter(again))
+    assert _comments_of(again) == []
+
+
+def test_a_superseded_pull_request_is_not_told_which_criteria_are_left_open() -> None:
+    superseded = [{"body": superseded_marker(200)}]
+    run = RecordingRun((0, _pr_view_json(is_draft=True, comments=superseded), ""))
+
+    hold_halted_pr(_approved_with_unmet(OPEN_FOR_A_PERSON), github=_adapter(run))
+
+    assert len(run.calls) == 1
+
+
+def test_a_failed_comment_on_the_criteria_left_open_is_logged_and_does_not_fail_the_flow() -> None:
+    context = _approved_with_unmet(OPEN_FOR_A_PERSON)
+    view = (0, _pr_view_json(is_draft=True), "")
+
+    outcome = hold_halted_pr(context, github=_adapter(RecordingRun(view, (0, "", ""), view, (1, "", "no access"))))
+
+    assert outcome["ok"] is True
+    assert any("WARNING: Failed to name the criteria left open" in line for line in context.logs)
+
+
+@pytest.mark.parametrize(
+    ("context", "cause"),
+    [
+        (_approved_with_unmet(CODE_CAN_MEET), "1 acceptance criteria unmet"),
+        (
+            _approved_with_unmet(OPEN_FOR_A_PERSON, CODE_CAN_MEET),
+            "1 acceptance criteria unmet, 1 open for a person",
+        ),
+        (_approved_with_unmet(OPEN_FOR_A_PERSON, evaluated=False), "1 acceptance criteria unmet"),
+    ],
+    ids=["only-code", "mixed", "older-record-with-raw-judge-words"],
+)
+def test_a_criterion_code_can_meet_holds_the_pull_request(context: FlowContext, cause: str) -> None:
+    assert is_flow_approved(context) is False
+    comment = _posted_comment(context)
+    assert f"- **Cause:** {cause}\n" in comment
+    assert on_hold_marker("acceptance-unmet") in comment

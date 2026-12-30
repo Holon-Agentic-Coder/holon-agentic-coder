@@ -3,7 +3,11 @@ from __future__ import annotations
 from typing import Any
 
 from sandbox_executor.flow.admission_decision import AdmissionConflict, AdmissionDecision, decide_admission
-from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_lock
+from sandbox_executor.flow.admission_lock import admission_lock
+from sandbox_executor.flow.admission_rate_limit import (
+    RATE_LIMIT_REFUSAL_KIND,
+    admit_with_rate_limit_waits_outside_the_lock,
+)
 from sandbox_executor.flow.admission_record import ADMISSION_OVERRIDE_KIND, override_already_recorded
 from sandbox_executor.flow.admission_state import AdmissionRecord, admitted_record, blocked_record
 from sandbox_executor.flow.checkpoint import save_admission
@@ -85,12 +89,12 @@ def check_admission(
 ) -> AdmissionDecision:
     if context.dry_run:
         return decide_admission(context, run_gh, run_git, process_commands)
-    try:
-        with admission_lock(context.target_worktree, run_git, report=context.log):
-            return record_admission(context, decide_admission(context, run_gh, run_git, process_commands))
-    # why: even under --allow-overlap an admission must be recorded under the lock, or discovery could miss it
-    except AdmissionLockError as exc:
-        return AdmissionDecision(False, reason=f"the admission lock could not be taken: {exc}", refusal_kind=exc.kind)
+    return admit_with_rate_limit_waits_outside_the_lock(
+        context,
+        lambda: admission_lock(context.target_worktree, run_git, report=context.log),
+        lambda ordered_context: decide_admission(ordered_context, run_gh, run_git, process_commands),
+        lambda decision: record_admission(context, decision),
+    )
 
 
 # why: only the refusal message truncates; the payload and blocked_by keep every overlapping file
@@ -138,6 +142,11 @@ def _format_overlap_refusal(conflicts: tuple[AdmissionConflict, ...]) -> str:
 def format_refusal(decision: AdmissionDecision) -> str:
     if decision.conflicts:
         return _format_overlap_refusal(decision.conflicts) + _overlap_class_sentence(decision.conflicts)
+    if decision.refusal_kind == RATE_LIMIT_REFUSAL_KIND:
+        return (
+            f"Stage 3 refused (retryable {decision.refusal_kind}): {decision.reason}; "
+            "rerun the flow once the GitHub rate limit has reset, or rerun with --allow-overlap."
+        )
     # why: --allow-overlap cannot bypass lock contention, so suggesting it would mislead
     if decision.refusal_kind is not None:
         return (

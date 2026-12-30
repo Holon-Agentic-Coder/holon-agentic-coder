@@ -28,6 +28,7 @@ from sandbox_executor.entrypoint.review_loop_commit import (
     RunCmd,
     _bounded_error_context,
 )
+from sandbox_executor.entrypoint.review_loop_commit_status import status_failure_detail
 from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
 from sandbox_executor.entrypoint.review_verification import verification_error
 from sandbox_executor.entrypoint.targeted_test_mode import (
@@ -101,10 +102,14 @@ def _remote_covers_pushed_head(remote_ci_enabled: bool | None) -> bool:
     return not is_truthy(env_value("HOLON_DISABLE_REMOTE_CI"))
 
 
+# why: no answer is not an empty one, and an empty one passes as a change without tests
+def _refuse_unread_changes(status: subprocess.CompletedProcess[str]) -> None:
+    detail = status_failure_detail(status, f"exit code {status.returncode}")
+    raise RuntimeError(f"git status failed while the changed files were listed for the tests: {detail}")
+
+
 def _changed_worktree_paths(repo_dir: str, run_cmd: RunCmd) -> tuple[str, ...]:
-    paths = _changed_paths(repo_dir, run_cmd, _RESOLVER_PATHSPEC)
-    if paths is None:
-        return ()
+    paths = _changed_paths(repo_dir, run_cmd, _RESOLVER_PATHSPEC, _refuse_unread_changes) or []
     # why: git status can repeat a path for several status fields, and a duplicate only re-runs the same test
     return tuple(dict.fromkeys(paths))
 

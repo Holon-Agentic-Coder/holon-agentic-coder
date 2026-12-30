@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.claude_json_output import DecodedClaudeOutput, decode_claude_json_output
+from sandbox_executor.flow_observability import build_turn_record
 from sandbox_executor.turn_telemetry import TokenUsage
+from sandbox_executor.turns import TurnResult
 
 CLAUDE_RESULT_STDOUT = (
     '{"type":"result","subtype":"success","is_error":false,"result":"OK","stop_reason":"end_turn",'
@@ -138,3 +141,18 @@ def test_decoded_output_does_not_carry_session_id() -> None:
     assert decoded is not None
     assert not hasattr(decoded, "session_id")
     assert "session_id" not in repr(decoded)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "cached_read", "cache_write"),
+    [
+        (CLAUDE_RESULT_STDOUT, 11950, 10929),
+        ('{"type":"result","is_error":false,"usage":{"input_tokens":7,"output_tokens":3}}', *["not_measured"] * 2),
+    ],
+)
+def test_decoded_cache_counts_reach_the_turn_row(stdout: str, cached_read: int | str, cache_write: int | str) -> None:
+    decoded = decode_claude_json_output(stdout)
+    assert decoded is not None
+    result = TurnResult(returncode=0, elapsed_seconds=1.0, token_usage=decoded.usage)
+    row = build_turn_record(SimpleNamespace(stage="plan"), result, stdout, "2026-12-29T09:00:00+00:00")
+    assert (row["tokens_cached_read"], row["tokens_cache_write"]) == (cached_read, cache_write)

@@ -36,19 +36,13 @@ _SKIP_NAMES = {"skip", "skipif", "skipIf", "skipUnless", "skipTest", "SkipTest",
 _STOP_NAMES = frozenset({*_SKIP_NAMES, "xfail", "expectedFailure", "exit", "_exit"})
 RESIZE_METHODS = frozenset({"append", "clear", "extend", "insert", "pop", "remove"})
 _IN_PLACE_METHODS = RESIZE_METHODS | {"add", "discard", "popitem", "reverse", "setdefault", "sort", "update"}
-_MARKING_METHODS = frozenset({"add_marker", "applymarker"})
 COLLECTION_NAMES = frozenset({"pytestmark", "__test__", "collect_ignore", "collect_ignore_glob"})
-_COLLECTION_METHODS = frozenset({"__init__", "__new__"})
-_FREE_DECORATORS = frozenset({"pytest.mark.usefixtures", "mark.usefixtures"})
 _SIZE_CALLS = frozenset(
     {"all", "any", "dict", "enumerate", "filter", "len", "list", "range", "reversed", "set", "sorted", "tuple", "zip"}
 )
-_SIZE_METHODS = frozenset({"items", "keys", "values", "copy"})
-_STOP_STATEMENTS = (ast.Return, ast.Yield, ast.YieldFrom, ast.Break, ast.Continue)
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 DEFINITIONS = (*FUNCTIONS, ast.ClassDef)
 IMPORTS = (ast.Import, ast.ImportFrom)
-_ASSIGNMENTS = (ast.Assign, ast.AnnAssign, ast.AugAssign)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 _DECIDING_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {
@@ -61,6 +55,7 @@ _DECIDING_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {
 }
 
 Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+_Named = ast.Name | ast.Attribute
 Places = dict[str, set[int | str | None]]
 
 
@@ -116,7 +111,7 @@ class _Sized(ast.NodeTransformer):
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
         called = last_name(node.func)
-        if isinstance(node.func, ast.Attribute) and called in _SIZE_METHODS:
+        if isinstance(node.func, ast.Attribute) and called in ("items", "keys", "values", "copy"):
             return self.visit(node.func.value)
         if called in self.functions:
             return ast.Call(node.func, [], [])
@@ -147,8 +142,7 @@ def _deciding_parts(node: ast.AST) -> list[ast.AST]:
         return [ast.Constant(type(node.op).__name__), *node.values[:-1]]
     if isinstance(node, _COMPREHENSIONS):
         return [part for each in node.generators for part in (each.target, each.iter, *each.ifs)]
-    parts = [getattr(node, name) for name in _DECIDING_FIELDS.get(type(node), ())]
-    return [part for part in parts if part is not None]
+    return [part for name in _DECIDING_FIELDS.get(type(node), ()) if (part := getattr(node, name)) is not None]
 
 
 def _context(manager: ast.expr) -> str:
@@ -188,15 +182,13 @@ def _called_names(node: ast.AST) -> Iterator[str]:
 
 
 def _sets_collection(node: ast.AST) -> bool:
-    if not isinstance(node, _ASSIGNMENTS):
-        return False
-    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    targets = getattr(node, "targets", [getattr(node, "target", ast.Pass())])
     return any(last_name(target) in COLLECTION_NAMES for target in targets)
 
 
 def _frozen_decorators(node: Definition) -> list[ast.expr]:
     if is_test_definition(node):
-        return [decorator for decorator in node.decorator_list if _callee(decorator) not in _FREE_DECORATORS]
+        return [decorator for decorator in node.decorator_list if not _callee(decorator).endswith("mark.usefixtures")]
     return [decorator for decorator in node.decorator_list if not is_fixture(decorator)]
 
 
@@ -222,20 +214,32 @@ def _compared_parts(node: ast.AST, places: Places) -> Sequence[ast.AST]:
     return [value for place, value in given if place in places.get(last_name(node.func), ())]
 
 
+# why: code that receives an object or runs a method of it also gets its attributes, so these are input.
+def _own_values(compared: set[_Named], nodes: Sequence[ast.AST], used: set[_Named]) -> Iterator[_Named]:
+    called = {node.func.value for node in nodes if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
+    read = {node.value for node in nodes if isinstance(node, ast.Attribute)}
+    handed_on = set(map(ast.unparse, (used - read) | called)) - {"self", "cls"}
+    made = {node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+    for node in compared:
+        holders = names_in([node]) - {ast.unparse(node)}
+        if not holders or (holders & {"self", "cls", *made} and not holders & handed_on):
+            yield node
+
+
 def only_compared(function: ast.AST, places: Places) -> set[str]:
     nodes = list(ast.walk(function))
     compared = {name for node in nodes for part in _compared_parts(node, places) for name in names_outside_calls(part)}
     received = {node.arg for node in nodes if isinstance(node, ast.arg)}
-    changed = {part for part in map(changed_in_place, nodes) if part and last_name(part) not in received}
-    loaded = {node for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+    changed = {part for part in map(changed_in_place, nodes) if part and ast.unparse(part) not in received}
+    used = {node for node in nodes if isinstance(node, _Named) and isinstance(node.ctx, ast.Load)} - compared - changed
     # why: a local that is also used outside the checks is set-up data, which a repair may change.
-    return {name.id for name in compared} - {name.id for name in loaded - compared - changed}
+    return set(map(ast.unparse, _own_values(compared, nodes, used))) - set(map(ast.unparse, used))
 
 
 def _names_given_by(node: ast.AST) -> list[str]:
     if isinstance(node, IMPORTS):
         return [alias.name for alias in node.names]
-    if isinstance(node, ast.Call) and last_name(node.func) in _MARKING_METHODS:
+    if isinstance(node, ast.Call) and last_name(node.func) in ("add_marker", "applymarker"):
         return [str(part.value) for part in ast.walk(node) if isinstance(part, ast.Constant)]
     return [last_name(node)]
 
@@ -285,18 +289,16 @@ class _FactReader:
                 self.facts.freeze(Weakening(test, CASE_RULE, f"@{ast.unparse(decorator)}"))
                 self._note(Mode.CASES, scope, [decorator])
         if is_test_definition(node):
-            defaults = (
-                [*node.args.defaults, *filter(None, node.args.kw_defaults)] if isinstance(node, FUNCTIONS) else []
-            )
+            preset = [*node.args.defaults, *filter(None, node.args.kw_defaults)] if isinstance(node, FUNCTIONS) else []
             # why: pytest does not ask a fixture for a parameter that has a default.
-            self.facts.capped[Weakening(test, CASE_RULE, "parameter with a default")] += len(defaults)
+            self.facts.capped[Weakening(test, CASE_RULE, "parameter with a default")] += len(preset)
             structure = " ".join([_signature(node), *(branch.text for branch in flow)])
             self.facts.kept[Weakening(test, STRUCTURE_RULE, structure)] += 1
         for decorator in node.decorator_list:
             for params, values in fixture_cases(decorator):
                 self.facts.kept[Weakening(test, CASE_RULE, params)] += 1
                 self._note(Mode.CASES, scope, values)
-        if node.name in _COLLECTION_METHODS and scope and scope[-1].startswith("Test"):
+        if node.name in ("__init__", "__new__") and scope and scope[-1].startswith("Test"):
             self.facts.capped[Weakening(test, COLLECTION_RULE, node.name)] += 1
         if node.name.startswith("pytest_"):
             self.facts.freeze(Weakening(test, COLLECTION_RULE, ast.unparse(node)))
@@ -333,7 +335,7 @@ class _FactReader:
     def _read_stop(self, node: ast.AST, test: str, scope: tuple[str, ...], flow: tuple[_Branch, ...]) -> None:
         stops = [name for name in _names_given_by(node) if name in _STOP_NAMES]
         holds_checks = bool(scope) and (scope[-1].startswith("test") or scope[-1] in self.helpers)
-        if holds_checks and isinstance(node, _STOP_STATEMENTS):
+        if holds_checks and isinstance(node, ast.Return | ast.Yield | ast.YieldFrom | ast.Break | ast.Continue):
             stops.append(type(node).__name__.lower())
         if stops:
             self._note_flow(scope, flow)

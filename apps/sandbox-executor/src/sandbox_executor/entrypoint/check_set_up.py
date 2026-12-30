@@ -55,8 +55,8 @@ def _outside_calls(node: ast.AST) -> Iterator[ast.AST]:
             yield from _outside_calls(child)
 
 
-def names_outside_calls(node: ast.AST) -> Iterator[ast.Name]:
-    yield from (part for part in _outside_calls(node) if isinstance(part, ast.Name))
+def names_outside_calls(node: ast.AST) -> Iterator[ast.Name | ast.Attribute]:
+    yield from (part for part in _outside_calls(node) if isinstance(part, ast.Name | ast.Attribute))
 
 
 def is_check(node: ast.AST) -> bool:

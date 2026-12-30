@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import ast
 from dataclasses import replace
 from typing import Any
 
 import pytest
 from sandbox_executor.calibration_predicted import select_metrics_row, select_plans_row
+from sandbox_executor.entrypoint.weakened_test_rules import CONSTANT_RULE
+from sandbox_executor.entrypoint.widened_test_guard import weakenings
 from sandbox_executor.out_of_touch_set_evidence import (
     CONTRADICTING_TEST_REASON,
     CORRECTION_RECORDED_BY,
@@ -25,6 +28,8 @@ from sandbox_executor.plan_metric_fields import PLAN_METRIC_FIELDS, with_plan_me
 from sandbox_executor.review_report import FindingDisposition
 from sandbox_executor.review_report_dispositions import deserialize_finding_dispositions
 from sandbox_executor.touch_set import TouchSet
+
+from tests.test_widened_test_guard import Repair, _repaired
 
 TEST_FILE_REQUEST = OutOfTouchSetRequest(("tests/test_a.py",), ("R1-F1",), (("tests/test_a.py", "R1-F1"),), ())
 GUIDE_REQUEST = OutOfTouchSetRequest(("docs/guide.md",), ("R1-F1",), (("docs/guide.md", "R1-F1"),), ())
@@ -598,3 +603,94 @@ def test_exclusion_refusal_passes_a_scope_entry_that_only_contains_a_reserved_fi
 )
 def test_a_test_file_is_a_named_python_file_under_a_tests_directory(path: str, expected: bool) -> None:
     assert is_test_file_path(path) is expected
+
+
+ATTRIBUTES = """\
+from types import SimpleNamespace
+
+from src.store import Store, settings, title_of
+
+
+def _check_title(found, expected):
+    assert found == expected
+
+
+def test_local_object(stored):
+    case = SimpleNamespace()
+    case.given = {"name": "a"}
+    case.wanted = "of a local object"
+    assert title_of(case.given) == case.wanted
+    row = SimpleNamespace()
+    row.title = "handed on"
+    assert title_of(row) == row.title
+    store = Store()
+    store.limit = 3
+    store.add(1)
+    assert len(store.rows) == store.limit
+    stored.size = 5
+    assert title_of({}) == stored.size
+    settings.depth = 7
+    assert title_of({}) == settings.depth
+
+
+class TestAttributes:
+    def setup_method(self):
+        self.prepared = "set in set-up"
+        self.row = {"name": "b"}
+        self.found = title_of({"name": "c"})
+
+    def _check_shared(self, found):
+        assert found == self.shared
+
+    def test_own_values(self):
+        self.expected = "set in the test"
+        self.given = {"name": "d"}
+        assert title_of(self.given) == self.expected
+        assert title_of(self.row) == self.prepared
+        assert self.found == title_of({})
+
+    def test_items(self):
+        self.listed = {"title": "in a row"}
+        self.listed["size"] = "put in later"
+        self.parts = []
+        self.parts.append("appended")
+        assert title_of({}) == self.listed
+        assert title_of({}) == self.parts
+
+    def test_helpers(self):
+        self.shared = "read by a method"
+        self._check_shared(title_of({}))
+        self.passed = "given to a helper"
+        _check_title(title_of({}), self.passed)
+
+    def test_input(self):
+        self.name = "also an input"
+        assert title_of({"name": self.name}) == self.name
+"""
+EXPECTED_ON_AN_ATTRIBUTE = [
+    *("of a local object", "set in set-up", "set in the test", "in a row", "put in later", "appended"),
+    *("read by a method", "given to a helper"),
+]
+INPUT_ON_AN_ATTRIBUTE: dict[str, Repair] = {
+    "row-of-a-local-object": ('{"name": "a"}', '{"title": "a"}'),
+    "row-of-the-set-up": ('{"name": "b"}', '{"title": "b"}'),
+    "argument-behind-a-result": ('{"name": "c"}', '{"title": "c"}'),
+    "row-of-the-test": ('{"name": "d"}', '{"title": "d"}'),
+    "value-that-is-also-an-input": ("also an input", "title"),
+    "attribute-of-an-object-that-is-handed-on": ("handed on", "title"),
+    "attribute-of-an-object-with-a-called-method": ("store.limit = 3", "store.limit = 4"),
+    "attribute-of-a-fixture": ("stored.size = 5", "stored.size = 6"),
+    "attribute-of-an-imported-object": ("settings.depth = 7", "settings.depth = 8"),
+}
+
+
+@pytest.mark.parametrize("expected", EXPECTED_ON_AN_ATTRIBUTE)
+def test_a_changed_expected_value_on_an_attribute_is_refused(expected: str) -> None:
+    found = weakenings(ast.parse(ATTRIBUTES), ast.parse(_repaired((expected, "other"), ATTRIBUTES)))
+
+    assert {weakening.rule for weakening in found} == {CONSTANT_RULE}
+
+
+@pytest.mark.parametrize("repair", INPUT_ON_AN_ATTRIBUTE.values(), ids=INPUT_ON_AN_ATTRIBUTE)
+def test_changed_input_on_an_attribute_breaks_no_rule(repair: Repair) -> None:
+    assert weakenings(ast.parse(ATTRIBUTES), ast.parse(_repaired(repair, ATTRIBUTES))) == []

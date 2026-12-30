@@ -10,11 +10,13 @@ from typing import NamedTuple
 
 from sandbox_executor.entrypoint.check_set_up import (
     BLOCK_CHECKS,
+    Path,
     SetUp,
     WithoutArguments,
     fixture_cases,
     is_check,
     is_fixture,
+    is_test_definition,
     last_name,
     module_set_up,
     names_in,
@@ -80,6 +82,7 @@ class Read(NamedTuple):
     scope: tuple[str, ...]
     name: str
     mode: Mode
+    path: Path = ()
 
 
 @dataclass
@@ -122,7 +125,7 @@ class _Sized(ast.NodeTransformer):
         return ast.Constant(...)
 
 
-# why: a repair may change the rows a loop goes over, but not how many there are, so only what sets the size is kept.
+# why: a local or a fixture may get other input rows, but not another number of rows, so what sets the size is kept.
 def sized(nodes: Iterable[ast.AST], functions: frozenset[str]) -> list[ast.AST]:
     elided = _Sized(functions)
     return [elided.visit(copy.deepcopy(node)) for node in nodes]
@@ -134,19 +137,6 @@ class _Branch(NamedTuple):
     reads: list[ast.AST]
 
 
-def is_test_definition(node: ast.AST) -> bool:
-    if isinstance(node, FUNCTIONS):
-        return node.name.startswith("test")
-    if not isinstance(node, ast.ClassDef):
-        return False
-    methods = [child for child in node.body if isinstance(child, FUNCTIONS)]
-    return node.name.startswith("Test") or any(is_test_definition(method) for method in methods)
-
-
-def _text(part: ast.AST) -> str:
-    return type(part).__name__ if isinstance(part, ast.boolop) else ast.unparse(part)
-
-
 def _callee(node: ast.AST) -> str:
     called = node.func if isinstance(node, ast.Call) else node
     return ast.unparse(called)
@@ -154,7 +144,7 @@ def _callee(node: ast.AST) -> str:
 
 def _deciding_parts(node: ast.AST) -> list[ast.AST]:
     if isinstance(node, ast.BoolOp):
-        return [node.op, *node.values[:-1]]
+        return [ast.Constant(type(node.op).__name__), *node.values[:-1]]
     if isinstance(node, _COMPREHENSIONS):
         return [part for each in node.generators for part in (each.target, each.iter, *each.ifs)]
     parts = [getattr(node, name) for name in _DECIDING_FIELDS.get(type(node), ())]
@@ -175,7 +165,7 @@ def _heading(node: ast.AST) -> str:
         # why: a check inside a generator runs only when something goes over it, so what does that is kept too.
         is_consumer = any(isinstance(child, ast.GeneratorExp) for child in ast.iter_child_nodes(node))
         return (_callee(node) if isinstance(node, ast.Call) else type(node).__name__) if is_consumer else ""
-    return " ".join([type(node).__name__, *(_text(part) for part in _deciding_parts(node))])
+    return " ".join([type(node).__name__, *map(ast.unparse, _deciding_parts(node))])
 
 
 def _signature(node: Definition) -> str:
@@ -221,10 +211,13 @@ def changed_in_place(node: ast.AST) -> ast.AST | None:
 
 
 def _compared_parts(node: ast.AST, places: Places) -> Sequence[ast.AST]:
-    if not isinstance(node, ast.Call):
-        return [node] if is_check(node) else []
     if is_check(node):
-        return node.args
+        listed = [
+            part.elt for part in ast.walk(node) if isinstance(part, ast.ListComp | ast.SetComp | ast.GeneratorExp)
+        ]
+        return [*(node.args if isinstance(node, ast.Call) else [node]), *listed]
+    if not isinstance(node, ast.Call):
+        return []
     given = [*enumerate(node.args), *((keyword.arg, keyword.value) for keyword in node.keywords)]
     return [value for place, value in given if place in places.get(last_name(node.func), ())]
 
@@ -292,6 +285,11 @@ class _FactReader:
                 self.facts.freeze(Weakening(test, CASE_RULE, f"@{ast.unparse(decorator)}"))
                 self._note(Mode.CASES, scope, [decorator])
         if is_test_definition(node):
+            defaults = (
+                [*node.args.defaults, *filter(None, node.args.kw_defaults)] if isinstance(node, FUNCTIONS) else []
+            )
+            # why: pytest does not ask a fixture for a parameter that has a default.
+            self.facts.capped[Weakening(test, CASE_RULE, "parameter with a default")] += len(defaults)
             structure = " ".join([_signature(node), *(branch.text for branch in flow)])
             self.facts.kept[Weakening(test, STRUCTURE_RULE, structure)] += 1
         for decorator in node.decorator_list:

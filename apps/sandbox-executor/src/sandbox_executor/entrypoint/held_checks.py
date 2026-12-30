@@ -2,25 +2,56 @@ from __future__ import annotations
 
 import ast
 import copy
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from itertools import product
 
 from sandbox_executor.entrypoint.check_set_up import (
     BLOCK_CHECKS,
+    CHECK_NAME,
     Function,
     arguments_of,
     bound_by,
-    check_aliases,
     is_check,
     is_fixture,
+    is_test_definition,
     last_name,
     listed_cases,
+    names_in,
     names_listed_in,
 )
-from sandbox_executor.entrypoint.weakened_test_rules import DEFINITIONS, FUNCTIONS, is_test_definition
+from sandbox_executor.entrypoint.weakened_test_rules import (
+    DEFINITIONS,
+    FUNCTIONS,
+    Places,
+    only_compared,
+)
+
+_PATCH_CALLS = frozenset({"setattr", "patch", "object"})
 
 _Key = tuple[ast.AST, str]
 _Named = tuple[str, ast.AST]
+
+
+def check_aliases(tree: ast.Module) -> dict[str, str]:
+    bound = [pair for node in ast.walk(tree) if isinstance(node, ast.alias | ast.Assign) for pair in bound_by(node)]
+    named = {name: last_name(value) or str(getattr(value, "name", "")) for name, value in bound if value}
+    return {name: called for name, called in named.items() if name != called and CHECK_NAME.match(called)}
+
+
+def fixture_name(function: Function) -> str:
+    for mark in filter(is_fixture, function.decorator_list):
+        named = [each.value for each in getattr(mark, "keywords", []) if each.arg == "name"]
+        return str(named[0].value) if named and isinstance(named[0], ast.Constant) else function.name
+    return ""
+
+
+# why: a branch asks a row only whether there is one, so a repair may add a key to a row that no loop goes over.
+def asked_of(asker: Function, name: str, value: ast.AST) -> ast.AST:
+    loops = [node.iter for node in ast.walk(asker) if isinstance(node, ast.For | ast.AsyncFor | ast.comprehension)]
+    if isinstance(value, ast.Dict) and is_test_definition(asker) and name not in names_in(loops):
+        return ast.Dict(value.keys[:1], value.values[:1])
+    return value
 
 
 def _parameters_of(function: Function) -> list[str]:
@@ -29,7 +60,7 @@ def _parameters_of(function: Function) -> list[str]:
     return names[1:] if names[:1] in (["self"], ["cls"]) else names
 
 
-def _defaults_of(function: Function | ast.Lambda) -> list[_Named]:
+def defaults_of(function: Function | ast.Lambda) -> list[_Named]:
     given = function.args
     placed = zip(reversed([*given.posonlyargs, *given.args]), reversed(given.defaults), strict=False)
     keyed = zip(given.kwonlyargs, given.kw_defaults, strict=True)
@@ -85,6 +116,41 @@ def checking_helpers(tree: ast.Module) -> frozenset[str]:
     return frozenset(helpers)
 
 
+def compared_places(tree: ast.Module, helpers: frozenset[str]) -> Places:
+    functions = [node for node in ast.walk(tree) if isinstance(node, FUNCTIONS) and node.name in helpers]
+    places: Places = {name: set() for name in helpers}
+    before: Places = {}
+    while places != before:
+        before = {name: set(found) for name, found in places.items()}
+        for function in functions:
+            names = [part.arg for part in (*function.args.posonlyargs, *function.args.args)]
+            given = names[1:] if names[:1] in (["self"], ["cls"]) else names
+            compared = only_compared(function, places)
+            places[function.name] |= compared | {place for place, name in enumerate(given) if name in compared}
+    return places
+
+
+def _bound_names(node: ast.AST) -> set[str]:
+    if isinstance(node, DEFINITIONS):
+        return {node.name}
+    if isinstance(node, ast.alias):
+        return {(node.asname or node.name).split(".")[0]}
+    if isinstance(node, ast.Call) and last_name(node.func) in _PATCH_CALLS:
+        return {str(part.value).rpartition(".")[2] for part in node.args if isinstance(part, ast.Constant)}
+    stored = isinstance(node, ast.Name | ast.Attribute) and not isinstance(node.ctx, ast.Load)
+    return {last_name(node)} if stored else set()
+
+
+def helper_bindings(tree: ast.Module, helpers: frozenset[str]) -> Counter[str]:
+    counts: Counter[str] = Counter()
+    for parent in ast.walk(tree):
+        in_class = isinstance(parent, ast.ClassDef) and not is_test_definition(parent)
+        for child in ast.iter_child_nodes(parent):
+            prefix = f"{parent.name}." if in_class and isinstance(child, FUNCTIONS) else ""
+            counts.update(f"{prefix}{name}" for name in _bound_names(child) & helpers)
+    return counts
+
+
 class _Bindings:
     def __init__(self, tree: ast.Module) -> None:
         self.tree = tree
@@ -102,7 +168,7 @@ class _Bindings:
                 self._bind(scopes, name, None if isinstance(node, ast.withitem) else value)
             if isinstance(node, ast.Call):
                 self._bind_call(node)
-            for name, value in _defaults_of(node) if isinstance(node, ast.Lambda) else ():
+            for name, value in defaults_of(node) if isinstance(node, ast.Lambda) else ():
                 self._bind(scopes, name, value)
         for function in self.functions:
             self._bind_function(function)
@@ -114,7 +180,7 @@ class _Bindings:
             self._place(child, inner)
         # why: a decorator and a default run outside the function, where a name may mean something else.
         early = node.decorator_list if isinstance(node, DEFINITIONS) else []
-        defaults = [value for _, value in _defaults_of(node)] if isinstance(node, FUNCTIONS) else []
+        defaults = [value for _, value in defaults_of(node)] if isinstance(node, FUNCTIONS) else []
         for part in (*early, *defaults):
             self._place(part, scopes)
 
@@ -131,7 +197,7 @@ class _Bindings:
     def _bind_function(self, function: Function) -> None:
         inner = (function, *self.scopes[function])
         self._bind_results(function)
-        for name, value in _defaults_of(function):
+        for name, value in defaults_of(function):
             self._bind(inner, name, value)
         if is_test_definition(function) or any(map(is_fixture, function.decorator_list)):
             for part in ast.iter_child_nodes(function.args):

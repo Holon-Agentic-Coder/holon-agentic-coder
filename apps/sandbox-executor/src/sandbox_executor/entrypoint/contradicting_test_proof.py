@@ -12,13 +12,20 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     base_check_of,
     file_of_test_node,
 )
+from sandbox_executor.entrypoint.weakened_test_rules import Weakening
+from sandbox_executor.entrypoint.widened_test_guard import weakenings
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import run_git
 from sandbox_executor.out_of_touch_set_evidence import (
+    UncheckableTestError,
     collect_requests,
     is_test_file_path,
     is_unchanged_since,
+    parsed_test,
     remove_contradicting_test_proof,
+    repaired_source,
+    source_on_main,
+    widened_test_files,
     write_contradicting_test_proof,
 )
 from sandbox_executor.review_report_dispositions import FindingDisposition
@@ -29,6 +36,9 @@ logger = logging.getLogger(__name__)
 MAX_PROVEN_FILES = 5
 _TESTS_FAILED = 1
 _RUN_INTERRUPTED = 2
+_VIOLATION = "weakened_test_violation"
+_MAX_NAMED_WEAKENINGS = 5
+_MAX_DETAIL_CHARS = 160
 
 
 def _named_files(
@@ -97,3 +107,36 @@ def record_contradicting_tests(
             _prove(repo_dir, iteration, candidates)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("Resolver: contradicting tests could not be measured (%s).", type(exc).__name__)
+
+
+def _named(weakening: Weakening) -> str:
+    first_line = weakening.detail.partition("\n")[0][:_MAX_DETAIL_CHARS]
+    return f"{weakening.test}: {weakening.rule}" + (f" ({first_line})" if first_line else "")
+
+
+def _refusal_of_file(repo_dir: str, merge_base: str, path: str) -> str | None:
+    try:
+        on_main = source_on_main(repo_dir, merge_base, path)
+        if on_main is None:
+            return None
+        found = weakenings(parsed_test(on_main), parsed_test(repaired_source(repo_dir, path)))
+    except UncheckableTestError as exc:
+        return f"{path}: {exc}"
+    if not found:
+        return None
+    more = len(found) - _MAX_NAMED_WEAKENINGS
+    named = "; ".join(_named(weakening) for weakening in found[:_MAX_NAMED_WEAKENINGS])
+    return f"{path}: {named}" + (f"; and {more} more" if more > 0 else "")
+
+
+def weakened_test_refusal(repo_dir: str, head_branch: str, commit: str) -> str | None:
+    guarded = widened_test_files(repo_dir, head_branch, commit)
+    if not guarded:
+        return None
+    merge_base = _merge_base(repo_dir, env_value("HOLON_TARGET_BRANCH") or "main")
+    if merge_base is None:
+        return f"{_VIOLATION}: no merge base with main to compare {', '.join(guarded)} with"
+    refusals = [refusal for path in guarded if (refusal := _refusal_of_file(repo_dir, merge_base, path))]
+    if not refusals:
+        return None
+    return f"{_VIOLATION}: resolver weakened {len(refusals)} test file(s) compared with main: {' | '.join(refusals)}"

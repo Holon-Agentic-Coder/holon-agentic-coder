@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any, NotRequired, Required, TypedDict, Unpack
 
 from sandbox_executor.calibration_format import repository_prettier_failure
+from sandbox_executor.entrypoint.contradicting_test_proof import weakened_test_refusal
 from sandbox_executor.entrypoint.review_loop_commit_partial import isolate_partial_file_edits
 from sandbox_executor.entrypoint.review_loop_commit_status import (
     RunCmd,
@@ -17,7 +18,6 @@ from sandbox_executor.entrypoint.review_loop_commit_status import (
     worktree_changed_paths_or_error,
 )
 from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition, _parse_touch_set
-from sandbox_executor.entrypoint.widened_test_guard import weakened_test_refusal
 from sandbox_executor.execution_notes_format import (
     format_own_execution_notes,
     is_own_execution_notes,

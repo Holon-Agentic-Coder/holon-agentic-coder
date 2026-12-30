@@ -20,7 +20,13 @@ from sandbox_executor.entrypoint.review_loop_resolver import (
     _ResolverRunOutcome,
     _run_resolver_agent,
 )
-from sandbox_executor.entrypoint.weakened_test_rules import CHECK_RULE, CONSTANT_RULE, STOP_RULE, STRUCTURE_RULE
+from sandbox_executor.entrypoint.weakened_test_rules import (
+    CASE_RULE,
+    CHECK_RULE,
+    CONSTANT_RULE,
+    STOP_RULE,
+    STRUCTURE_RULE,
+)
 from sandbox_executor.entrypoint.widened_test_guard import weakenings
 from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_PROOF_FILE
 from sandbox_executor.review_report import FindingDisposition
@@ -762,3 +768,131 @@ def test_a_check_that_a_comprehension_no_longer_runs_is_refused(repair: Repair, 
 )
 def test_a_set_up_repair_next_to_a_comprehension_breaks_no_rule(repair: Repair) -> None:
     assert weakenings(ast.parse(REPEATED), ast.parse(_repaired(repair, REPEATED))) == []
+
+
+HANDED_OUT = """\
+import pytest
+
+from src.store import Store, title_of
+
+TABLE = [({"name": "a"}, "a")]
+
+
+@pytest.fixture
+def rows():
+    listed = [{"name": "a"}, {"name": "b"}]
+    yield listed
+
+
+@pytest.fixture(name="old")
+def _is_old():
+    return False
+
+
+@pytest.fixture(params=[1, 2])
+def size(request):
+    return request.param
+
+
+@pytest.fixture
+def row():
+    return {"name": "a"}
+
+
+def test_module_table():
+    for given, wanted in TABLE:
+        assert title_of(given) == wanted
+
+
+def test_tables(old):
+    cases = [({"name": "a"}, "first"), ({"name": "b"}, "second")]
+    cases.append(({"name": "c"}, "third"))
+    for given, wanted in cases:
+        found = title_of(given)
+        assert found == wanted
+    by_title = {"fourth": {"name": "d"}}
+    for title, given in by_title.items():
+        assert title_of(given) == title
+    listed = ["fifth"]
+    for name in listed:
+        assert name in title_of({})
+    wants, more = ["sixth"], 1
+    for place, (given, want) in enumerate(zip([{"name": "f"}], wants)):
+        assert title_of(given, place) == want
+    pairs = [({"name": "g"}, "seventh")]
+    assert all(title_of(given) == each for given, each in pairs)
+    first, wanted_first = {"name": "h"}, "eighth"
+    assert title_of(first) == wanted_first
+
+
+def test_input_rows():
+    store = Store()
+    saved = [{"name": "i"}]
+    store.save(saved)
+    for each in saved:
+        assert each["name"]
+
+
+def test_handed_out(rows, old, size, row):
+    if old or size > 2:
+        pytest.skip("old rows")
+    if row is None:
+        return
+    for each in rows:
+        assert title_of(each)
+
+
+class TestOwnRows:
+    @pytest.fixture
+    def rows(self, rows):
+        return [*rows, {"name": "c"}]
+
+    def test_own_rows(self, rows):
+        assert all(title_of(each) for each in rows)
+"""
+_LISTED_ROWS = '[{"name": "a"}, {"name": "b"}]'
+REFUSED_IN_ROWS: dict[str, tuple[Repair, str]] = {
+    **{
+        f"{title}-expected-in-a-row": ((f'"{title}"', '"title"'), CONSTANT_RULE)
+        for title in ("first", "third", "fourth", "fifth", "sixth", "seventh", "eighth")
+    },
+    "fixture-list-emptied": ((_LISTED_ROWS, "[]"), CONSTANT_RULE),
+    "fixture-list-cleared": (("    yield listed", "    listed.clear()\n    yield listed"), CONSTANT_RULE),
+    "fixture-of-a-class-emptied": (('[*rows, {"name": "c"}]', "[]"), CONSTANT_RULE),
+    "fixture-flag-flipped": (("return False", "return True"), CONSTANT_RULE),
+    "fixture-case-of-a-condition-changed": (("params=[1, 2]", "params=[3, 4]"), CONSTANT_RULE),
+    "fixture-row-removed": (('return {"name": "a"}', "return None"), CONSTANT_RULE),
+    "fixture-hidden-by-a-later-one": (
+        ("class TestOwnRows:\n", "@pytest.fixture\ndef old():\n    return True\n\n\nclass TestOwnRows:\n"),
+        CONSTANT_RULE,
+    ),
+    "fixture-hidden-by-a-default": (("(rows, old, size, row)", "(old, size, row, rows=())"), CASE_RULE),
+    "fixture-hidden-by-a-keyword-default": (("(rows, old, size, row)", "(old, size, row, *, rows=())"), CASE_RULE),
+}
+ACCEPTED_IN_ROWS: dict[str, Repair] = {
+    "input-in-a-table": ('({"name": "a"}, "first")', '({"title": "a"}, "first")'),
+    "input-in-an-added-row": ('({"name": "c"}, "third")', '({"title": "c"}, "third")'),
+    "input-in-a-dictionary": ('"fourth": {"name": "d"}', '"fourth": {"title": "d"}'),
+    "input-in-a-comprehension": ('({"name": "g"}, "seventh")', '({"title": "g"}, "seventh")'),
+    "input-next-to-an-expected-value": ('{"name": "h"}', '{"title": "h"}'),
+    "rows-that-the-code-under-test-receives": ('[{"name": "i"}]', '[{"name": "j"}]'),
+    "fixture-row-data": (_LISTED_ROWS, '[{"title": "a"}, {"title": "b"}]'),
+    "fixture-row-with-another-key": ('return {"name": "a"}', 'return {"name": "a", "title": "a"}'),
+    "fixture-with-a-tear-down": ("    yield listed\n", "    yield listed\n    listed.clear\n"),
+    "input-of-a-module-table-built-again": (
+        "in TABLE:\n",
+        "in TABLE:\n        given = {'title': given['name']}\n",
+    ),
+}
+
+
+@pytest.mark.parametrize(("repair", "rule"), REFUSED_IN_ROWS.values(), ids=REFUSED_IN_ROWS)
+def test_a_weaker_row_or_fixture_breaks_its_rule(repair: Repair, rule: str) -> None:
+    found = weakenings(ast.parse(HANDED_OUT), ast.parse(_repaired(repair, HANDED_OUT)))
+
+    assert rule in {weakening.rule for weakening in found}
+
+
+@pytest.mark.parametrize("repair", ACCEPTED_IN_ROWS.values(), ids=ACCEPTED_IN_ROWS)
+def test_a_set_up_repair_of_a_row_or_fixture_breaks_no_rule(repair: Repair) -> None:
+    assert weakenings(ast.parse(HANDED_OUT), ast.parse(_repaired(repair, HANDED_OUT))) == []

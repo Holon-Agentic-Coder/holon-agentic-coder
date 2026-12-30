@@ -10,7 +10,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from typing import NamedTuple
 
 BLOCK_CHECKS = frozenset({"raises", "warns", "deprecated_call"})
-_CHECK_NAME = re.compile(rf"(?:{'|'.join(sorted(BLOCK_CHECKS))}|fail|_*assert.*)\Z")
+CHECK_NAME = re.compile(rf"(?:{'|'.join(sorted(BLOCK_CHECKS))}|fail|_*assert.*)\Z")
 _BUILTIN_CALLS = frozenset({*dir(builtins), "approx"})
 _BUILTIN_METHODS = frozenset(name for kind in (str, list, dict, set) for name in dir(kind)) | {"approx"}
 _LIBRARY_ROOTS = ("asyncio.", "re.", "pytest.approx")
@@ -26,7 +26,14 @@ _SOURCE_FIELDS: dict[type[ast.AST], str] = {
     ast.withitem: "context_expr",
 }
 
+EACH = "each"
+_VALUE = "value"
+_SAME_ITEMS = frozenset({"copy", "dict", "frozenset", "iter", "keys", "list", "reversed", "set", "sorted", "tuple"})
+_ONE_ITEM_METHODS = frozenset({"add", "append", "insert"})
+
 Function = ast.FunctionDef | ast.AsyncFunctionDef
+Path = tuple[int | str, ...]
+Cell = tuple[ast.AST, Path]
 
 
 def last_name(node: ast.AST) -> str:
@@ -55,7 +62,16 @@ def names_outside_calls(node: ast.AST) -> Iterator[ast.Name]:
 def is_check(node: ast.AST) -> bool:
     if isinstance(node, ast.Assert):
         return True
-    return isinstance(node, ast.Call) and _CHECK_NAME.match(last_name(node.func)) is not None
+    return isinstance(node, ast.Call) and CHECK_NAME.match(last_name(node.func)) is not None
+
+
+def is_test_definition(node: ast.AST) -> bool:
+    if isinstance(node, _FUNCTIONS):
+        return node.name.startswith("test")
+    if not isinstance(node, ast.ClassDef):
+        return False
+    methods = [child for child in node.body if isinstance(child, _FUNCTIONS)]
+    return node.name.startswith("Test") or any(is_test_definition(method) for method in methods)
 
 
 def is_fixture(decorator: ast.expr) -> bool:
@@ -179,6 +195,71 @@ def bound_by(node: ast.AST) -> Iterator[tuple[str, ast.AST | None]]:
         yield from ((f".{name}", value) for child in node.body for name, value in bound_by(child))
 
 
+def _parts_of_call(node: ast.Call, path: Path) -> list[Cell] | None:
+    called, inner = last_name(node.func), path[1:]
+    if called in ("enumerate", "zip"):
+        placed = enumerate(node.args, start=int(called == "enumerate"))
+        return [(given, (EACH, *inner[1:])) for place, given in placed if inner[:1] in ((), (place,))]
+    source = node.func.value if isinstance(node.func, ast.Attribute) else next(iter(node.args), None)
+    if source and called == "items":
+        kinds = enumerate((EACH, _VALUE))
+        return [(source, (kind, *inner[1:])) for place, kind in kinds if inner[:1] in ((), (place,))]
+    if source and called == "values":
+        return [(source, (_VALUE, *inner))]
+    return [(source, path)] if source and called in _SAME_ITEMS else None
+
+
+def _parts_at(node: ast.AST, path: Path) -> list[Cell] | None:
+    step, inner = path[0], path[1:]
+    if isinstance(node, ast.List | ast.Tuple | ast.Set):
+        parts = [part for place, part in enumerate(node.elts) if step in (EACH, place)]
+        return [(part.value, path) if isinstance(part, ast.Starred) else (part, inner) for part in parts]
+    if isinstance(node, ast.Dict):
+        pairs = zip(node.keys, node.values, strict=True)
+        return [(key if step == EACH else value, inner) if key else (value, path) for key, value in pairs]
+    if isinstance(node, ast.DictComp):
+        return [(node.key if step == EACH else node.value, inner)]
+    if isinstance(node, ast.BinOp):
+        return [(node.left, path), (node.right, path)]
+    return _parts_of_call(node, path) if isinstance(node, ast.Call) else None
+
+
+# why: a path tells which part of each row a check reads, so the inputs in the same row stay free.
+def cells(node: ast.AST, path: Path) -> Iterator[Cell]:
+    is_listed = isinstance(node, ast.ListComp | ast.SetComp | ast.GeneratorExp)
+    parts = [(node.elt, path[1:])] if is_listed else _parts_at(node, path) if path else None
+    yield from [(node, path)] if parts is None else (cell for part in parts for cell in cells(*part))
+
+
+def _paths_to(name: str, target: ast.AST) -> Iterator[Path]:
+    if last_name(target) == name:
+        yield ()
+    for place, part in enumerate(target.elts) if isinstance(target, ast.List | ast.Tuple) else ():
+        yield from ((place, *path) for path in _paths_to(name, part))
+
+
+def cells_bound_by(node: ast.AST, name: str, path: Path) -> Iterator[Cell]:
+    is_loop = _SOURCE_FIELDS.get(type(node)) == "iter"
+    value = getattr(node, "iter" if is_loop else "value", None)
+    if isinstance(node, ast.AugAssign):
+        value = ast.BinOp(ast.Constant(...), node.op, node.value)
+    targets = getattr(node, "targets", [node.target] if hasattr(node, "target") else [])
+    start = (EACH,) if is_loop else ()
+    if value:
+        found = (place for target in targets for place in _paths_to(name, target))
+        yield from (cell for place in found for cell in cells(value, (*start, *place, *path)))
+
+
+def cells_put_in_place(node: ast.AST, path: Path) -> Iterator[Cell]:
+    call = getattr(node, "value", None)
+    if isinstance(node, ast.Expr) and isinstance(call, ast.Call):
+        is_one = last_name(call.func) in _ONE_ITEM_METHODS
+        for given in call.args[-1:] if is_one else arguments_of(call):
+            yield from cells(given, path[1:] if is_one else path)
+    elif call:
+        yield from cells(call, path[1:])
+
+
 def names_listed_in(node: ast.AST) -> list[str]:
     listed = [str(part.value) for part in ast.walk(node) if isinstance(part, ast.Constant)]
     return " ".join(listed).replace(",", " ").split()
@@ -265,9 +346,3 @@ class _WithoutInputs(WithoutArguments):
 
 def without_inputs(check: ast.AST, setup: SetUp) -> ast.AST:
     return _WithoutInputs(setup).visit(copy.deepcopy(check)) if isinstance(check, ast.Assert) else check
-
-
-def check_aliases(tree: ast.Module) -> dict[str, str]:
-    bound = [pair for node in ast.walk(tree) if isinstance(node, ast.alias | ast.Assign) for pair in bound_by(node)]
-    named = {name: last_name(value) or str(getattr(value, "name", "")) for name, value in bound if value}
-    return {name: called for name, called in named.items() if name != called and _CHECK_NAME.match(called)}

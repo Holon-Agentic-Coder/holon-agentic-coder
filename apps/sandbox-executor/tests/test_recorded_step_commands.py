@@ -444,6 +444,14 @@ def test_a_value_after_a_colon_key_is_masked_when_it_reads_like_a_test_task(run:
     assert scoped_refusal(event) is None
 
 
+@pytest.mark.parametrize("first", ["bearer", "token:", "Authorization: Bearer", "--token"])
+@pytest.mark.parametrize("key", ["token:", "password:", "Authorization: Bearer", "auth="])
+def test_a_key_masked_as_a_value_still_masks_the_word_after_it(first: str, key: str) -> None:
+    value = _random_text("value after a masked key")
+    masked = shlex.join(["cli", first, REDACTION_MARKER, REDACTION_MARKER, "url"])
+    assert _commands(_codex_run(command=["cli", first, key, value, "url"])) == [[masked]]
+
+
 @pytest.mark.parametrize("words", [["export", "API_KEY="], ["http", "POST", "url", "password="], ["echo", "API_KEY="]])
 def test_a_value_after_an_empty_assignment_that_starts_no_program_is_masked(words: list[str]) -> None:
     value = _random_text("value after an empty assignment")

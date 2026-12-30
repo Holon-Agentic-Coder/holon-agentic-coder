@@ -275,13 +275,14 @@ def _masked_words(words: Sequence[str]) -> list[str]:
     ]
     recorded: list[str] = []
     for at, (word, swept) in enumerate(zip(texts, redact_command_args(texts), strict=True)):
-        is_value = _holds_value_of(before := " ".join(recorded[-2:]), word)
+        # why: a key masked as a value itself still names the next word, so the word before is also probed unmasked.
+        keys = [key for key in (" ".join(recorded[-2:]), *whole[at - 1 : at]) if _holds_value_of(key, word)]
         # why: up to the program, or without a colon, the word before (`X=auth:`, `apps/bearer`) may wait for no value.
-        if is_value and (at <= (program := program_index(words) or 0) or not _COLON_KEY.search(before)):
+        if keys and (at <= (program := program_index(words) or 0) or not any(map(_COLON_KEY.search, keys))):
             shapes = (shlex.join([*recorded, shape, *words[at + 1 :]]) for shape in (word, REDACTION_MARKER))
             shown, hidden = map(_agy_args.scoped_reading, shapes)
-            is_value = at != program and shown == hidden
-        recorded.append(REDACTION_MARKER if is_value or swept == REDACTION_MARKER else word)
+            keys = keys if at != program and shown == hidden else []
+        recorded.append(REDACTION_MARKER if keys or swept == REDACTION_MARKER else word)
     return recorded
 
 

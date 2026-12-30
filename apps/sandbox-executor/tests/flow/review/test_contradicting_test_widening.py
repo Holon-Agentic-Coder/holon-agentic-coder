@@ -592,6 +592,7 @@ _OVERWRITING = [
     *("waits = [5]", "waits = list((5,))", "waits = other = [5]", "waits, other = [5], 1", "waits: list = [5]"),
     *("waits[:] = [5]", "waits += [5]", "waits.append(5)", "waits.extend([5])", "waits.clear()", "del waits[:]"),
     *("waits = []", "for waits in [[5]]:\n        pass", "expected = [5]\n    waits = expected", "(waits := [5])"),
+    *("waits = waits or [5]", "waits = waits[:1]", "waits = [each for each in waits if each == 5]"),
 ]
 REFUSED_OVER_A_RESULT: dict[str, Repair] = {
     **{line: (_WAITS_CHECK, f"    {line}\n{_WAITS_CHECK}") for line in _OVERWRITING},
@@ -633,3 +634,152 @@ def test_a_changed_expected_value_inside_a_builtin_is_refused(expected: str) -> 
 @pytest.mark.parametrize("repair", ACCEPTED_NEXT_TO_A_RESULT.values(), ids=ACCEPTED_NEXT_TO_A_RESULT)
 def test_changed_set_up_next_to_a_recorded_result_breaks_no_rule(repair: Repair) -> None:
     assert weakenings(ast.parse(RECORDED), ast.parse(_repaired(repair, RECORDED))) == []
+
+
+RECEIVED = """\
+import json
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+
+from src.store import Store, load, make_store, open_store, run, save, title_of
+
+
+class FakeSleep:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, seconds):
+        self.calls.append(seconds)
+
+
+def _new_store():
+    return Store()
+
+
+class TestStore:
+    def setup_method(self):
+        self.store = Store()
+        self.seen = []
+
+    def test_filled(self):
+        self.store.add({"name": "attribute"})
+        assert len(self.store) == 1
+
+    def test_seen(self):
+        run(self.seen.append)
+        assert self.seen == [5]
+
+
+def test_calls():
+    sleep = FakeSleep()
+    run(sleep)
+    assert sleep.calls == [5]
+
+
+def test_objects(tmp_path):
+    with open_store(tmp_path) as opened:
+        opened.add({"name": "opened"})
+        assert len(opened) == 1
+    made = make_store()
+    made.add({"name": "made"})
+    assert len(made) == 1
+    local = _new_store()
+    local.add({"name": "local"})
+    assert len(local) == 1
+    loaded = Store.from_path(tmp_path)
+    loaded.add({"name": "loaded"})
+    assert len(loaded) == 1
+    typed: Store = Store()
+    typed.add({"name": "typed"})
+    assert len(typed) == 1
+
+
+def test_received(row):
+    save(row)
+    assert row == {"title": "a"}
+
+
+def test_local():
+    row = {"name": "a"}
+    save(row)
+    assert load() == row
+
+
+def test_fixture(given_row):
+    save(given_row)
+    assert load() == given_row
+
+
+def test_found(tmp_path):
+    found = load()
+    assert found.title == "a"
+    path = "path"
+    assert title_of(found) == Path(path)
+    counted = "counted"
+    assert title_of(found) == Counter(counted)
+    dumped = "dumped"
+    assert title_of(found) == json.dumps(dumped)
+    parsed = "parsed"
+    assert title_of(found) == json.loads(parsed)
+    missing = "missing"
+    assert not set(title_of(found)).difference(missing)
+    merged = "merged"
+    assert set(title_of(found)).union(merged) == {"a"}
+    common = "common"
+    assert set(title_of(found)).intersection(common)
+    times = "times"
+    assert title_of(found).count(times) == 1
+    position = "position"
+    assert title_of(found).index(position) == 1
+"""
+_SAVED_ROW = '    save(row)\n    assert row == {"title": "a"}\n'
+_CHANGED_AFTER_THE_CALL = [
+    *('row["title"] = "a"', 'row.update({"title": "a"})', 'row.setdefault("title", "a")', 'row.add("a")'),
+    *('row |= {"title": "a"}', 'row.pop("name")', 'row = {**row, "title": "a"}'),
+]
+_LOCAL_ROW = '    row = {"name": "a"}\n'
+REFUSED_AFTER_THE_CALL: dict[str, Repair] = {
+    **{line: (_SAVED_ROW, _SAVED_ROW.replace("\n", f"\n    {line}\n", 1)) for line in _CHANGED_AFTER_THE_CALL},
+    "recorder-of-setup-method": ("self.seen = []", "self.seen = [5]"),
+    "recorder-of-a-fake-class": ("self.calls = []", "self.calls = [5]"),
+    "recorder-filled-by-the-fake": ("self.calls.append(seconds)", "self.calls.append(5)"),
+    "recorder-set-from-outside": ("    run(sleep)\n", "    run(sleep)\n    sleep.calls = [5]\n"),
+    "object-of-plain-values": ("    found = load()\n", '    found = load()\n    found = SimpleNamespace(title="a")\n'),
+    "object-in-place-of-the-call": ("    found = load()\n", '    found = SimpleNamespace(title="a")\n'),
+    "local-row-after-the-call": (
+        "    save(row)\n    assert load() == row\n",
+        '    save(row)\n    row["title"] = "a"\n    assert load() == row\n',
+    ),
+}
+_WRAPPED = ["path", "counted", "dumped", "parsed", "missing", "merged", "common", "times", "position"]
+_FILLED = ["attribute", "opened", "made", "local", "loaded", "typed"]
+ACCEPTED_BEFORE_THE_CALL: dict[str, Repair] = {
+    **{f"renamed-key-{name}": (f'"name": "{name}"', f'"title": "{name}"') for name in _FILLED},
+    "item-of-a-local-row": (_LOCAL_ROW, f'{_LOCAL_ROW}    row["title"] = "a"\n'),
+    "update-of-a-local-row": (_LOCAL_ROW, f'{_LOCAL_ROW}    row.update({{"title": "a"}})\n'),
+    "renamed-key-of-a-local-row": (_LOCAL_ROW, '    row = {"title": "a"}\n'),
+    "local-row-in-place-of-a-fixture": (
+        "    save(given_row)\n",
+        '    given_row = {"title": "a"}\n    save(given_row)\n',
+    ),
+}
+
+
+@pytest.mark.parametrize("repair", REFUSED_AFTER_THE_CALL.values(), ids=REFUSED_AFTER_THE_CALL)
+def test_a_result_that_is_replaced_after_the_call_or_outside_the_test_is_refused(repair: Repair) -> None:
+    found = weakenings(ast.parse(RECEIVED), ast.parse(_repaired(repair, RECEIVED)))
+
+    assert {weakening.rule for weakening in found} == {CONSTANT_RULE}
+
+
+@pytest.mark.parametrize("expected", _WRAPPED)
+def test_a_changed_expected_value_inside_a_building_call_is_refused(expected: str) -> None:
+    found = weakenings(ast.parse(RECEIVED), ast.parse(_repaired((f'"{expected}"', '"other"'), RECEIVED)))
+
+    assert {weakening.rule for weakening in found} == {CONSTANT_RULE}
+
+
+@pytest.mark.parametrize("repair", ACCEPTED_BEFORE_THE_CALL.values(), ids=ACCEPTED_BEFORE_THE_CALL)
+def test_changed_set_up_before_the_call_breaks_no_rule(repair: Repair) -> None:
+    assert weakenings(ast.parse(RECEIVED), ast.parse(_repaired(repair, RECEIVED))) == []

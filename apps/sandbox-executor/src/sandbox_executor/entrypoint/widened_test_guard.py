@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ast
-from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 
 from sandbox_executor.entrypoint.check_set_up import (
@@ -12,16 +11,13 @@ from sandbox_executor.entrypoint.check_set_up import (
     SetUp,
     arguments_of,
     cells,
-    cells_bound_by,
     is_fixture,
     is_test_definition,
     last_name,
     names_in,
 )
-from sandbox_executor.entrypoint.held_checks import defaults_of
+from sandbox_executor.entrypoint.held_checks import Bindings, Key, defaults_of
 from sandbox_executor.entrypoint.weakened_test_rules import (
-    COLLECTION_NAMES,
-    CONSTANT_RULE,
     DEFINITIONS,
     FUNCTIONS,
     IMPORTS,
@@ -36,13 +32,27 @@ from sandbox_executor.entrypoint.weakened_test_rules import (
 _RETURNED = "return"
 _IN_PLACE = "[...]"
 _OWN_CLASS = ("self", "cls", "type(self)", "self.__class__")
-_MAX_PATH = 6
 _ONE_ITEM_METHODS = frozenset({"add", "append", "insert"})
 _COMPUTED = "a computed value"
+_MAX_NAMED_WEAKENINGS = 5
+_MAX_DETAIL_CHARS = 160
 _COMPUTING = (ast.Call, ast.Await, ast.Attribute, ast.Subscript, ast.Compare, ast.comprehension)
 
 Scope = tuple[str, ...]
 Value = tuple[str, Scope, set[tuple[str, Path]]]
+
+
+def sources_of(node: ast.AST, bindings: Bindings, seen: set[Key]) -> Iterator[ast.AST]:
+    node = node.value if isinstance(node, ast.Await) else node
+    read = node.func if isinstance(node, ast.Call) else node
+    keys = bindings.keys_read(read) if isinstance(read, ast.arg | ast.Name | ast.Attribute) else set()
+    values = [value for key in keys for value in (*bindings.values[key], bindings.opened.get(key))]
+    behind = [value for value in values if value and not isinstance(value, ast.alias)]
+    if not behind:
+        yield node
+    for value in behind if keys - seen else ():
+        seen |= keys
+        yield from sources_of(value, bindings, seen)
 
 
 def _scope_statements(body: Iterable[ast.AST]) -> Iterator[ast.stmt]:
@@ -100,6 +110,25 @@ def _names_set_in_a_function(statement: ast.stmt) -> set[str]:
 
 def _names_followed(nodes: Iterable[ast.AST]) -> set[tuple[str, Path]]:
     return {(name, ()) for name in names_in(nodes)}
+
+
+def _paths_to(name: str, target: ast.AST) -> Iterator[Path]:
+    if last_name(target) == name:
+        yield ()
+    for place, part in enumerate(target.elts) if isinstance(target, ast.List | ast.Tuple) else ():
+        yield from ((place, *path) for path in _paths_to(name, part))
+
+
+def cells_bound_by(node: ast.AST, name: str, path: Path) -> Iterator[Cell]:
+    is_loop = isinstance(node, ast.For | ast.AsyncFor | ast.comprehension)
+    value = getattr(node, "iter" if is_loop else "value", None)
+    if isinstance(node, ast.AugAssign):
+        value = ast.BinOp(ast.Constant(...), node.op, node.value)
+    targets = getattr(node, "targets", [node.target] if hasattr(node, "target") else [])
+    start = (EACH,) if is_loop else ()
+    if value:
+        found = (place for target in targets for place in _paths_to(name, target))
+        yield from (cell for place in found for cell in cells(value, (*start, *place, *path)))
 
 
 def _cells_set_by(statement: ast.stmt, name: str, path: Path) -> list[Cell]:
@@ -160,7 +189,7 @@ def asked_of(asker: Function, name: str, value: ast.AST) -> ast.AST:
     return value
 
 
-class _Scopes:
+class Scopes:
     def __init__(self, tree: ast.Module, functions: frozenset[str]) -> None:
         self.functions = functions
         self.definitions: dict[Scope, ast.AST] = {}
@@ -309,32 +338,11 @@ def _source_of(statement: ast.stmt) -> ast.AST:
     return getattr(statement, "value", None) or ast.Constant(type(statement).__name__)
 
 
-def _values_read(scopes: _Scopes, reads: set[Read]) -> set[Read]:
-    waiting = {read for read in reads if read.name not in COLLECTION_NAMES}
-    found: set[Read] = set()
-    while waiting:
-        for owner in set(scopes.owners(waiting.pop())) - found:
-            values = list(scopes.values(owner))
-            if values or owner.scope in scopes.function_scopes:
-                found.add(owner)
-            followed = {Read(scope, name, owner.mode, path) for _, scope, names in values for name, path in names}
-            waiting |= {
-                read
-                for read in followed
-                if not read.path or (len(read.path) <= _MAX_PATH and not scopes.is_input(read.scope, read.name))
-            }
-    return found
+def _named(weakening: Weakening) -> str:
+    first_line = weakening.detail.partition("\n")[0][:_MAX_DETAIL_CHARS]
+    return f"{weakening.test}: {weakening.rule}" + (f" ({first_line})" if first_line else "")
 
 
-def _value_facts(scopes: _Scopes, reads: Iterable[Read]) -> Counter[Weakening]:
-    named = ((".".join(read.scope) or "module", read.name, text) for read in reads for text, *_ in scopes.values(read))
-    return Counter(Weakening(scope, CONSTANT_RULE, f"{name}: {text}") for scope, name, text in named)
-
-
-def changed_values(
-    on_main: ast.Module, repaired: ast.Module, functions: frozenset[str], reads: set[Read]
-) -> Counter[Weakening]:
-    scopes = _Scopes(on_main, functions)
-    followed = _values_read(scopes, reads)
-    before, after = _value_facts(scopes, followed), _value_facts(_Scopes(repaired, functions), followed)
-    return (before - after) + (after - before)
+def described(found: Sequence[Weakening]) -> str:
+    more = len(found) - _MAX_NAMED_WEAKENINGS
+    return "; ".join(map(_named, found[:_MAX_NAMED_WEAKENINGS])) + (f"; and {more} more" if more > 0 else "")

@@ -27,7 +27,7 @@ from sandbox_executor.review_report_dispositions import (
     OUT_OF_TOUCH_SET_MARKER_RE,
     FindingDisposition,
 )
-from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, normalise_touch_path
+from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, normalise_touch_path, out_of_set_files
 
 CORRECTION_RECORDED_BY = "stage4-review-loop"
 REVIEW_WIDENING_STAGE = "review"
@@ -201,6 +201,14 @@ def collect_requests(dispositions: Iterable[FindingDisposition]) -> OutOfTouchSe
     if not finding_ids:
         return None
     return OutOfTouchSetRequest(tuple(reasons), tuple(finding_ids), tuple(reasons.items()), tuple(rejected))
+
+
+def refused_test_files(
+    touch_set: TouchSet, failed: Iterable[str], dispositions: Iterable[FindingDisposition], changed: Iterable[str]
+) -> list[str]:
+    request = collect_requests(dispositions)
+    refused = out_of_set_files(touch_set, [*failed, *(request.paths if request else ()), *changed])
+    return [path for path in dict.fromkeys(refused) if is_test_file_path(path)]
 
 
 def _expansion_path(item: Any) -> str | None:

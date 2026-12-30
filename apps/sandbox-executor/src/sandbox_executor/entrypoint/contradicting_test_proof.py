@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import ast
 import builtins
-import logging
-import subprocess
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
+from typing import NamedTuple
 
-from sandbox_executor.entrypoint.base_snapshot import RerunResult
 from sandbox_executor.entrypoint.check_set_up import (
+    BUILDING_CALLS,
+    CLASS_NAME,
+    PLAIN_CLASSES,
     Function,
     SetUp,
     arguments_of,
@@ -16,128 +17,33 @@ from sandbox_executor.entrypoint.check_set_up import (
     is_fixture,
     is_test_definition,
     last_name,
+    names_in,
     set_up_of,
 )
 from sandbox_executor.entrypoint.held_checks import (
+    Bindings,
     check_aliases,
     checking_helpers,
     compared_places,
     with_plain_checks,
 )
-from sandbox_executor.entrypoint.review_loop_commit_status import parse_porcelain_z_paths
-from sandbox_executor.entrypoint.test_failure_classify import (
-    BaseSnapshot,
-    _merge_base,
-    base_check_of,
-    file_of_test_node,
-)
 from sandbox_executor.entrypoint.weakened_test_rules import (
+    COLLECTION_NAMES,
     CONSTANT_RULE,
     DEFINITIONS,
     FUNCTIONS,
     STRUCTURE_RULE,
     Places,
+    Read,
     Weakening,
     changed_in_place,
     compared_parts,
     facts_of,
 )
-from sandbox_executor.entrypoint.widened_test_guard import changed_values, statements_by_name
-from sandbox_executor.env_resolve import env_value
-from sandbox_executor.git import run_git
-from sandbox_executor.out_of_touch_set_evidence import (
-    UncheckableTestError,
-    collect_requests,
-    is_test_file_path,
-    is_unchanged_since,
-    parsed_test,
-    remove_contradicting_test_proof,
-    repaired_source,
-    source_on_main,
-    widened_test_files,
-    write_contradicting_test_proof,
-)
-from sandbox_executor.review_report_dispositions import FindingDisposition
-from sandbox_executor.touch_set import TouchSet, out_of_set_files
+from sandbox_executor.entrypoint.widened_test_guard import Scopes, sources_of, statements_by_name
 
-logger = logging.getLogger(__name__)
-
-MAX_PROVEN_FILES = 5
-_TESTS_FAILED = 1
-_RUN_INTERRUPTED = 2
-_VIOLATION = "weakened_test_violation"
-_MAX_NAMED_WEAKENINGS = 5
-_MAX_DETAIL_CHARS = 160
+_MAX_PATH = 6
 _PATCH_CALLS = frozenset({"setattr", "patch", "object"})
-_FILLING_METHODS = frozenset({"add", "pop", "popitem", "setdefault", "update"})
-
-
-def _named_files(
-    repo_dir: str, touch_set: TouchSet, dispositions: Iterable[FindingDisposition], failed_tests: Iterable[str]
-) -> list[str]:
-    request = collect_requests(dispositions)
-    status = run_git(["status", "--porcelain", "-z", "--untracked-files=all"], cwd=repo_dir, check=False)
-    # why: a file that cannot be imported is reported by its path alone, without the id of a test.
-    named = [*(file_of_test_node(test) or test for test in failed_tests), *(request.paths if request else ())]
-    refused = out_of_set_files(touch_set, [*named, *parse_porcelain_z_paths(status.stdout or "")])
-    return [path for path in dict.fromkeys(refused) if is_test_file_path(path)]
-
-
-def _ran_a_test(run: RerunResult) -> bool:
-    records = run.records
-    return records is not None and records.readable and not records.ended_early and records.tests > records.skipped
-
-
-def _cannot_be_collected(run: RerunResult) -> bool:
-    records = run.records
-    if run.exit_code != _RUN_INTERRUPTED or records is None or not records.readable or not records.records:
-        return False
-    return all(record.outcome == "error" and record.phase == "collect" for record in records.records)
-
-
-def _passes_on_main_and_fails_at_head(repo_dir: str, target_branch: str, head_sha: str, path: str) -> bool:
-    on_main = BaseSnapshot(repo_dir, target_branch, records=True)((path,))
-    if base_check_of(on_main) != "passed" or not _ran_a_test(on_main):
-        return False
-    # why: the merge base of HEAD and its own commit is that commit, so this measures the committed branch head.
-    at_head = BaseSnapshot(repo_dir, head_sha, records=True)((path,))
-    if not at_head.ran:
-        return False
-    # why: the file passed on main, so an error in its import, set-up or teardown comes from the branch as well.
-    return _cannot_be_collected(at_head) or (at_head.exit_code == _TESTS_FAILED and _ran_a_test(at_head))
-
-
-def _prove(repo_dir: str, iteration: int, candidates: Sequence[str]) -> None:
-    target_branch = env_value("HOLON_TARGET_BRANCH") or "main"
-    merge_base = _merge_base(repo_dir, target_branch)
-    head = run_git(["rev-parse", "HEAD"], cwd=repo_dir, check=False)
-    head_sha = head.stdout.strip()
-    if merge_base is None or head.returncode != 0 or not head_sha:
-        return
-    unchanged = [path for path in candidates if is_unchanged_since(repo_dir, merge_base, path)][:MAX_PROVEN_FILES]
-    proven = [path for path in unchanged if _passes_on_main_and_fails_at_head(repo_dir, target_branch, head_sha, path)]
-    if proven:
-        logger.info("Resolver: %s pass(es) on main and fail(s) with the branch.", ", ".join(proven))
-        write_contradicting_test_proof(repo_dir, iteration, head_sha, proven)
-
-
-def record_contradicting_tests(
-    repo_dir: str,
-    iteration: int,
-    touch_set_paths: Sequence[str],
-    dispositions: Iterable[FindingDisposition],
-    failed_tests: Iterable[str],
-) -> None:
-    try:
-        # why: only the runs below may prove a file, so whatever the agent left at this path is dropped first.
-        remove_contradicting_test_proof(repo_dir)
-        touch_set = TouchSet.from_row(list(touch_set_paths))
-        if touch_set is None or not touch_set.entries:
-            return
-        if candidates := _named_files(repo_dir, touch_set, dispositions, failed_tests):
-            _prove(repo_dir, iteration, candidates)
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.warning("Resolver: contradicting tests could not be measured (%s).", type(exc).__name__)
 
 
 def _bound_names(node: ast.AST) -> set[str]:
@@ -225,107 +131,215 @@ def _values_set_by(node: ast.AST) -> Iterator[tuple[ast.AST, ast.AST]]:
             yield changed_in_place(part) or part, value
 
 
-def _is_set_up_change(node: ast.AST, target: ast.AST, received: set[str], setup: SetUp) -> bool:
-    if isinstance(node, ast.Call):
-        is_filling = last_name(node.func) in _FILLING_METHODS
-    else:
-        targets = getattr(node, "targets", [getattr(node, "target", None)])
-        is_filling = any(isinstance(each, ast.Subscript) and not isinstance(each.slice, ast.Slice) for each in targets)
-    is_object = isinstance(node, ast.Call) and setup.is_object(target)
-    return is_object or (is_filling and ast.unparse(target) in received)
+def _is_object(node: ast.AST, bindings: Bindings) -> bool:
+    made = list(sources_of(node, bindings, set()))
+    calls = [part for part in made if isinstance(part, ast.Call)]
+    plain = [call for call in calls if last_name(call.func) in PLAIN_CLASSES | BUILDING_CALLS]
+    is_library = any(isinstance(call.func, ast.Attribute) and not SetUp().runs_code(call) for call in calls)
+    return len(calls) == len(made) > 0 and not plain and not is_library
 
 
-def _written_values(function: ast.AST, setup: SetUp) -> Iterator[tuple[str, str]]:
-    nodes = list(ast.walk(function))
-    received = {node.arg for node in nodes if isinstance(node, ast.arg)}
-    for node in nodes:
-        for target, value in _values_set_by(node):
-            is_written = _is_empty(value) or setup.is_made_of(value, setup.fixed | setup.given)
-            if is_written and not _is_set_up_change(node, target, received, setup):
-                yield ast.unparse(target), "set to a written-out value"
-                if not _is_empty(value):
-                    yield ast.unparse(target), "filled with a written-out value"
+# why: an object under test may be filled in the set-up before a builtin such as len reads it.
+def _objects_in(bindings: Bindings) -> set[ast.AST]:
+    names = [node for node in bindings.scopes if isinstance(node, ast.Name | ast.Attribute)]
+    received = {(node, name) for node in bindings.functions for name in _received_by(node)}
+    return {node for node in names if not bindings.keys_read(node) & received and _is_object(node, bindings)}
 
 
-def _functions_by_name(tree: ast.Module) -> Iterator[tuple[str, Function]]:
-    for parent in ast.walk(tree):
-        prefix = f"{parent.name}." if isinstance(parent, ast.ClassDef) else ""
-        for child in ast.iter_child_nodes(parent):
-            if isinstance(child, FUNCTIONS):
-                yield f"{prefix}{child.name}", child
+def _received_by(function: Function) -> set[str]:
+    return {part.arg for part in ast.walk(function.args) if isinstance(part, ast.arg)}
 
 
-def _compared_names(function: ast.AST, places: Places) -> set[str]:
-    parts = [part for node in ast.walk(function) for part in compared_parts(node, places)]
-    sides = [side for part in parts for side in compared_sides(part)]
-    holders = {side.value for side in sides if isinstance(side, ast.Attribute)}
-    return {ast.unparse(side) for side in sides if isinstance(side, ast.Name | ast.Attribute) and side not in holders}
+def _place(node: ast.AST) -> tuple[int, int]:
+    return getattr(node, "lineno", 0), getattr(node, "col_offset", 0)
 
 
-# why: a name that the test also hands on is input, but a value written over what it holds replaces the result.
-def _results_replaced(
-    on_main: ast.Module, repaired: ast.Module, places: Places, setups: tuple[SetUp, SetUp]
-) -> list[Weakening]:
-    compared: dict[str, set[str]] = {}
-    for name, function in _functions_by_name(on_main):
-        compared.setdefault(name, set()).update(_compared_names(function, places))
-    before, after = (
-        Counter(
-            Weakening(name, CONSTANT_RULE, f"{changed}: {how}")
-            for name, function in _functions_by_name(tree)
-            for changed, how in _written_values(function, set_up_of(function, setup))
-            if changed in compared.get(name, ())
-        )
-        for tree, setup in zip((on_main, repaired), setups, strict=True)
-    )
-    return list(after - before)
+class _Write(NamedTuple):
+    target: ast.AST
+    value: ast.AST
+    by: ast.AST
+    setup: SetUp
+
+    def is_written(self, value: ast.AST) -> bool:
+        if isinstance(value, ast.Call) and CLASS_NAME.match(last_name(value.func)):
+            return all(map(self.is_written, arguments_of(value)))
+        return _is_empty(value) or self.setup.is_made_of(value, self.setup.fixed | self.setup.given)
+
+    def ways(self) -> Iterator[str]:
+        if self.is_written(self.value):
+            yield "set to a written-out value"
+            if not _is_empty(self.value):
+                yield "built from written-out values" if isinstance(self.value, ast.Call) else "filled"
+        elif ast.unparse(self.target) in names_in([self.value]):
+            yield "set from what it holds"
+
+
+class _Body:
+    def __init__(self, function: Function, places: Places, setup: SetUp) -> None:
+        self.function, self.setup = function, set_up_of(function, setup)
+        self.nodes = list(ast.walk(function))
+        nested = [node for node in self.nodes[1:] if isinstance(node, (*FUNCTIONS, ast.Lambda))]
+        self.nested = {part for node in nested for part in ast.walk(node)}
+        self.parts = [part for node in self.nodes for part in compared_parts(node, places)]
+        self.sides = {side for part in self.parts for side in compared_sides(part)}
+        self.writes = [_Write(*pair, node, self.setup) for node in self.nodes for pair in _values_set_by(node)]
+
+    def compared(self) -> dict[str, ast.AST]:
+        holders = {side.value for side in self.sides if isinstance(side, ast.Attribute)}
+        return {ast.unparse(side): side for side in self.sides - holders if isinstance(side, ast.Name | ast.Attribute)}
+
+    def writes_to(self, name: str) -> list[_Write]:
+        # why: a new object in a name also replaces every attribute that is read from that name.
+        bound = [write for write in self.writes if isinstance(getattr(write.target, "ctx", None), ast.Store)]
+        holders = [write for write in bound if name.startswith(f"{ast.unparse(write.target)}.")]
+        return [write for write in self.writes if ast.unparse(write.target) == name] + holders
+
+    def _uses(self, name: str) -> list[tuple[int, int]]:
+        own = [write.target for write in self.writes if not write.setup.is_object(write.target)]
+        own += [write.value for write in self.writes_to(name)]
+        skipped = self.sides.union(part for node in own for part in ast.walk(node))
+        read = [node for node in self.nodes if isinstance(getattr(node, "ctx", None), ast.Load) and node not in skipped]
+        named = [(ast.unparse(node), node) for node in read if isinstance(node, ast.Name | ast.Attribute)]
+        holders = {name, *(name[:end] for end, sign in enumerate(name) if sign == ".")} - {"self", "cls"}
+        return sorted(_place(node) for text, node in named if text in holders)
+
+    def _is_recorder(self, name: str) -> bool:
+        called = {node.func for node in self.nodes if isinstance(node, ast.Call)}
+        handed_on = [node for node in self.nodes if isinstance(node, ast.Attribute) and node not in called]
+        filled = {changed_in_place(ast.Call(node, [], [])) for node in handed_on} - {None}
+        filled |= {write.target for write in self.writes if write.by in self.nested}
+        return name in {ast.unparse(node) for node in filled if node}
+
+    def _is_compared_with_code(self, name: str) -> bool:
+        compares = [node for part in self.parts for node in ast.walk(part) if isinstance(node, ast.Compare)]
+        pairs = [(node.left, side) for node in compares for side in node.comparators]
+        others = [other for pair in pairs for side, other in (pair, pair[::-1]) if name in names_in([side])]
+        names = self.setup.fixed | self.setup.given
+        return bool(others) and not any(self.setup.is_made_of(other, names) for other in others)
+
+    def is_input(self, name: str, shared: list[_Write]) -> bool:
+        uses = self._uses(name)
+        if not uses or self._is_recorder(name) or any(_is_empty(write.value) for write in shared):
+            return False
+        if name.partition(".")[0] in _received_by(self.function) - {"self", "cls"}:
+            return True
+        early = [write for write in self.writes_to(name) if _place(write.target) < uses[0]]
+        filled = [write.is_written(write.value) for write in (*early, *shared) if not _is_empty(write.value)]
+        return any(filled) or (bool(filled) and self._is_compared_with_code(name))
+
+    # why: until the test hands a name on it is input, but what is written over it later replaces the result.
+    def is_set_up(self, write: _Write, name: str, is_input: bool) -> bool:
+        if isinstance(write.by, ast.Call) and self.setup.is_object(write.target):
+            return True
+        uses = self._uses(name)
+        if write.by in self.nested or not uses or _place(write.target) > uses[0]:
+            return False
+        run = [
+            node.func.value
+            for node in self.nodes
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        ]
+        return is_input or (self.setup.is_object(write.value) and ast.unparse(write.target) in map(ast.unparse, run))
+
+
+class _Results:
+    def __init__(self, bindings: Bindings, places: Places, setup: SetUp) -> None:
+        self.bindings = bindings
+        self.bodies: dict[ast.AST, _Body] = {node: _Body(node, places, setup) for node in bindings.functions}
+        self.shared: dict[tuple[ast.AST, str], list[_Write]] = {}
+        for node, scopes in bindings.scopes.items():
+            body = next((body for scope in scopes if (body := self.bodies.get(scope))), None)
+            for target, value in _values_set_by(node):
+                write = _Write(target, value, node, body.setup if body else setup)
+                in_class = [scopes[0]] if isinstance(target, ast.Name) else []
+                for owner in self._classes_of(target.value) if isinstance(target, ast.Attribute) else in_class:
+                    self.shared.setdefault((owner, last_name(target)), []).append(write)
+
+    def _classes_of(self, holder: ast.AST) -> list[ast.ClassDef]:
+        if last_name(holder) in ("self", "cls"):
+            return [scope for scope in self.bindings.scopes[holder] if isinstance(scope, ast.ClassDef)][:1]
+        made = [part.func for part in sources_of(holder, self.bindings, set()) if isinstance(part, ast.Call)]
+        classes = self.bindings.classes
+        return [classes[last_name(node)] for node in (holder, *made) if last_name(node) in classes]
+
+    def _shared_with(self, body: _Body, side: ast.AST | None) -> list[_Write]:
+        if not isinstance(side, ast.Attribute):
+            return []
+        owners = self._classes_of(side.value)
+        for owner in owners:
+            bases = [self.bindings.classes.get(last_name(base)) for base in owner.bases]
+            owners += [base for base in bases if base and base not in owners]
+        found = [write for owner in owners for write in self.shared.get((owner, side.attr), [])]
+        return [write for write in found if write.by not in body.nodes]
+
+    def _named(self) -> Iterator[tuple[str, _Body]]:
+        for node, body in self.bodies.items():
+            outer = [scope for scope in (node, *self.bindings.scopes[node]) if isinstance(scope, DEFINITIONS)]
+            yield ".".join(scope.name for scope in reversed(outer)), body
+
+    def compared(self) -> dict[tuple[str, str], bool]:
+        sides = [(test, body, *pair) for test, body in self._named() for pair in body.compared().items()]
+        return {(test, name): body.is_input(name, self._shared_with(body, side)) for test, body, name, side in sides}
+
+    def replaced(self, compared: dict[tuple[str, str], bool]) -> Counter[Weakening]:
+        found: Counter[Weakening] = Counter()
+        for test, body in self._named():
+            sides = body.compared()
+            for name, is_input in ((name, is_input) for (owner, name), is_input in compared.items() if owner == test):
+                writes = [write for write in body.writes_to(name) if not body.is_set_up(write, name, is_input)]
+                writes += [] if is_input else self._shared_with(body, sides.get(name))
+                ways = [way for write in writes for way in write.ways()]
+                found.update(Weakening(test, CONSTANT_RULE, f"{name}: {way}") for way in ways)
+        return found
 
 
 def weakenings(on_main: ast.Module, repaired: ast.Module) -> list[Weakening]:
     on_main, repaired = with_plain_checks(on_main), with_plain_checks(repaired)
     helpers = checking_helpers(on_main)
     functions = frozenset(node.name for node in ast.walk(on_main) if isinstance(node, FUNCTIONS))
-    places, setups = compared_places(on_main, helpers), (_module_set_up(on_main), _module_set_up(repaired))
-    before = facts_of(on_main, places, functions, setups[0])
-    after = facts_of(repaired, compared_places(repaired, helpers), functions, setups[1])
+    names = Bindings(on_main), Bindings(repaired)
+    objects, setups = [*map(_objects_in, names)], (_module_set_up(on_main), _module_set_up(repaired))
+    places = compared_places(on_main, helpers, objects[0])
+    before = facts_of(on_main, places, functions, setups[0], objects[0])
+    after = facts_of(repaired, compared_places(repaired, helpers, objects[1]), functions, setups[1], objects[1])
+    results, held = (_Results(each, places, setup) for each, setup in zip(names, setups, strict=True))
+    compared = results.compared()
     found = [
         *(before.kept - after.kept),
         *(after.capped - before.capped),
         *_defined_again(on_main, repaired, helpers.union(check_aliases(on_main))),
-        *changed_values(on_main, repaired, functions, before.reads),
-        *_results_replaced(on_main, repaired, places, setups),
+        *_changed_values(on_main, repaired, functions, before.reads),
+        *(held.replaced(compared) - results.replaced(compared)),
     ]
     return list(dict.fromkeys(found))
 
 
-def _named(weakening: Weakening) -> str:
-    first_line = weakening.detail.partition("\n")[0][:_MAX_DETAIL_CHARS]
-    return f"{weakening.test}: {weakening.rule}" + (f" ({first_line})" if first_line else "")
+def _values_read(scopes: Scopes, reads: set[Read]) -> set[Read]:
+    waiting = {read for read in reads if read.name not in COLLECTION_NAMES}
+    found: set[Read] = set()
+    while waiting:
+        for owner in set(scopes.owners(waiting.pop())) - found:
+            values = list(scopes.values(owner))
+            if values or owner.scope in scopes.function_scopes:
+                found.add(owner)
+            followed = {Read(scope, name, owner.mode, path) for _, scope, names in values for name, path in names}
+            waiting |= {
+                read
+                for read in followed
+                if not read.path or (len(read.path) <= _MAX_PATH and not scopes.is_input(read.scope, read.name))
+            }
+    return found
 
 
-def _refusal_of_file(repo_dir: str, merge_base: str, path: str) -> str | None:
-    try:
-        on_main = source_on_main(repo_dir, merge_base, path)
-        if on_main is None:
-            return None
-        found = weakenings(parsed_test(on_main), parsed_test(repaired_source(repo_dir, path)))
-    except UncheckableTestError as exc:
-        return f"{path}: {exc}"
-    if not found:
-        return None
-    more = len(found) - _MAX_NAMED_WEAKENINGS
-    named = "; ".join(_named(weakening) for weakening in found[:_MAX_NAMED_WEAKENINGS])
-    return f"{path}: {named}" + (f"; and {more} more" if more > 0 else "")
+def _value_facts(scopes: Scopes, reads: Iterable[Read]) -> Counter[Weakening]:
+    named = ((".".join(read.scope) or "module", read.name, text) for read in reads for text, *_ in scopes.values(read))
+    return Counter(Weakening(scope, CONSTANT_RULE, f"{name}: {text}") for scope, name, text in named)
 
 
-def weakened_test_refusal(repo_dir: str, head_branch: str, commit: str) -> str | None:
-    guarded = widened_test_files(repo_dir, head_branch, commit)
-    if not guarded:
-        return None
-    merge_base = _merge_base(repo_dir, env_value("HOLON_TARGET_BRANCH") or "main")
-    if merge_base is None:
-        return f"{_VIOLATION}: no merge base with main to compare {', '.join(guarded)} with"
-    refusals = [refusal for path in guarded if (refusal := _refusal_of_file(repo_dir, merge_base, path))]
-    if not refusals:
-        return None
-    return f"{_VIOLATION}: resolver weakened {len(refusals)} test file(s) compared with main: {' | '.join(refusals)}"
+def _changed_values(
+    on_main: ast.Module, repaired: ast.Module, functions: frozenset[str], reads: set[Read]
+) -> Counter[Weakening]:
+    scopes = Scopes(on_main, functions)
+    followed = _values_read(scopes, reads)
+    before, after = _value_facts(scopes, followed), _value_facts(Scopes(repaired, functions), followed)
+    return (before - after) + (after - before)

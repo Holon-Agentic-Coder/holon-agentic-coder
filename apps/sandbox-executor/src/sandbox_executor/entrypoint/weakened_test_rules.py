@@ -3,10 +3,10 @@ from __future__ import annotations
 import ast
 import copy
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence, Set
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from sandbox_executor.entrypoint.check_set_up import (
     BLOCK_CHECKS,
@@ -14,7 +14,6 @@ from sandbox_executor.entrypoint.check_set_up import (
     SetUp,
     WithoutArguments,
     arguments_of,
-    built_objects,
     child_groups,
     compared_sides,
     fixture_cases,
@@ -95,7 +94,7 @@ class _Facts:
 
 
 class _Sized(ast.NodeTransformer):
-    def __init__(self, functions: frozenset[str]) -> None:
+    def __init__(self, functions: Set[str]) -> None:
         self.functions = functions
 
     def generic_visit(self, node: ast.AST) -> ast.AST:
@@ -124,7 +123,7 @@ class _Sized(ast.NodeTransformer):
 
 
 # why: a local or a fixture may get other input rows, but not another number of rows, so what sets the size is kept.
-def sized(nodes: Iterable[ast.AST], functions: frozenset[str]) -> list[ast.AST]:
+def sized(nodes: Iterable[ast.AST], functions: Set[str]) -> list[ast.AST]:
     return [_Sized(functions).visit(copy.deepcopy(node)) for node in nodes]
 
 
@@ -202,7 +201,8 @@ def changed_in_place(node: ast.AST) -> ast.AST | None:
 def compared_parts(node: ast.AST, places: Places) -> Sequence[ast.AST]:
     if is_check(node):
         listed = [part.elt for part in ast.walk(node) if isinstance(part, _LISTING)]
-        return [*(arguments_of(node) if isinstance(node, ast.Call) else [node]), *listed]
+        given: list[Any] = arguments_of(node) if isinstance(node, ast.Call) else [node]
+        return [ast.Compare(given[0], [], given[1:]), *listed] if given else []
     if not isinstance(node, ast.Call):
         return []
     given = [*enumerate(node.args), *((keyword.arg, keyword.value) for keyword in node.keywords)]
@@ -226,9 +226,8 @@ def _compared_calls(nodes: Sequence[ast.AST], sides: set[ast.AST]) -> set[str]:
     return {calls[side] for side in sides if side in calls} - {calls[node] for node in {*calls} - sides}
 
 
-def only_compared(function: ast.AST, places: Places) -> set[str]:
+def only_compared(function: ast.AST, places: Places, objects: Set[ast.AST]) -> set[str]:
     nodes = list(ast.walk(function))
-    objects = built_objects(nodes)
     sides = [side for node in nodes for part in compared_parts(node, places) for side in compared_sides(part, objects)]
     compared = {side for side in sides if isinstance(side, _Named)}
     received = {node.arg for node in nodes if isinstance(node, ast.arg)}
@@ -247,9 +246,9 @@ def _names_given_by(node: ast.AST) -> list[str]:
 
 
 class _FactReader:
-    def __init__(self, places: Places, functions: frozenset[str], setup: SetUp) -> None:
+    def __init__(self, places: Places, functions: Set[str], setup: SetUp, objects: Set[ast.AST]) -> None:
         self.facts = _Facts()
-        self.helpers = places
+        self.helpers, self.objects = places, objects
         self.functions = functions
         self.setups: dict[tuple[str, ...], SetUp] = {(): setup}
 
@@ -286,7 +285,8 @@ class _FactReader:
         if is_test_definition(node) or node.name in self.helpers:
             self._note_flow(scope, flow)
             if isinstance(node, FUNCTIONS):
-                self._note(Mode.EXPECTED, (*scope, node.name), map(ast.Name, only_compared(node, self.helpers)))
+                compared = only_compared(node, self.helpers, self.objects)
+                self._note(Mode.EXPECTED, (*scope, node.name), map(ast.Name, compared))
             for decorator in _frozen_decorators(node):
                 self.facts.freeze(Weakening(test, CASE_RULE, f"@{ast.unparse(decorator)}"))
                 self._note(Mode.CASES, scope, [decorator])
@@ -344,7 +344,7 @@ class _FactReader:
         self.facts.capped.update(Weakening(test, STOP_RULE, " in ".join([stop, *conditions])) for stop in stops)
 
 
-def facts_of(tree: ast.Module, places: Places, functions: frozenset[str], setup: SetUp) -> _Facts:
-    reader = _FactReader(places, functions, setup)
+def facts_of(tree: ast.AST, places: Places, functions: Set[str], setup: SetUp, objects: Set[ast.AST]) -> _Facts:
+    reader = _FactReader(places, functions, setup, objects)
     reader.read(tree, (), ())
     return reader.facts

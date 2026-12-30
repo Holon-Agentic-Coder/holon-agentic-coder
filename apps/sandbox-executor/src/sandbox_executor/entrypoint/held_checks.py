@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import ast
 import copy
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Sequence, Set
 from itertools import product
 
 from sandbox_executor.entrypoint.check_set_up import (
@@ -25,7 +25,7 @@ from sandbox_executor.entrypoint.weakened_test_rules import (
     only_compared,
 )
 
-_Key = tuple[ast.AST, str]
+Key = tuple[ast.AST, str]
 _Named = tuple[str, ast.AST]
 
 
@@ -97,7 +97,7 @@ def checking_helpers(tree: ast.Module) -> frozenset[str]:
     return frozenset(helpers)
 
 
-def compared_places(tree: ast.Module, helpers: frozenset[str]) -> Places:
+def compared_places(tree: ast.Module, helpers: frozenset[str], objects: Set[ast.AST]) -> Places:
     functions = [node for node in ast.walk(tree) if isinstance(node, FUNCTIONS) and node.name in helpers]
     places: Places = {name: set() for name in helpers}
     before: Places = {}
@@ -106,12 +106,12 @@ def compared_places(tree: ast.Module, helpers: frozenset[str]) -> Places:
         for function in functions:
             names = [part.arg for part in (*function.args.posonlyargs, *function.args.args)]
             given = names[1:] if names[:1] in (["self"], ["cls"]) else names
-            compared = only_compared(function, places)
+            compared = only_compared(function, places, objects)
             places[function.name] |= compared | {place for place, name in enumerate(given) if name in compared}
     return places
 
 
-class _Bindings:
+class Bindings:
     def __init__(self, tree: ast.Module) -> None:
         self.tree = tree
         self.scopes: dict[ast.AST, tuple[ast.AST, ...]] = {}
@@ -120,12 +120,15 @@ class _Bindings:
         self.classes = {node.name: node for node in self.scopes if isinstance(node, ast.ClassDef)}
         named = [node for node in self.classes.values() if "NamedTuple" in map(last_name, node.bases)]
         self.tuples = {node.name: _fields_of(node) for node in named}
-        self.values: dict[_Key, list[ast.AST]] = {}
-        self.attributes: dict[str, set[_Key]] = {}
+        self.values: dict[Key, list[ast.AST]] = {}
+        self.opened: dict[Key, ast.AST | None] = {}
+        self.attributes: dict[str, set[Key]] = {}
         for node, scopes in list(self.scopes.items()):
             for name, value in bound_by(node):
+                is_opened = isinstance(node, ast.withitem)
                 # why: what a with block hands out is not the check that the block runs.
-                self._bind(scopes, name, None if isinstance(node, ast.withitem) else value)
+                self._bind(scopes, name, None if is_opened else value)
+                self.opened.update({(scopes[0], name): value} if is_opened else {})
             if isinstance(node, ast.Call):
                 self._bind_call(node)
             for name, value in defaults_of(node) if isinstance(node, ast.Lambda) else ():
@@ -205,11 +208,11 @@ class _Bindings:
             return _fields_of(definition)
         return [] if called.lstrip("_")[:1].isupper() else None
 
-    def _visible(self, name: str, scopes: Sequence[ast.AST]) -> set[_Key]:
+    def _visible(self, name: str, scopes: Sequence[ast.AST]) -> set[Key]:
         reached = [scopes[0], *(scope for scope in scopes[1:] if not isinstance(scope, ast.ClassDef))]
         return next(({(scope, name)} for scope in reached if (scope, name) in self.values), set())
 
-    def keys_read(self, node: ast.AST) -> set[_Key]:
+    def keys_read(self, node: ast.AST) -> set[Key]:
         scopes = self.scopes[node]
         if isinstance(node, ast.arg):
             # why: a fixture may come from a base class, whose names are known here only as attributes.
@@ -221,7 +224,7 @@ class _Bindings:
         is_own = last_name(node.value) in ("self", "cls")
         return {key for key in found if is_own and key[0] in scopes and key[0] is not self.tree} or found
 
-    def _is_held(self, node: ast.AST, held: set[_Key]) -> bool:
+    def _is_held(self, node: ast.AST, held: set[Key]) -> bool:
         if isinstance(node, ast.alias):
             return node.name in BLOCK_CHECKS
         keys = self.keys_read(node) if isinstance(node, ast.arg | ast.Name | ast.Attribute) else set()
@@ -247,7 +250,7 @@ class _Bindings:
         return len(call.args) <= len(fields) and not _is_unpacked(call)
 
     def held_checks(self) -> set[ast.AST]:
-        held: set[_Key] = set()
+        held: set[Key] = set()
         waiting = dict(self.values)
         while found := {key for key, values in waiting.items() if any(self._is_held(value, held) for value in values)}:
             held |= found
@@ -279,7 +282,7 @@ class _Bindings:
 
 class _PlainChecks(ast.NodeTransformer):
     def __init__(self, tree: ast.Module) -> None:
-        bindings = _Bindings(tree)
+        bindings = Bindings(tree)
         self.aliases = check_aliases(tree)
         self.held, self.raised = bindings.held_checks(), bindings.raised_checks()
 
@@ -311,7 +314,7 @@ class _PlainChecks(ast.NodeTransformer):
 
 class _PlainGenerators(ast.NodeTransformer):
     def __init__(self, tree: ast.Module) -> None:
-        self.bindings = _Bindings(tree)
+        self.bindings = Bindings(tree)
         self.helpers = checking_helpers(tree)
 
     def _runs_a_check(self, value: ast.AST) -> bool:

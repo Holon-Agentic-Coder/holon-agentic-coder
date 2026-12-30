@@ -10,13 +10,16 @@ from typing import NamedTuple
 
 BLOCK_CHECKS = frozenset({"raises", "warns", "deprecated_call"})
 CHECK_NAME = re.compile(rf"(?:{'|'.join(sorted(BLOCK_CHECKS))}|fail|_*assert.*)\Z")
+CLASS_NAME = re.compile(r"_*[A-Z]")
 _BUILTIN_CALLS = frozenset({*dir(builtins), "approx"})
 _BUILTIN_METHODS = frozenset(name for kind in (str, list, dict, set) for name in dir(kind)) | {"approx"}
 _LIBRARY_ROOTS = ("asyncio.", "re.", "pytest.approx")
 _PURE_BUILTINS = (bool, bytes, dict, float, frozenset, int, len, list, max, min, range, set, sorted, str, tuple, zip)
 _PLAIN_CALLS = frozenset(builtin.__name__ for builtin in _PURE_BUILTINS) | {"approx"}
-_PLAIN_CLASSES = frozenset({*dir(builtins), *collections.__all__})
-_COMPARING_METHODS = frozenset({"endswith", "isdisjoint", "issubset", "issuperset", "join", "startswith"})
+PLAIN_CLASSES = frozenset({*dir(builtins), *collections.__all__})
+_SET_METHODS = frozenset({"difference", "intersection", "isdisjoint", "issubset", "issuperset", "union"})
+_COMPARING_METHODS = _SET_METHODS | {"count", "endswith", "index", "join", "startswith", "symmetric_difference"}
+BUILDING_CALLS = frozenset({"deepcopy", "dumps", "fromisoformat", "loads"})
 _FILLING = frozenset({ast.Constant, ast.Name, ast.Attribute})
 _CHANGEABLE = frozenset({ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp, ast.Call})
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -64,9 +67,20 @@ def is_check(node: ast.AST) -> bool:
     return isinstance(node, ast.Call) and CHECK_NAME.match(last_name(node.func)) is not None
 
 
-def _wrapped_parts(call: ast.Call) -> list[ast.expr]:
+def _is_building(call: ast.Call) -> bool:
+    names = {last_name(call.func), last_name(getattr(call.func, "value", call.func))}
+    return not BUILDING_CALLS.isdisjoint(names) or any(map(CLASS_NAME.match, names))
+
+
+def _holds_result(side: ast.AST, objects: Collection[ast.AST]) -> bool:
+    parts = list(ast.walk(side))
+    calls = [part for part in parts if isinstance(part, ast.Call) and not _is_building(part)]
+    return any(map(SetUp().runs_code, calls)) or any(part in objects for part in parts)
+
+
+def _wrapped_parts(call: ast.Call, is_expected: bool) -> list[ast.expr]:
     if SetUp().runs_code(call):
-        return []
+        return arguments_of(call) if is_expected and _is_building(call) else []
     if not isinstance(call.func, ast.Attribute) or ast.unparse(call.func).startswith(_LIBRARY_ROOTS):
         return arguments_of(call)
     # why: a method such as get may belong to the code under test, so what it receives may be input.
@@ -74,13 +88,20 @@ def _wrapped_parts(call: ast.Call) -> list[ast.expr]:
     return [call.func.value, *(arguments_of(call) if is_comparing else [])]
 
 
-def compared_sides(node: ast.AST, objects: Collection[str] = ()) -> Iterator[ast.AST]:
-    for part in parts_outside_calls(node):
-        yield part
-        for inner in _wrapped_parts(part) if isinstance(part, ast.Call) else ():
-            is_listing = isinstance(inner, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp)
-            if not is_listing and ast.unparse(inner) not in objects:
-                yield from compared_sides(inner, objects)
+# why: next to a result a call such as Path(wanted) only builds the expected value, so its arguments are compared too.
+def compared_sides(node: ast.AST, objects: Collection[ast.AST] = (), is_expected: bool = False) -> Iterator[ast.AST]:
+    yield node
+    if isinstance(node, ast.Compare):
+        sides = [node.left, *node.comparators]
+        for side in sides:
+            is_beside = any(_holds_result(other, objects) for other in sides if other is not side)
+            yield from compared_sides(side, objects, is_beside)
+        return
+    is_call = isinstance(node, ast.Call)
+    for part in _wrapped_parts(node, is_expected) if is_call else ast.iter_child_nodes(node):
+        is_listing = isinstance(part, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp)
+        if not is_call or not (is_listing or part in objects):
+            yield from compared_sides(part, objects, is_expected)
 
 
 def is_test_definition(node: ast.AST) -> bool:
@@ -118,13 +139,7 @@ def _key(node: ast.AST) -> str:
 
 def _is_built(node: ast.AST) -> bool:
     name = last_name(node.func) if isinstance(node, ast.Call) else ""
-    return name.lstrip("_")[:1].isupper() and name not in _PLAIN_CLASSES
-
-
-# why: an object under test may be filled in the set-up before a builtin such as len reads it.
-def built_objects(nodes: Iterable[ast.AST]) -> set[str]:
-    built = [node for node in nodes if isinstance(node, ast.Assign) and _is_built(node.value)]
-    return {ast.unparse(target) for node in built for target in node.targets}
+    return CLASS_NAME.match(name) is not None and name not in PLAIN_CLASSES
 
 
 def arguments_of(node: ast.Call) -> list[ast.expr]:
@@ -256,25 +271,6 @@ def cells(node: ast.AST, path: Path) -> Iterator[Cell]:
     is_listed = isinstance(node, ast.ListComp | ast.SetComp | ast.GeneratorExp)
     parts = [(node.elt, path[1:])] if is_listed else _parts_at(node, path) if path else None
     yield from [(node, path)] if parts is None else (cell for part in parts for cell in cells(*part))
-
-
-def _paths_to(name: str, target: ast.AST) -> Iterator[Path]:
-    if last_name(target) == name:
-        yield ()
-    for place, part in enumerate(target.elts) if isinstance(target, ast.List | ast.Tuple) else ():
-        yield from ((place, *path) for path in _paths_to(name, part))
-
-
-def cells_bound_by(node: ast.AST, name: str, path: Path) -> Iterator[Cell]:
-    is_loop = _SOURCE_FIELDS.get(type(node)) == "iter"
-    value = getattr(node, "iter" if is_loop else "value", None)
-    if isinstance(node, ast.AugAssign):
-        value = ast.BinOp(ast.Constant(...), node.op, node.value)
-    targets = getattr(node, "targets", [node.target] if hasattr(node, "target") else [])
-    start = (EACH,) if is_loop else ()
-    if value:
-        found = (place for target in targets for place in _paths_to(name, target))
-        yield from (cell for place in found for cell in cells(value, (*start, *place, *path)))
 
 
 def names_listed_in(node: ast.AST) -> list[str]:

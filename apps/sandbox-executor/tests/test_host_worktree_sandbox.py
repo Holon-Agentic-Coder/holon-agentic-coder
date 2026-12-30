@@ -74,6 +74,7 @@ def test_a_linked_worktree_mounts_its_git_dirs_at_host_paths_and_overlays_git_co
 
     mounts = _mount_pairs(git_flow.sandbox_worktree_mounts(str(flow_worktree), MOUNT))
 
+    [own_common_dir] = (Path.home() / ".holon" / "tmp" / "git-common").iterdir()
     assert mounts == [
         f"{flow_worktree}:{MOUNT}",
         # why: the .git pointer names these host paths, so they are mounted at the identical path in the container
@@ -82,7 +83,8 @@ def test_a_linked_worktree_mounts_its_git_dirs_at_host_paths_and_overlays_git_co
         f"{git_dir}:{git_dir}",
         # why: nothing the container writes may later run code on the host
         f"{flow_worktree / '.git'}:{MOUNT}/.git:ro",
-        f"{git_dir / 'commondir'}:{git_dir / 'commondir'}:ro",
+        # why: git in the container finds its own common directory only through this pointer
+        f"{own_common_dir / 'commondir'}:{git_dir / 'commondir'}:ro",
         f"{git_dir / 'gitdir'}:{git_dir / 'gitdir'}:ro",
         f"{common / 'config'}:{common / 'config'}:ro",
         f"{common / 'config.worktree'}:{common / 'config.worktree'}:ro",
@@ -102,6 +104,7 @@ def test_a_linked_worktree_mounts_its_git_dirs_at_host_paths_and_overlays_git_co
         f"{common / 'HEAD'}:{common / 'HEAD'}:ro",
         f"{common / 'index'}:{common / 'index'}:ro",
         f"{git_dir / 'config.worktree'}:{git_dir / 'config.worktree'}:ro",
+        f"{own_common_dir / 'common'}:{MOUNT}-git-common:ro",
     ]
     # why: a zero-length FILE is inert for host git and cannot be replaced as a read-only mountpoint in-container
     assert (common / "rr-cache").is_file()
@@ -322,6 +325,10 @@ def test_a_sibling_worktree_admin_dirs_are_unwritable_while_own_admin_and_object
         flow_worktree / ".git",
     ):
         assert not _host_writable(args, str(path)), path
+    [own_common_dir] = (Path.home() / ".holon" / "tmp" / "git-common").iterdir()
+    for path in (own_common_dir / "commondir", own_common_dir / "common", *(own_common_dir / "common").iterdir()):
+        assert not _host_writable(args, str(path)), path
+    assert not _host_writable(args, str(own_common_dir / "common" / "planted-new-file"))
     # why: fetch, commit and push write loose refs; only ref deletion and pack-refs rewrite packed-refs
     for path in (
         own / "HEAD",

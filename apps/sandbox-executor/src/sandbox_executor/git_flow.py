@@ -6,6 +6,7 @@ import struct
 import sys
 
 from sandbox_executor.git import run_git
+from sandbox_executor.git_container_common_dir import make_container_common_dir
 from sandbox_executor.git_flow_overlays import _common_dir_read_only_overlays
 
 SANDBOX_CONTAINER_UID = 1000
@@ -235,7 +236,50 @@ def _validated_sandbox_toplevel(target_worktree: str | None, role: str) -> str:
     return toplevel
 
 
+# why: git answers an unreadable configuration with an error that blames the worktree, so the file is opened first
+def _require_readable_configuration(target_worktree: str | None) -> None:
+    git_dir = _read_pointer(os.path.join(target_worktree, ".git"), "gitdir:") if target_worktree else None
+    common_dir = _read_pointer(os.path.join(git_dir, "commondir")) if git_dir else None
+    if common_dir is None:
+        return
+    config = os.path.join(common_dir, "config")
+    try:
+        with open(config, "rb"):
+            return
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise RuntimeError(f"cannot read the repository configuration '{config}': {exc.strerror}") from exc
+
+
+def _shared_read_only_paths(common_dir: str, git_dir: str) -> list[str]:
+    try:
+        return _common_dir_read_only_overlays(common_dir, git_dir)
+    except OSError as exc:
+        # why: the timeout of run_git is an OSError with neither an error text of the system nor a file name
+        reason = exc.strerror or str(exc)
+        location = f" ({exc.filename})" if exc.filename else ""
+        raise RuntimeError(
+            f"cannot prepare the git directory '{common_dir}' for a container: {reason}{location}"
+        ) from exc
+
+
+def _read_only_mount_args(
+    read_only: list[str], toplevel: str, mountpoint: str, replaced_sources: dict[str, str]
+) -> list[str]:
+    args: list[str] = []
+    for host_path in dict.fromkeys(read_only):
+        if not os.path.exists(host_path):  # why: an empty stand-in for a missing entry is not inert
+            continue
+        rel = os.path.relpath(host_path, toplevel)
+        in_toplevel = host_path == toplevel or host_path.startswith(toplevel + os.sep)
+        container_path = os.path.join(mountpoint, rel) if in_toplevel else host_path
+        args += ["-v", f"{replaced_sources.get(host_path, host_path)}:{container_path}:ro"]
+    return args
+
+
 def sandbox_worktree_mounts(target_worktree: str | None, mountpoint: str, role: str = "review-loop") -> list[str]:
+    _require_readable_configuration(target_worktree)
     toplevel = _validated_sandbox_toplevel(target_worktree, role)
     dot_git = os.path.join(toplevel, ".git")
     args = ["-v", f"{toplevel}:{mountpoint}"]
@@ -254,14 +298,12 @@ def sandbox_worktree_mounts(target_worktree: str | None, mountpoint: str, role: 
     problem = _container_write_problem(role, toplevel, git_dir, common_dir)
     if problem:
         raise RuntimeError(problem)
-    read_only += _common_dir_read_only_overlays(common_dir, git_dir)
+    read_only += _shared_read_only_paths(common_dir, git_dir)
     read_only.append(os.path.join(git_dir, "config.worktree"))
-
-    for host_path in dict.fromkeys(read_only):
-        if not os.path.exists(host_path):  # why: an empty stand-in for a missing entry is not inert
-            continue
-        rel = os.path.relpath(host_path, toplevel)
-        in_toplevel = host_path == toplevel or host_path.startswith(toplevel + os.sep)
-        container_path = os.path.join(mountpoint, rel) if in_toplevel else host_path
-        args += ["-v", f"{host_path}:{container_path}:ro"]
-    return args
+    if git_dir == common_dir:
+        return args + _read_only_mount_args(read_only, toplevel, mountpoint, {})
+    # why: made last, because an error after this point would leave the directory behind
+    own_common_dir = make_container_common_dir(common_dir, mountpoint)
+    replaced_sources = {os.path.join(git_dir, "commondir"): own_common_dir.pointer_file}
+    args += _read_only_mount_args(read_only, toplevel, mountpoint, replaced_sources)
+    return [*args, "-v", f"{own_common_dir.host_path}:{own_common_dir.container_path}:ro"]

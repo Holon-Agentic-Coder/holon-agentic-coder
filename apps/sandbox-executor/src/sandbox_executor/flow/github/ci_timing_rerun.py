@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
@@ -16,6 +17,32 @@ MAX_TIMING_RERUNS = 3
 RERUN_NOT_DISPATCHED = "the rerun could not be dispatched"
 
 Settled = tuple[dict[str, Any], dict[str, Any]]
+
+_TIMING_RERUN = "timing_rerun"
+_CHECKOUT_RERUN = "checkout_rerun"
+_CAUSES = {
+    _TIMING_RERUN: "timing-gate failure on unchanged code",
+    _CHECKOUT_RERUN: "a job that GitHub cancelled at its time limit during checkout",
+}
+
+
+@dataclass
+class _Reruns:
+    run_ids: list[str] = field(default_factory=list)
+    outcomes: list[str] = field(default_factory=list)
+    reason: str = ""
+
+    def as_record(self) -> dict[str, Any]:
+        reason = {"reason": self.reason} if self.reason else {}
+        if not self.outcomes:
+            return {"attempted": False, **reason}
+        summary = {"attempted": True, "run_ids": self.run_ids, "outcome": self.outcomes[-1]}
+        return {**summary, "attempts": len(self.outcomes), "outcomes": self.outcomes, **reason}
+
+
+def _rerun_kind(record: dict[str, Any]) -> str:
+    cut_off_in_checkout = [bool(detail.get("checkout_time_limit")) for detail in record["failed_details"]]
+    return _CHECKOUT_RERUN if cut_off_in_checkout and all(cut_off_in_checkout) else _TIMING_RERUN
 
 
 def _wait_for_rerun_start(probe: Callable[[], dict[str, Any]], names: list[str], policy: Any, timeout: float) -> None:
@@ -42,24 +69,21 @@ def _retry_timing_noise(
     eligible: Callable[[dict[str, Any], dict[str, Any]], list[str] | None],
     rerun_once: Callable[[dict[str, Any], list[str]], Settled | None],
 ) -> dict[str, Any]:
-    first_run_ids: list[str] = []
-    outcomes: list[str] = []
-    reason = ""
-    while len(outcomes) < MAX_TIMING_RERUNS:
+    reruns_by_kind: dict[str, _Reruns] = {}
+    for attempt in range(1, MAX_TIMING_RERUNS + 1):
         run_ids = eligible(record, ci_status)
         if not run_ids:
             break
-        attempt = f"attempt {len(outcomes) + 1} of {MAX_TIMING_RERUNS}"
-        log(f"Final-head CI: rerunning timing-gate failure on unchanged code ({attempt}): {', '.join(run_ids)}")
+        kind = _rerun_kind(record)
+        reruns = reruns_by_kind.setdefault(kind, _Reruns())
+        log(
+            f"Final-head CI: rerunning {_CAUSES[kind]} (attempt {attempt} of {MAX_TIMING_RERUNS}): {', '.join(run_ids)}"
+        )
         retried = rerun_once(record, run_ids)
         if retried is None:
-            reason = RERUN_NOT_DISPATCHED
+            reruns.reason = RERUN_NOT_DISPATCHED
             break
         record, ci_status = retried
-        first_run_ids = first_run_ids or run_ids
-        outcomes.append(record["state"])
-    if not outcomes:
-        return {**record, "timing_rerun": {"attempted": False, "reason": reason}} if reason else record
-    summary = {"attempted": True, "run_ids": first_run_ids, "outcome": outcomes[-1]}
-    summary.update(attempts=len(outcomes), outcomes=outcomes, **({"reason": reason} if reason else {}))
-    return {**record, "timing_rerun": summary}
+        reruns.run_ids = reruns.run_ids or run_ids
+        reruns.outcomes.append(record["state"])
+    return {**record, **{kind: reruns.as_record() for kind, reruns in reruns_by_kind.items()}}

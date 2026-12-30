@@ -38,6 +38,7 @@ from sandbox_executor.cli.commands._flow_terminal_tokens import stage_token_tota
 from sandbox_executor.exit_codes import AWAITING_INDEPENDENT_CHECK_EXIT_CODE
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.ci_unit_step import _unit_job_rule
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY, limit_parked_exit_code
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
@@ -319,7 +320,8 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
     result_dict["state_file"] = path
     if pipeline_exit != 0:
         return _record_halt(context, path, pipeline_exit)
-    seams = GateSeams(adapter=GitHubAdapter(context.target_worktree, review_proxy_env(context)))
+    adapter = GitHubAdapter(context.target_worktree, review_proxy_env(context))
+    seams = GateSeams(adapter=adapter, unit_job_rule=_unit_job_rule(context))
     verdict = _gate_with_closing_keyword_held(seams, context)
     state = _verdict_state(context, verdict, path)
     _write_state_file(path, _acceptance_pending(state) if verdict.ready else state)

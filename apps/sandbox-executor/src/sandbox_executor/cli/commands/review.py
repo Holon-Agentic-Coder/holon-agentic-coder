@@ -132,6 +132,8 @@ def _build_container_review_args(args: argparse.Namespace) -> list[str]:
         args.model,
         f"--max-iterations={args.max_iterations}",
         f"--ensemble-size={args.ensemble_size}",
+        # why: the container parser defaults to full mode, and a command without a test switch is targeted.
+        "--targeted-review-tests",
     ]
     if not getattr(args, "auto_pr", True):
         container_args.append("--no-auto-pr")

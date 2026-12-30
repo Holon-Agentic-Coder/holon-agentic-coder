@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -9,8 +10,10 @@ from typing import Any
 
 import pytest
 from sandbox_executor.calibration_outcome import latest_summary_row
+from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, StageResult, StageStatus, run_review_stage
+from sandbox_executor.flow.github.ci_unit_step import _UNIT_JOB_NAME, _UNIT_STEP_NAME
 from sandbox_executor.flow.review import background_stage_lifetime, ledger_commit, local_tests
 from sandbox_executor.flow.review import loop as review_loop
 from sandbox_executor.flow.review.background_measurement_record import is_passing_row, worktree_execution_rows
@@ -21,7 +24,7 @@ from sandbox_executor.flow.stages import review as review_stage
 from sandbox_executor.review_ensemble import ConsensusVerdict
 from sandbox_executor.test_slots import SlotSettings, full_suite_slot
 
-from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view
+from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
 from tests.flow.helpers import DEFERRED_EXECUTION_BRANCH as EXECUTION_BRANCH
 from tests.flow.helpers import (
     SUITE_PASSED,
@@ -57,7 +60,7 @@ def foreground(monkeypatch: pytest.MonkeyPatch, background_suite_spawns: StubSui
     def measure(_repo_dir: str, **targeted: Any) -> TestMeasurement:
         background_suite_spawns.events.append("foreground")
         calls.append(targeted)
-        return SUITE_PASSED
+        return NOT_MEASURED if targeted.get("targeted") == ([], []) else SUITE_PASSED
 
     monkeypatch.setattr(local_tests, "run_measurement", measure)
     monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_: None)
@@ -73,12 +76,25 @@ def _real_pass(context: FlowContext, github: FakeGitHub | None = None) -> dict[s
     return REAL_REVIEW_LOOP(context, auto_pr=False, max_iterations=1, ci_registration_timeout=0, github=github)
 
 
+_UNIT_JOB_VIEW = json.dumps(
+    {"jobs": [{"name": _UNIT_JOB_NAME, "steps": [{"name": _UNIT_STEP_NAME, "conclusion": "success"}]}]}
+)
+
+
+def _unit_step_cli(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
+    if len(args) == 5 and args[:2] == ["run", "view"] and args[3:] == ["--json", "jobs"]:
+        return subprocess.CompletedProcess(args, 0, stdout=_UNIT_JOB_VIEW, stderr="")
+    raise AssertionError(f"FakeGitHub has no cli backend for gh {args}")
+
+
 def _green_ci_pass(context: FlowContext) -> dict[str, Any]:
-    checks = checks_for({"source": "github_cli", "all_passed": True})
+    checks = ci_checks_payload(passed=1, names=[_UNIT_JOB_NAME])
     head = _git(Path(context.target_worktree), "rev-parse", "HEAD")
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("shutil.which", lambda *_a, **_k: "/usr/bin/gh")
-        return _real_pass(context, FakeGitHub(standing_view=merge_view(), checks=checks, head_sha=head))
+        return _real_pass(
+            context, FakeGitHub(standing_view=merge_view(), checks=checks, head_sha=head, cli=_unit_step_cli)
+        )
 
 
 def _quota_result() -> dict[str, Any]:
@@ -265,19 +281,19 @@ def test_no_run_starts_before_the_head_is_compared_with_the_measured_commit(repo
     _assert_nothing_left(repo, context, background_suite_spawns)
 
 
-def test_a_targeted_review_resume_after_a_deferred_stage_3_runs_the_full_suite_once(
+def test_a_targeted_review_resume_after_a_deferred_stage_3_halts_unmeasured_without_ci(
     repo, background_suite_spawns, foreground
 ):
     context = deferred_review_context(repo, targeted_review_tests=True)
 
     result = _run_stage(context, [_real_pass])
 
-    assert result.status == StageStatus.APPROVED
-    assert foreground == [{}]
+    assert result.status != StageStatus.APPROVED
+    assert foreground == [{"targeted": ([], [])}]
     assert background_suite_spawns.events == ["foreground"]
 
 
-def test_a_targeted_review_resume_after_a_deferred_stage_3_runs_the_full_suite_over_green_ci(
+def test_a_targeted_review_resume_after_a_deferred_stage_3_accepts_green_ci_without_full_suite(
     repo, background_suite_spawns, foreground
 ):
     context = deferred_review_context(repo, targeted_review_tests=True)
@@ -288,8 +304,9 @@ def test_a_targeted_review_resume_after_a_deferred_stage_3_runs_the_full_suite_o
     result = _run_stage(context, [_green_ci_pass])
 
     assert result.status == StageStatus.APPROVED
-    assert foreground == [{}]
-    assert any("Test evidence for" in line and ": review_local (" in line for line in context.logs)
+    assert foreground == []
+    assert background_suite_spawns.events == []
+    assert any("Test evidence for" in line and ": ci_head (" in line for line in context.logs)
 
 
 def test_a_targeted_review_after_a_measured_stage_3_stays_targeted(repo, background_suite_spawns, foreground):

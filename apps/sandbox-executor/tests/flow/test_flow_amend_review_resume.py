@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from sandbox_executor.cli import main
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.admission_decision import AdmissionDecision
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.end_of_flow_sync import EndOfFlowSyncResult
 from sandbox_executor.flow.pipeline import PipelineEngine
@@ -156,6 +157,12 @@ def _stub_cli_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewResumeH
         "sandbox_executor.cli.commands._flow_amend.record_amendment_row",
         lambda context, row: harness.amendment_rows.append(dict(row)),
     )
+    # why: the repository of this harness has neither an origin nor GitHub, which the admission of a scope would ask
+    monkeypatch.setattr(
+        "sandbox_executor.cli.commands._flow_amend_widening.decide_admission",
+        lambda *args, **kwargs: AdmissionDecision(True),
+    )
+    monkeypatch.setattr("sandbox_executor.cli.commands._flow_amend_widening.fetch_origin", lambda *args: None)
     _stub_launch_gates(monkeypatch)
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -12,6 +13,7 @@ from sandbox_executor.entrypoint.partial_resume import _is_ancestor, _stdout
 from sandbox_executor.entrypoint.taken_ids import taken_child_ids
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import build_execution_id
+from sandbox_executor.merge_commit_guard import recorded_merge, settle_leftover_merge
 from sandbox_executor.naming import parse_stage_id
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import execution_id_of, from_branch_ref, to_branch_ref
@@ -68,7 +70,18 @@ def execution_identity(repo: GitRepository, args: ExecutionArgs, plan_prefix: st
     return ExecutionIdentity(seq, exec_id, to_branch_ref(f"{from_branch_ref(plan_prefix)}/{exec_id}"))
 
 
+def _settle_leftover_merge_on(repo: GitRepository, branch: str) -> bool:
+    git = functools.partial(repo.run, check=False)
+    if recorded_merge(git, branch) is None:
+        return False
+    repo.run(["checkout", branch])
+    settle_leftover_merge(git)
+    return True
+
+
 def _check_out_continued_branch(repo: GitRepository, branch: str) -> None:
+    # why: a stray commit without a parent looks diverged from origin, so it is put back before the tips are compared
+    is_settled = _settle_leftover_merge_on(repo, branch)
     local_tip, origin_tip = _branch_tips(repo, branch)
     if local_tip is None:
         repo.run(["checkout", "--no-track", "-b", branch, str(origin_tip)])
@@ -76,9 +89,10 @@ def _check_out_continued_branch(repo: GitRepository, branch: str) -> None:
     is_behind = origin_tip is not None and origin_tip != local_tip and _is_ancestor(repo, local_tip, origin_tip)
     if origin_tip is not None and not is_behind and not _is_ancestor(repo, origin_tip, local_tip):
         # why: a flow branch only ever gains commits, so a diverged local branch is reported and never reset
+        untouched = "only its leftover merge was settled" if is_settled else "nothing was reset, merged or checked out"
         _refuse(
             f"the local execution branch '{branch}' and its fetched tip have diverged "
-            f"({local_tip} and {origin_tip}); nothing was reset, merged or checked out"
+            f"({local_tip} and {origin_tip}); {untouched}"
         )
     repo.run(["checkout", branch])
     if is_behind:
@@ -92,10 +106,7 @@ def start_continued_branch(
     print(f"Continuing the existing execution branch '{branch}' after an intent amendment.")
     merge_error = merge(plan_tip) if plan_tip else None
     if merge_error:
-        _refuse(
-            f"the revised plan does not merge into the existing execution branch '{branch}': {merge_error} "
-            "The merge was aborted and the branch is unchanged."
-        )
+        _refuse(f"the revised plan does not merge into the existing execution branch '{branch}': {merge_error}")
     # why: the amended run is measured from the tip it starts on, so the work of the earlier run is not counted as its
     return _stdout(repo, ["rev-parse", "HEAD"]) or plan_tip
 

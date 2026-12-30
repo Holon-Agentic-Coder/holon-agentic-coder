@@ -710,7 +710,8 @@ def test_an_unreadable_record_stops_with_the_reason_and_without_a_path(repo: Pat
     _advance_target(repo, **CONFLICTING)
     merge_commit = sync_with_target(_sync_request(repo)).head_after
     context = _context(repo, scope=[OWN])
-    record_file = _only_record_file(repo, kind)
+    is_merge = kind == "flow-merges"
+    record_file = _merge_record_file(repo, merge_commit) if is_merge else _only_record_file(repo, kind)
     record_file.write_text("{")
 
     readiness = stage5._check_stage5_readiness(context)

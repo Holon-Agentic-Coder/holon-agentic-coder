@@ -1,13 +1,23 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import logging
 import subprocess
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 
 from sandbox_executor.entrypoint.base_snapshot import RerunResult
-from sandbox_executor.entrypoint.check_set_up import is_test_definition, last_name
+from sandbox_executor.entrypoint.check_set_up import (
+    Function,
+    SetUp,
+    arguments_of,
+    compared_sides,
+    is_fixture,
+    is_test_definition,
+    last_name,
+    set_up_of,
+)
 from sandbox_executor.entrypoint.held_checks import (
     check_aliases,
     checking_helpers,
@@ -21,7 +31,17 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     base_check_of,
     file_of_test_node,
 )
-from sandbox_executor.entrypoint.weakened_test_rules import DEFINITIONS, FUNCTIONS, STRUCTURE_RULE, Weakening, facts_of
+from sandbox_executor.entrypoint.weakened_test_rules import (
+    CONSTANT_RULE,
+    DEFINITIONS,
+    FUNCTIONS,
+    STRUCTURE_RULE,
+    Places,
+    Weakening,
+    changed_in_place,
+    compared_parts,
+    facts_of,
+)
 from sandbox_executor.entrypoint.widened_test_guard import changed_values, statements_by_name
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import run_git
@@ -49,6 +69,7 @@ _VIOLATION = "weakened_test_violation"
 _MAX_NAMED_WEAKENINGS = 5
 _MAX_DETAIL_CHARS = 160
 _PATCH_CALLS = frozenset({"setattr", "patch", "object"})
+_FILLING_METHODS = frozenset({"add", "pop", "popitem", "setdefault", "update"})
 
 
 def _named_files(
@@ -164,16 +185,115 @@ def _defined_again(on_main: ast.Module, repaired: ast.Module, helpers: frozenset
     return [Weakening(name, STRUCTURE_RULE, "") for name in (*tests, *rebound)]
 
 
+def _module_set_up(tree: ast.Module) -> SetUp:
+    nodes = list(ast.walk(tree))
+    classes = frozenset(node.name for node in nodes if isinstance(node, ast.ClassDef))
+    seed = SetUp(fixed=frozenset(dir(builtins)), objects=frozenset({"@tmp_path", "@monkeypatch"}), classes=classes)
+    setup = set_up_of(tree, seed)
+    fixtures = [node for node in nodes if isinstance(node, FUNCTIONS) and any(map(is_fixture, node.decorator_list))]
+    defined = Counter(fixture.name for fixture in fixtures)
+    for fixture in fixtures:
+        if defined[fixture.name] == 1:
+            results = [part.value for part in ast.walk(fixture) if isinstance(part, ast.Return | ast.Yield)]
+            key = f"@{fixture.name}"
+            inner = set_up_of(fixture, setup).binding(key, results)
+            setup = SetUp(*(names | (added & {key}) for names, added in zip(setup, inner, strict=True)))
+    return setup
+
+
+def _is_empty(value: ast.AST) -> bool:
+    match value:
+        case ast.Constant(value=content):
+            return not content
+        case ast.List(elts=[]) | ast.Tuple(elts=[]) | ast.Dict(keys=[]):
+            return True
+        case ast.Call(func=ast.Name(id="dict" | "list" | "set" | "tuple"), args=[], keywords=[]):
+            return True
+    return False
+
+
+def _values_set_by(node: ast.AST) -> Iterator[tuple[ast.AST, ast.AST]]:
+    if isinstance(node, ast.Call) and (changed := changed_in_place(node)):
+        yield changed, ast.Tuple(arguments_of(node))
+    value = getattr(node, "iter" if isinstance(node, ast.For | ast.AsyncFor) else "value", None)
+    value = ast.Tuple([]) if isinstance(node, ast.Delete) else value
+    if value is None:
+        return
+    targets = getattr(node, "targets", [getattr(node, "target", None)])
+    for part in (part for target in targets if target for part in ast.walk(target)):
+        if isinstance(getattr(part, "ctx", None), ast.Store | ast.Del):
+            yield changed_in_place(part) or part, value
+
+
+def _is_set_up_change(node: ast.AST, target: ast.AST, received: set[str], setup: SetUp) -> bool:
+    if isinstance(node, ast.Call):
+        is_filling = last_name(node.func) in _FILLING_METHODS
+    else:
+        targets = getattr(node, "targets", [getattr(node, "target", None)])
+        is_filling = any(isinstance(each, ast.Subscript) and not isinstance(each.slice, ast.Slice) for each in targets)
+    is_object = isinstance(node, ast.Call) and setup.is_object(target)
+    return is_object or (is_filling and ast.unparse(target) in received)
+
+
+def _written_values(function: ast.AST, setup: SetUp) -> Iterator[tuple[str, str]]:
+    nodes = list(ast.walk(function))
+    received = {node.arg for node in nodes if isinstance(node, ast.arg)}
+    for node in nodes:
+        for target, value in _values_set_by(node):
+            is_written = _is_empty(value) or setup.is_made_of(value, setup.fixed | setup.given)
+            if is_written and not _is_set_up_change(node, target, received, setup):
+                yield ast.unparse(target), "set to a written-out value"
+                if not _is_empty(value):
+                    yield ast.unparse(target), "filled with a written-out value"
+
+
+def _functions_by_name(tree: ast.Module) -> Iterator[tuple[str, Function]]:
+    for parent in ast.walk(tree):
+        prefix = f"{parent.name}." if isinstance(parent, ast.ClassDef) else ""
+        for child in ast.iter_child_nodes(parent):
+            if isinstance(child, FUNCTIONS):
+                yield f"{prefix}{child.name}", child
+
+
+def _compared_names(function: ast.AST, places: Places) -> set[str]:
+    parts = [part for node in ast.walk(function) for part in compared_parts(node, places)]
+    sides = [side for part in parts for side in compared_sides(part)]
+    holders = {side.value for side in sides if isinstance(side, ast.Attribute)}
+    return {ast.unparse(side) for side in sides if isinstance(side, ast.Name | ast.Attribute) and side not in holders}
+
+
+# why: a name that the test also hands on is input, but a value written over what it holds replaces the result.
+def _results_replaced(
+    on_main: ast.Module, repaired: ast.Module, places: Places, setups: tuple[SetUp, SetUp]
+) -> list[Weakening]:
+    compared: dict[str, set[str]] = {}
+    for name, function in _functions_by_name(on_main):
+        compared.setdefault(name, set()).update(_compared_names(function, places))
+    before, after = (
+        Counter(
+            Weakening(name, CONSTANT_RULE, f"{changed}: {how}")
+            for name, function in _functions_by_name(tree)
+            for changed, how in _written_values(function, set_up_of(function, setup))
+            if changed in compared.get(name, ())
+        )
+        for tree, setup in zip((on_main, repaired), setups, strict=True)
+    )
+    return list(after - before)
+
+
 def weakenings(on_main: ast.Module, repaired: ast.Module) -> list[Weakening]:
     on_main, repaired = with_plain_checks(on_main), with_plain_checks(repaired)
     helpers = checking_helpers(on_main)
     functions = frozenset(node.name for node in ast.walk(on_main) if isinstance(node, FUNCTIONS))
-    before, after = (facts_of(tree, compared_places(tree, helpers), functions) for tree in (on_main, repaired))
+    places, setups = compared_places(on_main, helpers), (_module_set_up(on_main), _module_set_up(repaired))
+    before = facts_of(on_main, places, functions, setups[0])
+    after = facts_of(repaired, compared_places(repaired, helpers), functions, setups[1])
     found = [
         *(before.kept - after.kept),
         *(after.capped - before.capped),
         *_defined_again(on_main, repaired, helpers.union(check_aliases(on_main))),
         *changed_values(on_main, repaired, functions, before.reads),
+        *_results_replaced(on_main, repaired, places, setups),
     ]
     return list(dict.fromkeys(found))
 

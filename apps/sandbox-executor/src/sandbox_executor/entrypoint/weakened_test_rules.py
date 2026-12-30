@@ -14,15 +14,15 @@ from sandbox_executor.entrypoint.check_set_up import (
     SetUp,
     WithoutArguments,
     arguments_of,
+    built_objects,
     child_groups,
+    compared_sides,
     fixture_cases,
     is_check,
     is_fixture,
     is_test_definition,
     last_name,
-    module_set_up,
     names_in,
-    parts_outside_calls,
     set_up_of,
     without_inputs,
 )
@@ -164,9 +164,9 @@ def _heading(node: ast.AST) -> str:
     return " ".join([type(node).__name__, *map(ast.unparse, _deciding_parts(node))])
 
 
-def _signature(node: Definition) -> str:
+def _signature(node: Definition, flow: tuple[_Branch, ...]) -> str:
     bases = [*node.bases, *node.keywords] if isinstance(node, ast.ClassDef) else []
-    return " ".join([type(node).__name__, *(ast.unparse(base) for base in bases)])
+    return " ".join([type(node).__name__, *(ast.unparse(base) for base in bases), *(branch.text for branch in flow)])
 
 
 def _called_names(node: ast.AST) -> Iterator[str]:
@@ -199,7 +199,7 @@ def changed_in_place(node: ast.AST) -> ast.AST | None:
     return node
 
 
-def _compared_parts(node: ast.AST, places: Places) -> Sequence[ast.AST]:
+def compared_parts(node: ast.AST, places: Places) -> Sequence[ast.AST]:
     if is_check(node):
         listed = [part.elt for part in ast.walk(node) if isinstance(part, _LISTING)]
         return [*(arguments_of(node) if isinstance(node, ast.Call) else [node]), *listed]
@@ -228,7 +228,8 @@ def _compared_calls(nodes: Sequence[ast.AST], sides: set[ast.AST]) -> set[str]:
 
 def only_compared(function: ast.AST, places: Places) -> set[str]:
     nodes = list(ast.walk(function))
-    sides = [side for node in nodes for part in _compared_parts(node, places) for side in parts_outside_calls(part)]
+    objects = built_objects(nodes)
+    sides = [side for node in nodes for part in compared_parts(node, places) for side in compared_sides(part, objects)]
     compared = {side for side in sides if isinstance(side, _Named)}
     received = {node.arg for node in nodes if isinstance(node, ast.arg)}
     changed = {part for part in map(changed_in_place, nodes) if part and ast.unparse(part) not in received}
@@ -293,8 +294,7 @@ class _FactReader:
             preset = [*node.args.defaults, *filter(None, node.args.kw_defaults)] if isinstance(node, FUNCTIONS) else []
             # why: pytest does not ask a fixture for a parameter that has a default.
             self.facts.capped[Weakening(test, CASE_RULE, "parameter with a default")] += len(preset)
-            structure = " ".join([_signature(node), *(branch.text for branch in flow)])
-            self.facts.kept[Weakening(test, STRUCTURE_RULE, structure)] += 1
+            self.facts.kept[Weakening(test, STRUCTURE_RULE, _signature(node, flow))] += 1
         for decorator in node.decorator_list:
             for params, values in fixture_cases(decorator):
                 self.facts.kept[Weakening(test, CASE_RULE, params)] += 1
@@ -315,7 +315,7 @@ class _FactReader:
                 self._note(Mode.EXPECTED, scope, node.args[:1])
         elif isinstance(node, ast.Call) and last_name(node.func) in self.helpers:
             elided = WithoutArguments(self.setups[scope])
-            given = [elided.visit(copy.deepcopy(part)) for part in _compared_parts(node, self.helpers)]
+            given = [elided.visit(copy.deepcopy(part)) for part in compared_parts(node, self.helpers)]
             self._note(Mode.CHECK, scope, given)
             check = f"{last_name(node.func)}({', '.join(['...', *map(ast.unparse, given)])})"
         else:
@@ -344,7 +344,7 @@ class _FactReader:
         self.facts.capped.update(Weakening(test, STOP_RULE, " in ".join([stop, *conditions])) for stop in stops)
 
 
-def facts_of(tree: ast.Module, places: Places, functions: frozenset[str]) -> _Facts:
-    reader = _FactReader(places, functions, module_set_up(tree))
+def facts_of(tree: ast.Module, places: Places, functions: frozenset[str], setup: SetUp) -> _Facts:
+    reader = _FactReader(places, functions, setup)
     reader.read(tree, (), ())
     return reader.facts

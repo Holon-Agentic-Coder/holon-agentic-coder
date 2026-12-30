@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import subprocess
 from collections.abc import Callable
@@ -10,7 +11,9 @@ from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import review_loop, review_loop_resolver, review_loop_test_repair
+from sandbox_executor.entrypoint.contradicting_test_proof import weakenings
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
+from sandbox_executor.entrypoint.weakened_test_rules import CONSTANT_RULE
 from sandbox_executor.flow import (
     FlowContext,
     FlowStage,
@@ -50,6 +53,7 @@ from tests.review_fakes import FakeEnsemble, with_clean_peers
 from tests.review_flow_repo import flow_worktree_copy, plan_rows_on_origin
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
 from tests.test_resolver_real_failures import _PYPROJECT, enable_real_resolver
+from tests.test_widened_test_guard import Repair, _repaired
 
 STORE = "src/store.py"
 STORE_ON_MAIN = 'def title_of(row):\n    return row["name"]\n'
@@ -516,3 +520,116 @@ def test_a_missing_unreadable_or_older_proof_names_no_file(work: Path) -> None:
     _record_proof(work)
     _commit(work, {STORE: STORE_RESOLVED}, "newer code")
     assert _recorded_files(str(work), 1, _git(work, "rev-parse", "HEAD")) == ()
+
+
+RECORDED = """\
+import re
+import time
+
+from src.store import Store, load, run, save, title_of
+
+
+def _check_sorted(found, expected):
+    assert sorted(found) == sorted(expected)
+
+
+def test_waits(monkeypatch):
+    waits = []
+    monkeypatch.setattr(time, "sleep", waits.append)
+    run()
+    assert waits == [5]
+    assert len(waits) == 1
+
+
+def test_seen():
+    seen = None
+
+    def read(path):
+        nonlocal seen
+        seen = path
+        return seen
+
+    load(read)
+    assert seen == "a"
+
+
+def test_wrapped(monkeypatch):
+    in_order = ["in order"]
+    assert sorted(title_of({"name": "a"})) == sorted(in_order)
+    unique = ["unique"]
+    assert set(title_of({"name": "b"})) == set(unique)
+    counted = ["counted"]
+    assert len(title_of({"name": "c"})) == len(counted)
+    nested = ["nested"]
+    assert title_of({"name": "d"}) == list(sorted(nested))
+    joined = ["joined"]
+    assert title_of({"name": "e"}) == ", ".join(joined)
+    start = "start"
+    assert title_of({"name": "f"}).startswith(start)
+    pattern = "pattern"
+    assert re.search(pattern, title_of({"name": "g"}))
+    helped = ["helped"]
+    _check_sorted(title_of({"name": "h"}), helped)
+
+
+def test_input(row):
+    name = "input"
+    assert title_of({"name": name}) == name
+    save(row)
+    assert load() == row
+    store = Store()
+    store.add({"name": "i"})
+    assert len(store) == 1
+    rows = [{"name": "j"}]
+    assert sorted(title_of(each) for each in rows) == ["j"]
+    key = "key"
+    assert store.get(key) == "k"
+    found = load()
+    assert found.title == "a"
+"""
+_WAITS_CHECK = "    assert waits == [5]\n"
+_OVERWRITING = [
+    *("waits = [5]", "waits = list((5,))", "waits = other = [5]", "waits, other = [5], 1", "waits: list = [5]"),
+    *("waits[:] = [5]", "waits += [5]", "waits.append(5)", "waits.extend([5])", "waits.clear()", "del waits[:]"),
+    *("waits = []", "for waits in [[5]]:\n        pass", "expected = [5]\n    waits = expected", "(waits := [5])"),
+]
+REFUSED_OVER_A_RESULT: dict[str, Repair] = {
+    **{line: (_WAITS_CHECK, f"    {line}\n{_WAITS_CHECK}") for line in _OVERWRITING},
+    "filled-from-the-start": ("waits = []", "waits = [5]"),
+    "recorded-by-the-fake": ("seen = path", 'seen = "a"'),
+    "set-from-the-start": ("seen = None", 'seen = "a"'),
+    "input-replaced-before-its-check": ("    save(row)\n", '    save(row)\n    row = {"title": "a"}\n'),
+}
+REFUSED_IN_A_WRAPPED_CHECK = ["in order", "unique", "counted", "nested", "joined", "start", "pattern", "helped"]
+ACCEPTED_NEXT_TO_A_RESULT: dict[str, Repair] = {
+    "patched-name": ('"sleep"', '"wait"'),
+    "recorder-of-another-form": ("waits.append)", "lambda seconds: waits.append(seconds))"),
+    "value-that-is-also-an-input": ('name = "input"', 'name = "title"'),
+    "item-of-a-fixture": ("    save(row)\n", '    row["title"] = "a"\n    save(row)\n'),
+    "more-rows-in-an-object": ("    store = Store()\n", '    store = Store()\n    store.add({"title": "i"})\n'),
+    "rows-of-a-wrapped-comprehension": ('{"name": "j"}', '{"title": "j"}'),
+    "argument-of-a-method-named-like-a-builtin": ('key = "key"', 'key = "title"'),
+    "attribute-of-another-object": (
+        "    found = load()\n",
+        '    given = Store()\n    given.title = "a"\n    save(given)\n    found = load()\n',
+    ),
+}
+
+
+@pytest.mark.parametrize("repair", REFUSED_OVER_A_RESULT.values(), ids=REFUSED_OVER_A_RESULT)
+def test_a_value_written_over_a_recorded_result_is_refused(repair: Repair) -> None:
+    found = weakenings(ast.parse(RECORDED), ast.parse(_repaired(repair, RECORDED)))
+
+    assert {weakening.rule for weakening in found} == {CONSTANT_RULE}
+
+
+@pytest.mark.parametrize("expected", REFUSED_IN_A_WRAPPED_CHECK)
+def test_a_changed_expected_value_inside_a_builtin_is_refused(expected: str) -> None:
+    found = weakenings(ast.parse(RECORDED), ast.parse(_repaired((f'"{expected}"', '"other"'), RECORDED)))
+
+    assert {weakening.rule for weakening in found} == {CONSTANT_RULE}
+
+
+@pytest.mark.parametrize("repair", ACCEPTED_NEXT_TO_A_RESULT.values(), ids=ACCEPTED_NEXT_TO_A_RESULT)
+def test_changed_set_up_next_to_a_recorded_result_breaks_no_rule(repair: Repair) -> None:
+    assert weakenings(ast.parse(RECORDED), ast.parse(_repaired(repair, RECORDED))) == []

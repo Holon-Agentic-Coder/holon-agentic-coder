@@ -13,14 +13,12 @@ from sandbox_executor.entrypoint.check_set_up import (
     arguments_of,
     cells,
     cells_bound_by,
-    cells_put_in_place,
     is_fixture,
     is_test_definition,
+    last_name,
     names_in,
 )
-from sandbox_executor.entrypoint.held_checks import (
-    defaults_of,
-)
+from sandbox_executor.entrypoint.held_checks import defaults_of
 from sandbox_executor.entrypoint.weakened_test_rules import (
     COLLECTION_NAMES,
     CONSTANT_RULE,
@@ -39,6 +37,7 @@ _RETURNED = "return"
 _IN_PLACE = "[...]"
 _OWN_CLASS = ("self", "cls", "type(self)", "self.__class__")
 _MAX_PATH = 6
+_ONE_ITEM_METHODS = frozenset({"add", "append", "insert"})
 _COMPUTED = "a computed value"
 _COMPUTING = (ast.Call, ast.Await, ast.Attribute, ast.Subscript, ast.Compare, ast.comprehension)
 
@@ -110,6 +109,16 @@ def _cells_set_by(statement: ast.stmt, name: str, path: Path) -> list[Cell]:
         given = [(part.value, path if isinstance(part, ast.Return) else path[1:]) for part in results]
         return [cell for value, inner in given if value for cell in cells(value, inner)]
     return [cell for part in parts for cell in cells_bound_by(part, name.rpartition(".")[2], path)]
+
+
+def _cells_put_in_place(node: ast.AST, path: Path) -> Iterator[Cell]:
+    call = getattr(node, "value", None)
+    if isinstance(node, ast.Expr) and isinstance(call, ast.Call):
+        is_one = last_name(call.func) in _ONE_ITEM_METHODS
+        for given in call.args[-1:] if is_one else arguments_of(call):
+            yield from cells(given, path[1:] if is_one else path)
+    elif call:
+        yield from cells(call, path[1:])
 
 
 def _cases_of(fixture: Function) -> list[ast.AST]:
@@ -262,7 +271,7 @@ class _Scopes:
             whole = ast.unparse(value), read.scope, _names_followed([value])
             yield _expected(cells(value, read.path), read.scope) if read.path else whole
         for scope, change in self._statements(read.scope, f"{read.name}{_IN_PLACE}"):
-            text, _, followed = _expected(cells_put_in_place(change, read.path), scope)
+            text, _, followed = _expected(_cells_put_in_place(change, read.path), scope)
             yield text if read.path or _COMPUTED in text else ast.unparse(change), scope, followed
 
     def values(self, read: Read) -> Iterator[Value]:

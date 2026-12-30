@@ -5,8 +5,7 @@ import builtins
 import collections
 import copy
 import re
-from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from typing import NamedTuple
 
 BLOCK_CHECKS = frozenset({"raises", "warns", "deprecated_call"})
@@ -17,6 +16,7 @@ _LIBRARY_ROOTS = ("asyncio.", "re.", "pytest.approx")
 _PURE_BUILTINS = (bool, bytes, dict, float, frozenset, int, len, list, max, min, range, set, sorted, str, tuple, zip)
 _PLAIN_CALLS = frozenset(builtin.__name__ for builtin in _PURE_BUILTINS) | {"approx"}
 _PLAIN_CLASSES = frozenset({*dir(builtins), *collections.__all__})
+_COMPARING_METHODS = frozenset({"endswith", "isdisjoint", "issubset", "issuperset", "join", "startswith"})
 _FILLING = frozenset({ast.Constant, ast.Name, ast.Attribute})
 _CHANGEABLE = frozenset({ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp, ast.Call})
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -29,7 +29,6 @@ _SOURCE_FIELDS: dict[type[ast.AST], str] = {
 EACH = "each"
 _VALUE = "value"
 _SAME_ITEMS = frozenset({"copy", "dict", "frozenset", "iter", "keys", "list", "reversed", "set", "sorted", "tuple"})
-_ONE_ITEM_METHODS = frozenset({"add", "append", "insert"})
 
 Function = ast.FunctionDef | ast.AsyncFunctionDef
 Path = tuple[int | str, ...]
@@ -65,6 +64,25 @@ def is_check(node: ast.AST) -> bool:
     return isinstance(node, ast.Call) and CHECK_NAME.match(last_name(node.func)) is not None
 
 
+def _wrapped_parts(call: ast.Call) -> list[ast.expr]:
+    if SetUp().runs_code(call):
+        return []
+    if not isinstance(call.func, ast.Attribute) or ast.unparse(call.func).startswith(_LIBRARY_ROOTS):
+        return arguments_of(call)
+    # why: a method such as get may belong to the code under test, so what it receives may be input.
+    is_comparing = call.func.attr in _COMPARING_METHODS or isinstance(call.func.value, ast.Constant)
+    return [call.func.value, *(arguments_of(call) if is_comparing else [])]
+
+
+def compared_sides(node: ast.AST, objects: Collection[str] = ()) -> Iterator[ast.AST]:
+    for part in parts_outside_calls(node):
+        yield part
+        for inner in _wrapped_parts(part) if isinstance(part, ast.Call) else ():
+            is_listing = isinstance(inner, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp)
+            if not is_listing and ast.unparse(inner) not in objects:
+                yield from compared_sides(inner, objects)
+
+
 def is_test_definition(node: ast.AST) -> bool:
     if isinstance(node, _FUNCTIONS):
         return node.name.startswith("test")
@@ -98,6 +116,17 @@ def _key(node: ast.AST) -> str:
     return f".{node.attr}" if isinstance(node, ast.Attribute) else last_name(node)
 
 
+def _is_built(node: ast.AST) -> bool:
+    name = last_name(node.func) if isinstance(node, ast.Call) else ""
+    return name.lstrip("_")[:1].isupper() and name not in _PLAIN_CLASSES
+
+
+# why: an object under test may be filled in the set-up before a builtin such as len reads it.
+def built_objects(nodes: Iterable[ast.AST]) -> set[str]:
+    built = [node for node in nodes if isinstance(node, ast.Assign) and _is_built(node.value)]
+    return {ast.unparse(target) for node in built for target in node.targets}
+
+
 def arguments_of(node: ast.Call) -> list[ast.expr]:
     return [*node.args, *(keyword.value for keyword in node.keywords)]
 
@@ -129,9 +158,7 @@ class SetUp(NamedTuple):
     def _builds(self, node: ast.AST) -> bool:
         if not isinstance(node, ast.Call):
             return self.is_made_of(node, self.fixed | self.given | self.objects)
-        name = last_name(node.func)
-        is_class = name.lstrip("_")[:1].isupper() and name not in _PLAIN_CLASSES
-        return is_class and all(self._builds(part) for part in arguments_of(node))
+        return _is_built(node) and all(self._builds(part) for part in arguments_of(node))
 
     def is_object(self, node: ast.AST | None) -> bool:
         if isinstance(node, ast.alias):
@@ -250,16 +277,6 @@ def cells_bound_by(node: ast.AST, name: str, path: Path) -> Iterator[Cell]:
         yield from (cell for place in found for cell in cells(value, (*start, *place, *path)))
 
 
-def cells_put_in_place(node: ast.AST, path: Path) -> Iterator[Cell]:
-    call = getattr(node, "value", None)
-    if isinstance(node, ast.Expr) and isinstance(call, ast.Call):
-        is_one = last_name(call.func) in _ONE_ITEM_METHODS
-        for given in call.args[-1:] if is_one else arguments_of(call):
-            yield from cells(given, path[1:] if is_one else path)
-    elif call:
-        yield from cells(call, path[1:])
-
-
 def names_listed_in(node: ast.AST) -> list[str]:
     listed = [str(part.value) for part in ast.walk(node) if isinstance(part, ast.Constant)]
     return " ".join(listed).replace(",", " ").split()
@@ -303,22 +320,6 @@ def set_up_of(scope: ast.AST, outer: SetUp) -> SetUp:
     for name, bound in values.items():
         setup = setup.binding(name, bound, name not in used)
     return setup._replace(given=setup.given - altered)
-
-
-def module_set_up(tree: ast.Module) -> SetUp:
-    nodes = list(ast.walk(tree))
-    classes = frozenset(node.name for node in nodes if isinstance(node, ast.ClassDef))
-    seed = SetUp(fixed=frozenset(dir(builtins)), objects=frozenset({"@tmp_path", "@monkeypatch"}), classes=classes)
-    setup = set_up_of(tree, seed)
-    fixtures = [node for node in nodes if isinstance(node, _FUNCTIONS) and any(map(is_fixture, node.decorator_list))]
-    defined = Counter(fixture.name for fixture in fixtures)
-    for fixture in fixtures:
-        if defined[fixture.name] == 1:
-            results = [part.value for part in ast.walk(fixture) if isinstance(part, ast.Return | ast.Yield)]
-            key = f"@{fixture.name}"
-            inner = set_up_of(fixture, setup).binding(key, results)
-            setup = SetUp(*(names | (added & {key}) for names, added in zip(setup, inner, strict=True)))
-    return setup
 
 
 class WithoutArguments(ast.NodeTransformer):

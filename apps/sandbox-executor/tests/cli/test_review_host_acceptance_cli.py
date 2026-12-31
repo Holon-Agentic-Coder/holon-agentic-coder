@@ -280,21 +280,25 @@ sys.exit(0)
     _write_executable(bin_dir / "gh", script)
 
 
-def _run_cli(
-    tmp_path: Path,
-    *,
-    command: str = "review",
-    target: str = BRANCH,
-    intent_mode: str = "linked",
-    review_mode: str = "approved",
-    acceptance_mode: str = "pass",
-    issue_mode: str = "criteria",
-    post_mode: str = "ok",
-    mergeable: str = "MERGEABLE",
-    merge_state: str = "CLEAN",
-    with_origin: bool = False,
-) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
-    repo, head_sha = _init_repo(tmp_path, intent_mode=intent_mode, with_origin=with_origin)
+_DEFAULT_CLI_OPTIONS: dict[str, Any] = {
+    "command": "review",
+    "target": BRANCH,
+    "intent_mode": "linked",
+    "review_mode": "approved",
+    "acceptance_mode": "pass",
+    "issue_mode": "criteria",
+    "post_mode": "ok",
+    "mergeable": "MERGEABLE",
+    "merge_state": "CLEAN",
+    "with_origin": False,
+}
+
+
+def _run_cli(tmp_path: Path, **overrides: Any) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
+    opts = {**_DEFAULT_CLI_OPTIONS, **overrides}
+    command = str(opts["command"])
+    target = str(opts["target"])
+    repo, head_sha = _init_repo(tmp_path, intent_mode=str(opts["intent_mode"]), with_origin=bool(opts["with_origin"]))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     scenario_path = tmp_path / "scenario.json"
@@ -303,12 +307,12 @@ def _run_cli(
         "repo": str(repo),
         "branch": BRANCH,
         "criteria": list(CRITERIA),
-        "review_mode": review_mode,
-        "acceptance_mode": acceptance_mode,
-        "issue_mode": issue_mode,
-        "post_mode": post_mode,
-        "mergeable": mergeable,
-        "merge_state": merge_state,
+        "review_mode": opts["review_mode"],
+        "acceptance_mode": opts["acceptance_mode"],
+        "issue_mode": opts["issue_mode"],
+        "post_mode": opts["post_mode"],
+        "mergeable": opts["mergeable"],
+        "merge_state": opts["merge_state"],
         "approved_payload": _approved_loop_payload(repo, head_sha, target),
     }
     scenario_path.write_text(json.dumps(scenario), encoding="utf-8")

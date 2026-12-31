@@ -125,12 +125,8 @@ def _run_entrypoint(
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     monkeypatch.setattr(workspace_mount, "workspace_mounted", lambda *_a, **_k: mounted)
     monkeypatch.setattr(loop_iteration, "run_ensemble", ensemble)
-    monkeypatch.setattr(
-        local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=f"{head_sha}\n")
-    )
-    monkeypatch.setattr(
-        local_tests, "run_measurement", lambda *_a, **_k: TestMeasurement(1.0, 1, 0, 0, 0, None, "")
-    )
+    monkeypatch.setattr(local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=f"{head_sha}\n"))
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: TestMeasurement(1.0, 1, 0, 0, 0, None, ""))
     monkeypatch.setattr(review_loop_mod, "GitHubAdapter", lambda *_a, **_k: forge)
     monkeypatch.setattr(review_loop_entrypoint, "run_review_loop", _spy_run_review_loop)
     monkeypatch.setattr(
@@ -307,11 +303,7 @@ local_tests.run_measurement = lambda *_a, **_k: TestMeasurement(1.0, 1, 0, 0, 0,
 
 
 def _clean_host_env(bin_dir: Path, git_config: Path) -> dict[str, str]:
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith("HOLON_") and k != "PYTHONPATH"
-    }
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HOLON_") and k != "PYTHONPATH"}
     env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
     env["GIT_CONFIG_GLOBAL"] = str(git_config)
     env["PYTHONPATH"] = str(_SRC_ROOT)
@@ -325,9 +317,7 @@ def _run_child_review_loop(
     host_result: Path,
 ) -> subprocess.CompletedProcess[str]:
     replaced = [
-        f"{HOST_RESULT_FILE_FLAG}={host_result}"
-        if arg.startswith(f"{HOST_RESULT_FILE_FLAG}=")
-        else arg
+        f"{HOST_RESULT_FILE_FLAG}={host_result}" if arg.startswith(f"{HOST_RESULT_FILE_FLAG}=") else arg
         for arg in container_args
     ]
     cmd = [sys.executable, "-m", "sandbox_executor.entrypoint.review_loop", *replaced, f"--target-worktree={repo}"]

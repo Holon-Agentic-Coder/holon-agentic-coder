@@ -179,7 +179,8 @@ def _run_acceptance_gate(
     resumed = resume_engine_loop(context, review_target, github, None, budget_exhausted=True)
     if resumed is None:
         raise _StandaloneApprovalError("Acceptance check did not produce a result for linked issue criteria.")
-    resumed_consensus = resumed.get("consensus") if isinstance(resumed.get("consensus"), Mapping) else {}
+    raw_consensus = resumed.get("consensus")
+    resumed_consensus: Mapping[str, Any] = raw_consensus if isinstance(raw_consensus, Mapping) else {}
     if not resumed.get("approved") or not resumed_consensus.get("approved"):
         detail = str(resumed.get("error") or "linked issue acceptance check did not pass")
         raise _StandaloneApprovalError(detail)
@@ -206,10 +207,9 @@ def _build_post_consensus_data(
     reviewers: list[ReviewerResult],
 ) -> dict[str, Any]:
     consensus = loop_res["consensus"]
-    pr_payload = loop_res.get("pr") if isinstance(loop_res.get("pr"), Mapping) else {}
-    consensus_data: dict[str, Any] = {
-        key: loop_res[key] for key in _CONSENSUS_PASSTHROUGH_KEYS if key in loop_res
-    }
+    raw_pr = loop_res.get("pr")
+    pr_payload: Mapping[str, Any] = raw_pr if isinstance(raw_pr, Mapping) else {}
+    consensus_data: dict[str, Any] = {key: loop_res[key] for key in _CONSENSUS_PASSTHROUGH_KEYS if key in loop_res}
     consensus_data.update(consensus)
     consensus_data.setdefault("agent", options.agent)
     consensus_data.setdefault("model", options.model)

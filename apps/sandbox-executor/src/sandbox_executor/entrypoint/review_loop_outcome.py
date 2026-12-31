@@ -17,12 +17,14 @@ def finish_review_loop(args: argparse.Namespace, loop_res: dict[str, Any]) -> No
     if args.json:
         print(json.dumps(loop_res, indent=2))
     else:
+        approval_status = (
+            ("awaiting_host_check" if workspace_mount.workspace_mounted() else "approved") if approved else None
+        )
         _print_review_summary(
             args.target,
             args.max_iterations,
             loop_res,
-            approved,
             review_summary_lines(loop_res),
-            awaiting_host_check=workspace_mount.workspace_mounted(),
+            approval_status=approval_status,
         )
     sys.exit(0 if approved else 1)

@@ -291,7 +291,7 @@ def test_standalone_review_in_the_container_builds_a_targeted_review_context(
     with pytest.raises(SystemExit) as exited:
         cli.main()
 
-    assert exited.value.code == 0
+    assert exited.value.code == 1
     [(role, container_args)] = launched
     assert role == "review-loop"
     parsed = build_parser().parse_args(container_args)

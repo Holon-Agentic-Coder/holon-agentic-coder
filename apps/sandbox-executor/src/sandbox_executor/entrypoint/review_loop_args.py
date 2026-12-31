@@ -114,7 +114,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         HOST_RESULT_FILE_FLAG,
         default=None,
-        help="Path to write structured review outcome JSON for host-side acceptance checking without altering ledger or CI wait behaviour.",
+        help=(
+            "Path to write structured review outcome JSON for host-side acceptance checking "
+            "without altering ledger or CI wait behaviour."
+        ),
     )
     parser.add_argument(
         "--dry-run",

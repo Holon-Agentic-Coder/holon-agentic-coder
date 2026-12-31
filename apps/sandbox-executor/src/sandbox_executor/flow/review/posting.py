@@ -76,9 +76,11 @@ def decide_post(facts: PostFacts) -> PostDecision:
     if facts.failed or not facts.reviewer_completed:
         return PostDecision(post=False, reason="the review failed" if facts.failed else "no reviewer completed")
     if facts.consensus_reached:
-        if workspace_mount.workspace_mounted():
-            return PostDecision(post=False, reason=_HOST_ACCEPTANCE)
-        return PostDecision(post=True)
+        return (
+            PostDecision(post=False, reason=_HOST_ACCEPTANCE)
+            if workspace_mount.workspace_mounted()
+            else PostDecision(post=True)
+        )
     if facts.halted_early or facts.pending_ci or not facts.verdict_terminal:
         return PostDecision(post=False, reason=_non_terminal_reason(facts))
     if facts.iteration < facts.last_label:

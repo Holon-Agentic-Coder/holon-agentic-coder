@@ -66,7 +66,7 @@ class _FakeClock:
 class _StandInHub:
     def __init__(self, health: Mapping[str, Any] | None) -> None:
         self.health: Mapping[str, Any] | None = health
-        self._stream_queues: list[queue.Queue[dict[str, Any] | None]] = []
+        self.stream_queues: list[queue.Queue[dict[str, Any] | None]] = []
         self.stream_opened = threading.Event()
         self.connections = 0
 
@@ -79,7 +79,7 @@ class _StandInHub:
     def stream_events(self, *, since: int, repo: str | None = None) -> Iterator[dict[str, Any]]:
         del since, repo
         event_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
-        self._stream_queues.append(event_queue)
+        self.stream_queues.append(event_queue)
         self.connections += 1
         self.stream_opened.set()
         while True:
@@ -88,12 +88,9 @@ class _StandInHub:
                 return
             yield item
 
-    def push_event(self, event: dict[str, Any]) -> None:
-        self._stream_queues[-1].put(event)
-
     def disconnect(self) -> None:
         self.stream_opened.clear()
-        self._stream_queues[-1].put(None)
+        self.stream_queues[-1].put(None)
 
 
 def _write_stand_in_gh(tools_dir: Path, state_dir: Path) -> None:
@@ -220,10 +217,9 @@ def test_push_mode_hub_reads_on_board_events_and_connections_not_push_events() -
 
     cache = BoardListingCache(lambda args: subprocess.CompletedProcess(list(args), 0, "", ""), budget, math.inf, clock)
 
-    def read_board() -> list[Any] | None:
-        return cache.read_board(read_rest, lambda: None, lambda _: None)
-
-    assert [item["content"]["number"] for item in (read_board() or [])] == [10]
+    assert [
+        item["content"]["number"] for item in (cache.read_board(read_rest, lambda: None, lambda _: None) or [])
+    ] == [10]
     assert len(board_reads) == 1
 
     board_cards.append(11)
@@ -231,18 +227,20 @@ def test_push_mode_hub_reads_on_board_events_and_connections_not_push_events() -
     assert woken is True
     assert schedule.should_read_after_wait(listener, woken) is True
     cache.invalidate()
-    assert [item["content"]["number"] for item in (read_board() or [])] == [10, 11]
+    assert [
+        item["content"]["number"] for item in (cache.read_board(read_rest, lambda: None, lambda _: None) or [])
+    ] == [10, 11]
     assert len(board_reads) == 2
 
     for index in range(10):
         clock.advance(15.0)
         event_type = "push" if index % 2 == 0 else "pull_request"
-        hub.push_event({"source": "webhook", "event_type": event_type})
+        hub.stream_queues[-1].put({"source": "webhook", "event_type": event_type})
         woken = listener.wait(60.0, clock.advance)
         assert woken is True
         if schedule.should_read_after_wait(listener, woken):
             cache.invalidate()
-        read_board()
+        cache.read_board(read_rest, lambda: None, lambda _: None)
     assert len(board_reads) == 2
 
     for board_event in (
@@ -251,12 +249,12 @@ def test_push_mode_hub_reads_on_board_events_and_connections_not_push_events() -
         {"source": "hub", "event_type": "board.updated"},
     ):
         clock.advance(5.0)
-        hub.push_event(board_event)
+        hub.stream_queues[-1].put(board_event)
         woken = listener.wait(60.0, clock.advance)
         assert woken is True
         assert schedule.should_read_after_wait(listener, woken) is True
         cache.invalidate()
-        read_board()
+        cache.read_board(read_rest, lambda: None, lambda _: None)
     assert len(board_reads) == 5
     hub.disconnect()
 
@@ -276,20 +274,17 @@ def test_push_mode_hub_reads_on_mixed_batch_reconnect_freed_slot_and_own_change(
 
     cache = BoardListingCache(lambda args: subprocess.CompletedProcess(list(args), 0, "", ""), budget, math.inf, clock)
 
-    def read_board() -> list[Any] | None:
-        return cache.read_board(read_rest, lambda: None, lambda _: None)
-
-    read_board()
+    cache.read_board(read_rest, lambda: None, lambda _: None)
     assert listener.wait(60.0, clock.advance) is True
     assert schedule.should_read_after_wait(listener, True) is True
 
-    hub.push_event({"source": "webhook", "event_type": "projects_v2_item"})
-    hub.push_event({"source": "webhook", "event_type": "push"})
+    hub.stream_queues[-1].put({"source": "webhook", "event_type": "projects_v2_item"})
+    hub.stream_queues[-1].put({"source": "webhook", "event_type": "push"})
     woken = listener.wait(60.0, clock.advance)
     assert woken is True
     assert schedule.should_read_after_wait(listener, woken) is True
     cache.invalidate()
-    read_board()
+    cache.read_board(read_rest, lambda: None, lambda _: None)
     assert len(board_reads) == 2
 
     board_cards.append(12)
@@ -298,21 +293,23 @@ def test_push_mode_hub_reads_on_mixed_batch_reconnect_freed_slot_and_own_change(
     assert listener.wait(60.0, clock.advance) is True
     assert schedule.should_read_after_wait(listener, True) is True
     cache.invalidate()
-    assert [item["content"]["number"] for item in (read_board() or [])] == [10, 12]
+    assert [
+        item["content"]["number"] for item in (cache.read_board(read_rest, lambda: None, lambda _: None) or [])
+    ] == [10, 12]
     assert len(board_reads) == 3
 
     cache.note_slot_free(False)
     cache.invalidate()
-    read_board()
+    cache.read_board(read_rest, lambda: None, lambda _: None)
     assert len(board_reads) == 3
 
     cache.note_slot_free(True)
-    read_board()
+    cache.read_board(read_rest, lambda: None, lambda _: None)
     assert len(board_reads) == 4
 
     wrapped_gh = cache.invalidating(lambda args: subprocess.CompletedProcess(list(args), 0, "", ""))
     wrapped_gh(["project", "item-edit"])
-    read_board()
+    cache.read_board(read_rest, lambda: None, lambda _: None)
     assert len(board_reads) == 5
     hub.disconnect()
 
@@ -342,14 +339,13 @@ def test_non_push_or_mismatched_hub_keeps_poll_timer_and_ignores_early_push_wake
         hub.call("health")
         listener.wait(0.01, lambda _: None)
         assert hub.stream_opened.wait(timeout=1.0)
-        listener.consume_board_signals()
         clock.advance(20.0)
-        hub.push_event({"source": "webhook", "event_type": "push"})
+        hub.stream_queues[-1].put({"source": "webhook", "event_type": "push"})
         woken = listener.wait(60.0, clock.advance)
         assert woken is True
         assert schedule.should_read_after_wait(listener, woken) is False
         clock.advance(40.0)
-        hub.push_event({"source": "webhook", "event_type": "push"})
+        hub.stream_queues[-1].put({"source": "webhook", "event_type": "push"})
         woken = listener.wait(60.0, clock.advance)
         assert woken is True
         assert schedule.should_read_after_wait(listener, woken) is True
@@ -370,18 +366,18 @@ def test_hub_mode_transitions_between_push_and_fallback_without_closing_stream()
     assert schedule.should_read_after_wait(listener, True) is True
 
     clock.advance(120.0)
-    hub.push_event({"source": "webhook", "event_type": "push"})
+    hub.stream_queues[-1].put({"source": "webhook", "event_type": "push"})
     assert listener.wait(60.0, clock.advance) is True
     assert schedule.should_read_after_wait(listener, True) is False
 
     hub.health = {"latest_seq": 1, "webhook": {"mode": "fallback", "repo": _REPO}}
-    hub.push_event({"source": "webhook", "event_type": "push"})
+    hub.stream_queues[-1].put({"source": "webhook", "event_type": "push"})
     assert listener.wait(60.0, clock.advance) is True
     assert schedule.should_read_after_wait(listener, True) is True
 
     hub.health = {"latest_seq": 1, "webhook": {"mode": "push", "repo": _REPO}}
     clock.advance(120.0)
-    hub.push_event({"source": "webhook", "event_type": "push"})
+    hub.stream_queues[-1].put({"source": "webhook", "event_type": "push"})
     assert listener.wait(60.0, clock.advance) is True
     assert schedule.should_read_after_wait(listener, True) is False
     hub.disconnect()

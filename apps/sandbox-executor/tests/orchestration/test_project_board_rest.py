@@ -17,10 +17,6 @@ _STATUS_FIELD_ID = 4242
 _FIELDS_PAYLOAD = [{"id": 1001, "name": "Title"}, {"id": _STATUS_FIELD_ID, "name": "Status"}]
 
 
-def _completed(stdout: str = "", stderr: str = "", returncode: int = 0) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["gh"], returncode, stdout=stdout, stderr=stderr)
-
-
 def _rest_item(number: int, *, status: str | None = "Ready", body: str | None = "", **extra: Any) -> dict[str, Any]:
     status_value = {"name": {"raw": status}} if status is not None else None
     content: dict[str, Any] = {
@@ -83,7 +79,9 @@ def _feed_from_items(
 
     def gh(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         assert args[:2] == ["project", "item-list"]
-        return _completed(stdout=json.dumps({"items": items, "totalCount": len(items)}))
+        return subprocess.CompletedProcess(
+            ["gh"], 0, stdout=json.dumps({"items": items, "totalCount": len(items)}), stderr=""
+        )
 
     feed = ProjectCardFeed(
         gh=gh,
@@ -102,7 +100,10 @@ def test_multipage_board_preserves_all_cards_in_two_api_calls(joined: bool) -> N
     page1 = [_rest_item(11, body="first"), _rest_item(12, status="In Progress")]
     page2 = [_rest_item(13, labels=["unmet-acceptance"]), _rest_item(14, body=None)]
     payload = json.dumps(page1 + page2) if joined else f"{json.dumps(page1)}\n{json.dumps(page2)}"
-    calls, gh = _make_gh(_completed(stdout=json.dumps(_FIELDS_PAYLOAD)), _completed(stdout=payload))
+    calls, gh = _make_gh(
+        subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(_FIELDS_PAYLOAD), stderr=""),
+        subprocess.CompletedProcess(["gh"], 0, stdout=payload, stderr=""),
+    )
 
     result = read_project_board_rest(gh, _PROJECT)
 
@@ -145,7 +146,10 @@ def test_skips_non_ready_closed_prs_drafts_unreadable_and_other_repo_items(tmp_p
         _rest_item(5, status="Ready", body=None),
         missing_body,
     ]
-    _, gh = _make_gh(_completed(stdout=json.dumps(_FIELDS_PAYLOAD)), _completed(stdout=json.dumps(raw_items)))
+    _, gh = _make_gh(
+        subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(_FIELDS_PAYLOAD), stderr=""),
+        subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(raw_items), stderr=""),
+    )
 
     result = read_project_board_rest(gh, _PROJECT)
 
@@ -178,7 +182,10 @@ def test_parity_between_rest_and_project_item_list_with_and_without_only_cards(t
         _listing_item(105, status="Ready", state="CLOSED", body="done"),
         _listing_item(106, status="Ready", body=None),
     ]
-    _, gh = _make_gh(_completed(stdout=json.dumps(_FIELDS_PAYLOAD)), _completed(stdout=json.dumps(rest_items)))
+    _, gh = _make_gh(
+        subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(_FIELDS_PAYLOAD), stderr=""),
+        subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(rest_items), stderr=""),
+    )
     rest_result = read_project_board_rest(gh, _PROJECT)
     assert rest_result.items is not None
 
@@ -207,37 +214,62 @@ def test_parity_between_rest_and_project_item_list_with_and_without_only_cards(t
     ("fields_resp", "items_resp", "expected_fragment"),
     [
         (
-            _completed(stderr="gh: Resource not accessible by integration (HTTP 403)", returncode=1),
-            _completed(),
+            subprocess.CompletedProcess(
+                ["gh"], 1, stdout="", stderr="gh: Resource not accessible by integration (HTTP 403)"
+            ),
+            subprocess.CompletedProcess(["gh"], 0, stdout="", stderr=""),
             "HTTP 403",
         ),
-        (_completed(stderr="gh: Not Found (HTTP 404)", returncode=1), _completed(), "HTTP 404"),
         (
-            _completed(stdout=json.dumps(_FIELDS_PAYLOAD)),
-            _completed(stderr="gh: Internal Server Error (HTTP 500)", returncode=1),
+            subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="gh: Not Found (HTTP 404)"),
+            subprocess.CompletedProcess(["gh"], 0, stdout="", stderr=""),
+            "HTTP 404",
+        ),
+        (
+            subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(_FIELDS_PAYLOAD), stderr=""),
+            subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="gh: Internal Server Error (HTTP 500)"),
             "HTTP 500",
         ),
-        (_completed(stdout="<html>bad gateway</html>"), _completed(), "invalid JSON"),
-        (_completed(stdout=json.dumps(_FIELDS_PAYLOAD)), _completed(stdout="not json"), "invalid or truncated JSON"),
         (
-            _completed(stdout=json.dumps(_FIELDS_PAYLOAD)),
-            _completed(stdout='[{"id": 1}'),
+            subprocess.CompletedProcess(["gh"], 0, stdout="<html>bad gateway</html>", stderr=""),
+            subprocess.CompletedProcess(["gh"], 0, stdout="", stderr=""),
+            "invalid JSON",
+        ),
+        (
+            subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(_FIELDS_PAYLOAD), stderr=""),
+            subprocess.CompletedProcess(["gh"], 0, stdout="not json", stderr=""),
             "invalid or truncated JSON",
         ),
         (
-            _completed(stdout=json.dumps(_FIELDS_PAYLOAD)),
-            _completed(stdout=f'{json.dumps([_rest_item(1)])}\n[{{"id": 2'),
+            subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(_FIELDS_PAYLOAD), stderr=""),
+            subprocess.CompletedProcess(["gh"], 0, stdout='[{"id": 1}', stderr=""),
             "invalid or truncated JSON",
         ),
-        (_completed(stdout=json.dumps([{"id": 1, "name": "Title"}])), _completed(), "Status field not found"),
         (
-            _completed(stdout=json.dumps(_FIELDS_PAYLOAD)),
-            _completed(stdout=json.dumps([{"id": 1, "content_type": "Issue", "content": {"number": 1}}])),
+            subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(_FIELDS_PAYLOAD), stderr=""),
+            subprocess.CompletedProcess(["gh"], 0, stdout=f'{json.dumps([_rest_item(1)])}\n[{{"id": 2', stderr=""),
+            "invalid or truncated JSON",
+        ),
+        (
+            subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps([{"id": 1, "name": "Title"}]), stderr=""),
+            subprocess.CompletedProcess(["gh"], 0, stdout="", stderr=""),
+            "Status field not found",
+        ),
+        (
+            subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(_FIELDS_PAYLOAD), stderr=""),
+            subprocess.CompletedProcess(
+                ["gh"],
+                0,
+                stdout=json.dumps([{"id": 1, "content_type": "Issue", "content": {"number": 1}}]),
+                stderr="",
+            ),
             "missing Status column",
         ),
         (
-            _completed(stdout=json.dumps(_FIELDS_PAYLOAD)),
-            _completed(
+            subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(_FIELDS_PAYLOAD), stderr=""),
+            subprocess.CompletedProcess(
+                ["gh"],
+                0,
                 stdout=json.dumps(
                     [
                         {
@@ -247,7 +279,8 @@ def test_parity_between_rest_and_project_item_list_with_and_without_only_cards(t
                             "fields": [{"id": 1001, "name": "Title"}],
                         }
                     ]
-                )
+                ),
+                stderr="",
             ),
             "missing Status column",
         ),
@@ -285,7 +318,10 @@ def test_gh_spawn_error_returns_redacted_refusal() -> None:
 def test_refusal_redacts_credentials_from_gh_stderr() -> None:
     token = "ghp_" + "B" * 36
     stderr = f"gh: HTTP 401 Authorization: Bearer {token}\ndetail line"
-    _, gh = _make_gh(_completed(stderr=stderr, returncode=1), _completed())
+    _, gh = _make_gh(
+        subprocess.CompletedProcess(["gh"], 1, stdout="", stderr=stderr),
+        subprocess.CompletedProcess(["gh"], 0, stdout="", stderr=""),
+    )
 
     result = read_project_board_rest(gh, _PROJECT)
 

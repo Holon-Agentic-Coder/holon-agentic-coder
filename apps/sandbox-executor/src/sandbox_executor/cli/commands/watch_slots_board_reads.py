@@ -18,11 +18,10 @@ class BoardReadSchedule:
         if not (hasattr(listener, "consume_board_signals") and hasattr(listener, "hub_delivers_board_events")):
             return woken
         board_event, new_connection = listener.consume_board_signals()
-        event_driven = listener.hub_delivers_board_events()
-        if board_event or new_connection:
-            self.note_board_read()
-            return True
-        if event_driven:
+        if listener.hub_delivers_board_events():
+            if board_event or new_connection:
+                self.note_board_read()
+                return True
             return False
         if self._clock() - self._last_read_at >= self._poll_seconds:
             self.note_board_read()

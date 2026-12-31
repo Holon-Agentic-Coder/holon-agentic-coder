@@ -244,8 +244,8 @@ class PushWakeListener:
 
     def _note_connected(self, delivers_board_events: bool) -> None:
         with self._state_changed:
-            self._new_connection_pending = True
             if delivers_board_events:
+                self._new_connection_pending = True
                 self._wake_pending = True
                 self._state_changed.notify_all()
 

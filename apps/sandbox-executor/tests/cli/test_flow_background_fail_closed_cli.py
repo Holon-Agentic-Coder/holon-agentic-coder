@@ -772,7 +772,7 @@ SWITCH_OFF_CHECKPOINT_KEYS, SWITCH_OFF_CONTEXT_KEYS = (
 
 
 def test_without_the_switch_the_review_measures_in_the_flow_worktree_and_writes_the_rows_of_before(flow):
-    flow.hosting.stale_head = flow.repo.measured
+    flow.hosting.stale_head = _git(flow.host, "rev-parse", f"{flow.repo.measured}^")
     recorded_before = read_merged_rows(flow.ledger)
 
     assert flow.judged(FIRST_RUNS["one-failure-fails-the-re-run"], switch=False) == BLOCKED_BY_IDS(

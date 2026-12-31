@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -30,9 +31,10 @@ from sandbox_executor.review_ensemble import (
     render_review_trailer,
     run_ensemble,
 )
+from sandbox_executor.review_ensemble_types import ReviewerResult
 from sandbox_executor.review_report_data import collect_review_data, parse_reviewer_detail
 from sandbox_executor.review_request import INLINED_DIFF_MAX_BYTES, build_scoped_diff, count_diff_paths
-from sandbox_executor.review_stall_budget import PARTIAL_OUTPUT_MAX_BYTES
+from sandbox_executor.review_stall_budget import PARTIAL_OUTPUT_MAX_BYTES, announce_saved_partial
 from sandbox_executor.reviewer_result_store import reviewer_result_path
 from sandbox_executor.turns import TurnResult
 
@@ -380,3 +382,23 @@ def test_output_only_breach_and_resume_dispatches_failed_reviewer_again(
     )
     assert dispatched == [2]
     assert [r.status for r in second] == [ReviewerStatus.COMPLETED, ReviewerStatus.COMPLETED, ReviewerStatus.COMPLETED]
+
+
+def test_announce_saved_partial_skips_when_file_missing(tmp_path: Path) -> None:
+    commit_reviewed_repo(tmp_path)
+    failed = replace(
+        ReviewerResult.failed(1, "claude-agent", FABLE_MODEL, "tmp/review/iter-1/reviewer-1/report.md", "cut"),
+        report_text="partial output",
+    )
+    saved_path = reviewer_result_path(str(tmp_path), 1, 1)
+    assert saved_path is not None
+
+    messages: list[str] = []
+    announce_saved_partial(str(tmp_path), 1, failed, messages.append)
+    assert messages == []
+
+    Path(saved_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(saved_path).write_text("{}", encoding="utf-8")
+    announce_saved_partial(str(tmp_path), 1, failed, messages.append)
+    assert len(messages) == 1
+    assert saved_path in messages[0]

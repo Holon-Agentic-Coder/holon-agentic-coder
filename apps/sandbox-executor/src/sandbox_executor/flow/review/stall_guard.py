@@ -10,6 +10,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.approval_revision import _approval_counts
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.git_ref_helpers import _resolve_branch_ref
 from sandbox_executor.launcher.role_model_env import env_with_role_model
 from sandbox_executor.review_isolation_failure import CONCURRENT_ISOLATION_PREFIX, is_isolation_failure_reason
 from sandbox_executor.review_request import build_scoped_diff, count_diff_paths
@@ -157,7 +158,10 @@ def _resume_diff_paths(context: FlowContext, repo_dir: str, state: _ReviewLoopSt
     if not head_sha or not base_ref or not os.path.isdir(repo_dir):
         return 0
     try:
-        diff_text, _ = build_scoped_diff(repo_dir, base_ref, head_sha, review_paths=context.review_scope_paths or None)
+        resolved_base = _resolve_branch_ref(repo_dir, base_ref, prefer_remote=True) or base_ref
+        diff_text, _ = build_scoped_diff(
+            repo_dir, resolved_base, head_sha, review_paths=context.review_scope_paths or None
+        )
     except (RuntimeError, OSError, subprocess.SubprocessError):
         return 0
     return count_diff_paths(diff_text)

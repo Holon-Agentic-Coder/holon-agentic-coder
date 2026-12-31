@@ -112,6 +112,25 @@ def test_legacy_stall_stop_without_diff_paths_allows_first_resume_on_large_diff(
     assert "600 s" in refusal["error"]
 
 
+def test_legacy_stall_stop_resolves_origin_only_base_ref(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_holon_env(monkeypatch)
+    repo = tmp_path / "remote_only"
+    head_sha = _git_repo_with_n_files(repo, 26)
+    git = partial(run_git, cwd=str(repo))
+    base_sha = git(["rev-parse", "refs/heads/main"]).stdout.strip()
+    git(["update-ref", "refs/remotes/origin/main", base_sha])
+    git(["branch", "-D", "main"])
+
+    context = FlowContext(repo_dir=str(repo), execution_branch=EXEC_TARGET, token_reduce=False, model=FABLE_MODEL)
+    context.review_state["review_stall_stop"] = {
+        "head_sha": head_sha,
+        "stall_budget_seconds": 600.0,
+        "message": "all 3 reviewers were cut short by the 600 s turn stall budget",
+    }
+    state = _stalled_state(head_sha, diff_paths=None)
+    assert _stall_retry_refusal(context, str(repo), state) is None
+
+
 def test_older_container_result_without_diff_paths_deserializes_and_records_cleanly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

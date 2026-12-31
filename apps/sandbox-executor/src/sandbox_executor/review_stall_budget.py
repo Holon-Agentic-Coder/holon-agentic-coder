@@ -109,7 +109,7 @@ def announce_saved_partial(
     if result.status is not ReviewerStatus.FAILED or not result.report_text:
         return
     saved_path = reviewer_result_path(repo_dir, iteration, result.index)
-    if saved_path is not None:
+    if saved_path is not None and os.path.isfile(saved_path):
         announce(f"Reviewer {result.index} ({result.agent}) partial output saved to {saved_path}")
 
 

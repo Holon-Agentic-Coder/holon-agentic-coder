@@ -12,7 +12,6 @@ import pytest
 from sandbox_executor.acceptance_contract import MET, CriterionVerdict, acceptance_record
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
-    NAMED_FILE_NOT_IN_DIFF_REASON,
     RECORDED_MET_REASON,
     PullRequestEvidence,
     _extract_path_tokens,
@@ -21,6 +20,7 @@ from sandbox_executor.cli.commands._flow_terminal_evidence import (
 )
 from sandbox_executor.cli.commands._flow_terminal_record import recorded_verdicts
 from sandbox_executor.flow.context import FlowStage
+from sandbox_executor.flow.review.acceptance_verdict import OPEN_FOR_PERSON_REASON
 
 from tests.cli.acceptance_record_support import JudgedCriteria, judged, with_review_record
 from tests.cli.test_flow_terminal_acceptance import RecordingGh, _make_context, _wire_gate
@@ -73,7 +73,8 @@ def target_branch_path_tokens(text: str) -> list[str]:
 def test_the_gate_names_every_path_the_target_branch_patterns_find(case: str) -> None:
     named = _extract_path_tokens(f"Update {case}")
 
-    assert set(target_branch_path_tokens(f"Update {case}")) <= set(named.paths)
+    assert set(target_branch_path_tokens(f"Update {case}")) <= set(named.paths).union(*named.pattern_tails.values())
+    assert named.pattern_tails == ({case: ("missing.py",)} if case == "src/*/missing.py" else {})
 
 
 @pytest.mark.parametrize("case", LOWER_BOUND_CASES)
@@ -81,7 +82,7 @@ def test_a_criterion_naming_a_path_missing_from_the_diff_is_unmet(case: str) -> 
     met, reason = criterion_verdict(f"Update {case}", False, EVIDENCE)
 
     assert met is False
-    assert reason.startswith(f"{NAMED_FILE_NOT_IN_DIFF_REASON}:")
+    assert reason.startswith(f"{OPEN_FOR_PERSON_REASON}: ")
 
 
 @pytest.mark.parametrize("case", [*LOWER_BOUND_CASES, "x.py/" + "a/" * 5000, "a//b.py", "/.py x/..py é.py a.pyé"])
@@ -130,7 +131,7 @@ def test_a_glob_is_proven_only_when_a_changed_path_matches_it(glob: str, met: bo
     met_actual, reason = criterion_verdict(f"Files matching {glob} stay sorted", False, EVIDENCE)
 
     assert met_actual is met
-    assert met or reason.startswith(f"{NAMED_FILE_NOT_IN_DIFF_REASON}:")
+    assert met or reason.startswith(f"{OPEN_FOR_PERSON_REASON}: ")
     assert glob in _extract_path_tokens(f"Files matching {glob}").globs
 
 

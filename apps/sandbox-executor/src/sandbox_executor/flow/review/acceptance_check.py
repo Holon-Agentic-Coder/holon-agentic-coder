@@ -28,13 +28,8 @@ from sandbox_executor.flow.criterion_evidence import (
     changed_paths_at_head,
     cited_test_exists,
     deleted_or_renamed_at_head,
-    exists_at_head,
-    file_exists_at_head,
     read_asked_issue_state,
     read_pull_request_base,
-    resolves_to_source_code_name,
-    test_exists_at_head,
-    tracked_paths_at_head,
 )
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.github.forge import GitForge
@@ -51,6 +46,7 @@ from sandbox_executor.flow.review.ci_unchanged_guard import _evaluate_iteration_
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _review_base_ref
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
+from sandbox_executor.flow.review.named_path_rule import _head_lookups
 from sandbox_executor.flow.review.open_for_person import _code_can_meet, _unmet_words
 from sandbox_executor.flow.review.split_acceptance import asked_on
 from sandbox_executor.flow.review.verdict import ConsensusVerdict
@@ -214,14 +210,10 @@ def evaluate_record_at_head(
         ci_green=head_eval.ci_green,
         intent_criteria=issue_state.intent_criteria,
         recorded={normalised_criterion(v.criterion): v for v in verdicts},
-        path_exists_at_head=functools.partial(exists_at_head, head_eval.repo_dir, head_eval.head_sha),
-        file_exists_at_head=functools.partial(file_exists_at_head, head_eval.repo_dir, head_eval.head_sha),
-        tracked_paths_at_head=functools.partial(tracked_paths_at_head, head_eval.repo_dir, head_eval.head_sha),
-        test_exists_at_head=functools.partial(test_exists_at_head, head_eval.repo_dir, head_eval.head_sha),
         cited_test_exists=functools.partial(cited_test_exists, *diff_range),
         bare_test_nodes=functools.partial(bare_test_nodes, *diff_range),
         deleted_or_renamed_paths=deleted_or_renamed,
-        is_code_name=functools.partial(resolves_to_source_code_name, head_eval.repo_dir, head_eval.head_sha),
+        **_head_lookups(head_eval.repo_dir, head_eval.head_sha),
     )
     evaluated = evaluate_boxes(issue_state.boxes, evidence, issue_state.earlier_met)
     unmet = tuple((str(box["text"]), str(box["reason"])) for box in evaluated if not box["met"])

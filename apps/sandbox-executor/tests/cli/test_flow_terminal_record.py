@@ -145,11 +145,11 @@ def _evidence(repo: Path, head_sha: str, verdict: CriterionVerdict, ci_green: bo
 @pytest.mark.parametrize(
     ("verdict", "met", "reason"),
     [
-        (CriterionVerdict(RUN_THE_CHECK, MET, "ran it"), False, f"named file not in the diff: {CHECK_SCRIPT}"),
+        (CriterionVerdict(RUN_THE_CHECK, MET, "ran it", (CHECK_SCRIPT,)), False, f"open for a person: {CHECK_SCRIPT}"),
         (
-            CriterionVerdict(RUN_THE_CHECK, MET, "ran it", run_only_paths=("scripts/absent.sh",)),
+            CriterionVerdict(RUN_THE_CHECK, MET, "ran it", (CHECK_SCRIPT,), run_only_paths=("scripts/absent.sh",)),
             False,
-            f"named file not in the diff: {CHECK_SCRIPT}",
+            f"open for a person: {CHECK_SCRIPT}",
         ),
         (
             CriterionVerdict(RUN_THE_CHECK, MET, "ran it", (CHECK_SCRIPT,), run_only_paths=(CHECK_SCRIPT,)),
@@ -193,7 +193,7 @@ def test_a_run_only_path_absent_at_the_head_is_never_lifted(repository: tuple[Pa
     assert criterion_verdict(criterion, False, _evidence(repo, commits["code"], verdict)) == (True, RECORDED_MET_REASON)
     assert criterion_verdict(criterion, False, _evidence(repo, commits["base"], verdict)) == (
         False,
-        "named file not in the diff: src/later.py",
+        "open for a person: src/later.py",
     )
 
 
@@ -229,11 +229,11 @@ def test_a_directory_is_lifted_as_a_run_only_path_but_is_no_evidence(
 def test_a_run_only_path_with_a_parent_segment_is_never_lifted(repository: tuple[Path, dict[str, str]]) -> None:
     repo, commits = repository
     criterion = "Run `scripts/../scripts/check.sh` before the release"
-    verdict = CriterionVerdict(criterion, MET, "ran it", run_only_paths=("scripts/../scripts/check.sh",))
+    verdict = CriterionVerdict(criterion, MET, "ran it", (CHECK_SCRIPT,), ("scripts/../scripts/check.sh",))
 
     met, reason = criterion_verdict(criterion, False, _evidence(repo, commits["base"], verdict))
 
-    assert met is False and reason.startswith("named file not in the diff: ")
+    assert met is False and reason.startswith("open for a person: ")
 
 
 def test_a_changed_test_file_with_green_ci_and_no_recorded_verdict_is_not_met() -> None:
@@ -256,7 +256,7 @@ def test_a_missing_markdown_or_json_path_demotes_a_met_verdict_with_or_without_b
 ) -> None:
     evidence = PullRequestEvidence(changed_paths=("src/feature.py",), ci_green=True, recorded=EVERY_CRITERION_MET)
 
-    assert criterion_verdict(criterion, False, evidence) == (False, f"named file not in the diff: {named_file}")
+    assert criterion_verdict(criterion, False, evidence) == (False, f"open for a person: {named_file}")
 
 
 def test_test_wording_demotes_a_met_verdict_while_ci_is_not_green() -> None:

@@ -15,7 +15,10 @@ from sandbox_executor.redaction import (
 )
 from sandbox_executor.review_command_words import program_index
 from sandbox_executor.review_full_suite_command import _segments, acting_segments
+from sandbox_executor.review_scoped_guard import judge_scoped_turn
 
+# why: the second mask reads a text once per key, which takes minutes for the longest commands a runner reports.
+MAX_TWICE_MASKED_LENGTH = 50_000
 # why: longer than the longest URL token the shared sweep reads and far below the length at which it shortens a text.
 _PROBE_LENGTH = 4096
 _LINE_CONTINUATION = re.compile(r"\\\r?\n")
@@ -32,12 +35,20 @@ _HERE_DOCUMENT = re.compile(
 )
 
 
-# why: a text with an open quote runs nothing that can be judged, so the stricter reading of its mask stands, unless
-# why: that mask took one value and missed another.
 def recorded_command(command: str | Sequence[str]) -> str:
     if not isinstance(command, str):
         return shlex.join(_masked_words(command))
-    text, masked = _LINE_CONTINUATION.sub("", command), _masked_text(command)
+    masked = _masked_text(command)
+    # why: a refusal of the first mask stands, because the second one could turn it into a harmless text.
+    if len(command) > MAX_TWICE_MASKED_LENGTH or judge_scoped_turn(judged_texts(masked), ()).reason is not None:
+        return masked
+    return _masked_twice(command, masked)
+
+
+# why: a text with an open quote runs nothing that can be judged, so the stricter reading of its mask stands, unless
+# why: that mask took one value and missed another.
+def _masked_twice(command: str, masked: str) -> str:
+    text = _LINE_CONTINUATION.sub("", command)
     values = {text[start:end] for start, end in _agy_args.values_and_programs(text)[0]} - {REDACTION_MARKER}
     misses_value = any(value in masked for value in values)
     if _has_open_quote(text):
@@ -73,30 +84,46 @@ def _masked_text(command: str) -> str:
 # why: the words would mask only the start of a value with an escaped space and leave its rest without the flag.
 def _masked_words(words: Sequence[str]) -> list[str]:
     whole = _mask_split_quotes(words)
-    # why: the flag values are found before the text form strips a word, which would turn the value ` -x` into a flag.
-    flag_swept = redact_command_args(whole)
-    texts = [
-        swept
-        if swept == REDACTION_MARKER or _is_secret_flag(word.partition("=")[0])
-        else _agy_args.with_whole_value_masked(recorded_command(word), whole, at)
-        for at, (word, swept) in enumerate(zip(whole, flag_swept, strict=True))
-    ]
+    is_long = sum(map(len, words)) > MAX_TWICE_MASKED_LENGTH
+    texts = _words_masked_alone(words, whole, is_long)
     recorded: list[str] = []
     for word, swept in zip(texts, redact_command_args(texts), strict=True):
-        is_value = swept == REDACTION_MARKER or _fills_key_before(words, whole, recorded, word)
+        keys = _keys_before(whole, recorded, word)
+        is_value = swept == REDACTION_MARKER or (keys and (is_long or _claims_word(keys, texts, recorded)))
         recorded.append(REDACTION_MARKER if is_value else word)
     return recorded
 
 
-def _fills_key_before(words: Sequence[str], whole: Sequence[str], recorded: Sequence[str], word: str) -> bool:
+# why: the word after a flag is its value even when it starts with a dash, which the shared sweep takes for a flag; the
+# why: flag is looked up in the unmasked words, so a flag that is masked as a value itself still names the next word.
+def _words_masked_alone(words: Sequence[str], whole: Sequence[str], is_long: bool) -> list[str]:
+    texts: list[str] = []
+    for at, (word, swept) in enumerate(zip(whole, redact_command_args(whole), strict=True)):
+        if at and _is_secret_flag(words[at - 1]):
+            texts.append(REDACTION_MARKER)
+        elif swept == REDACTION_MARKER or _is_secret_flag(word.partition("=")[0]):
+            texts.append(swept)
+        else:
+            masked = _masked_text(word)
+            text = masked if is_long else _masked_twice(word, masked)
+            texts.append(_agy_args.with_whole_value_masked(text, whole, at))
+    return texts
+
+
+def _keys_before(whole: Sequence[str], recorded: Sequence[str], word: str) -> list[str]:
     at = len(recorded)
     # why: a key masked as a value itself still names the next word, so the words before are also probed unmasked.
     heads = {" ".join(recorded[-2:]), " ".join(whole[max(at - 2, 0) : at]), *whole[at - 1 : at]}
-    keys = [head for head in heads if _holds_value_of(head, word)]
-    # why: up to the program, or without a colon, the word before (`X=auth:`, `apps/bearer`) may wait for no value.
-    if not keys or (at > (program := program_index(words) or 0) and any(map(_COLON_KEY.search, keys))):
-        return bool(keys)
-    shapes = (shlex.join([*recorded, shape, *words[at + 1 :]]) for shape in (word, REDACTION_MARKER))
+    return [head for head in heads if _holds_value_of(head, word)]
+
+
+# why: up to the program, or without a colon, the word before (`X=auth:`, `apps/bearer`) may wait for no value.
+def _claims_word(keys: Sequence[str], words: Sequence[str], recorded: Sequence[str]) -> bool:
+    at = len(recorded)
+    program = program_index(words) or 0
+    if at > program and any(map(_COLON_KEY.search, keys)):
+        return True
+    shapes = (shlex.join([*recorded, shape, *words[at + 1 :]]) for shape in (words[at], REDACTION_MARKER))
     shown, hidden = map(_agy_args.scoped_reading, shapes)
     return at != program and shown == hidden
 

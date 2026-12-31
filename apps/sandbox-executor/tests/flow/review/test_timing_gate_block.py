@@ -9,22 +9,34 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.review import timing_gate_touch
+from sandbox_executor.flow import run_review_loop
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.github.ci_failure_detail import _job_failure_detail
+from sandbox_executor.flow.review import (
+    ci_noise_rerun,
+    loop_iteration,
+    loop_resolver_step,
+    timing_gate_block,
+    timing_gate_touch,
+)
 from sandbox_executor.flow.review.approval_gates import DiffGate, mark_pipeline_red, pipeline_gate_of, record_diff_gate
 from sandbox_executor.flow.review.ci_failure_routing import (
     BLOCK,
     MAIN_BASELINE,
     NOISE_TIMING,
+    RERUN,
+    RESOLVE,
     FailedRun,
     _last_routing,
     _record_decision,
+    _reruns_spent,
     _RoutedDecision,
     baseline_block_of,
     record_routing,
     retire_baseline_block,
 )
 from sandbox_executor.flow.review.consensus_withdrawal import withdraw_consensus
+from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.flow.review.timing_gate_touch import (
     _block_of_job,
     _GateOutput,
@@ -35,6 +47,7 @@ from sandbox_executor.flow.review.timing_gate_touch import (
     _UnreadableError,
 )
 from sandbox_executor.ledger import read_merged_rows
+from sandbox_executor.review_target import ReviewTarget
 
 from scripts import check_ci_runtime_budget, ci_timing_gate
 from tests.ci_timing_fixtures import (
@@ -45,7 +58,10 @@ from tests.ci_timing_fixtures import (
     unit_timing_record,
     write_junit,
 )
+from tests.flow.github.fake_github import ci_check_row
 from tests.flow.helpers import _git
+from tests.review_fakes import FakeEnsemble
+from tests.review_loop_stubs import _LoopStubs
 
 RUN_ID = "77"
 JOB = "Canary guard (ubuntu-latest)"
@@ -488,3 +504,250 @@ def test_a_consensus_kept_on_a_stop_names_the_recorded_reason(tmp_path: Path, re
     assert kept["reason"] == kept["comment"]["reason"] == reason
     assert said in context.logs[-1]
     assert ("inherited" in context.logs[-1]) is (reason == MAIN_BASELINE)
+
+
+DOCS = "docs (ubuntu-latest)"
+DOCS_JOB = red_job(DOCS, 8, ("Build docs",))
+STOP = [(NOISE_TIMING, RERUN), (NOISE_TIMING, BLOCK)]
+RESOLVED = [(NOISE_TIMING, RERUN), (NOISE_TIMING, RESOLVE)]
+
+
+def _failed_checks(*names: str) -> list[dict[str, Any]]:
+    return [ci_check_row(name, "78" if name == DOCS else RUN_ID, "fail") for name in names]
+
+
+@dataclass
+class _Review:
+    context: FlowContext
+    head: str
+    github: TimedRunOnGitHub = field(default_factory=TimedRunOnGitHub)
+    checks: list[dict[str, Any]] = field(default_factory=lambda: _failed_checks(JOB))
+    baseline: BaselineSeams = field(default_factory=lambda: BaselineSeams(target_head=lambda: None))
+    rerun_ok: bool = True
+    result: dict[str, Any] = field(default_factory=dict)
+    handed_over: list[list[Any]] = field(default_factory=list)
+    reruns: list[str] = field(default_factory=list)
+
+    def _resolve(self, target: Any, findings: Any, **_rest: Any) -> dict[str, Any]:
+        self.handed_over.append(list(findings))
+        return {"dispositions": [], "head_sha": target.head_sha, "pushed": False}
+
+    def run(self, monkeypatch: pytest.MonkeyPatch) -> _Review:
+        now = [0.0]
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+
+        def detail(check: dict[str, Any]) -> dict[str, Any] | None:
+            return _job_failure_detail(check["name"], self.github.jobs[max(self.github.jobs)])
+
+        monkeypatch.setattr(ci_noise_rerun, "gh_detail_lookup", lambda *_: detail)
+        monkeypatch.setattr(loop_resolver_step, "gh_timing_seams", lambda *_: (detail, lambda _check: []))
+        target = ReviewTarget(raw="feature", head_branch=self.context.execution_branch, head_sha=self.head)
+        monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_: (target, None))
+        monkeypatch.setattr(ci_noise_rerun, "BaselineSeams", lambda **_: self.baseline)
+        monkeypatch.setattr(timing_gate_block, "_gh_gate_readers", lambda *_: _GateReaders(self.github))
+        self.context.stage_results["execute"] = StageResult(
+            FlowStage.EXECUTE, StageStatus.SUCCESS, payload={"test_pass_rate": 1.0, "exit_code": 0}
+        )
+        with _LoopStubs() as stubs:
+            stubs.github.checks, stubs.github.head_sha, stubs.github.rerun_ok = self.checks, self.head, self.rerun_ok
+            self.result = run_review_loop(
+                self.context,
+                target=self.context.execution_branch,
+                max_iterations=1,
+                ensemble_size=3,
+                run_ensemble_fn=FakeEnsemble(),
+                run_resolver_fn=self._resolve,
+                clock=lambda: now[0],
+                sleep=sleep,
+            )
+        self.reruns = [args[0] for name, args in stubs.github.calls if name == "rerun_run"]
+        return self
+
+    def decisions(self) -> list[tuple[str, str]]:
+        return [(row["classification"], row["decision"]) for row in _routings(self.context)]
+
+    def ci_summary(self) -> str:
+        [findings] = self.handed_over
+        [summary] = [finding.summary for finding in findings if finding.id == "FIND-CI-001"]
+        return summary
+
+
+def _stopped_reason(review: _Review) -> str:
+    assert review.handed_over == [] and review.result["consensus"]["approved"] is False
+    block = baseline_block_of(review.context, review.head)
+    assert block is not None
+    return block["reason"]
+
+
+def test_the_review_stops_with_its_reason_when_only_an_untouched_timing_gate_stays_red(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    review = _Review(*branch_changing(tmp_path, OWN)).run(monkeypatch)
+    reason = _stopped_reason(review)
+    assert reason == (
+        "only the timing gate is red, also after the rerun: Canary guard (ubuntu-latest) (last two runs 1380 s and "
+        "1328 s, limit 1200 s); all tests passed and the branch does not touch the job. Run the failed job again with "
+        "`gh run rerun 77 --failed`, then resume with "
+        "`holon flow --checkpoint <the flow checkpoint> --from-stage review`"
+    )
+    assert review.reruns == [RUN_ID] and review.decisions() == STOP
+    assert _routings(review.context)[-1]["reason"] == reason
+    assert review.result["error"] == review.result["blocked_on"]["reason"] == reason
+    [logged] = [line for line in review.context.logs if "the resolver is not dispatched" in line]
+    assert reason in logged and "routing row ACT-CIROUTE-" in logged
+
+
+def test_a_resumed_review_of_the_same_red_head_stops_again_without_another_rerun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    review = _Review(*branch_changing(tmp_path / "repo", OWN)).run(monkeypatch)
+    context = FlowContext.from_dict(json.loads(json.dumps(review.context.to_dict())))
+    context.checkpoint_path = "/work/flow state.json"
+    jobs = {**review.github.jobs, 3: [red_job(job_id=3)]}
+    logs = {**review.github.logs, "3": job_log(relative_error(1250))}
+    again = _Review(context, review.head, TimedRunOnGitHub(jobs=jobs, logs=logs)).run(monkeypatch)
+    reason = _stopped_reason(again)
+    assert "last two runs 1328 s and 1250 s" in reason and "1380" not in reason
+    assert "`holon flow --checkpoint '/work/flow state.json' --from-stage review`" in reason
+    assert again.reruns == [] and again.decisions() == [*STOP, (NOISE_TIMING, BLOCK)]
+
+
+@pytest.mark.parametrize("path", TOUCHING_PATHS.values(), ids=TOUCHING_PATHS.keys())
+def test_a_touched_job_still_red_after_its_rerun_goes_to_the_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    review = _Review(*branch_changing(tmp_path, OWN, path)).run(monkeypatch)
+    assert JOB in review.ci_summary() and "timing gate" in review.ci_summary()
+    assert review.reruns == [RUN_ID] and review.decisions() == RESOLVED
+    assert baseline_block_of(review.context, review.head) is None
+
+
+SHARDS = ("unit-shard (ubuntu-latest, shard 1 of 2)", "unit-shard (ubuntu-latest, shard 2 of 2)")
+GROWN_IN_SHARD = relative_error(1328, "`tests.helpers::test_y` new -> 300.0 s")
+
+
+def test_only_the_touched_of_two_red_gates_goes_to_the_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = {n: [red_job(job_id=n), red_job(ROLLUP, 10 + n)] for n in (1, 2)}
+    untouched, touched = job_log(relative_error(1328, "none")), job_log(GROWN_IN_SHARD)
+    github = TimedRunOnGitHub(jobs=jobs, logs={"1": untouched, "2": untouched, "11": touched, "12": touched})
+    context, head = branch_changing(tmp_path, OWN, "pkg/tests/test_other.py")
+    github.logs |= {name: log.replace("tests.helpers", "tests.test_other") for name, log in github.logs.items()}
+    review = _Review(context, head, github, _failed_checks(JOB, ROLLUP)).run(monkeypatch)
+    assert ROLLUP in review.ci_summary() and JOB not in review.ci_summary()
+    assert review.decisions() == RESOLVED
+    assert any(f"the branch does not touch {JOB};" in line for line in context.logs)
+
+
+@pytest.mark.parametrize("second_step", ["Run guard", "Set up job"])
+def test_a_job_red_in_another_step_too_is_a_real_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_step: str
+) -> None:
+    jobs = {1: [red_job(steps=(second_step, "Timing gate"))]}
+    review = _Review(*branch_changing(tmp_path, OWN), TimedRunOnGitHub(jobs=jobs)).run(monkeypatch)
+    assert JOB in review.ci_summary()
+    assert review.decisions() == [("defect", RESOLVE)] and review.github.calls == []
+
+
+@pytest.mark.parametrize(
+    ("steps_of_second_shard", "decisions"),
+    [(("Timing gate",), STOP), (("Run unit tests",), [("defect", RESOLVE)])],
+    ids=["both-only-slow", "one-with-failed-tests"],
+)
+def test_the_shards_behind_a_rollup_decide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, steps_of_second_shard: tuple[str, ...], decisions: Any
+) -> None:
+    shards = [red_job(SHARDS[0], 1), red_job(SHARDS[1], 2, steps_of_second_shard)]
+    jobs = [*shards, red_job(ROLLUP, 9, ("Verify shard roll-up",))]
+    review = _Review(*branch_changing(tmp_path, OWN), TimedRunOnGitHub(jobs={1: jobs, 2: jobs}), _failed_checks(ROLLUP))
+    review.run(monkeypatch)
+    assert review.decisions() == decisions
+    if decisions == STOP:
+        assert all(shard in _stopped_reason(review) for shard in SHARDS)
+    else:
+        assert ROLLUP in review.ci_summary()
+
+
+def _without_target_branch(repo: Path, _github: TimedRunOnGitHub) -> None:
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+
+
+@pytest.mark.parametrize(
+    ("break_reading", "missing"),
+    [
+        (_without_target_branch, "the changes of the branch"),
+        (lambda _repo, github: github.failing.update(run=99), "the workflow of the job"),
+        (lambda _repo, github: github.failing.update(jobs=99), "the test result"),
+        (lambda _repo, github: github.failing.update(log=99), "the gate output"),
+        (lambda _repo, github: github.logs.update({"2": job_log("cut off")}), "the gate output"),
+        (lambda _repo, github: github.logs.update({"1": job_log("cut off")}), "the gate output"),
+        (lambda _repo, github: github.jobs.pop(2), "a second run of the job"),
+    ],
+    ids=["changes", "workflow", "test-result", "log", "newest-log-cut", "earlier-log-cut", "no-second-run"],
+)
+def test_something_unreadable_leads_to_the_resolver_and_is_named_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, break_reading: Any, missing: str
+) -> None:
+    review = _Review(*branch_changing(tmp_path, OWN))
+    break_reading(tmp_path, review.github)
+    review.run(monkeypatch)
+    assert JOB in review.ci_summary() and review.decisions() == RESOLVED
+    [logged] = [line for line in review.context.logs if "could not be read" in line]
+    assert f": {missing} could not be read" in logged
+
+
+def test_a_failure_of_the_target_branch_keeps_its_own_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    inherited = BaselineSeams(
+        target_head=lambda: "b" * 40,
+        probe=lambda _sha: [{"name": ROLLUP, "status": "completed", "conclusion": "failure", "run_id": "21"}],
+        failing_paths=lambda _run_id: (GUARD_TEST,),
+        changed_paths=lambda _target, _head: (OWN,),
+    )
+    jobs = {n: [red_job(ROLLUP, n)] for n in (1, 2)}
+    branch = branch_changing(tmp_path, OWN)
+    review = _Review(*branch, TimedRunOnGitHub(jobs=jobs), _failed_checks(ROLLUP), inherited).run(monkeypatch)
+    assert _stopped_reason(review) == MAIN_BASELINE and review.github.calls == []
+
+
+def test_a_rerun_that_could_not_be_sent_does_not_stop_the_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    review = _Review(*branch_changing(tmp_path, OWN), rerun_ok=False).run(monkeypatch)
+    assert JOB in review.ci_summary() and review.decisions() == [(NOISE_TIMING, RESOLVE)]
+    assert review.github.calls == [] and _reruns_spent(review.context, review.head, RUN_ID) == 0
+
+
+@pytest.mark.parametrize("spent", [False, True], ids=["rerun-open", "rerun-used-up"])
+def test_only_the_real_failure_beside_an_untouched_gate_goes_to_the_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spent: bool
+) -> None:
+    context, head = branch_changing(tmp_path, OWN)
+    github = TimedRunOnGitHub(jobs={n: [red_job(job_id=n), DOCS_JOB] for n in (1, 2)})
+    if spent:
+        context.review_state["ci_routing"] = {"reruns": {head: {RUN_ID: 1}}}
+    review = _Review(context, head, github, _failed_checks(JOB, DOCS)).run(monkeypatch)
+    assert DOCS in review.ci_summary() and JOB not in review.ci_summary()
+    assert review.reruns == ([] if spent else [RUN_ID])
+    assert _routings(context)[-1]["run_ids"] == ["78"]
+
+
+def test_text_from_outside_is_cleaned_and_the_list_of_jobs_is_limited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = "ghp_" + "a1B2" * 9
+    hostile = [
+        f"Canary guard (\x1b[31m{token})",
+        f"Canary guard ({'x' * 500})",
+        *(f"Canary guard ({n})" for n in "abc"),
+    ]
+    jobs = {n: [red_job(name, 10 * n + index) for index, name in enumerate(hostile)] for n in (1, 2)}
+    logs = {str(job["databaseId"]): job_log(relative_error(1328)) for red in jobs.values() for job in red}
+    checks = _failed_checks(*hostile)
+    review = _Review(*branch_changing(tmp_path, OWN), TimedRunOnGitHub(jobs=jobs, logs=logs), checks).run(monkeypatch)
+    reason = _stopped_reason(review)
+    assert token not in reason and "\x1b" not in reason and "x" * 300 not in reason
+    assert "Canary guard (a)" in reason and " and 2 more; all tests passed" in reason
+    assert "Canary guard (b)" not in reason and reason.count("gh run rerun") == 1

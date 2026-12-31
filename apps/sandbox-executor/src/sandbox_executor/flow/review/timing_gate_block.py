@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+import shlex
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.github.ci_failure_detail import short_sha
+from sandbox_executor.flow.github.ci_slowest_tests import _CONTROL_CHARS, MAX_TEST_NAME_CHARS
+from sandbox_executor.flow.review.ci_failure_routing import (
+    BLOCK,
+    NOISE_TIMING,
+    FailedRun,
+    _ClassifiedRun,
+    _record_decision,
+    _reruns_spent,
+    _RoutedDecision,
+)
+from sandbox_executor.flow.review.timing_gate_touch import _gh_gate_readers, _timed_jobs, _TimedJob, _UnreadableError
+from sandbox_executor.knowledge import CredentialRedactor
+
+_MAX_JOBS_NAMED = 3
+_UNKNOWN_CHECKPOINT = "<the flow checkpoint>"
+
+
+@dataclass(frozen=True)
+class _TimingDecision:
+    stop_reason: str = ""
+    left_out: tuple[FailedRun, ...] = ()
+    handed_over: tuple[_ClassifiedRun, ...] = ()
+
+
+def _shown(name: str) -> str:
+    # why: a job name is untrusted text that reaches a log, a comment and the checkpoint
+    return CredentialRedactor.redact_text(_CONTROL_CHARS.sub("", name))[:MAX_TEST_NAME_CHARS]
+
+
+def _both_times(job: _TimedJob) -> str:
+    if job.newest is None or job.earlier is None:
+        return _shown(job.job)
+    return (
+        f"{_shown(job.job)} (last two runs {job.earlier.seconds:.0f} s and {job.newest.seconds:.0f} s, "
+        f"limit {job.newest.limit:.0f} s)"
+    )
+
+
+def _stop_reason(context: FlowContext, jobs: Sequence[_TimedJob], stage: str) -> str:
+    named = ", ".join(map(_both_times, jobs[:_MAX_JOBS_NAMED]))
+    more = f" and {len(jobs) - _MAX_JOBS_NAMED} more" if len(jobs) > _MAX_JOBS_NAMED else ""
+    reruns = " && ".join(f"gh run rerun {run_id} --failed" for run_id in dict.fromkeys(job.run_id for job in jobs))
+    checkpoint = shlex.quote(context.checkpoint_path) if context.checkpoint_path else _UNKNOWN_CHECKPOINT
+    return (
+        f"only the timing gate is red, also after the rerun: {named}{more}; all tests passed and the branch does not "
+        f"touch the job. Run the failed job again with `{reruns}`, then resume with "
+        f"`holon flow --checkpoint {checkpoint} --from-stage {stage}`"
+    )
+
+
+def _log_unread(context: FlowContext, head: str, missing: str) -> None:
+    context.log(
+        f"Timing gate on {short_sha(head)}: {missing} could not be read, so whether the branch touches the job is "
+        "not judged and the failure is handled as a finding."
+    )
+
+
+def _only_kept(context: FlowContext, head: str, classes: Sequence[_ClassifiedRun], kept: set[str]) -> _TimingDecision:
+    left_out = tuple(run for run, _cls in classes if run.name not in kept)
+    if left_out:
+        names = ", ".join(dict.fromkeys(_shown(run.name) for run in left_out))
+        context.log(
+            f"Timing gate on {short_sha(head)}: the branch does not touch {names}; "
+            "only the other failed checks are handled as a finding."
+        )
+    return _TimingDecision(left_out=left_out, handed_over=tuple(entry for entry in classes if entry[0].name in kept))
+
+
+def _judge_timing_gates(
+    context: FlowContext, head: str, classes: Sequence[_ClassifiedRun], proxy_env: Mapping[str, str], stage: str
+) -> _TimingDecision:
+    timing = [run for run, cls in classes if cls == NOISE_TIMING]
+    if not timing:
+        return _TimingDecision()
+    try:
+        jobs = _timed_jobs(context, head, timing, _gh_gate_readers(context.target_worktree, proxy_env))
+    except _UnreadableError as error:
+        _log_unread(context, head, str(error))
+        return _TimingDecision()
+    # why: a finding names checks only, so a name that also stands for another failure stays in it
+    kept = {job.check for job in jobs if not job.untouched} | {run.name for run, cls in classes if cls != NOISE_TIMING}
+    if kept:
+        return _only_kept(context, head, classes, kept)
+    if any(_reruns_spent(context, head, job.run_id) < 1 for job in jobs):
+        return _TimingDecision()
+    if missing := next((job.unread_earlier for job in jobs if job.earlier is None), ""):
+        _log_unread(context, head, missing)
+        return _TimingDecision()
+    return _TimingDecision(stop_reason=_stop_reason(context, jobs, stage))
+
+
+def _record_timing_stop(context: FlowContext, head: str, runs: Sequence[FailedRun], reason: str) -> None:
+    routing = _record_decision(context, _RoutedDecision(head, NOISE_TIMING, BLOCK, reason), runs)
+    context.log(
+        f"CI failure on {short_sha(head)} stops the flow: {reason}; the resolver is not dispatched "
+        f"(routing row {routing.get('action_id') or 'not written'})."
+    )

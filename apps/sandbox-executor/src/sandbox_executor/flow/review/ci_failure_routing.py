@@ -45,6 +45,9 @@ class FailedRun:
     conclusion: str
 
 
+_ClassifiedRun = tuple[FailedRun, str]
+
+
 @dataclass(frozen=True)
 class _RoutedDecision:
     head: str
@@ -94,6 +97,18 @@ def classify_ci_failure(runs: Sequence[FailedRun], lookup: DetailLookup) -> str:
         return NOISE_CANCELLED
     classes = {_run_class(run, lookup) for run in runs}
     return classes.pop() if len(classes) == 1 else DEFECT
+
+
+def _classes_by_run(runs: Sequence[FailedRun], lookup: DetailLookup) -> list[_ClassifiedRun]:
+    # why: fail safe as classify_ci_failure is: too many or unidentified runs are never assumed noise
+    if len(runs) > MAX_JOBS_DESCRIBED or any(run.run_id is None for run in runs):
+        return [(run, DEFECT) for run in runs]
+    return [(run, classify_ci_failure([run], lookup)) for run in runs]
+
+
+def _noise_routing_class(classes: Sequence[_ClassifiedRun]) -> str:
+    kinds = {cls for _run, cls in classes}
+    return min(kinds) if kinds and kinds <= NOISE_CLASSES else DEFECT
 
 
 def _routing_state(context: FlowContext) -> dict[str, Any]:

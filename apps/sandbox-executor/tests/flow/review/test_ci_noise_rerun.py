@@ -5,12 +5,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from sandbox_executor.budgets import StageTimer
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_policy import local_tests_ci_status, summarise_ci_checks
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, CiWaitResult
+from sandbox_executor.flow.review import timing_gate_block
 from sandbox_executor.flow.review.approval_fingerprint import is_bookkeeping_only_move
 from sandbox_executor.flow.review.ci_failure_routing import (
+    BLOCK,
     DEFECT,
     NOISE_CANCELLED,
     NOISE_INFRA,
@@ -19,15 +22,18 @@ from sandbox_executor.flow.review.ci_failure_routing import (
     RESOLVE,
     _last_routing,
     _reruns_spent,
+    note_rerun,
 )
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import defect_check_names, rerun_noise_once
 from sandbox_executor.flow.review.ci_outcome import describe_ci_outcome
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
+from sandbox_executor.flow.review.timing_gate_touch import _GateReaders
 from sandbox_executor.ledger import read_merged_rows
 
 from tests.flow.github.fake_github import ci_check_row
 from tests.flow.helpers import _git
+from tests.flow.review.test_timing_gate_block import JOB, OWN, RUN_ID, TimedRunOnGitHub, branch_changing
 
 HEAD = "a" * 40
 LINK = "https://github.com/o/r/actions/runs/11/job/5"
@@ -813,3 +819,43 @@ def test_a_timing_only_failure_without_an_objection_is_still_rerun_once(tmp_path
     assert ci.reruns == ["11"]
     assert after.ci_green is True and not after.ci_finding
     assert not any("failed only by the timing gate" in line for line in ctx.logs)
+
+
+def _untouched_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spent: bool) -> tuple[FlowContext, str]:
+    monkeypatch.setattr(timing_gate_block, "_gh_gate_readers", lambda *_args: _GateReaders(TimedRunOnGitHub()))
+    ctx, head = branch_changing(tmp_path, OWN)
+    if spent:
+        note_rerun(ctx, head, [RUN_ID])
+    return ctx, head
+
+
+@pytest.mark.parametrize(
+    ("defect_run", "spent", "sent"),
+    [("11", False, [RUN_ID]), ("11", True, []), (RUN_ID, False, [])],
+    ids=["rerun-open", "rerun-used-up", "one-run-for-both"],
+)
+def test_an_untouched_timing_gate_is_left_out_beside_a_real_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect_run: str, spent: bool, sent: list[str]
+) -> None:
+    (ctx, head), ci = _untouched_gate(tmp_path, monkeypatch, spent), _Ci(RED)
+    red = summarise_ci_checks([_failed("test", defect_run), _failed(JOB, RUN_ID)])
+    inputs = _inputs(ci, {"test": STEPS["test"], JOB: STEPS["timing"]}, probe_ci=lambda: dict(red))
+    after = rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), head, baseline=NEVER_READ)
+    assert ci.reruns == sent and after.ci_finding and after.ci_green is False
+    assert defect_check_names(ctx, head, ["test", JOB]) == ["test"]
+    last = _last_routing(ctx) or {}
+    assert (last["classification"], last["decision"], last["run_ids"]) == (DEFECT, RESOLVE, [defect_run])
+
+
+@pytest.mark.parametrize("spent", [False, True], ids=["before-the-rerun", "after-the-rerun"])
+def test_an_untouched_timing_gate_beside_reviewer_findings_never_stops_the_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spent: bool
+) -> None:
+    (ctx, head), ci = _untouched_gate(tmp_path, monkeypatch, spent), _Ci(RED)
+    red = summarise_ci_checks([_failed(JOB, RUN_ID)])
+    inputs = _inputs(ci, probe_ci=lambda: dict(red), reviewer_objected=True)
+    first = inspect_ci(inputs, ctx)
+    assert rerun_noise_once(ctx, inputs, first, head, baseline=NEVER_READ) == first._replace(ci_finding=False)
+    assert ci.reruns == ([] if spent else [RUN_ID])
+    assert BLOCK not in [row["decision"] for row in _routing_rows(tmp_path)]
+    assert any("failed only by the timing gate" in line for line in ctx.logs)

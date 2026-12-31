@@ -698,8 +698,9 @@ the command that resumes the flow from the checkpoint. Run the job again, wait f
 
 The merged-head check of Stage 5 follows the same rule and names `--from-stage calibrate`. When every check of the
 merged head has finished and only timing gates are red, Stage 5 judges that head before the calibration, so a stop
-leaves nothing calibrated or pushed. When checks of the merged head still run, Stage 5 does not wait for them: it
-calibrates, pushes and judges the new head. A stop at that point says that the calibration commits are already pushed.
+leaves nothing calibrated or pushed. When checks of the merged head still run, or the checks or the test result cannot
+be read in two tries, Stage 5 does not wait: it calibrates, pushes and judges the new head. The flow log names what
+could not be read. A stop at that point says that the calibration commits are already pushed.
 
 A resume after a green run makes a new calibration commit, so CI starts again on the new head and the flow judges the
 checks of that head. A resume while the job is still red pushes nothing.

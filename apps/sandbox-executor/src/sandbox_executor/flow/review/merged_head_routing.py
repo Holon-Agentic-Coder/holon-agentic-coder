@@ -66,10 +66,13 @@ from sandbox_executor.flow.review.timing_gate_block import (
     _record_timing_stop,
     _TimingDecision,
 )
+from sandbox_executor.flow.review.timing_gate_touch import _read_twice, _UnreadableError
 from sandbox_executor.review_accounting import restart_review_passes
 from sandbox_executor.review_report import ci_failure_finding
 
 Decision = tuple[StageResult | None, dict[str, Any]]
+
+_HEAD_CHECKS = "the checks of the head"
 
 
 def refuse_calibration(context: FlowContext, start: str, record: dict[str, Any]) -> StageResult:
@@ -249,11 +252,20 @@ def _judge_red_timing_gate(context: FlowContext, gated: Decision) -> Decision:
     if record is None or record.get("state") != "deferred":
         return gated
     head, repo_dir, seams = str(record["head_sha"]), context.target_worktree, MergedHeadSeams()
-    checks = gh_head_checks_probe(repo_dir, seams.proxy_env)(head) or []
+    probe = gh_head_checks_probe(repo_dir, seams.proxy_env)
+    try:
+        checks = _read_twice(_HEAD_CHECKS, lambda: probe(head))
+    except _UnreadableError as missing:
+        context.log(
+            f"Merged head {short_sha(head)}: {missing} could not be read, so its timing gates are not judged before "
+            "the calibration."
+        )
+        return gated
     if classify_head_checks(checks) != FAILED or any(is_pending(c) or suite_pending(c) for c in checks):
         return gated
     red = {**record, **gate_record(FAILED, head, checks)}
-    if classify_ci_failure(failed_runs_from_record(red), gh_detail_lookup(repo_dir, seams.proxy_env)) != NOISE_TIMING:
+    lookup = _lookup_twice(context, head, gh_detail_lookup(repo_dir, seams.proxy_env))
+    if classify_ci_failure(failed_runs_from_record(red), lookup) != NOISE_TIMING:
         return gated
     context.log(f"Merged head {short_sha(head)} already has only red timing gates: judged before the calibration.")
     start = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

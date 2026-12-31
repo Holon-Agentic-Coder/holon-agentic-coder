@@ -546,3 +546,31 @@ def test_the_deferred_wait_stays_unless_the_finished_checks_have_only_red_timing
     monkeypatch.setattr(merged_head_routing, "route_merged_head_failure", lambda *_args: pytest.fail("routed"))
     gated = (None, {"state": "deferred", "head_sha": MERGED})
     assert _judge_red_timing_gate(_ctx(tmp_path), gated) is gated
+
+
+@pytest.mark.parametrize("unread", [1, 2], ids=["once", "twice"])
+@pytest.mark.parametrize(
+    ("reader", "named"),
+    [("gh_head_checks_probe", "the checks of the head"), ("gh_detail_lookup", "the test result of unit")],
+    ids=["head-checks", "test-result"],
+)
+def test_a_failed_read_before_the_calibration_is_tried_once_more_and_then_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str, named: str, unread: int
+) -> None:
+    ctx, fakes, routed = _ctx(tmp_path), Fakes([_check("failure")]), (object(), _red())
+    readers = {"gh_head_checks_probe": fakes.probe, "gh_detail_lookup": fakes.detail}
+    failed_reads: list[Any] = []
+
+    def failing_first(asked: Any) -> Any:
+        if len(failed_reads) < unread:
+            return failed_reads.append(asked)
+        return readers[reader](asked)
+
+    for name, read in {**readers, reader: failing_first}.items():
+        monkeypatch.setattr(merged_head_routing, name, lambda *_args, read=read: read)
+    monkeypatch.setattr(merged_head_routing, "route_merged_head_failure", lambda *_args: routed)
+    gated = (None, {"state": "deferred", "head_sha": MERGED})
+    assert _judge_red_timing_gate(ctx, gated) == (routed if unread == 1 else gated)
+    logged = [line for line in ctx.logs if "could not be read" in line]
+    assert len(failed_reads) == unread and len(logged) == unread - 1
+    assert all(f"{named} could not be read" in line for line in logged)

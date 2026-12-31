@@ -3,12 +3,14 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from sandbox_executor.budgets import ENV_TURN_STALL, has_explicit_stall_seconds, load_budgets
 from sandbox_executor.launcher.role_model_env import env_with_role_model
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_ensemble_isolation import isolate_earlier_reviewers
+from sandbox_executor.review_ensemble_support import _record
 from sandbox_executor.review_ensemble_types import ReviewerResult, ReviewerStatus
 from sandbox_executor.review_request import ReviewRequest, count_diff_paths
 from sandbox_executor.reviewer_result_store import reviewer_result_path
@@ -92,6 +94,27 @@ def partial_output_for_breach(outcome: AuthoringOutcome, report_path: str) -> st
     if remaining <= 0:
         return report
     return f"{report}{_AGENT_OUTPUT_SEPARATOR}{_utf8_tail(agent_output, remaining)}"
+
+
+def attach_partial_output(
+    failed: ReviewerResult, outcome: AuthoringOutcome, report_path: str
+) -> ReviewerResult:
+    if outcome.breach is None:
+        return failed
+    partial = partial_output_for_breach(outcome, report_path)
+    return replace(failed, report_text=partial) if partial else failed
+
+
+def record_with_paths(
+    request: ReviewRequest,
+    results: list[ReviewerResult],
+    result: ReviewerResult,
+    diff_paths: int,
+    announce: Callable[[str], None],
+) -> None:
+    tagged = replace(result, diff_paths=diff_paths) if result.diff_paths is None else result
+    _record(request, results, tagged)
+    announce_saved_partial(request.repo_dir, request.iteration, tagged, announce)
 
 
 def announce_saved_partial(

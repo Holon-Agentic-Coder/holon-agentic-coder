@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import contextlib
 import functools
-import json
 import posixpath
 import re
 import shlex
 from bisect import bisect_left
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Sequence
 
 from sandbox_executor.redaction import (
     REDACTION_MARKER,
@@ -28,12 +25,9 @@ from sandbox_executor.review_scoped_guard import REMOVED_GUARD, _removes_guard
 from sandbox_executor.review_test_selection import SELECTION_FLAGS, narrows_tests
 
 COMMAND_KEYS = ("command", "cmd", "CommandLine", "command_line")
-FILE_KEYS = ("path", "Path", "file_path", "target_file", "TargetFile", "AbsolutePath", "filename")
-_ARG_CONTAINERS = ("input", "parameters", "arguments", "args", "params", "tool_input")
-_NESTED_ENVELOPES = ("tool_info", "function", "tool_call", "call")
 # why: a long text is masked in small steps and read after each, so its split texts and judged commands are remembered.
 _REMEMBERED_TEXTS, _REMEMBERED_COMMANDS = 16, 4096
-segments_of = functools.lru_cache(maxsize=_REMEMBERED_TEXTS)(acting_segments)
+_MAX_NESTED_EVALS = 10
 QUOTED = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:(?!\\").)*\\")"""
 # why: quotes, operators and the signs of a comment or a substitution stay readable, so masking moves no word border.
 _MASKABLE = re.compile(r"""[^\s;&|()<>'"\\#$`]+""")
@@ -44,7 +38,6 @@ _VALUE_START = re.compile(rf"""\(?\\?["']*({_MASKABLE.pattern})""")
 _WHOLE_VALUE = re.compile(rf"""(?s)\((?:{QUOTED}|[^()'"])*\)|(?:{QUOTED}|\\.|[^\s;&|()<>'"\\]+){{1,16}}+""")
 # why: the start of a value as the shared sweep reads it, so the sweep can be asked whether it leaves the pair readable.
 _SWEPT_VALUE = re.compile(r"""(["']).*?\1|[^&\s'"{}\[\],]{1,256}""")
-_QUOTE_SIGN = re.compile(r"""\\?["']""")
 _JOINED_QUOTE = re.compile(r"""\\?["'](?=[^\s;&|()<>])""")
 # why: only the text up to the next quote is surely the value, because in a script given as one quoted word
 # why: (`sh -c 'API_KEY='"'"'x'"'"'; make test'`) the commands after the value are joined to it by the same quotes.
@@ -57,15 +50,18 @@ _LATE_VALUE = re.compile(
     r"""[\\"'(]*((?:\\[^\s"']|[^\s;&|()<>'"\\])+))"""
 )
 _DASHED = re.compile(r"""(?<![\w-])(?=([\w-]++)["']?[ \t]*[:=][ \t]+[\\"'(]*(-(?:["']*(?:\\.|[^\s;&|()<>'"\\]))+))""")
-NAMED_PART = re.compile("=|::")
 _BEFORE_SCRIPT = re.compile(r"(?:^|[\s/])(?:ba|z)?sh -[A-Za-z]*c[A-Za-z]*$")
 # why: an option can hold an assignment of its own (`--env=API_KEY=x`), but a flag in a setting starts a new argument.
 _ASSIGNED_NAME = re.compile(r"""(?:^[\w.-]+|(?<=[=,])\w[\w.-]*|(?<=[=,]["'])\w[\w.-]*)(?==)""")
 _ASSIGNMENTS = re.compile(r"[\w.-]+=\S*")
-_VALUE_REST = re.compile(r"[^\s;&|]*")
 _KEY_NAME = re.compile(r"""(?<![\w-])([\w-]++)["']?(?=\s*[:=])""")
-_SPACED_COLON = re.compile(r":(?=[ \t])")
-_COLON_MARK = re.compile(r"\0(\d{1,9})\0\Z")
+_WORD = re.compile(r"[^\W_]{2,}")
+# why: the scoped check reads these words or they name a key, so they may come back when the first mask has taken them.
+_COMMON_WORD = re.compile(
+    "(?i)uvx?|run|tool|env|xargs|timeout|nice|nohup|sudo|python3?|eval|py|(?:py)?tests?|make|task|p?npm|yarn|bun|(?:ba|z)?sh"
+    "|unset|holon|scoped|guard|plugins|addopts|bin|usr|venv|api|key|token|password|passwd|pwd|secret|auth|bearer|pat|code"
+    "|authorization|credentials?|apikey|access|private|public|session|client|gh|github|db|redacted"
+)
 Span = tuple[int, int]
 # why: a comment line is skipped, because a quote in it (`# 5" wide`) pairs with nothing in the commands after it.
 _QUOTE_TOKEN = rf"""(?<!\S)#[^\n]*\n|{QUOTED}|(\\?["'])|\\."""
@@ -74,34 +70,6 @@ _PROSE_APOSTROPHE = r"""(?<![^\s"(])[A-Za-z]+'(?!\S*')[A-Za-z]*"""
 _QUOTE_READINGS = (re.compile(rf"(?s){_QUOTE_TOKEN}"), re.compile(rf"(?s){_PROSE_APOSTROPHE}|{_QUOTE_TOKEN}"))
 _HERE_DOCUMENT = re.compile(rf"""(?s)(?<!\S)\#[^\n]*|{QUOTED}|\\.|(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_][\w.-]*+)\1""")
 _CLOSING_LINE = re.compile(r"(?m)^[ \t]*([A-Za-z_][\w.-]*)[ \t]*$")
-
-
-def _mapping_or_json(value: Any) -> Mapping[str, Any]:
-    if isinstance(value, Mapping):
-        return value
-    if isinstance(value, str) and (stripped := value.strip()).startswith("{"):
-        with contextlib.suppress(ValueError):
-            parsed = json.loads(stripped)
-            if isinstance(parsed, Mapping):
-                return parsed
-    return {}
-
-
-def _containers_of(source: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    return [mapping for key in _ARG_CONTAINERS if (mapping := _mapping_or_json(source.get(key)))]
-
-
-def _envelopes_of(raw: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    return [mapping for key in _NESTED_ENVELOPES if (mapping := _mapping_or_json(raw.get(key)))]
-
-
-def argument_mappings(raw: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
-    envelopes = _envelopes_of(raw)
-    nested = [container for env in envelopes for container in _containers_of(env)]
-    mappings: list[Mapping[str, Any]] = [*_containers_of(raw), *nested, *envelopes]
-    if raw:
-        mappings.append(raw)
-    return tuple(mappings)
 
 
 # why: whether a word starts inside a quote of an earlier word cannot be told for sure, so it is read from each state;
@@ -119,8 +87,16 @@ def opened_quotes(word: str, open_quotes: frozenset[str]) -> tuple[list[tuple[re
 # why: the scoped check cannot read a quoted `)` in a substitution, so a text it finds no command in, not even the
 # why: harmless one put before it, is open only when a quote is. The line break ends a last comment and its apostrophe.
 def has_open_quote(text: str) -> bool:
-    opened = () if acting_segments(f":\n{text}") else opened_quotes(f"{text}\n", frozenset())[0]
+    opened = () if segments_of(f":\n{text}") else opened_quotes(f"{text}\n", frozenset())[0]
     return any(certain and match[1] in ("'", '"') for match, certain in opened)
+
+
+# why: the words of an eval are read once more as a script of their own, so a text that nests many of them is not read.
+@functools.lru_cache(maxsize=_REMEMBERED_TEXTS)
+def segments_of(text: str) -> list[list[str]]:
+    commands = re.split(r"[;()\n]|(?<![<>])[|&](?!>)", re.sub(r"""[\\'"]""", "", text))
+    is_nested = any(len(re.findall(r"\beval\b", command)) > _MAX_NESTED_EVALS for command in commands)
+    return [] if is_nested else acting_segments(text)
 
 
 def _lone_quotes(reading: re.Pattern[str], word: str, start: int) -> dict[int, re.Match[str]]:
@@ -179,6 +155,12 @@ def eval_index(words: Sequence[str]) -> int:
     return len(words) if program is None or posixpath.basename(words[program]) != "eval" else program
 
 
+# why: the shared sweep reads a text that starts with `--flag=` as one value up to its end, but the word ends the value.
+def text_before(words: Sequence[str], at: int) -> str:
+    parts = ((word, *word.partition("=")) for word in words[max(0, at - 2) : at])
+    return " ".join(value if value and _is_secret_flag(flag) else word for word, flag, _, value in parts)
+
+
 # why: the value of any other argument ends with its word, while the shared sweep stops at a space or a comma.
 def with_whole_value_masked(text: str) -> str:
     assignments = _ASSIGNMENTS.match(text)
@@ -190,7 +172,7 @@ def with_whole_value_masked(text: str) -> str:
 # why: text joined to the closing quote is still the value; of a key name in it only the part that makes it a key is
 # why: kept, because without it the value of that key would be recorded and the rest can be the end of the first value.
 def text_after_value(rest: str) -> str:
-    joined = _VALUE_REST.match(rest)
+    joined = re.match(r"[^\s;&|]*", rest)
     end = joined.end() if joined else 0
     keys = (match for match in _KEY_NAME.finditer(rest) if match.start() < end and is_secret_env_name(match[1]))
     if (key := next(keys, None)) is None:
@@ -255,12 +237,12 @@ def values_and_programs(text: str, readings: int) -> tuple[list[Span], list[Span
 # why: colons are marked in the text, so the scoped check tells which stand before a program it reads: once for all that
 # why: stand before an assignment, as its mask would be read as the program, and once for each of the last other ones.
 def _colons_before_programs(text: str, readings: int) -> set[int]:
-    marked = _SPACED_COLON.sub(lambda colon: f":\0{colon.end()}\0", text)
+    marked = re.sub(r":(?=[ \t])", lambda colon: f":\0{colon.end()}\0", text)
     found: set[int] = set()
     for words in segments_of(marked) if marked != text else ():
         program = program_index(words)
         before = enumerate(words[: len(words) - 1 if program is None else program])
-        marks = [(at, int(mark[1])) for at, word in before if (mark := _COLON_MARK.search(word))]
+        marks = [(at, int(mark[1])) for at, word in before if (mark := re.search(r"\0(\d{1,9})\0\Z", word))]
         assigned = [mark for mark in marks if _ASSIGNMENTS.match(words[mark[0] + 1])]
         found.update(dict(assigned).values() if assigned and _is_read(words, assigned[-1][0] + 1) else ())
         found.update(colon for at, colon in marks[-readings:] if _is_read(words, at + 1))
@@ -308,6 +290,14 @@ def whole_values(text: str) -> tuple[list[Span], list[Span]]:
     return [match.span() for match in whole if match], [match.span() for match in joined if match]
 
 
+# why: the quote after a searched key (`grep "token=" f`) opens a value for the first mask, which takes the commands up
+# why: to the next quote; what it leaves readable of them alone was never the value of that key.
+def texts_behind_closed_keys(text: str) -> list[str]:
+    limits = _value_limits(text)
+    ends = [at for at in _value_places(text) if limits[at] <= at and re.match(r"""["'][\s;&|)]""", text[at : at + 2])]
+    return [text[at:].split(text[at], 2)[1] for at in ends]
+
+
 # why: where the two readings of an apostrophe disagree on the enclosing quote, the later end counts, so no part of a
 # why: value is left out.
 def _value_limits(text: str) -> list[int]:
@@ -316,7 +306,7 @@ def _value_limits(text: str) -> list[int]:
         ends, regions = [len(text)] * (len(text) + 1), [(0, len(text))]
         for start, stop in regions:
             for quoted in reading.finditer(text, start, stop):
-                if (sign := _QUOTE_SIGN.match(quoted[0])) and not quoted[1]:
+                if (sign := re.match(r"""\\?["']""", quoted[0])) and not quoted[1]:
                     first, last = quoted.start() + sign.end(), quoted.end() - sign.end()
                     ends[first : last + 1] = [last] * (last + 1 - first)
                     regions.append((first, last))
@@ -337,6 +327,18 @@ def covered_spans(text: str, masked: str) -> list[Span]:
         end = min(at + len(part), len(packed))
     spans.append((end, max(end, len(packed) - len(last)) if packed.endswith(last) else len(packed)))
     return [(places[start], places[stop - 1] + 1) for start, stop in spans if start < stop]
+
+
+# why: a mask can cover only a part of a value (`Alpha,Beta`), so the words of a value are looked up one by one.
+def shows_hidden_word(text: str, *masked: str) -> bool:
+    shown = {word for part in masked for word in _WORD.findall(part)}
+    return any(word not in shown and not _COMMON_WORD.fullmatch(word) for word in _WORD.findall(text))
+
+
+# why: an assignment before the program (`API_KEY=x uv run ...`) or a test id can still have its end masked.
+def value_ends(text: str, parts: Sequence[Span]) -> list[Span]:
+    named = re.compile("=|::").search
+    return [(name.end(), end) for at, end in parts if (name := named(text, at, end)) and name.end() < end]
 
 
 def with_masks(text: str, spans: Sequence[Span]) -> str:

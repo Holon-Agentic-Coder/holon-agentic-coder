@@ -1,26 +1,21 @@
 from __future__ import annotations
 
+import contextlib
+import json
 import re
 import shlex
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, TypeGuard
 
-from sandbox_executor.agy_tool_arguments import (
-    _ARG_CONTAINERS,
-    _NESTED_ENVELOPES,
-    COMMAND_KEYS,
-    FILE_KEYS,
-    _containers_of,
-    _envelopes_of,
-    _mapping_or_json,
-    argument_mappings,
-    refusal_reason,
-)
+from sandbox_executor.agy_tool_arguments import COMMAND_KEYS, refusal_reason
 from sandbox_executor.recorded_command_text import judged_texts
 from sandbox_executor.redaction import redact_command_args
 from sandbox_executor.review_full_suite_command import FULL_SUITE
 from sandbox_executor.review_scoped_guard import REMOVED_GUARD
 
+FILE_KEYS = ("path", "Path", "file_path", "target_file", "TargetFile", "AbsolutePath", "filename")
+_ARG_CONTAINERS = ("input", "parameters", "arguments", "args", "params", "tool_input")
+_NESTED_ENVELOPES = ("tool_info", "function", "tool_call", "call")
 UNMASKED_CHECK = "unmasked_check"
 FULL_SUITE_WORD, REMOVED_GUARD_WORD, NEITHER_WORD = "full_suite", "removed_guard", "neither"
 _CHECK_WORDS = {FULL_SUITE: FULL_SUITE_WORD, REMOVED_GUARD: REMOVED_GUARD_WORD, None: NEITHER_WORD}
@@ -38,6 +33,34 @@ MAX_SHAPE_DEPTH = 6
 MAX_SAMPLE_KEYS = 64
 _FILE_COLLECTIONS = ("files", "paths", "changes")
 _PLAIN_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
+def _mapping_or_json(value: Any) -> Mapping[str, Any]:
+    if isinstance(value, Mapping):
+        return value
+    if isinstance(value, str) and (stripped := value.strip()).startswith("{"):
+        with contextlib.suppress(ValueError):
+            parsed = json.loads(stripped)
+            if isinstance(parsed, Mapping):
+                return parsed
+    return {}
+
+
+def _containers_of(source: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [mapping for key in _ARG_CONTAINERS if (mapping := _mapping_or_json(source.get(key)))]
+
+
+def _envelopes_of(raw: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [mapping for key in _NESTED_ENVELOPES if (mapping := _mapping_or_json(raw.get(key)))]
+
+
+def argument_mappings(raw: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
+    envelopes = _envelopes_of(raw)
+    nested = [container for env in envelopes for container in _containers_of(env)]
+    mappings: list[Mapping[str, Any]] = [*_containers_of(raw), *nested, *envelopes]
+    if raw:
+        mappings.append(raw)
+    return tuple(mappings)
 
 
 def _step_tool_name(step: Mapping[str, Any]) -> str:

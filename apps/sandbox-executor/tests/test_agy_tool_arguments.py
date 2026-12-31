@@ -5,7 +5,8 @@ import string
 from typing import Any
 
 import pytest
-from sandbox_executor.agy_tool_arguments import COMMAND_KEYS, FILE_KEYS
+from sandbox_executor.agy_event_shapes import FILE_KEYS
+from sandbox_executor.agy_tool_arguments import COMMAND_KEYS
 from sandbox_executor.flow_observability import build_turn_record, summarise_flow_observability
 from sandbox_executor.review_turn_trace import SCOPED_REVIEW, UNMEASURED_REFUSAL, full_suite_refusal
 from sandbox_executor.turns import TurnConfig, TurnResult

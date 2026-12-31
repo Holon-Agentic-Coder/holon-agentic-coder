@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shlex
 import time
 from collections.abc import Callable, Sequence
@@ -632,6 +633,13 @@ GRID_KEYS = {
     "small-bearer": ("bearer ", "{start}{value}{end}"),
     "authorization": ("Authorization: Bearer ", "{start}{value}{end}"),
     "tight-authorization": ("Authorization:Bearer ", "{start}{value}{end}"),
+    "basic-authorization": ("Authorization: Basic ", "{start}{value}{end}"),
+    "bearer-behind-a-mask": ("bearer ******* ", "{start}{value}{end}"),
+    "settings-flag": ("--settings ", "{start}{value}{end}"),
+    "flag-line-break": ("--token\n", "{start}{value}{end}"),
+    "colon-key-of-a-setting": ("PYTHONPATH=/src/auth: ", "{start}{value}{end}"),
+    "padded-value": ("GH_TOKEN= ", "{start}{value}{end}=="),
+    "value-with-an-equals-sign": ("GH_TOKEN= ", "{start}{value}{end}={value}"),
     "url-password": ("", "https://user:{start}{value}{end}@example.org/x"),
     "url-variable": ("DATABASE_URL=", "user:{start}{value}{end}@example.org/x"),
     "url-query": ("", "https://example.org/x?token={start}{value}{end}"),
@@ -657,7 +665,9 @@ GRID_QUOTINGS = {
     "parentheses": "({held})",
 }
 GRID_BEFORE = ["", "echo don't; ", 'echo "a ', "# it's\n", "ls | ", "ls; ", f"{FULL_SUITE}; ", "make test\n", "ls \\\n"]
+GRID_BEFORE += ["uv run pytest ", 'DB_PASSWORD=\\"x y\\" ls; ', 'DB_PASSWORD=\\"x y\\" uv run pytest ']
 GRID_AFTER = ["", " don't", ' "a', " # it's", " | cat", "; ls", f" && {FULL_SUITE}", "\nmake test", " \\"]
+GRID_AFTER += [" uv run pytest", " make test", f" {TARGETED}"]
 GRID_ROUNDS = 8
 PART_LENGTH = 6
 
@@ -681,19 +691,17 @@ def _grid() -> list[GridCommand]:
     return commands
 
 
-GRID_PARTS = [
-    letters[at : at + PART_LENGTH]
-    for letters in (GRID_LETTERS, GRID_LETTERS + GRID_LETTERS, SHORT_CAPITALS)
-    for at in range(len(letters) - PART_LENGTH + 1)
-]
-
-
-def _shows_a_part(texts: Sequence[str]) -> bool:
-    return any(part in text for text in texts for part in GRID_PARTS)
+GRID_PART = re.compile(
+    "|".join(
+        letters[at : at + PART_LENGTH]
+        for letters in (GRID_LETTERS, GRID_LETTERS + GRID_LETTERS, SHORT_CAPITALS)
+        for at in range(len(letters) - PART_LENGTH + 1)
+    )
+)
 
 
 def _is_refused(call: dict[str, Any], command: str) -> bool:
-    if not any(run in command for run in (FULL_SUITE, "make test")):
+    if not any(run in command for run in (FULL_SUITE, "make test", "pytest")):
         return False
     return full_suite_refusal([TurnResult(0, tool_calls=({**call, "command": command},))]) is not None
 
@@ -709,11 +717,14 @@ def _grid_failures(commands: Sequence[GridCommand]) -> list[tuple[GridCommand, s
         old_words = redact_command_args(command.text.split())
         for shape, old in (("text", [first_mask]), ("script", [first_mask]), ("words", old_words)):
             recorded = calls[shape][at]["command"]
-            if _shows_a_part([recorded]) and not _shows_a_part(old):
+            if GRID_PART.search(recorded) and not any(map(GRID_PART.search, old)):
                 failures.append((command, f"{shape} shows the value", recorded))
         call = calls["text"][at]
-        if _is_refused(call, first_mask) and not _is_refused(call, call["command"]):
+        was_refused, is_refused = _is_refused(call, first_mask), _is_refused(call, call["command"])
+        if was_refused and not is_refused:
             failures.append((command, "text loses its refusal", call["command"]))
+        if is_refused and not was_refused and not _is_refused(call, command.text):
+            failures.append((command, "text gets a refusal that its own words do not give", call["command"]))
     return failures
 
 
@@ -741,6 +752,13 @@ FIRST_MASKS = {
     "small-bearer": "bearer *******",
     "authorization": "Authorization: Bearer *******",
     "tight-authorization": "Authorization:Bearer *******",
+    "basic-authorization": "Authorization: Basic {value}",
+    "bearer-behind-a-mask": "bearer ******* {value}",
+    "settings-flag": "--settings <redacted>",
+    "flag-line-break": "--token\n*******",
+    "colon-key-of-a-setting": "PYTHONPATH=/src/auth: *******",
+    "padded-value": "GH_TOKEN= *******",
+    "value-with-an-equals-sign": "GH_TOKEN= *******",
     "url-password": "https://*******@example.org/x",
     "url-variable": "DATABASE_URL=*******@example.org/x",
     "url-query": "https://example.org/x?token=*******",
@@ -820,6 +838,8 @@ REPEATED_UNITS = {
     "semicolon": ";",
     "url-with-a-password": f"https://user:{random_text('password of a repeated address')}@example.org/x ",
     "plain-letters": "a",
+    "eval": "eval ",
+    "quoted-eval": "'eval' ",
 }
 # why: a list whose value is masked is judged twice, by its real words and by its recorded text.
 REPEATED_FORMS = {**COMMAND_FORMS, "script-with-a-value": lambda text: ["bash", "-lc", f"ls --token x; {text}"]}

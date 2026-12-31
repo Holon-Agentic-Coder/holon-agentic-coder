@@ -94,13 +94,25 @@ jobs:
 """
 GUARD_TEST = "pkg/tests/test_guard.py"
 HELPERS = "pkg/tests/helpers.py"
+INDIRECT_HELPER = "pkg/tests/clocks.py"
+CONFTEST = "pkg/tests/conftest.py"
+CONFTEST_HELPER = "pkg/tests/fixtures_for_all.py"
+NEIGHBOURING_CONFTEST = "pkg/tests/cli/conftest.py"
 GROWN_TEST = "pkg/tests/unit/test_slow.py"
+CONFTEST_OF_GROWN_TEST = "pkg/tests/unit/conftest.py"
 OWN = "pkg/src/app.py"
 TARGET_FILES = {
     WORKFLOW_PATH: WORKFLOW,
     "scripts/ci_timing_noise.py": "LIMIT = 1\n",
     GUARD_TEST: "from tests.helpers import start\nfrom src.app import run\n",
-    HELPERS: "def start(): ...\n",
+    HELPERS: "from tests.clocks import now\ndef start(): ...\n",
+    INDIRECT_HELPER: "def now(): ...\n",
+    CONFTEST: "from tests.fixtures_for_all import repo\n",
+    CONFTEST_HELPER: "def repo(): ...\n",
+    NEIGHBOURING_CONFTEST: "A = 1\n",
+    CONFTEST_OF_GROWN_TEST: "A = 1\n",
+    ".github/actions/ci-timing-gate/action.yml": "name: Gate\n",
+    "scripts/check_ci_runtime_budget.py": "LIMIT = 1\n",
     GROWN_TEST: "A = 1\n",
     "pkg/tests/test_other.py": "A = 1\n",
     "pkg/tests/unit/test_slow_too.py": "A = 1\n",
@@ -112,6 +124,10 @@ TOUCHING_PATHS = {
     "named-test": GUARD_TEST,
     "imported-module": HELPERS,
     "grown-test": GROWN_TEST,
+    "conftest": CONFTEST,
+    "indirect-helper": INDIRECT_HELPER,
+    "gate-action": ".github/actions/ci-timing-gate/action.yml",
+    "budget-script": "scripts/check_ci_runtime_budget.py",
 }
 TIMING_RUN = FailedRun(JOB, RUN_ID, "failure")
 OFFENDER = "`tests.unit.test_slow.TestSlow::test_x` 1.0 s -> 400.0 s"
@@ -310,20 +326,88 @@ def test_a_job_without_exactly_one_readable_name_is_not_found(workflow: str, sho
 
 
 @pytest.mark.parametrize("path", TOUCHING_PATHS.values(), ids=TOUCHING_PATHS.keys())
-def test_the_branch_touches_the_job_in_five_ways(tmp_path: Path, path: str) -> None:
+def test_each_listed_kind_of_change_touches_the_job(tmp_path: Path, path: str) -> None:
     context, head = branch_changing(tmp_path, OWN, path)
     [job] = _timed_jobs(context, head, [TIMING_RUN], _GateReaders(TimedRunOnGitHub()))
     assert not job.untouched
 
 
-def test_a_branch_without_one_of_the_five_ways_leaves_the_job_untouched_and_both_runs_are_read(tmp_path: Path) -> None:
-    context, head = branch_changing(tmp_path, OWN, "pkg/tests/test_other.py", "pkg/tests/unit/test_slow_too.py")
+def test_any_other_change_leaves_the_job_untouched_and_both_runs_are_read(tmp_path: Path) -> None:
+    others = ("pkg/tests/test_other.py", "pkg/tests/unit/test_slow_too.py", NEIGHBOURING_CONFTEST)
+    context, head = branch_changing(tmp_path, OWN, *others)
     github = TimedRunOnGitHub(path=f"{WORKFLOW_PATH}@refs/pull/5/merge")
     [job] = _timed_jobs(context, head, [TIMING_RUN], _GateReaders(github))
     classes = frozenset({"tests.unit.test_slow.TestSlow"})
     assert (job.job, job.run_id, job.untouched) == (JOB, RUN_ID, True)
     assert (job.newest, job.earlier) == (_GateOutput(1328, 1200, classes), _GateOutput(1380, 1200, classes))
     assert github.reads == {"run": 1, "jobs": 2, "log": 2}
+
+
+def _is_untouched(context: FlowContext, head: str, unread: str = "") -> bool:
+    readers = _GateReaders(TimedRunOnGitHub())
+    source_at = readers.source_at
+    readers = replace(readers, source_at=lambda *args: None if args[-1] == unread else source_at(*args))
+    [job] = _timed_jobs(context, head, [TIMING_RUN], readers)
+    return job.untouched
+
+
+def test_helpers_that_import_each_other_end_the_walk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(TARGET_FILES, INDIRECT_HELPER, "from tests.helpers import start\n")
+    assert _is_untouched(*branch_changing(tmp_path / "other", OWN))
+    assert not _is_untouched(*branch_changing(tmp_path / "helper", INDIRECT_HELPER))
+
+
+def test_a_helper_that_only_an_applying_conftest_imports_touches_the_job(tmp_path: Path) -> None:
+    assert not _is_untouched(*branch_changing(tmp_path, CONFTEST_HELPER))
+
+
+def test_a_deleted_indirect_helper_touches_the_job(tmp_path: Path) -> None:
+    context, _ = branch_changing(tmp_path, OWN)
+    (tmp_path / INDIRECT_HELPER).unlink()
+    assert not _is_untouched(context, commit_files(tmp_path, {}, "delete the helper"))
+
+
+@pytest.mark.parametrize("unread", [HELPERS, INDIRECT_HELPER, CONFTEST])
+def test_an_unread_helper_counts_only_when_no_other_loaded_file_changed(tmp_path: Path, unread: str) -> None:
+    changed = CONFTEST if unread == HELPERS else HELPERS
+    assert not _is_untouched(*branch_changing(tmp_path / "changed", OWN, changed), unread)
+    with pytest.raises(_UnreadableError, match=r"^the workflow of the job$"):
+        _is_untouched(*branch_changing(tmp_path / "unchanged", OWN), unread)
+
+
+NAMED_TEST_COMMAND = "uv run pytest pkg/tests/test_guard.py::TestGuard -q"
+
+
+@pytest.mark.parametrize(
+    ("command", "changed", "untouched"),
+    [
+        ("uv run pytest -q @shard-files.txt", NEIGHBOURING_CONFTEST, False),
+        ("uv run pytest -q @shard-files.txt", CONFTEST_HELPER, True),
+        ("make images", CONFTEST, True),
+    ],
+    ids=["pytest-and-a-conftest", "pytest-and-a-helper-of-a-conftest", "no-pytest"],
+)
+def test_a_job_that_names_no_test_file_is_touched_by_every_conftest_when_it_runs_pytest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, changed: str, untouched: bool
+) -> None:
+    monkeypatch.setitem(TARGET_FILES, WORKFLOW_PATH, WORKFLOW.replace(NAMED_TEST_COMMAND, command))
+    context, head = branch_changing(tmp_path, OWN, changed)
+    unnamed = job_log(relative_error(1328, "none"))
+    readers = _GateReaders(TimedRunOnGitHub(logs={"1": unnamed, "2": unnamed}))
+    [job] = _timed_jobs(context, head, [TIMING_RUN], readers)
+    assert job.untouched is untouched
+
+
+@pytest.mark.parametrize(
+    ("conftest", "untouched"),
+    [(CONFTEST_OF_GROWN_TEST, False), (CONFTEST, False), ("conftest.py", False), (NEIGHBOURING_CONFTEST, True)],
+)
+def test_a_conftest_that_applies_to_a_test_the_gate_names_touches_the_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conftest: str, untouched: bool
+) -> None:
+    monkeypatch.setitem(TARGET_FILES, WORKFLOW_PATH, WORKFLOW.replace(NAMED_TEST_COMMAND, "make unit"))
+    monkeypatch.setitem(TARGET_FILES, "conftest.py", "A = 1\n")
+    assert _is_untouched(*branch_changing(tmp_path, OWN, conftest)) is untouched
 
 
 def test_a_test_only_the_earlier_run_names_is_touched_too(tmp_path: Path) -> None:

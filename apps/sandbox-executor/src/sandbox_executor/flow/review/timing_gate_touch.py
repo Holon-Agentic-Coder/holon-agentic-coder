@@ -4,6 +4,7 @@ import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
@@ -19,7 +20,7 @@ from sandbox_executor.flow.review.main_baseline_guard import (
     _tracked_paths,
 )
 from sandbox_executor.git import run_git
-from sandbox_executor.intent_prototype_imports import build_module_index, import_bindings, parse_source
+from sandbox_executor.intent_prototype_imports import ModuleIndex, build_module_index, import_bindings, parse_source
 
 _READ_TRIES = 2
 _TEST_RESULT = "the test result"
@@ -29,7 +30,9 @@ _GATE_OUTPUT = "the gate output"
 _SECOND_RUN = "a second run of the job"
 
 _WORKFLOW_PATH = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
-_GATE_SCRIPT_PATH = re.compile(r"scripts/ci_timing_[^/]*\.py")
+_GATE_OWN_PATH = re.compile(
+    r"scripts/ci_timing_[^/]*\.py|scripts/check_ci_runtime_budget\.py|\.github/actions/ci-timing-gate/.+"
+)
 _GATE_COMMANDS = ("scripts/ci_timing_gate.py", "scripts/check_ci_runtime_budget.py")
 _ERROR_LINE = re.compile(r"(?:::error::|##\[error\])(.*)")
 _SECONDS = r"(\d+(?:\.\d+)?)"
@@ -46,6 +49,7 @@ _JOB_PROPERTY = re.compile(r"( +)([A-Za-z_][\w-]*):(?:\s+(.*))?")
 _EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
 _PLAIN_OR_QUOTED = re.compile(r"\"([^\"\\]+)\"|'([^']+)'|([^\s\"'|>&*!%@`#\[{][^#]*?)(?:\s+#.*)?")
 _PYTHON_PATH = re.compile(r"[\w./-]+\.py\b")
+_RUNS_PYTEST = re.compile(r"\bpytest\b")
 
 
 class _UnreadableError(Exception):
@@ -216,6 +220,15 @@ def _named_test_files(job_block: str, tracked: Iterable[str]) -> list[str]:
     return sorted(path for path in named & set(tracked) if _in_tests_folder(path) or "/test_" in f"/{path}")
 
 
+def _conftests(paths: Iterable[str]) -> set[str]:
+    return {path for path in paths if PurePosixPath(path).name == "conftest.py"}
+
+
+def _applying_conftests(test_files: Iterable[str], paths: Iterable[str]) -> set[str]:
+    folders = {folder for test_file in test_files for folder in PurePosixPath(test_file).parents}
+    return {path for path in _conftests(paths) if PurePosixPath(path).parent in folders}
+
+
 def _holds_test_class(path: str, test_class: str) -> bool:
     if not path.endswith(".py"):
         return False
@@ -271,34 +284,46 @@ class _TouchCheck:
 
         return _read_twice(_GATE_OUTPUT, read)
 
-    def _imported_test_modules(self, test_file: str) -> set[str] | None:
-        source = self.readers.source_at(self.context, self.head, test_file)
+    def _imported_test_modules(self, path: str, index: ModuleIndex) -> set[str] | None:
+        source = self.readers.source_at(self.context, self.head, path)
         tree = parse_source(source) if source is not None else None
         if tree is None:
             return None
-        bindings = import_bindings(tree, test_file, build_module_index(self.branch.tracked))
+        bindings = import_bindings(tree, path, index)
         modules = {*bindings.module_aliases.values(), *(item.module_path for item in bindings.symbol_imports)}
         return set(filter(_in_tests_folder, modules))
 
+    def _loaded_test_modules(self, roots: Iterable[str]) -> set[str] | None:
+        index = build_module_index(self.branch.tracked)
+        waiting, loaded, all_read = set(roots), set[str](), True
+        while waiting:
+            path = waiting.pop()
+            loaded.add(path)
+            imported = self._imported_test_modules(path, index)
+            all_read = all_read and imported is not None
+            waiting |= (imported or set()) - loaded
+        # why: a changed file touches the job whatever an unread file imports, so the order of the walk does not count
+        return loaded if all_read or loaded & self.branch.changed else None
+
     def _job_files(self, workflow_path: str, job_name: str) -> set[str] | None:
-        workflow = self.readers.source_at(self.context, self.head, workflow_path)
+        workflow, tracked = self.readers.source_at(self.context, self.head, workflow_path), self.branch.tracked
         block = _block_of_job(workflow, job_name) if workflow else None
         if block is None:
             return None
-        files = {workflow_path}
-        for test_file in _named_test_files(block, self.branch.tracked):
-            imported = self._imported_test_modules(test_file)
-            if imported is None:
-                return None
-            files |= {test_file, *imported}
-        return files
+        if named := _named_test_files(block, tracked):
+            loaded = self._loaded_test_modules({*named, *_applying_conftests(named, tracked)})
+            return None if loaded is None else {workflow_path, *loaded}
+        # why: a shard runs a generated list of test files, so the workflow does not say which conftest.py applies
+        return {workflow_path, *(_conftests(tracked) if _RUNS_PYTEST.search(block) else ())}
 
     def _changes_one_of(self, job_files: Iterable[str], outputs: Iterable[_GateOutput]) -> bool:
         changed = self.branch.changed
-        if changed & set(job_files) or any(_GATE_SCRIPT_PATH.fullmatch(path) for path in changed):
+        if changed & set(job_files) or any(_GATE_OWN_PATH.fullmatch(path) for path in changed):
             return True
         named = {test_class for output in outputs for test_class in output.test_classes}
-        return any(_holds_test_class(path, test_class) for path in changed for test_class in named)
+        known = self.branch.tracked | changed
+        holding = {path for path in known if any(_holds_test_class(path, test_class) for test_class in named)}
+        return bool(changed & (holding | _applying_conftests(holding, changed)))
 
     def _timed_job(self, run: FailedRun, origin: tuple[str, int], job: Mapping[str, Any]) -> _TimedJob:
         (workflow_path, attempt), run_id, job_name = origin, str(run.run_id), str(job.get("name") or "")

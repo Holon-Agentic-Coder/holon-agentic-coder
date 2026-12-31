@@ -4,6 +4,12 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from sandbox_executor.cli.commands._flow_amend_row import (
+    TAKEN_OVER_AGAIN,
+    amendment_lineage,
+    amendment_row_names,
+    is_same_amendment,
+)
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.git_refs import (
     DEFAULT_LEDGER_REVISION,
@@ -40,14 +46,9 @@ _INTENT_LEDGER = "intents.jsonl"
 _INTENT_LEDGER_PATHS = (f"{LEDGER_DIR_REL}/{_INTENT_LEDGER}", pending_rel_dir(_INTENT_LEDGER))
 _ROOT_BRANCH_SUFFIX = INTENT_SUFFIX
 _RECORD_FAILURES = (LedgerRewriteError, RuntimeError, TimeoutError, OSError, ValueError)
-# why: these keys differ between two attempts to record one amendment, so they never make a retry a new amendment
-_ATTEMPT_KEYS = frozenset({"amended_at", "created_at", "ledger_revision"})
 _ADDED_TO_SCOPE = "the amendment adds the path to the intent scope"
-_TAKEN_OVER_AGAIN = "the amendment keeps the path in the intent scope and takes it over again"
 _REMOVED_FROM_LIST = "the amendment removes the path from the intent {list_name} list"
 _EXCLUDING_LISTS = ("out_of_scope", "reserved")
-# why: the re-cut guard reads the newest intent row, so an amended sub-intent must still name its parent there
-_LINEAGE_KEYS = ("parent_intent_id", "sub_intent_depth", "repairs_base")
 _AHEAD_OF_ORIGIN = "the local branch is ahead of origin and "
 
 
@@ -76,7 +77,7 @@ def amendment_scope_widening(checkpoint_intent: Mapping[str, Any], amended: Mapp
 
 
 def amendment_row(
-    intent_branch: str,
+    intent_branch: str | None,
     checkpoint_intent: Mapping[str, Any],
     user_fields: Mapping[str, Any],
     amended_at: str,
@@ -84,29 +85,20 @@ def amendment_row(
 ) -> dict[str, Any]:
     recorded_branch = checkpoint_intent.get("branch")
     if not isinstance(recorded_branch, str) or not recorded_branch.strip():
-        recorded_branch = from_branch_ref(intent_branch)
-    lineage = {key: checkpoint_intent[key] for key in _LINEAGE_KEYS if key in checkpoint_intent}
-    row = {**user_fields, **lineage, "status": "amended", "amended_at": amended_at, "branch": recorded_branch}
+        recorded_branch = from_branch_ref(intent_branch or "")
+    row = {
+        **user_fields,
+        **amendment_lineage(checkpoint_intent),
+        "status": "amended",
+        "amended_at": amended_at,
+        **amendment_row_names(recorded_branch),
+    }
     widening = amendment_scope_widening(checkpoint_intent, user_fields)
     listed = {entry["path"] for entry in widening}
-    widening += _widening_entries([path for path in taken_over if path not in listed], _TAKEN_OVER_AGAIN)
+    widening += _widening_entries([path for path in taken_over if path not in listed], TAKEN_OVER_AGAIN)
     if widening:
         row["scope_widening"] = widening
     return row
-
-
-def _retry_stable_fields(row: Mapping[str, Any]) -> dict[str, Any]:
-    fields = {key: value for key, value in row.items() if key not in _ATTEMPT_KEYS}
-    widening = fields.pop("scope_widening", None) or []
-    # why: these entries come from the host record, which already holds the files when a failed save is retried
-    lasting = [
-        entry for entry in widening if not isinstance(entry, Mapping) or entry.get("reason") != _TAKEN_OVER_AGAIN
-    ]
-    return {**fields, "scope_widening": lasting}
-
-
-def _is_same_amendment(recorded: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
-    return _retry_stable_fields(recorded) == _retry_stable_fields(row)
 
 
 def _unpushable_tip_failure(context: Any, branch: str) -> str | None:
@@ -139,7 +131,7 @@ def _numbered_amendment(
     row: Mapping[str, Any], recorded_by_branch: Mapping[str, list[dict[str, Any]]]
 ) -> dict[str, Any]:
     for recorded in recorded_by_branch.values():
-        if not recorded or not _is_same_amendment(recorded[-1], row):
+        if not recorded or not is_same_amendment(recorded[-1], row):
             continue
         # why: a reused revision held by another row on any branch would collide on every retry, so it is renumbered
         if _revision_taken_by_other_row(recorded[-1], recorded_by_branch) is None:
@@ -152,7 +144,7 @@ def _numbered_amendment(
 
 def _holds_other_row_at(recorded: Sequence[dict[str, Any]], numbered: dict[str, Any]) -> bool:
     revision = _parse_ledger_revision(numbered)
-    return any(_parse_ledger_revision(kept) == revision and not _is_same_amendment(kept, numbered) for kept in recorded)
+    return any(_parse_ledger_revision(kept) == revision and not is_same_amendment(kept, numbered) for kept in recorded)
 
 
 def _revision_taken_by_other_row(
@@ -180,7 +172,7 @@ def _branches_holding_amendment(context: Any, branches: Sequence[str], row: Mapp
     except _RECORD_FAILURES:
         return []
     return [
-        branch for branch, recorded in recorded_by_branch.items() if recorded and _is_same_amendment(recorded[-1], row)
+        branch for branch, recorded in recorded_by_branch.items() if recorded and is_same_amendment(recorded[-1], row)
     ]
 
 
@@ -188,7 +180,7 @@ def _append_failure(context: Any, branch: str, numbered: dict[str, Any]) -> str 
     try:
         recorded = _kept_intent_rows(context, branch, numbered)
         # why: a branch holding an earlier attempt's row at another revision still needs the renumbered row
-        if recorded and _is_same_amendment(recorded[-1], numbered) and _same_revision(recorded[-1], numbered):
+        if recorded and is_same_amendment(recorded[-1], numbered) and _same_revision(recorded[-1], numbered):
             logger.info("Branch '%s' already holds the intent amendment row; nothing appended.", branch)
             return None
         if _revision_taken_by_other_row(numbered, {branch: recorded}) is not None:

@@ -10,20 +10,29 @@ import pytest
 from sandbox_executor.cli.commands import _flow_runner_image as runner_image
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.preflight_image_commit import ImageCommitCheck
+from sandbox_executor.runner_image_check import IMAGE_CONTEXT_DIGEST_LABEL, InstalledImageCheck, RunnerImageCheck
 
 _IMAGE = "holon/agent-claude"
 _OLD_SHA = "a" * 40
 _NEW_SHA = "b" * 40
+_OLD_DIGEST = "sha256:" + "1" * 64
+_NEW_DIGEST = "sha256:" + "2" * 64
 _STALE = ImageCommitCheck(_IMAGE, _OLD_SHA, _NEW_SHA, build_inputs_changed=True)
 _FRESH = ImageCommitCheck(_IMAGE, _NEW_SHA, _NEW_SHA, build_inputs_changed=False)
+_INSTALLED_STALE = InstalledImageCheck(
+    _IMAGE, "claude", _OLD_DIGEST, _NEW_DIGEST, reason="it was built from other build inputs"
+)
+_INSTALLED_UNLABELED = InstalledImageCheck(
+    _IMAGE, "claude", None, _NEW_DIGEST, reason=f"it has no {IMAGE_CONTEXT_DIGEST_LABEL} label"
+)
 
 
 class _CheckRecord:
-    def __init__(self, *results: ImageCommitCheck | None) -> None:
+    def __init__(self, *results: RunnerImageCheck | None) -> None:
         self.results = list(results)
         self.images: list[str] = []
 
-    def __call__(self, image: str) -> ImageCommitCheck | None:
+    def __call__(self, image: str) -> RunnerImageCheck | None:
         self.images.append(image)
         return self.results[len(self.images) - 1]
 
@@ -50,7 +59,7 @@ def _args(**overrides: Any) -> argparse.Namespace:
 
 
 def _refresh(
-    *results: ImageCommitCheck | None, args: argparse.Namespace | None = None, context: Any = None
+    *results: RunnerImageCheck | None, args: argparse.Namespace | None = None, context: Any = None
 ) -> tuple[_CheckRecord, _BuildRecord]:
     check, build = _CheckRecord(*results), _BuildRecord()
     runner_image.refresh_stale_runner_image(args or _args(), context, "claude-agent", check=check, build=build)
@@ -156,3 +165,40 @@ def test_rebuild_runner_images_returns_the_build_exit_code(tmp_path: Path, monke
     monkeypatch.setattr(runner_image.subprocess, "run", record)
     assert runner_image.rebuild_runner_images() == 3
     assert runs == [["bash", str(script)]]
+
+
+@pytest.mark.parametrize(
+    ("stale_check", "expected_image_value"),
+    [(_INSTALLED_STALE, _OLD_DIGEST), (_INSTALLED_UNLABELED, "none")],
+    ids=["mismatched-digest", "missing-digest"],
+)
+def test_installed_stale_image_refuses_without_building(
+    stale_check: InstalledImageCheck, expected_image_value: str
+) -> None:
+    check, build = _CheckRecord(stale_check), _BuildRecord()
+    with pytest.raises(CliRefusal) as refused:
+        runner_image.refresh_stale_runner_image(_args(), None, "claude-agent", check=check, build=build)
+    message = refused.value.message
+    assert build.calls == 0
+    assert check.images == [_IMAGE]
+    assert _IMAGE in message
+    assert expected_image_value in message
+    assert _NEW_DIGEST in message
+    assert "holon setup --agent claude" in message
+    assert "build_all_images.sh" not in message
+    assert "make build-images" not in message
+
+
+@pytest.mark.parametrize(
+    ("args", "env"),
+    [(_args(dry_run=True), None), (_args(skip_preflight=True), None), (_args(), "1")],
+    ids=["dry-run", "skip-preflight", "skip-preflight-env"],
+)
+def test_installed_stale_image_respects_skip_preflight_and_dry_run(
+    monkeypatch: pytest.MonkeyPatch, args: argparse.Namespace, env: str | None
+) -> None:
+    if env is not None:
+        monkeypatch.setenv("HOLON_SKIP_PREFLIGHT", env)
+    check, build = _refresh(_INSTALLED_STALE, args=args)
+    assert check.images == []
+    assert build.calls == 0

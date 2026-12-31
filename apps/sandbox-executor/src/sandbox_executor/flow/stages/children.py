@@ -30,6 +30,7 @@ from sandbox_executor.flow.stages.child_parent_sync import _FAILED_TESTS_KEY, _N
 from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
 from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.flow.stages.integration import integrate_children
+from sandbox_executor.flow.stages.part_merge_record import reconcile_part_merges, record_merged_child
 from sandbox_executor.flow.stages.plan_child import _carry_superseded_execution
 from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
 from sandbox_executor.flow.test_evidence import _recorded_failed_names
@@ -226,6 +227,8 @@ def _merge_ready_child(context: FlowContext, payload: dict[str, Any], entry: dic
         # why: stay review_done so a resume retries only this guarded merge, not the child's Stage 4/5.
         entry["merge_error"] = result.reason
         return f"could not be merged into '{plan_branch}' (PR #{entry['pr_number']}): {result.reason}"
+    if error := record_merged_child(context.target_worktree, plan_branch, entry, result.merge_commit, context.dry_run):
+        return error
     entry["status"], entry["merge_commit"] = MERGED, result.merge_commit
     entry.pop("merge_error", None)
     _set_child_summary(payload, {"index": entry["index"], "merged": True, "merge_commit": result.merge_commit})
@@ -298,8 +301,11 @@ def run_children(
     context: FlowContext, start_time: str, payload: dict[str, Any], *, run_child: ChildPipelineRunner | None = None
 ) -> StageResult:
     try:
-        for note in reconcile_with_origin(context.target_worktree, payload[PROGRESS_KEY], str(payload["plan_branch"])):
-            context.log(f"Stage 3: {note} (origin wins).")
+        if record_error := reconcile_part_merges(context, payload, reconcile_with_origin):
+            _save_progress(context, start_time, payload)
+            return _stage_failure(
+                context, FlowStage.EXECUTE, start_time, f"Execute stage failed: {record_error}", **payload
+            )
         return _drive_children(context, start_time, payload, run_child=run_child)
     # why: an exception reaching the pipeline would store a payload-less failure over the checkpointed progress
     except Exception as exc:

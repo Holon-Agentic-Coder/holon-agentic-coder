@@ -165,6 +165,20 @@ def _total_beyond_items(listing: object) -> int | None:
     return total if total > len(items) else None
 
 
+def project_items_from_gh(gh: GhRunner, project: tuple[str, int]) -> list[Any] | None:
+    project_owner, project_number = project
+    args = ["project", "item-list", str(project_number), "--owner", project_owner, "--format", "json", "--limit"]
+    listing = gh_payload(gh, [*args, ITEM_LIMIT])
+    total = _total_beyond_items(listing)
+    if total is not None:
+        listing = gh_payload(gh, [*args, str(total)])
+        # why: items added between the two listings can cut the second one off as well
+        if _total_beyond_items(listing) is not None and len(listing["items"]) >= total:
+            return None
+    items = listing.get("items") if isinstance(listing, dict) else None
+    return items if isinstance(items, list) else None
+
+
 @dataclass
 class ProjectCardFeed:
     gh: GhRunner
@@ -175,12 +189,13 @@ class ProjectCardFeed:
     only_cards: frozenset[int] | None = None
     report: Callable[[str], None] = _discard_report
     event_client: EventHubClient | None = None
+    read_board_items: Callable[[], list[Any] | None] | None = None
     _reported: set[str] = field(default_factory=set, init=False, repr=False)
 
     def read_intent_cards(self) -> tuple[dict[str, object], ...]:
         items = _event_hub_board_items(self.event_client, self.repo) if self.event_client is not None else None
         if items is None:
-            items = self._project_items()
+            items = self.read_board_items() if self.read_board_items is not None else self._project_items()
         if not isinstance(items, list):
             return ()
         if self.only_cards is not None:
@@ -208,17 +223,8 @@ class ProjectCardFeed:
     def read_finished_flows(self) -> tuple[dict[str, object], ...]:
         return ()
 
-    def _project_items(self) -> object:
-        project_owner, project_number = self.project
-        args = ["project", "item-list", str(project_number), "--owner", project_owner, "--format", "json", "--limit"]
-        listing = gh_payload(self.gh, [*args, ITEM_LIMIT])
-        total = _total_beyond_items(listing)
-        if total is not None:
-            listing = gh_payload(self.gh, [*args, str(total)])
-            # why: items added between the two listings can cut the second one off as well
-            if _total_beyond_items(listing) is not None and len(listing["items"]) >= total:
-                return None
-        return listing.get("items") if isinstance(listing, dict) else None
+    def _project_items(self) -> list[Any] | None:
+        return project_items_from_gh(self.gh, self.project)
 
     def _read_only_cards(self, items: list[object], only_cards: frozenset[int]) -> tuple[dict[str, object], ...]:
         by_number = self._named_repo_issues(items, only_cards)

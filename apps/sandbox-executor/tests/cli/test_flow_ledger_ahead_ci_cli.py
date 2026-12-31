@@ -43,7 +43,8 @@ def _review_payload(flow_run: ReviewResumeRun) -> dict[str, Any]:
 
 
 def _ci_checks(flow_run: ReviewResumeRun) -> dict[str, Any]:
-    return _review_payload(flow_run).get("ci_checks") or {}
+    payload = _review_payload(flow_run)
+    return payload.get("ci_checks") or (payload.get("review_package") or {}).get("ci_checks") or {}
 
 
 def _run_targeted_review(review_run: ResumedReview, *, iterations: int = 3) -> Seen:

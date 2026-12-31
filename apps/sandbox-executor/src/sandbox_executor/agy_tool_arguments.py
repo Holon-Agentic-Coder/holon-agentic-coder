@@ -8,7 +8,13 @@ import shlex
 from collections.abc import Mapping, Sequence
 from typing import Any, TypeGuard
 
-from sandbox_executor.redaction import REDACTION_MARKER, _is_secret_flag, is_secret_env_name, redact_text
+from sandbox_executor.redaction import (
+    REDACTION_MARKER,
+    _is_secret_flag,
+    is_secret_env_name,
+    redact_credential_shapes,
+    redact_text,
+)
 from sandbox_executor.review_command_words import program_index
 from sandbox_executor.review_full_suite_command import (
     _inline_script,
@@ -37,6 +43,11 @@ _WHOLE_VALUE = re.compile(rf"""(?s)\((?:{QUOTED}|[^()'"])*\)|(?:{QUOTED}|\\.|[^\
 _SWEPT_VALUE = re.compile(r"""(["']).*?\1|[^&\s'"{}\[\],]+""")
 _QUOTE_SIGN = re.compile(r"""\\?["']""")
 _JOINED_QUOTE = re.compile(r"""\\?["'](?=[^\s;&|()<>])""")
+# why: the first mask also reads a value behind a line break and behind a scheme name (`Bearer -kx`).
+SCHEME = r"""(?:(?<![^\s"'])Bearer|(?i:authorization:|:\s+)(?i:bearer))"""
+_LATE_VALUE = re.compile(
+    rf"""(?:({SCHEME})[ \t]+|(?i:bearer)\s+|(?<![\w-])([\w-]++)["']?[ \t]*:[ \t]*\n\s*)["']?([^\s;&|()<>'"]+)"""
+)
 _NAMED_PART = re.compile("=|::")
 _BEFORE_SCRIPT = re.compile(r"(?:^|[\s/])(?:ba|z)?sh -[A-Za-z]*c[A-Za-z]*$")
 # why: an option can hold an assignment of its own (`--env=API_KEY=x`), but a flag in a setting starts a new argument.
@@ -50,8 +61,6 @@ _QUOTE_TOKEN = rf"""(?<!\S)#[^\n]*\n|{QUOTED}|(\\?["'])|\\."""
 _PROSE_APOSTROPHE = r"""(?<![^\s"(])[A-Za-z]+'(?!\S*')[A-Za-z]*"""
 # why: an apostrophe in a word of prose (`don't`) can be text or an opening quote, so each word is read both ways.
 _QUOTE_READINGS = (re.compile(rf"(?s){_QUOTE_TOKEN}"), re.compile(rf"(?s){_PROSE_APOSTROPHE}|{_QUOTE_TOKEN}"))
-_VALUE_REST = re.compile(r"[^\s;&|]*")
-_KEY_NAME = re.compile(r"""(?<![\w-])([\w-]++)["']?(?=\s*[:=])""")
 _METADATA_KEYS = frozenset(
     {"event", "type", "id", "step_index", "step_type", "step_id", "call_id", "tool_name", "name", "state", "status"}
     | {"duration_seconds", "elapsed_seconds", "duration_ms", "started_at", "start_time", "ended_at", "end_time"}
@@ -129,12 +138,6 @@ def _closing_pattern(quote: str) -> str:
     return r'(?<!\\)"' if quote == '"' else re.escape(quote)
 
 
-# why: the shared sweep reads a text that starts with `--flag=` as one value up to its end, but the word ends the value.
-def text_before(words: Sequence[str], at: int) -> str:
-    parts = ((word, *word.partition("=")) for word in words[max(0, at - 2) : at])
-    return " ".join(value if value and _is_secret_flag(flag) else word for word, flag, _, value in parts)
-
-
 # why: a value whose own closing quote never comes still ends at the next quote of its kind, escaped or not.
 def closing_quote(words: Sequence[str], start: int, quote: str) -> tuple[int, re.Match[str] | None]:
     for pattern in (_closing_pattern(quote), quote[-1]):
@@ -142,18 +145,6 @@ def closing_quote(words: Sequence[str], start: int, quote: str) -> tuple[int, re
             if closing := re.search(pattern, words[at]):
                 return at, closing
     return len(words), None
-
-
-# why: text joined to the closing quote is still the value; of a key name in it only the part that makes it a key is
-# why: kept, because without it the value of that key would be recorded and the rest can be the end of the first value.
-def text_after_value(rest: str) -> str:
-    joined = _VALUE_REST.match(rest)
-    end = joined.end() if joined else 0
-    keys = (match for match in _KEY_NAME.finditer(rest) if match.start() < end and is_secret_env_name(match[1]))
-    if (key := next(keys, None)) is None:
-        return rest[end:]
-    suffixes = (key[1][at:] for at in range(len(key[1]) - 1, -1, -1))
-    return f"{next(filter(is_secret_env_name, suffixes))}{rest[key.end() :]}"
 
 
 def shell_script(words: Sequence[str]) -> str | None:
@@ -166,10 +157,6 @@ def shell_script(words: Sequence[str]) -> str | None:
 def is_script(words: Sequence[str], at: int) -> bool:
     before = " ".join(words[max(0, at - 2) : at])
     return _BEFORE_SCRIPT.search(before) is not None or words[at] == shell_script(words)
-
-
-def quotes_before(words: Sequence[str], at: int, open_quotes: set[str]) -> set[str]:
-    return set() if open_quotes and is_script(words, at) else open_quotes
 
 
 def _runs_as_script(words: Sequence[str], at: int) -> bool:
@@ -201,11 +188,23 @@ def scoped_reading(command: str) -> tuple[str | None, list[bool], list[str | boo
 # why: so all it covers and every named value is masked again in the text itself. The quote after a key can also close
 # why: a search text (`grep "token=" f`), so only the start of a named value is masked whatever the scoped check reads.
 def text_masked_like(text: str, masked: str) -> str:
-    values, programs = values_and_programs(text)
-    covered = [*_whole_values(text), *_covered_spans(text, masked)]
-    others = {match.span() for start, end in covered for match in _MASKABLE.finditer(text, start, end)}
-    pieces = sorted(others - {*values, *programs})
-    return _with_masks(text, _maskable_spans(text, values, pieces, scoped_reading(_with_masks(text, values))))
+    named, programs = values_and_programs(text)
+    held = [*_whole_values(text), *_late_values(text), *_covered_spans(text, redact_credential_shapes(text))]
+    # why: a credential is masked whatever the scoped check reads; the bisection is only for what else was covered.
+    values = sorted({*named, *_pieces(text, held)} - {*programs})
+    others = sorted(_pieces(text, _covered_spans(text, masked)) - {*values, *programs})
+    return _with_masks(text, _maskable_spans(text, values, others, scoped_reading(_with_masks(text, values))))
+
+
+def _pieces(text: str, spans: Sequence[_Span]) -> set[_Span]:
+    return {match.span() for start, end in spans for match in _MASKABLE.finditer(text, start, end)}
+
+
+# why: a program may follow there too (`echo password:` and then a new line), but no program looks like an argument.
+def _late_values(text: str) -> list[_Span]:
+    found = (match for match in _LATE_VALUE.finditer(text) if not match[2] or is_secret_env_name(match[2]))
+    words = ((match, match[3]) for match in found if match[1] or match[3] not in SELECTION_FLAGS)
+    return [match.span(3) for match, word in words if match[1] or word.startswith("-") or narrows_tests([word])]
 
 
 def values_and_programs(text: str) -> tuple[list[_Span], list[_Span]]:

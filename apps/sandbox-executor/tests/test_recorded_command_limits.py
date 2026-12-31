@@ -115,6 +115,61 @@ def test_a_command_whose_first_mask_is_accepted_stays_accepted() -> None:
     assert scoped_refusal(codex_event(command=command)) is None
 
 
+DOCUMENT = "cat <<EOF\nhi\nEOF"
+TARGETED = "uv run pytest tests/test_app.py"
+OPEN_QUOTE_SCRIPTS = [
+    (f'{FULL_SUITE}\n{DOCUMENT}\ncurl -H "Authorization: Bearer {{value}}" url', SUITE_REFUSAL),
+    (f"make test\n{DOCUMENT}\ncurl -H 'Authorization: Bearer {{value}}' url", SUITE_REFUSAL),
+    (f'unset {GUARD_VARIABLE}\n{TARGETED}\n{DOCUMENT}\ncurl -H "Authorization: Bearer {{value}}" url', GUARD_REFUSAL),
+]
+
+
+@pytest.mark.parametrize(("script", "refusal"), OPEN_QUOTE_SCRIPTS)
+def test_a_here_document_hides_no_refusal_when_the_mask_took_a_closing_quote(script: str, refusal: str) -> None:
+    value = random_text("value in a script with a here-document")
+    command = shlex.join(["bash", "-lc", script.format(value=value)])
+    assert value not in _recorded(command)
+    assert str(scoped_refusal(codex_event(command=command))).startswith(f"{refusal}: ")
+
+
+CREDENTIAL_ARGUMENTS = [
+    "-H Authorization: Bearer -k{value}",
+    "-H Authorization:Bearer -k{value}",
+    "-H Authorization: Bearer tests/test_{value}.py",
+    "Bearer -k{value}",
+    "bearer -k{value}",
+    "tests/ghp_{value}/test_app.py",
+    "tests/test_ghp_{value}.py",
+    "password:\n-k{value}",
+    "password: -k{value}",
+]
+
+
+@pytest.mark.parametrize("form", COMMAND_FORMS)
+@pytest.mark.parametrize("argument", CREDENTIAL_ARGUMENTS)
+def test_a_credential_that_reads_like_a_test_argument_is_masked(argument: str, form: str) -> None:
+    value = random_text("credential among test arguments")
+    event = codex_event(command=COMMAND_FORMS[form](f"{TARGETED} {argument.format(value=value)}"))
+    (call,) = recorded_calls(event)
+    assert value not in call["command"] and call["command"].count(TARGETED) == 1
+    assert scoped_refusal(event) is None
+
+
+@pytest.mark.parametrize("run", ["make test", FULL_SUITE])
+def test_a_run_on_the_line_after_a_key_or_a_scheme_name_stays_readable(run: str) -> None:
+    for command in (f"echo password:\n{run}", f"grep -rn Bearer\n{run}"):
+        assert _recorded(command) == command
+
+
+@pytest.mark.parametrize("argument", ["-k{value}", "tests/test_ghp_{value}.py", "tests/ghp_{value}/test_app.py"])
+def test_the_mask_of_the_only_selection_of_a_run_invents_no_refusal(argument: str) -> None:
+    value = random_text("credential as the only selection")
+    header = f"curl -H 'Authorization: Bearer {value}' url"
+    command = f"{header}; uv run pytest Authorization: Bearer {argument.format(value=value)}"
+    assert value not in _recorded(command)
+    assert scoped_refusal(codex_event(command=command)) is None
+
+
 @pytest.mark.parametrize("flag", ["--token", "--auth-token"])
 @pytest.mark.parametrize("value", ["-Alpha", "--Alpha", "-Alpha=Beta"])
 def test_a_list_value_that_starts_with_a_dash_is_masked_whole(flag: str, value: str) -> None:
@@ -143,10 +198,6 @@ CHECKED_LISTS = [
 ]
 
 
-def _refusal(calls: Any, records: Any = ()) -> str | None:
-    return full_suite_refusal([TurnResult(0, tool_calls=tuple(calls))], records)
-
-
 def _turn_line(calls: Any, caplog: pytest.LogCaptureFixture) -> str:
     with caplog.at_level(logging.INFO):
         log_scoped_turns("reviewer-1", [TurnResult(0, tool_calls=tuple(calls))])
@@ -157,7 +208,7 @@ def _turn_line(calls: Any, caplog: pytest.LogCaptureFixture) -> str:
 def test_the_real_words_of_a_list_decide_the_verdict(words: list[str], check: str, refusal: str | None) -> None:
     (call,) = recorded_calls(codex_event(command=words))
     assert call[CHECK_FIELD] == check
-    reason = _refusal([call])
+    reason = full_suite_refusal([TurnResult(0, tool_calls=(call,))])
     assert reason is None if refusal is None else str(reason).startswith(f"{refusal}: ")
 
 
@@ -167,7 +218,8 @@ def test_the_check_survives_the_written_row(words: list[str], check: str, refusa
     record = record_turn_observability(config, TurnResult(0), stdout, "2026-12-25T00:00:00Z")
     (row,) = read_observability_rows(tmp_path / DEFAULT_LOG_RELPATH)
     assert row["tool_calls"] == record["tool_calls"] and row["tool_calls"][0][CHECK_FIELD] == check
-    assert (_refusal(row["tool_calls"]) is None) is (refusal is None)
+    reason = full_suite_refusal([TurnResult(0, tool_calls=tuple(row["tool_calls"]))])
+    assert (reason is None) is (refusal is None)
 
 
 @pytest.mark.parametrize(
@@ -196,10 +248,10 @@ def test_a_long_script_without_a_suite_run_is_accepted() -> None:
     ("words", "refusal"), [(HIDDEN_REMOVAL, GUARD_REFUSAL), (HIDDEN_SUITE, None), (INVENTED_SUITE, None)]
 )
 def test_a_guard_record_works_on_a_checked_list_as_on_any_command(words: list[str], refusal: str | None) -> None:
-    calls = recorded_calls(codex_event(command=words))
-    reason = _refusal(calls, GUARD_RECORD)
+    turn = TurnResult(0, tool_calls=recorded_calls(codex_event(command=words)))
+    reason = full_suite_refusal([turn], GUARD_RECORD)
     assert reason is None if refusal is None else str(reason).startswith(f"{refusal}: ")
-    flags = judge_scoped_turn(scoped_commands([TurnResult(0, tool_calls=calls)]), GUARD_RECORD).flags
+    flags = judge_scoped_turn(scoped_commands([turn]), GUARD_RECORD).flags
     assert flags == ((PLAIN_FULL_SUITE_SEEN,) if words is HIDDEN_SUITE else ())
 
 
@@ -220,14 +272,16 @@ def test_a_refusal_names_the_first_run_and_counts_each_run_once() -> None:
 
 def test_a_checked_call_with_a_run_in_its_recorded_text_counts_once() -> None:
     call = {"kind": "shell", "tool": "shell", "command": "make test", "further_commands": ["ls"]}
-    assert _refusal([{**call, CHECK_FIELD: "full_suite"}]) == f"{SUITE_REFUSAL}: make test; ls"
+    turn = TurnResult(0, tool_calls=({**call, CHECK_FIELD: "full_suite"},))
+    assert full_suite_refusal([turn]) == f"{SUITE_REFUSAL}: make test; ls"
 
 
 @pytest.mark.parametrize("unknown", ["other", "", None, 1, ["full_suite"], {"full_suite": 1}])
 def test_an_unknown_word_in_the_field_is_ignored(unknown: Any) -> None:
     call = {"kind": "test_run", "tool": "shell", "command": "uv run pytest tests/test_app.py", CHECK_FIELD: unknown}
-    assert _refusal([call]) is None
-    assert str(_refusal([{**call, "command": FULL_SUITE}])).startswith(f"{SUITE_REFUSAL}: ")
+    assert full_suite_refusal([TurnResult(0, tool_calls=(call,))]) is None
+    suite_turn = TurnResult(0, tool_calls=({**call, "command": FULL_SUITE},))
+    assert str(full_suite_refusal([suite_turn])).startswith(f"{SUITE_REFUSAL}: ")
 
 
 @pytest.mark.parametrize("command", [FULL_SUITE, FULL_SUITE.split(), HIDDEN_SUITE])
@@ -240,7 +294,7 @@ def test_a_field_of_that_name_in_a_runner_event_changes_nothing(command: str | l
         (call,), (changed,) = recorded_calls(event), recorded_calls(changed_event)
         # why: the names of all arguments are listed in the row; only the word itself must not be taken over.
         assert changed == {**call, "argument_keys": ["command", CHECK_FIELD]}
-        assert _refusal([changed]) == _refusal([call])
+        assert scoped_refusal(changed_event) == scoped_refusal(event)
 
 
 @pytest.mark.parametrize("words", [HIDDEN_SUITE, HIDDEN_REMOVAL, INVENTED_SUITE])

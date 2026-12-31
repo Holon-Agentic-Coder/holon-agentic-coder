@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from sandbox_executor.agy_tool_arguments import FILE_KEYS, argument_mappings, call_commands
+from sandbox_executor.recorded_command_text import UNMASKED_CHECK
 from sandbox_executor.redaction import redact_command_args
 
 MASKED_KEY = "<masked>"
@@ -146,11 +147,14 @@ def _merged_kind(
 
 # why: a later update of one step must not hide a command an earlier update reported, so only a repeat of its commands
 # why: or an update without arguments of its own continues the earlier call. A call without a command may be an unread
-# why: one, so an update of another tool never replaces it; only a call that named no tool can still get its name.
+# why: one, so an update of another tool never replaces it; only a call that named no tool can still get its name. Two
+# why: lists can have the same masked text and only differ in the check of their words, and then neither is a repeat.
 def _continues_call(previous: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
     same_tool = current["tool"] in ("", previous["tool"])
     if commands := call_commands(previous):
-        return set(commands) <= set(call_commands(current)) or (same_tool and not current["_carries_arguments"])
+        same_check = previous.get(UNMASKED_CHECK) == current.get(UNMASKED_CHECK)
+        repeats = same_check and set(commands) <= set(call_commands(current))
+        return repeats or (same_tool and not current["_carries_arguments"])
     both_carry = previous["_carries_arguments"] and current["_carries_arguments"]
     return same_tool or (not previous["tool"] and not both_carry)
 
@@ -187,7 +191,8 @@ def merge_step_tool_call(
     merged = dict(current)
     merged["tool"] = current["tool"] or str(previous.get("tool") or "")
     if not current["command"]:
-        merged.update({key: previous[key] for key in ("command", "further_commands") if key in previous})
+        retained = ("command", "further_commands", UNMASKED_CHECK)
+        merged.update({key: previous[key] for key in retained if key in previous})
     merged["files"] = current["files"] or list(previous.get("files") or ())
     merged["argument_keys"] = sorted({*(previous.get("argument_keys") or ()), *(current.get("argument_keys") or ())})
     merged["_carries_arguments"] = bool(previous.get("_carries_arguments") or current.get("_carries_arguments"))

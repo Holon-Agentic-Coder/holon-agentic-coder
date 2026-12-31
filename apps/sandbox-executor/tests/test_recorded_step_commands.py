@@ -433,7 +433,7 @@ def test_a_value_after_a_colon_key_is_masked_when_it_reads_like_a_test_task(run:
     value = f"test-{_random_text('value like a test task')}"
     event = _codex_run(command=[*run, *key, value])
     assert _commands(event) == [[shlex.join([*run, *key, REDACTION_MARKER])]]
-    assert scoped_refusal(event) is None
+    assert str(scoped_refusal(event)).startswith(f"{REFUSAL}: ")
 
 
 @pytest.mark.parametrize("first", ["bearer", "token:", "Authorization: Bearer", "--token"])
@@ -488,7 +488,7 @@ def test_a_script_is_masked_in_its_own_spelling(script: str, expected: str, list
         )
         event = _codex_run(command=["bash", "-lc", text] if listed else text)
         assert _commands(event) == [[shlex.join(["bash", "-lc", masked]) if listed else masked]]
-        assert (scoped_refusal(event) is not None) is refused
+        assert (scoped_refusal(event) is not None) is (refused or (listed and "--token test{value}" in script))
 
 
 TARGETED_BESIDE_A_QUOTED_WORD = (

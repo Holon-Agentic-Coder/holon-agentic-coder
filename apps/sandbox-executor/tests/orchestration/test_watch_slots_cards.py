@@ -189,19 +189,37 @@ def test_card_seams_with_card_filters_the_feed_and_reports_to_stderr(
             {
                 "id": 10,
                 "content_type": "Issue",
-                "content": {"number": 10, "state": "open", "repository": {"full_name": "owner/repo"}, "body": "", "labels": []},
+                "content": {
+                    "number": 10,
+                    "state": "open",
+                    "repository": {"full_name": "owner/repo"},
+                    "body": "",
+                    "labels": [],
+                },
                 "fields": [{"id": 77, "name": "Status", "value": {"name": {"raw": "Ready"}}}],
             },
             {
                 "id": 12,
                 "content_type": "Issue",
-                "content": {"number": 12, "state": "open", "repository": {"full_name": "owner/repo"}, "body": "", "labels": []},
+                "content": {
+                    "number": 12,
+                    "state": "open",
+                    "repository": {"full_name": "owner/repo"},
+                    "body": "",
+                    "labels": [],
+                },
                 "fields": [{"id": 77, "name": "Status", "value": {"name": {"raw": "Ready"}}}],
             },
             {
                 "id": 15,
                 "content_type": "Issue",
-                "content": {"number": 15, "state": "open", "repository": {"full_name": "owner/repo"}, "body": "", "labels": []},
+                "content": {
+                    "number": 15,
+                    "state": "open",
+                    "repository": {"full_name": "owner/repo"},
+                    "body": "",
+                    "labels": [],
+                },
                 "fields": [{"id": 77, "name": "Status", "value": {"name": {"raw": "Todo"}}}],
             },
         ]

@@ -119,10 +119,6 @@ def graphql_calls_remaining(gh: GhRunner) -> int:
     return int(completed.stdout.strip())
 
 
-def _report_stderr(line: str) -> None:
-    print(line, file=sys.stderr)
-
-
 def _read_live_board_items(
     read_rest: Callable[[], RestBoardResult],
     read_fallback: Callable[[], list[Any] | None],
@@ -158,12 +154,13 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     card_moves = SlotCardMoves(mover=mover, budget=budget, ledger=LaunchLedger(state_dir / "launch-ledger.jsonl"))
     only_cards = frozenset(args.cards) if args.cards else None
     spawn = functools.partial(spawn_with_lease_dir, watch_slots_registry_dir(args))
+    report = functools.partial(print, file=sys.stderr)
     read_rest = functools.partial(read_project_board_rest, gh, project)
     read_fallback = functools.partial(project_items_from_gh, gh, project)
     read_board_items = (
-        functools.partial(_read_live_board_items, read_rest, read_fallback, _report_stderr)
+        functools.partial(_read_live_board_items, read_rest, read_fallback, report)
         if args.status
-        else functools.partial(board_listings.read_board, read_rest, read_fallback, _report_stderr)
+        else functools.partial(board_listings.read_board, read_rest, read_fallback, report)
     )
     feed = ProjectCardFeed(
         # why: a status read shows the live board and spends no quota refresh
@@ -173,7 +170,7 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
         intent_dir,
         intent_files_in,
         only_cards=only_cards,
-        report=_report_stderr,
+        report=report,
         read_board_items=read_board_items,
     )
     return dataclasses.replace(

@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from sandbox_executor.cli import build_parser
 from sandbox_executor.cli.commands.watch_slots_board_reads import BoardReadSchedule
 from sandbox_executor.cli.commands.watch_slots_time import seams_measuring_slot_time
@@ -21,7 +20,6 @@ from sandbox_executor.orchestration.project_board_rest import RestBoardResult, r
 from sandbox_executor.orchestration.slot_card_feed import ProjectCardFeed, project_items_from_gh
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams, SlotOrchestrator
 from sandbox_executor.orchestration.watch_slots_sync import BoardListingCache, PushWakeListener
-from sandbox_executor.orchestration.work_queue import WorkEntry
 
 _PROJECT = ("owner", 2)
 _REPO = "owner/repo"
@@ -134,7 +132,9 @@ sys.exit(1)
     gh_path.chmod(0o755)
 
 
-def _setup_cli_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gh_config: dict[str, Any]) -> tuple[Path, Path]:
+def _setup_cli_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gh_config: dict[str, Any]
+) -> tuple[Path, Path]:
     work = tmp_path / "work"
     intent_dir = work / "intents"
     intent_dir.mkdir(parents=True)
@@ -205,7 +205,7 @@ def test_once_and_status_read_board_through_rest_without_item_list(
     assert not any(call[:3] == ["gh", "project", "item-list"] for call in calls)
 
 
-def test_push_mode_hub_reads_on_board_events_connections_freed_slots_and_own_changes_not_push_events() -> None:
+def test_push_mode_hub_reads_on_board_events_and_connections_not_push_events() -> None:
     clock = _FakeClock()
     hub = _StandInHub({"latest_seq": 1, "webhook": {"mode": "push", "repo": _REPO}})
     listener = PushWakeListener(hub=hub, repo=_REPO)
@@ -258,6 +258,30 @@ def test_push_mode_hub_reads_on_board_events_connections_freed_slots_and_own_cha
         cache.invalidate()
         read_board()
     assert len(board_reads) == 5
+    hub.disconnect()
+
+
+def test_push_mode_hub_reads_on_mixed_batch_reconnect_freed_slot_and_own_change() -> None:
+    clock = _FakeClock()
+    hub = _StandInHub({"latest_seq": 1, "webhook": {"mode": "push", "repo": _REPO}})
+    listener = PushWakeListener(hub=hub, repo=_REPO)
+    schedule = BoardReadSchedule(60.0, clock=clock)
+    budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 5000)
+    board_reads: list[int] = []
+    board_cards = [10]
+
+    def read_rest() -> RestBoardResult:
+        board_reads.append(len(board_reads) + 1)
+        return RestBoardResult(items=[_listing_item(n) for n in board_cards])
+
+    cache = BoardListingCache(lambda args: subprocess.CompletedProcess(list(args), 0, "", ""), budget, math.inf, clock)
+
+    def read_board() -> list[Any] | None:
+        return cache.read_board(read_rest, lambda: None, lambda _: None)
+
+    read_board()
+    assert listener.wait(60.0, clock.advance) is True
+    assert schedule.should_read_after_wait(listener, True) is True
 
     hub.push_event({"source": "webhook", "event_type": "projects_v2_item"})
     hub.push_event({"source": "webhook", "event_type": "push"})
@@ -266,7 +290,7 @@ def test_push_mode_hub_reads_on_board_events_connections_freed_slots_and_own_cha
     assert schedule.should_read_after_wait(listener, woken) is True
     cache.invalidate()
     read_board()
-    assert len(board_reads) == 6
+    assert len(board_reads) == 2
 
     board_cards.append(12)
     hub.disconnect()
@@ -274,22 +298,22 @@ def test_push_mode_hub_reads_on_board_events_connections_freed_slots_and_own_cha
     assert listener.wait(60.0, clock.advance) is True
     assert schedule.should_read_after_wait(listener, True) is True
     cache.invalidate()
-    assert [item["content"]["number"] for item in (read_board() or [])] == [10, 11, 12]
-    assert len(board_reads) == 7
+    assert [item["content"]["number"] for item in (read_board() or [])] == [10, 12]
+    assert len(board_reads) == 3
 
     cache.note_slot_free(False)
     cache.invalidate()
     read_board()
-    assert len(board_reads) == 7
+    assert len(board_reads) == 3
 
     cache.note_slot_free(True)
     read_board()
-    assert len(board_reads) == 8
+    assert len(board_reads) == 4
 
     wrapped_gh = cache.invalidating(lambda args: subprocess.CompletedProcess(list(args), 0, "", ""))
     wrapped_gh(["project", "item-edit"])
     read_board()
-    assert len(board_reads) == 9
+    assert len(board_reads) == 5
     hub.disconnect()
 
 

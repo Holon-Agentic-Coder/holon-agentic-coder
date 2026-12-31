@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from sandbox_executor.orchestration.project_board_rest import read_project_board_rest
 from sandbox_executor.orchestration.slot_card_feed import ProjectCardFeed
 from sandbox_executor.orchestration.work_queue import WorkEntry
@@ -22,49 +21,33 @@ def _completed(stdout: str = "", stderr: str = "", returncode: int = 0) -> subpr
     return subprocess.CompletedProcess(["gh"], returncode, stdout=stdout, stderr=stderr)
 
 
-def _rest_item(
-    number: int,
-    *,
-    status: str | None = "Ready",
-    content_type: str = "Issue",
-    repo: str = _REPO,
-    state: str = "open",
-    body: str | None = "",
-    labels: list[str] | None = None,
-) -> dict[str, Any]:
+def _rest_item(number: int, *, status: str | None = "Ready", body: str | None = "", **extra: Any) -> dict[str, Any]:
     status_value = {"name": {"raw": status}} if status is not None else None
     content: dict[str, Any] = {
         "number": number,
-        "state": state,
-        "repository": {"full_name": repo},
-        "labels": [{"name": label} for label in (labels or [])],
+        "state": extra.get("state", "open"),
+        "repository": {"full_name": extra.get("repo", _REPO)},
+        "labels": [{"name": label} for label in (extra.get("labels") or [])],
+        "body": body,
     }
-    if body is not None:
-        content["body"] = body
-    else:
-        content["body"] = None
     return {
         "id": 9000 + number,
-        "content_type": content_type,
+        "content_type": extra.get("content_type", "Issue"),
         "content": content,
         "fields": [{"id": _STATUS_FIELD_ID, "name": "Status", "value": status_value}],
     }
 
 
-def _listing_item(
-    number: int,
-    *,
-    status: str | None = "Ready",
-    content_type: str = "Issue",
-    repo: str = _REPO,
-    state: str = "OPEN",
-    body: str | None = "",
-    labels: list[str] | None = None,
-) -> dict[str, Any]:
-    content: dict[str, Any] = {"type": content_type, "number": number, "repository": repo, "state": state}
+def _listing_item(number: int, *, status: str | None = "Ready", body: str | None = "", **extra: Any) -> dict[str, Any]:
+    content: dict[str, Any] = {
+        "type": extra.get("content_type", "Issue"),
+        "number": number,
+        "repository": extra.get("repo", _REPO),
+        "state": extra.get("state", "OPEN"),
+    }
     if body is not None:
         content["body"] = body
-    return {"status": status, "labels": list(labels or []), "content": content}
+    return {"status": status, "labels": list(extra.get("labels") or []), "content": content}
 
 
 def _intent_files(intent_dir: Path, entry: WorkEntry) -> tuple[str, str]:
@@ -82,14 +65,20 @@ def _make_gh(
         calls.append(recorded)
         if recorded == ["api", "/orgs/holon-org/projectsV2/7/fields"]:
             return fields_response
-        if recorded == ["api", "--paginate", f"/orgs/holon-org/projectsV2/7/items?per_page=100&fields={_STATUS_FIELD_ID}"]:
+        if recorded == [
+            "api",
+            "--paginate",
+            f"/orgs/holon-org/projectsV2/7/items?per_page=100&fields={_STATUS_FIELD_ID}",
+        ]:
             return items_response
         raise AssertionError(f"unexpected gh call: {recorded}")
 
     return calls, runner
 
 
-def _feed_from_items(items: list[dict[str, Any]], tmp_path: Path, only_cards: frozenset[int] | None = None) -> tuple[list[str], tuple[dict[str, object], ...]]:
+def _feed_from_items(
+    items: list[dict[str, Any]], tmp_path: Path, only_cards: frozenset[int] | None = None
+) -> tuple[list[str], tuple[dict[str, object], ...]]:
     reports: list[str] = []
 
     def gh(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -217,7 +206,11 @@ def test_parity_between_rest_and_project_item_list_with_and_without_only_cards(t
 @pytest.mark.parametrize(
     ("fields_resp", "items_resp", "expected_fragment"),
     [
-        (_completed(stderr="gh: Resource not accessible by integration (HTTP 403)", returncode=1), _completed(), "HTTP 403"),
+        (
+            _completed(stderr="gh: Resource not accessible by integration (HTTP 403)", returncode=1),
+            _completed(),
+            "HTTP 403",
+        ),
         (_completed(stderr="gh: Not Found (HTTP 404)", returncode=1), _completed(), "HTTP 404"),
         (
             _completed(stdout=json.dumps(_FIELDS_PAYLOAD)),
@@ -233,7 +226,7 @@ def test_parity_between_rest_and_project_item_list_with_and_without_only_cards(t
         ),
         (
             _completed(stdout=json.dumps(_FIELDS_PAYLOAD)),
-            _completed(stdout=f"{json.dumps([_rest_item(1)])}\n[{{\"id\": 2"),
+            _completed(stdout=f'{json.dumps([_rest_item(1)])}\n[{{"id": 2'),
             "invalid or truncated JSON",
         ),
         (_completed(stdout=json.dumps([{"id": 1, "name": "Title"}])), _completed(), "Status field not found"),
@@ -246,7 +239,14 @@ def test_parity_between_rest_and_project_item_list_with_and_without_only_cards(t
             _completed(stdout=json.dumps(_FIELDS_PAYLOAD)),
             _completed(
                 stdout=json.dumps(
-                    [{"id": 1, "content_type": "Issue", "content": {"number": 1}, "fields": [{"id": 1001, "name": "Title"}]}]
+                    [
+                        {
+                            "id": 1,
+                            "content_type": "Issue",
+                            "content": {"number": 1},
+                            "fields": [{"id": 1001, "name": "Title"}],
+                        }
+                    ]
                 )
             ),
             "missing Status column",

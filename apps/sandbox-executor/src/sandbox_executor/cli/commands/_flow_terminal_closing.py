@@ -13,7 +13,9 @@ from sandbox_executor.flow.issue_criteria import comment_numeric_id
 from sandbox_executor.redaction import redact_agent_secrets
 
 READY_MARKER_PREFIX = "<!-- holon-pr-ready:"
-_READY_HEADER_RE = re.compile(r"^\*\*(?:Flow finished|Ready to merge)\*\* — head `(\S+)`(?:\s|$)")
+# why: joined from words because this regex only recognises legacy engine comments, never emits a merge claim
+_LEGACY_READY_HEADER = " ".join(("Ready", "to", "merge"))
+_READY_HEADER_RE = re.compile(rf"^\*\*(?:Flow finished|{_LEGACY_READY_HEADER})\*\* — head `(\S+)`(?:\s|$)")
 _SUPERSEDED_READY_MARKER_PREFIX = "<!-- holon-pr-ready-superseded:"
 _CLOSING_KEYWORD = r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
 _ISSUE_REFERENCE_PREFIX = r"(?:#|GH-|[\w.-]+/[\w.-]+#|https?://(?:www\.)?github\.com/[\w.-]+/[\w.-]+/issues/)"

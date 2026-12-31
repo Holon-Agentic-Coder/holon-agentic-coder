@@ -100,10 +100,6 @@ def _halted_context(
     return context
 
 
-def _state_of(result: dict[str, Any]) -> dict[str, Any]:
-    return json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-
-
 def _write_calls(gh: CardMoveFakeGh) -> list[list[str]]:
     return [call for call in gh.calls if " ".join(call[1:3]) in _WRITE_SUBCOMMANDS]
 
@@ -170,7 +166,7 @@ def test_not_ready_gate_withdraws_ready_comment_clears_all_met_section_and_recor
     failed_result: dict[str, Any] = {}
 
     assert apply_terminal_gate(_make_context(tmp_path), 0, failed_result) == 1
-    assert "ready_withdrawal_error" in _state_of(failed_result)
+    assert "ready_withdrawal_error" in json.loads(Path(failed_result["state_file"]).read_text(encoding="utf-8"))
 
 
 def test_halt_with_known_pr_withdraws_ready_comment_and_clears_earlier_section(
@@ -186,7 +182,7 @@ def test_halt_with_known_pr_withdraws_ready_comment_and_clears_earlier_section(
     assert gh.pr_comments[0]["body"].startswith("**Superseded**")
     assert "All 1 acceptance criteria met" not in gh.issue_body
     assert _EARLIER_HEAD not in gh.issue_body
-    assert "ready_withdrawal_error" not in _state_of(result)
+    assert "ready_withdrawal_error" not in json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
 
 
 def test_halt_records_ready_withdrawal_error_without_changing_exit_code(
@@ -200,7 +196,7 @@ def test_halt_records_ready_withdrawal_error_without_changing_exit_code(
     result: dict[str, Any] = {}
 
     assert apply_terminal_gate(_halted_context(tmp_path), 2, result) == 2
-    state = _state_of(result)
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert "ready_withdrawal_error" in state
     assert _EARLIER_HEAD in state["ready_withdrawal_error"]
 
@@ -290,11 +286,11 @@ def test_failed_changed_paths_read_removes_section_keeps_outside_lines_and_repor
 
     if mode == "halt":
         assert apply_terminal_gate(_halted_context(tmp_path), 1, result) == 1
-        state = _state_of(result)
+        state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
         assert "changed paths" in state["stale_tick_error"]
     else:
         assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
-        state = _state_of(result)
+        state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
         assert state["status"] == "not_ready"
         assert "changed paths" in state["cause"]
         assert "changed paths" in state["stale_tick_error"]
@@ -318,11 +314,11 @@ def test_failed_pr_url_read_removes_section_keeps_outside_lines_and_reports_erro
 
     if mode == "halt":
         assert apply_terminal_gate(_halted_context(tmp_path), 1, result) == 1
-        state = _state_of(result)
+        state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
         assert "pull request URL read failed" in state["stale_tick_error"]
     else:
         assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
-        state = _state_of(result)
+        state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
         assert state["status"] == "not_ready"
         assert "pull request URL read failed" in state["cause"]
 
@@ -350,7 +346,10 @@ def test_unreadable_pr_writes_nothing_and_records_stale_tick_error(
 
     assert _write_calls(gh) == []
     assert gh.issue_body == _ISSUE_WITH_EARLIER_SECTION
-    assert "pull request could not be read" in _state_of(result)["stale_tick_error"]
+    assert (
+        "pull request could not be read"
+        in json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))["stale_tick_error"]
+    )
 
 
 @pytest.mark.parametrize("mode", ["gate", "halt"])
@@ -370,4 +369,4 @@ def test_unreadable_issue_writes_nothing_and_records_stale_tick_error(
 
     assert _write_calls(gh) == []
     assert gh.issue_body == _ISSUE_WITH_EARLIER_SECTION
-    assert "1843" in _state_of(result)["stale_tick_error"]
+    assert "1843" in json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))["stale_tick_error"]

@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
-from sandbox_executor.flow.review import timing_gate_block
+from sandbox_executor.flow.review import merged_head_routing, timing_gate_block
 from sandbox_executor.flow.review.approval_gates import GREEN, DiffGate, pipeline_gate_of, record_diff_gate
 from sandbox_executor.flow.review.ci_failure_routing import _reruns_spent, baseline_block_of
 from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams, withdrawn_consensus_of
@@ -15,7 +15,7 @@ from sandbox_executor.flow.review.delta_review import delta_state_of
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review.merged_head_resume import pending_scoped_restart
-from sandbox_executor.flow.review.merged_head_routing import route_merged_head_failure
+from sandbox_executor.flow.review.merged_head_routing import _judge_red_timing_gate, route_merged_head_failure
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.ledger import read_merged_rows
 
@@ -525,3 +525,24 @@ def test_a_rerun_that_could_not_be_sent_restarts_the_review_without_judging_the_
     stopped, _ = merged.judge(JOB)
     assert stopped is not None and stopped.payload["scoped_restart"] is True and JOB in merged.finding()
     assert merged.github.calls == [] and _reruns_spent(merged.ctx, merged.head, RUN_ID) == 0
+
+
+@pytest.mark.parametrize(
+    ("checks", "steps"),
+    [
+        ([_check("failure")], TEST_STEP),
+        ([_check("failure"), {**_check(""), "name": "slow", "status": "in_progress", "run_id": "12"}], TIMING),
+        ([_check("success")], TIMING),
+        (None, TIMING),
+    ],
+    ids=["real-failure", "check-still-running", "green", "unreadable"],
+)
+def test_the_deferred_wait_stays_unless_the_finished_checks_have_only_red_timing_gates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checks: list[dict[str, Any]] | None, steps: list[str]
+) -> None:
+    fakes = Fakes([], steps=steps)
+    monkeypatch.setattr(merged_head_routing, "gh_head_checks_probe", lambda *_args: lambda _sha: checks)
+    monkeypatch.setattr(merged_head_routing, "gh_detail_lookup", lambda *_args: fakes.detail)
+    monkeypatch.setattr(merged_head_routing, "route_merged_head_failure", lambda *_args: pytest.fail("routed"))
+    gated = (None, {"state": "deferred", "head_sha": MERGED})
+    assert _judge_red_timing_gate(_ctx(tmp_path), gated) is gated

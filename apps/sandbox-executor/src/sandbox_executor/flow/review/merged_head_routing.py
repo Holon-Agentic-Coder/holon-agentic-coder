@@ -8,7 +8,14 @@ from typing import Any
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.github.ci_failure_detail import gh_detail_lookup, short_sha
-from sandbox_executor.flow.github.ci_head_checks import FAILED, PASSED
+from sandbox_executor.flow.github.ci_head_checks import (
+    FAILED,
+    PASSED,
+    classify_head_checks,
+    gh_head_checks_probe,
+    is_pending,
+    suite_pending,
+)
 from sandbox_executor.flow.github.ci_head_reruns import gh_run_rerunner
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.github.ci_slowest_tests import gh_slowest_lookup
@@ -50,6 +57,7 @@ from sandbox_executor.flow.review.merged_head_gate import (
     _wait_for_rerun_start,
     format_merged_head_ci,
     gate_merged_head_ci,
+    gate_record,
 )
 from sandbox_executor.flow.review.off_slice_flake import _off_slice_class
 from sandbox_executor.flow.review.timing_gate_block import (
@@ -234,3 +242,21 @@ def route_merged_head_failure(
         note_rerun(context, head, partial)
         return restart, retried
     return refuse_calibration(context, start, retried), retried
+
+
+def _judge_red_timing_gate(context: FlowContext, gated: Decision) -> Decision:
+    record = gated[1]
+    if record is None or record.get("state") != "deferred":
+        return gated
+    head, repo_dir, seams = str(record["head_sha"]), context.target_worktree, MergedHeadSeams()
+    checks = gh_head_checks_probe(repo_dir, seams.proxy_env)(head) or []
+    if classify_head_checks(checks) != FAILED or any(is_pending(c) or suite_pending(c) for c in checks):
+        return gated
+    red = {**record, **gate_record(FAILED, head, checks)}
+    if classify_ci_failure(failed_runs_from_record(red), gh_detail_lookup(repo_dir, seams.proxy_env)) != NOISE_TIMING:
+        return gated
+    context.log(f"Merged head {short_sha(head)} already has only red timing gates: judged before the calibration.")
+    start = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stopped, judged = route_merged_head_failure(context, start, red, seams)
+    # why: the calibration push makes a new head, so a green rerun here leaves the deferred wait for that head in place
+    return (stopped, judged) if stopped is not None else gated

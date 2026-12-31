@@ -696,10 +696,13 @@ the command that resumes the flow from the checkpoint. Run the job again, wait f
 - **Green:** the flow goes on.
 - **Still red:** the flow stops again with the new times. It starts no rerun of its own for the same run and head.
 
-The merged-head check of Stage 5 follows the same rule and names `--from-stage calibrate`. When it judged the head after
-the calibration push, the error says that the calibration commits are already pushed; the stop itself pushes nothing.
-Resuming such a stop makes a new calibration commit, so CI starts again on the new head and the flow judges the checks
-of that head.
+The merged-head check of Stage 5 follows the same rule and names `--from-stage calibrate`. When every check of the
+merged head has finished and only timing gates are red, Stage 5 judges that head before the calibration, so a stop
+leaves nothing calibrated or pushed. When checks of the merged head still run, Stage 5 does not wait for them: it
+calibrates, pushes and judges the new head. A stop at that point says that the calibration commits are already pushed.
+
+A resume after a green run makes a new calibration commit, so CI starts again on the new head and the flow judges the
+checks of that head. A resume while the job is still red pushes nothing.
 
 #### Final-head CI check (Stage 5)
 

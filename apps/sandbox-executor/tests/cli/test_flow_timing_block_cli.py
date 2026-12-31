@@ -43,6 +43,7 @@ STATES = {"failure": ("fail", "FAILURE"), "success": ("pass", "SUCCESS"), "": ("
 ONLY_THE_GATE = "only the timing gate is red, also after the rerun"
 TWO_RUNS = f"{ONLY_THE_GATE}: {JOB} (last two runs 1380 s and 1328 s, limit 1200 s)"
 ALREADY_PUSHED = "the calibration commits are already pushed"
+NOTHING_PUSHED = "nothing was calibrated or pushed"
 
 
 def job_url(run_id: str) -> str:
@@ -62,6 +63,9 @@ class SlowJobOnGitHub:
         self._timed = TimedRunOnGitHub(jobs={}, logs={})
         self._rerun_in_progress = False
         self.docs_are_red = False
+        self.first_head_is_pending = False
+        self.rerun_seconds: int | None = 1328
+        self._first_head = ""
         self.commands: list[str] = []
         self.now = 0.0
 
@@ -96,8 +100,11 @@ class SlowJobOnGitHub:
     def _of_head(self, sha: str, checks: str) -> str:
         if sha == _git(self._origin, "rev-parse", "main"):
             return ""
+        self._first_head = self._first_head or sha
+        pending = self.first_head_is_pending and sha == self._first_head
         rows = []
-        for run_id, (name, conclusion) in self.conclusions().items():
+        for run_id, (name, settled) in self.conclusions().items():
+            conclusion = "" if pending else settled
             status = "completed" if conclusion else "in_progress"
             known = {"id": int(run_id), "name": name, "status": status, "conclusion": conclusion}
             suite = {"head_sha": sha, "details_url": job_url(run_id), "check_suite_id": int(run_id)}
@@ -120,7 +127,7 @@ class SlowJobOnGitHub:
     def answer(self, args: list[str]) -> tuple[int, str]:
         self.commands.append(shlex.join(args))
         if args[:3] == ["run", "rerun", RUN_ID]:
-            self.run_again(1328)
+            self.run_again(self.rerun_seconds)
             self._rerun_in_progress = True
             return 0, ""
         if args[:2] == ["run", "view"] and args[2] in (RUN_ID, DOCS_RUN_ID):
@@ -205,6 +212,10 @@ class SlowJobFlow:
     @property
     def published_head(self) -> str:
         return _git(self.flow.repo.origin, "rev-parse", self.branch)
+
+    def calibration_commits(self) -> list[str]:
+        subjects = _git(self.flow.repo.origin, "log", "--format=%s", self.branch).splitlines()
+        return [subject for subject in subjects if subject.startswith("chore(calibration)")]
 
     def approved_then_behind_the_target(self) -> None:
         self.ci.run_again(None)
@@ -311,20 +322,60 @@ def test_a_resumed_review_that_is_still_red_stops_again_with_the_new_time(slow: 
     assert any(command.startswith(f"run view {RUN_ID} --attempt 3 --log") for command in slow.ci.commands)
 
 
-def test_stage_5_stops_on_an_untouched_timing_gate_and_pushes_nothing_after_the_red_result(slow: SlowJobFlow) -> None:
+def test_stage_5_refuses_an_untouched_timing_gate_with_nothing_calibrated_or_pushed(slow: SlowJobFlow) -> None:
     slow.approved_then_behind_the_target()
 
     assert slow.calibrate() == 1
 
     assert TWO_RUNS in slow.errors["calibrate"]
-    assert ALREADY_PUSHED in slow.errors["calibrate"]
-    assert "nothing was calibrated or pushed" not in slow.errors["calibrate"]
-    judged = slow.head_judged_in_stage_5
-    assert slow.published_head == judged
-    assert "chore(calibration)" in _git(slow.flow.repo.origin, "log", "-1", "--format=%s", judged)
+    assert NOTHING_PUSHED in slow.errors["calibrate"]
+    assert slow.published_head == slow.head_judged_in_stage_5
+    assert slow.calibration_commits() == []
     assert (slow.agents.reviews, slow.agents.handed) == (0, [])
     assert slow.on_hold and slow.flow.hosting.ready_calls == []
     assert len(slow.ci.reruns()) == 1
+
+
+def test_a_resumed_stage_5_that_is_still_red_stops_again_with_the_new_time_and_pushes_nothing(
+    slow: SlowJobFlow,
+) -> None:
+    slow.approved_then_behind_the_target()
+    assert slow.calibrate() == 1
+    slow.ci.run_again(1295)
+
+    assert slow.calibrate() == 1
+
+    assert f"{ONLY_THE_GATE}: {JOB} (last two runs 1328 s and 1295 s, limit 1200 s)" in slow.errors["calibrate"]
+    assert NOTHING_PUSHED in slow.errors["calibrate"]
+    assert slow.calibration_commits() == []
+    assert slow.agents.handed == [] and slow.ci.reruns() == []
+
+
+def test_stage_5_stops_after_the_push_when_the_checks_of_the_merged_head_were_still_running(slow: SlowJobFlow) -> None:
+    slow.approved_then_behind_the_target()
+    slow.ci.first_head_is_pending = True
+
+    assert slow.calibrate() == 1
+
+    assert TWO_RUNS in slow.errors["calibrate"]
+    assert ALREADY_PUSHED in slow.errors["calibrate"] and NOTHING_PUSHED not in slow.errors["calibrate"]
+    assert slow.published_head == slow.head_judged_in_stage_5
+    assert slow.calibration_commits() != []
+    assert (slow.agents.reviews, slow.agents.handed) == (0, [])
+    assert slow.on_hold and slow.flow.hosting.ready_calls == []
+    assert len(slow.ci.reruns()) == 1
+
+
+def test_stage_5_calibrates_after_a_green_rerun_and_waits_for_the_checks_of_the_new_head(slow: SlowJobFlow) -> None:
+    slow.approved_then_behind_the_target()
+    slow.ci.rerun_seconds = None
+
+    assert slow.calibrate() == 0
+
+    assert len(slow.ci.reruns()) == 1 and slow.agents.handed == []
+    assert slow.calibration_commits() != []
+    assert slow.published_head == slow.head_judged_in_stage_5
+    assert not slow.on_hold
 
 
 def test_a_resumed_stage_5_makes_a_new_head_and_goes_on_with_the_checks_of_that_head(slow: SlowJobFlow) -> None:

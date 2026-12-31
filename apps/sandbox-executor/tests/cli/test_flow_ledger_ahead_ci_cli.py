@@ -73,7 +73,9 @@ def _assert_approved_from_ci_head(review_run: ResumedReview, seen: Seen) -> None
 
 
 @contextmanager
-def _override_pr_checks(review_run: ResumedReview, monkeypatch: pytest.MonkeyPatch, check: dict[str, Any]) -> Iterator[None]:
+def _override_pr_checks(
+    review_run: ResumedReview, monkeypatch: pytest.MonkeyPatch, check: dict[str, Any]
+) -> Iterator[None]:
     hosting = review_run.flow.hosting
     answered = hosting._answer
 

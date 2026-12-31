@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
+from sandbox_executor.ledger import read_merged_rows
 
 from tests.cli.test_flow_background_fail_closed_cli import PASSING_CHECK, ReviewResumeRun, flow
 from tests.cli.test_flow_resumed_review_cli import LEFT_OPEN, ResumedReview, review
@@ -27,8 +28,9 @@ def _checkpoint_context(review: ResumedReview) -> dict[str, Any]:
     return json.loads(review.flow.repo.checkpoint.read_bytes())["context"]
 
 
-def _review_payload(review: ResumedReview) -> dict[str, Any]:
-    return _checkpoint_context(review)["stage_results"]["review"]["payload"]
+def _ci_summary(review: ResumedReview) -> dict[str, Any]:
+    rows = [row for row in read_merged_rows(review.flow.ledger) if isinstance(row.get("ci_checks_summary"), dict)]
+    return rows[-1]["ci_checks_summary"] if rows else {}
 
 
 def _run_targeted(review: ResumedReview, *, iterations: int = 2) -> Any:
@@ -50,8 +52,7 @@ def test_ledger_only_commit_ahead_accepts_green_pr_ci(review: ResumedReview) -> 
     local_head = _commit_ledger_row(review.flow.host, "E-ledger-1")
 
     seen = _run_targeted(review)
-    payload = _review_payload(review)
-    ci_status = payload.get("ci_status") or {}
+    ci_status = _ci_summary(review)
 
     assert seen.exit_code == 0
     assert seen.review_status == "approved"
@@ -67,8 +68,7 @@ def test_quota_stop_next_model_accepts_green_pr_ci(review: ResumedReview) -> Non
     review.agents.quota_spent_at = (1,)
 
     seen = _run_targeted(review, iterations=3)
-    payload = _review_payload(review)
-    ci_status = payload.get("ci_status") or {}
+    ci_status = _ci_summary(review)
 
     assert seen.exit_code == 0
     assert seen.review_status == "approved"

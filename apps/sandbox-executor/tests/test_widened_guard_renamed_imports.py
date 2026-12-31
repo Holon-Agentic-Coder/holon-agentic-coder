@@ -11,6 +11,7 @@ from tests.test_widened_test_guard import GUARDED, ROWS, _ContainerRun, _repo
 
 _FIRST_IMPORT = "import warnings\n"
 _RENAMED_MOCK = f"from {STDLIB_TEST_RUNNER} import mock as m"
+_RENAMED_SUBMODULE = f"import {STDLIB_TEST_RUNNER}.mock as m"
 _RENAMED_ANY = f"from {STDLIB_TEST_RUNNER}.mock import ANY as anything"
 _ROW_OF_THE_FIXTURE = 'return {"name": FIRST}'
 
@@ -25,9 +26,10 @@ def _with_import_and_title(added_import: str, title: str) -> str:
     ("added_import", "title"),
     [
         (_RENAMED_MOCK, "m.ANY"),
+        (_RENAMED_SUBMODULE, "m.ANY"),
         (_RENAMED_ANY, "anything"),
     ],
-    ids=["module-renamed", "name-renamed"],
+    ids=["module-renamed", "submodule-renamed", "name-renamed"],
 )
 def test_any_under_a_renamed_import_is_refused(
     added_import: str, title: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

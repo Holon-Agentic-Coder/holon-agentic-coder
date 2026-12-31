@@ -5,7 +5,6 @@ import contextlib
 import dataclasses
 import functools
 import json
-import logging
 import os
 import sys
 import time
@@ -48,8 +47,6 @@ from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
 from sandbox_executor.quota_step_down import step_down_for_quota
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, TEST_RUNS_KEY, bounded_output_tail
 from sandbox_executor.turns import TurnResult, run_turn
-
-logger = logging.getLogger(__name__)
 
 _clock = time.monotonic
 

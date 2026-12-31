@@ -286,9 +286,9 @@ class Bindings:
 class _PlainChecks(ast.NodeTransformer):
     def __init__(self, tree: ast.Module) -> None:
         bindings = Bindings(tree)
-        self.aliases = check_aliases(tree)
-        self.held, self.raised = bindings.held_checks(), bindings.raised_checks()
-        renamed = [(node.name, node.asname) for node in ast.walk(tree) if isinstance(node, ast.alias) and node.asname]
+        self.aliases, self.held, self.raised = check_aliases(tree), bindings.held_checks(), bindings.raised_checks()
+        aliases = [node for node in ast.walk(tree) if isinstance(node, ast.alias) and node.asname]
+        renamed = [(node.name.rpartition(".")[2], node.asname) for node in aliases]
         self.any_names = {new if name == "ANY" else f"{new}.ANY" for name, new in renamed if name in ("ANY", "mock")}
 
     def _visit_named(self, node: ast.Name | ast.Attribute) -> ast.AST:

@@ -163,13 +163,9 @@ HEALTHY_SPLITS: dict[str, dict[str, Any]] = {
 }
 
 
-def _record_start(repo: Path, intent_data: dict[str, Any]) -> None:
-    _write_flow_start_record(str(repo), _new_start_key(str(repo), intent_data), str(intent_data["target_branch"]))
-
-
 def _init_marked_split(repo: Path, parts: list[str] | None = None) -> None:
     parent_intent = {"branch": "I-1-demo", "slug": "demo", "target_branch": "main"}
-    _record_start(repo, parent_intent)
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), parent_intent), "main")
     _split_record(str(repo), PLAN_BRANCH).write(parts or [PART, PART2])
     mark_part_merges_recorded(str(repo), PLAN_BRANCH)
 
@@ -227,7 +223,7 @@ def test_part_stage5_names_out_of_scope_file_when_parent_plan_moved(repo: Path, 
     _git(repo, "push", "-q", "origin", PART)
 
     part_intent = {"branch": PART, "parent_intent_id": "I-1-demo", "target_branch": PLAN_BRANCH, "scope": [PART1_FILE]}
-    _record_start(repo, part_intent)
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), part_intent), PLAN_BRANCH)
     context = FlowContext(
         target_worktree=str(repo), plan_branch=PART, execution_branch=PART_EXEC, intent_data=part_intent
     )
@@ -243,7 +239,7 @@ def test_nested_split_part_stage5_names_out_of_scope_file_without_intent_data(re
     _git(repo, "checkout", "-q", "-B", PART, PLAN_BRANCH)
     _git(repo, "push", "-q", "origin", PART)
     part_intent = {"branch": PART, "parent_intent_id": "I-1-demo", "target_branch": PLAN_BRANCH}
-    _record_start(repo, part_intent)
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), part_intent), PLAN_BRANCH)
     _split_record(str(repo), PART).write([SUBPART])
     mark_part_merges_recorded(str(repo), PART)
 
@@ -257,7 +253,7 @@ def test_nested_split_part_stage5_names_out_of_scope_file_without_intent_data(re
     _git(repo, "push", "-q", "origin", SUBPART)
 
     subpart_intent = {"branch": SUBPART, "parent_intent_id": "I-1-demo", "target_branch": PART}
-    _record_start(repo, subpart_intent)
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), subpart_intent), PART)
     branch_only = FlowContext(target_worktree=str(repo), execution_branch=SUBPART_EXEC)
     files, _head, error = stage5._stage5_diff_files(branch_only)
     assert error is None
@@ -289,7 +285,7 @@ def test_part_editing_file_from_earlier_merged_part_outside_its_touch_set_is_nam
         "target_branch": PLAN_BRANCH,
         "scope": [PART2_FILE],
     }
-    _record_start(repo, part2_intent)
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), part2_intent), PLAN_BRANCH)
     context = FlowContext(
         target_worktree=str(repo), plan_branch=PART2, execution_branch=PART2_EXEC, intent_data=part2_intent
     )
@@ -439,7 +435,7 @@ def test_parent_and_part_are_ready_after_automatic_target_merge(repo: Path) -> N
         "target_branch": PLAN_BRANCH,
         "scope": [PART2_FILE],
     }
-    _record_start(repo, part2_intent)
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), part2_intent), PLAN_BRANCH)
     part_ctx = FlowContext(
         target_worktree=str(repo), plan_branch=PART2, execution_branch=PART2_EXEC, intent_data=part2_intent
     )
@@ -494,7 +490,7 @@ def test_parent_and_part_are_ready_after_host_recorded_conflict_resolution(repo:
         "target_branch": PLAN_BRANCH,
         "scope": [PART2_FILE],
     }
-    _record_start(repo, part2_intent)
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), part2_intent), PLAN_BRANCH)
     part_ctx = FlowContext(
         target_worktree=str(repo), plan_branch=PART2, execution_branch=PART2_EXEC, intent_data=part2_intent
     )
@@ -506,7 +502,8 @@ def test_parent_and_part_are_ready_after_host_recorded_conflict_resolution(repo:
 
 
 def test_pre_change_split_without_part_merge_mark_keeps_present_rule(repo: Path) -> None:
-    _record_start(repo, {"branch": "I-1-demo", "slug": "demo", "target_branch": "main"})
+    parent_intent = {"branch": "I-1-demo", "slug": "demo", "target_branch": "main"}
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), parent_intent), "main")
     _split_record(str(repo), PLAN_BRANCH).write([PART])
     _merge_part_into_plan(repo, PART_EXEC, {PART1_FILE: "pre-change part\n"}, record=False)
     _git(repo, "checkout", "-q", EXECUTION_BRANCH)
@@ -533,7 +530,8 @@ def test_calibrate_branch_only_context_omits_earlier_part_files_and_reports_own_
     }
     _commit(repo, "holon-knowledge/ledger/plans.jsonl", json.dumps(plan_row) + "\n")
     _git(repo, "push", "-q", "origin", PART2)
-    _record_start(repo, {"branch": PART2, "parent_intent_id": "I-1-demo", "target_branch": PLAN_BRANCH})
+    part2_intent = {"branch": PART2, "parent_intent_id": "I-1-demo", "target_branch": PLAN_BRANCH}
+    _write_flow_start_record(str(repo), _new_start_key(str(repo), part2_intent), PLAN_BRANCH)
 
     _git(repo, "checkout", "-q", "-B", PART2_EXEC, PART2)
     _commit(repo, PART2_FILE, "part two\n")

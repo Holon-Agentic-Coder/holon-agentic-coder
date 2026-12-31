@@ -241,7 +241,8 @@ nothing is approved, and the check stays red. What counts as touching the job is
   `ci-failure-routing` ledger row and in the error of the stage.
 - In Stage 5 the calibration is refused with the same reason. The checkpoint keeps it in the result of the stage and not
   in `context.review_state["ci_routing"]`, so no old reason is left after a green resume. Stage 4 does not restart, and
-  the approval of the diff stays valid, so the resumed Stage 5 needs no new review.
+  the approval of the diff stays valid, so the resumed Stage 5 needs no new review. Nothing is pushed after the red
+  result, ledger rows included: they stay local until the next push.
 
 ## Scoped delta review
 

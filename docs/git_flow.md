@@ -680,10 +680,18 @@ stops instead of starting a repair. The branch touches a job when its diff again
 these:
 
 - the workflow file that defines the job;
+- the action that runs the timing gate, `.github/actions/ci-timing-gate/`;
 - a timing gate script, `scripts/ci_timing_*.py`;
+- the budget check `scripts/check_ci_runtime_budget.py`;
 - a test file that the commands of the job name;
+- a file with a test that the output of the gate, in one of the two runs, names as grown or as new;
 - a module in a `tests` folder that such a test file imports;
-- a file with a test that the output of the gate, in one of the two runs, names as grown or as new.
+- a module in a `tests` folder that is imported indirectly, through other modules in `tests` folders;
+- a `conftest.py` that applies to such a test file: one in the folder of the file or in a folder above it.
+
+Some jobs run `pytest` without naming a test file, for example the unit shards. For such a job every tracked
+`conftest.py` counts. A changed test helper does not count for it, unless the gate names a test in that same file,
+because otherwise nearly every change to a helper would belong to these jobs.
 
 A red roll-up check stands for its red shards. The gate output names only its slowest tests, so a grown test that it
 does not name does not count, and neither does product code that makes a test slower without one of these changes. When
@@ -703,7 +711,12 @@ be read in two tries, Stage 5 does not wait: it calibrates, pushes and judges th
 could not be read. A stop at that point says that the calibration commits are already pushed.
 
 A resume after a green run makes a new calibration commit, so CI starts again on the new head and the flow judges the
-checks of that head. A resume while the job is still red pushes nothing.
+checks of that head.
+
+After a red result Stage 5 pushes nothing more. Ledger commits that are not pushed yet stay local, because a push would
+make a new head and start CI again, and the run named in the stop would belong to an old head. They go out with the next
+push, for example with the calibration commit after a green run. A resume while the job is still red pushes nothing
+either, unless the target branch has moved: that merge is pushed at the start, before CI is judged.
 
 #### Final-head CI check (Stage 5)
 

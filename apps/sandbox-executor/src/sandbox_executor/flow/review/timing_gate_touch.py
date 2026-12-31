@@ -79,7 +79,6 @@ class _TimedJob:
     untouched: bool
     newest: _GateOutput | None = None
     earlier: _GateOutput | None = None
-    unread_earlier: str = ""
 
 
 def _branch_changes(context: FlowContext, head: str) -> _BranchChanges | None:
@@ -299,11 +298,8 @@ class _TouchCheck:
         if self._changes_one_of(job_files, [newest]):
             return _TimedJob(run.name, job_name, run_id, untouched=False)
         if attempt == 1:
-            return _TimedJob(run.name, job_name, run_id, untouched=True, newest=newest, unread_earlier=_SECOND_RUN)
-        try:
-            earlier = self._earlier_output(run, attempt - 1, job_name)
-        except _UnreadableError as error:
-            return _TimedJob(run.name, job_name, run_id, untouched=True, newest=newest, unread_earlier=str(error))
+            return _TimedJob(run.name, job_name, run_id, untouched=True, newest=newest)
+        earlier = self._earlier_output(run, attempt - 1, job_name)
         return _TimedJob(run.name, job_name, run_id, not self._changes_one_of(job_files, [earlier]), newest, earlier)
 
     def timed_jobs(self, run: FailedRun) -> list[_TimedJob]:

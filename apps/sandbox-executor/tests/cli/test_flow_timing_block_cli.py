@@ -319,7 +319,7 @@ def test_a_resumed_stage_5_makes_a_new_head_and_goes_on_with_the_checks_of_that_
     judged = slow.head_judged_in_stage_5()
     assert judged != stopped_at
     assert any(f"/commits/{judged}/check-runs" in command for command in slow.ci.commands)
-    assert ONLY_THE_GATE not in json.dumps(slow.saved()["stage_results"])
+    assert ONLY_THE_GATE not in json.dumps([slow.saved()["stage_results"], slow.saved()["review_state"]])
     assert not slow.on_hold()
 
 

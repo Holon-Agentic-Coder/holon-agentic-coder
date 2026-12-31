@@ -3,9 +3,10 @@ from __future__ import annotations
 import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.github.ci_failure_detail import short_sha
+from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, short_sha
 from sandbox_executor.flow.github.ci_slowest_tests import _CONTROL_CHARS, MAX_TEST_NAME_CHARS
 from sandbox_executor.flow.review.ci_failure_routing import (
     NOISE_TIMING,
@@ -16,8 +17,11 @@ from sandbox_executor.flow.review.ci_failure_routing import (
     record_routing,
 )
 from sandbox_executor.flow.review.timing_gate_touch import (
+    _SECOND_RUN,
+    _TEST_RESULT,
     _GateReaders,
     _gh_reader,
+    _read_twice,
     _timed_jobs,
     _TimedJob,
     _UnreadableError,
@@ -39,6 +43,26 @@ def _shown(name: str) -> str:
     # why: a job name is untrusted text that reaches a log, a comment and the checkpoint
     printable = _CONTROL_CHARS.sub("", name)
     return CredentialRedactor.redact_text(printable)[:MAX_TEST_NAME_CHARS]
+
+
+def _lookup_twice(context: FlowContext, head: str, lookup: DetailLookup) -> DetailLookup:
+    unread: set[str] = set()
+
+    def read(check: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            return _read_twice(_TEST_RESULT, lambda: lookup(check))
+        except _UnreadableError as missing:
+            name = _shown(str(check.get("name") or ""))
+            # why: one failure is classified more than once, but it is named once
+            if name not in unread:
+                unread.add(name)
+                context.log(
+                    f"CI failure on {short_sha(head)}: {missing} of {name} could not be read, so it is handled as a "
+                    "real failure."
+                )
+            return None
+
+    return read
 
 
 def _both_times(job: _TimedJob) -> str:
@@ -84,8 +108,8 @@ def _decide(
         return _only_kept(context, head, classes, kept)
     if any(_reruns_spent(context, head, job.run_id) < 1 for job in jobs):
         return _TimingDecision()
-    if missing := next((job.unread_earlier for job in jobs if job.earlier is None), ""):
-        raise _UnreadableError(missing)
+    if any(job.earlier is None for job in jobs):
+        raise _UnreadableError(_SECOND_RUN)
     return _TimingDecision(stop_reason=_stop_reason(context, jobs, stage))
 
 

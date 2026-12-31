@@ -35,7 +35,7 @@ from sandbox_executor.flow.review.ci_noise_run_wait import _await_cancelled_runs
 from sandbox_executor.flow.review.ci_wait_exclusion import _excluded_iteration_ci_wait
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams, inherited_failure, record_baseline_block
 from sandbox_executor.flow.review.off_slice_flake import _off_slice_classes
-from sandbox_executor.flow.review.timing_gate_block import _judge_timing_gates, _record_timing_stop
+from sandbox_executor.flow.review.timing_gate_block import _judge_timing_gates, _lookup_twice, _record_timing_stop
 
 logger = logging.getLogger(__name__)
 
@@ -308,7 +308,7 @@ def _route_approved(
     if not runs:
         retire_baseline_block(context)
         return ci
-    lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
+    lookup = _lookup_twice(context, head, inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env))
     if (recovered := _rerun_budget_label_hygiene(context, inputs, head, runs, lookup)) is not None:
         if recovered.ci_green is not False:
             return recovered
@@ -336,7 +336,7 @@ def rerun_noise_once(
     baseline = baseline or BaselineSeams(proxy_env=inputs.proxy_env)
     if inputs.reviewer_objected:
         lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
-        classes = _classes_by_run(runs, lookup)
+        classes = _classes_by_run(runs, _lookup_twice(context, head, lookup))
         dropped = _without_timing_finding(
             context, ci, head, classes, rerun=lambda: _rerun_noise_beside_defects(context, inputs, head, classes)
         )

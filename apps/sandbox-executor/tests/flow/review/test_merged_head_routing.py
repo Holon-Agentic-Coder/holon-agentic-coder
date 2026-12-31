@@ -399,13 +399,17 @@ class _MergedHead:
         self.github = TimedRunOnGitHub()
         monkeypatch.setattr(timing_gate_block, "_gh_reader", lambda *_args: self.github)
         self.fakes = Fakes([])
+        self.unread_after_rerun = 0
         self.baseline = BaselineSeams(target_head=lambda: None)
 
     def _check(self, name: str) -> dict[str, Any]:
         run_id = "78" if name == DOCS else RUN_ID
         return {**_check("failure"), "name": name, "check_run_id": len(name), "run_id": run_id}
 
-    def _detail(self, check: dict[str, Any]) -> dict[str, Any]:
+    def _detail(self, check: dict[str, Any]) -> dict[str, Any] | None:
+        if self.unread_after_rerun and self.fakes.reruns:
+            self.unread_after_rerun -= 1
+            return None
         steps = STEPS_BY_NAME[check["name"]]
         return {"name": check["name"], "failed_steps": steps, "duration_seconds": 1.0, "timing_gate": steps == TIMING}
 
@@ -439,8 +443,8 @@ def test_an_untouched_timing_gate_still_red_refuses_calibration_and_keeps_the_co
     assert withdrawn_consensus_of(merged.ctx) is None and pending_scoped_restart(merged.ctx) is None
     assert merged.ctx.review_iterations_done == 4 and not merged.ctx.carried_review_findings
     assert merged.ctx.stage_results["review"].payload["consensus"]["approved"] is True
-    block = baseline_block_of(merged.ctx, merged.head)
-    assert block is not None and block["reason"] == record["reason"]
+    routing = _rows(tmp_path, "ci-failure-routing")[-1]["ci_failure_routing"]
+    assert routing["reason"] == record["reason"] and baseline_block_of(merged.ctx, merged.head) is None
 
 
 def test_a_touched_timing_gate_still_red_restarts_the_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -485,6 +489,22 @@ def test_an_unreadable_gate_output_restarts_the_review_and_is_named(
     stopped, _ = merged.judge(JOB)
     assert stopped is not None and stopped.payload["scoped_restart"] is True and JOB in merged.finding()
     assert any("the gate output could not be read" in line for line in merged.ctx.logs)
+
+
+@pytest.mark.parametrize("unread", [1, 2], ids=["once", "twice"])
+def test_a_test_result_that_is_not_there_after_the_rerun_is_read_once_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unread: int
+) -> None:
+    merged = _MergedHead(tmp_path, monkeypatch)
+    merged.unread_after_rerun = unread
+    stopped, record = merged.judge(JOB)
+    assert stopped is not None and merged.fakes.reruns == [RUN_ID]
+    logged = [line for line in merged.ctx.logs if "could not be read" in line]
+    if unread == 1:
+        assert stopped.status == StageStatus.FAILED and JOB in record["blocked_on"] and logged == []
+    else:
+        assert stopped.payload["scoped_restart"] is True and JOB in merged.finding() and len(logged) == 1
+        assert f"the test result of {JOB} could not be read" in logged[0]
 
 
 def test_a_timing_failure_of_the_target_branch_keeps_its_own_reason_in_stage5(

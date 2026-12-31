@@ -323,7 +323,7 @@ def test_a_branch_without_one_of_the_five_ways_leaves_the_job_untouched_and_both
     github = TimedRunOnGitHub(path=f"{WORKFLOW_PATH}@refs/pull/5/merge")
     [job] = _timed_jobs(context, head, [timing_run()], _GateReaders(github))
     classes = frozenset({"tests.unit.test_slow.TestSlow"})
-    assert (job.job, job.run_id, job.untouched, job.unread_earlier) == (JOB, RUN_ID, True, "")
+    assert (job.job, job.run_id, job.untouched) == (JOB, RUN_ID, True)
     assert (job.newest, job.earlier) == (_GateOutput(1328, 1200, classes), _GateOutput(1380, 1200, classes))
     assert github.reads() == {"run": 1, "jobs": 2, "log": 2}
 
@@ -336,15 +336,18 @@ def test_a_test_only_the_earlier_run_names_is_touched_too(tmp_path: Path) -> Non
     assert not job.untouched
 
 
-def test_an_earlier_run_that_cannot_be_read_leaves_only_the_newest_time(tmp_path: Path) -> None:
+def test_an_earlier_run_that_cannot_be_read_ends_the_reading(tmp_path: Path) -> None:
     context, head = branch_changing(tmp_path, OWN)
     github = TimedRunOnGitHub(logs={"1": job_log("cut off"), "2": job_log(relative_error(1328))})
-    [job] = _timed_jobs(context, head, [timing_run()], _GateReaders(github))
-    assert job.untouched and job.earlier is None and job.unread_earlier == "the gate output"
+    with pytest.raises(_UnreadableError, match=r"^the gate output$"):
+        _timed_jobs(context, head, [timing_run()], _GateReaders(github))
     assert github.reads()["log"] == 3
-    github = TimedRunOnGitHub(jobs={1: [red_job()]})
-    [job] = _timed_jobs(context, head, [timing_run()], _GateReaders(github))
-    assert job.untouched and job.earlier is None and job.unread_earlier == "a second run of the job"
+
+
+def test_a_job_that_ran_only_once_has_no_earlier_time(tmp_path: Path) -> None:
+    context, head = branch_changing(tmp_path, OWN)
+    [job] = _timed_jobs(context, head, [timing_run()], _GateReaders(TimedRunOnGitHub(jobs={1: [red_job()]})))
+    assert job.untouched and job.newest is not None and job.earlier is None
 
 
 def test_each_red_shard_behind_a_rollup_is_judged_alone(tmp_path: Path) -> None:
@@ -523,6 +526,7 @@ class _Review:
     checks: list[dict[str, Any]] = field(default_factory=lambda: _failed_checks(JOB))
     baseline: BaselineSeams = field(default_factory=lambda: BaselineSeams(target_head=lambda: None))
     rerun_ok: bool = True
+    unread_after_rerun: int = 0
     result: dict[str, Any] = field(default_factory=dict)
     handed_over: list[list[Any]] = field(default_factory=list)
     reruns: list[str] = field(default_factory=list)
@@ -538,6 +542,9 @@ class _Review:
             now[0] += seconds
 
         def detail(check: dict[str, Any]) -> dict[str, Any] | None:
+            if self.unread_after_rerun and _reruns_spent(self.context, self.head, RUN_ID):
+                self.unread_after_rerun -= 1
+                return None
             return _job_failure_detail(check["name"], self.github.jobs[max(self.github.jobs)])
 
         monkeypatch.setattr(ci_noise_rerun, "gh_detail_lookup", lambda *_: detail)
@@ -698,6 +705,22 @@ def test_something_unreadable_leads_to_the_resolver_and_is_named_once(
     assert f": {missing} could not be read" in logged
 
 
+@pytest.mark.parametrize(
+    ("unread", "decisions"), [(1, STOP), (2, [(NOISE_TIMING, RERUN), ("defect", RESOLVE)])], ids=["once", "twice"]
+)
+def test_a_test_result_that_is_not_there_after_the_rerun_is_read_once_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unread: int, decisions: Any
+) -> None:
+    review = _Review(*branch_changing(tmp_path, OWN), unread_after_rerun=unread).run(monkeypatch)
+    assert review.reruns == [RUN_ID] and review.decisions() == decisions
+    logged = [line for line in review.context.logs if "could not be read" in line]
+    if decisions == STOP:
+        assert JOB in _stopped_reason(review) and logged == []
+    else:
+        assert JOB in review.ci_summary() and len(logged) == 1
+        assert f"the test result of {JOB} could not be read" in logged[0]
+
+
 def test_a_failure_of_the_target_branch_keeps_its_own_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     inherited = BaselineSeams(
         target_head=lambda: "b" * 40,
@@ -731,6 +754,19 @@ def test_only_the_real_failure_beside_an_untouched_gate_goes_to_the_resolver(
     assert DOCS in review.ci_summary() and JOB not in review.ci_summary()
     assert review.reruns == ([] if spent else [RUN_ID])
     assert _routings(context)[-1]["run_ids"] == ["78"]
+
+
+def test_an_unreadable_earlier_run_beside_a_real_failure_keeps_the_gate_in_the_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context, head = branch_changing(tmp_path, OWN)
+    github = TimedRunOnGitHub(jobs={n: [red_job(job_id=n), DOCS_JOB] for n in (1, 2)})
+    github.logs["1"] = job_log("cut off")
+    context.review_state["ci_routing"] = {"reruns": {head: {RUN_ID: 1}}}
+    review = _Review(context, head, github, _failed_checks(JOB, DOCS)).run(monkeypatch)
+    assert DOCS in review.ci_summary() and JOB in review.ci_summary()
+    [logged] = [line for line in context.logs if "could not be read" in line]
+    assert ": the gate output could not be read" in logged
 
 
 def test_text_from_outside_is_cleaned_and_the_list_of_jobs_is_limited(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -51,7 +52,12 @@ from sandbox_executor.flow.review.merged_head_gate import (
     gate_merged_head_ci,
 )
 from sandbox_executor.flow.review.off_slice_flake import _off_slice_class
-from sandbox_executor.flow.review.timing_gate_block import _judge_timing_gates, _record_timing_stop, _TimingDecision
+from sandbox_executor.flow.review.timing_gate_block import (
+    _judge_timing_gates,
+    _lookup_twice,
+    _record_timing_stop,
+    _TimingDecision,
+)
 from sandbox_executor.review_accounting import restart_review_passes
 from sandbox_executor.review_report import ci_failure_finding
 
@@ -173,6 +179,8 @@ def _block_or_timing(
         return None, timing
     mark_pipeline_red(context, head, failed_runs_of(failed))
     _record_timing_stop(context, head, runs, timing.stop_reason)
+    # why: the refused calibration keeps the reason, and a green resume would not retire a block left here
+    retire_baseline_block(context)
     return {**failed, "blocked_on": timing.stop_reason, "reason": timing.stop_reason}, timing
 
 
@@ -189,6 +197,9 @@ def route_merged_head_failure(
         return _withdraw(context, start, record, seams, withdraw)
     runs = failed_runs_from_record(record)
     baseline = seams.baseline or BaselineSeams(proxy_env=seams.proxy_env)
+    lookup = seams.detail_lookup or gh_detail_lookup(context.target_worktree, seams.proxy_env)
+    lookup = _lookup_twice(context, head, lookup)
+    seams = replace(seams, detail_lookup=lookup)
 
     def restart_or_withdraw(failed: dict[str, Any], timing: _TimingDecision) -> Decision:
         # why: at the restart cap Stage 5 must not stop on a standing approval, so the consensus is withdrawn.
@@ -205,7 +216,7 @@ def route_merged_head_failure(
             return refuse_calibration(context, start, blocked), blocked
         return restart_or_withdraw(failed, timing)
 
-    cls = classify_ci_failure(runs, seams.detail_lookup or gh_detail_lookup(context.target_worktree, seams.proxy_env))
+    cls = classify_ci_failure(runs, lookup)
     cls = _off_slice_class(context, head, runs, cls, baseline)
     if route_failure(context, head, cls, runs) != RERUN:
         return resolve(record)

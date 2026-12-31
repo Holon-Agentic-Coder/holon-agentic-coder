@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 
 import pytest
-
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     HeadEvidenceDecisionInput,
@@ -205,6 +204,16 @@ def test_pr_head_reachable_only_via_second_parent_is_rejected(tmp_path: Path) ->
     _write_and_commit(repo, {"holon-knowledge/ledger/first.jsonl": '{"first": 1}\n'}, "first parent")
     _git(repo, "merge", "--no-ff", "second-parent", "-m", "merge second")
     local_head = _git(repo, "rev-parse", "HEAD")
+    lookup = _PrHeadCiLookup(lambda _t: pr_head, str(repo), target="exec-branch")
+    result = lookup(local_head)
+    assert result == pr_head
+    assert _choose(local_head, result) != TEST_SOURCE_CI_HEAD
+
+
+def test_ledger_commit_already_pushed_past_stale_pr_head_is_rejected(tmp_path: Path) -> None:
+    repo, pr_head = _init_repo(tmp_path)
+    local_head = _write_and_commit(repo, {"holon-knowledge/ledger/reviews.jsonl": '{"id": 1}\n'}, "pushed ledger")
+    _git(repo, "update-ref", "refs/remotes/origin/exec-branch", local_head)
     lookup = _PrHeadCiLookup(lambda _t: pr_head, str(repo), target="exec-branch")
     result = lookup(local_head)
     assert result == pr_head

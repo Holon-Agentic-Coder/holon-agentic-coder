@@ -11,7 +11,20 @@ from typing import Any
 import pytest
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import timing_gate_touch
-from sandbox_executor.flow.review.ci_failure_routing import FailedRun
+from sandbox_executor.flow.review.approval_gates import DiffGate, mark_pipeline_red, pipeline_gate_of, record_diff_gate
+from sandbox_executor.flow.review.ci_failure_routing import (
+    BLOCK,
+    MAIN_BASELINE,
+    NOISE_TIMING,
+    FailedRun,
+    _last_routing,
+    _record_decision,
+    _RoutedDecision,
+    baseline_block_of,
+    record_routing,
+    retire_baseline_block,
+)
+from sandbox_executor.flow.review.consensus_withdrawal import withdraw_consensus
 from sandbox_executor.flow.review.timing_gate_touch import (
     _block_of_job,
     _GateOutput,
@@ -21,6 +34,7 @@ from sandbox_executor.flow.review.timing_gate_touch import (
     _timed_jobs,
     _UnreadableError,
 )
+from sandbox_executor.ledger import read_merged_rows
 
 from scripts import check_ci_runtime_budget, ci_timing_gate
 from tests.ci_timing_fixtures import (
@@ -408,3 +422,69 @@ def test_a_missing_gh_is_an_unreadable_answer(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setattr(type(timing_gate_touch._run_gh), "__call__", refuse)
     with pytest.raises(_UnreadableError, match="the workflow of the job"):
         _timed_jobs(context, head, [timing_run()], readers)
+
+
+HEAD = "a" * 40
+SLOW_RUNNER = "the runner was slow"
+
+
+def _plain_context(tmp_path: Path) -> FlowContext:
+    (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True, exist_ok=True)
+    context = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-1-A/E-1-A/_", agent="a", model="m")
+    mark_pipeline_red(context, HEAD, [{"run_id": RUN_ID}])
+    return context
+
+
+def _routings(context: FlowContext) -> list[dict[str, Any]]:
+    rows = read_merged_rows(str(Path(context.target_worktree) / "holon-knowledge" / "ledger" / "executions.jsonl"))
+    return [row["ci_failure_routing"] for row in rows if "ci_failure_routing" in row]
+
+
+def _stop(context: FlowContext, reason: str) -> None:
+    if reason == MAIN_BASELINE:
+        record_routing(context, HEAD, MAIN_BASELINE, BLOCK, [timing_run()])
+    else:
+        _record_decision(context, _RoutedDecision(HEAD, NOISE_TIMING, BLOCK, reason), [timing_run()])
+
+
+def test_a_stop_carries_its_own_reason_through_the_checkpoint_until_it_is_judged_anew(tmp_path: Path) -> None:
+    context = _plain_context(tmp_path)
+    assert baseline_block_of(context, HEAD) is None
+    _stop(context, SLOW_RUNNER)
+    restored = FlowContext.from_dict(json.loads(json.dumps(context.to_dict())))
+    assert baseline_block_of(restored, HEAD) == {"head_sha": HEAD, "finding_ids": [], "reason": SLOW_RUNNER}
+    gate = pipeline_gate_of(restored)
+    assert gate is not None and gate.classification == NOISE_TIMING
+    assert baseline_block_of(restored, "b" * 40) is None
+    retire_baseline_block(restored)
+    assert baseline_block_of(restored, HEAD) is None and _last_routing(restored) is None
+
+
+def test_a_stop_without_a_recorded_reason_is_the_one_of_the_target_branch(tmp_path: Path) -> None:
+    context = _plain_context(tmp_path)
+    _stop(context, MAIN_BASELINE)
+    _stop(context, SLOW_RUNNER)
+    of_target, of_runner = _routings(context)
+    assert "reason" not in of_target and of_runner["reason"] == SLOW_RUNNER
+    assert of_target.keys() | {"reason"} == of_runner.keys()
+    _stop(context, MAIN_BASELINE)
+    block = baseline_block_of(context, HEAD)
+    assert block is not None and block["reason"] == MAIN_BASELINE
+
+
+@pytest.mark.parametrize(
+    ("reason", "said"),
+    [
+        (MAIN_BASELINE, "is inherited from the target branch (main-baseline-failing)."),
+        (SLOW_RUNNER, f"the flow stopped on the CI failure of {HEAD}: {SLOW_RUNNER}"),
+    ],
+)
+def test_a_consensus_kept_on_a_stop_names_the_recorded_reason(tmp_path: Path, reason: str, said: str) -> None:
+    context = _plain_context(tmp_path)
+    record_diff_gate(context, DiffGate(True, HEAD))
+    _stop(context, reason)
+    kept = withdraw_consensus(context, {"head_sha": HEAD, "runs": []})
+    assert kept["withdrawn"] is False
+    assert kept["reason"] == kept["comment"]["reason"] == reason
+    assert said in context.logs[-1]
+    assert ("inherited" in context.logs[-1]) is (reason == MAIN_BASELINE)

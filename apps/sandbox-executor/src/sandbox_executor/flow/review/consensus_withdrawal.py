@@ -153,19 +153,20 @@ def _kept_on_baseline_block(context: FlowContext, record: Mapping[str, Any]) -> 
     from sandbox_executor.flow.review.ci_failure_routing import MAIN_BASELINE, baseline_block_of
 
     merged = str(record.get("head_sha") or "")
-    if record.get("withdrawal_reason") or baseline_block_of(context, merged) is None:
+    block = baseline_block_of(context, merged)
+    if record.get("withdrawal_reason") or block is None:
         return None
     if not diff_gate_holds(context, context.target_worktree, merged):
         return None
     approved = approved_head_of(context) or record.get("approved_head")
-    context.log(
-        f"Consensus kept: the approval of {short_sha(approved)} stands because the CI failure on {merged} is "
-        f"inherited from the target branch ({MAIN_BASELINE})."
-    )
+    reason = block["reason"]
+    inherited = f"the CI failure on {merged} is inherited from the target branch ({MAIN_BASELINE})."
+    why = inherited if reason == MAIN_BASELINE else f"the flow stopped on the CI failure of {merged}: {reason}"
+    context.log(f"Consensus kept: the approval of {short_sha(approved)} stands because {why}")
     kept = {"merged_head": merged, "approved_head": approved, "action_id": None, "review_restarted": False}
-    comment = {"posted": False, "reason": MAIN_BASELINE}
+    comment = {"posted": False, "reason": reason}
     kept.update(comment_posted=False, comment=comment, failed_runs=failed_runs_of(record))
-    return {**kept, "withdrawn": False, "reason": MAIN_BASELINE}
+    return {**kept, "withdrawn": False, "reason": reason}
 
 
 def withdraw_consensus(

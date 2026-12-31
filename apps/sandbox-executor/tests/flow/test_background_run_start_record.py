@@ -70,12 +70,12 @@ def _resumed(first: FlowContext) -> FlowContext:
     return resumed
 
 
-def _run_review(context: FlowContext) -> StageResult:
+def _run_review(context: FlowContext, *, pr_head: str | None = None) -> StageResult:
     def review_pass(*, context: FlowContext, **_kwargs: Any) -> dict[str, Any]:
         context.review_iterations_done += 1
         wt = Path(context.target_worktree)
         checks = checks_for({"source": "github_cli", "all_passed": True})
-        head = _git(wt, "rev-parse", "HEAD")
+        head = pr_head or _git(wt, "rev-parse", "HEAD")
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr("shutil.which", lambda *_a, **_k: "/usr/bin/gh")
             github = FakeGitHub(standing_view=merge_view(), checks=checks, head_sha=head)
@@ -303,7 +303,7 @@ def test_head_move_before_resume_stops_left_behind_suite_and_clears_state(
         lambda wt, **_k: foreground_calls.append(_git(Path(wt), "rev-parse", "HEAD")) or SUITE_PASSED,
     )
 
-    result = _run_review(context)
+    result = _run_review(context, pr_head=old_head)
 
     assert result.status == StageStatus.APPROVED
     assert "kill 4242" in background_suite_spawns.events

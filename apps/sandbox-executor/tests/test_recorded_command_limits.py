@@ -4,8 +4,9 @@ import json
 import logging
 import shlex
 import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 from sandbox_executor.agy_tool_arguments import refusal_reason
@@ -14,12 +15,13 @@ from sandbox_executor.flow_observability import (
     read_observability_rows,
     record_turn_observability,
 )
-from sandbox_executor.recorded_command_text import MAX_TWICE_MASKED_LENGTH
-from sandbox_executor.redaction import REDACTION_MARKER
+from sandbox_executor.recorded_command_text import MAX_TWICE_MASKED_LENGTH, _masked_text
+from sandbox_executor.redaction import REDACTION_MARKER, redact_command_args
 from sandbox_executor.review_scoped_guard import GUARD_VARIABLE, PLAIN_FULL_SUITE_SEEN, judge_scoped_turn
 from sandbox_executor.review_turn_trace import full_suite_refusal, log_scoped_turns, scoped_commands
 from sandbox_executor.turns import TurnConfig, TurnResult
 
+from tests import seeded_secrets
 from tests.review_scoped_fixtures import agy_event, codex_event, random_text, recorded_calls, scoped_refusal
 
 SUITE_REFUSAL = "scoped review ran the full test suite"
@@ -609,3 +611,188 @@ def test_a_shell_call_is_labelled_only_when_its_check_is_refused(
 ) -> None:
     call = {"kind": "shell", "tool": "shell", "command": "ls", CHECK_FIELD: check}
     assert f"call 1/1: shell{label} not measured: ls" in _turn_line([call], caplog)
+
+
+# why: a value that starts with k or m would turn the start `-` into `-k` or `-m`.
+GRID_LETTERS = f"Z{random_text('value of the masking grid')}"
+SHORT_CAPITALS = random_text("capital value of the masking grid")[:16].upper()
+# why: what stands before the quotes of the value and what the quotes hold, one row for each key the redaction knows.
+GRID_KEYS = {
+    "flag-space": ("--token ", "{start}{value}{end}"),
+    "auth-flag-space": ("--auth-token ", "{start}{value}{end}"),
+    "password-flag-space": ("--password ", "{start}{value}{end}"),
+    "flag-equals": ("--api-key=", "{start}{value}{end}"),
+    "assignment": ("API_KEY=", "{start}{value}{end}"),
+    "empty-assignment": ("GH_TOKEN= ", "{start}{value}{end}"),
+    "colon-space": ("password: ", "{start}{value}{end}"),
+    "colon": ("api_key:", "{start}{value}{end}"),
+    "colon-line-break": ("password:\n", "{start}{value}{end}"),
+    "json-key": ('"password": ', "{start}{value}{end}"),
+    "bearer": ("Bearer ", "{start}{value}{end}"),
+    "small-bearer": ("bearer ", "{start}{value}{end}"),
+    "authorization": ("Authorization: Bearer ", "{start}{value}{end}"),
+    "tight-authorization": ("Authorization:Bearer ", "{start}{value}{end}"),
+    "url-password": ("", "https://user:{start}{value}{end}@example.org/x"),
+    "url-variable": ("DATABASE_URL=", "user:{start}{value}{end}@example.org/x"),
+    "url-query": ("", "https://example.org/x?token={start}{value}{end}"),
+    "stripe": ("", "{start}sk_live_{value}{end}"),
+    "github": ("", "{start}ghp_{value}{end}"),
+    "github-pat": ("", "{start}github_pat_{value}{end}"),
+    "anthropic": ("", "{start}sk-ant-{value}{end}"),
+    "gitlab": ("", "{start}glpat-{value}{end}"),
+    "slack": ("", "{start}xoxb-{value}{end}"),
+    "google": ("", "{start}AIza{value}{value}{end}"),
+    "amazon": ("", "{start}AKIA{capitals}{end}"),
+}
+GRID_STARTS = {"": "", "-": "", "--": "", "-k": "", "-m": "", "tests/test_": ".py"}
+GRID_QUOTINGS = {
+    "bare": "{held}",
+    "single-quotes": "'{held}'",
+    "double-quotes": '"{held}"',
+    "backslash": "\\{held}",
+    "escaped-quotes": '\\"{held}\\"',
+    "escaped-apostrophes": "\\'{held}\\'",
+    "open-single-quote": "'{held}",
+    "open-double-quote": '"{held}',
+    "parentheses": "({held})",
+}
+GRID_BEFORE = ["", "echo don't; ", 'echo "a ', "# it's\n", "ls | ", "ls; ", f"{FULL_SUITE}; ", "make test\n", "ls \\\n"]
+GRID_AFTER = ["", " don't", ' "a', " # it's", " | cat", "; ls", f" && {FULL_SUITE}", "\nmake test", " \\"]
+GRID_ROUNDS = 8
+PART_LENGTH = 6
+
+
+class GridCommand(NamedTuple):
+    form: str
+    text: str
+
+
+def _grid() -> list[GridCommand]:
+    rng = seeded_secrets.generator("grid of masked commands")
+    around = [(before, after) for before in GRID_BEFORE for after in GRID_AFTER]
+    commands = []
+    for name, (key, inner) in GRID_KEYS.items():
+        for start, end in GRID_STARTS.items():
+            held = inner.format(start=start, end=end, value=GRID_LETTERS, capitals=SHORT_CAPITALS)
+            for quoting, quoted in GRID_QUOTINGS.items():
+                form = f"{name}, starts with {start or 'a letter'}, {quoting}"
+                value = f"{key}{quoted.format(held=held)}"
+                commands += [GridCommand(form, f"{b}{value}{a}") for b, a in rng.sample(around, GRID_ROUNDS)]
+    return commands
+
+
+GRID_PARTS = [
+    letters[at : at + PART_LENGTH]
+    for letters in (GRID_LETTERS, GRID_LETTERS + GRID_LETTERS, SHORT_CAPITALS)
+    for at in range(len(letters) - PART_LENGTH + 1)
+]
+
+
+def _shows_a_part(texts: Sequence[str]) -> bool:
+    return any(part in text for text in texts for part in GRID_PARTS)
+
+
+def _is_refused(call: dict[str, Any], command: str) -> bool:
+    if not any(run in command for run in (FULL_SUITE, "make test")):
+        return False
+    return full_suite_refusal([TurnResult(0, tool_calls=({**call, "command": command},))]) is not None
+
+
+def _grid_failures(commands: Sequence[GridCommand]) -> list[tuple[GridCommand, str, str]]:
+    calls = {
+        shape: recorded_calls(*(codex_event(command=as_command(command.text)) for command in commands))
+        for shape, as_command in COMMAND_FORMS.items()
+    }
+    failures = []
+    for at, command in enumerate(commands):
+        first_mask = _masked_text(command.text)
+        old_words = redact_command_args(command.text.split())
+        for shape, old in (("text", [first_mask]), ("script", [first_mask]), ("words", old_words)):
+            recorded = calls[shape][at]["command"]
+            if _shows_a_part([recorded]) and not _shows_a_part(old):
+                failures.append((command, f"{shape} shows the value", recorded))
+        call = calls["text"][at]
+        if _is_refused(call, first_mask) and not _is_refused(call, call["command"]):
+            failures.append((command, "text loses its refusal", call["command"]))
+    return failures
+
+
+def test_no_value_and_no_refusal_of_the_first_mask_is_lost_over_a_grid_of_commands() -> None:
+    commands = _grid()
+    assert len({command.text for command in commands}) == len(commands) >= 10_000
+    failures = _grid_failures(commands)
+    forms = sorted({f"{fault}: {command.form}" for command, fault, _ in failures})
+    assert not failures, "\n".join([seeded_secrets.seed_note(), *map(repr, failures[0]), *forms])
+
+
+# why: taken once from the rules before the second mask, so a weaker first mask cannot weaken the grid unseen.
+FIRST_MASKS = {
+    "flag-space": "--token *******",
+    "auth-flag-space": "--auth-token *******",
+    "password-flag-space": "--password *******",
+    "flag-equals": "--api-key=*******",
+    "assignment": "API_KEY=*******",
+    "empty-assignment": "GH_TOKEN= *******",
+    "colon-space": "password: *******",
+    "colon": "api_key:*******",
+    "colon-line-break": "password:\n{value}",
+    "json-key": '"password": *******',
+    "bearer": "Bearer *******",
+    "small-bearer": "bearer *******",
+    "authorization": "Authorization: Bearer *******",
+    "tight-authorization": "Authorization:Bearer *******",
+    "url-password": "https://*******@example.org/x",
+    "url-variable": "DATABASE_URL=*******@example.org/x",
+    "url-query": "https://example.org/x?token=*******",
+    **dict.fromkeys(["stripe", "github", "github-pat", "anthropic", "gitlab", "slack", "google", "amazon"], "*******"),
+}
+
+
+@pytest.mark.parametrize("name", GRID_KEYS)
+def test_the_first_mask_of_each_key_form_is_the_known_one(name: str) -> None:
+    key, inner = GRID_KEYS[name]
+    held = inner.format(start="", end="", value=GRID_LETTERS, capitals=SHORT_CAPITALS)
+    assert _masked_text(f"ls {key}{held} -v # it's") == f"ls {FIRST_MASKS[name].format(value=GRID_LETTERS)} -v # it's"
+
+
+HELD_BEHIND_A_BACKSLASH = ["\\-k{value}", "\\-m{value}", "\\tests/test_{value}.py"]
+
+
+@pytest.mark.parametrize("form", ["text", "script"])
+@pytest.mark.parametrize("key", ["Bearer", "Authorization: Bearer"])
+@pytest.mark.parametrize("held", HELD_BEHIND_A_BACKSLASH)
+def test_a_value_behind_a_scheme_and_a_backslash_is_masked(held: str, key: str, form: str) -> None:
+    value = random_text("value behind a backslash")
+    for end in ("", " # it's"):
+        assert value not in _recorded(COMMAND_FORMS[form](f"{key} {held.format(value=value)}{end}"))
+    beside_a_run = codex_event(command=COMMAND_FORMS[form](f"{TARGETED}; {key} {held.format(value=value)}"))
+    (call,) = recorded_calls(beside_a_run)
+    assert value not in call["command"] and TARGETED in call["command"]
+    assert scoped_refusal(beside_a_run) is None
+
+
+@pytest.mark.parametrize("form", ["text", "script"])
+@pytest.mark.parametrize("held", ["\\-{value}", *HELD_BEHIND_A_BACKSLASH])
+def test_a_masked_value_behind_a_backslash_keeps_the_refusal_of_the_next_line(held: str, form: str) -> None:
+    value = random_text("value before a run on the next line")
+    event = codex_event(command=COMMAND_FORMS[form](f"Authorization: Bearer {held.format(value=value)}\nmake test"))
+    (call,) = recorded_calls(event)
+    assert value not in call["command"]
+    assert str(scoped_refusal(event)).startswith(f"{SUITE_REFUSAL}: ")
+
+
+@pytest.mark.parametrize("form", ["text", "script"])
+@pytest.mark.parametrize("held", HELD_BEHIND_A_BACKSLASH)
+def test_a_value_behind_a_backslash_uncovers_no_value_that_the_first_mask_misses(held: str, form: str) -> None:
+    value, other = random_text("value behind a backslash"), random_text("value the first mask misses")
+    command = f'bash -lc "DB_PASSWORD=\\"x {other}\\" ls; Bearer {held.format(value=value)}"'
+    assert other in _masked_text(command)
+    recorded = _recorded(COMMAND_FORMS[form](command))
+    assert value not in recorded and other not in recorded
+
+
+@pytest.mark.parametrize("form", ["text", "script"])
+@pytest.mark.parametrize("command", ["GH_TOKEN= tests/test_{value}.py", "password:\n(tests/test_{value}.py)"])
+def test_a_test_path_behind_an_empty_assignment_or_a_line_break_is_masked(command: str, form: str) -> None:
+    value = random_text("test path behind a key")
+    assert value not in _recorded(COMMAND_FORMS[form](command.format(value=value)))

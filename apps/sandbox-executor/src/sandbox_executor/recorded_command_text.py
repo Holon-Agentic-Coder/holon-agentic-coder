@@ -77,7 +77,11 @@ def _masked_twice(command: str, masked: str, readings: int) -> str:
     if _agy_args.has_open_quote(text):
         keeps_mask = not misses_value or REDACTION_MARKER not in masked
     else:
-        keeps_mask = not misses_value and _agy_args.scoped_reading(masked) == _agy_args.scoped_reading(text)
+        escaped = [span for span in _agy_args.late_values(text) if text[span[0] - 1] == "\\"]
+        reading, without_escaped = map(_agy_args.scoped_reading, (text, _agy_args.with_masks(text, escaped)))
+        # why: a value behind a backslash whose mask moves the reading leaves it unclear how the text reads.
+        is_unclear = without_escaped != reading
+        keeps_mask = not misses_value and (is_unclear or _agy_args.scoped_reading(masked) == reading)
     return masked if keeps_mask else _text_masked_like(text, masked, readings)
 
 

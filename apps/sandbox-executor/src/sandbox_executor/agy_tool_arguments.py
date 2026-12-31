@@ -52,8 +52,8 @@ _JOINED_VALUE = re.compile(r"""\\?["'](?:\\?["'])*?(["'])[^'";&|\n]*\1""")
 SCHEME = r"""(?:(?<![^\s"'])Bearer|(?i:authorization:|:\s+)(?i:bearer))"""
 # why: it only looks ahead, because the word after a key can itself name the next value (`password:`, `Bearer -kx`).
 _LATE_VALUE = re.compile(
-    rf"""(?=(?:({SCHEME})[ \t]+|(?i:bearer)\s+|(?<![\w-])([\w-]++)["']?[ \t]*:[ \t]*\n\s*)"""
-    r"""(?:\\?["'])*([^\s;&|()<>'"\\]+))"""
+    rf"""(?=(?:({SCHEME})[ \t]+|(?i:bearer)\s+|(?<![\w-])([\w-]++)["']?[ \t]*(?::[ \t]*\n\s*|=[ \t]+))"""
+    r"""[\\"'(]*((?:\\[^\s"']|[^\s;&|()<>'"\\])+))"""
 )
 _DASHED = re.compile(r"""(?<![\w-])(?=([\w-]++)["']?[ \t]*[:=][ \t]+[\\"'(]*(-(?:["']*(?:\\.|[^\s;&|()<>'"\\]))+))""")
 NAMED_PART = re.compile("=|::")
@@ -234,7 +234,7 @@ def pieces(text: str, spans: Sequence[Span]) -> set[Span]:
 # why: a program may follow there too (`echo password:` and then a new line), but no program looks like an argument.
 def late_values(text: str) -> list[Span]:
     found = (match for match in _LATE_VALUE.finditer(text) if not match[2] or is_secret_env_name(match[2]))
-    words = ((match, match[3]) for match in found if match[1] or match[3] not in SELECTION_FLAGS)
+    words = ((match, match[3].replace("\\", "")) for match in found if match[1] or match[3] not in SELECTION_FLAGS)
     return [match.span(3) for match, word in words if match[1] or word.startswith("-") or narrows_tests([word])]
 
 

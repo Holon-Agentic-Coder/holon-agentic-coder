@@ -38,8 +38,8 @@ _KEY = re.compile(r"""(?<![\w-])([\w-]++)["']?(?:([ \t]*:[ \t]*|=)|[ \t]++(?!--?
 _VALUE_START = re.compile(rf"""\(?\\?["']*({_MASKABLE.pattern})""")
 # why: the number of parts is limited, because in a text full of keys each value would else be read to the end.
 _WHOLE_VALUE = re.compile(rf"""(?s)\((?:{QUOTED}|[^()'"])*\)|(?:{QUOTED}|\\.|[^\s;&|()<>'"\\]+){{1,16}}+""")
-# why: the value as the shared sweep reads it, so the sweep can be asked whether it leaves the pair readable.
-_SWEPT_VALUE = re.compile(r"""(["']).*?\1|[^&\s'"{}\[\],]+""")
+# why: the start of a value as the shared sweep reads it, so the sweep can be asked whether it leaves the pair readable.
+_SWEPT_VALUE = re.compile(r"""(["']).*?\1|[^&\s'"{}\[\],]{1,256}""")
 _QUOTE_SIGN = re.compile(r"""\\?["']""")
 _JOINED_QUOTE = re.compile(r"""\\?["'](?=[^\s;&|()<>])""")
 # why: only the text up to the next quote is surely the value, because in a script given as one quoted word
@@ -226,18 +226,18 @@ def values_and_programs(text: str, readings: int) -> tuple[list[Span], list[Span
 
 
 # why: a setting can end in a colon key (`PYTHONPATH=/src/auth: uv run ...`), and the program after it is no value. The
-# why: colons are marked in the text, so the scoped check itself says which of them stand before a program it reads. The
-# why: word behind a colon that is not checked any more is masked as a value, as the first mask does it.
+# why: colons are marked in the text, so the scoped check tells which stand before a program it reads: once for all that
+# why: stand before an assignment, as its mask would be read as the program, and once for each of the last other ones.
 def _colons_before_programs(text: str, readings: int) -> set[int]:
     marked = _SPACED_COLON.sub(lambda colon: f":\0{colon.end()}\0", text)
     found: set[int] = set()
-    unread = readings * len(text)
     for words in acting_segments(marked) if marked != text else ():
         program = program_index(words)
-        for at, word in enumerate(words[: len(words) - 1 if program is None else program]):
-            if unread > 0 and (mark := _COLON_MARK.search(word)):
-                unread -= sum(map(len, words))
-                found.update([int(mark[1])] if _is_read(words, at + 1) else ())
+        before = enumerate(words[: len(words) - 1 if program is None else program])
+        marks = [(at, int(mark[1])) for at, word in before if (mark := _COLON_MARK.search(word))]
+        assigned = [mark for mark in marks if _ASSIGNMENTS.match(words[mark[0] + 1])]
+        found.update(dict(assigned).values() if assigned and _is_read(words, assigned[-1][0] + 1) else ())
+        found.update(colon for at, colon in marks[-readings:] if _is_read(words, at + 1))
     return found
 
 
@@ -247,9 +247,14 @@ def _is_read(words: Sequence[str], at: int) -> bool:
     return scoped_reading(shlex.join(words)) != scoped_reading(shlex.join(masked))
 
 
+# why: a key inside a value that is joined to an earlier key (`token:token:x`) names only the rest of that value.
 def _value_places(text: str) -> list[int]:
-    keys = _KEY.finditer(text)
-    return [key.end() for key in keys if _is_secret_flag(key[1]) or (key[2] and _names_value(key))]
+    places, value_end = [], 0
+    for key in _KEY.finditer(text):
+        if key.end() >= value_end and (_is_secret_flag(key[1]) or (key[2] and _names_value(key))):
+            places.append(key.end())
+            value_end = value.end() if key[0][-1] in ":=" and (value := _MASKABLE.match(text, key.end())) else 0
+    return places
 
 
 # why: the shared sweep leaves a bind mount, a path and the prose `key: 'init'` as they are, so they hold no value here.

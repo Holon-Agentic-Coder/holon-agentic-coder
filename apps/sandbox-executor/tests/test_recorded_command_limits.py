@@ -73,11 +73,66 @@ def test_a_text_full_of_masks_that_change_its_reading_is_recorded_without_a_long
     assert scoped_refusal(event) is None
 
 
-def test_the_first_mask_is_kept_only_when_the_second_one_would_take_too_long() -> None:
-    second = "grep -rn 'API_KEY=' ******* | uv run pytest tests/test_app.py -k 'token: *******'; echo done\n"
-    first = "grep -rn 'API_KEY='*******'token: *******'; echo done\n"
-    assert _recorded(SEARCH_RUN_AND_PROSE) == second
-    assert _recorded(JUST_BELOW_THE_LIMIT) == first * JUST_BELOW_THE_LIMIT.count("\n")
+def test_a_run_is_masked_only_when_a_look_at_every_part_would_take_too_long() -> None:
+    line = "grep -rn 'API_KEY=' ******* | uv run pytest tests/test_app.py -k 'token: *******'; echo done\n"
+    assert _recorded(SEARCH_RUN_AND_PROSE) == line
+    recorded = _recorded(JUST_BELOW_THE_LIMIT)
+    masked_line = "grep -rn 'API_KEY=' ******* | ******* ******* ******* ******* ******* 'token: *******'; echo done\n"
+    assert set(recorded.splitlines(keepends=True)) <= {line, masked_line}
+    assert masked_line in recorded and recorded.count("\n") == JUST_BELOW_THE_LIMIT.count("\n")
+
+
+MANY_PARTS_LENGTHS = [2_200, 20_000, MAX_TWICE_MASKED_LENGTH - 200]
+LAST_COMMANDS = [
+    (f"GH_TOKEN= {FULL_SUITE}", SUITE_REFUSAL),
+    (f"cat <<EOF\nhi\nEOF\nGH_TOKEN= {FULL_SUITE}", SUITE_REFUSAL),
+    (f"env -i {FULL_SUITE}", GUARD_REFUSAL),
+    (f"unset {GUARD_VARIABLE}", GUARD_REFUSAL),
+    ("GH_TOKEN= uv run pytest tests/test_app.py", None),
+]
+
+
+@pytest.mark.parametrize("form", ["text", "script"])
+@pytest.mark.parametrize("length", MANY_PARTS_LENGTHS)
+@pytest.mark.parametrize(("last", "refusal"), LAST_COMMANDS)
+def test_a_long_text_keeps_each_value_masked_and_each_refusal(
+    last: str, refusal: str | None, length: int, form: str
+) -> None:
+    value = random_text("value the first mask misses in a long text")
+    start = SEARCH_RUN_AND_PROSE * (length // len(SEARCH_RUN_AND_PROSE))
+    text = f'{start}bash -c "DB_PASSWORD=\\"x {value}\\" ls"\n{last}'
+    event = codex_event(command=COMMAND_FORMS[form](text))
+    (call,) = recorded_calls(event)
+    assert value not in call["command"] and "token: x" not in call["command"]
+    reason = scoped_refusal(event)
+    assert reason is None if refusal is None else str(reason).startswith(f"{refusal}: ")
+
+
+@pytest.mark.parametrize("length", MANY_PARTS_LENGTHS)
+def test_a_run_behind_many_settings_that_end_in_a_colon_is_refused(length: int) -> None:
+    setting = "PYTHONPATH=/src/auth: "
+    command = f"{setting * (length // len(setting))}{FULL_SUITE}"
+    assert _recorded(command) == command
+    assert str(scoped_refusal(codex_event(command=command))).startswith(f"{SUITE_REFUSAL}: ")
+
+
+@pytest.mark.parametrize("form", COMMAND_FORMS)
+@pytest.mark.parametrize("unit", ["token:", "token=", "token:,", "token:/", "token: "])
+def test_a_long_run_of_keys_is_recorded_without_a_long_wait(unit: str, form: str) -> None:
+    value = random_text("value behind a long run of keys")
+    keys = unit * ((MAX_TWICE_MASKED_LENGTH - 100) // len(unit))
+    event = codex_event(command=COMMAND_FORMS[form](f"{keys} API_KEY={value}"))
+    started = time.perf_counter()
+    (call,) = recorded_calls(event)
+    assert time.perf_counter() - started < RECORDING_SECONDS
+    assert value not in call["command"]
+
+
+def test_a_key_inside_the_value_of_a_key_ends_with_that_value() -> None:
+    value = random_text("value behind joined keys")
+    assert _recorded(f"ls token:token:{value} password=token={value} x") == "ls token:******* password=******* x"
+    command = f"PYTHONPATH=/src/auth: API_KEY={value} {FULL_SUITE}"
+    assert _recorded(command) == f"PYTHONPATH=/src/auth: API_KEY={REDACTION_MARKER} {FULL_SUITE}"
 
 
 QUOTED_WORDS = {

@@ -88,9 +88,7 @@ def _guard_values(text: str) -> list[tuple[int, str]]:
 
 def workflow_skips_edited(text: str) -> bool:
     lists_edited = "edited" in parse_triggers(text).get("pull_request", {}).get("types", [])
-    skips_on_event = any(
-        token in value for _, value in _guard_values(text) for token in _EDITED_SKIP_TOKENS
-    )
+    skips_on_event = any(token in value for _, value in _guard_values(text) for token in _EDITED_SKIP_TOKENS)
     return lists_edited and skips_on_event
 
 

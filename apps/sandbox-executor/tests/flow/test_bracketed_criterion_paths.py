@@ -74,9 +74,7 @@ def test_bracketed_prose_never_keeps_a_bracket_in_a_reported_path(
         ("Update [src/[id]/page.py]", ("src/b.py",), "src/[id]/page.py"),
     ],
 )
-def test_bracketed_path_segments_keep_their_brackets(
-    criterion: str, present: tuple[str, ...], missing: str
-) -> None:
+def test_bracketed_path_segments_keep_their_brackets(criterion: str, present: tuple[str, ...], missing: str) -> None:
     unmet = _evaluate(criterion, present)
     assert unmet["met"] is False
     assert unmet["reason"] == f"open for a person: {missing}"

@@ -195,6 +195,7 @@ def test_another_pull_request_failure_is_the_deliverys_own(summary: str) -> None
         "root agent idle\nerror: Individual quota reached. Please upgrade your subscription. Resets in 1h47m1s.",
         'error: Individual quota reached.\nAGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429)","error_code":429}'
         "; final verdicts: no reviewer returned a verdict",
+        "Error: 429 insufficient_quota",
     ],
 )
 def test_a_resolver_tail_that_ends_on_a_limit_is_an_infrastructure_failure(tail: str) -> None:
@@ -210,6 +211,7 @@ def test_a_resolver_tail_that_ends_on_a_limit_is_an_infrastructure_failure(tail:
         'assert "You\'ve hit your session limit" in message; final verdicts: no reviewer returned a verdict',
         "You've hit your session limit \u00b7 resets 8:40am (UTC)\nTraceback (most recent call last):\nTypeError: boom",
         "TypeError: boom; final verdicts: the reviewer quoted You've hit your session limit",
+        "Quota exceeded branch is untested",
     ],
 )
 def test_a_resolver_tail_that_only_mentions_a_limit_is_a_delivery_failure(tail: str) -> None:

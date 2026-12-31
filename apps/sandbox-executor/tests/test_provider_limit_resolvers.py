@@ -98,6 +98,53 @@ LAST_LINES_THAT_ONLY_MENTION_A_LIMIT = [
     "missing rate limit response header",
     "the client ignores the account rate limit",
 ]
+LAST_LINES_THAT_GO_ON_AS_A_SENTENCE_ABOUT_A_LIMIT = [
+    "Quota exceeded branch is untested",
+    "quota exceeded errors are swallowed in client.py",
+    "Too many requests are sent by the poller",
+    "Rate limit reached branch is untested",
+    "Rate limit errors are swallowed in client.py",
+    "Usage limit errors are swallowed in client.py",
+    "HTTP 429 responses are swallowed in client.py",
+    "Too many requests were made by the test client",
+    "Error: quota exceeded branch is untested",
+    "The quota exceeded branch is untested",
+    "Session limit branch is untested",
+    "Quota exceeded path is untested",
+    "Quota exceeded case is untested",
+    "quota exceeded responses are swallowed in server.py",
+]
+QUOTA_OF_A_NAMED_MODEL = "gemini-4-neon quota exceeded"
+LIMIT_THAT_RESETS_AT_NINE = "Rate limit reached. Resets 9am UTC"
+REAL_MESSAGES_THAT_STATE_A_LIMIT = [
+    "HTTP 429 curl 22",
+    QUOTA_OF_A_NAMED_MODEL,
+    "429 insufficient_quota",
+    "Error: 429 insufficient_quota",
+    "Error: 429 status code (no body)",
+    "Quota exceeded for requests per day",
+    "Quota exceeded. Please retry in 30s",
+    "Too many requests, please try again later",
+    "Too many requests are being sent, please slow down",
+    "Too many requests have been sent. Try again in 20s",
+    "Rate limit error: slow down",
+    "Usage limit has been reached",
+    LIMIT_THAT_RESETS_AT_NINE,
+]
+LIMITS_THAT_GO_ON_OUTSIDE_THE_SHORT_LIST_OF_MENTIONS = [
+    "Rate limit block resets in 28m42s",
+    "Rate limit block will be removed at 9am UTC",
+    "Rate limit error can be retried after 30s",
+    "Rate limit error has occurred. Please retry in 30s",
+    "HTTP 429 response was received from https://api.anthropic.com/v1/messages",
+    "HTTP 429 code was returned by the proxy",
+    "Rate limit exceeded: 429 error was returned by the API",
+    "Usage limit reached and daily features are disabled until 9am UTC",
+    "Rate limit retry is active. Please retry in 30s",
+    "Too many requests were made by your account",
+]
+ERROR_RESULT = "error result"
+CHANNELS_OF_A_LAST_LINE = ("stdout", "stderr", ERROR_RESULT)
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
 RESOLVER_ENTRYPOINTS = ("entrypoint/review_loop_resolver.py", "entrypoint/conflict_resolver.py")
@@ -109,6 +156,7 @@ RE_FUNCTIONS_TAKING_A_PATTERN = frozenset(
 )
 MODULES_WITH_A_LIMIT_WORDED_PATTERN = {
     "provider_limits.py": "the shared rule, the one place that recognises a provider limit message",
+    "provider_limit_mentions.py": "the part of the shared rule that tells a mention from a stated limit",
     "provider_reset_time.py": "ends a reset clause at the next limit or quota word and classifies no provider turn",
     "calibration_rows.py": "reads the limit stops that stored ledger rows recorded, older forms included",
     "quota_park.py": "reads back the cause the shared classification rendered and judges no provider output",
@@ -308,6 +356,82 @@ def test_a_turn_that_ends_on_a_stated_429_stays_a_quota_stop_in_both_resolvers(
     assert review_error.quota_stop is not None
     assert read_quota_stop(str(review_error)) == review_error.quota_stop
     assert _conflict_resolver_stop(tmp_path) is not None
+
+
+def _failed_turn_ending_on(last_line: str, channel: str) -> TurnResult:
+    if channel == ERROR_RESULT:
+        return replace(FAILED_TURN, stdout=json.dumps({"type": "result", "is_error": True, "result": last_line}))
+    return replace(FAILED_TURN, **{channel: f"checking the change\n{last_line}\n"})
+
+
+def _assert_no_quota_stop_in_either_resolver(tmp_path: Path) -> None:
+    review_error = _review_resolver_error(tmp_path)
+
+    assert review_error.quota_stop is None
+    assert review_error.quota_cause is None
+    assert read_quota_stop(str(review_error)) is None
+    assert _conflict_resolver_stop(tmp_path) is None
+
+
+@pytest.mark.parametrize("channel", CHANNELS_OF_A_LAST_LINE)
+@pytest.mark.parametrize("mentioning_line", LAST_LINES_THAT_GO_ON_AS_A_SENTENCE_ABOUT_A_LIMIT)
+def test_a_last_line_that_goes_on_as_a_sentence_about_a_limit_is_no_quota_stop_in_either_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mentioning_line: str, channel: str
+) -> None:
+    _fake_the_turn_of_both_resolvers(monkeypatch, _failed_turn_ending_on(mentioning_line, channel))
+
+    _assert_no_quota_stop_in_either_resolver(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("message", "channel"),
+    [
+        (message, channel)
+        for message in REAL_MESSAGES_THAT_STATE_A_LIMIT
+        for channel in CHANNELS_OF_A_LAST_LINE
+        if (message, channel) != (QUOTA_OF_A_NAMED_MODEL, "stdout")
+    ],
+)
+def test_a_real_message_that_states_a_limit_is_a_quota_stop_in_both_resolvers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, message: str, channel: str
+) -> None:
+    _fake_the_turn_of_both_resolvers(monkeypatch, _failed_turn_ending_on(message, channel))
+
+    review_error = _review_resolver_error(tmp_path)
+    conflict_stop = _conflict_resolver_stop(tmp_path)
+
+    assert review_error.quota_stop is not None
+    assert read_quota_stop(str(review_error)) == review_error.quota_stop
+    assert conflict_stop is not None
+    if message == LIMIT_THAT_RESETS_AT_NINE:
+        nine_utc = (UTC, "%H:%M", "09:00")
+        _assert_resets_at_the_named_wall_clock(review_error.quota_stop.reset_at, nine_utc)
+        _assert_resets_at_the_named_wall_clock(conflict_stop.reset_at, nine_utc)
+
+
+@pytest.mark.parametrize("line", LIMITS_THAT_GO_ON_OUTSIDE_THE_SHORT_LIST_OF_MENTIONS)
+def test_a_limit_that_goes_on_outside_the_short_list_is_a_quota_stop_in_both_resolvers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    _fake_the_turn_of_both_resolvers(monkeypatch, _failed_turn_ending_on(line, "stderr"))
+
+    assert _review_resolver_error(tmp_path).quota_stop is not None
+    assert _conflict_resolver_stop(tmp_path) is not None
+
+
+@pytest.mark.parametrize(
+    ("line", "channel"),
+    [
+        (QUOTA_OF_A_NAMED_MODEL, "stdout"),
+        *(("Resets 9am UTC", channel) for channel in CHANNELS_OF_A_LAST_LINE),
+    ],
+)
+def test_a_model_name_in_the_reply_and_a_reset_without_a_limit_are_no_quota_stop_in_either_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, channel: str
+) -> None:
+    _fake_the_turn_of_both_resolvers(monkeypatch, _failed_turn_ending_on(line, channel))
+
+    _assert_no_quota_stop_in_either_resolver(tmp_path)
 
 
 @pytest.mark.parametrize(("message", "_account_wide", "_named_reset"), SIX_MESSAGES_IN_A_RESOLVER)

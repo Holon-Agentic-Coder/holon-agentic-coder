@@ -378,6 +378,19 @@ def test_a_reviewer_turn_stopped_by_a_limit_message_is_a_quota_failure_with_its_
     assert describe(failure) == RENDERED_CAUSES[message]
 
 
+@pytest.mark.parametrize(
+    ("last_error_line", "cause"),
+    [
+        ("Error: 429 insufficient_quota", FailureCause.QUOTA),
+        ("Quota exceeded branch is untested", FailureCause.OTHER),
+    ],
+)
+def test_a_reviewer_turn_is_a_quota_failure_only_when_its_last_error_line_states_the_limit(
+    last_error_line: str, cause: FailureCause
+) -> None:
+    assert classify_failure(_claude_turn_stopped_by(last_error_line), NOW).cause is cause
+
+
 @pytest.mark.parametrize("ordinary_line", ORDINARY_OUTPUT)
 def test_a_failed_turn_whose_reply_only_mentions_a_limit_has_no_quota_cause(ordinary_line: str) -> None:
     turn = TurnResult(1, stdout=f"running the checks\n{ordinary_line}\n", stderr=UNRELATED_ERROR)

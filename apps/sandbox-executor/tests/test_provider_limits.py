@@ -1,10 +1,13 @@
 import ast
+import gc
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from sandbox_executor import model_tiers, provider_limits, provider_reset_time
+from sandbox_executor import model_tiers, provider_limit_mentions, provider_limits, provider_reset_time
 from sandbox_executor.calibration_rows import is_infrastructure_failure
 from sandbox_executor.provider_limits import (
     CLAUDE_MODEL_FAMILIES,
@@ -15,6 +18,7 @@ from sandbox_executor.provider_limits import (
     limit_scope_in_text,
     limit_scope_of_probe,
     limit_stop_of_turn,
+    limit_text_of_probe,
     named_limit,
     parse_reset_time,
 )
@@ -339,9 +343,11 @@ def test_the_classifier_imports_only_the_standard_library():
                 "re",
                 "dataclasses",
                 "datetime",
+                "sandbox_executor.provider_limit_mentions",
                 "sandbox_executor.provider_reset_time",
             },
         ),
+        (provider_limit_mentions, {"__future__", "re"}),
         (provider_reset_time, {"__future__", "re", "dataclasses", "datetime", "zoneinfo"}),
     ):
         tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
@@ -352,3 +358,132 @@ def test_the_classifier_imports_only_the_standard_library():
             for alias in node.names
         }
         assert imported == allowed
+
+
+REPEATED_FORMS = [
+    *(("", form, "") for form in ("a", "9", "{", "{a}", '{"a":', "{'a':")),
+    pytest.param(("{", "'''{'a''' ", "}"), id="braces-in-triple-quoted-strings"),
+    pytest.param(("{", "'''{'a'", ""), id="braces-in-strings-that-never-close"),
+    pytest.param(("{", "'''{'a':1,''' ", "}"), id="opened-dicts-in-triple-quoted-strings"),
+    pytest.param(("x error in", " ", "]:"), id="blanks-in-an-error-label"),
+    pytest.param(("", '{\\"a\\":1}', ""), id="escaped-json"),
+]
+ANSWERS_ABOUT_ONE_LINE = [
+    pytest.param(lambda line: limit_stop_of_turn(1, line, line, NOW), id="turn"),
+    pytest.param(lambda line: limit_text_of_probe(1, line) is not None, id="probe"),
+]
+
+
+def _line_of(form: tuple[str, str, str], repeats: int) -> str:
+    opening, repeated, closing = form
+    return f"{opening}{repeated * repeats}{closing} quota exceeded"
+
+
+def _best_cpu_seconds_of_three(answer: Callable[[str], object], line: str) -> float:
+    seconds = []
+    # why: a full garbage collection also walks the objects of all tests before, and only the long line sets one off.
+    gc.disable()
+    try:
+        for _ in range(3):
+            started = time.process_time()
+            answer(line)
+            seconds.append(time.process_time() - started)
+    finally:
+        gc.enable()
+    return min(seconds)
+
+
+@pytest.mark.parametrize("answer", ANSWERS_ABOUT_ONE_LINE)
+@pytest.mark.parametrize("form", REPEATED_FORMS)
+def test_the_run_time_grows_linearly_with_the_length_of_one_line_and_the_answer_stays_the_same(form, answer):
+    quarter, whole = (_line_of(form, length // len(form[1])) for length in (250_000, 1_000_000))
+
+    assert _best_cpu_seconds_of_three(answer, whole) <= 8 * _best_cpu_seconds_of_three(answer, quarter)
+    assert answer(whole) == answer(quarter) == answer(_line_of(form, 100))
+
+
+@pytest.mark.parametrize("repeats", [1, 30, 40, 1_000])
+@pytest.mark.parametrize(
+    "hidden_braces",
+    [
+        pytest.param(("{", "'''{'a''' ", "}"), id="closed"),
+        pytest.param(("{", "'''{'a'", ""), id="never-closed"),
+        pytest.param(("", "'''{'a''' ", "'"), id="behind-an-open-quote"),
+        pytest.param(("API Error: {", "'''{'a''' ", "don't"), id="behind-an-apostrophe"),
+    ],
+)
+def test_a_payload_behind_braces_hidden_in_strings_is_read_however_many_they_are(hidden_braces, repeats):
+    opening, repeated, closing = hidden_braces
+    line = f'{opening}{repeated * repeats}{closing} {{"error": "usage limit reached"}}'
+
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param('{"a":' * 100_000 + "1" + "}" * 100_000, id="closed-objects"),
+        pytest.param('{"a":' * 100_000, id="unclosed-objects"),
+        pytest.param('{"a":' + "[" * 100_000 + "]" * 100_000 + "}", id="lists"),
+        pytest.param('{"error":' * 2_000 + "1" + "}" * 2_000, id="error-fields"),
+        pytest.param("{'a':" * 5_000 + "1" + "}" * 5_000, id="python-dicts"),
+        pytest.param("{{}}", id="unhashable-set-member"),
+        pytest.param('{"a":' + "9" * 5_000 + "}", id="number-past-the-digit-limit"),
+    ],
+)
+def test_a_payload_that_is_nested_too_deeply_or_cannot_be_decoded_hides_no_limit_beside_it(payload):
+    line = f"{payload} quota exceeded"
+
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+    assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED
+
+
+def test_the_part_of_a_python_payload_that_can_be_decoded_is_read_however_deep_the_whole_is():
+    line = "{'error': " * 250 + "'usage limit reached'" + "}" * 250
+
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        *(f"Quota exceeded {noun} is new" for noun in ("branch", "branches", "path", "paths", "case", "cases")),
+        *(f"Quota exceeded branch {verb} new" for verb in ("are", "was", "were", "has", "have", "had")),
+        *(f"Rate limit {noun} were lost" for noun in ("error", "errors", "response", "responses")),
+        *(
+            f"Rate limit errors are {participle}"
+            for participle in [
+                "swallowed",
+                "untested",
+                "ignored",
+                "dropped",
+                "masked",
+                "lost",
+                "hidden",
+                "unhandled",
+                "logged",
+                "skipped",
+            ]
+        ),
+        *(f"Too many requests are {participle} by a poller" for participle in ("sent", "made")),
+        *(
+            f"{opening} {ending}"
+            for opening in ("429 Too Many Requests", "HTTP 429 Too Many Requests", "Error: 429: too many requests")
+            for ending in ("branch is untested", "errors are swallowed in client.py", "are sent by the poller")
+        ),
+    ],
+)
+def test_a_limit_followed_by_the_words_of_the_short_list_is_only_a_mention(line):
+    assert limit_stop_of_turn(1, line, "", NOW) is None
+    assert limit_stop_of_turn(1, "", line, NOW) is None
+    assert limit_scope_of_probe(1, line) is None
+
+
+@pytest.mark.parametrize("sender", ["account", "organization", "project", "user", "workspace"])
+def test_requests_sent_by_the_holder_of_the_limit_state_a_limit(sender):
+    for opening in ("Too many requests", "429 Too Many Requests", "HTTP 429 Too Many Requests"):
+        line = f"{opening} were sent by the {sender}"
+
+        assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+        assert limit_stop_of_turn(1, "", line, NOW) == LimitVerdict(LimitScope.UNNAMED)
+        assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED

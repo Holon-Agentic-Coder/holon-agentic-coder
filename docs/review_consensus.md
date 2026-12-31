@@ -235,8 +235,8 @@ nothing is approved, and the check stays red. What counts as touching the job is
 - Findings of the reviewers in the same round are handled first, as before.
 - Beside a real failure, or beside a timing gate on a job the branch touches, the untouched job is left out of the
   finding, so the resolver sees only the other failures.
-- When reviewers have findings in the same round as a real failure, the untouched job is not judged, so the CI finding
-  still names every failed check.
+- This also holds when reviewers have findings in the same round: the resolver gets their findings and the real failure,
+  but not the untouched job.
 - The reason of the stop is recorded with the decision in `context.review_state["ci_routing"]`, in the
   `ci-failure-routing` ledger row and in the error of the stage.
 - In Stage 5 the calibration is refused with the same reason. The checkpoint keeps it in the result of the stage and not

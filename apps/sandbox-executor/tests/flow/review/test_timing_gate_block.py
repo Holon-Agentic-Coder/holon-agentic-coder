@@ -59,7 +59,7 @@ from tests.ci_timing_fixtures import (
 )
 from tests.flow.github.fake_github import ci_check_row
 from tests.flow.helpers import _git
-from tests.review_fakes import FakeEnsemble
+from tests.review_fakes import FakeEnsemble, clean_reviewer, objecting_reviewer
 from tests.review_loop_stubs import _LoopStubs
 
 RUN_ID = "77"
@@ -524,6 +524,7 @@ class _Review:
     checks: list[dict[str, Any]] = field(default_factory=lambda: _failed_checks(JOB))
     baseline: BaselineSeams = field(default_factory=lambda: BaselineSeams(target_head=lambda: None))
     rerun_ok: bool = True
+    ensemble: FakeEnsemble = field(default_factory=FakeEnsemble)
     unread_after_rerun: int = 0
     result: dict[str, Any] = field(default_factory=dict)
     handed_over: list[list[Any]] = field(default_factory=list)
@@ -561,7 +562,7 @@ class _Review:
                 target=self.context.execution_branch,
                 max_iterations=1,
                 ensemble_size=3,
-                run_ensemble_fn=FakeEnsemble(),
+                run_ensemble_fn=self.ensemble,
                 run_resolver_fn=self._resolve,
                 clock=lambda: now[0],
                 sleep=sleep,
@@ -762,6 +763,21 @@ def test_only_the_real_failure_beside_an_untouched_gate_goes_to_the_resolver(
     assert DOCS in review.ci_summary() and JOB not in review.ci_summary()
     assert review.reruns == ([] if spent else [RUN_ID])
     assert _routings(context)[-1]["run_ids"] == ["78"]
+
+
+@pytest.mark.parametrize("spent", [False, True], ids=["rerun-open", "rerun-used-up"])
+def test_the_untouched_gate_is_left_out_beside_a_real_failure_and_reviewer_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spent: bool
+) -> None:
+    context, head = branch_changing(tmp_path, OWN)
+    github = TimedRunOnGitHub(jobs={n: [red_job(job_id=n), DOCS_JOB] for n in (1, 2)})
+    if spent:
+        context.review_state["ci_routing"] = {"reruns": {head: {RUN_ID: 1}}}
+    objecting = FakeEnsemble([objecting_reviewer(1), *(clean_reviewer(n, "a", "m") for n in (2, 3))])
+    review = _Review(context, head, github, _failed_checks(JOB, DOCS), ensemble=objecting).run(monkeypatch)
+    assert DOCS in review.ci_summary() and JOB not in review.ci_summary()
+    assert any("problem in the handler" in finding.summary for finding in review.handed_over[0])
+    assert review.reruns == [] and review.decisions() == []
 
 
 def test_an_unreadable_earlier_run_beside_a_real_failure_keeps_the_gate_in_the_finding(

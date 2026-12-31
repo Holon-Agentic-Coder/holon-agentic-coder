@@ -261,6 +261,18 @@ def test_an_untouched_timing_gate_stops_the_review_without_a_resolver_or_an_appr
     assert slow.ci.conclusions()[RUN_ID] == (JOB, "failure")
 
 
+def test_reviewer_findings_and_a_real_failure_reach_the_resolver_without_the_untouched_gate(slow: SlowJobFlow) -> None:
+    slow.ci.run_again(1380)
+    slow.ci.docs_are_red = slow.agents.objecting = True
+
+    assert slow.review() == "failed"
+
+    handed = slow.agents.handed[0]
+    assert any("problem in the handler" in summary for summary in handed)
+    assert any(DOCS in summary for summary in handed) and not any(JOB in summary for summary in handed)
+    assert slow.ci.reruns() == [] and ONLY_THE_GATE not in slow.errors["review"]
+
+
 def test_a_touched_timing_gate_reaches_the_resolver_after_the_same_two_runs(slow: SlowJobFlow) -> None:
     slow.touch(TOUCHING_PATHS["imported-module"])
     slow.ci.run_again(1380)

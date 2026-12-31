@@ -179,12 +179,15 @@ def _without_cancelled_finding(
 
 
 def _without_inherited_finding(
-    context: FlowContext, ci: CiInspection, head: str, runs: Sequence[FailedRun], seams: BaselineSeams
+    context: FlowContext, ci: CiInspection, head: str, classes: Sequence[_ClassifiedRun], seams: BaselineSeams
 ) -> CiInspection:
+    runs = [run for run, _cls in classes]
     if _only_cancelled_failures(ci.ci_status):
         return _without_cancelled_finding(context, ci, head, runs)
     verdict = inherited_failure(context, head, runs, seams)
     if verdict is None:
+        if left_out := _judge_timing_gates(context, head, classes, seams.proxy_env, "review").left_out:
+            _note_noise_rerun(context, head, left_out)
         return ci
     # why: the reviewer findings still need the resolver, so no block is recorded; only the CI finding is dropped
     context.log(
@@ -341,5 +344,5 @@ def rerun_noise_once(
             context, ci, head, classes, rerun=lambda: _rerun_noise_beside_defects(context, inputs, head, classes)
         )
         retire_baseline_block(context)
-        return dropped if dropped is not ci else _without_inherited_finding(context, ci, head, runs, baseline)
+        return dropped if dropped is not ci else _without_inherited_finding(context, ci, head, classes, baseline)
     return _route_approved(context, inputs, _await_cancelled_runs_end(context, inputs, ci, head), head, baseline)

@@ -32,7 +32,14 @@ from sandbox_executor.ledger import read_merged_rows
 
 from tests.flow.github.fake_github import ci_check_row
 from tests.flow.helpers import _git
-from tests.flow.review.test_timing_gate_block import JOB, OWN, RUN_ID, TimedRunOnGitHub, branch_changing
+from tests.flow.review.test_timing_gate_block import (
+    JOB,
+    OWN,
+    RUN_ID,
+    TOUCHING_PATHS,
+    TimedRunOnGitHub,
+    branch_changing,
+)
 
 HEAD = "a" * 40
 LINK = "https://github.com/o/r/actions/runs/11/job/5"
@@ -820,9 +827,11 @@ def test_a_timing_only_failure_without_an_objection_is_still_rerun_once(tmp_path
     assert not any("failed only by the timing gate" in line for line in ctx.logs)
 
 
-def _untouched_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spent: bool) -> tuple[FlowContext, str]:
+def _gate_beside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spent: bool, *changed: str
+) -> tuple[FlowContext, str]:
     monkeypatch.setattr(timing_gate_block, "_gh_reader", lambda *_args: TimedRunOnGitHub())
-    ctx, head = branch_changing(tmp_path, OWN)
+    ctx, head = branch_changing(tmp_path, *changed)
     if spent:
         note_rerun(ctx, head, [RUN_ID])
     return ctx, head
@@ -836,7 +845,7 @@ def _untouched_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spent: bool
 def test_an_untouched_timing_gate_is_left_out_beside_a_real_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect_run: str, spent: bool, sent: list[str]
 ) -> None:
-    (ctx, head), ci = _untouched_gate(tmp_path, monkeypatch, spent), _Ci(RED)
+    (ctx, head), ci = _gate_beside(tmp_path, monkeypatch, spent, OWN), _Ci(RED)
     red = summarise_ci_checks([_failed("test", defect_run), _failed(JOB, RUN_ID)])
     inputs = _inputs(ci, {"test": STEPS["test"], JOB: STEPS["timing"]}, probe_ci=lambda: dict(red))
     after = rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), head, baseline=NEVER_READ)
@@ -847,10 +856,26 @@ def test_an_untouched_timing_gate_is_left_out_beside_a_real_failure(
 
 
 @pytest.mark.parametrize("spent", [False, True], ids=["before-the-rerun", "after-the-rerun"])
+@pytest.mark.parametrize("touched", [False, True], ids=["untouched", "touched"])
+def test_beside_reviewer_findings_and_a_real_failure_only_a_touched_timing_gate_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spent: bool, touched: bool
+) -> None:
+    paths = [OWN, TOUCHING_PATHS["named-test"]] if touched else [OWN]
+    (ctx, head), ci = _gate_beside(tmp_path, monkeypatch, spent, *paths), _Ci(RED)
+    red = summarise_ci_checks([_failed("test", "11"), _failed(JOB, RUN_ID)])
+    steps = {"test": STEPS["test"], JOB: STEPS["timing"]}
+    inputs = _inputs(ci, steps, probe_ci=lambda: dict(red), reviewer_objected=True)
+    first = inspect_ci(inputs, ctx)
+    assert first.ci_finding and rerun_noise_once(ctx, inputs, first, head, baseline=NEVER_READ) is first
+    assert defect_check_names(ctx, head, ["test", JOB]) == (["test", JOB] if touched else ["test"])
+    assert ci.reruns == [] and _routing_rows(tmp_path) == []
+
+
+@pytest.mark.parametrize("spent", [False, True], ids=["before-the-rerun", "after-the-rerun"])
 def test_an_untouched_timing_gate_beside_reviewer_findings_never_stops_the_review(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spent: bool
 ) -> None:
-    (ctx, head), ci = _untouched_gate(tmp_path, monkeypatch, spent), _Ci(RED)
+    (ctx, head), ci = _gate_beside(tmp_path, monkeypatch, spent, OWN), _Ci(RED)
     red = summarise_ci_checks([_failed(JOB, RUN_ID)])
     inputs = _inputs(ci, probe_ci=lambda: dict(red), reviewer_objected=True)
     first = inspect_ci(inputs, ctx)

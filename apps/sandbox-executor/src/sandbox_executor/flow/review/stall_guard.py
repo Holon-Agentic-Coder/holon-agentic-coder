@@ -153,7 +153,7 @@ def _resume_diff_paths(context: FlowContext, repo_dir: str, state: _ReviewLoopSt
     if recorded is not None:
         return recorded
     head_sha = state.reviewed_head_sha or ""
-    base_ref = state.effective_base_branch or context.target_branch
+    base_ref = getattr(state, "effective_base_branch", "") or context.target_branch
     if not head_sha or not base_ref or not os.path.isdir(repo_dir):
         return 0
     try:

@@ -134,11 +134,14 @@ def test_scoped_rereview_of_two_paths_gets_default_budget(tmp_path: Path) -> Non
     repo = tmp_path / "repo"
     head_sha = _make_git_repo_with_paths(repo, 26)
     full_diff, _ = build_scoped_diff(str(repo), "main", head_sha)
-    scoped_diff, scoped = build_scoped_diff(str(repo), "main", head_sha, review_paths=["src/mod_000.py", "src/mod_001.py"])
+    scoped_diff, scoped = build_scoped_diff(
+        str(repo), "main", head_sha, review_paths=["src/mod_000.py", "src/mod_001.py"]
+    )
     assert scoped == ["src/mod_000.py", "src/mod_001.py"]
     assert count_diff_paths(full_diff) == 26
     assert count_diff_paths(scoped_diff) == 2
-    assert load_budgets({"HOLON_MODEL": FABLE_MODEL}, diff_paths=count_diff_paths(scoped_diff)).turn.stall_seconds == 600.0
+    scoped_stall = load_budgets({"HOLON_MODEL": FABLE_MODEL}, diff_paths=count_diff_paths(scoped_diff))
+    assert scoped_stall.turn.stall_seconds == 600.0
 
 
 def test_explicit_and_invalid_stall_env_values(caplog: pytest.LogCaptureFixture) -> None:
@@ -203,7 +206,7 @@ def test_run_ensemble_passes_diff_scaled_budget_and_preserves_caller_budgets(
 
 
 @pytest.mark.parametrize(
-    ("env_value", "expected_stall", "expected_source"),
+    "case",
     [
         (None, "920s", f"default (not set by {ENV_TURN_STALL})"),
         ("45", "45s", f"set by {ENV_TURN_STALL}"),
@@ -214,10 +217,9 @@ def test_pass_log_appears_once_in_container_without_log_handlers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    env_value: str | None,
-    expected_stall: str,
-    expected_source: str,
+    case: tuple[str | None, str, str],
 ) -> None:
+    env_value, expected_stall, expected_source = case
     _clear_holon_env(monkeypatch)
     if env_value is not None:
         monkeypatch.setenv(ENV_TURN_STALL, env_value)

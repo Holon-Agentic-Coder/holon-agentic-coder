@@ -85,7 +85,9 @@ def test_legacy_stall_stop_without_diff_paths_allows_first_resume_on_large_diff(
     _clear_holon_env(monkeypatch)
     large_repo = tmp_path / "large"
     large_head = _git_repo_with_n_files(large_repo, 26)
-    large_ctx = FlowContext(repo_dir=str(large_repo), execution_branch=EXEC_TARGET, token_reduce=False, model=FABLE_MODEL)
+    large_ctx = FlowContext(
+        repo_dir=str(large_repo), execution_branch=EXEC_TARGET, token_reduce=False, model=FABLE_MODEL
+    )
     large_ctx.review_state["review_stall_stop"] = {
         "head_sha": large_head,
         "stall_budget_seconds": 600.0,
@@ -96,7 +98,9 @@ def test_legacy_stall_stop_without_diff_paths_allows_first_resume_on_large_diff(
 
     small_repo = tmp_path / "small"
     small_head = _git_repo_with_n_files(small_repo, 5)
-    small_ctx = FlowContext(repo_dir=str(small_repo), execution_branch=EXEC_TARGET, token_reduce=False, model=FABLE_MODEL)
+    small_ctx = FlowContext(
+        repo_dir=str(small_repo), execution_branch=EXEC_TARGET, token_reduce=False, model=FABLE_MODEL
+    )
     small_ctx.review_state["review_stall_stop"] = {
         "head_sha": small_head,
         "stall_budget_seconds": 600.0,

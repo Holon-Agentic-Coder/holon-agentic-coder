@@ -148,9 +148,7 @@ def _refused_stall_result(state: _ReviewLoopState, message: str) -> dict[str, An
     }
 
 
-def _resume_diff_paths(
-    context: FlowContext, repo_dir: str, state: _ReviewLoopState, stop: Mapping[str, Any]
-) -> int:
+def _resume_diff_paths(context: FlowContext, repo_dir: str, state: _ReviewLoopState, stop: Mapping[str, Any]) -> int:
     recorded = _valid_diff_paths(stop.get("diff_paths"))
     if recorded is not None:
         return recorded

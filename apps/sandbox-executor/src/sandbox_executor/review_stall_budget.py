@@ -96,9 +96,7 @@ def partial_output_for_breach(outcome: AuthoringOutcome, report_path: str) -> st
     return f"{report}{_AGENT_OUTPUT_SEPARATOR}{_utf8_tail(agent_output, remaining)}"
 
 
-def attach_partial_output(
-    failed: ReviewerResult, outcome: AuthoringOutcome, report_path: str
-) -> ReviewerResult:
+def attach_partial_output(failed: ReviewerResult, outcome: AuthoringOutcome, report_path: str) -> ReviewerResult:
     if outcome.breach is None:
         return failed
     partial = partial_output_for_breach(outcome, report_path)

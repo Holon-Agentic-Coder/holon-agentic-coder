@@ -329,3 +329,67 @@ def test_refusal_redacts_credentials_from_gh_stderr() -> None:
     assert result.refusal_reason is not None
     assert token not in result.refusal_reason
     assert "\n" not in result.refusal_reason
+
+
+def test_repository_url_fallback_and_rest_parity(tmp_path: Path) -> None:
+    def rest_issue_with_url(
+        number: int,
+        repository_url: str | None,
+        *,
+        status: str = "Ready",
+        body: str = "",
+        labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        content: dict[str, Any] = {
+            "number": number,
+            "state": "open",
+            "labels": [{"name": label} for label in (labels or [])],
+            "body": body,
+        }
+        if repository_url is not None:
+            content["repository_url"] = repository_url
+        return {
+            "id": 9500 + number,
+            "content_type": "Issue",
+            "content": content,
+            "fields": [{"id": _STATUS_FIELD_ID, "name": "Status", "value": {"name": {"raw": status}}}],
+        }
+
+    rest_items = [
+        rest_issue_with_url(
+            201, f"https://api.github.com/repos/{_REPO}", body="github api", labels=["unmet-acceptance"]
+        ),
+        rest_issue_with_url(202, f"https://ghe.example.com/api/v3/repos/{_REPO}/", body="enterprise url"),
+        rest_issue_with_url(203, "https://api.github.com/repos/other-org/other-repo", body="other repo"),
+        rest_issue_with_url(204, "https://api.github.com/users/holon-org", body="invalid url"),
+        rest_issue_with_url(205, f"https://api.github.com/repos/{_REPO}", status="Todo", body="not ready"),
+        rest_issue_with_url(206, None, body="missing repo"),
+    ]
+    listing_items = [
+        _listing_item(201, body="github api", labels=["unmet-acceptance"]),
+        _listing_item(202, body="enterprise url"),
+        _listing_item(203, repo="other-org/other-repo", body="other repo"),
+        _listing_item(205, status="Todo", body="not ready"),
+    ]
+    _, gh = _make_gh(
+        subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(_FIELDS_PAYLOAD), stderr=""),
+        subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(rest_items), stderr=""),
+    )
+
+    result = read_project_board_rest(gh, _PROJECT)
+
+    assert result.refusal_reason is None
+    assert result.items is not None
+    assert [item["content"]["repository"] for item in result.items] == [
+        _REPO,
+        _REPO,
+        "other-org/other-repo",
+        None,
+        _REPO,
+        None,
+    ]
+    _, rest_cards = _feed_from_items(result.items, tmp_path)
+    _, listing_cards = _feed_from_items(listing_items, tmp_path)
+    assert rest_cards == listing_cards
+    assert [card["entry_id"] for card in rest_cards] == ["201", "202"]
+    assert rest_cards[0]["acceptance_unmet"] is True

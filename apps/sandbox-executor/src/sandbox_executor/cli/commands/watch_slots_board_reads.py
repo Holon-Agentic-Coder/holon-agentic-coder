@@ -10,16 +10,24 @@ class BoardReadSchedule:
         self._poll_seconds = poll_seconds
         self._clock = clock
         self._last_read_at = clock()
+        self._hub_was_delivering = False
 
     def note_board_read(self) -> None:
         self._last_read_at = self._clock()
 
     def should_read_after_wait(self, listener: Any, woken: bool) -> bool:
         if not (hasattr(listener, "consume_board_signals") and hasattr(listener, "hub_delivers_board_events")):
-            return woken
+            self._hub_was_delivering = False
+            if woken or self._clock() - self._last_read_at >= self._poll_seconds:
+                self.note_board_read()
+                return True
+            return False
         board_event, new_connection = listener.consume_board_signals()
-        if listener.hub_delivers_board_events():
-            if board_event or new_connection:
+        delivers = listener.hub_delivers_board_events()
+        transitioned_to_push = delivers and not self._hub_was_delivering
+        self._hub_was_delivering = delivers
+        if delivers:
+            if board_event or new_connection or transitioned_to_push:
                 self.note_board_read()
                 return True
             return False

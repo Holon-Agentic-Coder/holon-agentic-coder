@@ -5,6 +5,7 @@ import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 from sandbox_executor.flow.github.rest_client import _sanitize_error_text
 from sandbox_executor.orchestration.superseded_pr_gh import GhRunner
@@ -127,11 +128,26 @@ def _normalize_labels(content: dict[str, Any]) -> list[str]:
     return labels
 
 
+def _repository_from_url(value: object) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    parts = [part for part in parsed.path.split("/") if part]
+    for index, part in enumerate(parts):
+        if part == "repos" and index + 3 == len(parts):
+            return f"{parts[index + 1]}/{parts[index + 2]}"
+    return None
+
+
 def _normalize_repository(content: dict[str, Any]) -> str | None:
     repo = content.get("repository")
-    if isinstance(repo, dict) and isinstance(repo.get("full_name"), str):
+    if isinstance(repo, dict) and isinstance(repo.get("full_name"), str) and repo["full_name"]:
         return repo["full_name"]
-    return repo if isinstance(repo, str) else None
+    if isinstance(repo, str) and repo:
+        return repo
+    return _repository_from_url(content.get("repository_url"))
 
 
 def _normalize_item(item: object, status_field_id: str) -> dict[str, Any] | None:

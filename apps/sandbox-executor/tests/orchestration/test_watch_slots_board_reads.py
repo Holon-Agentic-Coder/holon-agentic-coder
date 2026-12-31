@@ -379,8 +379,60 @@ def test_hub_mode_transitions_between_push_and_fallback_without_closing_stream()
     clock.advance(120.0)
     hub.stream_queues[-1].put({"source": "webhook", "event_type": "push"})
     assert listener.wait(60.0, clock.advance) is True
+    assert schedule.should_read_after_wait(listener, True) is True
+
+    clock.advance(120.0)
+    hub.stream_queues[-1].put({"source": "webhook", "event_type": "push"})
+    assert listener.wait(60.0, clock.advance) is True
     assert schedule.should_read_after_wait(listener, True) is False
     hub.disconnect()
+
+
+def test_starting_to_push_transition_without_reconnect_triggers_single_catch_up_read() -> None:
+    clock = _FakeClock()
+    hub = _StandInHub({"latest_seq": 1, "webhook": {"mode": "starting", "repo": _REPO}})
+    listener = PushWakeListener(hub=hub, repo=_REPO)
+    schedule = BoardReadSchedule(60.0, clock=clock)
+
+    listener.wait(0.01, lambda _: None)
+    assert hub.stream_opened.wait(timeout=1.0)
+    clock.advance(20.0)
+    hub.stream_queues[-1].put({"source": "webhook", "event_type": "push"})
+    assert listener.wait(60.0, clock.advance) is True
+    assert schedule.should_read_after_wait(listener, True) is False
+
+    hub.health = {"latest_seq": 1, "webhook": {"mode": "push", "repo": _REPO}}
+    clock.advance(10.0)
+    hub.stream_queues[-1].put({"source": "webhook", "event_type": "push"})
+    assert listener.wait(60.0, clock.advance) is True
+    assert schedule.should_read_after_wait(listener, True) is True
+
+    clock.advance(120.0)
+    hub.stream_queues[-1].put({"source": "webhook", "event_type": "push"})
+    assert listener.wait(60.0, clock.advance) is True
+    assert schedule.should_read_after_wait(listener, True) is False
+    hub.disconnect()
+
+
+def test_wait_only_stand_in_listener_invalidates_after_poll_interval_timeout() -> None:
+    class WaitOnlyListener:
+        def __init__(self, outcomes: list[tuple[bool, float]]) -> None:
+            self._outcomes = list(outcomes)
+
+        def wait(self, seconds: float, sleep: Any) -> bool:
+            woken, elapsed = self._outcomes.pop(0)
+            if elapsed:
+                sleep(elapsed)
+            return woken
+
+    clock = _FakeClock()
+    schedule = BoardReadSchedule(60.0, clock=clock)
+    listener = WaitOnlyListener([(False, 0.0), (False, 60.0), (True, 5.0), (False, 60.0)])
+
+    assert schedule.should_read_after_wait(listener, listener.wait(60.0, clock.advance)) is False
+    assert schedule.should_read_after_wait(listener, listener.wait(60.0, clock.advance)) is True
+    assert schedule.should_read_after_wait(listener, listener.wait(60.0, clock.advance)) is True
+    assert schedule.should_read_after_wait(listener, listener.wait(60.0, clock.advance)) is True
 
 
 def test_rest_refusal_reports_redacted_once_falls_back_with_quota_and_retries_next_due_read(

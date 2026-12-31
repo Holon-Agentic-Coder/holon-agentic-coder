@@ -12,7 +12,6 @@ from sandbox_executor.redaction import (
     REDACTION_MARKER,
     _is_secret_flag,
     is_secret_env_name,
-    redact_credential_shapes,
     redact_text,
 )
 from sandbox_executor.review_command_words import program_index
@@ -48,18 +47,21 @@ _JOINED_QUOTE = re.compile(r"""\\?["'](?=[^\s;&|()<>])""")
 _JOINED_VALUE = re.compile(r"""\\?["'](?:\\?["'])*?(["'])[^'";&|\n]*\1""")
 # why: the first mask also reads a value behind a line break and behind a scheme name (`Bearer -kx`).
 SCHEME = r"""(?:(?<![^\s"'])Bearer|(?i:authorization:|:\s+)(?i:bearer))"""
+# why: it only looks ahead, because the word after a key can itself name the next value (`password:`, `Bearer -kx`).
 _LATE_VALUE = re.compile(
-    rf"""(?:({SCHEME})[ \t]+|(?i:bearer)\s+|(?<![\w-])([\w-]++)["']?[ \t]*:[ \t]*\n\s*)"""
-    r"""(?:\\?["'])*([^\s;&|()<>'"\\]+)"""
+    rf"""(?=(?:({SCHEME})[ \t]+|(?i:bearer)\s+|(?<![\w-])([\w-]++)["']?[ \t]*:[ \t]*\n\s*)"""
+    r"""(?:\\?["'])*([^\s;&|()<>'"\\]+))"""
 )
-_NAMED_PART = re.compile("=|::")
+NAMED_PART = re.compile("=|::")
 _BEFORE_SCRIPT = re.compile(r"(?:^|[\s/])(?:ba|z)?sh -[A-Za-z]*c[A-Za-z]*$")
 # why: an option can hold an assignment of its own (`--env=API_KEY=x`), but a flag in a setting starts a new argument.
 _ASSIGNED_NAME = re.compile(r"""(?:^[\w.-]+|(?<=[=,])\w[\w.-]*|(?<=[=,]["'])\w[\w.-]*)(?==)""")
 _ASSIGNMENTS = re.compile(r"[\w.-]+=\S*")
+_VALUE_REST = re.compile(r"[^\s;&|]*")
+_KEY_NAME = re.compile(r"""(?<![\w-])([\w-]++)["']?(?=\s*[:=])""")
 _SPACED_COLON = re.compile(r":(?=[ \t])")
 _COLON_MARK = re.compile(r"\0(\d{1,9})\0\Z")
-_Span = tuple[int, int]
+Span = tuple[int, int]
 # why: a comment line is skipped, because a quote in it (`# 5" wide`) pairs with nothing in the commands after it.
 _QUOTE_TOKEN = rf"""(?<!\S)#[^\n]*\n|{QUOTED}|(\\?["'])|\\."""
 _PROSE_APOSTROPHE = r"""(?<![^\s"(])[A-Za-z]+'(?!\S*')[A-Za-z]*"""
@@ -143,11 +145,16 @@ def _closing_pattern(quote: str) -> str:
 
 
 # why: a value whose own closing quote never comes still ends at the next quote of its kind, escaped or not.
-def closing_quote(words: Sequence[str], start: int, quote: str) -> tuple[int, re.Match[str] | None]:
+# why: the start only moves on from call to call, so the words that an earlier search has passed are not read again.
+def closing_quote(
+    words: Sequence[str], start: int, quote: str, passed: dict[str, int]
+) -> tuple[int, re.Match[str] | None]:
     for pattern in (_closing_pattern(quote), quote[-1]):
-        for at in range(start, len(words)):
+        for at in range(max(start, passed.get(pattern, 0)), len(words)):
+            passed[pattern] = at
             if closing := re.search(pattern, words[at]):
                 return at, closing
+        passed[pattern] = len(words)
     return len(words), None
 
 
@@ -158,25 +165,35 @@ def shell_script(words: Sequence[str]) -> str | None:
 
 # why: the script of a shell is one whole argument, so it never starts inside a quote that an earlier word left open,
 # why: and only in it can a command follow the value of an assignment.
-def is_script(words: Sequence[str], at: int) -> bool:
+def is_script(words: Sequence[str], at: int, script: str | None) -> bool:
     before = " ".join(words[max(0, at - 2) : at])
-    return _BEFORE_SCRIPT.search(before) is not None or words[at] == shell_script(words)
+    return _BEFORE_SCRIPT.search(before) is not None or words[at] == script
 
 
-def _runs_as_script(words: Sequence[str], at: int) -> bool:
-    program = program_index(words[:at])
-    # why: eval runs all of its words as one script.
-    return is_script(words, at) or (program is not None and posixpath.basename(words[program]) == "eval")
+# why: eval runs all of its words as one script.
+def eval_index(words: Sequence[str]) -> int:
+    program = program_index(words)
+    return len(words) if program is None or posixpath.basename(words[program]) != "eval" else program
 
 
 # why: the value of any other argument ends with its word, while the shared sweep stops at a space or a comma.
-def with_whole_value_masked(text: str, words: Sequence[str], at: int) -> str:
+def with_whole_value_masked(text: str) -> str:
     assignments = _ASSIGNMENTS.match(text)
     names = _ASSIGNED_NAME.finditer(assignments[0]) if assignments else ()
     end = next((name.end() + 1 for name in names if is_secret_env_name(name[0])), len(text))
-    if text[end:].strip("\"'") in ("", REDACTION_MARKER) or _runs_as_script(words, at):
-        return text
-    return f"{text[:end]}{REDACTION_MARKER}"
+    return text if text[end:].strip("\"'") in ("", REDACTION_MARKER) else f"{text[:end]}{REDACTION_MARKER}"
+
+
+# why: text joined to the closing quote is still the value; of a key name in it only the part that makes it a key is
+# why: kept, because without it the value of that key would be recorded and the rest can be the end of the first value.
+def text_after_value(rest: str) -> str:
+    joined = _VALUE_REST.match(rest)
+    end = joined.end() if joined else 0
+    keys = (match for match in _KEY_NAME.finditer(rest) if match.start() < end and is_secret_env_name(match[1]))
+    if (key := next(keys, None)) is None:
+        return rest[end:]
+    suffixes = (key[1][at:] for at in range(len(key[1]) - 1, -1, -1))
+    return f"{next(filter(is_secret_env_name, suffixes))}{rest[key.end() :]}"
 
 
 # why: a mask may neither hide nor invent a test run, a removed test guard or a word that narrows a run; the text of
@@ -188,33 +205,20 @@ def scoped_reading(command: str) -> tuple[str | None, list[bool], list[str | boo
     return judge_scoped_turn([command], ()).reason, runs, [kind for kind in kinds if kind]
 
 
-# why: the first mask can take a closing quote, an operator or a program with a value and miss the value of a later key,
-# why: so all it covers and every named value is masked again in the text itself. The quote after a key can also close
-# why: a search text (`grep "token=" f`), so only the start of a named value is masked whatever the scoped check reads.
-def text_masked_like(text: str, masked: str) -> str:
-    named, programs = values_and_programs(text)
-    whole, joined = _whole_values(text)
-    held = [*whole, *_late_values(text), *covered_spans(text, redact_credential_shapes(text))]
-    # why: a credential is masked whatever the scoped check reads; the bisection is only for what else was covered.
-    values = sorted({*named, *_pieces(text, held)} - {*programs})
-    others = sorted(_pieces(text, [*joined, *covered_spans(text, masked)]) - {*values, *programs})
-    return _with_masks(text, _maskable_spans(text, values, others, scoped_reading(_with_masks(text, values))))
-
-
-def _pieces(text: str, spans: Sequence[_Span]) -> set[_Span]:
+def pieces(text: str, spans: Sequence[Span]) -> set[Span]:
     return {match.span() for start, end in spans for match in _MASKABLE.finditer(text, start, end)}
 
 
 # why: a program may follow there too (`echo password:` and then a new line), but no program looks like an argument.
-def _late_values(text: str) -> list[_Span]:
+def late_values(text: str) -> list[Span]:
     found = (match for match in _LATE_VALUE.finditer(text) if not match[2] or is_secret_env_name(match[2]))
     words = ((match, match[3]) for match in found if match[1] or match[3] not in SELECTION_FLAGS)
     return [match.span(3) for match, word in words if match[1] or word.startswith("-") or narrows_tests([word])]
 
 
-def values_and_programs(text: str) -> tuple[list[_Span], list[_Span]]:
-    colons = _colons_before_programs(text)
-    found: tuple[list[_Span], list[_Span]] = ([], [])
+def values_and_programs(text: str, readings: int) -> tuple[list[Span], list[Span]]:
+    colons = _colons_before_programs(text, readings)
+    found: tuple[list[Span], list[Span]] = ([], [])
     for at in _value_places(text):
         if match := _VALUE_START.match(text, at):
             found[bool(colons) and len(text[:at].rstrip(" \t")) in colons].append(match.span(1))
@@ -222,15 +226,18 @@ def values_and_programs(text: str) -> tuple[list[_Span], list[_Span]]:
 
 
 # why: a setting can end in a colon key (`PYTHONPATH=/src/auth: uv run ...`), and the program after it is no value. The
-# why: colons are marked in the text, so the scoped check itself says which of them stand before a program it reads.
-def _colons_before_programs(text: str) -> set[int]:
+# why: colons are marked in the text, so the scoped check itself says which of them stand before a program it reads. The
+# why: word behind a colon that is not checked any more is masked as a value, as the first mask does it.
+def _colons_before_programs(text: str, readings: int) -> set[int]:
     marked = _SPACED_COLON.sub(lambda colon: f":\0{colon.end()}\0", text)
     found: set[int] = set()
+    unread = readings * len(text)
     for words in acting_segments(marked) if marked != text else ():
         program = program_index(words)
         for at, word in enumerate(words[: len(words) - 1 if program is None else program]):
-            if (mark := _COLON_MARK.search(word)) and _is_read(words, at + 1):
-                found.add(int(mark[1]))
+            if unread > 0 and (mark := _COLON_MARK.search(word)):
+                unread -= sum(map(len, words))
+                found.update([int(mark[1])] if _is_read(words, at + 1) else ())
     return found
 
 
@@ -255,7 +262,7 @@ def _names_value(key: re.Match[str]) -> bool:
 
 # why: the quote that encloses a key also ends its value. Text joined to that quote is masked too: it is still the value
 # why: (`"API_KEY="'x y'`), or an unclosed quote further up makes its own first quote look like an enclosing one.
-def _whole_values(text: str) -> tuple[list[_Span], list[_Span]]:
+def whole_values(text: str) -> tuple[list[Span], list[Span]]:
     limits, places = _value_limits(text), _value_places(text)
     ends = [(at, closing.end()) for at in places if at >= limits[at] and (closing := _JOINED_QUOTE.match(text, at))]
     whole = [_WHOLE_VALUE.match(text, at, limits[at]) for at in places if at < limits[at]]
@@ -282,7 +289,7 @@ def _value_limits(text: str) -> list[int]:
 
 # why: the first mask also changes white space, so both texts are compared without it; from a part that is not found
 # why: again on, the whole rest counts as covered.
-def covered_spans(text: str, masked: str) -> list[_Span]:
+def covered_spans(text: str, masked: str) -> list[Span]:
     places = [at for at, char in enumerate(text) if not char.isspace()]
     packed = "".join(text.split())
     *readable, last = ("".join(part.split()) for part in masked.split(REDACTION_MARKER))
@@ -295,25 +302,13 @@ def covered_spans(text: str, masked: str) -> list[_Span]:
     return [(places[start], places[stop - 1] + 1) for start, stop in spans if start < stop]
 
 
-def _with_masks(text: str, spans: Sequence[_Span]) -> str:
+def with_masks(text: str, spans: Sequence[Span]) -> str:
     kept, end = "", -1
     for start, stop in sorted(spans):
         if start > end:
             kept += text[max(end, 0) : start] + REDACTION_MARKER
         end = max(end, stop)
     return kept + text[max(end, 0) :]
-
-
-def _maskable_spans(text: str, masked: list[_Span], pieces: list[_Span], reading: tuple[Any, ...]) -> list[_Span]:
-    if scoped_reading(_with_masks(text, [*masked, *pieces])) == reading:
-        return [*masked, *pieces]
-    if len(pieces) == 1:
-        # why: an assignment before the program (`API_KEY=x uv run ...`) or a test id can still have its end masked.
-        end = pieces[0][1]
-        named = _NAMED_PART.search(text, *pieces[0])
-        return _maskable_spans(text, masked, [(named.end(), end)], reading) if named and named.end() < end else masked
-    middle = len(pieces) // 2
-    return _maskable_spans(text, _maskable_spans(text, masked, pieces[:middle], reading), pieces[middle:], reading)
 
 
 def call_commands(call: Mapping[str, Any]) -> list[str]:

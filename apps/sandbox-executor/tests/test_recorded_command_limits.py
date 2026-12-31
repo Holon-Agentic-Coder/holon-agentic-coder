@@ -59,6 +59,51 @@ def test_a_long_command_is_recorded_without_a_long_wait(name: str, form: str) ->
     assert scoped_refusal(event) is None
 
 
+SEARCH_RUN_AND_PROSE = "grep -rn 'API_KEY=' src | uv run pytest tests/test_app.py -k 'token: x'; echo done\n"
+JUST_BELOW_THE_LIMIT = SEARCH_RUN_AND_PROSE * (MAX_TWICE_MASKED_LENGTH // len(SEARCH_RUN_AND_PROSE))
+
+
+@pytest.mark.parametrize("form", COMMAND_FORMS)
+def test_a_text_full_of_masks_that_change_its_reading_is_recorded_without_a_long_wait(form: str) -> None:
+    event = codex_event(command=COMMAND_FORMS[form](JUST_BELOW_THE_LIMIT))
+    started = time.perf_counter()
+    (call,) = recorded_calls(event)
+    assert time.perf_counter() - started < RECORDING_SECONDS
+    assert "token: x" not in call["command"] and call["command"].count("echo done") >= 1
+    assert scoped_refusal(event) is None
+
+
+def test_the_first_mask_is_kept_only_when_the_second_one_would_take_too_long() -> None:
+    second = "grep -rn 'API_KEY=' ******* | uv run pytest tests/test_app.py -k 'token: *******'; echo done\n"
+    first = "grep -rn 'API_KEY='*******'token: *******'; echo done\n"
+    assert _recorded(SEARCH_RUN_AND_PROSE) == second
+    assert _recorded(JUST_BELOW_THE_LIMIT) == first * JUST_BELOW_THE_LIMIT.count("\n")
+
+
+QUOTED_WORDS = {
+    "repeated": ["don't", '"a', "b'"] * 14_500,
+    "distinct": [f"docs/unit/module_{number}'s" for number in range(4_300)],
+    "claimed": ["apps/bearer", "ls"] * 3_800,
+    "assigned": ["API_KEY=a b"] * 9_300,
+}
+
+
+@pytest.mark.parametrize("name", QUOTED_WORDS)
+def test_a_long_list_of_quotes_or_keys_is_recorded_without_a_long_wait(name: str) -> None:
+    words = QUOTED_WORDS[name]
+    started = time.perf_counter()
+    recorded = _recorded(words)
+    assert time.perf_counter() - started < RECORDING_SECONDS
+    assert len(shlex.split(recorded)) == len(words)
+
+
+@pytest.mark.parametrize("length", [100, MAX_TWICE_MASKED_LENGTH + 1])
+def test_a_value_whose_quote_closes_in_a_later_word_is_masked_in_a_list_of_any_length(length: int) -> None:
+    value = random_text("quoted value over two words")
+    words = ["curl", "API_KEY='x", f"{value}'", "it's", "https://x", "a" * length]
+    assert _recorded(words) == shlex.join(["curl", f"API_KEY='{REDACTION_MARKER}'", REDACTION_MARKER, *words[3:]])
+
+
 @pytest.mark.parametrize(("excess", "masked_twice"), [(0, True), (1, False)])
 def test_a_text_above_the_limit_is_masked_once(excess: int, masked_twice: bool) -> None:
     start = "GH_TOKEN= uv run pytest tests/test_app.py; echo "
@@ -141,6 +186,11 @@ CREDENTIAL_ARGUMENTS = [
     "tests/ghp_{value}/test_app.py",
     "tests/test_ghp_{value}.py",
     "password:\n-k{value}",
+    "password:\nBearer -k{value}",
+    "password:\nbearer -k{value}",
+    "password:\nBearer tests/test_{value}.py",
+    "password:\napi_key:\n-k{value}",
+    "password:\napi_key:\ntests/test_{value}.py",
     "password: -k{value}",
 ]
 

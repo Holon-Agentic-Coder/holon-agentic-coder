@@ -183,33 +183,39 @@ def test_card_without_card_project_exits_with_one_line(tmp_path: Path) -> None:
 def test_card_seams_with_card_filters_the_feed_and_reports_to_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    payload = {
-        "items": [
+    fields_payload = json.dumps([{"id": 77, "name": "Status"}])
+    items_payload = json.dumps(
+        [
             {
-                "id": "item-10",
-                "status": "Ready",
-                "labels": [],
-                "content": {"type": "Issue", "number": 10, "repository": "owner/repo", "body": ""},
+                "id": 10,
+                "content_type": "Issue",
+                "content": {"number": 10, "state": "open", "repository": {"full_name": "owner/repo"}, "body": "", "labels": []},
+                "fields": [{"id": 77, "name": "Status", "value": {"name": {"raw": "Ready"}}}],
             },
             {
-                "id": "item-12",
-                "status": "Ready",
-                "labels": [],
-                "content": {"type": "Issue", "number": 12, "repository": "owner/repo", "body": ""},
+                "id": 12,
+                "content_type": "Issue",
+                "content": {"number": 12, "state": "open", "repository": {"full_name": "owner/repo"}, "body": "", "labels": []},
+                "fields": [{"id": 77, "name": "Status", "value": {"name": {"raw": "Ready"}}}],
             },
             {
-                "id": "item-15",
-                "status": "Todo",
-                "labels": [],
-                "content": {"type": "Issue", "number": 15, "repository": "owner/repo", "body": ""},
+                "id": 15,
+                "content_type": "Issue",
+                "content": {"number": 15, "state": "open", "repository": {"full_name": "owner/repo"}, "body": "", "labels": []},
+                "fields": [{"id": 77, "name": "Status", "value": {"name": {"raw": "Todo"}}}],
             },
         ]
-    }
-    listing = json.dumps(payload)
+    )
 
     def gh(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
-        stdout = "5000\n" if list(args[:2]) == ["api", "rate_limit"] else listing
-        return subprocess.CompletedProcess(list(args), 0, stdout=stdout, stderr="")
+        recorded = list(args)
+        if recorded == ["api", "/orgs/owner/projectsV2/2/fields"]:
+            stdout = fields_payload
+        elif recorded[:2] == ["api", "--paginate"]:
+            stdout = items_payload
+        else:
+            stdout = "5000\n"
+        return subprocess.CompletedProcess(recorded, 0, stdout=stdout, stderr="")
 
     monkeypatch.setattr(watch_slots_cards, "worktree_runner", lambda tool, worktree: gh)
     args = _parse(tmp_path, *_CARD_OPTIONS, "--card", "12", "--card", "15", staged=True)

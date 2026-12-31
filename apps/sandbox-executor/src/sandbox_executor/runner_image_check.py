@@ -32,10 +32,6 @@ logger = logging.getLogger(__name__)
 IMAGE_CONTEXT_DIGEST_LABEL = "org.holon.build-context-digest"
 
 
-def is_installed_package(package_dir: Path = PACKAGE_DIR) -> bool:
-    return (package_dir / PACKAGED_INPUTS_DIRNAME).is_dir()
-
-
 def runner_for_image(image: str) -> str:
     for runner_id, spec in RUNNER_SPECS.items():
         if spec.image == image:
@@ -73,8 +69,7 @@ class InstalledImageCheck:
     def describe(self) -> str:
         if not self.stale:
             return (
-                f"image {self.image} matches installed package "
-                f"({IMAGE_CONTEXT_DIGEST_LABEL}={self.installed_digest})"
+                f"image {self.image} matches installed package ({IMAGE_CONTEXT_DIGEST_LABEL}={self.installed_digest})"
             )
         image_value = self.image_digest or "none"
         if self.installed_digest is None:
@@ -154,7 +149,7 @@ def _check_installed_image(image: str, runner: CommandRunner, package_dir: Path)
 def check_runner_image(
     image: str, run: CommandRunner | None = None, package_dir: Path = PACKAGE_DIR
 ) -> RunnerImageCheck | None:
-    if not is_installed_package(package_dir):
+    if not (package_dir / PACKAGED_INPUTS_DIRNAME).is_dir():
         if package_dir == PACKAGE_DIR and run is None:
             return preflight_image_commit.check_image_source_commit(image)
         if package_dir == PACKAGE_DIR:

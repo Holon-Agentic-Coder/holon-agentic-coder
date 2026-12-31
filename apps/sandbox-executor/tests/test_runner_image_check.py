@@ -24,7 +24,6 @@ from sandbox_executor.runner_image_check import (
     InstalledImageCheck,
     check_runner_image,
     installed_stale_message,
-    is_installed_package,
     stale_image_hint,
 )
 
@@ -78,8 +77,9 @@ def test_installed_mismatched_digest_is_stale_and_names_both_digests_and_setup(
     tmp_path: Path, system_temp: Path
 ) -> None:
     package_dir, context = _write_installed_package(tmp_path)
-    assert is_installed_package(package_dir)
-    check = check_runner_image(IMAGE, run=_inspect_runner({IMAGE_CONTEXT_DIGEST_LABEL: OTHER_DIGEST}), package_dir=package_dir)
+    check = check_runner_image(
+        IMAGE, run=_inspect_runner({IMAGE_CONTEXT_DIGEST_LABEL: OTHER_DIGEST}), package_dir=package_dir
+    )
     assert isinstance(check, InstalledImageCheck)
     assert check.stale
     text = f"{check.describe()}\n{stale_image_hint(check)}\n{installed_stale_message(check)}"
@@ -157,7 +157,6 @@ def test_shared_rule_missing_full_commit_is_stale_for_both_check_and_setup(
 def test_checkout_uses_only_commit_check_not_digest_label(tmp_path: Path, hermetic_git_config: str) -> None:
     package_dir = write_fake_package(tmp_path / "checkout")
     shutil.rmtree(package_dir / PACKAGED_INPUTS_DIRNAME)
-    assert not is_installed_package(package_dir)
     app_dir = package_dir.parents[1]
     checked_git(app_dir, "init", "-q")
     checked_git(app_dir, "add", "-A")
@@ -270,7 +269,7 @@ def test_unreadable_packaged_inputs_report_stale_with_reason_and_clean_temp_dir(
 def test_preflight_probe_blocks_stale_installed_image_before_container_and_passes_text_safety(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    package_dir, context = _write_installed_package(tmp_path)
+    _package_dir, context = _write_installed_package(tmp_path)
     stale = InstalledImageCheck(
         image=IMAGE,
         runner="claude",

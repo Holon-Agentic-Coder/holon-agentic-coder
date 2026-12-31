@@ -16,7 +16,7 @@ from sandbox_executor.entrypoint.review_loop_commit_status import (
     status_failure_detail,
     worktree_changed_paths_or_error,
 )
-from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition, _parse_touch_set
+from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition, _parse_touch_set, weakened_test_refusal
 from sandbox_executor.execution_notes_format import (
     format_own_execution_notes,
     is_own_execution_notes,
@@ -296,10 +296,11 @@ def _commit_resolution(
     if not should_commit:
         return dispositions, initial_head, False, False, preflight_err
 
-    touch_refusal = _touch_set_commit_refusal(repo_dir, touch_set, callbacks=cb, head_branch=head_branch)
-    if touch_refusal:
-        cb.log_stderr(f"Resolver: {touch_refusal}")
-        return dispositions, initial_head, False, False, touch_refusal
+    refusal = _touch_set_commit_refusal(repo_dir, touch_set, callbacks=cb, head_branch=head_branch)
+    refusal = refusal or weakened_test_refusal(repo_dir, head_branch, initial_head)
+    if refusal:
+        cb.log_stderr(f"Resolver: {refusal}")
+        return dispositions, initial_head, False, False, refusal
 
     # why: the flow wrote these files itself, so their fences are repaired here and never fail the lint that follows
     cb.format_own_plan_artifacts(repo_dir, head_branch)

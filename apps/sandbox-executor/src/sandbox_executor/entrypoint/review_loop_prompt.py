@@ -9,8 +9,20 @@ from typing import Any
 from sandbox_executor.entrypoint.executor.impacted_tests import resolve_impacted_tests
 from sandbox_executor.entrypoint.targeted_test_mode import UNIT_TEST_MARKER_SELECTION as UNIT_TEST_MARKER_SELECTION
 from sandbox_executor.entrypoint.targeted_test_mode import select_targeted_tests, targeted_impacted_command
+from sandbox_executor.entrypoint.test_failure_classify import _merge_base
+from sandbox_executor.entrypoint.weakening_comparison import weakenings
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
+from sandbox_executor.out_of_touch_set_evidence import (
+    CONTRADICTING_TEST_REASON,
+    UncheckableTestError,
+    described,
+    parsed_test,
+    repaired_source,
+    source_on_main,
+    widened_test_files,
+)
 from sandbox_executor.plan_artifact_format import own_plan_artifacts_for_branch
 from sandbox_executor.review_intent_section import intent_section_at_head, place_intent_section
 from sandbox_executor.review_report import (
@@ -28,6 +40,7 @@ __all__ = [
     "deserialize_finding_dispositions",
     "serialize_finding_disposition",
 ]
+_VIOLATION = "weakened_test_violation"
 
 
 def _read_json_payload(path: str | None) -> Any:
@@ -145,6 +158,88 @@ def _touch_set_prompt_section(touch_set: Any, head_branch: str = "") -> str:
     )
 
 
+def _widened_test_prompt_section(repo_dir: str, head_branch: str) -> str:
+    guarded = widened_test_files(repo_dir, head_branch)
+    if not guarded:
+        return ""
+    listed = "\n".join(f"- `{path}`" for path in guarded)
+    return (
+        "\n## Tests From Main You May Repair\n"
+        f"The engine added these files to the Touch Set for one reason: {CONTRADICTING_TEST_REASON}.\n"
+        f"{listed}\n"
+        "Repair only their set-up, so the same checks hold for this change: fixtures, input data, imports, the "
+        "helper arguments that the helper does not compare and the arguments of a call that is passed to a helper. "
+        "The pre-commit guard compares each file with main and refuses the whole commit when a repair removes or "
+        "changes an `assert`, `raises`, `warns` or `assert...` call, or a `raise AssertionError` that a test or a "
+        "helper it calls runs itself, or the condition or loop around one of them; removes, renames or redefines a "
+        "test function or class; removes a call of a helper that checks, or redefines that helper; changes a "
+        "`parametrize` list, a decorator of a test or a function in the file that supplies the cases; changes a "
+        "constant of the module or test class that a check reads, except in the free forms below; changes a literal "
+        "expected value (also by an item assignment or a method such as `update` or `sort`, as an argument that a "
+        "helper of this file compares, as the default of one, as the return value of a function of this file that "
+        "the test only compares, in a row of a local list or table that a checked loop goes over, or on an "
+        "attribute that the test only compares, such as `self.expected`, set in the test or in `setup_method`), how "
+        "many rows a checked loop goes over, or the size or plain value of a fixture that such a loop, a skip or a "
+        "branch around a check reads; writes a plain value over a name that a check compares (also `title_of(row) or "
+        "'a'`), puts one into it or sets it from itself, as in `waits = waits[:1]` before the check, also in "
+        "`setup_method` or a class of this file; adds `mock.ANY` or redefines an import that a check calls; gives a "
+        "parameter of a test a default; removes or replaces a call in a `raises` or `warns` block, or adds a "
+        "statement, a subscript or a call that does more than build a value; adds `skip`, `skipif`, `xfail`, "
+        "`importorskip` or an early `return`, or changes the condition of one; or deletes or renames the file.\n"
+        "A constant that an `assert` reads is free only as an argument of the call under test, in two forms. (1) A "
+        "comparison whose other side is a plain value: a literal, a directly parametrized name, or a name that this "
+        "file sets only to such values (a list, dict or set that is only compared or looped over), as in "
+        "`title_of(GIVEN) == 'a'`. (2) A call asserted without a comparison, on an imported function or module or "
+        "on an object that the test or a fixture of this file creates from an imported class, as in `assert "
+        "store.has(GIVEN)`, when its only argument is input data of this file or each of its arguments is a plain "
+        "value. It stays refused next to any other value (`found == Path(WANTED)`, `self.found == Path(WANTED)`, an "
+        "imported value); in an asserted call that also takes a result, a fixture or an object (`matches(found, "
+        "WANTED)`, `title_of(tmp_path, GIVEN)`); in the receiver of an asserted call (`Path(WANTED).is_file()`); "
+        "and in a call on a `conftest.py` fixture, a helper or class of this file or an object from a factory, when "
+        "it is asserted without a comparison or its method is named like one of `str`, `list`, `dict` or `set` "
+        "(`client.get(GIVEN)`). Repair such input through a fixture or a local value instead.\n"
+        "Input that a check also compares, such as a `row` that the test saves and then compares, may change only "
+        "before the test first passes it to other code; the arguments of a builtin or a call that builds a value "
+        "next to a result (`found == json.dumps(wanted)`) are expected values.\n"
+        "A module or class constant that a checked loop goes over is compared whole, so its input rows are not free "
+        "either. Leave it alone and build the input again inside the loop, before the check, as in `given = "
+        "{'title': given['name']}`.\n"
+        "The guard does not see every weakening. Also not allowed, for example: a removed call under test; a result "
+        "set with `setattr`; a stub, patch or local function in place of the code a check calls; a changed argument "
+        "of an unknown function on the expected side, as in `title_of(row) == normalise(wanted)`; a changed expected "
+        "value that a fixture supplies, as in `assert title_of(row) == wanted` with a fixture `wanted`; fewer rows in "
+        "a list inside another value, as in a loop over `data['rows']` or `data.rows`; and a changed expected value "
+        "that the test reads by key, index or attribute from a row or object when another part of it goes to the call "
+        "under test, or that it passes to a constructor, as in `Case(expected='a')`.\n"
+        "If a check itself is wrong for this change, leave the file alone and record the finding as `open` with "
+        "that check in its `evidence`.\n"
+    )
+
+
+def _refusal_of_file(repo_dir: str, merge_base: str, path: str) -> str | None:
+    try:
+        on_main = source_on_main(repo_dir, merge_base, path)
+        if on_main is None:
+            return None
+        found = weakenings(parsed_test(on_main), parsed_test(repaired_source(repo_dir, path)))
+    except UncheckableTestError as exc:
+        return f"{path}: {exc}"
+    return f"{path}: {described(found)}" if found else None
+
+
+def weakened_test_refusal(repo_dir: str, head_branch: str, commit: str) -> str | None:
+    guarded = widened_test_files(repo_dir, head_branch, commit)
+    if not guarded:
+        return None
+    merge_base = _merge_base(repo_dir, env_value("HOLON_TARGET_BRANCH") or "main")
+    if merge_base is None:
+        return f"{_VIOLATION}: no merge base with main to compare {', '.join(guarded)} with"
+    refusals = [refusal for path in guarded if (refusal := _refusal_of_file(repo_dir, merge_base, path))]
+    if not refusals:
+        return None
+    return f"{_VIOLATION}: resolver weakened {len(refusals)} test file(s) compared with main: {' | '.join(refusals)}"
+
+
 def _impacted_test_prompt_line(repo_dir: str, candidate_paths: Sequence[str]) -> str:
     if not repo_dir or not os.path.isdir(repo_dir):
         return ""
@@ -248,7 +343,7 @@ def _build_resolver_prompt(
         "in the working tree so the harness can verify, attach review trailers, commit, and push. "
         f"Write the JSON list of dispositions to `{dispositions_path}` "
         "with keys `id`, `disposition`, `rejection_reason` and `evidence`.\n"
-        f"{touch_section}\n"
+        f"{touch_section}{_widened_test_prompt_section(repo_dir, head_branch)}\n"
         f"```json\n{json.dumps(serialized, indent=2)}\n```\n"
     )
     section = intent_section_at_head(repo_dir, head_branch)

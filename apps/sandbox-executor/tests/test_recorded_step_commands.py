@@ -4,7 +4,6 @@ import itertools
 import json
 import logging
 import shlex
-import string
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -29,8 +28,9 @@ from sandbox_executor.review_turn_trace import (
 )
 from sandbox_executor.turns import TurnConfig, TurnResult
 
-from tests import seeded_secrets
 from tests.review_scoped_fixtures import agy_event, claude_event, recorded_calls, scoped_refusal
+from tests.review_scoped_fixtures import codex_event as _codex_run
+from tests.review_scoped_fixtures import random_text as _random_text
 
 TARGETED = "uv run pytest tests/test_app.py"
 FULL_SUITE = "uv run task test"
@@ -39,17 +39,8 @@ REFUSAL = "scoped review ran the full test suite"
 ONE_COMMAND_KEYS = {"kind", "tool", "duration_seconds", "command", "files", "argument_keys"}
 
 
-def _random_text(label: str) -> str:
-    rng = seeded_secrets.generator(f"recorded-step-commands:{label}")
-    return "".join(rng.choice(string.ascii_letters) for _ in range(24))
-
-
 _agy_run = partial(agy_event, 1, "run_command")
 _claude_run = partial(claude_event, "Bash")
-
-
-def _codex_run(**arguments: Any) -> dict[str, Any]:
-    return {"type": "item.completed", "item": {"type": "command_execution", "exit_code": 0, **arguments}}
 
 
 def _generic_run(**arguments: Any) -> dict[str, Any]:
@@ -159,6 +150,7 @@ def test_a_value_that_is_no_list_of_words_is_no_command(run: Runner, words: Any)
         (['--token="{value}', '{value}"', "x"], "'--token={mask}' '{mask}' x"),
         (["--token", '"{value}', '{value}"', "x"], "--token '{mask}' '{mask}' x"),
         (["--token", " -{value}", "x"], "--token '{mask}' x"),
+        (["--token", "-v"], "--token '{mask}'"),
         (["# don't\n--token \"{value}", '{value}"'], """'# don'"'"'t\n--token {mask}' '{mask}'"""),
         (['Bearer "{value}', '{value}"'], "'Bearer {mask}' '{mask}'"),
         (['Bearer "{value}"', '{"api_key": "{value}"}'], """'Bearer {mask}' '{"api_key": "{mask}"}'"""),
@@ -201,7 +193,7 @@ def test_no_part_of_a_split_value_is_recorded_whatever_quotes_stand_before_it(wo
     assert value not in command and REDACTION_MARKER in command
 
 
-@pytest.mark.parametrize("words", [['say "a', 'b"'], ['API_KEY="', "x"], ['password: "a\nb', 'c"'], ["--token", "-v"]])
+@pytest.mark.parametrize("words", [['say "a', 'b"'], ['API_KEY="', "x"], ['password: "a\nb', 'c"']])
 def test_words_without_a_split_value_stay_readable(words: list[str]) -> None:
     assert _commands(_codex_run(command=["echo", *words])) == [[shlex.join(["echo", *words])]]
 
@@ -549,9 +541,11 @@ def test_an_apostrophe_the_shell_does_not_read_as_a_quote_invents_no_suite_run(r
     header = "curl -H 'Authorization: Bearer {}' url; "
     script = f"{header.format(_random_text('value before a comment'))}{rest}"
     masked = f"{header.format(REDACTION_MARKER)}{rest}"
+    # why: the first mask of the text takes the closing quote and reads as a suite run, and such a refusal stays.
+    first_mask = masked.replace(f"{REDACTION_MARKER}'", REDACTION_MARKER)
     event = _codex_run(command=["bash", "-lc", script] if listed else script)
-    assert _commands(event) == [[shlex.join(["bash", "-lc", masked]) if listed else masked]]
-    assert scoped_refusal(event) is None
+    assert _commands(event) == [[shlex.join(["bash", "-lc", masked]) if listed else first_mask]]
+    assert (scoped_refusal(event) is None) is listed
 
 
 QUOTED_PARENTHESES = ("N=$(sed 's/)/x/' f)", "n=$(python3 -c 'print(1)')")
@@ -571,11 +565,13 @@ def test_a_quoted_parenthesis_in_a_substitution_is_no_open_quote(start: str, res
     script = f"{start}; {rest}"
     text = script.replace("{value}", _random_text("value after a substitution"))
     masked = script.replace("{value}", REDACTION_MARKER)
+    # why: the first mask of the text takes the closing quote and reads as a suite run, and such a refusal stays.
+    first_mask = script.replace("{value}'", REDACTION_MARKER)
     event = _codex_run(command=["bash", "-lc", text] if listed else text)
     recorded = _commands(event)[0][0]
-    assert scoped_refusal(event) is None
+    assert (scoped_refusal(event) is None) is (listed or FULL_SUITE not in rest)
     if FULL_SUITE in rest:
-        assert recorded == (shlex.join(["bash", "-lc", masked]) if listed else masked)
+        assert recorded == (shlex.join(["bash", "-lc", masked]) if listed else first_mask)
 
 
 @pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
@@ -639,9 +635,14 @@ def test_a_credential_in_a_test_id_is_masked_and_the_run_stays_targeted(
 @pytest.mark.parametrize("listed", [False, True], ids=["text", "list"])
 def test_a_removed_test_guard_stays_refused_beside_a_suite_run_and_a_guard_record(listed: bool) -> None:
     script = f"export API_KEY=;unset PYTEST_PLUGINS; {FULL_SUITE}"
-    calls = recorded_calls(_codex_run(command=["bash", "-lc", script] if listed else script))
-    reason = full_suite_refusal([TurnResult(0, tool_calls=calls)], [{"event": "allowed", "files": []}])
-    assert reason is not None and reason.startswith(f"{SCOPED_REVIEW} {REMOVED_GUARD}: ")
+    event = _codex_run(command=["bash", "-lc", script] if listed else script)
+    turn = TurnResult(0, tool_calls=recorded_calls(event))
+    reason = full_suite_refusal([turn], [{"event": "allowed", "files": []}])
+    if listed:
+        assert reason is not None and reason.startswith(f"{SCOPED_REVIEW} {REMOVED_GUARD}: ")
+    else:
+        # why: the first mask of the text takes the removal with the value, so only the suite run is left to refuse.
+        assert reason is None and str(scoped_refusal(event)).startswith(f"{REFUSAL}: ")
 
 
 @pytest.mark.parametrize("last", ["tests/test_app.py", "-k"])

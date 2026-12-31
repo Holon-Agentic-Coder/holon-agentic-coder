@@ -27,6 +27,8 @@ from sandbox_executor.flow.review.ci_failure_routing import (
     RERUN,
     RESOLVE,
     FailedRun,
+    _classes_by_run,
+    _noise_routing_class,
     classify_ci_failure,
     failed_runs_from_record,
     note_rerun,
@@ -49,6 +51,7 @@ from sandbox_executor.flow.review.merged_head_gate import (
     gate_merged_head_ci,
 )
 from sandbox_executor.flow.review.off_slice_flake import _off_slice_class
+from sandbox_executor.flow.review.timing_gate_block import _judge_timing_gates, _record_timing_stop, _TimingDecision
 from sandbox_executor.review_accounting import restart_review_passes
 from sandbox_executor.review_report import ci_failure_finding
 
@@ -84,14 +87,14 @@ def _withdraw(
 
 def _rerun(
     context: FlowContext, head: str, cls: str, runs: Sequence[FailedRun], seams: MergedHeadSeams
-) -> tuple[dict[str, Any], list[str]]:
+) -> tuple[dict[str, Any], list[str], bool]:
     repo_dir = context.target_worktree
     dispatch = seams.rerun_dispatcher or gh_run_rerunner(repo_dir, seams.proxy_env)
     dispatched: list[str] = []
     for run_id in dict.fromkeys(run.run_id for run in runs if run.run_id):
         if not dispatch(run_id):
             reason = f"the rerun of run {run_id} could not be dispatched"
-            return {"state": FAILED, "head_sha": head, "reason": reason}, dispatched
+            return {"state": FAILED, "head_sha": head, "reason": reason}, dispatched, False
         dispatched.append(run_id)
     # why: counted before the routing is recorded, so ``reruns`` means the same in Stage 4 and Stage 5.
     note_rerun(context, head, dispatched)
@@ -99,7 +102,7 @@ def _rerun(
     _wait_for_rerun_start(context, head, {run.name for run in runs}, seams)
     retried = gate_merged_head_ci(context, repo_dir, head, seams)
     context.log(f"After the noise rerun: {format_merged_head_ci(retried)}")
-    return retried, []
+    return retried, [], True
 
 
 def _ci_finding(cls: str, runs: Sequence[FailedRun], seams: MergedHeadSeams, context: FlowContext) -> Any:
@@ -115,8 +118,14 @@ def _ci_finding(cls: str, runs: Sequence[FailedRun], seams: MergedHeadSeams, con
     return ci_failure_finding(0, names)
 
 
-def _scoped_restart(context: FlowContext, start: str, record: dict[str, Any], cls: str, seams: MergedHeadSeams) -> Any:
-    head, runs, approved = str(record["head_sha"]), failed_runs_from_record(record), approved_head_of(context)
+def _scoped_restart(
+    context: FlowContext,
+    start: str,
+    record: dict[str, Any],
+    failure: tuple[str, list[FailedRun]],
+    seams: MergedHeadSeams,
+) -> Any:
+    head, (cls, runs), approved = str(record["head_sha"]), failure, approved_head_of(context)
     mark_pipeline_red(context, head, failed_runs_of(record))
     routing = record_routing(context, head, cls, RESOLVE, runs)
     restart_review_passes(context)
@@ -151,6 +160,22 @@ def _baseline_block(context: FlowContext, failed: dict[str, Any], baseline: Base
     return {**failed, **blocked}
 
 
+def _block_or_timing(
+    context: FlowContext, failed: dict[str, Any], seams: MergedHeadSeams, baseline: BaselineSeams, judge_timing: bool
+) -> tuple[dict[str, Any] | None, _TimingDecision]:
+    blocked = _baseline_block(context, failed, baseline)
+    if blocked is not None or not judge_timing:
+        return blocked, _TimingDecision()
+    head, runs = str(failed["head_sha"]), failed_runs_from_record(failed)
+    lookup = seams.detail_lookup or gh_detail_lookup(context.target_worktree, seams.proxy_env)
+    timing = _judge_timing_gates(context, head, _classes_by_run(runs, lookup), seams.proxy_env, "calibrate")
+    if not timing.stop_reason:
+        return None, timing
+    mark_pipeline_red(context, head, failed_runs_of(failed))
+    _record_timing_stop(context, head, runs, timing.stop_reason)
+    return {**failed, "blocked_on": timing.stop_reason, "reason": timing.stop_reason}, timing
+
+
 def route_merged_head_failure(
     context: FlowContext,
     start: str,
@@ -165,17 +190,20 @@ def route_merged_head_failure(
     runs = failed_runs_from_record(record)
     baseline = seams.baseline or BaselineSeams(proxy_env=seams.proxy_env)
 
-    def restart_or_withdraw(failed: dict[str, Any]) -> Decision:
+    def restart_or_withdraw(failed: dict[str, Any], timing: _TimingDecision) -> Decision:
         # why: at the restart cap Stage 5 must not stop on a standing approval, so the consensus is withdrawn.
         if not context.merged_head_restart_allowed:
             return _withdraw(context, start, failed, seams, withdraw)
-        return _scoped_restart(context, start, failed, cls, seams), failed
+        failure = cls, failed_runs_from_record(failed)
+        if timing.left_out:
+            failure = _noise_routing_class(timing.handed_over), [run for run, _cls in timing.handed_over]
+        return _scoped_restart(context, start, failed, failure, seams), failed
 
-    def resolve(failed: dict[str, Any]) -> Decision:
-        blocked = _baseline_block(context, failed, baseline)
+    def resolve(failed: dict[str, Any], judge_timing: bool = True) -> Decision:
+        blocked, timing = _block_or_timing(context, failed, seams, baseline, judge_timing)
         if blocked is not None:
             return refuse_calibration(context, start, blocked), blocked
-        return restart_or_withdraw(failed)
+        return restart_or_withdraw(failed, timing)
 
     cls = classify_ci_failure(runs, seams.detail_lookup or gh_detail_lookup(context.target_worktree, seams.proxy_env))
     cls = _off_slice_class(context, head, runs, cls, baseline)
@@ -184,13 +212,13 @@ def route_merged_head_failure(
     context.log(
         f"CI noise ({CLASS_LABELS[cls]}) on merged head {short_sha(head)}: rerunning once; the diff approval stands."
     )
-    rerun, partial = _rerun(context, head, cls, runs, seams)
+    rerun, partial, sent = _rerun(context, head, cls, runs, seams)
     retried = {**record, **rerun}
     if retried["state"] == PASSED:
         record_pipeline_gate(context, PipelineGate(head, GREEN, source="merged_head"))
         return None, retried
     if retried["state"] == FAILED:
-        restart, retried = resolve(retried)
+        restart, retried = resolve(retried, judge_timing=sent)
         # why: partial reruns were never inspected, so they are counted after the resolve routing, as Stage 4 does.
         note_rerun(context, head, partial)
         return restart, retried

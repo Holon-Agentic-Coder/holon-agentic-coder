@@ -7,16 +7,31 @@ from typing import Any
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
+from sandbox_executor.flow.review import timing_gate_block
 from sandbox_executor.flow.review.approval_gates import GREEN, DiffGate, pipeline_gate_of, record_diff_gate
-from sandbox_executor.flow.review.ci_failure_routing import _reruns_spent
+from sandbox_executor.flow.review.ci_failure_routing import _reruns_spent, baseline_block_of
 from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams, withdrawn_consensus_of
 from sandbox_executor.flow.review.delta_review import delta_state_of
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review.merged_head_resume import pending_scoped_restart
 from sandbox_executor.flow.review.merged_head_routing import route_merged_head_failure
+from sandbox_executor.flow.review.timing_gate_touch import _GateReaders
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.ledger import read_merged_rows
+
+from tests.flow.review.test_timing_gate_block import (
+    JOB,
+    OWN,
+    ROLLUP,
+    RUN_ID,
+    TOUCHING_PATHS,
+    TimedRunOnGitHub,
+    branch_changing,
+    job_log,
+    red_job,
+    relative_error,
+)
 
 BRANCH = "I-1-x/P-1-A/E-1-A/_"
 APPROVED, MERGED = "a" * 40, "b" * 40
@@ -371,3 +386,123 @@ def test_a_consensus_the_withdrawal_keeps_for_an_unheld_diff_gate_refuses_calibr
     ctx, fakes = _ctx(tmp_path, diff_gate=False), Fakes([_check("failure")], steps=TEST_STEP)
     stopped, record = _route_under_baseline(ctx, fakes, NEVER_READ, withdraw=_kept)
     _kept_consensus_refuses_calibration(ctx, stopped, record)
+
+
+DOCS = "docs (ubuntu-latest)"
+STEPS_BY_NAME = {JOB: TIMING, ROLLUP: TIMING, DOCS: TEST_STEP}
+
+
+class _MergedHead:
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *changed: str) -> None:
+        _, self.head = branch_changing(tmp_path, OWN, *changed)
+        self.ctx = _ctx(tmp_path)
+        record_diff_gate(self.ctx, DiffGate(True, self.head))
+        self.github = TimedRunOnGitHub()
+        monkeypatch.setattr(timing_gate_block, "_gh_gate_readers", lambda *_args: _GateReaders(self.github))
+        self.fakes = Fakes([])
+        self.baseline = BaselineSeams(target_head=lambda: None)
+
+    def _check(self, name: str) -> dict[str, Any]:
+        run_id = "78" if name == DOCS else RUN_ID
+        return {**_check("failure"), "name": name, "check_run_id": len(name), "run_id": run_id}
+
+    def _detail(self, check: dict[str, Any]) -> dict[str, Any]:
+        steps = STEPS_BY_NAME[check["name"]]
+        return {"name": check["name"], "failed_steps": steps, "duration_seconds": 1.0, "timing_gate": steps == TIMING}
+
+    def judge(self, *red: str, after: tuple[str, ...] | None = None, **withdraw: Any) -> tuple[Any, dict[str, Any]]:
+        self.fakes.polls = [[self._check(name) for name in after or red]]
+        seams = replace(self.fakes.seams(), baseline=self.baseline, detail_lookup=self._detail)
+        record = _red(head_sha=self.head, runs=[self._check(name) for name in red])
+        return route_merged_head_failure(self.ctx, START, record, seams, **withdraw)
+
+    def finding(self) -> str:
+        (finding,) = self.ctx.carried_review_findings
+        return finding["summary"]
+
+
+@pytest.mark.parametrize("restart_allowed", [True, False], ids=["restart allowed", "at the restart cap"])
+def test_an_untouched_timing_gate_still_red_refuses_calibration_and_keeps_the_consensus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart_allowed: bool
+) -> None:
+    merged = _MergedHead(tmp_path, monkeypatch)
+    merged.ctx.merged_head_restart_allowed = restart_allowed
+    stopped, record = merged.judge(JOB, withdraw=_never_withdrawn)
+    assert stopped is not None and stopped.status == StageStatus.FAILED and stopped.payload["merged_head_ci"] == record
+    assert f"{JOB} (last two runs 1380 s and 1328 s, limit 1200 s)" in record["reason"]
+    assert "--from-stage calibrate`" in record["reason"] and f"`gh run rerun {RUN_ID} --failed`" in record["reason"]
+    assert record["blocked_on"] == record["reason"] and record["reason"] in stopped.error
+    assert "nothing was calibrated or pushed" in stopped.error
+    assert merged.fakes.reruns == [RUN_ID] and _routings(tmp_path) == [
+        ("noise_timing", "rerun"),
+        ("noise_timing", "block"),
+    ]
+    assert withdrawn_consensus_of(merged.ctx) is None and pending_scoped_restart(merged.ctx) is None
+    assert merged.ctx.review_iterations_done == 4 and not merged.ctx.carried_review_findings
+    assert merged.ctx.stage_results["review"].payload["consensus"]["approved"] is True
+    block = baseline_block_of(merged.ctx, merged.head)
+    assert block is not None and block["reason"] == record["reason"]
+
+
+def test_a_touched_timing_gate_still_red_restarts_the_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    merged = _MergedHead(tmp_path, monkeypatch, TOUCHING_PATHS["imported-module"])
+    stopped, record = merged.judge(JOB)
+    assert stopped is not None and stopped.payload["scoped_restart"] is True and "blocked_on" not in record
+    assert JOB in merged.finding() and "timing gate" in merged.finding()
+
+
+def test_only_the_touched_of_two_red_gates_is_carried_into_the_restarted_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    merged = _MergedHead(tmp_path, monkeypatch, "pkg/tests/test_other.py")
+    grown = job_log(relative_error(1328, "`tests.test_other::test_y` new -> 300.0 s"))
+    merged.github.jobs = {n: [red_job(job_id=n), red_job(ROLLUP, 10 + n)] for n in (1, 2)}
+    merged.github.logs |= {"11": grown, "12": grown}
+    stopped, record = merged.judge(JOB, ROLLUP)
+    assert stopped is not None and stopped.payload["scoped_restart"] is True
+    assert ROLLUP in merged.finding() and JOB not in merged.finding() and "timing gate" in merged.finding()
+    assert [run["name"] for run in record["runs"]] == [JOB, ROLLUP]
+    assert _routings(tmp_path)[-1] == ("noise_timing", "resolve")
+
+
+@pytest.mark.parametrize("before", [(JOB, DOCS), (JOB,)], ids=["from-the-start", "only-after-the-rerun"])
+def test_only_the_real_failure_beside_an_untouched_gate_is_carried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: tuple[str, ...]
+) -> None:
+    merged = _MergedHead(tmp_path, monkeypatch)
+    stopped, record = merged.judge(*before, after=(JOB, DOCS))
+    assert stopped is not None and stopped.payload["scoped_restart"] is True
+    assert DOCS in merged.finding() and JOB not in merged.finding()
+    assert {run["name"] for run in record["runs"]} == {JOB, DOCS}
+    routing = _rows(tmp_path, "ci-failure-routing")[-1]["ci_failure_routing"]
+    assert (routing["classification"], routing["decision"], routing["run_ids"]) == ("defect", "resolve", ["78"])
+
+
+def test_an_unreadable_gate_output_restarts_the_review_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    merged = _MergedHead(tmp_path, monkeypatch)
+    merged.github.failing["log"] = 99
+    stopped, _ = merged.judge(JOB)
+    assert stopped is not None and stopped.payload["scoped_restart"] is True and JOB in merged.finding()
+    assert any("the gate output could not be read" in line for line in merged.ctx.logs)
+
+
+def test_a_timing_failure_of_the_target_branch_keeps_its_own_reason_in_stage5(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    merged = _MergedHead(tmp_path, monkeypatch)
+    target = [{"name": ROLLUP, "status": "completed", "conclusion": "failure", "run_id": "21"}]
+    merged.baseline = replace(_baseline(), probe=lambda _sha: target)
+    _, record = merged.judge(ROLLUP, withdraw=_never_withdrawn)
+    assert record["blocked_on"] == "main-baseline-failing" and merged.github.calls == []
+
+
+def test_a_rerun_that_could_not_be_sent_restarts_the_review_without_judging_the_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    merged = _MergedHead(tmp_path, monkeypatch)
+    monkeypatch.setattr(merged.fakes, "rerun", lambda _run_id: False)
+    stopped, _ = merged.judge(JOB)
+    assert stopped is not None and stopped.payload["scoped_restart"] is True and JOB in merged.finding()
+    assert merged.github.calls == [] and _reruns_spent(merged.ctx, merged.head, RUN_ID) == 0

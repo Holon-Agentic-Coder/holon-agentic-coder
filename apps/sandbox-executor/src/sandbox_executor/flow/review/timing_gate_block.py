@@ -45,8 +45,10 @@ def _both_times(job: _TimedJob) -> str:
 
 
 def _stop_reason(context: FlowContext, jobs: Sequence[_TimedJob], stage: str) -> str:
-    named = ", ".join(map(_both_times, jobs[:_MAX_JOBS_NAMED]))
-    more = f" and {len(jobs) - _MAX_JOBS_NAMED} more" if len(jobs) > _MAX_JOBS_NAMED else ""
+    # why: a shard is judged for its own check and again for its roll-up, but it is one job
+    slow = list(dict.fromkeys(map(_both_times, jobs)))
+    named = ", ".join(slow[:_MAX_JOBS_NAMED])
+    more = f" and {len(slow) - _MAX_JOBS_NAMED} more" if len(slow) > _MAX_JOBS_NAMED else ""
     reruns = " && ".join(f"gh run rerun {run_id} --failed" for run_id in dict.fromkeys(job.run_id for job in jobs))
     checkpoint = shlex.quote(context.checkpoint_path) if context.checkpoint_path else _UNKNOWN_CHECKPOINT
     return (

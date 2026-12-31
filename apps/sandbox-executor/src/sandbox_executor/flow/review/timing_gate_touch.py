@@ -170,22 +170,33 @@ def _job_block(job_id: str, lines: Sequence[str]) -> _JobBlock | None:
     return _JobBlock("\n".join(lines), pattern) if pattern else None
 
 
-def _job_blocks(workflow: str) -> list[_JobBlock] | None:
+def _jobs_section(workflow: str) -> list[str] | None:
     lines = [line.rstrip() for line in workflow.splitlines()]
     meaningful = [line for line in lines if line and not line.lstrip().startswith("#")]
     if meaningful.count("jobs:") != 1:
         return None
     after = meaningful[meaningful.index("jobs:") + 1 :]
-    body = after[: next((index for index, line in enumerate(after) if _indent(line) == 0), len(after))]
-    depth = _indent(body[0]) if body else 0
+    return after[: next((index for index, line in enumerate(after) if _indent(line) == 0), len(after))]
+
+
+def _job_bodies(section: Sequence[str]) -> list[tuple[str, list[str]]] | None:
+    depth = _indent(section[0]) if section else 0
     bodies: list[tuple[str, list[str]]] = []
-    for line in body:
+    for line in section:
         if _indent(line) > depth and bodies:
             bodies[-1][1].append(line)
         elif (key := _JOB_KEY.fullmatch(line)) and _indent(line) == depth:
             bodies.append((key[2], []))
         else:
             return None
+    return bodies
+
+
+def _job_blocks(workflow: str) -> list[_JobBlock] | None:
+    section = _jobs_section(workflow)
+    bodies = _job_bodies(section) if section is not None else None
+    if bodies is None:
+        return None
     blocks = [_job_block(job_id, block_lines) for job_id, block_lines in bodies]
     # why: a job name that cannot be read could be the shown one, so no other block is taken for it
     return None if None in blocks else [block for block in blocks if block]

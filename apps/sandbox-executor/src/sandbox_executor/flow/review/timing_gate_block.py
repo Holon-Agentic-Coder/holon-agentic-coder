@@ -56,10 +56,7 @@ def _lookup_twice(context: FlowContext, head: str, lookup: DetailLookup) -> Deta
             # why: one failure is classified more than once, but it is named once
             if name not in unread:
                 unread.add(name)
-                context.log(
-                    f"CI failure on {short_sha(head)}: {missing} of {name} could not be read, so it is handled as a "
-                    "real failure."
-                )
+                context.log(f"CI failure on {short_sha(head)}: {missing} of {name} could not be read.")
             return None
 
     return read

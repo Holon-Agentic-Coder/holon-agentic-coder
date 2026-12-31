@@ -174,28 +174,35 @@ class SlowJobFlow:
             main()
         return int(stopped.value.code or 0)
 
+    @property
     def saved(self) -> dict[str, Any]:
         return json.loads(self.flow.repo.checkpoint.read_bytes())["context"]
 
+    @property
     def consensus(self) -> dict[str, Any]:
-        return self.saved()["stage_results"]["review"]["payload"]["consensus"]
+        return self.saved["stage_results"]["review"]["payload"]["consensus"]
 
+    @property
     def head_judged_in_stage_5(self) -> str:
-        return self.saved()["stage_results"]["calibrate"]["payload"]["merged_head_ci"]["head_sha"]
+        return self.saved["stage_results"]["calibrate"]["payload"]["merged_head_ci"]["head_sha"]
 
+    @property
     def on_hold(self) -> bool:
         return self.flow.hosting.comments[-1]["body"].startswith("**On Hold")
 
-    def error(self, stage: str) -> str:
-        return self.saved()["stage_results"][stage]["error"] or ""
+    @property
+    def errors(self) -> dict[str, str]:
+        return {stage: result["error"] or "" for stage, result in self.saved["stage_results"].items()}
 
     def routing_rows(self) -> list[dict[str, Any]]:
         rows = read_merged_rows(self.flow.ledger)
         return [row["ci_failure_routing"] for row in rows if "ci_failure_routing" in row]
 
+    @property
     def plans(self) -> str:
         return _git(self.flow.repo.origin, "show", f"{self.branch}:holon-knowledge/ledger/plans.jsonl")
 
+    @property
     def published_head(self) -> str:
         return _git(self.flow.repo.origin, "rev-parse", self.branch)
 
@@ -213,7 +220,7 @@ def slow(flow: ReviewResumeRun, monkeypatch: pytest.MonkeyPatch) -> SlowJobFlow:
     _git(flow.host, "merge", "-q", "--no-edit", "main")
     _git(flow.host, "push", "-q", "origin", "HEAD")
     flow.arrange()
-    monkeypatch.setattr(flow.hosting, "_answer", slow.ci.answer)
+    monkeypatch.setattr(slow.flow.hosting, "_answer", slow.ci.answer)
     monkeypatch.setattr("sandbox_executor.launcher.role_dispatch.dispatch_role_agent", slow.agents)
     # why: these lookups bound the real subprocess.run as a default at import, so they would miss the stand-in.
     for lookup in (gh_detail_lookup, gh_slowest_lookup, _gh_timing_lookup):
@@ -233,24 +240,24 @@ def command_in(reason: str) -> list[str]:
 
 
 def test_an_untouched_timing_gate_stops_the_review_without_a_resolver_or_an_approval(slow: SlowJobFlow) -> None:
-    plans, touched = slow.plans(), slow.saved()["intent_data"]
+    plans, touched = slow.plans, slow.saved["intent_data"]
     slow.ci.run_again(1380)
 
     assert slow.review() == "failed"
 
     assert slow.agents.handed == []
-    assert (slow.plans(), slow.saved()["intent_data"]) == (plans, touched)
+    assert (slow.plans, slow.saved["intent_data"]) == (plans, touched)
     assert slow.ci.reruns() == [f"run rerun {RUN_ID} --failed"]
     rerun, stop = slow.routing_rows()
     assert (rerun["decision"], stop["decision"]) == ("rerun", "block")
     assert stop["reason"].startswith(TWO_RUNS)
-    assert stop["reason"] in slow.error("review")
-    assert stop["reason"] in json.dumps(slow.saved()["review_state"]["ci_routing"], ensure_ascii=False)
+    assert stop["reason"] in slow.errors["review"]
+    assert stop["reason"] in json.dumps(slow.saved["review_state"]["ci_routing"], ensure_ascii=False)
 
-    assert slow.consensus()["approved"] is False
+    assert slow.consensus["approved"] is False
     assert not [command for command in slow.ci.commands if "--approve" in command]
-    assert slow.on_hold() and slow.flow.hosting.ready_calls == []
-    assert "calibrate" not in slow.saved()["stage_results"]
+    assert slow.on_hold and slow.flow.hosting.ready_calls == []
+    assert "calibrate" not in slow.saved["stage_results"]
     assert slow.ci.conclusions()[RUN_ID] == (JOB, "failure")
 
 
@@ -261,22 +268,22 @@ def test_a_touched_timing_gate_reaches_the_resolver_after_the_same_two_runs(slow
     assert slow.review() == "failed"
 
     assert JOB in slow.agents.handed[0][0]
-    assert ONLY_THE_GATE not in slow.error("review")
+    assert ONLY_THE_GATE not in slow.errors["review"]
 
 
 def test_the_named_command_and_a_green_run_let_the_resumed_review_approve(slow: SlowJobFlow) -> None:
     slow.ci.run_again(1380)
     assert slow.review() == "failed"
-    judged = slow.consensus()["target_commit"]
+    judged = slow.consensus["target_commit"]
 
-    assert command_in(slow.error("review")) == ["run", "rerun", RUN_ID, "--failed"]
+    assert command_in(slow.errors["review"]) == ["run", "rerun", RUN_ID, "--failed"]
     slow.ci.run_again(None)
 
     assert slow.review() == "approved"
-    assert slow.consensus()["target_commit"] == judged
+    assert slow.consensus["target_commit"] == judged
     assert slow.agents.handed == [] and slow.ci.reruns() == []
     assert ONLY_THE_GATE not in json.dumps(
-        [slow.saved()["stage_results"]["review"], slow.saved()["review_state"]["ci_routing"]]
+        [slow.saved["stage_results"]["review"], slow.saved["review_state"]["ci_routing"]]
     )
 
 
@@ -287,7 +294,7 @@ def test_a_resumed_review_that_is_still_red_stops_again_with_the_new_time(slow: 
 
     assert slow.review() == "failed"
 
-    assert f"{ONLY_THE_GATE}: {JOB} (last two runs 1328 s and 1295 s, limit 1200 s)" in slow.error("review")
+    assert f"{ONLY_THE_GATE}: {JOB} (last two runs 1328 s and 1295 s, limit 1200 s)" in slow.errors["review"]
     assert slow.agents.handed == [] and slow.ci.reruns() == []
     assert any(command.startswith(f"run view {RUN_ID} --attempt 3 --log") for command in slow.ci.commands)
 
@@ -297,30 +304,30 @@ def test_stage_5_stops_on_an_untouched_timing_gate_and_pushes_nothing_after_the_
 
     assert slow.calibrate() == 1
 
-    assert TWO_RUNS in slow.error("calibrate")
-    assert ALREADY_PUSHED in slow.error("calibrate")
-    assert "nothing was calibrated or pushed" not in slow.error("calibrate")
-    judged = slow.head_judged_in_stage_5()
-    assert slow.published_head() == judged
+    assert TWO_RUNS in slow.errors["calibrate"]
+    assert ALREADY_PUSHED in slow.errors["calibrate"]
+    assert "nothing was calibrated or pushed" not in slow.errors["calibrate"]
+    judged = slow.head_judged_in_stage_5
+    assert slow.published_head == judged
     assert "chore(calibration)" in _git(slow.flow.repo.origin, "log", "-1", "--format=%s", judged)
     assert (slow.agents.reviews, slow.agents.handed) == (0, [])
-    assert slow.on_hold() and slow.flow.hosting.ready_calls == []
+    assert slow.on_hold and slow.flow.hosting.ready_calls == []
     assert len(slow.ci.reruns()) == 1
 
 
 def test_a_resumed_stage_5_makes_a_new_head_and_goes_on_with_the_checks_of_that_head(slow: SlowJobFlow) -> None:
     slow.approved_then_behind_the_target()
     assert slow.calibrate() == 1
-    stopped_at = slow.published_head()
+    stopped_at = slow.published_head
     slow.ci.run_again(None)
 
     assert slow.calibrate() == 0
 
-    judged = slow.head_judged_in_stage_5()
+    judged = slow.head_judged_in_stage_5
     assert judged != stopped_at
     assert any(f"/commits/{judged}/check-runs" in command for command in slow.ci.commands)
-    assert ONLY_THE_GATE not in json.dumps([slow.saved()["stage_results"], slow.saved()["review_state"]])
-    assert not slow.on_hold()
+    assert ONLY_THE_GATE not in json.dumps([slow.saved["stage_results"], slow.saved["review_state"]])
+    assert not slow.on_hold
 
 
 def test_stage_5_restarts_the_review_for_a_touched_timing_gate(slow: SlowJobFlow) -> None:
@@ -330,7 +337,7 @@ def test_stage_5_restarts_the_review_for_a_touched_timing_gate(slow: SlowJobFlow
     assert slow.calibrate() == 1
 
     assert JOB in slow.agents.handed[0][0]
-    assert ONLY_THE_GATE not in slow.error("review")
+    assert ONLY_THE_GATE not in slow.errors["review"]
 
 
 def test_stage_5_hands_only_the_real_failure_beside_an_untouched_timing_gate_to_the_resolver(slow: SlowJobFlow) -> None:

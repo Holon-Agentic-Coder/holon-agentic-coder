@@ -113,6 +113,7 @@ TOUCHING_PATHS = {
     "imported-module": HELPERS,
     "grown-test": GROWN_TEST,
 }
+TIMING_RUN = FailedRun(JOB, RUN_ID, "failure")
 OFFENDER = "`tests.unit.test_slow.TestSlow::test_x` 1.0 s -> 400.0 s"
 
 
@@ -182,6 +183,7 @@ class TimedRunOnGitHub:
             return None
         return self._answer(kind, args)
 
+    @property
     def reads(self) -> Counter[str]:
         return Counter(map(self.kind, self.calls))
 
@@ -205,10 +207,6 @@ def branch_changing(repo: Path, *paths: str) -> tuple[FlowContext, str]:
     (repo / "holon-knowledge" / "ledger").mkdir(parents=True)
     context = FlowContext(repo_dir=str(repo), execution_branch="I-1-x/P-1-A/E-1-A/_", agent="a", model="m")
     return context, head
-
-
-def timing_run(name: str = JOB) -> FailedRun:
-    return FailedRun(name, RUN_ID, "failure")
 
 
 @pytest.fixture(autouse=True)
@@ -314,25 +312,25 @@ def test_a_job_without_exactly_one_readable_name_is_not_found(workflow: str, sho
 @pytest.mark.parametrize("path", TOUCHING_PATHS.values(), ids=TOUCHING_PATHS.keys())
 def test_the_branch_touches_the_job_in_five_ways(tmp_path: Path, path: str) -> None:
     context, head = branch_changing(tmp_path, OWN, path)
-    [job] = _timed_jobs(context, head, [timing_run()], _GateReaders(TimedRunOnGitHub()))
+    [job] = _timed_jobs(context, head, [TIMING_RUN], _GateReaders(TimedRunOnGitHub()))
     assert not job.untouched
 
 
 def test_a_branch_without_one_of_the_five_ways_leaves_the_job_untouched_and_both_runs_are_read(tmp_path: Path) -> None:
     context, head = branch_changing(tmp_path, OWN, "pkg/tests/test_other.py", "pkg/tests/unit/test_slow_too.py")
     github = TimedRunOnGitHub(path=f"{WORKFLOW_PATH}@refs/pull/5/merge")
-    [job] = _timed_jobs(context, head, [timing_run()], _GateReaders(github))
+    [job] = _timed_jobs(context, head, [TIMING_RUN], _GateReaders(github))
     classes = frozenset({"tests.unit.test_slow.TestSlow"})
     assert (job.job, job.run_id, job.untouched) == (JOB, RUN_ID, True)
     assert (job.newest, job.earlier) == (_GateOutput(1328, 1200, classes), _GateOutput(1380, 1200, classes))
-    assert github.reads() == {"run": 1, "jobs": 2, "log": 2}
+    assert github.reads == {"run": 1, "jobs": 2, "log": 2}
 
 
 def test_a_test_only_the_earlier_run_names_is_touched_too(tmp_path: Path) -> None:
     context, head = branch_changing(tmp_path, "pkg/tests/test_other.py")
     named = relative_error(1380, "`tests.test_other::test_y` new -> 300.0 s")
     github = TimedRunOnGitHub(logs={"1": job_log(named), "2": job_log(relative_error(1328))})
-    [job] = _timed_jobs(context, head, [timing_run()], _GateReaders(github))
+    [job] = _timed_jobs(context, head, [TIMING_RUN], _GateReaders(github))
     assert not job.untouched
 
 
@@ -340,13 +338,13 @@ def test_an_earlier_run_that_cannot_be_read_ends_the_reading(tmp_path: Path) -> 
     context, head = branch_changing(tmp_path, OWN)
     github = TimedRunOnGitHub(logs={"1": job_log("cut off"), "2": job_log(relative_error(1328))})
     with pytest.raises(_UnreadableError, match=r"^the gate output$"):
-        _timed_jobs(context, head, [timing_run()], _GateReaders(github))
-    assert github.reads()["log"] == 3
+        _timed_jobs(context, head, [TIMING_RUN], _GateReaders(github))
+    assert github.reads["log"] == 3
 
 
 def test_a_job_that_ran_only_once_has_no_earlier_time(tmp_path: Path) -> None:
     context, head = branch_changing(tmp_path, OWN)
-    [job] = _timed_jobs(context, head, [timing_run()], _GateReaders(TimedRunOnGitHub(jobs={1: [red_job()]})))
+    [job] = _timed_jobs(context, head, [TIMING_RUN], _GateReaders(TimedRunOnGitHub(jobs={1: [red_job()]})))
     assert job.untouched and job.newest is not None and job.earlier is None
 
 
@@ -356,7 +354,7 @@ def test_each_red_shard_behind_a_rollup_is_judged_alone(tmp_path: Path) -> None:
     shards[1] = {**shards[1], "steps": [{"name": "Run unit tests", "conclusion": "failure"}]}
     jobs = [*shards, red_job(ROLLUP, 9, ("Verify shard roll-up",))]
     github = TimedRunOnGitHub(jobs={1: jobs, 2: jobs}, logs={"1": job_log(relative_error(1328))})
-    judged = _timed_jobs(context, head, [timing_run(ROLLUP)], _GateReaders(github))
+    judged = _timed_jobs(context, head, [replace(TIMING_RUN, name=ROLLUP)], _GateReaders(github))
     assert [(job.check, job.job, job.untouched) for job in judged] == [
         (ROLLUP, "unit-shard (ubuntu-latest, shard 1 of 2)", True),
         (ROLLUP, "unit-shard (ubuntu-latest, shard 2 of 2)", False),
@@ -370,12 +368,12 @@ def test_each_red_shard_behind_a_rollup_is_judged_alone(tmp_path: Path) -> None:
 def test_an_unreadable_answer_is_read_twice_and_then_named(tmp_path: Path, kind: str, missing: str) -> None:
     context, head = branch_changing(tmp_path, OWN)
     once = TimedRunOnGitHub(failing={kind: 1})
-    [job] = _timed_jobs(context, head, [timing_run()], _GateReaders(once))
+    [job] = _timed_jobs(context, head, [TIMING_RUN], _GateReaders(once))
     assert job.untouched and job.earlier is not None
     never = TimedRunOnGitHub(failing={kind: 9})
     with pytest.raises(_UnreadableError, match=f"^{missing}$"):
-        _timed_jobs(context, head, [timing_run()], _GateReaders(never))
-    assert never.reads()[kind] == 2
+        _timed_jobs(context, head, [TIMING_RUN], _GateReaders(never))
+    assert never.reads[kind] == 2
 
 
 def test_unknown_changes_of_the_branch_end_the_reading_before_github_is_asked(tmp_path: Path) -> None:
@@ -385,7 +383,7 @@ def test_unknown_changes_of_the_branch_end_the_reading_before_github_is_asked(tm
     readers = _GateReaders(github)
     counted = replace(readers, branch_changes=lambda *args: tries.append(args) or readers.branch_changes(*args))
     with pytest.raises(_UnreadableError, match=r"^the changes of the branch$"):
-        _timed_jobs(context, head, [timing_run()], counted)
+        _timed_jobs(context, head, [TIMING_RUN], counted)
     assert len(tries) == 2 and github.calls == []
 
 
@@ -393,9 +391,9 @@ def test_unknown_changes_of_the_branch_end_the_reading_before_github_is_asked(tm
 def test_a_workflow_path_outside_the_tracked_workflows_is_not_read(tmp_path: Path, path: str) -> None:
     context, head = branch_changing(tmp_path, OWN)
     with pytest.raises(_UnreadableError, match="the workflow of the job"):
-        _timed_jobs(context, head, [timing_run()], _GateReaders(TimedRunOnGitHub(path=path)))
+        _timed_jobs(context, head, [TIMING_RUN], _GateReaders(TimedRunOnGitHub(path=path)))
     with pytest.raises(_UnreadableError, match="the workflow of the job"):
-        _timed_jobs(context, head, [replace(timing_run(), run_id=None)], _GateReaders(TimedRunOnGitHub()))
+        _timed_jobs(context, head, [replace(TIMING_RUN, run_id=None)], _GateReaders(TimedRunOnGitHub()))
 
 
 GH_STUB = """#!/bin/sh
@@ -425,7 +423,7 @@ def test_the_default_readers_start_gh_under_the_proxy_values(tmp_path: Path, mon
     monkeypatch.setenv("PATH", f"{stub_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.delenv("HTTPS_PROXY", raising=False)
     readers = _GateReaders(_gh_reader(context.target_worktree, {"HTTPS_PROXY": "http://proxy.invalid:3128"}))
-    [job] = _timed_jobs(context, head, [timing_run()], readers)
+    [job] = _timed_jobs(context, head, [TIMING_RUN], readers)
     assert job.untouched and job.earlier is not None
     seen = (stub_dir / "seen").read_text(encoding="utf-8").splitlines()
     assert len(seen) == 5 and all(line.startswith("http://proxy.invalid:3128|false|") for line in seen)
@@ -439,7 +437,7 @@ def test_a_missing_gh_is_an_unreadable_answer(tmp_path: Path, monkeypatch: pytes
     readers = _GateReaders(_gh_reader(context.target_worktree, {}))
     monkeypatch.setattr(type(timing_gate_touch._run_gh), "__call__", refuse)
     with pytest.raises(_UnreadableError, match="the workflow of the job"):
-        _timed_jobs(context, head, [timing_run()], readers)
+        _timed_jobs(context, head, [TIMING_RUN], readers)
 
 
 HEAD = "a" * 40
@@ -460,9 +458,9 @@ def _routings(context: FlowContext) -> list[dict[str, Any]]:
 
 def _stop(context: FlowContext, reason: str) -> None:
     if reason == MAIN_BASELINE:
-        record_routing(context, HEAD, MAIN_BASELINE, BLOCK, [timing_run()])
+        record_routing(context, HEAD, MAIN_BASELINE, BLOCK, [TIMING_RUN])
     else:
-        record_routing(context, HEAD, NOISE_TIMING, _ReasonedBlock(reason), [timing_run()])
+        record_routing(context, HEAD, NOISE_TIMING, _ReasonedBlock(reason), [TIMING_RUN])
 
 
 def test_a_stop_carries_its_own_reason_through_the_checkpoint_until_it_is_judged_anew(tmp_path: Path) -> None:
@@ -677,14 +675,13 @@ def test_the_shards_behind_a_rollup_decide(
         assert ROLLUP in review.ci_summary()
 
 
-def _without_target_branch(repo: Path, _github: TimedRunOnGitHub) -> None:
-    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
-
-
 @pytest.mark.parametrize(
     ("break_reading", "missing"),
     [
-        (_without_target_branch, "the changes of the branch"),
+        (
+            lambda repo, _github: _git(repo, "update-ref", "-d", "refs/remotes/origin/main"),
+            "the changes of the branch",
+        ),
         (lambda _repo, github: github.failing.update(run=99), "the workflow of the job"),
         (lambda _repo, github: github.failing.update(jobs=99), "the test result"),
         (lambda _repo, github: github.failing.update(log=99), "the gate output"),
@@ -719,6 +716,17 @@ def test_a_test_result_that_is_not_there_after_the_rerun_is_read_once_more(
     else:
         assert JOB in review.ci_summary() and len(logged) == 1
         assert f"the test result of {JOB} could not be read" in logged[0]
+
+
+def test_a_test_result_that_is_read_again_later_is_not_logged_as_a_real_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context, head = branch_changing(tmp_path, OWN)
+    context.review_state["ci_routing"] = {"reruns": {head: {RUN_ID: 1}}}
+    review = _Review(context, head, unread_after_rerun=2).run(monkeypatch)
+    assert JOB in _stopped_reason(review) and review.reruns == []
+    [logged] = [line for line in context.logs if "could not be read" in line]
+    assert logged.endswith(f"the test result of {JOB} could not be read.")
 
 
 def test_a_failure_of_the_target_branch_keeps_its_own_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

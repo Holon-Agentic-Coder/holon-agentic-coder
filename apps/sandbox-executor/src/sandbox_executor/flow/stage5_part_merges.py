@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import hashlib
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.host_flow_records import (
+    _HostRecord,
     _merge_records_of,
+    _RecordKind,
     _restore_cut_history,
     _run_unforged_git,
     _scratch_repository,
@@ -19,9 +23,21 @@ from sandbox_executor.flow.stage5_resolver_edits import (
     _names_at_commits,
     _paths_changed_by,
 )
-from sandbox_executor.flow.stages.part_merge_record import part_merge_record
 from sandbox_executor.git import net_changed_paths
 from sandbox_executor.plan_paths import bare_branch, split_plan_branch
+
+_PART_MERGES = _RecordKind(
+    "flow-part-merges",
+    "the record of the merged parts of plan branch",
+    "plan_branch",
+    "merge_commits",
+)
+
+
+def _part_merge_record(worktree: str, plan_branch: str) -> _HostRecord:
+    plan = bare_branch(plan_branch)
+    key = f"{os.path.realpath(worktree)}\0{plan}"
+    return _HostRecord(worktree, _PART_MERGES, plan, hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json")
 
 
 @dataclass(frozen=True)
@@ -60,7 +76,7 @@ def _resolve_part_merge_lineage(context: FlowContext, plan_branch: str, ops: _Ta
         if bare in seen:
             break
         seen.add(bare)
-        merges = part_merge_record(repo_dir, current).read()
+        merges = _part_merge_record(repo_dir, current).read()
         if merges is not None:
             has_mark = True
             recorded_merges.update(merges)

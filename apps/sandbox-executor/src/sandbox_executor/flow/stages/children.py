@@ -30,7 +30,7 @@ from sandbox_executor.flow.stages.child_parent_sync import _FAILED_TESTS_KEY, _N
 from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
 from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.flow.stages.integration import integrate_children
-from sandbox_executor.flow.stages.part_merge_record import reconcile_part_merges, record_merged_child
+from sandbox_executor.flow.stages.part_merge_record import _reconcile_part_merges, _record_merged_child
 from sandbox_executor.flow.stages.plan_child import _carry_superseded_execution
 from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
 from sandbox_executor.flow.test_evidence import _recorded_failed_names
@@ -227,7 +227,7 @@ def _merge_ready_child(context: FlowContext, payload: dict[str, Any], entry: dic
         # why: stay review_done so a resume retries only this guarded merge, not the child's Stage 4/5.
         entry["merge_error"] = result.reason
         return f"could not be merged into '{plan_branch}' (PR #{entry['pr_number']}): {result.reason}"
-    if error := record_merged_child(context.target_worktree, plan_branch, entry, result.merge_commit, context.dry_run):
+    if error := _record_merged_child(context.target_worktree, plan_branch, entry, result.merge_commit, context.dry_run):
         return error
     entry["status"], entry["merge_commit"] = MERGED, result.merge_commit
     entry.pop("merge_error", None)
@@ -301,7 +301,7 @@ def run_children(
     context: FlowContext, start_time: str, payload: dict[str, Any], *, run_child: ChildPipelineRunner | None = None
 ) -> StageResult:
     try:
-        if record_error := reconcile_part_merges(context, payload, reconcile_with_origin):
+        if record_error := _reconcile_part_merges(context, payload, reconcile_with_origin):
             _save_progress(context, start_time, payload)
             return _stage_failure(
                 context, FlowStage.EXECUTE, start_time, f"Execute stage failed: {record_error}", **payload

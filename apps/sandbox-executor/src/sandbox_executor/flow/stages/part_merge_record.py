@@ -1,38 +1,25 @@
 from __future__ import annotations
 
-import hashlib
-import os
 from collections.abc import Callable
 from typing import Any
 
-from sandbox_executor.flow.host_flow_records import _HostRecord, _HostRecordError, _RecordKind
+from sandbox_executor.flow.host_flow_records import _HostRecordError
+from sandbox_executor.flow.stage5_part_merges import _part_merge_record
 from sandbox_executor.plan_paths import bare_branch
 
-_PART_MERGES = _RecordKind(
-    "flow-part-merges",
-    "the record of the merged parts of plan branch",
-    "plan_branch",
-    "merge_commits",
-)
 _MERGED_STATUS = "merged"
 _REVIEW_DONE_STATUS = "review_done"
 _PENDING_STATUS = "pending"
 
 
-def part_merge_record(worktree: str, plan_branch: str) -> _HostRecord:
-    plan = bare_branch(plan_branch)
-    key = f"{os.path.realpath(worktree)}\0{plan}"
-    return _HostRecord(worktree, _PART_MERGES, plan, hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json")
-
-
-def mark_part_merges_recorded(worktree: str, plan_branch: str) -> None:
-    record = part_merge_record(worktree, plan_branch)
+def _mark_part_merges_recorded(worktree: str, plan_branch: str) -> None:
+    record = _part_merge_record(worktree, plan_branch)
     if record.read() is None:
         record.write(())
 
 
-def record_part_merge(worktree: str, plan_branch: str, merge_commit: str | None) -> None:
-    record = part_merge_record(worktree, plan_branch)
+def _record_part_merge(worktree: str, plan_branch: str, merge_commit: str | None) -> None:
+    record = _part_merge_record(worktree, plan_branch)
     existing = record.read()
     if existing is None:
         return
@@ -47,13 +34,13 @@ def record_part_merge(worktree: str, plan_branch: str, merge_commit: str | None)
     record.write((*existing, commit))
 
 
-def record_merged_child(
+def _record_merged_child(
     worktree: str, plan_branch: str, entry: dict[str, Any], merge_commit: str | None, dry_run: bool = False
 ) -> str | None:
     if dry_run:
         return None
     try:
-        record_part_merge(worktree, plan_branch, merge_commit)
+        _record_part_merge(worktree, plan_branch, merge_commit)
     except _HostRecordError as exc:
         entry["merge_error"] = str(exc)
         return str(exc)
@@ -64,7 +51,7 @@ def _demote_unrecorded_merged(
     worktree: str, plan_branch: str, progress: list[dict[str, Any]]
 ) -> tuple[set[str] | None, str | None]:
     try:
-        recorded = part_merge_record(worktree, plan_branch).read()
+        recorded = _part_merge_record(worktree, plan_branch).read()
     except _HostRecordError as exc:
         return None, str(exc)
     if recorded is None:
@@ -83,7 +70,7 @@ def _demote_unrecorded_merged(
     return recorded_set, None
 
 
-def reconcile_part_merges(
+def _reconcile_part_merges(
     context: Any,
     payload: dict[str, Any],
     reconcile: Callable[[str, list[dict[str, Any]], str], list[str]],
@@ -104,7 +91,7 @@ def reconcile_part_merges(
         if commit and commit in recorded_set:
             continue
         try:
-            record_part_merge(worktree, plan_branch, commit)
+            _record_part_merge(worktree, plan_branch, commit)
         except _HostRecordError as exc:
             entry["status"] = _REVIEW_DONE_STATUS
             entry["merge_error"] = str(exc)

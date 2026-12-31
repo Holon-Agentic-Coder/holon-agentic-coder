@@ -11,7 +11,7 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.host_flow_records import _HostRecordError, _split_record
 from sandbox_executor.flow.stages.children import run_children
 from sandbox_executor.flow.stages.decomposition_summary import format_decomposition_summary
-from sandbox_executor.flow.stages.part_merge_record import mark_part_merges_recorded
+from sandbox_executor.flow.stages.part_merge_record import _mark_part_merges_recorded
 from sandbox_executor.flow.sub_intent_records import _SubIntentLookupError
 from sandbox_executor.naming import MissingTickerError, StageIdCollisionError
 from sandbox_executor.ref_names import RefTooLongError
@@ -68,7 +68,7 @@ class PlanDecomposition:
         parts = [str(part["intent_branch"]) for part in payload[PROGRESS_KEY]]
         try:
             _split_record(self.context.target_worktree, self.plan_branch).write(parts)
-            mark_part_merges_recorded(self.context.target_worktree, self.plan_branch)
+            _mark_part_merges_recorded(self.context.target_worktree, self.plan_branch)
         except _HostRecordError as exc:
             # why: a resume that finds the progress of the parts runs them without ever writing the record
             del payload[PROGRESS_KEY]

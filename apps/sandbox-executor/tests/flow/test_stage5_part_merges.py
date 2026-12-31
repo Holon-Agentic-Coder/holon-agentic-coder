@@ -12,9 +12,9 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, S
 from sandbox_executor.flow.host_flow_records import _split_record
 from sandbox_executor.flow.stages.flow_start_record import _new_start_key, _write_flow_start_record
 from sandbox_executor.flow.stages.part_merge_record import (
-    mark_part_merges_recorded,
-    part_merge_record,
-    record_part_merge,
+    _mark_part_merges_recorded,
+    _part_merge_record,
+    _record_part_merge,
 )
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
@@ -167,7 +167,7 @@ def _init_marked_split(repo: Path, parts: list[str] | None = None) -> None:
     parent_intent = {"branch": "I-1-demo", "slug": "demo", "target_branch": "main"}
     _write_flow_start_record(str(repo), _new_start_key(str(repo), parent_intent), "main")
     _split_record(str(repo), PLAN_BRANCH).write(parts or [PART, PART2])
-    mark_part_merges_recorded(str(repo), PLAN_BRANCH)
+    _mark_part_merges_recorded(str(repo), PLAN_BRANCH)
 
 
 def _merge_part_into_plan(
@@ -191,7 +191,7 @@ def _merge_part_into_plan(
     sha = _git(repo, "rev-parse", "HEAD")
     _git(repo, "push", "-q", "origin", plan_branch)
     if record:
-        record_part_merge(str(repo), plan_branch, sha)
+        _record_part_merge(str(repo), plan_branch, sha)
     return sha
 
 
@@ -241,7 +241,7 @@ def test_nested_split_part_stage5_names_out_of_scope_file_without_intent_data(re
     part_intent = {"branch": PART, "parent_intent_id": "I-1-demo", "target_branch": PLAN_BRANCH}
     _write_flow_start_record(str(repo), _new_start_key(str(repo), part_intent), PLAN_BRANCH)
     _split_record(str(repo), PART).write([SUBPART])
-    mark_part_merges_recorded(str(repo), PART)
+    _mark_part_merges_recorded(str(repo), PART)
 
     _git(repo, "checkout", "-q", "-B", SUBPART, PART)
     _git(repo, "push", "-q", "origin", SUBPART)
@@ -368,7 +368,7 @@ def test_unreadable_part_merge_record_makes_stage5_not_ready_without_leaking_pat
         / ".holon"
         / "flow-trust"
         / "flow-part-merges"
-        / part_merge_record(str(repo), PLAN_BRANCH).file_name
+        / _part_merge_record(str(repo), PLAN_BRANCH).file_name
     )
     if damage == "corrupt_json":
         record_file.write_text("{")

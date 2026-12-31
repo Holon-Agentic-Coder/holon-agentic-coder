@@ -13,9 +13,9 @@ from sandbox_executor.flow.github.merge import MergeResult
 from sandbox_executor.flow.stages import children, decomposition
 from sandbox_executor.flow.stages.child_parent_sync import _ParentSyncGate
 from sandbox_executor.flow.stages.part_merge_record import (
-    mark_part_merges_recorded,
-    part_merge_record,
-    record_part_merge,
+    _mark_part_merges_recorded,
+    _part_merge_record,
+    _record_part_merge,
 )
 
 from tests.flow.test_stage5_target_content import _commit, _git
@@ -58,7 +58,7 @@ def _part_entry(status: str = REVIEW_DONE, merge_commit: str | None = None) -> d
 
 def _record_file(work: Path, plan_branch: str = PLAN_BRANCH) -> Path:
     home = Path(os.environ["HOME"])
-    return home / ".holon" / "flow-trust" / "flow-part-merges" / part_merge_record(str(work), plan_branch).file_name
+    return home / ".holon" / "flow-trust" / "flow-part-merges" / _part_merge_record(str(work), plan_branch).file_name
 
 
 def _run_git_merge_for_pr(work: Path, origin: Path, mode: str) -> str:
@@ -143,7 +143,7 @@ def test_run_decomposed_plan_marks_part_merges_and_fails_cleanly_when_unwritable
     result = decomposition._run_decomposed_plan(context, "2026-12-31T00:00:00Z", summary_row, {})
 
     assert result.status == StageStatus.SUCCESS
-    assert part_merge_record(str(work), PLAN_BRANCH).read() == ()
+    assert _part_merge_record(str(work), PLAN_BRANCH).read() == ()
 
     record_file = _record_file(work)
     record_file.unlink()
@@ -163,7 +163,7 @@ def test_merge_ready_child_records_merge_commit_and_squash_merge_outside_worktre
     split_repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     work, origin = split_repo
-    mark_part_merges_recorded(str(work), PLAN_BRANCH)
+    _mark_part_merges_recorded(str(work), PLAN_BRANCH)
     runner, state = _real_git_gh_merge(work, origin, mode)
     monkeypatch.setattr(children, "_sync_and_retest_child", lambda *_a: _ParentSyncGate(None, runner))
     context = FlowContext(target_worktree=str(work), plan_branch=PLAN_BRANCH, intent_data={"target_branch": "main"})
@@ -176,7 +176,7 @@ def test_merge_ready_child_records_merge_commit_and_squash_merge_outside_worktre
     assert state["merge_sha"] is not None
     assert entry["status"] == MERGED
     assert entry["merge_commit"] == state["merge_sha"]
-    assert part_merge_record(str(work), PLAN_BRANCH).read() == (state["merge_sha"],)
+    assert _part_merge_record(str(work), PLAN_BRANCH).read() == (state["merge_sha"],)
     record_file = _record_file(work)
     assert record_file.is_file()
     assert not str(record_file.resolve()).startswith(str(work.resolve()))
@@ -186,7 +186,7 @@ def test_write_failure_stops_stage3_without_marking_merged_and_resume_records_wi
     split_repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     work, origin = split_repo
-    mark_part_merges_recorded(str(work), PLAN_BRANCH)
+    _mark_part_merges_recorded(str(work), PLAN_BRANCH)
     runner, state = _real_git_gh_merge(work, origin, "merge")
     monkeypatch.setattr(children, "_sync_and_retest_child", lambda *_a: _ParentSyncGate(None, runner))
     monkeypatch.setattr("sandbox_executor.flow.child_progress.gh_runner", lambda _r=None: runner)
@@ -212,7 +212,7 @@ def test_write_failure_stops_stage3_without_marking_merged_and_resume_records_wi
     assert PLAN_BRANCH.removesuffix("/_") in str(failed.error)
     assert "permission bits" in str(failed.error)
     assert entry["status"] == REVIEW_DONE
-    assert part_merge_record(str(work), PLAN_BRANCH).read() == ()
+    assert _part_merge_record(str(work), PLAN_BRANCH).read() == ()
 
     ran_child = False
 
@@ -226,7 +226,7 @@ def test_write_failure_stops_stage3_without_marking_merged_and_resume_records_wi
     assert resumed.status == StageStatus.SUCCESS, resumed.error
     assert not ran_child
     assert state["merge_sha"] is not None
-    assert part_merge_record(str(work), PLAN_BRANCH).read() == (state["merge_sha"],)
+    assert _part_merge_record(str(work), PLAN_BRANCH).read() == (state["merge_sha"],)
     assert resumed.payload[PROGRESS_KEY][0]["status"] == MERGED
 
 
@@ -234,7 +234,7 @@ def test_resume_after_interruption_records_github_confirmed_merge(
     split_repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     work, origin = split_repo
-    mark_part_merges_recorded(str(work), PLAN_BRANCH)
+    _mark_part_merges_recorded(str(work), PLAN_BRANCH)
     runner, state = _real_git_gh_merge(work, origin, "merge")
     runner(["pr", "merge", "42"], str(work))
     assert state["merge_sha"] is not None
@@ -259,7 +259,7 @@ def test_resume_after_interruption_records_github_confirmed_merge(
     )
 
     assert result.status == StageStatus.SUCCESS, result.error
-    assert part_merge_record(str(work), PLAN_BRANCH).read() == (state["merge_sha"],)
+    assert _part_merge_record(str(work), PLAN_BRANCH).read() == (state["merge_sha"],)
     assert entry["status"] == MERGED
 
 
@@ -267,7 +267,7 @@ def test_checkpoint_only_merge_commit_is_never_recorded_and_does_not_count_as_me
     split_repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     work, origin = split_repo
-    mark_part_merges_recorded(str(work), PLAN_BRANCH)
+    _mark_part_merges_recorded(str(work), PLAN_BRANCH)
     runner, _state = _real_git_gh_merge(work, origin, "merge")
     monkeypatch.setattr("sandbox_executor.flow.child_progress.gh_runner", lambda _r=None: runner)
     monkeypatch.setattr(children, "_sync_and_retest_child", lambda *_a: _ParentSyncGate(None, runner))
@@ -287,7 +287,7 @@ def test_checkpoint_only_merge_commit_is_never_recorded_and_does_not_count_as_me
     assert result.status == StageStatus.FAILED
     assert entry["status"] != MERGED
     assert entry["merge_commit"] is None
-    assert part_merge_record(str(work), PLAN_BRANCH).read() == ()
+    assert _part_merge_record(str(work), PLAN_BRANCH).read() == ()
 
 
 def test_unmarked_split_records_nothing_and_invented_merge_id_needs_no_local_object(
@@ -296,9 +296,9 @@ def test_unmarked_split_records_nothing_and_invented_merge_id_needs_no_local_obj
     work, _origin = split_repo
     invented = "f" * 40
 
-    record_part_merge(str(work), PLAN_BRANCH, invented)
-    assert part_merge_record(str(work), PLAN_BRANCH).read() is None
+    _record_part_merge(str(work), PLAN_BRANCH, invented)
+    assert _part_merge_record(str(work), PLAN_BRANCH).read() is None
 
-    mark_part_merges_recorded(str(work), PLAN_BRANCH)
-    record_part_merge(str(work), PLAN_BRANCH, invented)
-    assert part_merge_record(str(work), PLAN_BRANCH).read() == (invented,)
+    _mark_part_merges_recorded(str(work), PLAN_BRANCH)
+    _record_part_merge(str(work), PLAN_BRANCH, invented)
+    assert _part_merge_record(str(work), PLAN_BRANCH).read() == (invented,)

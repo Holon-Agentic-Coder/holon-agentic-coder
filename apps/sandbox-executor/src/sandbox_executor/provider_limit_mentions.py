@@ -70,11 +70,15 @@ _NAME_TAIL_RE = re.compile(
     r"|logic|wording|sentence|text)\b|messages?\b(?!\s*:)|wait(?:s|ing)?\b(?!\s+(?:time\b|until\b|for\b|and\b"
     r"|an?\b|\d))|(?:is|are|was|were)\s+(?:not|never|the|an?|what|missing|wrong|(?!exceed|reach|exhaust)[a-z]+ed)\b))"
 )
+# why: a wording that opens with 429 can end before or inside "too many requests", so its rest is stepped over.
+_REST_OF_TOO_MANY_REQUESTS = r"(?:(?<=429)[^\w#]*too\smany|(?<=too many))\srequests"
 # why: every other wording states a limit, and one space keeps words apart between which a quoted text was cut out.
 _SENTENCE_ABOUT_A_LIMIT_RE = re.compile(
-    r"(?i)(?:\s(?:exceeded|reached))?\s(?:(?:branch(?:es)?|paths?|cases?)\s(?:is|are|was|were|has|have|had)\b"
+    rf"(?i)(?:{_REST_OF_TOO_MANY_REQUESTS})?(?:\s(?:exceeded|reached))?"
+    r"\s(?:(?:branch(?:es)?|paths?|cases?)\s(?:is|are|was|were|has|have|had)\b"
     r"|(?:error|response)s?\s(?:is|are|was|were)\s(?:swallowed|untested|ignored|dropped|masked|lost|hidden|unhandled"
-    r"|logged|skipped)\b)|(?<=too many requests)\s(?:is|are|was|were)\s(?:sent|made)\sby\s(?:the|an?)\b"
+    rf"|logged|skipped)\b)|(?:{_REST_OF_TOO_MANY_REQUESTS}|(?<=too many requests))"
+    r"\s(?:is|are|was|were)\s(?:sent|made)\sby\s(?:the|an?)\b"
     r"(?!\s+(?:account|organization|project|user|workspace)\b)"
 )
 

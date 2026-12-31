@@ -366,6 +366,7 @@ REPEATED_FORMS = [
     pytest.param(("{", "'''{'a'", ""), id="braces-in-strings-that-never-close"),
     pytest.param(("{", "'''{'a':1,''' ", "}"), id="opened-dicts-in-triple-quoted-strings"),
     pytest.param(("x error in", " ", "]:"), id="blanks-in-an-error-label"),
+    pytest.param(("", '{\\"a\\":1}', ""), id="escaped-json"),
 ]
 ANSWERS_ABOUT_ONE_LINE = [
     pytest.param(lambda line: limit_stop_of_turn(1, line, line, NOW), id="turn"),
@@ -465,6 +466,11 @@ def test_the_part_of_a_python_payload_that_can_be_decoded_is_read_however_deep_t
             ]
         ),
         *(f"Too many requests are {participle} by a poller" for participle in ("sent", "made")),
+        *(
+            f"{opening} {ending}"
+            for opening in ("429 Too Many Requests", "HTTP 429 Too Many Requests", "Error: 429: too many requests")
+            for ending in ("branch is untested", "errors are swallowed in client.py", "are sent by the poller")
+        ),
     ],
 )
 def test_a_limit_followed_by_the_words_of_the_short_list_is_only_a_mention(line):
@@ -475,8 +481,9 @@ def test_a_limit_followed_by_the_words_of_the_short_list_is_only_a_mention(line)
 
 @pytest.mark.parametrize("sender", ["account", "organization", "project", "user", "workspace"])
 def test_requests_sent_by_the_holder_of_the_limit_state_a_limit(sender):
-    line = f"Too many requests were sent by the {sender}"
+    for opening in ("Too many requests", "429 Too Many Requests", "HTTP 429 Too Many Requests"):
+        line = f"{opening} were sent by the {sender}"
 
-    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
-    assert limit_stop_of_turn(1, "", line, NOW) == LimitVerdict(LimitScope.UNNAMED)
-    assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED
+        assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+        assert limit_stop_of_turn(1, "", line, NOW) == LimitVerdict(LimitScope.UNNAMED)
+        assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED

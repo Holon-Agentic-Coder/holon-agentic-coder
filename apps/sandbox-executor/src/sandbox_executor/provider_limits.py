@@ -185,6 +185,8 @@ def _end_of_possible_dict(line: str, brace: int, rests: dict[int, _Rest | None])
         if token := _PAYLOAD_TOKEN_RE.search(line, position):
             tokens.append((position, token))
             position = token.end()
+            if token.group() == "\\":
+                break
     for start, token in reversed(tokens):
         rests[start] = _rest_from(line, start, token, rests)
     rest = rests[brace + 1]

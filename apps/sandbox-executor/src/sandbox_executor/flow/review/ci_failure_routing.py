@@ -45,6 +45,14 @@ class FailedRun:
     conclusion: str
 
 
+_ClassifiedRun = tuple[FailedRun, str]
+
+
+@dataclass(frozen=True)
+class _ReasonedBlock:
+    reason: str
+
+
 def _failed_runs_from_status(ci_status: Mapping[str, Any]) -> list[FailedRun]:
     runs = []
     for check in ci_status.get("checks") or []:
@@ -86,6 +94,18 @@ def classify_ci_failure(runs: Sequence[FailedRun], lookup: DetailLookup) -> str:
         return NOISE_CANCELLED
     classes = {_run_class(run, lookup) for run in runs}
     return classes.pop() if len(classes) == 1 else DEFECT
+
+
+def _classes_by_run(runs: Sequence[FailedRun], lookup: DetailLookup) -> list[_ClassifiedRun]:
+    # why: fail safe as classify_ci_failure is: too many or unidentified runs are never assumed noise
+    if len(runs) > MAX_JOBS_DESCRIBED or any(run.run_id is None for run in runs):
+        return [(run, DEFECT) for run in runs]
+    return [(run, classify_ci_failure([run], lookup)) for run in runs]
+
+
+def _noise_routing_class(classes: Sequence[_ClassifiedRun]) -> str:
+    kinds = {cls for _run, cls in classes}
+    return min(kinds) if kinds and kinds <= NOISE_CLASSES else DEFECT
 
 
 def _routing_state(context: FlowContext) -> dict[str, Any]:
@@ -143,7 +163,8 @@ def baseline_block_of(context: FlowContext, head: str | None) -> dict[str, Any] 
     routed = _routing_of_red_head(context, head)
     if routed is None or routed[0].get("decision") != BLOCK:
         return None
-    return {"head_sha": head, "finding_ids": [], "reason": MAIN_BASELINE}
+    # why: checkpoints written before a stop recorded its reason knew only this one
+    return {"head_sha": head, "finding_ids": [], "reason": routed[0].get("reason") or MAIN_BASELINE}
 
 
 def retire_baseline_block(context: FlowContext) -> None:
@@ -171,16 +192,20 @@ def _routing_row(context: FlowContext, last: Mapping[str, Any]) -> dict[str, Any
 
 
 def record_routing(
-    context: FlowContext, head: str, cls: str, decision: str, runs: Sequence[FailedRun]
+    context: FlowContext, head: str, cls: str, decision: str | _ReasonedBlock, runs: Sequence[FailedRun]
 ) -> dict[str, Any]:
     # why: records imports review_report, so a module-level import would cycle
     from sandbox_executor.flow.review.records import record_review_action
 
+    reason = decision.reason if isinstance(decision, _ReasonedBlock) else ""
+    decided = BLOCK if isinstance(decision, _ReasonedBlock) else decision
     run_ids = list(dict.fromkeys(run.run_id for run in runs if run.run_id))
     spent = max((_reruns_spent(context, head, run_id) for run_id in run_ids), default=0)
-    last = {"head_sha": head, "classification": cls, "decision": decision, "run_ids": run_ids, "reruns": spent}
+    last = {"head_sha": head, "classification": cls, "decision": decided, "run_ids": run_ids, "reruns": spent}
+    if reason:
+        last["reason"] = reason
     _routing_state(context)["last"] = last
-    if decision == RERUN and cls in NOISE_CLASSES:
+    if decided == RERUN and cls in NOISE_CLASSES:
         count_ci_noise_churn(context, head, f"{','.join(sorted(run_ids))}:{spent}")
     apply_last_classification(context, head)
     ledger_path = os.path.join(context.target_worktree, "holon-knowledge", "ledger", "executions.jsonl")

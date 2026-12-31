@@ -37,11 +37,12 @@ from sandbox_executor.flow.github.ci_reverify import RED, blocked_error, reverif
 from sandbox_executor.flow.ledger_warning import _warn_ledger_failure
 from sandbox_executor.flow.review.conflict_gate import _stage5_conflict_gate
 from sandbox_executor.flow.review.ledger_commit import _push_deferred_ledger_commits
+from sandbox_executor.flow.review.merged_head_routing import _judge_red_timing_gate
 from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.flow.review_restart import _settle_deferred_head, stage5_merged_head_gate
 from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
 from sandbox_executor.flow.stage5_ci_budget import _EXCLUDED_TOTAL_KEY, _outside_stage_budget
-from sandbox_executor.flow.stages import calibrate_limit_wait
+from sandbox_executor.flow.stages import calibrate_limit_wait, stage5_waiting_ledger
 from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.flow.stages.calibrate_fastpath import _fastpath_stage_payload, _log_calibration_complete
 from sandbox_executor.flow.stages.calibrate_step_down import _step_down_calibration_model, _step_down_payload
@@ -107,14 +108,16 @@ def stage5_steps() -> Stage5Steps:
 
 
 def run_calibrate_stage(context: FlowContext) -> StageResult:
+    result: StageResult | None = None
     try:
-        refused = _stage5_conflict_gate(context)
-        if refused is not None:
-            return refused
-        stopped, merged_head_ci = stage5_merged_head_gate(context, defer_ci_wait=True, starts_stage_run=True)
-        return stopped or _calibrate_execution_branch(context, merged_head_ci)
+        if (result := _stage5_conflict_gate(context)) is not None:
+            return result
+        gated = stage5_merged_head_gate(context, defer_ci_wait=True, starts_stage_run=True)
+        judge = partial(_judge_red_timing_gate, context, gated)
+        stopped, merged_head_ci = _outside_stage_budget(context, "merged head", judge, starts_total=True)
+        return (result := stopped or _calibrate_execution_branch(context, merged_head_ci))
     finally:
-        if getattr(context, _MERGED_FOLLOW_UP_ATTR, None) is None:
+        if stage5_waiting_ledger._waiting_ledger_goes_out(context, result):
             _push_deferred_ledger_commits(context)
         restore_starting_branch(context, commit_ledger_rows=False)
 
@@ -251,16 +254,14 @@ def _finish_calibration(
     start_sha: str | None,
     merged_head_ci: dict[str, Any] | None,
 ) -> StageResult:
-    report_dict = outcome.report_dict
-    promoted_candidates = outcome.promoted_candidates
-    pushed, stale_warning = False, None
+    report_dict, pushed, stale_warning = outcome.report_dict, False, None
     # why: run_stage5 raises on every calibration failure, so reaching here means the report was generated.
     publish_attempted = not context.dry_run and bool(context.calibrated_branch)
     if publish_attempted:
         pushed, stale_warning = _publish_and_supersede(context, report_dict, start_sha)
     follow_up = getattr(context, _MERGED_FOLLOW_UP_ATTR, None)
     settle = partial(_settle_deferred_head, context, pushed=pushed and not follow_up)
-    stopped, settled = _outside_stage_budget(context, "deferred head", settle, starts_total=True)
+    stopped, settled = _outside_stage_budget(context, "deferred head", settle)
     if stopped is not None:
         return stopped
 
@@ -273,18 +274,17 @@ def _finish_calibration(
     _log_calibration_complete(context, calibrated_head)
     # why: deliberate: a pending or unmeasured verdict stays SUCCESS and is logged in ci_verdict
     blocked = reverified["verdict"] == RED
-    end_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     result = StageResult(
         stage=FlowStage.CALIBRATE,
         status=StageStatus.FAILED if blocked else StageStatus.SUCCESS,
         start_time=start_time,
-        end_time=end_time,
+        end_time=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         error=blocked_error(reverified) if blocked else None,
         payload={
             "calibrated_branch": context.calibrated_branch,
             "calibrated_head": calibrated_head,
             "calibration_report": report_dict,
-            "promoted_candidates": promoted_candidates,
+            "promoted_candidates": outcome.promoted_candidates,
             "stage5_reconciliation": outcome.reconciliation,
             "merged_head_ci": settled if settled is not None else merged_head_ci,
             "final_head_ci": final_head_ci,

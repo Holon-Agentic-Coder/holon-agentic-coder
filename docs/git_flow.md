@@ -649,7 +649,7 @@ without waiting for the rerun. A noise check that shares its run with a defect i
 failed jobs would also rerun the defect. The names of the noise checks rerun on the head are kept in the checkpointed
 `review_state.ci_routing.noise_rerun`, and those checks are left out of the `FIND-CI-<iteration>` finding; when only
 such checks failed, no `FIND-CI` finding is handed over. A noise check still red after its one rerun is no longer left
-out and goes to the resolver as before.
+out and goes to the resolver, unless it is a timing gate on a job the branch does not touch.
 
 The budget applies per wait, not per loop: each iteration that reaches the post-review CI gate gets a fresh wait, so a
 loop of N iterations whose checks each settle after a long wait can spend up to N times the budget. A wait that ends
@@ -672,6 +672,52 @@ When the review ends without approval, the Stage 4 error says which outcome occu
 
 `test suite reported failures` appears only when the local test run really failed. When nothing specific blocked the
 review, the error says `no specific blocker was recorded` instead of blaming the tests.
+
+##### A timing gate that stays red
+
+When only timing gates are red after the rerun, all tests passed and the branch touches none of these jobs, the flow
+stops instead of starting a repair. The branch touches a job when its diff against the target branch changes one of
+these:
+
+- the workflow file that defines the job;
+- the action that runs the timing gate, `.github/actions/ci-timing-gate/`;
+- a timing gate script, `scripts/ci_timing_*.py`;
+- the budget check `scripts/check_ci_runtime_budget.py`;
+- a test file that the commands of the job name;
+- a file with a test that the output of the gate, in one of the two runs, names as grown or as new;
+- a module in a `tests` folder that such a test file imports;
+- a module in a `tests` folder that is imported indirectly, through other modules in `tests` folders;
+- the `__init__.py` of a package in a `tests` folder that holds such a test file or module, and what it imports there;
+- a `conftest.py` that applies to such a test file: one in the folder of the file or in a folder above it.
+
+Some jobs run `pytest` without naming a test file, for example the unit shards. For such a job every tracked
+`conftest.py` counts. A changed test helper does not count for it, unless the gate names a test in that same file,
+because otherwise nearly every change to a helper would belong to these jobs.
+
+A red roll-up check stands for its red shards. The gate output names only its slowest tests, so a grown test that it
+does not name does not count, and neither does product code that makes a test slower without one of these changes. When
+something needed for this decision cannot be read, it is read once more; after that the failure is handed to the
+resolver, and the flow log names what could not be read.
+
+The error of the stage names the job, the time of both runs, the limit, the command that runs the failed job again and
+the command that resumes the flow from the checkpoint. Run the job again, wait for it to finish, then resume:
+
+- **Green:** the flow goes on.
+- **Still red:** the flow stops again with the new times. It starts no rerun of its own for the same run and head.
+
+The merged-head check of Stage 5 follows the same rule and names `--from-stage calibrate`. When every check of the
+merged head has finished and only timing gates are red, Stage 5 judges that head before the calibration, so a stop
+leaves nothing calibrated or pushed. When checks of the merged head still run, or the checks or the test result cannot
+be read in two tries, Stage 5 does not wait: it calibrates, pushes and judges the new head. The flow log names what
+could not be read. A stop at that point says that the calibration commits are already pushed.
+
+A resume after a green run makes a new calibration commit, so CI starts again on the new head and the flow judges the
+checks of that head.
+
+After a red result Stage 5 pushes nothing more. Ledger commits that are not pushed yet stay local, because a push would
+make a new head and start CI again, and the run named in the stop would belong to an old head. They go out with the next
+push, for example with the calibration commit after a green run. A resume while the job is still red pushes nothing
+either, unless the target branch has moved: that merge is pushed at the start, before CI is judged.
 
 #### Final-head CI check (Stage 5)
 
@@ -737,11 +783,12 @@ duration for a timing gate. A hidden marker holding the failing SHA keeps it to 
 whose comments cannot be listed gets no comment. The approval itself names the head it covers and the measured CI result
 at that commit (for example "11 of 11 checks passed"), so a re-approval on a later green head names its own head.
 
-When the only failing check is a timing gate, the resolver finding names the slowest tests of the failing job (five at
-most, from the `ci-timing-*` artefact or the job log's `--durations` section) and says to speed them up or split the
-job. It never offers a rerun. When the tests cannot be fetched, the finding says so and points at
-`pytest --durations=10`. Apart from the bounded rerun on unchanged code, Stage 5 never reruns CI; it never changes the
-300 s timing limit, and the merge stays with the human maintainer.
+When the only failing check is a timing gate on a job the branch touches, or when it could not be read whether the
+branch touches the job, the resolver finding names the slowest tests of the failing job (five at most, from the
+`ci-timing-*` artefact or the job log's `--durations` section) and says to speed them up or split the job. It never
+offers a rerun. When the tests cannot be fetched, the finding says so and points at `pytest --durations=10`. Apart from
+the bounded rerun on unchanged code, Stage 5 never reruns CI; it never changes the 300 s timing limit, and the merge
+stays with the human maintainer.
 
 #### Approval & Merge Boundary
 

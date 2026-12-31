@@ -57,9 +57,7 @@ def _run_targeted(review: ResumedReview, *, iterations: int = 2) -> Any:
     )
 
 
-def _override_checks(
-    review: ResumedReview, monkeypatch: pytest.MonkeyPatch, checks: list[dict[str, Any]]
-) -> None:
+def _override_checks(review: ResumedReview, monkeypatch: pytest.MonkeyPatch, checks: list[dict[str, Any]]) -> None:
     hosting = review.flow.hosting
     answered = hosting._answer
 
@@ -150,9 +148,7 @@ def test_unpushed_code_change_does_not_approve_from_older_pr_ci(review: ResumedR
     assert ci_status.get("test_source") != "ci_head"
 
 
-def test_ledger_ahead_with_red_pr_ci_does_not_approve(
-    review: ResumedReview, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_ledger_ahead_with_red_pr_ci_does_not_approve(review: ResumedReview, monkeypatch: pytest.MonkeyPatch) -> None:
     review.flow.spawns.outcome = NOT_MEASURED
     _commit_ledger_row(review.flow.host, "E-red-ci")
     failing_check = {**PASSING_CHECK, "bucket": "fail", "state": "FAILURE"}

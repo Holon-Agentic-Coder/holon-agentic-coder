@@ -90,10 +90,8 @@ def _text_masked_like(text: str, masked: str, readings: int) -> str:
     shapes = _agy_args.covered_spans(text, redact_credential_shapes(text))
     # why: a credential is masked whatever the scoped check reads; the bisection is only for what else was covered.
     held = _agy_args.pieces(text, [*whole, *_agy_args.late_values(text), *shapes])
-    hidden = _agy_args.covered_spans(text, masked)
-    dashed = _agy_args.pieces(text, _agy_args.dash_words(text, hidden))
-    values = sorted(({*named, *held} - {*programs}) | dashed)
-    covered = _agy_args.pieces(text, [*joined, *hidden])
+    values = sorted(({*named, *held} - {*programs}) | _agy_args.pieces(text, _agy_args.dash_values(text)))
+    covered = _agy_args.pieces(text, [*joined, *_agy_args.covered_spans(text, masked)])
     return _agy_args.with_masks(text, _maskable_spans(text, values, sorted(covered - {*values, *programs}), readings))
 
 
@@ -217,7 +215,7 @@ def _heads_before(whole: Sequence[str], recorded: Sequence[str]) -> set[str]:
 def _claims_word(keys: Sequence[str], words: Sequence[str], recorded: Sequence[str]) -> bool:
     at = len(recorded)
     program = program_index(words) or 0
-    is_flag_shaped = words[at].lstrip("\"'").startswith("-") and words[at] not in SELECTION_FLAGS
+    is_flag_shaped = words[at].lstrip("\\\"'(").startswith("-") and words[at] not in SELECTION_FLAGS
     if is_flag_shaped or (at > program and any(map(_COLON_KEY.search, keys))):
         return True
     shapes = (shlex.join([*recorded, shape, *words[at + 1 :]]) for shape in (words[at], REDACTION_MARKER))

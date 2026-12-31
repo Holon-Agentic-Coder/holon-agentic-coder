@@ -138,6 +138,7 @@ MANY_KEPT_PARTS = {
     "assigned-assignments": ("GH_TOKEN= K=11 ", FULL_SUITE, True),
     "searches-and-prose": (SEARCH_RUN_AND_PROSE, f"GH_TOKEN= {FULL_SUITE}", True),
     "values-with-a-dash": ("GH_TOKEN= -K=11 ls; ", FULL_SUITE, True),
+    "values-with-an-escaped-dash": ("GH_TOKEN= \\-K=11 ls; ", FULL_SUITE, True),
 }
 
 
@@ -389,6 +390,7 @@ def test_a_credential_behind_the_quotes_of_a_script_text_is_masked(held: str) ->
 
 DASH_VALUE_KEYS = ["GH_TOKEN= ", "X=auth: ", "env GH_TOKEN= ", "env X=auth: ", "uv run API_KEY= "]
 DASH_VALUES = ["-{value}", "-k{value}", "-n{value}", "--{value}=x", "-k{value}#a", "'-m{value}'", '"-{value}"']
+DASH_VALUES += ["\\-k{value}", "\\-{value}", "-\\k{value}", "-k\\{value}", "-'k{value}'"]
 
 
 @pytest.mark.parametrize("form", COMMAND_FORMS)
@@ -409,6 +411,24 @@ def test_a_masked_value_with_a_dash_leaves_the_command_after_it_readable() -> No
         assert _recorded(f"{key} -k{value} {FULL_SUITE}") == f"{key} {REDACTION_MARKER} {FULL_SUITE}"
         words = [key, f"-{value}", *FULL_SUITE.split()]
         assert _recorded(words) == shlex.join([key, REDACTION_MARKER, *words[2:]])
+
+
+SHELLS_AFTER_A_SEARCH = [
+    f'grep -rn "token=" src; bash -lc "{FULL_SUITE}"',
+    f'grep -rn "token=" src | bash -lc "{FULL_SUITE}"',
+    f'grep -rn "token=" && bash -lc "{FULL_SUITE}"',
+    f'grep -rn "password: " src; sh -c "{FULL_SUITE}"',
+    f'grep "token=" -rn src; bash -lc "{FULL_SUITE}"',
+]
+
+
+@pytest.mark.parametrize("form", ["text", "script"])
+@pytest.mark.parametrize("command", SHELLS_AFTER_A_SEARCH)
+def test_an_option_of_a_shell_after_a_searched_key_stays_readable(command: str, form: str) -> None:
+    event = codex_event(command=COMMAND_FORMS[form](command))
+    (call,) = recorded_calls(event)
+    assert command.rpartition(" src")[2].rpartition("&& ")[2] in call["command"]
+    assert str(scoped_refusal(event)).startswith(f"{SUITE_REFUSAL}: ")
 
 
 @pytest.mark.parametrize("key", ["GH_TOKEN=", "X=auth:"])

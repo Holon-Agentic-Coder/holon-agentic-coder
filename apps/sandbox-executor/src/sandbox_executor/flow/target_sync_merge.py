@@ -3,13 +3,18 @@ from __future__ import annotations
 import functools
 import logging
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sandbox_executor.flow.conflict_classes import classify_merge_conflicts
 from sandbox_executor.flow.conflict_classes_resolve import resolve_mechanical
 from sandbox_executor.flow.host_remote import push_commit
 from sandbox_executor.flow.merge_git import git_out, has_conflict_markers
+from sandbox_executor.flow.resolved_merge_record import (
+    _record_resolved_merge,
+    _record_staged_merge,
+    _record_what_a_hook_changed,
+)
 from sandbox_executor.flow.target_probe import TargetProbe, probe_target
 from sandbox_executor.flow.target_sync_record import append_sync_row
 from sandbox_executor.flow.target_sync_result import SyncRequest, SyncResult
@@ -18,6 +23,7 @@ from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused
 from sandbox_executor.merge_commit_guard import (
     MergeGuardError,
+    MergeRecord,
     end_failed_merge,
     record_merge,
     recorded_merge,
@@ -32,6 +38,13 @@ from sandbox_executor.redaction import redact_agent_secrets
 logger = logging.getLogger(__name__)
 
 _Step = Callable[[SyncRequest, TargetProbe, SyncResult], SyncResult]
+
+
+@dataclass(frozen=True)
+class _OpenedMerge:
+    record: MergeRecord
+    scan: tuple[str, ...] = ()
+    is_adopted: bool = False
 
 
 def merge_in_progress(worktree: str) -> bool:
@@ -59,7 +72,7 @@ def abort_merge(worktree: str) -> None:
         end_failed_merge(git, resumed_merge(git))
 
 
-def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> SyncResult:
+def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult, record: MergeRecord) -> SyncResult:
     conflicted = unmerged_paths(request.worktree)
     try:
         outcome = resolve_mechanical(request.worktree, classify_merge_conflicts(request.worktree, conflicted))
@@ -70,6 +83,9 @@ def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> Sy
     if not outcome.code_paths:
         return result
     code = request.code_resolver(request.worktree, list(outcome.code_paths), probe)
+    if code.resolved:
+        # why: a resumed merge finds its conflicts again, but nothing else tells which other files the resolver edited
+        _record_staged_merge(request.worktree, record, sorted(code.test_edits))
     result = replace(
         result,
         code_paths=tuple(outcome.code_paths),
@@ -92,13 +108,22 @@ def _commit_message(probe: TargetProbe, result: SyncResult) -> str:
     return f"{SYNC_MERGE_PREFIX}{probe.target_ref} at {probe.target_sha[:12]} ({', '.join(classes)})"
 
 
-def _commit_and_push(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> SyncResult:
+def _commit_and_push(request: SyncRequest, probe: TargetProbe, result: SyncResult, opened: _OpenedMerge) -> SyncResult:
     # why: the row joins the merge commit, so its success records the local commit and a push failure is reported
     # why: by the returned blocked result, not by a second row
     git = functools.partial(run_git, cwd=request.worktree, check=False)
     record = resumed_merge(git)
+    if record != opened.record:
+        # why: a resolver container can write the branch, MERGE_HEAD and the merge record, and would choose what the
+        # why: host publishes
+        started, found = (f"{merge.merged_tip} into {merge.head}" for merge in (opened.record, record))
+        raise RuntimeError(f"the open merge on branch '{request.branch}' was changed from {started} to {found}")
+    # why: recorded for each content before the worktree gets it, so no stop of the host leaves it without its record
+    resolved = _record_resolved_merge(request.worktree, record, result, opened.is_adopted)
     result = append_sync_row(request, replace(result, status="merged"))
-    git(["add", "--", *ledger_commit_paths(request.worktree, "executions.jsonl")])
+    ledger_paths = list(ledger_commit_paths(request.worktree, "executions.jsonl"))
+    resolved = _record_staged_merge(request.worktree, record, resolved, ledger_paths)
+    git(["add", "--", *ledger_paths])
     commit = git(["commit", "--no-edit", "-m", _commit_message(probe, result)])
     ending = verify_merge_commit(git, record)
     if not ending.landed:
@@ -107,6 +132,7 @@ def _commit_and_push(request: SyncRequest, probe: TargetProbe, result: SyncResul
     # why: once the merge commit with its row has landed, a later error keeps the row id so the merge is never aborted
     try:
         head_after = git_out(request.worktree, "rev-parse", "HEAD").strip()
+        _record_what_a_hook_changed(request.worktree, head_after, resolved)
         changed = git_out(request.worktree, "diff", "--name-only", "-z", f"{result.head_before}..{head_after}")
         result = replace(result, head_after=head_after, changed_paths=tuple(p for p in changed.split("\0") if p))
         if request.push:
@@ -128,12 +154,14 @@ def _changed_on_both_sides(worktree: str) -> tuple[str, ...]:
     return tuple(p for p in theirs if p and p in set(ours)) if base else ()
 
 
-def _complete(request: SyncRequest, probe: TargetProbe, result: SyncResult, scan: tuple[str, ...] = ()) -> SyncResult:
-    result = _resolve(request, probe, result)
+def _complete(request: SyncRequest, probe: TargetProbe, result: SyncResult, opened: _OpenedMerge) -> SyncResult:
+    result = _resolve(request, probe, result, opened.record)
     if result.status == "blocked":
         return result
-    error = merge_verification_error(request.worktree, tuple(dict.fromkeys((*result.conflicted_paths, *scan))))
-    return replace(result, status="blocked", error=error) if error else _commit_and_push(request, probe, result)
+    error = merge_verification_error(request.worktree, tuple(dict.fromkeys((*result.conflicted_paths, *opened.scan))))
+    if error:
+        return replace(result, status="blocked", error=error)
+    return _commit_and_push(request, probe, result, opened)
 
 
 def _merge_and_resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> SyncResult:
@@ -146,7 +174,7 @@ def _merge_and_resolve(request: SyncRequest, probe: TargetProbe, result: SyncRes
         end_failed_merge(git, record)
         error = "git merge did not start (is the worktree clean?)"
         return replace(result, status="blocked", error=f"{error}: {start.git_text}" if start.git_text else error)
-    return _complete(request, probe, result)
+    return _complete(request, probe, result, _OpenedMerge(record))
 
 
 def _step_result(request: SyncRequest, probe: TargetProbe, step: _Step, started: SyncResult) -> SyncResult:
@@ -224,8 +252,8 @@ def complete_merge(request: SyncRequest, probe: TargetProbe) -> SyncResult:
     scan = _changed_on_both_sides(request.worktree)
 
     def resumed(req: SyncRequest, prb: TargetProbe, res: SyncResult) -> SyncResult:
-        resumed_merge(functools.partial(run_git, cwd=req.worktree, check=False))
-        return _complete(req, prb, res, scan)
+        record = resumed_merge(functools.partial(run_git, cwd=req.worktree, check=False))
+        return _complete(req, prb, res, _OpenedMerge(record, scan, is_adopted=True))
 
     # why: an unfinishable resumed merge is aborted without a row because the caller redoes the sync
     return _guarded(request, probe, resumed, record_blocked=False)

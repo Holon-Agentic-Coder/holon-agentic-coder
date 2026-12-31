@@ -14,7 +14,7 @@ MET = "met"
 UNMET = "unmet"
 NOT_SHOWN_BY_DIFF = "not shown by a diff"
 ACCEPTANCE_VERDICTS = (MET, UNMET, NOT_SHOWN_BY_DIFF)
-_LISTED_STRING_FIELDS = ("evidence", "run_only_paths")
+_LISTED_STRING_FIELDS = ("evidence", "run_only_paths", "not_asked_names")
 STRUCK_RE = re.compile(r"~~.*?~~")
 EVIDENCE_MARKER_PREFIX = "<!-- holon-acceptance-evidence:"
 REPORT_ORDER_KEY = "order"
@@ -33,6 +33,7 @@ class CriterionVerdict:
     reason: str
     evidence: tuple[str, ...] = ()
     run_only_paths: tuple[str, ...] = ()
+    not_asked_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,7 @@ def _entry_verdict(entry: dict[str, Any], criterion: str) -> CriterionVerdict:
         reason=entry["reason"].strip(),
         evidence=tuple(entry.get("evidence", [])),
         run_only_paths=tuple(entry.get("run_only_paths", [])),
+        not_asked_names=tuple(entry.get("not_asked_names", [])),
     )
 
 
@@ -164,6 +166,7 @@ def verdict_entry(verdict: CriterionVerdict) -> dict[str, Any]:
         "reason": verdict.reason,
         "evidence": list(verdict.evidence),
         "run_only_paths": list(verdict.run_only_paths),
+        "not_asked_names": list(verdict.not_asked_names),
     }
 
 

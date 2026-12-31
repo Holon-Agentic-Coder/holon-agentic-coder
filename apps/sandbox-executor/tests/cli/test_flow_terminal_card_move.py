@@ -22,6 +22,8 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, S
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY
 
+from tests.cli.acceptance_record_support import judged, recording_judge
+
 pytestmark = pytest.mark.usefixtures("asked_criteria_recorded_met")
 
 EXECUTION_BRANCH = "I-1797805994-hac-terminal-move-in-review/P-1/E-1/_"
@@ -307,6 +309,8 @@ def test_a_waiting_draft_records_a_ready_comment_it_could_not_withdraw(
 def test_a_definitely_unmet_criterion_fails_a_draft_and_keeps_the_partial_report_of_an_open_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_draft: bool, expected: tuple[int, str]
 ) -> None:
+    judged_unmet = recording_judge(lambda asked: judged(asked, {"Add `src/missing.py`": "not in this diff"}))
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", judged_unmet)
     gh = CardMoveFakeGh(issue_body=PARTLY_MET_ISSUE_BODY)
     gh.is_draft = is_draft
 

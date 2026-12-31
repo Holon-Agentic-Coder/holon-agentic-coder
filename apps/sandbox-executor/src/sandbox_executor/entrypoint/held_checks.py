@@ -288,6 +288,13 @@ class _PlainChecks(ast.NodeTransformer):
         bindings = Bindings(tree)
         self.aliases = check_aliases(tree)
         self.held, self.raised = bindings.held_checks(), bindings.raised_checks()
+        renamed = [(node.name, node.asname) for node in ast.walk(tree) if isinstance(node, ast.alias) and node.asname]
+        self.any_names = {new if name == "ANY" else f"{new}.ANY" for name, new in renamed if name in ("ANY", "mock")}
+
+    def _visit_named(self, node: ast.Name | ast.Attribute) -> ast.AST:
+        return ast.Name("ANY", node.ctx) if ast.unparse(node) in self.any_names else self.generic_visit(node)
+
+    visit_Name = visit_Attribute = _visit_named
 
     def visit_Raise(self, node: ast.Raise) -> ast.AST:
         self.generic_visit(node)

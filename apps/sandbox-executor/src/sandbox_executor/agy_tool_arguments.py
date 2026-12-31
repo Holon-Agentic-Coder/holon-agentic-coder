@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import posixpath
 import re
@@ -16,20 +17,22 @@ from sandbox_executor.redaction import (
 )
 from sandbox_executor.review_command_words import program_index
 from sandbox_executor.review_full_suite_command import (
+    FULL_SUITE,
     _inline_script,
     acting_segments,
     kind_of_test_run,
     runs_full_suite,
 )
-from sandbox_executor.review_scoped_guard import judge_scoped_turn
+from sandbox_executor.review_scoped_guard import REMOVED_GUARD, _removes_guard
 from sandbox_executor.review_test_selection import SELECTION_FLAGS, narrows_tests
 
 COMMAND_KEYS = ("command", "cmd", "CommandLine", "command_line")
 FILE_KEYS = ("path", "Path", "file_path", "target_file", "TargetFile", "AbsolutePath", "filename")
 _ARG_CONTAINERS = ("input", "parameters", "arguments", "args", "params", "tool_input")
 _NESTED_ENVELOPES = ("tool_info", "function", "tool_call", "call")
-_CONVERSATION_KEY = "conversation_id"
-_EMPTY_CONTAINER_TEXTS = frozenset({"", "{}", "[]", "null", '""'})
+# why: a long text is masked in small steps and read after each, so its split texts and judged commands are remembered.
+_REMEMBERED_TEXTS, _REMEMBERED_COMMANDS = 16, 4096
+segments_of = functools.lru_cache(maxsize=_REMEMBERED_TEXTS)(acting_segments)
 QUOTED = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:(?!\\").)*\\")"""
 # why: quotes, operators and the signs of a comment or a substitution stay readable, so masking moves no word border.
 _MASKABLE = re.compile(r"""[^\s;&|()<>'"\\#$`]+""")
@@ -67,12 +70,6 @@ _QUOTE_TOKEN = rf"""(?<!\S)#[^\n]*\n|{QUOTED}|(\\?["'])|\\."""
 _PROSE_APOSTROPHE = r"""(?<![^\s"(])[A-Za-z]+'(?!\S*')[A-Za-z]*"""
 # why: an apostrophe in a word of prose (`don't`) can be text or an opening quote, so each word is read both ways.
 _QUOTE_READINGS = (re.compile(rf"(?s){_QUOTE_TOKEN}"), re.compile(rf"(?s){_PROSE_APOSTROPHE}|{_QUOTE_TOKEN}"))
-_METADATA_KEYS = frozenset(
-    {"event", "type", "id", "step_index", "step_type", "step_id", "call_id", "tool_name", "name", "state", "status"}
-    | {"duration_seconds", "elapsed_seconds", "duration_ms", "started_at", "start_time", "ended_at", "end_time"}
-    | {"exit_code", "returncode", "is_error", "passed", "output", "result", "content", "text_delta", "usage", "error"}
-    | {*_ARG_CONTAINERS, *_NESTED_ENVELOPES}
-)
 
 
 def _mapping_or_json(value: Any) -> Mapping[str, Any]:
@@ -126,14 +123,21 @@ def extract_tool_commands(raw: Mapping[str, Any], extra: Mapping[str, Any] | Non
 
 # why: whether a word starts inside a quote of an earlier word cannot be told for sure, so it is read from each state;
 # why: a quote is certain only when every reading leaves it open, and a complete quoted text leaves none open.
-def opened_quotes(word: str, open_quotes: set[str]) -> tuple[list[tuple[re.Match[str], bool]], set[str]]:
+def opened_quotes(word: str, open_quotes: frozenset[str]) -> tuple[list[tuple[re.Match[str], bool]], frozenset[str]]:
     closings = {quote: re.search(_closing_pattern(quote), word) for quote in open_quotes}
     starts = [0, *(closing.end() if closing else len(word) for closing in closings.values())]
     readings = [_lone_quotes(reading, word, start) for start in starts for reading in _QUOTE_READINGS]
     opened = sorted({at: match for lone in readings for at, match in lone.items()}.items())
-    still_open = {quote for quote, closing in closings.items() if closing is None}
+    still_open = frozenset(quote for quote, closing in closings.items() if closing is None)
     left_open = {lone[max(lone)][1] for lone in readings if lone}
     return [(match, all(at in lone for lone in readings)) for at, match in opened], still_open | left_open
+
+
+# why: the scoped check cannot read a quoted `)` in a substitution, so a text it finds no command in, not even the
+# why: harmless one put before it, is open only when a quote is. The line break ends a last comment and its apostrophe.
+def has_open_quote(text: str) -> bool:
+    opened = () if acting_segments(f":\n{text}") else opened_quotes(f"{text}\n", frozenset())[0]
+    return any(certain and match[1] in ("'", '"') for match, certain in opened)
 
 
 def _lone_quotes(reading: re.Pattern[str], word: str, start: int) -> dict[int, re.Match[str]]:
@@ -199,10 +203,27 @@ def text_after_value(rest: str) -> str:
 # why: a mask may neither hide nor invent a test run, a removed test guard or a word that narrows a run; the text of
 # why: such a word is not compared, because a test id (`test_x[<value>]`) still narrows it when its value is masked.
 def scoped_reading(command: str) -> tuple[str | None, list[bool], list[str | bool]]:
-    segments = acting_segments(command)
-    runs = [runs_full_suite(words) for words in segments if kind_of_test_run(words)]
-    kinds = [word if word in SELECTION_FLAGS else narrows_tests([word]) for words in segments for word in words]
-    return judge_scoped_turn([command], ()).reason, runs, [kind for kind in kinds if kind]
+    segments = segments_of(command)
+    runs = [run for words in segments if (run := _judged_command(tuple(words))[1]) is not None]
+    kinds = [kind for words in segments for word in words if (kind := _selection_kind(word))]
+    return refusal_reason([command]), runs, kinds
+
+
+def refusal_reason(texts: Sequence[str]) -> str | None:
+    judged = {_judged_command(tuple(words))[0] for text in texts for words in segments_of(text)}
+    return next((reason for reason in (REMOVED_GUARD, FULL_SUITE) if reason in judged), None)
+
+
+@functools.lru_cache(maxsize=_REMEMBERED_COMMANDS)
+def _judged_command(command: tuple[str, ...]) -> tuple[str | None, bool | None]:
+    words = list(command)
+    run = runs_full_suite(words) if kind_of_test_run(words) else None
+    return REMOVED_GUARD if _removes_guard(words) else FULL_SUITE if run else None, run
+
+
+@functools.lru_cache(maxsize=_REMEMBERED_COMMANDS)
+def _selection_kind(word: str) -> str | bool:
+    return word if word in SELECTION_FLAGS else narrows_tests([word])
 
 
 def pieces(text: str, spans: Sequence[Span]) -> set[Span]:
@@ -231,7 +252,7 @@ def values_and_programs(text: str, readings: int) -> tuple[list[Span], list[Span
 def _colons_before_programs(text: str, readings: int) -> set[int]:
     marked = _SPACED_COLON.sub(lambda colon: f":\0{colon.end()}\0", text)
     found: set[int] = set()
-    for words in acting_segments(marked) if marked != text else ():
+    for words in segments_of(marked) if marked != text else ():
         program = program_index(words)
         before = enumerate(words[: len(words) - 1 if program is None else program])
         marks = [(at, int(mark[1])) for at, word in before if (mark := _COLON_MARK.search(word))]
@@ -320,31 +341,3 @@ def with_masks(text: str, spans: Sequence[Span]) -> str:
             kept += text[max(end, 0) : start] + REDACTION_MARKER
         end = max(end, stop)
     return kept + text[max(end, 0) :]
-
-
-def _is_filled_container(value: Any) -> bool:
-    if isinstance(value, str) and "".join(value.split()) in _EMPTY_CONTAINER_TEXTS:
-        return False
-    # why: text that cannot be read, or a list with items, may hold a command, so it counts as filled.
-    held = _mapping_or_json(value) or value
-    return bool(held.keys() - {_CONVERSATION_KEY}) if isinstance(held, Mapping) else held not in (None, [])
-
-
-def carries_arguments(raw: Mapping[str, Any]) -> bool:
-    sources = (raw, *_envelopes_of(raw))
-    if any(_is_filled_container(source.get(key)) for source in sources for key in _ARG_CONTAINERS):
-        return True
-    named = (source.get(key) for source in sources for key in (*COMMAND_KEYS, *FILE_KEYS))
-    return any(value.strip() if isinstance(value, str) else value not in (None, []) for value in named)
-
-
-def extract_argument_keys(raw: Mapping[str, Any]) -> list[str]:
-    # why: only key names are collected so unreadable steps expose the unknown spelling without its value; a caller
-    # why: chooses the names, so they can hold a credential and must be redacted before they are recorded.
-    keys: set[str] = set()
-    envelopes = _envelopes_of(raw)
-    for container in (*_containers_of(raw), *(c for env in envelopes for c in _containers_of(env))):
-        keys.update(key for key in container if isinstance(key, str))
-    for source in (raw, *envelopes):
-        keys.update(key for key in source if isinstance(key, str) and key not in _METADATA_KEYS)
-    return sorted(keys)

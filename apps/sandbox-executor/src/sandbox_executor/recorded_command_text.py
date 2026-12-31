@@ -18,8 +18,8 @@ from sandbox_executor.redaction import (
     redact_text,
 )
 from sandbox_executor.review_command_words import program_index
-from sandbox_executor.review_full_suite_command import _segments, acting_segments
-from sandbox_executor.review_scoped_guard import REMOVED_GUARD, judge_scoped_turn
+from sandbox_executor.review_full_suite_command import _segments
+from sandbox_executor.review_scoped_guard import REMOVED_GUARD
 from sandbox_executor.review_test_selection import SELECTION_FLAGS
 
 # why: the second mask reads a text once per key, which takes minutes for the longest commands a runner reports.
@@ -31,6 +31,8 @@ _PROBE_LENGTH = 4096
 _WORD = re.compile(r"\w+")
 _TEST_RUNNER = re.compile(r"(?<![\w.-])py\.?test(?![\w.-])")
 _LINE_CONTINUATION = re.compile(r"\\\r?\n")
+# why: without one of these signs only a token shape can be masked, and that is told faster than by the whole sweep.
+_KEY_SIGN = re.compile(r"(?i)[:=@]|bearer|(?<![\w-])-|\\\r?\n")
 _COMMAND_FLAG = re.compile(r"(?<![\w-])--?[\w-]+")
 # why: a quote before a space or an operator ends the enclosing `sh -c "..."`; it does not open more of the value.
 _FLAG_VALUE = rf"""(?=\S)(?:{_agy_args.QUOTED})?(?:(?!\\?["'][\s;&|)]){_agy_args.QUOTED}|\\.|\S)*"""
@@ -49,12 +51,13 @@ def recorded_command(command: str | Sequence[str]) -> str:
         return shlex.join(_masked_words(command))
     masked = _masked_text(command)
     # why: a refusal of the first mask stands, because the second one could turn it into a harmless text.
-    if len(command) > MAX_TWICE_MASKED_LENGTH or _refusal(masked):
+    if len(command) > MAX_TWICE_MASKED_LENGTH or _agy_args.refusal_reason(judged_texts(masked)):
         return masked
     recorded = _masked_twice(command, masked, _MAX_READ_LENGTH // max(len(command), 1))
     # why: a credential can be the only word that narrows a run, so its mask alone could make a refused text of it.
     # why: the first mask stands in only when it shows no part of a value; else the test runner is masked too.
-    if _refusal(recorded) and not _refusal(command):
+    refused, was_refused = (_agy_args.refusal_reason(judged_texts(text)) for text in (recorded, command))
+    if refused and not was_refused:
         return _TEST_RUNNER.sub(REDACTION_MARKER, recorded) if _shows_masked(command, recorded, masked) else masked
     return recorded
 
@@ -66,18 +69,13 @@ def _shows_masked(command: str, recorded: str, masked: str) -> bool:
     return any(word in shown for start, end in spans for word in _WORD.findall(text, start, end))
 
 
-def _refusal(command: str, as_one: bool = False) -> str | None:
-    texts = [command] if as_one else judged_texts(command)
-    return judge_scoped_turn(texts, ()).reason
-
-
 # why: a text with an open quote runs nothing that can be judged, so the stricter reading of its mask stands, unless
 # why: that mask took one value and missed another.
 def _masked_twice(command: str, masked: str, readings: int) -> str:
     text = _LINE_CONTINUATION.sub("", command)
     named = {text[start:end] for start, end in _agy_args.values_and_programs(text, readings)[0]}
     misses_value = any(value in masked for value in {*map(_agy_args.behind_last_key, named)} - {REDACTION_MARKER})
-    if _has_open_quote(text):
+    if _agy_args.has_open_quote(text):
         keeps_mask = not misses_value or REDACTION_MARKER not in masked
     else:
         keeps_mask = not misses_value and _agy_args.scoped_reading(masked) == _agy_args.scoped_reading(text)
@@ -114,11 +112,12 @@ def _maskable_spans(text: str, values: list[Span], covered: list[Span], readings
         else:
             parts.extend([end] for end in _value_ends(text, part))
     left = sorted(span for part in parts for span in part)
-    if not left or (refusal := _refusal(shown)) is None:
+    if not left or (refusal := _agy_args.refusal_reason(judged_texts(shown))) is None:
         return [*spans, *left]
 
     def keeps_refusal(masked: list[Span]) -> bool:
-        return _refusal(_agy_args.with_masks(text, [*spans, *masked]), refusal == reading[0]) == refusal
+        shown = _agy_args.with_masks(text, [*spans, *masked])
+        return _agy_args.refusal_reason([shown] if refusal == reading[0] else judged_texts(shown)) == refusal
 
     return [*spans, *_spans_beside_refusal(text, left, keeps_refusal)]
 
@@ -136,7 +135,10 @@ def _spans_beside_refusal(text: str, parts: list[Span], keeps_refusal: Callable[
     if keeps_refusal(parts):
         return parts
     end = bisect_left(range(len(parts)), True, key=lambda at: keeps_refusal(parts[at:]))
-    start = bisect_left(range(1, end), True, key=lambda at: not keeps_refusal([*parts[:at], *parts[end:]]))
+    # why: a command seldom has more parts than this, so the search for its first one mostly stays in a short range.
+    near = max(end - 64, 0)
+    low, high = (near, end) if keeps_refusal([*parts[:near], *parts[end:]]) else (0, near)
+    start = low + bisect_left(range(low + 1, high), True, key=lambda at: not keeps_refusal([*parts[:at], *parts[end:]]))
     beside = [*parts[:start], *parts[end:]]
     ends = _value_ends(text, parts[start:end])
     if not keeps_refusal([*beside, *ends]):
@@ -144,13 +146,6 @@ def _spans_beside_refusal(text: str, parts: list[Span], keeps_refusal: Callable[
         others = [*ends[:read], *ends[read + 1 :]]
         ends = others if keeps_refusal([*beside, *others]) else ends[:read]
     return [*beside, *ends]
-
-
-# why: the scoped check cannot read a quoted `)` in a substitution, so a text it finds no command in, not even the
-# why: harmless one put before it, is open only when a quote is. The line break ends a last comment and its apostrophe.
-def _has_open_quote(text: str) -> bool:
-    opened = () if acting_segments(f":\n{text}") else _agy_args.opened_quotes(f"{text}\n", set())[0]
-    return any(certain and match[1] in ("'", '"') for match, certain in opened)
 
 
 # why: the values are masked before the shared sweep, which reads one word at a time and would keep the rest of a
@@ -242,12 +237,13 @@ def _mask_split_quotes(words: Sequence[str]) -> list[str]:
     # why: most quotes stand behind no key, and that is told without a look at the words up to the closing quote.
     gaps = " \n" if any("\n" in word for word in words) else " "
     opens_value = functools.cache(_opens_masked_value)
-    open_quotes: set[str] = set()
+    open_quotes: frozenset[str] = frozenset()
+    read_quotes = functools.cache(_agy_args.opened_quotes)
     passed: dict[str, int] = {}
     for at in range(len(masked)):
         word, before = masked[at], _text_before(masked, at)
         starts_new = bool(open_quotes) and _agy_args.is_script(masked, at, script)
-        opened, open_quotes = _agy_args.opened_quotes(word, set() if starts_new else open_quotes)
+        opened, open_quotes = read_quotes(word, frozenset() if starts_new else open_quotes)
         for match, certain in opened:
             head = f"{before} {word[: match.start()]}"
             first = word[match.end() :][:1] or " "
@@ -262,7 +258,7 @@ def _mask_split_quotes(words: Sequence[str]) -> list[str]:
                 end, rest = _end_and_rest(masked, end, closing, value, passed)
                 masked[at + 1 : end + 1] = [REDACTION_MARKER] * (end - at)
                 masked[end] += rest
-                open_quotes, script = set(), _agy_args.shell_script(masked)
+                open_quotes, script = frozenset(), _agy_args.shell_script(masked)
                 break
     return masked
 
@@ -289,6 +285,8 @@ def _end_and_rest(
 # why: directly and no quote is joined to it, and behind other text only when the whole stand-in is masked.
 def _opens_masked_value(head: str, quote: str, value: str, certain: bool) -> bool:
     text = head[-_PROBE_LENGTH:]
+    if not _KEY_SIGN.search(text) and redact_command_args([text]) == [text]:
+        return False
     joined = match[0] if (match := _JOINED_START.search(text)) else ""
     if not certain and (_AFTER_CLOSING_QUOTE.match(value) or {"'", '"'} & set(joined)):
         return False
@@ -307,8 +305,8 @@ def _opens_masked_value(head: str, quote: str, value: str, certain: bool) -> boo
 # why: probed, because the shared sweep shortens a long text, and that is no masked value.
 def _holds_value_of(before: str, word: str) -> bool:
     tail = before[-_PROBE_LENGTH:]
-    probes = (word[:_PROBE_LENGTH], "x")
-    swept = ((probe, f"{tail} {probe}", redact_text(f"{tail} {probe}")) for probe in probes if before)
+    probes = (probe for probe in (word[:_PROBE_LENGTH], "x") if before and _KEY_SIGN.search(f"{tail} {probe}"))
+    swept = ((probe, f"{tail} {probe}", redact_text(f"{tail} {probe}")) for probe in probes)
     return any(text != whole and not text.endswith(f" {redact_text(probe)}") for probe, whole, text in swept)
 
 
@@ -319,7 +317,7 @@ def judged_texts(command: str) -> list[str]:
     texts = _texts_with_script(command)
     if texts == [command]:
         return texts
-    whole, split = (judge_scoped_turn(judged, ()).reason for judged in ([command], texts))
+    whole, split = map(_agy_args.refusal_reason, ([command], texts))
     return texts if whole in (None, split) or split == REMOVED_GUARD else [command]
 
 
@@ -334,8 +332,8 @@ def _texts_with_script(command: str) -> list[str]:
 
 
 def _hides_script(command: str, script: str) -> bool:
-    shown = acting_segments(command)
-    return "<<" in script or any(segment not in shown for segment in acting_segments(script))
+    shown = _agy_args.segments_of(command)
+    return "<<" in script or any(segment not in shown for segment in _agy_args.segments_of(script))
 
 
 # why: the check would drop the lines of a here-document in the script of an inner shell too, so that one is taken out.

@@ -5,7 +5,16 @@ import shlex
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from sandbox_executor.agy_tool_arguments import FILE_KEYS, argument_mappings
+from sandbox_executor.agy_tool_arguments import (
+    _ARG_CONTAINERS,
+    _NESTED_ENVELOPES,
+    COMMAND_KEYS,
+    FILE_KEYS,
+    _containers_of,
+    _envelopes_of,
+    _mapping_or_json,
+    argument_mappings,
+)
 from sandbox_executor.recorded_command_text import judged_texts
 from sandbox_executor.redaction import redact_command_args
 from sandbox_executor.review_full_suite_command import FULL_SUITE
@@ -15,6 +24,14 @@ UNMASKED_CHECK = "unmasked_check"
 FULL_SUITE_WORD, REMOVED_GUARD_WORD, NEITHER_WORD = "full_suite", "removed_guard", "neither"
 _CHECK_WORDS = {FULL_SUITE: FULL_SUITE_WORD, REMOVED_GUARD: REMOVED_GUARD_WORD, None: NEITHER_WORD}
 MASKED_KEY = "<masked>"
+_METADATA_KEYS = frozenset(
+    {"event", "type", "id", "step_index", "step_type", "step_id", "call_id", "tool_name", "name", "state", "status"}
+    | {"duration_seconds", "elapsed_seconds", "duration_ms", "started_at", "start_time", "ended_at", "end_time"}
+    | {"exit_code", "returncode", "is_error", "passed", "output", "result", "content", "text_delta", "usage", "error"}
+    | {*_ARG_CONTAINERS, *_NESTED_ENVELOPES}
+)
+_CONVERSATION_KEY = "conversation_id"
+_EMPTY_CONTAINER_TEXTS = frozenset({"", "{}", "[]", "null", '""'})
 MAX_EVENT_KINDS = 32
 MAX_SHAPE_DEPTH = 6
 MAX_SAMPLE_KEYS = 64
@@ -167,6 +184,34 @@ def _merged_kind(
     retained_command = not current.get("command") and bool(previous.get("command"))
     retained_tool = not current.get("tool") and bool(previous.get("tool"))
     return previous.get("kind", current.get("kind")) if retained_command or retained_tool else current.get("kind")
+
+
+def _is_filled_container(value: Any) -> bool:
+    if isinstance(value, str) and "".join(value.split()) in _EMPTY_CONTAINER_TEXTS:
+        return False
+    # why: text that cannot be read, or a list with items, may hold a command, so it counts as filled.
+    held = _mapping_or_json(value) or value
+    return bool(held.keys() - {_CONVERSATION_KEY}) if isinstance(held, Mapping) else held not in (None, [])
+
+
+def carries_arguments(raw: Mapping[str, Any]) -> bool:
+    sources = (raw, *_envelopes_of(raw))
+    if any(_is_filled_container(source.get(key)) for source in sources for key in _ARG_CONTAINERS):
+        return True
+    named = (source.get(key) for source in sources for key in (*COMMAND_KEYS, *FILE_KEYS))
+    return any(value.strip() if isinstance(value, str) else value not in (None, []) for value in named)
+
+
+def extract_argument_keys(raw: Mapping[str, Any]) -> list[str]:
+    # why: only key names are collected so unreadable steps expose the unknown spelling without its value; a caller
+    # why: chooses the names, so they can hold a credential and must be redacted before they are recorded.
+    keys: set[str] = set()
+    envelopes = _envelopes_of(raw)
+    for container in (*_containers_of(raw), *(c for env in envelopes for c in _containers_of(env))):
+        keys.update(key for key in container if isinstance(key, str))
+    for source in (raw, *envelopes):
+        keys.update(key for key in source if isinstance(key, str) and key not in _METADATA_KEYS)
+    return sorted(keys)
 
 
 # why: a later update of one step must not hide a command an earlier update reported, so only a repeat of its commands

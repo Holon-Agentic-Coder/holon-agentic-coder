@@ -16,8 +16,10 @@ from sandbox_executor.agy_event_shapes import (
     add_step_tool_call,
     agy_step_key,
     call_commands,
+    carries_arguments,
     check_of_unmasked_words,
     collect_agy_event_shapes,
+    extract_argument_keys,
     extract_tool_files,
 )
 from sandbox_executor.flow_observability_summary import NOT_MEASURED, TOKEN_FIELDS, _as_float, _as_int, _map
@@ -209,10 +211,10 @@ def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = No
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
         **fields,
         "files": extract_tool_files(raw, extra),
-        "argument_keys": sorted(set(map(recorded_command, _agy_args.extract_argument_keys(raw)))),
+        "argument_keys": sorted(set(map(recorded_command, extract_argument_keys(raw)))),
         "_lines": _lines_changed(comb),
         "_passed": _passed(comb),
-        "_carries_arguments": _agy_args.carries_arguments(raw),
+        "_carries_arguments": carries_arguments(raw),
     }
 
 

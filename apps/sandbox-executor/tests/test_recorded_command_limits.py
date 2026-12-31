@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.agy_tool_arguments import refusal_reason
 from sandbox_executor.flow_observability import (
     DEFAULT_LOG_RELPATH,
     read_observability_rows,
@@ -150,6 +151,23 @@ def test_a_run_among_thousands_of_parts_is_judged_without_a_long_wait(name: str,
     assert time.process_time() - started < RECORDING_SECONDS
     assert "K=11" not in call["command"] and "token: x" not in call["command"]
     assert str(scoped_refusal(event)).startswith(f"{SUITE_REFUSAL}: ") is is_refused
+
+
+JUDGED_TEXTS = [
+    [],
+    ["ls", f"echo {FULL_SUITE}"],
+    [f"uv run pytest tests/test_app.py; {FULL_SUITE}"],
+    ["python -m pytest", "uv run pytest -k x"],
+    ["make test", f"bash -c 'env -i {FULL_SUITE}'"],
+    [f"unset {GUARD_VARIABLE}", "make test"],
+    [f"echo {GUARD_VARIABLE}=1 | sh"],
+]
+
+
+@pytest.mark.parametrize("texts", JUDGED_TEXTS)
+def test_the_remembered_judgement_is_that_of_the_scoped_check(texts: list[str]) -> None:
+    for _ in range(2):
+        assert refusal_reason(texts) == judge_scoped_turn(texts, ()).reason
 
 
 @pytest.mark.parametrize(("option", "is_refused"), [("-v", True), ("-kfoo", False)])

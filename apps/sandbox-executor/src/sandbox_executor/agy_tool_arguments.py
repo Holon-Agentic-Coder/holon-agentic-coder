@@ -251,18 +251,24 @@ def _is_read(words: Sequence[str], at: int) -> bool:
 def _value_places(text: str) -> list[int]:
     places, value_end = [], 0
     for key in _KEY.finditer(text):
-        if key.end() >= value_end and (_is_secret_flag(key[1]) or (key[2] and _names_value(key))):
+        if key.end() >= value_end and _names_value(key):
             places.append(key.end())
             value_end = value.end() if key[0][-1] in ":=" and (value := _MASKABLE.match(text, key.end())) else 0
     return places
 
 
+# why: the first mask can take such a key as the value and leave what stands behind it (`auth=token={x}`).
+def behind_last_key(value: str) -> str:
+    keys = (key for key in reversed([*_KEY.finditer(value)]) if key.end() < len(value) and _names_value(key))
+    return value[key.end() :] if (key := next(keys, None)) else value
+
+
 # why: the shared sweep leaves a bind mount, a path and the prose `key: 'init'` as they are, so they hold no value here.
 def _names_value(key: re.Match[str]) -> bool:
-    if not is_secret_env_name(key[1]) or (value := _SWEPT_VALUE.match(key.string, key.end())) is None:
-        return is_secret_env_name(key[1])
-    pair = key.string[max(0, key.start() - 1) : value.end()]
-    return redact_text(pair) != pair
+    if _is_secret_flag(key[1]) or not key[2] or not is_secret_env_name(key[1]):
+        return _is_secret_flag(key[1])
+    value = _SWEPT_VALUE.match(key.string, key.end())
+    return value is None or redact_text(pair := key.string[max(0, key.start() - 1) : value.end()]) != pair
 
 
 # why: the quote that encloses a key also ends its value. Text joined to that quote is masked too: it is still the value
@@ -314,12 +320,6 @@ def with_masks(text: str, spans: Sequence[Span]) -> str:
             kept += text[max(end, 0) : start] + REDACTION_MARKER
         end = max(end, stop)
     return kept + text[max(end, 0) :]
-
-
-def call_commands(call: Mapping[str, Any]) -> list[str]:
-    further = call.get("further_commands")
-    recorded = (call.get("command"), *(further if isinstance(further, list) else ()))
-    return [command for command in recorded if isinstance(command, str) and command.strip()]
 
 
 def _is_filled_container(value: Any) -> bool:

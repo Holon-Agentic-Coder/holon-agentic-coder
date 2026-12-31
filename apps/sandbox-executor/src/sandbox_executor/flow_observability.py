@@ -12,14 +12,17 @@ from typing import Any
 
 from sandbox_executor import agy_tool_arguments as _agy_args
 from sandbox_executor.agy_event_shapes import (
+    UNMASKED_CHECK,
     add_step_tool_call,
     agy_step_key,
+    call_commands,
+    check_of_unmasked_words,
     collect_agy_event_shapes,
     extract_tool_files,
 )
 from sandbox_executor.flow_observability_summary import NOT_MEASURED, TOKEN_FIELDS, _as_float, _as_int, _map
 from sandbox_executor.flow_observability_summary import summarise_flow_observability as summarise_flow_observability
-from sandbox_executor.recorded_command_text import UNMASKED_CHECK, check_of_unmasked_words, recorded_command
+from sandbox_executor.recorded_command_text import recorded_command
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
 
 DEFAULT_LOG_RELPATH = Path(".holon") / "observability" / "turns.jsonl"
@@ -202,7 +205,7 @@ def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = No
     name = str(comb.get("tool_name") or comb.get("name") or comb.get("type") or "shell")
     fields, dur = _tool_call_fields(raw, _agy_args.extract_tool_commands(raw, extra)), _duration(comb)
     return {
-        "kind": _call_kind(name, _agy_args.call_commands(fields)),
+        "kind": _call_kind(name, call_commands(fields)),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
         **fields,
         "files": extract_tool_files(raw, extra),
@@ -252,7 +255,7 @@ def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str,
 
 
 def _test_run_rows(item: Mapping[str, Any]) -> list[dict[str, Any]]:
-    commands = _agy_args.call_commands(item)
+    commands = call_commands(item)
     # why: a tool named after its test run can report a command that names no test runner, or none at all.
     tests = [c for c in commands if classify_tool_kind("", c) == "test_run"] or [str(item["command"])]
     # why: the call was timed once, so only one row carries its duration and a sum over the rows stays right.

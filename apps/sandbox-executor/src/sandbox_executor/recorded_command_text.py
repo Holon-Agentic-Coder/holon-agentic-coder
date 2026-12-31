@@ -4,7 +4,8 @@ import contextlib
 import functools
 import re
 import shlex
-from collections.abc import Sequence
+from bisect import bisect_left
+from collections.abc import Callable, Sequence
 
 from sandbox_executor import agy_tool_arguments as _agy_args
 from sandbox_executor.agy_tool_arguments import Span
@@ -17,17 +18,14 @@ from sandbox_executor.redaction import (
     redact_text,
 )
 from sandbox_executor.review_command_words import program_index
-from sandbox_executor.review_full_suite_command import FULL_SUITE, _segments, acting_segments
+from sandbox_executor.review_full_suite_command import _segments, acting_segments
 from sandbox_executor.review_scoped_guard import REMOVED_GUARD, judge_scoped_turn
 from sandbox_executor.review_test_selection import SELECTION_FLAGS
 
 # why: the second mask reads a text once per key, which takes minutes for the longest commands a runner reports.
 MAX_TWICE_MASKED_LENGTH = 50_000
-# why: the scoped check reads about two million characters per second, so this keeps the second mask below a second.
-_MAX_READ_LENGTH = 500_000
-UNMASKED_CHECK = "unmasked_check"
-FULL_SUITE_WORD, REMOVED_GUARD_WORD, NEITHER_WORD = "full_suite", "removed_guard", "neither"
-_CHECK_WORDS = {FULL_SUITE: FULL_SUITE_WORD, REMOVED_GUARD: REMOVED_GUARD_WORD, None: NEITHER_WORD}
+# why: the scoped check reads about two million characters per second, so this keeps the second mask far below a second.
+_MAX_READ_LENGTH = 250_000
 # why: longer than the longest URL token the shared sweep reads and far below the length at which it shortens a text.
 _PROBE_LENGTH = 4096
 _WORD = re.compile(r"\w+")
@@ -40,7 +38,6 @@ _AFTER_CLOSING_QUOTE = re.compile(r"[\s;&|)]")
 _JOINED_START = re.compile(r"[^\s=:;&|]+$")
 _COLON_KEY = re.compile(rf"(?::|{_agy_args.SCHEME})\s*$")
 _FLAG_VALUE_KEY = re.compile(r"(?::|(?i:bearer))\s*$")
-_HERE_DOCUMENT_SIGN = "<<"
 _HERE_DOCUMENT = re.compile(
     rf"""(?sm)(?<!\S)\#[^\n]*|{_agy_args.QUOTED}|\\.|(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_][\w.-]*)\1([^\n]*)\n"""
     r"(?:.*?\n)??[ \t]*\2[ \t]*$"
@@ -54,16 +51,12 @@ def recorded_command(command: str | Sequence[str]) -> str:
     # why: a refusal of the first mask stands, because the second one could turn it into a harmless text.
     if len(command) > MAX_TWICE_MASKED_LENGTH or _refusal(masked):
         return masked
-    recorded = _masked_twice(command, masked, _readings_of(len(command)))
+    recorded = _masked_twice(command, masked, _MAX_READ_LENGTH // max(len(command), 1))
     # why: a credential can be the only word that narrows a run, so its mask alone could make a refused text of it.
     # why: the first mask stands in only when it shows no part of a value; else the test runner is masked too.
     if _refusal(recorded) and not _refusal(command):
         return _TEST_RUNNER.sub(REDACTION_MARKER, recorded) if _shows_masked(command, recorded, masked) else masked
     return recorded
-
-
-def _readings_of(length: int) -> int:
-    return _MAX_READ_LENGTH // max(length, 1)
 
 
 # why: the first mask can cover only a part of a value (`Alpha,Beta`), so the words of a value are looked up one by one.
@@ -78,24 +71,12 @@ def _refusal(command: str, as_one: bool = False) -> str | None:
     return judge_scoped_turn(texts, ()).reason
 
 
-# why: a masked word of a list can hide or invent a full-suite run, so the verdict on the real words is kept as one
-# why: fixed word where it differs; the unmasked text itself never leaves this function.
-def check_of_unmasked_words(commands: Sequence[str | Sequence[str]], recorded: Sequence[str]) -> str | None:
-    pairs = zip(commands, recorded, strict=True)
-    unmasked = [text if isinstance(command, str) else shlex.join(command) for command, text in pairs]
-    if unmasked == list(recorded):
-        return None
-    judged = ([text for command in texts for text in judged_texts(command)] for texts in (unmasked, recorded))
-    reason, shown_reason = (judge_scoped_turn(texts, ()).reason for texts in judged)
-    return None if reason == shown_reason else _CHECK_WORDS[reason]
-
-
 # why: a text with an open quote runs nothing that can be judged, so the stricter reading of its mask stands, unless
 # why: that mask took one value and missed another.
 def _masked_twice(command: str, masked: str, readings: int) -> str:
     text = _LINE_CONTINUATION.sub("", command)
-    values = {text[start:end] for start, end in _agy_args.values_and_programs(text, readings)[0]} - {REDACTION_MARKER}
-    misses_value = any(value in masked for value in values)
+    named = {text[start:end] for start, end in _agy_args.values_and_programs(text, readings)[0]}
+    misses_value = any(value in masked for value in {*map(_agy_args.behind_last_key, named)} - {REDACTION_MARKER})
     if _has_open_quote(text):
         keeps_mask = not misses_value or REDACTION_MARKER not in masked
     else:
@@ -118,25 +99,51 @@ def _text_masked_like(text: str, masked: str, readings: int) -> str:
 
 
 # why: every part that changes the reading is halved and read again, which takes minutes for a long text full of them,
-# why: so after the given number of readings only a refusal keeps a part readable and all other parts are masked.
+# why: so the parts that are left after the given number of readings are only checked for the refusal of the text.
 def _maskable_spans(text: str, values: list[Span], covered: list[Span], readings: int) -> list[Span]:
     shown = _agy_args.with_masks(text, values)
-    reading, refusal = _agy_args.scoped_reading(shown), _refusal(shown)
-    as_one = refusal == reading[0]
+    reading = _agy_args.scoped_reading(shown)
     spans, parts = [*values], [covered] if covered else []
-    while parts:
+    while parts and readings > 0:
         part, readings = parts.pop(), readings - 1
-        masked = _agy_args.with_masks(text, [*spans, *part])
-        reads_alike = _agy_args.scoped_reading(masked) == reading if readings >= 0 else refusal is None
-        if reads_alike or (readings < 0 and _refusal(masked, as_one) == refusal):
+        if _agy_args.scoped_reading(_agy_args.with_masks(text, [*spans, *part])) == reading:
             spans.extend(part)
         elif len(part) > 1:
             middle = len(part) // 2
             parts.extend((part[middle:], part[:middle]))
-        # why: an assignment before the program (`API_KEY=x uv run ...`) or a test id can still have its end masked.
-        elif (name := _agy_args.NAMED_PART.search(text, *part[0])) and name.end() < part[0][1]:
-            parts.append([(name.end(), part[0][1])])
-    return spans
+        else:
+            parts.extend([end] for end in _value_ends(text, part))
+    left = sorted(span for part in parts for span in part)
+    if not left or (refusal := _refusal(shown)) is None:
+        return [*spans, *left]
+
+    def keeps_refusal(masked: list[Span]) -> bool:
+        return _refusal(_agy_args.with_masks(text, [*spans, *masked]), refusal == reading[0]) == refusal
+
+    return [*spans, *_spans_beside_refusal(text, left, keeps_refusal)]
+
+
+# why: an assignment before the program (`API_KEY=x uv run ...`) or a test id can still have its end masked.
+def _value_ends(text: str, parts: Sequence[Span]) -> list[Span]:
+    named = _agy_args.NAMED_PART.search
+    return [(name.end(), end) for at, end in parts if (name := named(text, at, end)) and name.end() < end]
+
+
+# why: one refused command is enough, so two binary searches find the first and the last part it needs readable; that
+# why: takes some thirty readings for the longest text, while a look at each part takes minutes. Of the value ends
+# why: between them only one can count, because just the last selection setting (`PYTEST_ADDOPTS=x`) of a run is read.
+def _spans_beside_refusal(text: str, parts: list[Span], keeps_refusal: Callable[[list[Span]], bool]) -> list[Span]:
+    if keeps_refusal(parts):
+        return parts
+    end = bisect_left(range(len(parts)), True, key=lambda at: keeps_refusal(parts[at:]))
+    start = bisect_left(range(1, end), True, key=lambda at: not keeps_refusal([*parts[:at], *parts[end:]]))
+    beside = [*parts[:start], *parts[end:]]
+    ends = _value_ends(text, parts[start:end])
+    if not keeps_refusal([*beside, *ends]):
+        read = bisect_left(range(1, len(ends)), True, key=lambda at: not keeps_refusal([*beside, *ends[:at]]))
+        others = [*ends[:read], *ends[read + 1 :]]
+        ends = others if keeps_refusal([*beside, *others]) else ends[:read]
+    return [*beside, *ends]
 
 
 # why: the scoped check cannot read a quoted `)` in a substitution, so a text it finds no command in, not even the
@@ -166,7 +173,7 @@ def _masked_text(command: str) -> str:
 def _masked_words(words: Sequence[str]) -> list[str]:
     whole = _mask_split_quotes(words)
     length = sum(map(len, words))
-    readings = 0 if length > MAX_TWICE_MASKED_LENGTH else _readings_of(length)
+    readings = 0 if length > MAX_TWICE_MASKED_LENGTH else _MAX_READ_LENGTH // max(length, 1)
     texts = _words_masked_alone(words, whole, readings)
     holds_value = functools.cache(_holds_value_of)
     recorded: list[str] = []
@@ -328,20 +335,16 @@ def _texts_with_script(command: str) -> list[str]:
 
 def _hides_script(command: str, script: str) -> bool:
     shown = acting_segments(command)
-    return _HERE_DOCUMENT_SIGN in script or any(segment not in shown for segment in acting_segments(script))
+    return "<<" in script or any(segment not in shown for segment in acting_segments(script))
 
 
 # why: the check would drop the lines of a here-document in the script of an inner shell too, so that one is taken out.
 def _script_texts(script: str) -> list[str]:
     inner_scripts = []
-    for segment in _segments(_HERE_DOCUMENT.sub(_without_document, script)) or ():
+    for segment in _segments(_HERE_DOCUMENT.sub(lambda found: found[3] if found[2] else found[0], script)) or ():
         inner = _agy_args.shell_script(segment.words)
         if inner and inner in segment.words:
             shell = r"\s+".join(map(re.escape, segment.raw[: (at := segment.words.index(inner))]))
             script = re.sub(rf"({shell}\s+){re.escape(segment.raw[at])}", r"\1:", script, count=1)
             inner_scripts.append(inner)
     return [script, *(text for inner in inner_scripts for text in _script_texts(inner))]
-
-
-def _without_document(found: re.Match[str]) -> str:
-    return found[3] if found[2] else found[0]

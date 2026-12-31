@@ -26,6 +26,7 @@ GUARD_REFUSAL = "scoped review removed the test guard"
 FULL_SUITE = "uv run task test"
 CHECK_FIELD = "unmasked_check"
 GUARD_RECORD = ({"event": "allowed", "files": []},)
+# why: processor time is measured, because other test processes on a busy machine stretch the time on the clock.
 RECORDING_SECONDS = 2.0
 
 
@@ -51,9 +52,9 @@ COMMAND_FORMS = {"text": str, "words": str.split, "script": lambda text: ["bash"
 @pytest.mark.parametrize("name", LONG_COMMANDS)
 def test_a_long_command_is_recorded_without_a_long_wait(name: str, form: str) -> None:
     event = codex_event(command=COMMAND_FORMS[form](LONG_COMMANDS[name]))
-    started = time.perf_counter()
+    started = time.process_time()
     (call,) = recorded_calls(event)
-    assert time.perf_counter() - started < RECORDING_SECONDS
+    assert time.process_time() - started < RECORDING_SECONDS
     assert call["command"].count("uv run pytest ") >= 1
     assert "abc" not in call["command"] and "API_KEY=x" not in call["command"]
     assert scoped_refusal(event) is None
@@ -66,9 +67,9 @@ JUST_BELOW_THE_LIMIT = SEARCH_RUN_AND_PROSE * (MAX_TWICE_MASKED_LENGTH // len(SE
 @pytest.mark.parametrize("form", COMMAND_FORMS)
 def test_a_text_full_of_masks_that_change_its_reading_is_recorded_without_a_long_wait(form: str) -> None:
     event = codex_event(command=COMMAND_FORMS[form](JUST_BELOW_THE_LIMIT))
-    started = time.perf_counter()
+    started = time.process_time()
     (call,) = recorded_calls(event)
-    assert time.perf_counter() - started < RECORDING_SECONDS
+    assert time.process_time() - started < RECORDING_SECONDS
     assert "token: x" not in call["command"] and call["command"].count("echo done") >= 1
     assert scoped_refusal(event) is None
 
@@ -122,10 +123,52 @@ def test_a_long_run_of_keys_is_recorded_without_a_long_wait(unit: str, form: str
     value = random_text("value behind a long run of keys")
     keys = unit * ((MAX_TWICE_MASKED_LENGTH - 100) // len(unit))
     event = codex_event(command=COMMAND_FORMS[form](f"{keys} API_KEY={value}"))
-    started = time.perf_counter()
+    started = time.process_time()
     (call,) = recorded_calls(event)
-    assert time.perf_counter() - started < RECORDING_SECONDS
+    assert time.process_time() - started < RECORDING_SECONDS
     assert value not in call["command"]
+
+
+MANY_KEPT_PARTS = {
+    "empty-assignments": ("GH_TOKEN= ", FULL_SUITE, True),
+    "empty-assignments-before-a-target": ("GH_TOKEN= ", "uv run pytest tests/test_app.py", False),
+    "runs": (f"GH_TOKEN= {FULL_SUITE}; ", "ls", True),
+    "lines-of-runs": ("GH_TOKEN= make test\n", "ls", True),
+    "assigned-assignments": ("GH_TOKEN= K=11 ", FULL_SUITE, True),
+    "searches-and-prose": (SEARCH_RUN_AND_PROSE, f"GH_TOKEN= {FULL_SUITE}", True),
+}
+
+
+@pytest.mark.parametrize("form", ["text", "script"])
+@pytest.mark.parametrize("length", [5_000, 25_000, MAX_TWICE_MASKED_LENGTH - 100])
+@pytest.mark.parametrize("name", MANY_KEPT_PARTS)
+def test_a_run_among_thousands_of_parts_is_judged_without_a_long_wait(name: str, length: int, form: str) -> None:
+    unit, last, is_refused = MANY_KEPT_PARTS[name]
+    event = codex_event(command=COMMAND_FORMS[form](unit * (length // len(unit)) + last))
+    started = time.process_time()
+    (call,) = recorded_calls(event)
+    assert time.process_time() - started < RECORDING_SECONDS
+    assert "K=11" not in call["command"] and "token: x" not in call["command"]
+    assert str(scoped_refusal(event)).startswith(f"{SUITE_REFUSAL}: ") is is_refused
+
+
+@pytest.mark.parametrize(("option", "is_refused"), [("-v", True), ("-kfoo", False)])
+def test_a_selection_setting_among_thousands_of_parts_keeps_the_judgement(option: str, is_refused: bool) -> None:
+    settings = "GH_TOKEN= K=11 " * 1_000
+    event = codex_event(command=f"{settings}GH_TOKEN= PYTEST_ADDOPTS={option} GH_TOKEN= K=11 uv run pytest")
+    (call,) = recorded_calls(event)
+    assert "K=11" not in call["command"] and call["command"].endswith(" uv run pytest")
+    assert str(scoped_refusal(event)).startswith(f"{SUITE_REFUSAL}: ") is is_refused
+
+
+@pytest.mark.parametrize("held", ["{{{value}}}", "[{value}]", ",{value}"])
+@pytest.mark.parametrize("keys", ["auth=token=", "auth=token:", "password=x,api_key="])
+def test_a_value_behind_a_key_that_the_first_mask_took_is_masked(keys: str, held: str) -> None:
+    value = random_text("value behind a key taken as a value")
+    text = f"curl -d {keys}{held.format(value=value)} u"
+    masked = f"curl -d {keys.partition('=')[0]}={REDACTION_MARKER} u"
+    assert _recorded(text) == masked
+    assert value not in _recorded(text.split()) and value not in _recorded(["bash", "-lc", text])
 
 
 def test_a_key_inside_the_value_of_a_key_ends_with_that_value() -> None:
@@ -146,9 +189,9 @@ QUOTED_WORDS = {
 @pytest.mark.parametrize("name", QUOTED_WORDS)
 def test_a_long_list_of_quotes_or_keys_is_recorded_without_a_long_wait(name: str) -> None:
     words = QUOTED_WORDS[name]
-    started = time.perf_counter()
+    started = time.process_time()
     recorded = _recorded(words)
-    assert time.perf_counter() - started < RECORDING_SECONDS
+    assert time.process_time() - started < RECORDING_SECONDS
     assert len(shlex.split(recorded)) == len(words)
 
 

@@ -10,7 +10,7 @@ from sandbox_executor.budgets import ENV_TURN_STALL, has_explicit_stall_seconds,
 from sandbox_executor.launcher.role_model_env import env_with_role_model
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_ensemble_isolation import isolate_earlier_reviewers
-from sandbox_executor.review_ensemble_support import _record
+from sandbox_executor.review_ensemble_support import reviewer_report_rel
 from sandbox_executor.review_ensemble_types import ReviewerResult, ReviewerStatus
 from sandbox_executor.review_request import ReviewRequest, count_diff_paths
 from sandbox_executor.reviewer_result_store import reviewer_result_path
@@ -105,18 +105,6 @@ def attach_partial_output(
     return replace(failed, report_text=partial) if partial else failed
 
 
-def record_with_paths(
-    request: ReviewRequest,
-    results: list[ReviewerResult],
-    result: ReviewerResult,
-    diff_paths: int,
-    announce: Callable[[str], None],
-) -> None:
-    tagged = replace(result, diff_paths=diff_paths) if result.diff_paths is None else result
-    _record(request, results, tagged)
-    announce_saved_partial(request.repo_dir, request.iteration, tagged, announce)
-
-
 def announce_saved_partial(
     repo_dir: str, iteration: int, result: ReviewerResult, announce: Callable[[str], None]
 ) -> None:
@@ -125,6 +113,12 @@ def announce_saved_partial(
     saved_path = reviewer_result_path(repo_dir, iteration, result.index)
     if saved_path is not None:
         announce(f"Reviewer {result.index} ({result.agent}) partial output saved to {saved_path}")
+
+
+def undispatched_result(slots: Any, index: int, reason: str) -> ReviewerResult:
+    report_rel = reviewer_report_rel(slots.request.iteration, index)
+    failed = ReviewerResult.failed(index, slots.agent, slots.model, report_rel, reason)
+    return replace(failed, diff_paths=slots.diff_paths)
 
 
 # why: a leftover that cannot be removed is logged and left in place; the results already stand.

@@ -44,6 +44,7 @@ from sandbox_executor.review_ensemble_support import (
     _kept_from_partial_pass,
     _logged_outcome,
     _read_report,
+    _record,
     _shared_seams,
     _turn_failure,
     _write_turn_inputs,
@@ -285,7 +286,15 @@ def _record_isolated_reviewer(slots: _ReviewerSlots, root: str, results: list[Re
         result = _logged(replace(failed, copy_seconds=next(iter(copy_timings), None)))
     if copy_timings and result.copy_seconds is None:
         result = replace(result, copy_seconds=copy_timings[-1])
-    _stall_budget.record_with_paths(slots.request, results, result, slots.diff_paths, _announce)
+    _record_with_paths(slots.request, results, result, slots.diff_paths)
+
+
+def _record_with_paths(
+    request: ReviewRequest, results: list[ReviewerResult], result: ReviewerResult, diff_paths: int
+) -> None:
+    tagged = replace(result, diff_paths=diff_paths) if result.diff_paths is None else result
+    _record(request, results, tagged)
+    _stall_budget.announce_saved_partial(request.repo_dir, request.iteration, tagged, _announce)
 
 
 def run_ensemble(
@@ -305,19 +314,16 @@ def run_ensemble(
     seams, diff_paths = _stall_budget.resolve_pass_budgets(request, model, seams, _announce)
     seams = _shared_seams(seams, functools.partial(load_review_template, request.repo_dir))
     iteration_rel = _iteration_dir_rel(request.iteration)
+    slots = _ReviewerSlots(request, agent, model, seams, OnceSleeper(sleep), diff_paths)
     if (clear_error := _clear_iteration(request.repo_dir, iteration_rel, _remove_scratch)) is not None:
-        return [
-            replace(_undispatched(request, index, agent, model, clear_error), diff_paths=diff_paths)
-            for index in range(1, size + 1)
-        ]
+        return [_logged(_stall_budget.undispatched_result(slots, i, clear_error)) for i in range(1, size + 1)]
     pack_loose_objects_if_needed(request.repo_dir)
     kept = _kept_from_partial_pass(request, size, _announce)
     results: list[ReviewerResult] = []
-    slots = _ReviewerSlots(request, agent, model, seams, OnceSleeper(sleep), diff_paths)
     if concurrency > 1:
         # why: a resume reads only the latest pass, so the kept results are saved before any new one joins them.
         for index in kept:
-            _stall_budget.record_with_paths(request, results, kept[index], diff_paths, _announce)
+            _record_with_paths(request, results, kept[index], diff_paths)
         waiting = [index for index in range(1, size + 1) if index not in kept]
         with concurrent_reviewer_session(request.repo_dir, seams, sleep) as (root, shared):
             dispatch = functools.partial(_record_isolated_reviewer, replace(slots, seams=shared), root, results)
@@ -325,21 +331,14 @@ def run_ensemble(
     else:
         for index in range(1, size + 1):
             if index in kept:
-                _stall_budget.record_with_paths(request, results, kept[index], diff_paths, _announce)
+                _record_with_paths(request, results, kept[index], diff_paths)
                 continue
             isolation_error = isolate_earlier_reviewers(
                 request.repo_dir, results, _remove_scratch, consequence="stopping the ensemble", level=logging.ERROR
             )
             if isolation_error is not None:
-                results.append(
-                    replace(_undispatched(request, index, agent, model, isolation_error), diff_paths=diff_paths)
-                )
+                results.append(_logged(_stall_budget.undispatched_result(slots, index, isolation_error)))
                 continue
-            _stall_budget.record_with_paths(request, results, _dispatch_reviewer(slots, index), diff_paths, _announce)
+            _record_with_paths(request, results, _dispatch_reviewer(slots, index), diff_paths)
     _stall_budget.remove_leftovers(request.repo_dir, results, iteration_rel, _remove_scratch)
     return sorted(results, key=lambda result: result.index)
-
-
-def _undispatched(request: ReviewRequest, index: int, agent: str, model: str, reason: str) -> ReviewerResult:
-    report_rel = reviewer_report_rel(request.iteration, index)
-    return _logged(ReviewerResult.failed(index, agent, model, report_rel, reason))

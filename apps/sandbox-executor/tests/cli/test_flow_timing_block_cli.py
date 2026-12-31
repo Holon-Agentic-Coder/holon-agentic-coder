@@ -66,6 +66,7 @@ class SlowJobOnGitHub:
         self._timed = TimedRunOnGitHub(jobs={}, logs={})
         self.check_name = JOB
         self.job_name = JOB
+        self.passing_shard_name = "unit-shard (ubuntu-latest, shard 2 of 2)"
         self.offender = OFFENDER
         self._rerun_in_progress = False
         self.docs_are_red = False
@@ -81,7 +82,15 @@ class SlowJobOnGitHub:
 
     def run_again(self, seconds: int | None) -> None:
         attempt = len(self._timed.jobs) + 1
-        self._timed.jobs[attempt] = [finished_job(self.job_name, attempt, "Timing gate", green=seconds is None)]
+        jobs = [finished_job(self.job_name, attempt, "Timing gate", green=seconds is None)]
+        if self.check_name != self.job_name:
+            jobs.extend(
+                [
+                    finished_job(self.passing_shard_name, attempt + 100, "Timing gate", green=True),
+                    finished_job(self.check_name, attempt + 200, "Verify shard roll-up", green=seconds is None),
+                ]
+            )
+        self._timed.jobs[attempt] = jobs
         self._timed.logs[str(attempt)] = job_log(relative_error(seconds or 0, self.offender), job=self.job_name)
 
     def reruns(self) -> list[str]:
@@ -90,11 +99,13 @@ class SlowJobOnGitHub:
     def conclusions(self) -> dict[str, tuple[str, str]]:
         newest = self._timed.jobs[max(self._timed.jobs)][0]["conclusion"]
         docs = "failure" if self.docs_are_red else "success"
-        return {
+        checks = {
             RUN_ID: (self.check_name, "" if self._rerun_in_progress else newest),
             DOCS_RUN_ID: (DOCS, docs),
-            UNIT_RUN_ID: (PASSING_CHECK["name"], "success"),
         }
+        if self.check_name != PASSING_CHECK["name"]:
+            checks[UNIT_RUN_ID] = (PASSING_CHECK["name"], "success")
+        return checks
 
     def _listed(self) -> str:
         checks = []
@@ -551,9 +562,11 @@ def test_unit_shard_grown_test_helpers_route_to_resolver_or_stop(
     assert slow.review() == "failed"
 
     if touched:
+        assert slow.ci.reruns()
         assert ROLLUP in slow.agents.handed[0][0]
         assert ONLY_THE_GATE not in slow.errors["review"]
     else:
+        assert len(slow.ci.reruns()) == 1
         assert slow.agents.handed == []
         assert ONLY_THE_GATE in slow.errors["review"]
 
@@ -570,9 +583,11 @@ def test_unit_test_timings_json_touches_only_using_job(slow: SlowJobFlow, using_
     assert slow.review() == "failed"
 
     if using_job:
+        assert slow.ci.reruns()
         assert ROLLUP in slow.agents.handed[0][0]
         assert ONLY_THE_GATE not in slow.errors["review"]
     else:
+        assert len(slow.ci.reruns()) == 1
         assert slow.agents.handed == []
         assert ONLY_THE_GATE in slow.errors["review"]
 
@@ -589,9 +604,11 @@ def test_unit_test_shard_py_touches_only_using_job(slow: SlowJobFlow, using_job:
     assert slow.review() == "failed"
 
     if using_job:
+        assert slow.ci.reruns()
         assert ROLLUP in slow.agents.handed[0][0]
         assert ONLY_THE_GATE not in slow.errors["review"]
     else:
+        assert len(slow.ci.reruns()) == 1
         assert slow.agents.handed == []
         assert ONLY_THE_GATE in slow.errors["review"]
 
@@ -608,9 +625,11 @@ def test_makefile_touches_only_job_using_make(slow: SlowJobFlow, using_job: bool
     assert slow.review() == "failed"
 
     if using_job:
+        assert slow.ci.reruns()
         assert ROLLUP in slow.agents.handed[0][0]
         assert ONLY_THE_GATE not in slow.errors["review"]
     else:
+        assert len(slow.ci.reruns()) == 1
         assert slow.agents.handed == []
         assert ONLY_THE_GATE in slow.errors["review"]
 
@@ -626,6 +645,7 @@ def test_pytest_plugins_module_touches_timing_gate(slow: SlowJobFlow) -> None:
     slow.ci.run_again(1380)
 
     assert slow.review() == "failed"
+    assert slow.ci.reruns()
 
     assert JOB in slow.agents.handed[0][0]
     assert ONLY_THE_GATE not in slow.errors["review"]
@@ -642,6 +662,7 @@ def test_literal_import_module_touches_timing_gate(slow: SlowJobFlow) -> None:
     slow.ci.run_again(1380)
 
     assert slow.review() == "failed"
+    assert slow.ci.reruns()
 
     assert JOB in slow.agents.handed[0][0]
     assert ONLY_THE_GATE not in slow.errors["review"]

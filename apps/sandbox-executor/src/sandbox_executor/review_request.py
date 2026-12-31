@@ -38,6 +38,9 @@ INLINED_DIFF_MAX_BYTES = 400_000
 # why: caps the directories each summary listing names, so the summary itself stays bounded.
 _SUMMARY_MAX_DIRECTORIES = 200
 _SUMMARY_HEADING = "# Review diff summary (not inlined)"
+_SUMMARY_COUNT_LINE = re.compile(
+    r"^#\s+.+/: (\d+) (?:deleted files \(bulk deletion\)|generated files|files not shown)(?:;|$)"
+)
 _SUMMARY_RULE = (
     f"# Bulk deletions (a directory with at least {BULK_DELETION_MIN_FILES} deleted files) and generated files "
     f"({', '.join(GENERATED_PATTERNS)}) are not inlined; judge a bulk deletion by its deleted-file count and sample "
@@ -209,6 +212,25 @@ def _partition_bulk_deletions(sections: list[_DiffSection]) -> tuple[list[_DiffS
             section
         )
     return bulk, ordinary
+
+
+def _summary_omitted_count(diff_text: str) -> int:
+    lines = diff_text.splitlines()
+    heading_index = next((idx for idx in range(len(lines) - 1, -1, -1) if lines[idx] == _SUMMARY_HEADING), None)
+    if heading_index is None:
+        return 0
+    return sum(
+        int(match.group(1))
+        for line in lines[heading_index + 1 :]
+        if (match := _SUMMARY_COUNT_LINE.match(line)) is not None
+    )
+
+
+def count_diff_paths(diff_text: str) -> int:
+    if not diff_text or not diff_text.strip():
+        return 0
+    _, sections = _split_sections(diff_text)
+    return len(sections) + _summary_omitted_count(diff_text)
 
 
 def bound_review_diff(diff_text: str) -> str:

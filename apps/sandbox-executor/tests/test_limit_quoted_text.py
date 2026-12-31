@@ -565,3 +565,26 @@ def test_a_429_python_dict_body_with_single_quotes_keeps_account_scope_and_reset
 def test_a_single_quoted_dict_behind_a_mention_or_code_prefix_is_not_a_limit(line: str) -> None:
     assert limit_stop_of_turn(1, line, "", NOW) is None
     assert limit_scope_of_probe(1, line) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Rate limit block resets in 28m42s",
+        "Rate limit block will be removed at 9am UTC",
+        "Rate limit error can be retried after 30s",
+        "Rate limit error has occurred. Please retry in 30s",
+        "HTTP 429 response was received from https://api.anthropic.com/v1/messages",
+        "HTTP 429 code was returned by the proxy",
+        "Rate limit exceeded: 429 error was returned by the API",
+        "Usage limit reached and daily features are disabled until 9am UTC",
+        "Rate limit retry is active. Please retry in 30s",
+        "Too many requests were made by your account",
+    ],
+)
+def test_a_limit_that_goes_on_outside_the_short_list_of_mentions_stays_a_limit(line: str) -> None:
+    stated = LimitVerdict(LimitScope.UNNAMED, parse_reset_time(line, NOW))
+
+    assert limit_stop_of_turn(1, line, "", NOW) == stated
+    assert limit_stop_of_turn(1, "", line, NOW) == stated
+    assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED

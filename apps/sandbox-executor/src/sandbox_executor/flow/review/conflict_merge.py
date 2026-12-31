@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import tempfile
@@ -13,6 +14,7 @@ from sandbox_executor.flow.ledger_reconcile import ConflictResolutionError
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import LedgerRewriteError
+from sandbox_executor.merge_commit_guard import GitCommand, merge_parents_error
 from sandbox_executor.redaction import redact_agent_secrets
 
 
@@ -54,6 +56,14 @@ def _ledger_reconciliation_error(worktree: str, paths: tuple[str, ...]) -> str:
     return ""
 
 
+def _merge_commit_error(git: GitCommand, branch_tip: str, target_tip: str) -> str | None:
+    head = git(["rev-parse", "--verify", "HEAD"]).stdout.strip()
+    # why: a target the branch already holds gives no merge commit; the ancestor check proves it, not an exit code
+    if head and head == branch_tip and git(["merge-base", "--is-ancestor", target_tip, head]).returncode == 0:
+        return None
+    return merge_parents_error(git, branch_tip, target_tip)
+
+
 def _follow_merged_head(repo_dir: str, branch: str, merged_sha: str) -> None:
     # why: following the pushed merge lets the next ledger commit push as a fast-forward; Stage 5 syncs a diverged one.
     ref = f"refs/heads/{branch}"
@@ -79,7 +89,16 @@ def _merge_and_push(repo_dir: str, branch: str, target_branch: str, trailers: st
     worktree = os.path.join(tmp_root, "worktree")
     try:
         run_git(["worktree", "add", "--detach", worktree, f"refs/remotes/origin/{branch}"], cwd=repo_dir)
-        outcome = _merge_target_ledger_only(worktree, f"refs/remotes/origin/{target_branch}", message)
+        git = functools.partial(run_git, cwd=worktree, check=False)
+        target_ref = f"refs/remotes/origin/{target_branch}"
+        branch_tip, target_tip = (
+            git(["rev-parse", "--verify", f"{ref}^{{commit}}"]).stdout.strip() for ref in ("HEAD", target_ref)
+        )
+        outcome = _merge_target_ledger_only(worktree, target_ref, message)
+        parents_error = _merge_commit_error(git, branch_tip, target_tip) if outcome.merged else None
+        if parents_error:
+            # why: a commit that is not the merge of both tips is not pushed; the worktree with it is thrown away
+            return _MergeOutcome(merged=False, error=parents_error)
         if outcome.merged:
             merged_sha = run_git(["rev-parse", "HEAD"], cwd=worktree).stdout.strip()
             push_commit(repo_dir, merged_sha, branch)

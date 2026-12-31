@@ -16,11 +16,22 @@ from sandbox_executor.flow import (
     run_plan_stage,
 )
 from sandbox_executor.flow.admission import check_admission as REAL_CHECK
+from sandbox_executor.flow.admission_decision import decide_admission
+from sandbox_executor.flow.stages import touch_set_widening
 from sandbox_executor.flow.stages.plan_scope_guard import PLAN_SCOPE_VIOLATION
 from sandbox_executor.flow.stages.touch_set_guard import touch_set_replan_feedback
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.touch_set import TouchSet, TouchSetEntry
 
+from tests.flow.admission_scenarios import (
+    BOTH_QUOTAS_EXHAUSTED,
+    FakeGitHubCli,
+    SleepHookClock,
+    admission_lock_can_be_taken,
+    own_context,
+    rate_limited_gh,
+)
 from tests.flow.helpers import (
     FakeGh,
     FakeRoleAgents,
@@ -29,6 +40,7 @@ from tests.flow.helpers import (
     no_worktrees,
     stage4_halts_at_consensus,
 )
+from tests.test_github_rate_limit_wait import EXPECTED_WAIT_SECONDS
 
 CHANGED_FILE = "lib/extra.py"
 FURTHER_FILE = "docs/guide.md"
@@ -185,3 +197,27 @@ def test_a_resume_of_a_halted_flow_keeps_the_intent_id_and_creates_no_new_intent
     assert ctx.intent_branch == halted_branch
     assert agents.roles().count("intent-creator") == 1
     assert len(read_merged_rows_at_ref(str(host), f"origin/{ctx.intent_branch}", "intents.jsonl")) == halted_rows
+
+
+def test_a_readmission_of_a_widened_touch_set_waits_with_the_lock_released_and_decides_again(
+    flow_repos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, _origin = flow_repos
+    clock = SleepHookClock()
+    cli = FakeGitHubCli(clock.now, exhausted_until=dict(BOTH_QUOTAS_EXHAUSTED))
+    lock_could_be_taken: list[bool] = []
+    clock.during_sleep.append(lambda: lock_could_be_taken.append(admission_lock_can_be_taken(host)))
+    decide_with_fake_cli = functools.partial(decide_admission, run_gh=rate_limited_gh(cli, clock), run_git=no_worktrees)
+    monkeypatch.setattr(
+        touch_set_widening,
+        "decide_admission",
+        lambda context, _run_gh, _run_git, _process_commands, own: decide_with_fake_cli(context, own=own),
+    )
+    context = own_context(target_worktree=str(host))
+
+    decision = touch_set_widening.readmit_widened_touch_set(context, TouchSet((TouchSetEntry(CHANGED_FILE),)))
+
+    assert decision.admitted and not decision.overridden
+    assert lock_could_be_taken == [True]
+    assert clock.slept == [EXPECTED_WAIT_SECONDS] and cli.decisions == 2
+    assert context.admission == {"state": "admitted"}

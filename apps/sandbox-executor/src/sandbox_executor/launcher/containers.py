@@ -1,4 +1,3 @@
-import contextlib
 import logging
 import os
 import re
@@ -14,6 +13,7 @@ import sandbox_executor.launcher.cpu_limit as cpu_limit
 import sandbox_executor.launcher.env_files as env_files
 import sandbox_executor.launcher.event_hub_relay as event_hub_relay
 import sandbox_executor.launcher.image_presence as image_presence
+import sandbox_executor.launcher.launch_leftovers as launch_leftovers
 import sandbox_executor.launcher.memory_sizing as memory_sizing
 import sandbox_executor.launcher.messages as messages
 import sandbox_executor.launcher.mounts as mount_args
@@ -110,8 +110,13 @@ class ContainerLaunch:
         try:
             self.workspace()
             self.resource_limits()
+            return self._run_container()
         except _LaunchAborted as aborted:
             return aborted.exit_code
+        finally:
+            launch_leftovers.remove_container_git_dir(self.workspace_mounts)
+
+    def _run_container(self) -> int:
         # why: env-file, sidecar and agent dir exist once credentials start; every exit path must run teardown.
         try:
             self.credentials()
@@ -126,8 +131,6 @@ class ContainerLaunch:
             messages.print_encodable(f"Executing: {redact_command(self.docker_cmd)}")
             exit_code = run_tracking.run_tracked(self.docker_cmd, env=self._child_env())
             return image_presence.refused_launch_exit_code(exit_code, self.image_name)
-        except _LaunchAborted as aborted:
-            return aborted.exit_code
         finally:
             self._release()
 
@@ -318,15 +321,9 @@ class ContainerLaunch:
 
     def _release(self) -> None:
         self.event_hub.close()
-        if self.env_file_path:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(self.env_file_path)
-        if self._owned_replan_feedback_file:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(self._owned_replan_feedback_file)
+        launch_leftovers.remove_launch_files(self.env_file_path, self._owned_replan_feedback_file)
         sidecar.teardown_token_reduction_proxy()
-        if self.local_agent_dir:
-            shutil.rmtree(self.local_agent_dir, ignore_errors=True)
+        launch_leftovers.remove_local_agent_dir(self.local_agent_dir)
         try:
             runner = agent_runner.get_runner(self.agent_id)
             if hasattr(runner, "cleanup_ephemeral_credentials"):

@@ -242,7 +242,8 @@ class _LedgerConflictedRepo:
 
     def run(self, args: list[str], check: bool = True) -> types.SimpleNamespace:
         self.git_commands.append(args)
-        return types.SimpleNamespace(stdout="", stderr="", returncode=0)
+        named_head = {"rev-parse": "head123", "symbolic-ref": "feature"}.get(args[0], "")
+        return types.SimpleNamespace(stdout=named_head, stderr="", returncode=0)
 
 
 def test_ledger_reconciliation_failure_logs_the_class_and_keeps_the_refusal_message(

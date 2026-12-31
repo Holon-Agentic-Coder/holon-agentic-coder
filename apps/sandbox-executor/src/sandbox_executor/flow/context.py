@@ -195,9 +195,11 @@ class FlowContext:
         return str(self.intent_data.get("slug") or "").strip() or "default"
 
     def targeted_tests_for(self, stage: FlowStage | str) -> bool:
-        return (stage == FlowStage.EXECUTE and self.targeted_execute_tests) or (
-            stage == FlowStage.REVIEW and self.targeted_review_tests
-        )
+        if stage == FlowStage.EXECUTE:
+            return self.targeted_execute_tests
+        if stage == FlowStage.REVIEW:
+            return self.targeted_review_tests
+        return self.targeted_execute_tests or self.targeted_review_tests
 
     def background_measurement_active(self) -> bool:
         targeted = self.targeted_execute_tests or self.targeted_review_tests

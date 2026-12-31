@@ -1,11 +1,15 @@
+import json
+import subprocess
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.adapter_runner import GhResult
+from sandbox_executor.flow.github.ci_unit_step import _UNIT_JOB_NAME, _UNIT_STEP_NAME
 from sandbox_executor.ledger import read_merged_rows
 
 from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view, view_for
@@ -18,6 +22,30 @@ execution_context = partial(FlowContext, execution_branch=EXEC_TARGET)
 
 _CLEAN_MERGE = {"is_dirty": False, "merge_state_status": "CLEAN", "mergeable": "MERGEABLE"}
 _GREEN_CI = {"all_passed": True, "passed": 1, "failed": 0, "pending": 0, "total": 1, "source": "github_cli"}
+_UNIT_JOB_VIEW = json.dumps(
+    {"jobs": [{"name": _UNIT_JOB_NAME, "steps": [{"name": _UNIT_STEP_NAME, "conclusion": "success"}]}]}
+)
+
+
+def _checks_for_stub(ci: dict[str, Any]) -> list[dict[str, Any]] | None:
+    if (
+        ci.get("source") == "github_cli"
+        and not ci.get("checks")
+        and ci.get("all_passed")
+        and not ci.get("failed")
+        and not ci.get("pending")
+    ):
+        passed = int(ci.get("passed") or 1)
+        return ci_checks_payload(passed=passed, names=[_UNIT_JOB_NAME])
+    return checks_for(ci)
+
+
+class _StubGitHub(FakeGitHub):
+    def gh(self, args: list[str], cwd: str | None = None, *, timeout: float = 120) -> subprocess.CompletedProcess[str]:
+        if len(args) == 5 and args[:2] == ["run", "view"] and args[3:] == ["--json", "jobs"]:
+            self.calls.append(("gh", (list(args), cwd)))
+            return subprocess.CompletedProcess(list(args), 0, stdout=_UNIT_JOB_VIEW, stderr="")
+        return super().gh(args, cwd, timeout=timeout)
 
 
 def _ensemble_ctx(tmp_path: Path, **kwargs):
@@ -88,7 +116,11 @@ class _LoopStubs:
         self.merge = dict(merge or _CLEAN_MERGE)
         self.ci = dict(ci or _GREEN_CI)
         self._stack: ExitStack | None = None
-        self.github = FakeGitHub(standing_view=view_for(self.merge), checks=checks_for(self.ci), head_sha="stage3-head")
+        self.github = _StubGitHub(
+            standing_view=view_for(self.merge),
+            checks=_checks_for_stub(self.ci),
+            head_sha="stage3-head",
+        )
 
     def posts(self) -> list[tuple]:
         return [args for name, args in self.github.calls if name == "post_review"]
@@ -140,10 +172,10 @@ def _green_loop_patches(verdict=None, post=None, which=None, ci=None):
     try:
         mp = stack.enter_context(pytest.MonkeyPatch.context())
         verify = _CallSpy((verdict or DiffVerdict.VERIFIED, "guard detail"))
-        github = FakeGitHub(
+        github = _StubGitHub(
             available=bool(which),
             standing_view=merge_view(),
-            checks=checks_for(ci or {"all_passed": True, "source": "local_tests"}),
+            checks=_checks_for_stub(ci or {"all_passed": True, "source": "local_tests"}),
             review_results=list(post or []),
             head_sha="stage3-head",
         )

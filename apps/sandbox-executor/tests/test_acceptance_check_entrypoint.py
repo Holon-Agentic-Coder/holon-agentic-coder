@@ -287,3 +287,52 @@ def test_quota_stop_turn_error_records_quota_stop_flag_and_parseable_cause(
     parsed = read_quota_stop(result["cause"])
     assert parsed is not None
     assert parsed.reset_at == reset_at
+
+
+def test_prompt_explains_which_names_the_judge_lists_as_not_asked(tmp_path: Path) -> None:
+    request = acceptance_check.AcceptanceRequest(criteria=["Add the parser"], diff="+x = 1\n", head_sha=HEAD)
+
+    prompt = acceptance_check.acceptance_prompt(request, tmp_path / "reply.json")
+
+    assert '"not_asked_names": [' in prompt
+    assert "that the criterion only mentions: a trigger, something to read, run or download" in prompt
+    assert "A file that a command writes when it runs, such as a log, also belongs in the list." in prompt
+    assert "Copy each name as written in the criterion." in prompt
+    assert "Never list a name that the criterion asks to add, change, rename or delete." in prompt
+    assert "Leave the list empty when unsure." in prompt
+
+
+@pytest.mark.parametrize(
+    ("answered", "recorded"),
+    [({"not_asked_names": ["scripts/check.sh"]}, ["scripts/check.sh"]), ({}, [])],
+    ids=["listed", "left-out"],
+)
+def test_the_names_the_judge_lists_reach_the_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answered: dict[str, Any], recorded: list[str]
+) -> None:
+    reply = _valid_reply()
+    reply["criteria"][0].update(answered)
+    _install_turn(monkeypatch, tmp_path / "repo", reply, TurnResult(returncode=0))
+    args = _args(tmp_path)
+
+    code = acceptance_check.run(args, str(tmp_path / "repo"), "fake-agent", "fake-model", "flow-demo")
+
+    result = json.loads(Path(args.result_file).read_text(encoding="utf-8"))
+    assert (code, result["status"]) == (0, "ok")
+    assert [verdict["not_asked_names"] for verdict in result["verdicts"]] == [recorded, []]
+
+
+@pytest.mark.parametrize("answered", ["scripts/check.sh", [1], None], ids=["text", "number-in-list", "null"])
+def test_names_that_are_no_list_of_strings_fail_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answered: Any
+) -> None:
+    reply = _valid_reply()
+    reply["criteria"][0]["not_asked_names"] = answered
+    _install_turn(monkeypatch, tmp_path / "repo", reply, TurnResult(returncode=0))
+    args = _args(tmp_path)
+
+    code = acceptance_check.run(args, str(tmp_path / "repo"), "fake-agent", "fake-model", "flow-demo")
+
+    result = json.loads(Path(args.result_file).read_text(encoding="utf-8"))
+    assert (code, result["status"]) == (1, "failed")
+    assert result["cause"] == f"the not_asked_names for {CRITERIA[0]!r} is not a list of strings"

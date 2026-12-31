@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 UNMERGED_PREFIXES = ("UU", "AA", "UD", "DU", "DD", "AU", "UA")
 
 
+class _PredictedCodeConflictError(ConflictResolutionError):
+    pass
+
+
 def _unmerged_path(line: str) -> str | None:
     line_str = line.strip()
     if len(line_str) < 3:
@@ -149,7 +153,8 @@ def check_and_resolve_stage_conflicts(
             raise
         if unresolved:
             status = "unresolved"
-            raise ConflictResolutionError(_unresolved_message(classified, unresolved, stage_name))
+            error_type = _unresolved_error_type(classified, unresolved, detection.probed_files)
+            raise error_type(_unresolved_message(classified, unresolved, stage_name))
 
         status = "resolved" if resolved else "clean"
         kinds = dict(classified)
@@ -168,6 +173,14 @@ def check_and_resolve_stage_conflicts(
             f"conflict probe end: stage={stage_label} branch={branch_label} status={status} elapsed={elapsed:.2f}s",
             log,
         )
+
+
+def _unresolved_error_type(
+    classified: list[tuple[str, ConflictKind]], unresolved: list[str], probed_files: frozenset[str]
+) -> type[ConflictResolutionError]:
+    kinds = dict(classified)
+    predicted = all(kinds[path] is ConflictKind.CODE and path in probed_files for path in unresolved)
+    return _PredictedCodeConflictError if predicted else ConflictResolutionError
 
 
 def _unresolved_message(classified: list[tuple[str, ConflictKind]], unresolved: list[str], stage_name: str) -> str:

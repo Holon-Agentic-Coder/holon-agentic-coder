@@ -14,6 +14,7 @@ from sandbox_executor.cli.commands import _flow_amend_record as amend_record
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage
+from sandbox_executor.flow.admission_decision import AdmissionDecision
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.run_lock import release_flow_run_lock
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY
@@ -126,7 +127,12 @@ def _commit_plan_revision(host: Path, revision: int) -> None:
 
 
 @pytest.fixture
-def repos(tmp_path: Path) -> InPlaceRepos:
+def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> InPlaceRepos:
+    # why: the repositories of this fixture have no GitHub, which the admission of an amended scope would ask
+    monkeypatch.setattr(
+        "sandbox_executor.cli.commands._flow_amend_widening.decide_admission",
+        lambda *_args, **_kw: AdmissionDecision(True),
+    )
     origin, host = tmp_path / "origin.git", tmp_path / "host"
     checked_git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     checked_git(tmp_path, "init", "-q", "-b", "main", str(host))

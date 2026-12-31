@@ -93,7 +93,9 @@ def test_a_written_record_reads_back_owner_only_in_its_own_subdirectory(home: Pa
     assert stat.S_IMODE(record_file.stat().st_mode) == 0o600
     assert stat.S_IMODE(record_file.parent.stat().st_mode) == 0o700
     assert [entry.name for entry in trusted_dir.iterdir() if entry.name.endswith(".json")] == []
-    assert sorted(json.loads(record_file.read_text())) == ["checkpoint_path", "recorded_at", "target_branch", "version"]
+    data = json.loads(record_file.read_text())
+    assert sorted(data) == ["checkpoint_path", "recorded_at", "splits_recorded", "target_branch", "version"]
+    assert (data["version"], data["splits_recorded"]) == (1, True)
 
 
 def test_slug_intent_id_and_remote_are_not_part_of_the_key(home: Path, worktree: Path) -> None:
@@ -137,6 +139,17 @@ def _rewritten(without: str = "", **changed: Any) -> Callable[[Path], None]:
     return rewrite
 
 
+def test_a_record_of_an_earlier_engine_is_readable_and_says_nothing_about_splits(home: Path, worktree: Path) -> None:
+    record_file = _written_record(worktree, "release")
+    checkpoint = get_default_checkpoint_path(str(worktree), ROOT_SLUG)
+    assert _recorded_flow_start(checkpoint).splits_recorded is True
+
+    _rewritten(without="splits_recorded")(record_file)
+
+    earlier = _recorded_flow_start(checkpoint)
+    assert (earlier.target_branch, earlier.splits_recorded) == ("release", False)
+
+
 def _replaced_by_link(record_file: Path) -> None:
     moved = record_file.with_name("moved-record")
     record_file.rename(moved)
@@ -149,6 +162,8 @@ UNREADABLE_RECORDS: dict[str, Callable[[Path], None]] = {
     "missing checkpoint path": _rewritten(without="checkpoint_path"),
     "empty target branch": _rewritten(target_branch=""),
     "number as target branch": _rewritten(target_branch=7),
+    "text as splits flag": _rewritten(splits_recorded="true"),
+    "number as splits flag": _rewritten(splits_recorded=1),
     "list instead of object": lambda record_file: record_file.write_text("[]"),
     "invalid json": lambda record_file: record_file.write_text("{not json"),
     "no text encoding": lambda record_file: record_file.write_bytes(b"\xff\xfe"),
@@ -170,6 +185,8 @@ def test_a_record_that_exists_but_cannot_be_trusted_raises_and_names_the_record_
         _recorded_flow_start(get_default_checkpoint_path(str(worktree), ROOT_SLUG))
 
     assert str(record_file) in str(raised.value)
+    assert raised.value.cause
+    assert "flow-starts" not in raised.value.cause
 
 
 def test_a_regular_file_in_place_of_the_record_directory_is_no_missing_record(home: Path, worktree: Path) -> None:
@@ -181,6 +198,7 @@ def test_a_regular_file_in_place_of_the_record_directory_is_no_missing_record(ho
     with pytest.raises(_FlowStartRecordError) as raised:
         _read_flow_start_record(key)
     assert _record_file(key) in str(raised.value)
+    assert raised.value.cause == "Not a directory"
     with pytest.raises(OSError, match="flow-starts"):
         _write_flow_start_record(str(worktree), key, "release")
 

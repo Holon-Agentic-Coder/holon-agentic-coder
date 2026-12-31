@@ -10,7 +10,7 @@ from sandbox_executor.flow.github.adapter import parse_gh_json
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.pr import check_pr_mergeability, create_or_update_pr, format_review_git_trailers
 from sandbox_executor.flow.review import adjudication as review_adjudication
-from sandbox_executor.flow.review import carried_findings, delta_review, ensemble, ledger_commit, loop_state, records
+from sandbox_executor.flow.review import carried_findings, delta_review, ensemble, loop_state, records, sync_points
 from sandbox_executor.flow.review import verdict as review_verdict
 from sandbox_executor.flow.review.adjudication_turn import _begin_pass, _begin_turn, _settle_and_adjudicate
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
@@ -26,7 +26,7 @@ from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _resolve_reviewed_target
 from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration, _reviewer_ensemble_phase
 from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
-from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
+from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows, _review_push_batching_suspended
 from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
 from sandbox_executor.flow.review.loop_exit import _evaluate_loop_exit
 from sandbox_executor.flow.review.loop_iteration_events import _mergeability_probe
@@ -115,15 +115,15 @@ def _prepare_target_and_pr(rt: _LoopRuntime, state: loop_state._ReviewLoopState)
 
 
 def _sync_carried_target(rt: _LoopRuntime, target: Any, iteration: int) -> tuple[Any, str | None]:
-    with ledger_commit._review_push_batching_suspended(rt.context):
+    with _review_push_batching_suspended(rt.context):
         return sync_after_resolver_turn(rt.context, target, rt.target_branch, iteration)
 
 
 def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> None:
-    halt = state.infra_error or rt.effective_dry_run
-    if halt or not (state.carried_rows and rt.resolver_enabled and state.resolved_target):
+    unsynced = state.resolved_target
+    if (target := sync_points._sync_before_carried_pass(rt, state)) is None:
         return
-    carried_pass = _carried_pass_after_redecision(rt, state, state.resolved_target)
+    carried_pass = _carried_pass_after_redecision(rt, state, target)
     deps = carried_findings._CarriedPrePassDeps(
         probe_ci=rt.ci_seams.probe_ci,
         sync_target=lambda tgt: _sync_carried_target(rt, tgt, carried_pass.iteration),
@@ -136,10 +136,10 @@ def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) 
     state.carried_rows, state.pending_dispositions = pre.carried_rows, pre.pending_dispositions
     _record_single_resolver_mixed_drop(rt, state, pre.outcome, carried_pass.iteration)
     state.blocked_on = pre.blocked_on
-    state.carried_head_changed, state.carried_failed = pre.head_changed, bool(pre.resolver_error)
+    state.carried_head_changed, state.carried_failed = pre.head_changed or target != unsynced, bool(pre.resolver_error)
     state.resolver_error = records._bounded_error_context(pre.resolver_error) if pre.resolver_error else None
     if pre.head_changed and pre.head_sha:
-        state.resolved_target = dataclasses.replace(state.resolved_target, head_sha=pre.head_sha)
+        state.resolved_target = dataclasses.replace(carried_pass.target, head_sha=pre.head_sha)
 
 
 def _sync_mergeability_guarded(

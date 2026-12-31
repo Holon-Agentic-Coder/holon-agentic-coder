@@ -11,7 +11,9 @@ from typing import Any
 
 from sandbox_executor.flow.github import merge
 from sandbox_executor.flow.github.adapter import _parse_positive_pr_number
+from sandbox_executor.flow.in_flight_rest import forget_refusals_answered_over_rest
 from sandbox_executor.git import is_metadata_path
+from sandbox_executor.github_rate_limit_wait import is_graphql_rate_limit_refusal
 from sandbox_executor.pr_patch_paths import patch_paths
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.touch_set import normalise_touch_path
@@ -114,6 +116,25 @@ def _pull_request_files_via_api(
     return _parse_slurped_pr_files(result.stdout or "", command)
 
 
+def _truncated_listing_reason(listed_files: list[_ListedFile]) -> str | None:
+    if len(listed_files) < _FILES_LISTING_LIMIT:
+        return None
+    return f"the files listing reached GitHub's limit of {_FILES_LISTING_LIMIT} files"
+
+
+def _changed_files_over_rest(
+    run_gh: merge.GhRunner, number: int, repo_dir: str, sleep_fn: Callable[[float], None]
+) -> tuple[str, ...] | str:
+    listed_files = _pull_request_files_via_api(run_gh, number, repo_dir, sleep_fn)
+    if isinstance(listed_files, str):
+        return listed_files
+    truncated = _truncated_listing_reason(listed_files)
+    if truncated is not None:
+        return f"'gh api {_FILES_ENDPOINT.format(number=number)}' cannot name every changed file: {truncated}"
+    forget_refusals_answered_over_rest()
+    return _normalise_changed_paths(name for listed in listed_files for name in listed.names)
+
+
 def _pull_request_changed_files(
     run_gh: merge.GhRunner, number: int, repo_dir: str, sleep_fn: Callable[[float], None] = time.sleep
 ) -> tuple[str, ...] | str:
@@ -125,11 +146,8 @@ def _pull_request_changed_files(
     )
     if result.returncode == 0:
         return _normalise_changed_paths(patch_paths(result.stdout or ""))
-    if _is_diff_too_large(result):
-        listed_files = _pull_request_files_via_api(run_gh, number, repo_dir, sleep_fn)
-        if isinstance(listed_files, str):
-            return listed_files
-        return _normalise_changed_paths(name for listed in listed_files for name in listed.names)
+    if is_graphql_rate_limit_refusal(result) or _is_diff_too_large(result):
+        return _changed_files_over_rest(run_gh, number, repo_dir, sleep_fn)
     return _format_command_failure(f"gh pr diff {number}", result)
 
 
@@ -156,9 +174,8 @@ def read_head_changed_paths(
 
 
 def _incomplete_listing_reason(listed_files: list[_ListedFile], number: int) -> str | None:
-    reasons: list[str] = []
-    if len(listed_files) >= _FILES_LISTING_LIMIT:
-        reasons.append(f"the files listing reached GitHub's limit of {_FILES_LISTING_LIMIT} files")
+    truncated = _truncated_listing_reason(listed_files)
+    reasons = [truncated] if truncated is not None else []
     names_without_patch = [listed.names[0] for listed in listed_files if listed.patch is None]
     if names_without_patch:
         command = f"gh api {_FILES_ENDPOINT.format(number=number)}"

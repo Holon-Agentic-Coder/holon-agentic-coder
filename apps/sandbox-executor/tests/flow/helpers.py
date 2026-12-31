@@ -44,6 +44,8 @@ from tests.gh_probe_stub import stubbed_mergeability_read
 
 unreduced_agent_context = partial(FlowContext, agent="a", model="m", token_reduce=False)
 
+_TEST_MODE_SWITCHES = ("--targeted-execute-tests", "--targeted-review-tests")
+
 _REAL_RESOLVE_REVIEWED_TARGET = flow_module._resolve_reviewed_target
 
 
@@ -153,7 +155,8 @@ class FakeRoleAgents:
         self.calls.append({"role": role, "runner": runner, "model": model, "args": list(positional_args), **kwargs})
         work = Path(kwargs["target_worktree"])
         handler = {"intent-creator": self._intent, "planner": self._plan, "executor": self._execute}[role]
-        exit_code = handler(work, positional_args, kwargs)
+        # why: the dispatcher appends the test mode switch, which a role parser reads and a fake role ignores
+        exit_code = handler(work, [arg for arg in positional_args if arg not in _TEST_MODE_SWITCHES], kwargs)
         if self.during_dispatch is not None:
             self.during_dispatch(role, list(positional_args))
         return exit_code

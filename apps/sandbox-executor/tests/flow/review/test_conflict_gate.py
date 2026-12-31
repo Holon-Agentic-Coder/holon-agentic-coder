@@ -582,6 +582,28 @@ def test_a_code_conflict_still_aborts_with_a_fingerprinted_approval(conflicting_
     assert [row["action_id"].split("-")[1] for row in _gate_rows(exec_file)] == ["GATE"]
 
 
+def test_a_blocked_gate_names_the_target_pull_request_and_the_next_step(conflicting_repos, monkeypatch):
+    _origin, work, _head, _fingerprint = conflicting_repos
+    (work / "src").mkdir(exist_ok=True)
+    (work / "src/feature.py").write_text("x = 3\n", encoding="utf-8")
+    _git(work, "add", "src/feature.py")
+    _git(work, "commit", "-q", "-m", "main edits the PR's file (#41)")
+    _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    monkeypatch.setattr("sandbox_executor.flow.conflict_resolver_role._dispatch_role", _Recorder(return_value=1))
+    ctx = FlowContext(
+        repo_dir=str(work), execution_branch=BRANCH, agent="claude-agent", model="claude-opus-5-5", token_reduce=False
+    )
+
+    gate = conflict_gate._gate_conflicting_head(
+        ctx, BRANCH, "main", CONFLICTING, conflict_gate._GateMerge("Action-Origin: pr_review")
+    )
+
+    assert gate.merged is False and gate.blocked_reason is not None
+    assert "src/feature.py (PR #41)" in gate.blocked_reason
+    assert f"merge 'main' into '{BRANCH}' by hand" in gate.blocked_reason
+    assert gate.blocked_reason.endswith("--from-stage review")
+
+
 def test_a_legacy_approval_without_a_fingerprint_is_blocked_as_before(conflicting_repos, tmp_path, monkeypatch):
     refuse_test_runs(monkeypatch)
     _origin, work, head, fingerprint = conflicting_repos

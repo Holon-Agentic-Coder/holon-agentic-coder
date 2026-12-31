@@ -21,6 +21,9 @@ _ROLLUP_SHARD_PREFIXES: dict[str, str] = {
     "Workspace survival (ubuntu-latest)": "Workspace survival shard (ubuntu-latest, ",
 }
 _ROLLUP_VERIFICATION_STEP_NAMES = frozenset({"Verify shard roll-up", "Run unit tests"})
+_CHECKOUT_STEP_PREFIX = "Checkout repository"
+_JOB_TIME_LIMIT_ANNOTATION = "The job has exceeded the maximum execution time of "
+_CONCLUSIONS_BESIDE_A_CANCELLED_CHECKOUT = frozenset({"", "success", "skipped", "cancelled"})
 _ALWAYS_RUN_SUMMARY_STEP_NAMES = frozenset({"Write shard roll-up summary", "Upload shard roll-up summary"})
 _UNFAILED_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
 _JUDGED_CONCLUSIONS = frozenset({"success", "failure"})
@@ -59,6 +62,16 @@ def failure_detail(name: str, job: Mapping[str, Any] | None) -> dict[str, Any]:
         "timing_gate": bool(failed_steps)
         and all(s.startswith(TIMING_GATE_STEP_PREFIX) or s in TIMING_GATE_STEP_NAMES for s in failed_steps),
     }
+
+
+def _was_cancelled_during_checkout(job: Mapping[str, Any]) -> bool:
+    steps = [(str(s.get("name")), str(s.get("conclusion") or "").lower()) for s in job.get("steps") or []]
+    checkouts = [ended for name, ended in steps if name.startswith(_CHECKOUT_STEP_PREFIX) and ended != "skipped"]
+    return (
+        str(job.get("conclusion")).lower() == "cancelled"
+        and checkouts[-1:] == ["cancelled"]
+        and {ended for _, ended in steps} <= _CONCLUSIONS_BESIDE_A_CANCELLED_CHECKOUT
+    )
 
 
 def _is_shard_of(rollup_name: str, job_name: str) -> bool:
@@ -119,23 +132,43 @@ def gh_detail_lookup(
 ) -> DetailLookup:
     env = {**os.environ, **proxy_env, "DOCKER_CLI_HINTS": "false"}
 
+    def gh_json(*args: str) -> Any:
+        proc = GitHubRateLimitWait(run)(
+            ["gh", *args],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=STEP_LOOKUP_TIMEOUT_SECONDS,
+            env=env,
+        )
+        return json.loads(proc.stdout) if proc.returncode == 0 else None
+
+    def reached_job_time_limit(job: Mapping[str, Any]) -> bool:
+        path = f"repos/{{owner}}/{{repo}}/check-runs/{job.get('databaseId')}/annotations"
+        try:
+            annotations = gh_json("api", path) or []
+            messages = [str(annotation.get("message")) for annotation in annotations]
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError) as exc:
+            logger.warning("Annotation lookup for job %s failed (%s)", job.get("databaseId"), type(exc).__name__)
+            return False
+        return any(message.startswith(_JOB_TIME_LIMIT_ANNOTATION) for message in messages)
+
     def lookup(check: dict[str, Any]) -> dict[str, Any] | None:
         run_id = parse_run_id(check.get("link"))
         if run_id is None:
             return None
         try:
-            proc = GitHubRateLimitWait(run)(
-                ["gh", "run", "view", run_id, "--json", "jobs"],
-                cwd=repo_dir,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=STEP_LOOKUP_TIMEOUT_SECONDS,
-                env=env,
-            )
-            if proc.returncode != 0:
+            viewed = gh_json("run", "view", run_id, "--json", "jobs")
+            if viewed is None:
                 return None
-            return _job_failure_detail(str(check.get("name")), json.loads(proc.stdout).get("jobs") or [])
+            name, jobs = str(check.get("name")), viewed.get("jobs") or []
+            detail = _job_failure_detail(name, jobs)
+            named_jobs = [job for job in jobs if job.get("name") == name]
+            # why: the detail of a roll-up with red shards describes those shards, which may have really failed
+            if len(named_jobs) != 1 or _red_shard_jobs(name, jobs) or not _was_cancelled_during_checkout(named_jobs[0]):
+                return detail
+            return {**(detail or {}), "checkout_time_limit": reached_job_time_limit(named_jobs[0])}
         # why: the detail only annotates a failure and never decides one, so every lookup error yields None
         except Exception as exc:
             logger.warning("CI failure detail lookup for run %s failed (%s)", run_id, type(exc).__name__)

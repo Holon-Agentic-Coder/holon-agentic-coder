@@ -185,14 +185,21 @@ def test_pre_push_sync_recognizes_expanded_unmerged_prefixes(
         ("diff --name-only --diff-filter=U", 0, ""),
         ("status --porcelain", 0, "AU non_ledger_conflict.txt\n"),
         ("merge --abort", 0, ""),
+        ("rev-parse", 0, "head123"),
+        ("symbolic-ref", 0, "feature"),
     )
+
+    commands: list[str] = []
 
     def fake_run_cmd(args, **_kwargs):
         cmd_str = " ".join(args)
+        commands.append(cmd_str)
+        if "MERGE_HEAD" in cmd_str and not any("merge origin/main" in command for command in commands):
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
         for pattern, returncode, stdout in responses:
             if pattern in cmd_str:
-                return SimpleNamespace(returncode=returncode, stdout=stdout)
-        return SimpleNamespace(returncode=0, stdout="")
+                return SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(seams, "run_cmd", fake_run_cmd)
     success, msg = sync_and_reconcile_pre_push(pre_push_repo.work_dir, target_branch="main")

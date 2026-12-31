@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -255,7 +256,10 @@ def test_mixed_paths_send_only_the_code_path_to_the_agent_turn(tmp_path: Path, m
     _write(repo, "src/app.py", _marked("ours = 1\n", "theirs = 2\n"))
     prompts: list[str] = []
 
-    def fake_turn(repo_dir: str, runner_name: str, model: str, prompt: str) -> None:
+    def fake_turn(
+        repo_dir: str, runner_name: str, model: str, prompt: str, *, env: Mapping[str, str] | None = None
+    ) -> None:
+        assert env is None
         prompts.append(prompt)
         return None
 

@@ -20,9 +20,11 @@ from sandbox_executor.flow.review.consolidated_verification import (
     _failed_lint,
     _frozen_env,
     _short_summary_env,
+    _unmeasured_fix_refusal,
 )
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch
 from sandbox_executor.flow.review.streaming_patches import _parse_collection_output, _try_apply_patch
+from sandbox_executor.flow.review.targeted_local_tests import _measured_fix
 from sandbox_executor.git import run_git
 from sandbox_executor.resolver_result import bounded_output_tail
 
@@ -207,22 +209,26 @@ def _run_extra_ids(worktree: str, existing: tuple[str, ...], collection: _Collec
             rerun = local_tests.run_failing_ids((*markers, *remaining), env, root)
             elapsed += rerun.seconds or 0.0
     if rerun.ran and rerun.passed and not _NO_TESTS_RAN_RE.search(rerun.output):
-        return None
-    detail = bounded_output_tail(rerun.output) if rerun.output else "extra test rerun ran no tests"
-    return detail, elapsed
+        return "", elapsed
+    return bounded_output_tail(rerun.output) or "extra test rerun ran no tests", elapsed
 
 
 def _merge_extra_rerun(
     verdict: _ConsolidatedTreeVerdict, extra_tail: str, extra_seconds: float
 ) -> _ConsolidatedTreeVerdict:
+    mode = verdict.test_mode or "targeted"
+    seconds = (verdict.test_seconds or 0.0) + extra_seconds
+    if not extra_tail:
+        if verdict.tests_measured:
+            return verdict
+        # why: the selection held no test, yet the rerun of earlier failures ran and passed on this tree.
+        return _JoinedRunsVerdict(verdict.lint_passed, True, verdict.step, verdict.output_tail, True, mode, seconds)
     runs = [extra_tail] if verdict.tests_passed else [verdict.output_tail, extra_tail]
     tail = bounded_output_tail("\n".join(runs).strip())
     named = {test_id for run in runs for test_id in check_log_failures(run)[0]}
     # why: the joined text ends with the count of the last run only, so each run is judged before the join.
     incomplete = any(map(_output_ids_incomplete, runs)) or not named <= set(check_log_failures(tail)[0])
     step = _TARGETED_STEP if verdict.tests_passed else (verdict.step or _TARGETED_STEP)
-    mode = verdict.test_mode or "targeted"
-    seconds = (verdict.test_seconds or 0.0) + extra_seconds
     return _JoinedRunsVerdict(verdict.lint_passed, False, step, tail, True, mode, seconds, incomplete)
 
 
@@ -256,10 +262,8 @@ def _measure_lint_and_targeted(
         return _merge_extra_rerun(verdict, collection.collection_error_output, 0.0)
     if not existing:
         return verdict
-    extra_failure = _run_extra_ids(worktree, existing, collection)
-    if extra_failure is None:
-        return verdict
-    return _merge_extra_rerun(verdict, extra_failure[0], extra_failure[1])
+    extra_run = _run_extra_ids(worktree, existing, collection)
+    return verdict if extra_run is None else _merge_extra_rerun(verdict, *extra_run)
 
 
 class _CombinedTreeVerifier:
@@ -270,8 +274,9 @@ class _CombinedTreeVerifier:
 
     def __call__(self, worktree: str, extra_ids: tuple[str, ...]) -> _ConsolidatedTreeVerdict:
         changed = sorted(local_tests.changed_paths_since_merge_base(worktree, self.target_branch) or ())
+        select = local_tests.select_targeted_tests
         return _measure_lint_and_targeted(
-            lambda tree: local_tests.run_measurement(tree, targeted=(changed, self.named)),
+            lambda tree: _measured_fix(local_tests.run_measurement, select, tree, changed, self.named),
             worktree,
             extra_ids=extra_ids,
         )
@@ -299,6 +304,25 @@ def _restore_clean_snapshot(worktree: str, expected: str, snapshot: str) -> None
     run_git(["reset", "--hard", expected], cwd=worktree)
     run_git(["read-tree", "--reset", "-u", snapshot], cwd=worktree)
     run_git(["clean", "-fd"], cwd=worktree, check=False)
+
+
+def _refuse_unmeasured_landing(
+    ctx: Any,
+    landed: tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None],
+    measured: bool,
+    first_failure: str,
+) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
+    _sha, keys, drops, _error, verdict = landed
+    if verdict is None or (measured and verdict.tests_measured):
+        return landed
+    refusal = _unmeasured_fix_refusal(ctx.worktree)
+    if not refusal:
+        return landed
+    refused = (
+        _DroppedPatch(key, ctx.finding_ids_by_key.get(key, ()), "failed_verification", refusal, check=_TARGETED_STEP)
+        for key in keys
+    )
+    return ctx.expected, (), (*drops, *refused), f"{refusal}: {first_failure}", None
 
 
 def _build_subset_snapshot(

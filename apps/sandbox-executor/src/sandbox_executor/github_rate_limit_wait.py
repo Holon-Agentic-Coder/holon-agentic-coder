@@ -10,11 +10,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.github_rate_limit_scope import (
-    rate_limit_wait_bound as rate_limit_wait_bound,
-)
-from sandbox_executor.github_rate_limit_scope import (
+    DeferredRefusal,
+    deferred_refusals_of_scope,
     scope_wait_bound_seconds,
     stopped_while_waiting,
+)
+from sandbox_executor.github_rate_limit_scope import (
+    rate_limit_wait_bound as rate_limit_wait_bound,
 )
 from sandbox_executor.github_rate_limit_scope import (
     watcher_wait_scope as watcher_wait_scope,
@@ -52,6 +54,7 @@ _HEADER_PRINTING_CALLS: Mapping[str, tuple[str, ...]] = {
 _OTHER_RESOURCE = {GRAPHQL_RESOURCE: REST_RESOURCE, REST_RESOURCE: GRAPHQL_RESOURCE}
 _SPAWN_ERRORS = (OSError, subprocess.SubprocessError, ValueError)
 _NO_RESET_READ = "no reset time could be read from GitHub"
+_NO_QUOTA_EXHAUSTED = "GitHub still refuses the read although no quota is exhausted"
 _ISO_UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 Runner = Callable[..., Any]
@@ -129,6 +132,12 @@ def _is_primary_refusal(result: Any) -> bool:
     return _SECONDARY_REFUSAL.search(text) is None and _PRIMARY_REFUSAL.search(text) is not None
 
 
+def is_graphql_rate_limit_refusal(result: Any) -> bool:
+    if not _is_primary_refusal(result):
+        return False
+    return _GRAPHQL_MENTION.search(_output_text(result)) is not None
+
+
 def _command_label(argv: Sequence[Any]) -> str:
     words = ["gh"]
     for word in argv[1 : 1 + _MAX_COMMAND_LABEL_WORDS]:
@@ -203,6 +212,26 @@ def _wait_out(decision: _WaitDecision, command_label: str, sleep: Callable[[floa
     return stopped_while_waiting(decision.seconds, sleep)
 
 
+def _wait_is_left_to_scope_holder(decision: _WaitDecision, command_label: str, sleep: Callable[[float], None]) -> bool:
+    deferred = deferred_refusals_of_scope()
+    if deferred is None:
+        return False
+    quota = decision.quota
+    if quota is None:
+        if decision.refusal_stands_because:
+            deferred.entries.append(DeferredRefusal(None, sleep, decision.refusal_stands_because))
+        return False
+    reason = f"the {quota.resource} quota (remaining={quota.remaining}) resets at {quota.reset_iso_utc()}"
+    deferred.entries.append(DeferredRefusal(decision.seconds, sleep, reason))
+    logger.warning(
+        "GitHub rate limit refusal of '%s' is returned unchanged: %s; the wait of %.0f s is left to the scope holder",
+        command_label,
+        reason,
+        decision.seconds,
+    )
+    return True
+
+
 # why: a refused gh call changed nothing on GitHub, so repeating the same command after the reset is safe
 @dataclass(frozen=True)
 class GitHubRateLimitWait:
@@ -220,6 +249,7 @@ class GitHubRateLimitWait:
                 return result
             reading = _quota_reading(self.run, argv, spawn_options, result)
             decision = _decide_wait(reading, clock.now(), _wait_bound_seconds())
+            wait_is_deferred = _wait_is_left_to_scope_holder(decision, command_label, clock.sleep)
             if decision.refusal_stands_because:
                 logger.warning(
                     "GitHub rate limit refusal of '%s' is returned unchanged: %s",
@@ -227,10 +257,15 @@ class GitHubRateLimitWait:
                     decision.refusal_stands_because,
                 )
                 return result
+            if wait_is_deferred:
+                return result
             if _wait_out(decision, command_label, clock.sleep):
                 logger.warning(
                     "GitHub rate limit refusal of '%s' is returned unchanged: the wait was stopped", command_label
                 )
                 return result
             result = self.run(argv, **spawn_options)
+        deferred = deferred_refusals_of_scope()
+        if deferred is not None and _is_primary_refusal(result):
+            deferred.entries.append(DeferredRefusal(None, clock.sleep, _NO_QUOTA_EXHAUSTED))
         return result

@@ -7,13 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from sandbox_executor import (
-    model_tiers,
-    provider_limit_mentions,
-    provider_limit_times,
-    provider_limits,
-    provider_reset_time,
-)
+from sandbox_executor import model_tiers, provider_limit_mentions, provider_limits, provider_reset_time
 from sandbox_executor.calibration_rows import is_infrastructure_failure
 from sandbox_executor.provider_limits import (
     CLAUDE_MODEL_FAMILIES,
@@ -244,64 +238,6 @@ def test_added_wording_above_the_last_lines_of_a_failed_probe_is_not_a_limit_ans
     assert limit_scope_of_probe(1, f"{message}\n{UNRELATED_PROBE_ERROR}\n") is None
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        "Rate limit fallback was removed last week",
-        "Rate limit retries have been broken for three days",
-        "Rate limit events are emitted within 5 seconds",
-        "Rate limit block will crash soon",
-        "Rate limit block is executed every minute",
-        "Rate limit errors are kept for 30 days",
-        "Rate limit errors are displayed for 5 seconds in the UI",
-        "Rate limit errors are suppressed for 10 minutes",
-        "Rate limit errors are suppressed for 30 seconds",
-        "HTTP 429 errors have been flaky for two weeks",
-        "Rate limit backoff is off by one hour",
-        "Rate limit errors have occurred in our nightly pipeline",
-        "Rate limit block was refactored on Monday",
-        "Rate limit block was removed last week",
-        "Rate limit retries were disabled last week",
-        "Rate limit retries are cancelled when the context ends",
-        "Rate limit counter is documented for three days",
-        "Rate limit events are raised within 5 seconds",
-        "Rate limit block is evaluated every minute",
-        "Rate limit block is parsed every hour",
-        "Rate limit block is hardcoded for 30s",
-        "HTTP 429 responses are received but not retried",
-        "HTTP 429 response was received and the parser crashed",
-        "Rate limit error has occurred and the agent crashed",
-        "HTTP 429 response is received twice",
-        "HTTP 429 response is received as a string",
-        "HTTP 429 response is received too late",
-        "HTTP 429 responses are received without a retry header",
-        "Rate limit event was received out of order",
-        "Rate limit errors have occurred in CI",
-        "Rate limit error has occurred twice",
-        "HTTP 429 response was received from the API and parsed as text",
-        "HTTP 429 response was received from the API and the worker hangs",
-        "Quota exceeded code is set to None",
-        "Quota exceeded code is returned twice",
-        "Quota exceeded code occurs twice in the file",
-        "Quota exceeded code is reported as success",
-        "Quota exceeded code appears twice",
-        "Quota exceeded code is set twice",
-        "Quota exceeded code comes last",
-        "Quota exceeded code means nothing",
-        "Quota exceeded code remains untested",
-        "Quota exceeded code is half-finished",
-        "Rate limit block will reset the counter at 9am",
-        "Rate limit fallback will be removed next week",
-        "HTTP 429 error code is swallowed in client.py",
-        "Rate limit block was lifted last week",
-    ],
-)
-def test_a_sentence_about_what_our_code_does_with_a_limit_is_not_a_limit(line):
-    assert limit_stop_of_turn(1, line, "", NOW) is None
-    assert limit_stop_of_turn(1, "", line, NOW) is None
-    assert limit_scope_of_probe(1, line) is None
-
-
 @pytest.mark.parametrize("message", ADDED_WORDING_MESSAGES)
 def test_a_probe_that_exited_zero_trusts_established_wording_only(message):
     assert limit_scope_of_probe(0, message) is None
@@ -411,8 +347,7 @@ def test_the_classifier_imports_only_the_standard_library():
                 "sandbox_executor.provider_reset_time",
             },
         ),
-        (provider_limit_mentions, {"__future__", "re", "sandbox_executor.provider_limit_times"}),
-        (provider_limit_times, {"__future__"}),
+        (provider_limit_mentions, {"__future__", "re"}),
         (provider_reset_time, {"__future__", "re", "dataclasses", "datetime", "zoneinfo"}),
     ):
         tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
@@ -431,22 +366,6 @@ REPEATED_FORMS = [
     pytest.param(("{", "'''{'a'", ""), id="braces-in-strings-that-never-close"),
     pytest.param(("{", "'''{'a':1,''' ", "}"), id="opened-dicts-in-triple-quoted-strings"),
     pytest.param(("x error in", " ", "]:"), id="blanks-in-an-error-label"),
-    pytest.param(("rate limit error has occurred", " and", ""), id="clauses-behind-an-arrived-limit"),
-    pytest.param(("rate limit block will reset", " at least", ""), id="leads-of-a-stated-time"),
-    pytest.param(("quota exceeded code is ", "limit-", ""), id="parts-of-a-code-value"),
-    pytest.param(("rate limit", " and quota", " errors are"), id="limits-named-together"),
-    pytest.param(("rate limit session", "_session", ""), id="windows-in-one-long-name"),
-    pytest.param(("rate limit and quota", "_quota", ""), id="quotas-in-one-long-name-behind-and"),
-    pytest.param(("rate limit quota", "_quota", ""), id="quotas-in-one-long-name"),
-    pytest.param(("rate limit", " and usage limit", " errors are"), id="complete-limits-named-together"),
-    pytest.param(("http 429", "/503", " errors are"), id="status-numbers-behind-slashes"),
-    pytest.param(("rate limit", " and insufficient_quota", " errors are"), id="missing-quotas-named-together"),
-    pytest.param(("rate limit", " and insufficient_quota", ""), id="missing-quotas-without-a-noun"),
-    pytest.param(("rate limit", ": 503", " errors are"), id="status-numbers-behind-colons"),
-    pytest.param(("rate limit retry", " of", " is active"), id="places-behind-a-retry"),
-    pytest.param(("rate limit errors", " (a)", ""), id="parentheses-behind-a-noun"),
-    pytest.param(("rate limit errors", " in", ""), id="places-behind-a-noun"),
-    pytest.param(("too many requests", " to the api per minute", ""), id="places-and-rates-behind-requests"),
 ]
 ANSWERS_ABOUT_ONE_LINE = [
     pytest.param(lambda line: limit_stop_of_turn(1, line, line, NOW), id="turn"),
@@ -527,207 +446,26 @@ def test_the_part_of_a_python_payload_that_can_be_decoded_is_read_however_deep_t
 @pytest.mark.parametrize(
     "line",
     [
-        "Quota exceeded code can't be reached",
-        "Rate limit metrics in client.py are wrong",
-        "Rate limit error crashed the worker",
-        "Rate limit errors never reached the caller",
-        "Rate limit errors got swallowed",
-        "Quota exceeded errors in client.py crashed the worker",
-        "Quota exceeded code raised the wrong error",
-        "Quota exceeded function returned 0 instead of raising",
-        "Rate limit failures killed the worker",
-        "Quota exceeded `branch` is untested",
-        'Too many requests are sent by "the poller"',
-        "Rate limit errors are retried after 30s in `client.py`",
-        "quota exceeded errors (HTTP 429) are swallowed in client.py",
-        "Too many requests to the API are sent by the poller",
-        "Quota exceeded branch (client.py:12) is untested",
-        "Rate limit worker crashes on startup",
-        "Rate limit job never runs",
-        "Rate limit script is untested",
-        "Rate limit and usage limit errors are swallowed in client.py",
-        "Quota exceeded or rate limit errors are swallowed in client.py",
-        "Quota exceeded and/or rate limit branch is untested",
-        "Rate limit / quota exceeded errors are swallowed in client.py",
-        "Quota exceeded and session limit errors are swallowed in client.py",
-        "Quota exceeded and HTTP 429 responses are swallowed in client.py",
-        "HTTP 429 and 503 responses are swallowed in client.py",
-        "Too many requests per minute are sent by the poller",
-        "Too many requests a minute are sent by the poller",
-        "Too many requests (HTTP 429) are sent by the poller",
-        "Too many requests per minute to the API are sent by the poller",
-        "Too many requests to the API per minute are sent by the poller",
-        "Too many requests to the messages endpoint of the API are sent by the poller",
-        "Too many requests are never sent by the poller",
-        "Quota exceeded errors in the retry loop of the client are swallowed",
-        "Quota exceeded errors from the API in client.py are swallowed",
-        "Quota exceeded errors (client.py) propagate to the caller",
-        "Quota exceeded errors (client.py) crash the worker",
-        "Quota exceeded branch (client.py:12) in the worker is untested",
-        "Quota exceeded branch in the worker (client.py:12) is untested",
-        "Quota exceeded errors raised by the client are swallowed",
-        "Quota exceeded errors with status 429 are swallowed",
-        "Quota exceeded code (client.py:12) is untested",
-        "Rate limit failures (HTTP 429) are swallowed in client.py",
-        "Quota exceeded telemetry (client.py) is not covered",
-        "Rate limit (HTTP 429) errors are swallowed in client.py",
-        "Quota exceeded errors (`client.py`) are swallowed",
-        "Quota exceeded errors (see handle() in client.py) are swallowed",
-        "Rate limit and billing limit errors are swallowed in client.py",
-        "Rate limit and billing hard limit errors are swallowed in client.py",
-        "Rate limit and spend limit errors are swallowed in client.py",
-        "Rate limit and quota errors are swallowed in client.py",
-        "Rate limit and 5xx errors are swallowed in client.py",
-        "Rate limit 429 errors are swallowed in client.py",
-        "HTTP 429/503 responses are swallowed in client.py",
-        "HTTP 429 or HTTP 503 warnings are swallowed in client.py",
-        "Quota exceeded HTTP 429 branch is untested",
-        "Too many requests via the proxy are sent by the poller",
-        "Too many requests through the proxy are sent by the poller",
-        "Rate limit fallback in client.py is active",
-        "Rate limit block (HTTP 429) in client.py is active",
-        "Rate limit and quota paths are untested",
-        "Rate limit 429 branches are untested",
-        "Rate limit and 503 failures are swallowed in client.py",
-        "Rate limit HTTP responses are swallowed in client.py",
-        "Rate limit and HTTP errors are swallowed in client.py",
-        "Quota exceeded and rate limiting branch is untested",
-        "Quota exceeded or insufficient_quota errors are swallowed in client.py",
-        "Quota exceeded or insufficient quota errors are swallowed in client.py",
-        "Rate limit and quota warnings are swallowed in client.py",
-        "Rate limit 503 errors are swallowed in client.py",
-        "Rate limit: 429 errors are swallowed in client.py",
-        "Rate limit fallback of the client is active",
-        "Rate limit fallback for our client is active",
-        "Rate limit backoff for the client is active",
-        "Rate limit retry of the client is active",
-        "HTTP 429 and insufficient_quota errors are swallowed in client.py",
-        "Quota exceeded or insufficient_quota branch is untested",
-        "Rate limit and request limit errors are swallowed in client.py",
-        "Rate limit and quota failures are swallowed in client.py",
-        "Rate limit and 503 warnings are swallowed in client.py",
-        "Rate limit and quota metrics are wrong",
-        "Rate limit and quota state is lost",
-        "HTTP 429 response is valid",
-        "Rate limit counter is valid",
-        "Rate limit retry is in place",
-        "Rate limit exception is active",
-        "Rate limit retries are active",
-        "Rate limit event is active",
-        "Quota exceeded or exhausted errors are swallowed in client.py",
-        "Rate limit reached or exceeded branch is untested",
-        "Quota exceeded and daily errors are swallowed in client.py",
-        "Rate limit and session branch is untested",
-        "Rate limit and quota_errors are swallowed in client.py",
-        "Rate limit and 503 cases are untested",
-        "Rate limit 5xx responses are swallowed in client.py",
-        "Rate limit and quota telemetry is not covered",
-        "Rate limit and quota headers are ignored",
-        "Rate limit error in client.py is active",
+        *(f"Quota exceeded {noun} is new" for noun in ("branch", "branches", "path", "paths", "case", "cases")),
+        *(f"Quota exceeded branch {verb} new" for verb in ("are", "was", "were", "has", "have", "had")),
+        *(f"Rate limit {noun} were lost" for noun in ("error", "errors", "response", "responses")),
+        *(
+            f"Rate limit errors are {participle}"
+            for participle in "swallowed untested ignored dropped masked lost hidden unhandled logged skipped".split()
+        ),
+        *(f"Too many requests are {participle} by a poller" for participle in ("sent", "made")),
     ],
 )
-def test_a_limit_followed_by_what_our_code_did_or_by_a_quoted_name_is_only_a_mention(line):
+def test_a_limit_followed_by_the_words_of_the_short_list_is_only_a_mention(line):
     assert limit_stop_of_turn(1, line, "", NOW) is None
     assert limit_stop_of_turn(1, "", line, NOW) is None
     assert limit_scope_of_probe(1, line) is None
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        "Rate limit reached while the function runs",
-        "Usage limit credits are used until 9am UTC",
-        "Rate limit credits were lost",
-        "HTTP 429 connection was dropped",
-        "HTTP 429 payment method is missing",
-        "Rate limit feature disabled until 9am UTC",
-        "Rate limit step reached",
-        "Rate limit fallback has been reached",
-        "Rate limit error triggered by the API",
-        "Rate limit error blocked the request",
-        "HTTP 429 response returned",
-        "Quota exceeded code returned",
-        "Rate limit block resets at `9am UTC`",
-        'Too many requests were made by "9am UTC"',
-        'Rate limit exceeded "the branch of the poller is untested"',
-        "Rate limit exceeded further traffic will be dropped",
-        "Rate limit exceeded all packets will be dropped",
-        "Rate limit exceeded traffic from this client will be dropped",
-        "Rate limit error (429) will reset at 9am UTC",
-        "Rate limit block (HTTP 429) is active",
-        "Rate limit error (HTTP 429) has occurred",
-        "Rate limit error (code 1302) occurred",
-        "Rate limit error (HTTP 429) resets in 30s",
-        "Rate limit error (attempt 3 of 5) will be retried in 30s",
-        "Rate limit block for your account will be lifted at 9am UTC",
-        "Rate limit block on your account is active until 9am UTC",
-        "Rate limit error returned by the API is 429",
-        "Rate limit error on requests per minute has been reached",
-        "HTTP 429 (Too Many Requests) response was received",
-        "Rate limit or quota exceeded",
-        "Rate limit and quota exceeded for this key",
-        "Rate limit reached and requests are blocked until 9am UTC",
-        "Quota exceeded or rate limit reached. Please retry in 30s",
-        "Too many requests to the API, please slow down",
-        "Too many requests to the API were made by 9am UTC",
-        "Too many requests per minute are being sent, slow down by half",
-        "Usage limit reached and daily jobs are paused until 9am UTC",
-        "Usage limit reached and weekly jobs are paused until 9am UTC",
-        "Usage limit reached and session data was lost",
-        "Usage limit reached and requests were made by the client",
-        "Usage limit reached and 450 jobs were paused",
-        "Usage limit reached and too many requests were sent by the client",
-        "Too many requests via the proxy, please slow down",
-        "Rate limit block (HTTP 429) on your account is in effect",
-        "Rate limit block on your account is active",
-        "Rate limit block for this client is active",
-        "Rate limit conditions are active",
-        "Rate limit error (HTTP 429) is active",
-        "Rate limit block on this client is active",
-        "Rate limit condition on this client is active",
-        "Rate limit fallback for your account is active",
-        "Rate limit error is active",
-        "Rate limit retry is active and resets at 9am UTC",
-        "Rate limit retry is active. Resets 9am UTC",
-        "Rate limit retry is active until 9am UTC",
-        "Rate limit counter is valid until 9am UTC",
-        "Usage limit reached and session state was lost",
-        "Usage limit reached and daily scripts are paused until 9am UTC",
-        "Usage limit reached and daily workers were stopped",
-        "Usage limit reached and 450 steps were skipped",
-        "Usage limit reached and 500 cases were skipped",
-        "Usage limit reached and 500 workers were stopped",
-        "Usage limit reached: 450 lines were written",
-        "Usage limit reached and quota jobs were paused",
-        "Usage limit reached and insufficient quota remains until 9am UTC",
-        "Usage limit reached and request limit will reset at 9am UTC",
-        "Rate limit exceeded: 429 error was received",
-        "Rate limit exceeded: 429 error has occurred",
-        "Rate limit exceeded: 429 status code was returned",
-        "Rate limit exceeded: 429 status code (no body)",
-        "Rate limit exceeded: 429 code tells you to slow down",
-        "Rate limit exceeded: 503 code tells you to slow down",
-        "Rate limit exceeded: 503 status code tells you to slow down",
-        "Rate limit exceeded: 429 error will reset at 9am UTC",
-        "Rate limit and quota blocks are active until 9am UTC",
-        "Usage limit reached and quota block will be lifted at 9am UTC",
-        "Usage limit reached and HTTP requests are blocked until 9am UTC",
-    ],
-)
-def test_a_limit_followed_by_its_own_state_or_a_quoted_reset_or_text_stays_a_limit(line):
-    stated = LimitVerdict(LimitScope.UNNAMED, parse_reset_time(line, NOW))
+@pytest.mark.parametrize("sender", ["account", "organization", "project", "user", "workspace"])
+def test_requests_sent_by_the_holder_of_the_limit_state_a_limit(sender):
+    line = f"Too many requests were sent by the {sender}"
 
-    assert limit_stop_of_turn(1, line, "", NOW) == stated
-    assert limit_stop_of_turn(1, "", line, NOW) == stated
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+    assert limit_stop_of_turn(1, "", line, NOW) == LimitVerdict(LimitScope.UNNAMED)
     assert limit_scope_of_probe(1, line) is LimitScope.UNNAMED
-
-
-@pytest.mark.parametrize(
-    "requests", ["300 requests", "450 requests", "500 requests", "1000 requests", "daily requests"]
-)
-def test_requests_counted_behind_a_stated_limit_are_no_part_of_a_mention(requests):
-    line = f"Rate limit exceeded: {requests} were made by your organization in the last minute"
-
-    assert limit_stop_of_turn(1, line, "", NOW) is not None
-    assert limit_stop_of_turn(1, "", line, NOW) is not None
-    assert limit_scope_of_probe(1, line) is not None

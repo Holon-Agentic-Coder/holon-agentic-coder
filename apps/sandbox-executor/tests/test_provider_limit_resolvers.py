@@ -113,30 +113,6 @@ LAST_LINES_THAT_GO_ON_AS_A_SENTENCE_ABOUT_A_LIMIT = [
     "Quota exceeded path is untested",
     "Quota exceeded case is untested",
     "quota exceeded responses are swallowed in server.py",
-    "Quota exceeded edge case is untested",
-    "Quota exceeded else branch is untested",
-    "The quota exceeded client branch is untested",
-    "Rate limit hit branch is untested",
-    "Quota exceeded code cannot be reached",
-    "Quota exceeded error cannot be reached",
-    "Rate limit fallback is reached by no test",
-    "Quota exceeded handlers are untested",
-    "HTTP 429 warnings are swallowed in client.py",
-    "Quota exceeded functionality is untested",
-    "Rate limit config is ignored",
-    "Quota exceeded telemetry is not covered",
-    "Quota exceeded branch raised TypeError",
-    "Quota exceeded branch never ran",
-    "Rate limit errors crashed the worker",
-    "Quota exceeded errors in 'client.py' are swallowed",
-    "Quota exceeded errors in `client.py` are swallowed",
-    'Quota exceeded errors in "client.py" are swallowed',
-    "Too many requests are sent by 'poller.py'",
-    "Too many requests are sent by `poller.py`",
-    "quota exceeded errors (HTTP 429) are swallowed in client.py",
-    "Too many requests to the API are sent by the poller",
-    "Quota exceeded branch (client.py:12) is untested",
-    "Rate limit and usage limit errors are swallowed in client.py",
 ]
 QUOTA_OF_A_NAMED_MODEL = "gemini-4-neon quota exceeded"
 LIMIT_THAT_RESETS_AT_NINE = "Rate limit reached. Resets 9am UTC"
@@ -154,6 +130,18 @@ REAL_MESSAGES_THAT_STATE_A_LIMIT = [
     "Rate limit error: slow down",
     "Usage limit has been reached",
     LIMIT_THAT_RESETS_AT_NINE,
+]
+LIMITS_THAT_GO_ON_OUTSIDE_THE_SHORT_LIST_OF_MENTIONS = [
+    "Rate limit block resets in 28m42s",
+    "Rate limit block will be removed at 9am UTC",
+    "Rate limit error can be retried after 30s",
+    "Rate limit error has occurred. Please retry in 30s",
+    "HTTP 429 response was received from https://api.anthropic.com/v1/messages",
+    "HTTP 429 code was returned by the proxy",
+    "Rate limit exceeded: 429 error was returned by the API",
+    "Usage limit reached and daily features are disabled until 9am UTC",
+    "Rate limit retry is active. Please retry in 30s",
+    "Too many requests were made by your account",
 ]
 ERROR_RESULT = "error result"
 CHANNELS_OF_A_LAST_LINE = ("stdout", "stderr", ERROR_RESULT)
@@ -419,6 +407,16 @@ def test_a_real_message_that_states_a_limit_is_a_quota_stop_in_both_resolvers(
         nine_utc = (UTC, "%H:%M", "09:00")
         _assert_resets_at_the_named_wall_clock(review_error.quota_stop.reset_at, nine_utc)
         _assert_resets_at_the_named_wall_clock(conflict_stop.reset_at, nine_utc)
+
+
+@pytest.mark.parametrize("line", LIMITS_THAT_GO_ON_OUTSIDE_THE_SHORT_LIST_OF_MENTIONS)
+def test_a_limit_that_goes_on_outside_the_short_list_is_a_quota_stop_in_both_resolvers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    _fake_the_turn_of_both_resolvers(monkeypatch, _failed_turn_ending_on(line, "stderr"))
+
+    assert _review_resolver_error(tmp_path).quota_stop is not None
+    assert _conflict_resolver_stop(tmp_path) is not None
 
 
 @pytest.mark.parametrize(

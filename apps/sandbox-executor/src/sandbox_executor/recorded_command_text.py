@@ -14,11 +14,14 @@ from sandbox_executor.redaction import (
     redact_text,
 )
 from sandbox_executor.review_command_words import program_index
-from sandbox_executor.review_full_suite_command import _segments, acting_segments
-from sandbox_executor.review_scoped_guard import judge_scoped_turn
+from sandbox_executor.review_full_suite_command import FULL_SUITE, _segments, acting_segments
+from sandbox_executor.review_scoped_guard import REMOVED_GUARD, judge_scoped_turn
 
 # why: the second mask reads a text once per key, which takes minutes for the longest commands a runner reports.
 MAX_TWICE_MASKED_LENGTH = 50_000
+UNMASKED_CHECK = "unmasked_check"
+FULL_SUITE_WORD, REMOVED_GUARD_WORD, NEITHER_WORD = "full_suite", "removed_guard", "neither"
+_CHECK_WORDS = {FULL_SUITE: FULL_SUITE_WORD, REMOVED_GUARD: REMOVED_GUARD_WORD, None: NEITHER_WORD}
 # why: longer than the longest URL token the shared sweep reads and far below the length at which it shortens a text.
 _PROBE_LENGTH = 4096
 _LINE_CONTINUATION = re.compile(r"\\\r?\n")
@@ -43,6 +46,18 @@ def recorded_command(command: str | Sequence[str]) -> str:
     if len(command) > MAX_TWICE_MASKED_LENGTH or judge_scoped_turn(judged_texts(masked), ()).reason is not None:
         return masked
     return _masked_twice(command, masked)
+
+
+# why: a masked word of a list can hide or invent a full-suite run, so the verdict on the real words is kept as one
+# why: fixed word where it differs; the unmasked text itself never leaves this function.
+def check_of_unmasked_words(commands: Sequence[str | Sequence[str]], recorded: Sequence[str]) -> str | None:
+    pairs = zip(commands, recorded, strict=True)
+    unmasked = [text if isinstance(command, str) else shlex.join(command) for command, text in pairs]
+    if unmasked == list(recorded):
+        return None
+    judged = ([text for command in texts for text in judged_texts(command)] for texts in (unmasked, recorded))
+    reason, shown_reason = (judge_scoped_turn(texts, ()).reason for texts in judged)
+    return None if reason == shown_reason else _CHECK_WORDS[reason]
 
 
 # why: a text with an open quote runs nothing that can be judged, so the stricter reading of its mask stands, unless

@@ -19,7 +19,7 @@ from sandbox_executor.agy_event_shapes import (
 )
 from sandbox_executor.flow_observability_summary import NOT_MEASURED, TOKEN_FIELDS, _as_float, _as_int, _map
 from sandbox_executor.flow_observability_summary import summarise_flow_observability as summarise_flow_observability
-from sandbox_executor.recorded_command_text import recorded_command
+from sandbox_executor.recorded_command_text import UNMASKED_CHECK, check_of_unmasked_words, recorded_command
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
 
 DEFAULT_LOG_RELPATH = Path(".holon") / "observability" / "turns.jsonl"
@@ -191,8 +191,10 @@ def _tool_call_fields(raw: Mapping[str, Any], commands: Sequence[str | list[str]
     event_type = raw.get("type")
     tool = named or ("" if event_type in _EVENT_TYPES else event_type) or ""
     # why: a line continuation alone is recorded as blank text, and as the first command it would hide the further ones.
-    first, *further = dict.fromkeys(filter(str.strip, map(recorded_command, commands))) or ("",)
-    return {"tool": str(tool), "command": first, **({"further_commands": further} if further else {})}
+    first, *further = dict.fromkeys(filter(str.strip, recorded := list(map(recorded_command, commands)))) or ("",)
+    check = check_of_unmasked_words(commands, recorded)
+    optional = {"further_commands": further, UNMASKED_CHECK: check}
+    return {"tool": str(tool), "command": first, **{key: value for key, value in optional.items() if value}}
 
 
 def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -268,7 +270,7 @@ def _test_run_rows(item: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _split_tool_items(items: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], ...]:
     tool_calls, edits, test_runs = [], [], []
     for it in items:
-        tool_calls.append({k: it[k] for k in (*_TOOL_ROW, "further_commands") if k in it})
+        tool_calls.append({k: it[k] for k in (*_TOOL_ROW, "further_commands", UNMASKED_CHECK) if k in it})
         if it["kind"] == "edit":
             edits.extend({"path": p, "lines_changed": it["_lines"]} for p in (it["files"] or [NOT_MEASURED]))
         elif it["kind"] == "test_run":

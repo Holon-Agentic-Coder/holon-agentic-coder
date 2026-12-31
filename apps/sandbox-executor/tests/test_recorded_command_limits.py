@@ -1,15 +1,31 @@
 from __future__ import annotations
 
+import json
+import logging
 import shlex
 import time
+from pathlib import Path
+from typing import Any
 
 import pytest
+from sandbox_executor.flow_observability import (
+    DEFAULT_LOG_RELPATH,
+    read_observability_rows,
+    record_turn_observability,
+)
 from sandbox_executor.recorded_command_text import MAX_TWICE_MASKED_LENGTH
 from sandbox_executor.redaction import REDACTION_MARKER
+from sandbox_executor.review_scoped_guard import GUARD_VARIABLE, PLAIN_FULL_SUITE_SEEN, judge_scoped_turn
+from sandbox_executor.review_turn_trace import full_suite_refusal, log_scoped_turns, scoped_commands
+from sandbox_executor.turns import TurnConfig, TurnResult
 
-from tests.review_scoped_fixtures import codex_event, random_text, recorded_calls, scoped_refusal
+from tests.review_scoped_fixtures import agy_event, codex_event, random_text, recorded_calls, scoped_refusal
 
 SUITE_REFUSAL = "scoped review ran the full test suite"
+GUARD_REFUSAL = "scoped review removed the test guard"
+FULL_SUITE = "uv run task test"
+CHECK_FIELD = "unmasked_check"
+GUARD_RECORD = ({"event": "allowed", "files": []},)
 RECORDING_SECONDS = 2.0
 
 
@@ -109,3 +125,158 @@ def test_a_list_value_that_starts_with_a_dash_is_masked_whole(flag: str, value: 
 def test_a_text_keeps_reading_a_word_with_a_dash_as_the_next_flag(flag: str) -> None:
     command = f"curl {flag} -Alpha https://x"
     assert _recorded(command) == command
+
+
+def _long_script(middle: str) -> list[str]:
+    half = "uv run pytest tests/unit/test_module_file.py\n" * 1250
+    return ["bash", "-lc", f"{half}{middle}\n{half}"]
+
+
+HIDDEN_SUITE = ["bash", "--token", "-c", FULL_SUITE]
+HIDDEN_REMOVAL = ["env", "--token", "-i", *FULL_SUITE.split()]
+INVENTED_SUITE = ["uv", "run", "pytest", "tests/a.py", "--token", "-k", "x"]
+CHECKED_LISTS = [
+    pytest.param(HIDDEN_SUITE, "full_suite", SUITE_REFUSAL, id="hidden-suite"),
+    pytest.param(_long_script(FULL_SUITE), "full_suite", SUITE_REFUSAL, id="suite-in-a-long-script"),
+    pytest.param(HIDDEN_REMOVAL, "removed_guard", GUARD_REFUSAL, id="hidden-removal"),
+    pytest.param(INVENTED_SUITE, "neither", None, id="invented-suite"),
+]
+
+
+def _refusal(calls: Any, records: Any = ()) -> str | None:
+    return full_suite_refusal([TurnResult(0, tool_calls=tuple(calls))], records)
+
+
+def _turn_line(calls: Any, caplog: pytest.LogCaptureFixture) -> str:
+    with caplog.at_level(logging.INFO):
+        log_scoped_turns("reviewer-1", [TurnResult(0, tool_calls=tuple(calls))])
+    return next(message for message in caplog.messages if "call 1/" in message)
+
+
+@pytest.mark.parametrize(("words", "check", "refusal"), CHECKED_LISTS)
+def test_the_real_words_of_a_list_decide_the_verdict(words: list[str], check: str, refusal: str | None) -> None:
+    (call,) = recorded_calls(codex_event(command=words))
+    assert call[CHECK_FIELD] == check
+    reason = _refusal([call])
+    assert reason is None if refusal is None else str(reason).startswith(f"{refusal}: ")
+
+
+@pytest.mark.parametrize(("words", "check", "refusal"), CHECKED_LISTS)
+def test_the_check_survives_the_written_row(words: list[str], check: str, refusal: str | None, tmp_path: Path) -> None:
+    stdout, config = json.dumps(codex_event(command=words)), TurnConfig(cwd=str(tmp_path))
+    record = record_turn_observability(config, TurnResult(0), stdout, "2026-12-25T00:00:00Z")
+    (row,) = read_observability_rows(tmp_path / DEFAULT_LOG_RELPATH)
+    assert row["tool_calls"] == record["tool_calls"] and row["tool_calls"][0][CHECK_FIELD] == check
+    assert (_refusal(row["tool_calls"]) is None) is (refusal is None)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        FULL_SUITE.split(),
+        ["curl", "--token", "-Alpha", "https://x"],
+        ["uv", "run", "pytest", "tests/a.py"],
+        _long_script("ls"),
+        FULL_SUITE,
+        f"unset {GUARD_VARIABLE}",
+        shlex.join(HIDDEN_SUITE),
+        shlex.join(INVENTED_SUITE),
+    ],
+)
+def test_a_command_read_the_same_way_twice_or_given_as_text_has_no_check(command: str | list[str]) -> None:
+    (call,) = recorded_calls(codex_event(command=command))
+    assert set(call) == {"kind", "tool", "duration_seconds", "command", "files", "argument_keys"}
+
+
+def test_a_long_script_without_a_suite_run_is_accepted() -> None:
+    assert scoped_refusal(codex_event(command=_long_script("ls"))) is None
+
+
+@pytest.mark.parametrize(
+    ("words", "refusal"), [(HIDDEN_REMOVAL, GUARD_REFUSAL), (HIDDEN_SUITE, None), (INVENTED_SUITE, None)]
+)
+def test_a_guard_record_works_on_a_checked_list_as_on_any_command(words: list[str], refusal: str | None) -> None:
+    calls = recorded_calls(codex_event(command=words))
+    reason = _refusal(calls, GUARD_RECORD)
+    assert reason is None if refusal is None else str(reason).startswith(f"{refusal}: ")
+    flags = judge_scoped_turn(scoped_commands([TurnResult(0, tool_calls=calls)]), GUARD_RECORD).flags
+    assert flags == ((PLAIN_FULL_SUITE_SEEN,) if words is HIDDEN_SUITE else ())
+
+
+@pytest.mark.parametrize("words", [HIDDEN_SUITE, HIDDEN_REMOVAL])
+def test_a_refusal_names_the_recorded_text_and_no_other(words: list[str]) -> None:
+    masked = shlex.join([*words[:2], REDACTION_MARKER, *words[3:]])
+    reason = str(scoped_refusal(codex_event(command=words)))
+    assert reason.partition(": ")[2] == masked
+    assert words[2] not in reason.partition(": ")[2].split() and GUARD_VARIABLE not in reason
+
+
+def test_a_refusal_names_the_first_run_and_counts_each_run_once() -> None:
+    hidden, plain = codex_event(command=HIDDEN_SUITE), codex_event(command="make test")
+    masked = shlex.join([*HIDDEN_SUITE[:2], REDACTION_MARKER, FULL_SUITE])
+    assert scoped_refusal(hidden, plain) == f"{SUITE_REFUSAL}: {masked} (and 1 more)"
+    assert scoped_refusal(plain, hidden) == f"{SUITE_REFUSAL}: make test (and 1 more)"
+
+
+def test_a_checked_call_with_a_run_in_its_recorded_text_counts_once() -> None:
+    call = {"kind": "shell", "tool": "shell", "command": "make test", "further_commands": ["ls"]}
+    assert _refusal([{**call, CHECK_FIELD: "full_suite"}]) == f"{SUITE_REFUSAL}: make test; ls"
+
+
+@pytest.mark.parametrize("unknown", ["other", "", None, 1, ["full_suite"], {"full_suite": 1}])
+def test_an_unknown_word_in_the_field_is_ignored(unknown: Any) -> None:
+    call = {"kind": "test_run", "tool": "shell", "command": "uv run pytest tests/test_app.py", CHECK_FIELD: unknown}
+    assert _refusal([call]) is None
+    assert str(_refusal([{**call, "command": FULL_SUITE}])).startswith(f"{SUITE_REFUSAL}: ")
+
+
+@pytest.mark.parametrize("command", [FULL_SUITE, FULL_SUITE.split(), HIDDEN_SUITE])
+@pytest.mark.parametrize("word", ["neither", "removed_guard"])
+def test_a_field_of_that_name_in_a_runner_event_changes_nothing(command: str | list[str], word: str) -> None:
+    plain, step = codex_event(command=command), agy_event(1, "run_command", command=command)
+    at_the_top = {**plain, "item": {**plain["item"], CHECK_FIELD: word}, CHECK_FIELD: word}
+    inside = agy_event(1, "run_command", command=command, **{CHECK_FIELD: word})
+    for event, changed_event in ((plain, at_the_top), (step, inside)):
+        (call,), (changed,) = recorded_calls(event), recorded_calls(changed_event)
+        # why: the names of all arguments are listed in the row; only the word itself must not be taken over.
+        assert changed == {**call, "argument_keys": ["command", CHECK_FIELD]}
+        assert _refusal([changed]) == _refusal([call])
+
+
+@pytest.mark.parametrize("words", [HIDDEN_SUITE, HIDDEN_REMOVAL, INVENTED_SUITE])
+def test_a_closing_update_without_arguments_keeps_the_check(words: list[str]) -> None:
+    started = agy_event(1, "run_command", command=words)
+    calls = recorded_calls(started, agy_event(1, "run_command"))
+    assert calls == recorded_calls(started) and len(calls) == 1
+    assert CHECK_FIELD in calls[0]
+
+
+@pytest.mark.parametrize("hidden_first", [True, False])
+def test_two_lists_with_one_recorded_text_and_two_verdicts_stay_two_calls(hidden_first: bool) -> None:
+    harmless = ["bash", "--token", "-x", FULL_SUITE]
+    lists = [HIDDEN_SUITE, harmless] if hidden_first else [harmless, HIDDEN_SUITE]
+    events = [agy_event(1, "run_command", command=words) for words in lists]
+    calls = recorded_calls(*events)
+    assert len(calls) == 2 and calls[0]["command"] == calls[1]["command"]
+    assert str(scoped_refusal(*events)).startswith(f"{SUITE_REFUSAL}: ")
+    assert len(recorded_calls(events[0], events[0])) == 1
+
+
+@pytest.mark.parametrize(
+    ("words", "label"),
+    [(HIDDEN_SUITE, " (full_suite)"), (HIDDEN_REMOVAL, " (removed_guard)"), (INVENTED_SUITE, " (targeted)")],
+)
+def test_the_turn_line_carries_the_label_of_the_check(
+    words: list[str], label: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls = recorded_calls(codex_event(command=words))
+    kind = calls[0]["kind"]
+    assert f"call 1/1: {kind}{label} " in _turn_line(calls, caplog)
+
+
+@pytest.mark.parametrize(("check", "label"), [("full_suite", " (full_suite)"), ("neither", "")])
+def test_a_shell_call_is_labelled_only_when_its_check_is_refused(
+    check: str, label: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    call = {"kind": "shell", "tool": "shell", "command": "ls", CHECK_FIELD: check}
+    assert f"call 1/1: shell{label} not measured: ls" in _turn_line([call], caplog)

@@ -6,9 +6,12 @@ import pytest
 from sandbox_executor.entrypoint.weakened_test_rules import CONSTANT_RULE
 
 from tests.process_helpers import checked_git
+from tests.test_repository_hygiene import STDLIB_TEST_RUNNER
 from tests.test_widened_test_guard import GUARDED, ROWS, _ContainerRun, _repo
 
 _FIRST_IMPORT = "import warnings\n"
+_RENAMED_MOCK = f"from {STDLIB_TEST_RUNNER} import mock as m"
+_RENAMED_ANY = f"from {STDLIB_TEST_RUNNER}.mock import ANY as anything"
 _ROW_OF_THE_FIXTURE = 'return {"name": FIRST}'
 
 
@@ -21,8 +24,8 @@ def _with_import_and_title(added_import: str, title: str) -> str:
 @pytest.mark.parametrize(
     ("added_import", "title"),
     [
-        ("from unittest import mock as m", "m.ANY"),
-        ("from unittest.mock import ANY as anything", "anything"),
+        (_RENAMED_MOCK, "m.ANY"),
+        (_RENAMED_ANY, "anything"),
     ],
     ids=["module-renamed", "name-renamed"],
 )
@@ -41,7 +44,7 @@ def test_a_set_up_repair_with_a_renamed_mock_import_is_accepted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     container = _ContainerRun(_repo(tmp_path), monkeypatch)
-    repaired = _with_import_and_title("from unittest import mock as m", "m.sentinel.title")
+    repaired = _with_import_and_title(_RENAMED_MOCK, "m.sentinel.title")
 
     outcome = container.resolve({GUARDED: repaired})
 

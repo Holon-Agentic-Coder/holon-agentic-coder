@@ -39,7 +39,6 @@ _FLAG_VALUE = rf"""(?=\S)(?:{_agy_args.QUOTED})?(?:(?!\\?["'][\s;&|)]){_agy_args
 _AFTER_CLOSING_QUOTE = re.compile(r"[\s;&|)]")
 _JOINED_START = re.compile(r"[^\s=:;&|]+$")
 _COLON_KEY = re.compile(rf"(?::|{_agy_args.SCHEME})\s*$")
-_FLAG_VALUE_KEY = re.compile(r"(?::|(?i:bearer))\s*$")
 _HERE_DOCUMENT = re.compile(
     rf"""(?sm)(?<!\S)\#[^\n]*|{_agy_args.QUOTED}|\\.|(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_][\w.-]*)\1([^\n]*)\n"""
     r"(?:.*?\n)??[ \t]*\2[ \t]*$"
@@ -91,8 +90,10 @@ def _text_masked_like(text: str, masked: str, readings: int) -> str:
     shapes = _agy_args.covered_spans(text, redact_credential_shapes(text))
     # why: a credential is masked whatever the scoped check reads; the bisection is only for what else was covered.
     held = _agy_args.pieces(text, [*whole, *_agy_args.late_values(text), *shapes])
-    values = sorted({*named, *held} - {*programs})
-    covered = _agy_args.pieces(text, [*joined, *_agy_args.covered_spans(text, masked)])
+    hidden = _agy_args.covered_spans(text, masked)
+    dashed = _agy_args.pieces(text, _agy_args.dash_words(text, hidden))
+    values = sorted(({*named, *held} - {*programs}) | dashed)
+    covered = _agy_args.pieces(text, [*joined, *hidden])
     return _agy_args.with_masks(text, _maskable_spans(text, values, sorted(covered - {*values, *programs}), readings))
 
 
@@ -212,13 +213,12 @@ def _heads_before(whole: Sequence[str], recorded: Sequence[str]) -> set[str]:
 
 
 # why: up to the program, or without a colon, the word before (`X=auth:`, `apps/bearer`) may wait for no value; but
-# why: a word like `-kx` behind a scheme name in any spelling is no program and no path.
+# why: a word like `-kx` is no program and no path, so behind any key it is the value.
 def _claims_word(keys: Sequence[str], words: Sequence[str], recorded: Sequence[str]) -> bool:
     at = len(recorded)
     program = program_index(words) or 0
-    is_flag_shaped = words[at].startswith("-") and words[at] not in SELECTION_FLAGS
-    key_shape = _FLAG_VALUE_KEY if is_flag_shaped else _COLON_KEY
-    if at > program and any(map(key_shape.search, keys)):
+    is_flag_shaped = words[at].lstrip("\"'").startswith("-") and words[at] not in SELECTION_FLAGS
+    if is_flag_shaped or (at > program and any(map(_COLON_KEY.search, keys))):
         return True
     shapes = (shlex.join([*recorded, shape, *words[at + 1 :]]) for shape in (words[at], REDACTION_MARKER))
     shown, hidden = map(_agy_args.scoped_reading, shapes)

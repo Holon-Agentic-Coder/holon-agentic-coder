@@ -55,6 +55,7 @@ _LATE_VALUE = re.compile(
     rf"""(?=(?:({SCHEME})[ \t]+|(?i:bearer)\s+|(?<![\w-])([\w-]++)["']?[ \t]*:[ \t]*\n\s*)"""
     r"""(?:\\?["'])*([^\s;&|()<>'"\\]+))"""
 )
+_DASH_WORD = re.compile(r"""(?<![^\s"'])-[^\s;&|()<>'"\\]+""")
 NAMED_PART = re.compile("=|::")
 _BEFORE_SCRIPT = re.compile(r"(?:^|[\s/])(?:ba|z)?sh -[A-Za-z]*c[A-Za-z]*$")
 # why: an option can hold an assignment of its own (`--env=API_KEY=x`), but a flag in a setting starts a new argument.
@@ -235,6 +236,12 @@ def late_values(text: str) -> list[Span]:
     found = (match for match in _LATE_VALUE.finditer(text) if not match[2] or is_secret_env_name(match[2]))
     words = ((match, match[3]) for match in found if match[1] or match[3] not in SELECTION_FLAGS)
     return [match.span(3) for match, word in words if match[1] or word.startswith("-") or narrows_tests([word])]
+
+
+# why: no program starts with a dash, so such a word that the first mask took is a value, however the text then reads.
+def dash_words(text: str, spans: Sequence[Span]) -> list[Span]:
+    words = (match for start, end in spans for match in _DASH_WORD.finditer(text, start, end))
+    return [match.span() for match in words if match[0] not in SELECTION_FLAGS]
 
 
 def values_and_programs(text: str, readings: int) -> tuple[list[Span], list[Span]]:

@@ -137,6 +137,7 @@ MANY_KEPT_PARTS = {
     "lines-of-runs": ("GH_TOKEN= make test\n", "ls", True),
     "assigned-assignments": ("GH_TOKEN= K=11 ", FULL_SUITE, True),
     "searches-and-prose": (SEARCH_RUN_AND_PROSE, f"GH_TOKEN= {FULL_SUITE}", True),
+    "values-with-a-dash": ("GH_TOKEN= -K=11 ls; ", FULL_SUITE, True),
 }
 
 
@@ -384,6 +385,44 @@ def test_a_credential_behind_the_quotes_of_a_script_text_is_masked(held: str) ->
     command = shlex.join(["bash", "-lc", script])
     assert value not in _recorded(command) and TARGETED in _recorded(command)
     assert scoped_refusal(codex_event(command=command)) is None
+
+
+DASH_VALUE_KEYS = ["GH_TOKEN= ", "X=auth: ", "env GH_TOKEN= ", "env X=auth: ", "uv run API_KEY= "]
+DASH_VALUES = ["-{value}", "-k{value}", "-n{value}", "--{value}=x", "-k{value}#a", "'-m{value}'", '"-{value}"']
+
+
+@pytest.mark.parametrize("form", COMMAND_FORMS)
+@pytest.mark.parametrize("held", DASH_VALUES)
+@pytest.mark.parametrize("key", DASH_VALUE_KEYS)
+def test_a_value_with_a_dash_that_the_first_mask_takes_is_masked(key: str, held: str, form: str) -> None:
+    value = random_text("value with a dash behind a key")
+    for run in ("ls", TARGETED, FULL_SUITE):
+        event = codex_event(command=COMMAND_FORMS[form](f"{key}{held.format(value=value)} {run}"))
+        (call,) = recorded_calls(event)
+        assert value not in call["command"] and call["command"].count(f" {run}") == 1
+        assert run == FULL_SUITE or scoped_refusal(event) is None
+
+
+def test_a_masked_value_with_a_dash_leaves_the_command_after_it_readable() -> None:
+    value = random_text("value with a dash before a command")
+    for key in ("GH_TOKEN=", "X=auth:"):
+        assert _recorded(f"{key} -k{value} {FULL_SUITE}") == f"{key} {REDACTION_MARKER} {FULL_SUITE}"
+        words = [key, f"-{value}", *FULL_SUITE.split()]
+        assert _recorded(words) == shlex.join([key, REDACTION_MARKER, *words[2:]])
+
+
+@pytest.mark.parametrize("key", ["GH_TOKEN=", "X=auth:"])
+@pytest.mark.parametrize(("option", "refusal"), [("-i", GUARD_REFUSAL), ("-v", SUITE_REFUSAL)])
+def test_a_list_keeps_its_refusal_when_an_option_is_masked_as_a_value(key: str, option: str, refusal: str) -> None:
+    words = ["env", key, option, *FULL_SUITE.split()]
+    masked = shlex.join(["env", key, REDACTION_MARKER, *words[3:]])
+    assert scoped_refusal(codex_event(command=words)) == f"{refusal}: {masked}"
+
+
+@pytest.mark.parametrize("form", COMMAND_FORMS)
+@pytest.mark.parametrize("command", ["GH_TOKEN= -k name", "X=auth: -k name", "X=auth: -m name"])
+def test_a_selection_flag_after_a_leading_key_stays_readable(command: str, form: str) -> None:
+    assert command in _recorded(COMMAND_FORMS[form](command))
 
 
 @pytest.mark.parametrize("flag", ["--token", "--auth-token"])

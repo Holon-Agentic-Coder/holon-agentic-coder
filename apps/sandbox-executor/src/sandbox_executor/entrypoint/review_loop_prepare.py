@@ -244,7 +244,13 @@ _SCRATCH_LEDGER = "/tmp/holon-review-executions.jsonl"
 
 
 def _print_review_summary(
-    target: str, max_iterations: int, loop_res: dict[str, Any], approved: bool, summary_lines: list[str]
+    target: str,
+    max_iterations: int,
+    loop_res: dict[str, Any],
+    approved: bool,
+    summary_lines: list[str],
+    *,
+    awaiting_host_check: bool = False,
 ) -> None:
     consensus = loop_res.get("consensus", {})
     ci = loop_res.get("ci_checks", {})
@@ -262,8 +268,14 @@ def _print_review_summary(
         print(f"  Reason         : {_bounded_error_context(str(loop_res['error']))}")
     print("===============================================================\n")
     if approved:
-        print(
-            "[REVIEW APPROVED] Review Loop reached consensus approval; "
-            "do not merge before the independent acceptance check has passed (the flow never merges to main)."
-        )
+        if awaiting_host_check:
+            print(
+                "Review Loop reached consensus in the container; "
+                "the host still checks the acceptance criteria before posting the approval."
+            )
+        else:
+            print(
+                "[REVIEW APPROVED] Review Loop reached consensus approval; "
+                "do not merge before the independent acceptance check has passed (the flow never merges to main)."
+            )
         print()

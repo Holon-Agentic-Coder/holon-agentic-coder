@@ -12,6 +12,7 @@ from typing import Any
 from sandbox_executor.agent_runner import get_workspace_dir
 from sandbox_executor.entrypoint import acceptance_check
 from sandbox_executor.entrypoint import review_loop_commit as _commit
+from sandbox_executor.entrypoint import review_loop_outcome as _outcome
 from sandbox_executor.entrypoint import review_loop_prepare as _prepare
 from sandbox_executor.entrypoint import review_loop_prompt as _prompt
 from sandbox_executor.entrypoint import review_loop_resolver as _resolver
@@ -46,7 +47,6 @@ from sandbox_executor.entrypoint.uv_lock import check_lockfile
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.delta_review_forwarding import load_forwarded_decision
 from sandbox_executor.flow.review.loop import run_review_loop
-from sandbox_executor.flow.review.verdict import review_loop_approved, review_summary_lines
 from sandbox_executor.flow.stage_conflicts import _PredictedCodeConflictError, check_and_resolve_stage_conflicts
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.module_budget_guard import with_module_budget_flag
@@ -331,16 +331,7 @@ def main() -> None:
             reviewer_concurrency=args.reviewer_concurrency,
         )
 
-    _prepare._write_json_result_file(args.result_file, loop_res)
-    # why: exit 0 only for an APPROVED ensemble verdict whose consensus was approved and posted
-    approved = review_loop_approved(loop_res)
-    if args.json:
-        print(json.dumps(loop_res, indent=2))
-    else:
-        _prepare._print_review_summary(
-            args.target, args.max_iterations, loop_res, approved, review_summary_lines(loop_res)
-        )
-    sys.exit(0 if approved else 1)
+    _outcome.finish_review_loop(args, loop_res)
 
 
 if __name__ == "__main__":

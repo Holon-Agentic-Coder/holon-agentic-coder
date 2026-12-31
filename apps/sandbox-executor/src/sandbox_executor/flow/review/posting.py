@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor import workspace_mount
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.pr import check_pr_mergeability
 from sandbox_executor.flow.review.conflict_gate import MergeabilityProbe, _approved_post_gate
@@ -51,6 +52,7 @@ _FAILED_VERDICT = (
     "the iteration halted on a failed verdict or a crashed, timed-out or stalled reviewer turn; "
     "the report is kept local"
 )
+_HOST_ACCEPTANCE = "the host runs the acceptance check before posting the approval"
 
 
 def is_terminal_verdict(verdict: ConsensusVerdict | None, reviewers: list[ReviewerResult]) -> bool:
@@ -74,6 +76,8 @@ def decide_post(facts: PostFacts) -> PostDecision:
     if facts.failed or not facts.reviewer_completed:
         return PostDecision(post=False, reason="the review failed" if facts.failed else "no reviewer completed")
     if facts.consensus_reached:
+        if workspace_mount.workspace_mounted():
+            return PostDecision(post=False, reason=_HOST_ACCEPTANCE)
         return PostDecision(post=True)
     if facts.halted_early or facts.pending_ci or not facts.verdict_terminal:
         return PostDecision(post=False, reason=_non_terminal_reason(facts))

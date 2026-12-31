@@ -7,6 +7,7 @@ from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE, ENSEMBLE_SIZ
 from sandbox_executor.review_ensemble_parallel import DEFAULT_REVIEWER_CONCURRENCY
 
 TARGETED_REVIEW_TESTS_FLAG = "--targeted-review-tests"
+HOST_RESULT_FILE_FLAG = "--host-result-file"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -109,6 +110,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--result-file",
         default=None,
         help="Path to write structured review outcome JSON for host transport.",
+    )
+    parser.add_argument(
+        HOST_RESULT_FILE_FLAG,
+        default=None,
+        help="Path to write structured review outcome JSON for host-side acceptance checking without altering ledger or CI wait behaviour.",
     )
     parser.add_argument(
         "--dry-run",

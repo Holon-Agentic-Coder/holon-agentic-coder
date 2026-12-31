@@ -12,8 +12,8 @@ from sandbox_executor.agy_event_shapes import (
     MAX_SAMPLE_KEYS,
     MAX_SHAPE_DEPTH,
     collect_agy_event_shapes,
-    recorded_command,
 )
+from sandbox_executor.recorded_command_text import recorded_command
 from sandbox_executor.redaction import REDACTION_MARKER
 
 from tests import seeded_secrets

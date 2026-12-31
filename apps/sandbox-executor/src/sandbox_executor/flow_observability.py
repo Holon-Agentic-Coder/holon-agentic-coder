@@ -16,10 +16,10 @@ from sandbox_executor.agy_event_shapes import (
     agy_step_key,
     collect_agy_event_shapes,
     extract_tool_files,
-    recorded_command,
 )
 from sandbox_executor.flow_observability_summary import NOT_MEASURED, TOKEN_FIELDS, _as_float, _as_int, _map
 from sandbox_executor.flow_observability_summary import summarise_flow_observability as summarise_flow_observability
+from sandbox_executor.recorded_command_text import recorded_command
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
 
 DEFAULT_LOG_RELPATH = Path(".holon") / "observability" / "turns.jsonl"

@@ -43,10 +43,14 @@ _WHOLE_VALUE = re.compile(rf"""(?s)\((?:{QUOTED}|[^()'"])*\)|(?:{QUOTED}|\\.|[^\
 _SWEPT_VALUE = re.compile(r"""(["']).*?\1|[^&\s'"{}\[\],]+""")
 _QUOTE_SIGN = re.compile(r"""\\?["']""")
 _JOINED_QUOTE = re.compile(r"""\\?["'](?=[^\s;&|()<>])""")
+# why: only the text up to the next quote is surely the value, because in a script given as one quoted word
+# why: (`sh -c 'API_KEY='"'"'x'"'"'; make test'`) the commands after the value are joined to it by the same quotes.
+_JOINED_VALUE = re.compile(r"""\\?["'](?:\\?["'])*?(["'])[^'";&|\n]*\1""")
 # why: the first mask also reads a value behind a line break and behind a scheme name (`Bearer -kx`).
 SCHEME = r"""(?:(?<![^\s"'])Bearer|(?i:authorization:|:\s+)(?i:bearer))"""
 _LATE_VALUE = re.compile(
-    rf"""(?:({SCHEME})[ \t]+|(?i:bearer)\s+|(?<![\w-])([\w-]++)["']?[ \t]*:[ \t]*\n\s*)["']?([^\s;&|()<>'"]+)"""
+    rf"""(?:({SCHEME})[ \t]+|(?i:bearer)\s+|(?<![\w-])([\w-]++)["']?[ \t]*:[ \t]*\n\s*)"""
+    r"""(?:\\?["'])*([^\s;&|()<>'"\\]+)"""
 )
 _NAMED_PART = re.compile("=|::")
 _BEFORE_SCRIPT = re.compile(r"(?:^|[\s/])(?:ba|z)?sh -[A-Za-z]*c[A-Za-z]*$")
@@ -189,10 +193,11 @@ def scoped_reading(command: str) -> tuple[str | None, list[bool], list[str | boo
 # why: a search text (`grep "token=" f`), so only the start of a named value is masked whatever the scoped check reads.
 def text_masked_like(text: str, masked: str) -> str:
     named, programs = values_and_programs(text)
-    held = [*_whole_values(text), *_late_values(text), *_covered_spans(text, redact_credential_shapes(text))]
+    whole, joined = _whole_values(text)
+    held = [*whole, *_late_values(text), *covered_spans(text, redact_credential_shapes(text))]
     # why: a credential is masked whatever the scoped check reads; the bisection is only for what else was covered.
     values = sorted({*named, *_pieces(text, held)} - {*programs})
-    others = sorted(_pieces(text, _covered_spans(text, masked)) - {*values, *programs})
+    others = sorted(_pieces(text, [*joined, *covered_spans(text, masked)]) - {*values, *programs})
     return _with_masks(text, _maskable_spans(text, values, others, scoped_reading(_with_masks(text, values))))
 
 
@@ -250,14 +255,13 @@ def _names_value(key: re.Match[str]) -> bool:
 
 # why: the quote that encloses a key also ends its value. Text joined to that quote is masked too: it is still the value
 # why: (`"API_KEY="'x y'`), or an unclosed quote further up makes its own first quote look like an enclosing one.
-def _whole_values(text: str) -> list[_Span]:
-    limits, starts = _value_limits(text), []
-    for at in _value_places(text):
-        if at < limits[at]:
-            starts.append((at, limits[at]))
-        elif closing := _JOINED_QUOTE.match(text, at):
-            starts.extend(((at, len(text)), (closing.end(), limits[closing.end()])))
-    return [match.span() for start, limit in starts if (match := _WHOLE_VALUE.match(text, start, limit))]
+def _whole_values(text: str) -> tuple[list[_Span], list[_Span]]:
+    limits, places = _value_limits(text), _value_places(text)
+    ends = [(at, closing.end()) for at in places if at >= limits[at] and (closing := _JOINED_QUOTE.match(text, at))]
+    whole = [_WHOLE_VALUE.match(text, at, limits[at]) for at in places if at < limits[at]]
+    whole.extend(_JOINED_VALUE.match(text, at) for at, _ in ends)
+    joined = [_WHOLE_VALUE.match(text, *span) for at, end in ends for span in ((at, len(text)), (end, limits[end]))]
+    return [match.span() for match in whole if match], [match.span() for match in joined if match]
 
 
 # why: where the two readings of an apostrophe disagree on the enclosing quote, the later end counts, so no part of a
@@ -278,7 +282,7 @@ def _value_limits(text: str) -> list[int]:
 
 # why: the first mask also changes white space, so both texts are compared without it; from a part that is not found
 # why: again on, the whole rest counts as covered.
-def _covered_spans(text: str, masked: str) -> list[_Span]:
+def covered_spans(text: str, masked: str) -> list[_Span]:
     places = [at for at, char in enumerate(text) if not char.isspace()]
     packed = "".join(text.split())
     *readable, last = ("".join(part.split()) for part in masked.split(REDACTION_MARKER))

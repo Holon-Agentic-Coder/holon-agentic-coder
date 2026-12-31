@@ -23,9 +23,12 @@ from tests.cli.test_flow_resumed_review_cli import ScriptedAgents
 from tests.flow.helpers import _git
 from tests.flow.review.test_timing_gate_block import (
     JOB,
+    OFFENDER,
+    ROLLUP,
     RUN_ID,
     TARGET_FILES,
     TOUCHING_PATHS,
+    WORKFLOW_PATH,
     TimedRunOnGitHub,
     commit_files,
     job_log,
@@ -61,6 +64,9 @@ class SlowJobOnGitHub:
         self._others = flow.hosting._answer
         self._origin = flow.repo.origin
         self._timed = TimedRunOnGitHub(jobs={}, logs={})
+        self.check_name = JOB
+        self.job_name = JOB
+        self.offender = OFFENDER
         self._rerun_in_progress = False
         self.docs_are_red = False
         self.first_head_is_pending = False
@@ -75,8 +81,8 @@ class SlowJobOnGitHub:
 
     def run_again(self, seconds: int | None) -> None:
         attempt = len(self._timed.jobs) + 1
-        self._timed.jobs[attempt] = [finished_job(JOB, attempt, "Timing gate", green=seconds is None)]
-        self._timed.logs[str(attempt)] = job_log(relative_error(seconds or 0))
+        self._timed.jobs[attempt] = [finished_job(self.job_name, attempt, "Timing gate", green=seconds is None)]
+        self._timed.logs[str(attempt)] = job_log(relative_error(seconds or 0, self.offender), job=self.job_name)
 
     def reruns(self) -> list[str]:
         return [command for command in self.commands if command.startswith("run rerun")]
@@ -85,7 +91,7 @@ class SlowJobOnGitHub:
         newest = self._timed.jobs[max(self._timed.jobs)][0]["conclusion"]
         docs = "failure" if self.docs_are_red else "success"
         return {
-            RUN_ID: (JOB, "" if self._rerun_in_progress else newest),
+            RUN_ID: (self.check_name, "" if self._rerun_in_progress else newest),
             DOCS_RUN_ID: (DOCS, docs),
             UNIT_RUN_ID: (PASSING_CHECK["name"], "success"),
         }
@@ -157,6 +163,15 @@ class SlowJobFlow:
 
     def touch(self, path: str) -> None:
         commit_files(self.flow.host, {path: f"{TARGET_FILES[path]}\n"}, "touch the job")
+        _git(self.flow.host, "push", "-q", "origin", "HEAD")
+
+    def commit_on_branch(self, files: dict[str, str]) -> None:
+        commit_files(self.flow.host, files, "branch change")
+        _git(self.flow.host, "push", "-q", "origin", "HEAD")
+
+    def setup_target_files(self, files: dict[str, str]) -> None:
+        self.commit_on_target(files)
+        _git(self.flow.host, "merge", "-q", "--no-edit", "main")
         _git(self.flow.host, "push", "-q", "origin", "HEAD")
 
     def review(self) -> str:
@@ -380,6 +395,9 @@ def test_a_resumed_stage_5_that_is_still_red_after_the_calibration_push_pushes_n
 
     slow.resume_stage_5_while_still_red(1295)
 
+    assert ALREADY_PUSHED in slow.errors["calibrate"]
+    assert NOTHING_PUSHED not in slow.errors["calibrate"]
+    assert slow.saved["stage_results"]["calibrate"]["payload"]["calibration_pushed"] is True
     assert slow.calibration_commits() == calibrated != []
     assert slow.commits_waiting_for_a_push() != []
 
@@ -444,3 +462,186 @@ def test_stage_5_hands_only_the_real_failure_beside_an_untouched_timing_gate_to_
 
     handed = [summary for finding in slow.agents.handed for summary in finding]
     assert handed and all(DOCS in summary and JOB not in summary for summary in handed)
+
+
+SHARD_JOB_NAME = "unit-shard (ubuntu-latest, shard 1 of 2)"
+SHARD_WORKFLOW = """name: Bench
+on: pull_request
+jobs:
+  guard:
+    name: Canary guard
+    strategy:
+      matrix:
+        os: [ubuntu-latest]
+    steps:
+      - name: Run guard
+        run: uv run pytest pkg/tests/test_guard.py -q
+      - name: Timing gate
+        run: python3 scripts/ci_timing_gate.py record
+  unit-shard:
+    name: unit-shard (${{ matrix.os }}, shard ${{ matrix.shard }} of 2)
+    steps:
+      - name: Run shard
+        run: |
+          python3 scripts/unit_test_shard.py --timings scripts/unit_test_timings.json
+          uv run pytest
+      - name: Timing gate
+        run: python3 scripts/ci_timing_gate.py record
+  unit:
+    name: unit (ubuntu-latest)
+    needs: unit-shard
+"""
+MAKE_WORKFLOW = """name: Bench
+on: pull_request
+jobs:
+  guard:
+    name: Canary guard
+    strategy:
+      matrix:
+        os: [ubuntu-latest]
+    steps:
+      - name: Run guard
+        run: uv run pytest pkg/tests/test_guard.py -q
+      - name: Timing gate
+        run: python3 scripts/ci_timing_gate.py record
+  unit-shard:
+    name: unit-shard (${{ matrix.os }}, shard ${{ matrix.shard }} of 2)
+    steps:
+      - run: make unit
+      - name: Timing gate
+        run: python3 scripts/ci_timing_gate.py record
+  unit:
+    name: unit (ubuntu-latest)
+    needs: unit-shard
+"""
+SHARD_EXTRA_FILES = {
+    WORKFLOW_PATH: SHARD_WORKFLOW,
+    "Makefile": "unit:\n\tuv run pytest\n",
+    "scripts/unit_test_timings.json": '{"tests.unit.test_slow::test_x": 1.0}\n',
+    "scripts/unit_test_shard.py": "SHARDS = 2\n",
+    "pkg/tests/unit/test_slow.py": "from tests.unit.direct_helper import build\n",
+    "pkg/tests/unit/direct_helper.py": "from tests.unit.transitive_helper import leaf\ndef build(): ...\n",
+    "pkg/tests/unit/transitive_helper.py": "def leaf(): ...\n",
+    "pkg/tests/unit/unrelated_helper.py": "def unused(): ...\n",
+}
+
+
+def _configure_shard(slow: SlowJobFlow, workflow: str = SHARD_WORKFLOW) -> None:
+    slow.setup_target_files({**SHARD_EXTRA_FILES, WORKFLOW_PATH: workflow})
+    slow.ci.check_name = ROLLUP
+    slow.ci.job_name = SHARD_JOB_NAME
+
+
+@pytest.mark.parametrize(
+    ("changed_path", "touched"),
+    [
+        ("pkg/tests/unit/direct_helper.py", True),
+        ("pkg/tests/unit/transitive_helper.py", True),
+        ("pkg/tests/unit/unrelated_helper.py", False),
+    ],
+    ids=["direct-helper", "transitive-helper", "unrelated-helper"],
+)
+def test_unit_shard_grown_test_helpers_route_to_resolver_or_stop(
+    slow: SlowJobFlow, changed_path: str, touched: bool
+) -> None:
+    _configure_shard(slow)
+    slow.commit_on_branch({changed_path: f"{SHARD_EXTRA_FILES[changed_path]}# changed\n"})
+    slow.ci.run_again(1380)
+
+    assert slow.review() == "failed"
+
+    if touched:
+        assert ROLLUP in slow.agents.handed[0][0]
+        assert ONLY_THE_GATE not in slow.errors["review"]
+    else:
+        assert slow.agents.handed == []
+        assert ONLY_THE_GATE in slow.errors["review"]
+
+
+@pytest.mark.parametrize("using_job", [True, False], ids=["using-shard-job", "non-using-guard-job"])
+def test_unit_test_timings_json_touches_only_using_job(slow: SlowJobFlow, using_job: bool) -> None:
+    if using_job:
+        _configure_shard(slow)
+    else:
+        slow.setup_target_files(SHARD_EXTRA_FILES)
+    slow.commit_on_branch({"scripts/unit_test_timings.json": '{"tests.unit.test_slow::test_x": 2.0}\n'})
+    slow.ci.run_again(1380)
+
+    assert slow.review() == "failed"
+
+    if using_job:
+        assert ROLLUP in slow.agents.handed[0][0]
+        assert ONLY_THE_GATE not in slow.errors["review"]
+    else:
+        assert slow.agents.handed == []
+        assert ONLY_THE_GATE in slow.errors["review"]
+
+
+@pytest.mark.parametrize("using_job", [True, False], ids=["using-shard-job", "non-using-guard-job"])
+def test_unit_test_shard_py_touches_only_using_job(slow: SlowJobFlow, using_job: bool) -> None:
+    if using_job:
+        _configure_shard(slow)
+    else:
+        slow.setup_target_files(SHARD_EXTRA_FILES)
+    slow.commit_on_branch({"scripts/unit_test_shard.py": "SHARDS = 4\n"})
+    slow.ci.run_again(1380)
+
+    assert slow.review() == "failed"
+
+    if using_job:
+        assert ROLLUP in slow.agents.handed[0][0]
+        assert ONLY_THE_GATE not in slow.errors["review"]
+    else:
+        assert slow.agents.handed == []
+        assert ONLY_THE_GATE in slow.errors["review"]
+
+
+@pytest.mark.parametrize("using_job", [True, False], ids=["using-make-job", "non-using-guard-job"])
+def test_makefile_touches_only_job_using_make(slow: SlowJobFlow, using_job: bool) -> None:
+    if using_job:
+        _configure_shard(slow, workflow=MAKE_WORKFLOW)
+    else:
+        slow.setup_target_files({**SHARD_EXTRA_FILES, WORKFLOW_PATH: MAKE_WORKFLOW})
+    slow.commit_on_branch({"Makefile": "unit:\n\tuv run pytest -q\n"})
+    slow.ci.run_again(1380)
+
+    assert slow.review() == "failed"
+
+    if using_job:
+        assert ROLLUP in slow.agents.handed[0][0]
+        assert ONLY_THE_GATE not in slow.errors["review"]
+    else:
+        assert slow.agents.handed == []
+        assert ONLY_THE_GATE in slow.errors["review"]
+
+
+def test_pytest_plugins_module_touches_timing_gate(slow: SlowJobFlow) -> None:
+    slow.setup_target_files(
+        {
+            "pkg/tests/test_guard.py": 'pytest_plugins = ("tests.plugin_mod",)\n',
+            "pkg/tests/plugin_mod.py": "VALUE = 1\n",
+        }
+    )
+    slow.commit_on_branch({"pkg/tests/plugin_mod.py": "VALUE = 2\n"})
+    slow.ci.run_again(1380)
+
+    assert slow.review() == "failed"
+
+    assert JOB in slow.agents.handed[0][0]
+    assert ONLY_THE_GATE not in slow.errors["review"]
+
+
+def test_literal_import_module_touches_timing_gate(slow: SlowJobFlow) -> None:
+    slow.setup_target_files(
+        {
+            "pkg/tests/test_guard.py": 'import importlib\nimportlib.import_module("tests.dyn_mod")\n',
+            "pkg/tests/dyn_mod.py": "VALUE = 1\n",
+        }
+    )
+    slow.commit_on_branch({"pkg/tests/dyn_mod.py": "VALUE = 2\n"})
+    slow.ci.run_again(1380)
+
+    assert slow.review() == "failed"
+
+    assert JOB in slow.agents.handed[0][0]
+    assert ONLY_THE_GATE not in slow.errors["review"]

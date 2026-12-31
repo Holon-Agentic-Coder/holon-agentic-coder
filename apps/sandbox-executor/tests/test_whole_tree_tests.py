@@ -19,6 +19,10 @@ from sandbox_executor.entrypoint.executor_targeted_run import (
     measure_targeted_executor_tests,
 )
 from sandbox_executor.entrypoint.executor_test_run import FixRunner
+from sandbox_executor.entrypoint.rejected_attempt import load_rejected_attempt
+from sandbox_executor.entrypoint.review_loop_commit import _RESOLVER_PATHSPEC
+from sandbox_executor.entrypoint.review_loop_resolver import _ResolverTurnAttempt
+from sandbox_executor.entrypoint.review_loop_test_repair import MAX_TEST_REPAIR_TURNS, TestRepair
 from sandbox_executor.entrypoint.review_loop_verify import VerifyCallbacks, _verify_targeted_tests, _verify_tests
 from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
 from sandbox_executor.entrypoint.targeted_test_mode import (
@@ -545,3 +549,301 @@ def test_real_env_overlay_and_base_snapshot_on_synthetic_git_repo(tmp_path: Path
     snap_env = snapshot.environment(str(repo))
     assert "GIT_DIR" not in snap_env
     assert "UV_PROJECT_ENVIRONMENT" in snap_env
+
+
+def _resolver_repair_runner(state: dict[str, bool]) -> Any:
+    def _run_cmd(args: list[str], cwd: str, env: Any = None, check: bool = False) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["git", "status"]:
+            return subprocess.CompletedProcess(args, 0, " M src/mod.py\0", "")
+        if "-n" in args and LISTED_TEST_FILE in args:
+            return subprocess.CompletedProcess(
+                args,
+                1 if state["listed_red"] else 0,
+                _failing_output() if state["listed_red"] else _passing_output(),
+                "",
+            )
+        if state["affected_red"]:
+            return subprocess.CompletedProcess(args, 1, _failing_output(AFFECTED_TEST_ID, AFFECTED_FAIL_MSG), "")
+        return subprocess.CompletedProcess(args, 0, _passing_output(), "")
+
+    return _run_cmd
+
+
+def test_resolver_repair_turn_prompt_fix_breaks_affected_and_exhaustion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _init_repo(tmp_path)
+    state = {"listed_red": True, "affected_red": False}
+    run_cmd = _resolver_repair_runner(state)
+    prompts: list[str] = []
+
+    monkeypatch.setattr(review_loop_verify, "select_targeted_tests", lambda *_a: [AFFECTED_TEST_FILE])
+    monkeypatch.setattr(
+        whole_tree_tests,
+        "BaseSnapshot",
+        lambda *_a, **_kw: lambda _ids: RerunResult(True, (), True, _passing_output(), 0, 0.1, str(repo)),
+    )
+    monkeypatch.setattr(
+        review_loop_verify,
+        "resolver_test_verdict",
+        lambda *_a, **_kw: SimpleNamespace(cleared=False, note="", test_runs=[]),
+    )
+
+    def _take_turn(prompt: str) -> tuple[_ResolverTurnAttempt, dict[str, Any] | None, list[dict[str, Any]]]:
+        prompts.append(prompt)
+        state["listed_red"] = False
+        state["affected_red"] = len(prompts) == 1
+        return _ResolverTurnAttempt([], None, ""), None, []
+
+    tests_run = ReviewTestRun(targeted=True)
+    repair = TestRepair(str(repo), 1, _take_turn, tests_run, prompt="Base prompt")
+    result = repair.commit_repaired(
+        [], lambda _raw: ((), "abc123", *_verify_targeted_tests(str(repo), 1, run_cmd, tests_run))
+    )
+    assert result.tests_ok and result.error is None
+    assert len(prompts) == 2
+    assert LISTED_TEST_ID in prompts[0] and FAIL_MSG in prompts[0]
+    assert AFFECTED_TEST_ID in prompts[1] and AFFECTED_FAIL_MSG in prompts[1]
+    assert load_rejected_attempt(str(repo), 1) is None
+
+    state["listed_red"] = True
+    state["affected_red"] = False
+    exhausted_prompts: list[str] = []
+    exhausted_run = ReviewTestRun(targeted=True)
+    exhausted = TestRepair(
+        str(repo),
+        2,
+        lambda p: (exhausted_prompts.append(p) or _ResolverTurnAttempt([], None, ""), None, []),
+        exhausted_run,
+        prompt="Base prompt",
+    )
+    red_result = exhausted.commit_repaired(
+        [], lambda _raw: ((), "abc123", *_verify_targeted_tests(str(repo), 2, run_cmd, exhausted_run))
+    )
+    assert not red_result.tests_ok and red_result.error is not None
+    assert LISTED_TEST_ID in red_result.error
+    assert len(exhausted_prompts) == MAX_TEST_REPAIR_TURNS
+
+
+def test_execute_stage_repair_exhausted_keeps_failed_exit_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _init_repo(tmp_path)
+    turns: list[FixRequest] = []
+
+    monkeypatch.setattr(
+        executor_targeted_run,
+        "run_targeted_selection",
+        lambda *_a: TestMeasurement(1.0, 1, 0, 0, 0, None, _passing_output(), mode="targeted", seconds=0.1),
+    )
+    monkeypatch.setattr(executor_targeted_run, "select_targeted_tests", lambda *_a: [AFFECTED_TEST_FILE])
+    monkeypatch.setattr(
+        executor_targeted_run,
+        "run_whole_tree_tests",
+        lambda *_a, **_kw: whole_tree_tests.WholeTreeTestResult(
+            status=STATUS_FAILED,
+            measurement=TestMeasurement(0.0, 0, 1, 0, 1, None, _failing_output(), mode="targeted", seconds=0.2),
+            output=_failing_output(),
+            failing_ids=(LISTED_TEST_ID,),
+            excerpts={LISTED_TEST_ID: FAIL_MSG},
+            file_count=1,
+            seconds=0.2,
+        ),
+    )
+
+    def _fake_loop(
+        _workspace: str, _repo: Any, *, fixer: Any, first_run_seconds: float, run_selection: Any
+    ) -> TestFailureLoop:
+        ports = LoopPorts(
+            run_selection=run_selection,
+            rerun_ids=lambda ids, _env: RerunResult(False, ids, True, _failing_output(), 1, 0.1, str(repo)),
+            base_rerun=lambda _ids: RerunResult(True, (), True, _passing_output(), 0, 0.1, str(repo)),
+            record=lambda _ev: {"action_id": "ACT-1"},
+            stage=STAGE_3,
+            fix_turn=turns.append,
+            ladder=("tier-1", "tier-2"),
+            start_tier="tier-1",
+        )
+        return TestFailureLoop(ports)
+
+    monkeypatch.setattr(executor_targeted_run, "default_failure_loop", _fake_loop)
+    fields = measure_targeted_executor_tests(
+        str(repo),
+        CLEAN_GIT_REPO,
+        "success",
+        fixer=FixRunner("claude-agent", "tier-1"),
+        inputs=TargetedSelectionInputs(),
+    )
+    assert len(turns) == 2
+    assert fields["test_exit_code"] == 1
+    assert fields["test_pass_rate"] == 0.0
+
+
+def test_empty_affected_selection_with_red_listed_test_blocks_in_execute_and_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _init_repo(tmp_path)
+    monkeypatch.setattr(executor_targeted_run, "run_targeted_selection", lambda *_a: NOT_MEASURED)
+    monkeypatch.setattr(executor_targeted_run, "select_targeted_tests", lambda *_a: [])
+    monkeypatch.setattr(
+        executor_targeted_run,
+        "run_whole_tree_tests",
+        lambda *_a, **_kw: whole_tree_tests.WholeTreeTestResult(
+            status=STATUS_FAILED,
+            measurement=TestMeasurement(0.0, 0, 1, 0, 1, None, _failing_output(), mode="targeted", seconds=0.2),
+            output=_failing_output(),
+            failing_ids=(LISTED_TEST_ID,),
+            excerpts={LISTED_TEST_ID: FAIL_MSG},
+            file_count=1,
+            seconds=0.2,
+        ),
+    )
+    monkeypatch.setattr(executor_targeted_run, "_run_failure_loop", lambda *_a, **_kw: None)
+
+    fields = measure_targeted_executor_tests(str(repo), CLEAN_GIT_REPO, "success", inputs=TargetedSelectionInputs())
+    assert fields["test_exit_code"] == 1
+    assert fields.get("test_run_error") is None
+
+    def _run_cmd(args: list[str], cwd: str, env: Any = None, check: bool = False) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["git", "status"]:
+            return subprocess.CompletedProcess(args, 0, " M docs/note.md\0", "")
+        return subprocess.CompletedProcess(args, 1, _failing_output(), "")
+
+    monkeypatch.setattr(review_loop_verify, "select_targeted_tests", lambda *_a: [])
+    monkeypatch.setattr(
+        whole_tree_tests,
+        "BaseSnapshot",
+        lambda *_a, **_kw: lambda _ids: RerunResult(True, (), True, _passing_output(), 0, 0.1, str(repo)),
+    )
+    tests_run = ReviewTestRun(targeted=True)
+    lint_ok, tests_ok, error = _verify_targeted_tests(str(repo), 1, _run_cmd, tests_run)
+    assert lint_ok and not tests_ok and error is not None
+    assert LISTED_TEST_ID in error and FAIL_MSG in error
+    assert tests_run.run_error is None
+
+
+def test_execute_stage_cleared_pre_existing_rerun_with_empty_selection_and_log_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _init_repo(tmp_path)
+    calls = {"count": 0}
+
+    def _fake_whole(*_a: Any, **_kw: Any) -> whole_tree_tests.WholeTreeTestResult:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return whole_tree_tests.WholeTreeTestResult(
+                status=STATUS_FAILED,
+                measurement=TestMeasurement(0.0, 0, 1, 0, 1, None, _failing_output(), mode="targeted", seconds=0.2),
+                output=_failing_output(),
+                failing_ids=(LISTED_TEST_ID,),
+                excerpts={LISTED_TEST_ID: FAIL_MSG},
+                file_count=1,
+                seconds=0.2,
+            )
+        return whole_tree_tests.WholeTreeTestResult(
+            status=STATUS_CLEARED_PRE_EXISTING,
+            measurement=TestMeasurement(0.0, 0, 1, 0, 1, None, _failing_output(), mode="targeted", seconds=0.2),
+            output=_failing_output(),
+            failing_ids=(LISTED_TEST_ID,),
+            pre_existing_ids=(LISTED_TEST_ID,),
+            file_count=1,
+            seconds=0.2,
+        )
+
+    def _fake_loop(
+        _workspace: str, _repo: Any, *, fixer: Any, first_run_seconds: float, run_selection: Any
+    ) -> TestFailureLoop:
+        ports = LoopPorts(
+            run_selection=run_selection,
+            rerun_ids=lambda ids, _env: RerunResult(False, ids, True, _failing_output(), 1, 0.1, str(repo)),
+            base_rerun=lambda _ids: RerunResult(True, (), True, _passing_output(), 0, 0.1, str(repo)),
+            record=lambda _ev: {"action_id": "ACT-1"},
+            stage=STAGE_3,
+            fix_turn=lambda _req: None,
+            ladder=("tier-1",),
+            start_tier="tier-1",
+        )
+        return TestFailureLoop(ports)
+
+    monkeypatch.setattr(executor_targeted_run, "run_targeted_selection", lambda *_a: NOT_MEASURED)
+    monkeypatch.setattr(executor_targeted_run, "select_targeted_tests", lambda *_a: [])
+    monkeypatch.setattr(executor_targeted_run, "run_whole_tree_tests", _fake_whole)
+    monkeypatch.setattr(executor_targeted_run, "default_failure_loop", _fake_loop)
+
+    fields = measure_targeted_executor_tests(
+        str(repo),
+        CLEAN_GIT_REPO,
+        "success",
+        fixer=FixRunner("claude-agent", "tier-1"),
+        inputs=TargetedSelectionInputs(),
+    )
+    assert fields["test_exit_code"] == 0
+    assert fields["test_run_error"] == NO_TARGETED_TESTS_REASON
+
+    monkeypatch.undo()
+    monkeypatch.setattr(executor_targeted_run, "run_targeted_selection", lambda *_a: NOT_MEASURED)
+    monkeypatch.setattr(executor_targeted_run, "select_targeted_tests", lambda *_a: [])
+    monkeypatch.setattr(
+        whole_tree_tests,
+        "measure_command",
+        lambda *_a, **_kw: TestMeasurement(1.0, 1, 0, 0, 0, None, _passing_output(), mode="targeted", seconds=0.4),
+    )
+    capsys.readouterr()
+    measure_targeted_executor_tests(str(repo), CLEAN_GIT_REPO, "success", inputs=TargetedSelectionInputs())
+    assert "Whole-tree tests: 1 file(s) in 0.4s" in capsys.readouterr().out
+
+
+def test_resolver_untracked_registration_uses_resolver_pathspec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _init_repo(tmp_path)
+    status_commands: list[list[str]] = []
+
+    def _run_cmd(args: list[str], cwd: str, env: Any = None, check: bool = False) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["git", "status"]:
+            status_commands.append(list(args))
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return subprocess.CompletedProcess(args, 0, _passing_output(), "")
+
+    monkeypatch.setattr(review_loop_verify, "select_targeted_tests", lambda *_a: [])
+    lint_ok, tests_ok, error = _verify_targeted_tests(str(repo), 1, _run_cmd, ReviewTestRun(targeted=True))
+    assert lint_ok and tests_ok and error is None
+    assert len(status_commands) >= 2
+    assert all(cmd[-len(_RESOLVER_PATHSPEC) :] == _RESOLVER_PATHSPEC for cmd in status_commands)
+
+
+def test_unmeasurable_on_main_blocks_in_all_three_places(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _init_repo(tmp_path)
+
+    def _unmeasurable(_ids: Any) -> RerunResult:
+        return RerunResult(False, (), False, "", None, 0.0, str(repo))
+
+    monkeypatch.setattr(whole_tree_tests, "BaseSnapshot", lambda *_a, **_kw: _unmeasurable)
+    monkeypatch.setattr(
+        whole_tree_tests,
+        "measure_command",
+        lambda *_a, **_kw: TestMeasurement(0.0, 0, 1, 0, 1, None, _failing_output(), mode="targeted", seconds=0.2),
+    )
+
+    monkeypatch.setattr(executor_targeted_run, "run_targeted_selection", lambda *_a: NOT_MEASURED)
+    monkeypatch.setattr(executor_targeted_run, "select_targeted_tests", lambda *_a: [])
+    monkeypatch.setattr(executor_targeted_run, "_run_failure_loop", lambda *_a, **_kw: None)
+    fields = measure_targeted_executor_tests(str(repo), CLEAN_GIT_REPO, "success", inputs=TargetedSelectionInputs())
+    assert fields["test_exit_code"] == 1
+
+    def _run_cmd(args: list[str], cwd: str, env: Any = None, check: bool = False) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["git", "status"]:
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return subprocess.CompletedProcess(args, 1, _failing_output(), "")
+
+    monkeypatch.setattr(review_loop_verify, "select_targeted_tests", lambda *_a: [])
+    lint_ok, tests_ok, error = _verify_targeted_tests(str(repo), 1, _run_cmd, ReviewTestRun(targeted=True))
+    assert lint_ok and not tests_ok and error is not None
+
+    monkeypatch.setattr(consolidated_verification, "_failed_lint", lambda _w: None)
+    monkeypatch.setattr(streaming_landing, "_failed_lint", lambda _w: None)
+    monkeypatch.setattr(local_tests, "changed_paths_since_merge_base", lambda *_a: frozenset())
+    monkeypatch.setattr(local_tests, "select_targeted_tests", lambda *_a: [])
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_kw: NOT_MEASURED)
+    v_cons = _verify_targeted_tree(lambda _w: NOT_MEASURED, str(repo))
+    assert not v_cons.tests_passed
+    v_comb = _CombinedTreeVerifier("main", {})(str(repo), ())
+    assert not v_comb.tests_passed

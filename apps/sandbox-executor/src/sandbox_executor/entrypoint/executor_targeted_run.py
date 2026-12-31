@@ -30,6 +30,7 @@ from sandbox_executor.entrypoint.test_measurement import TestMeasurement, measur
 from sandbox_executor.entrypoint.test_run_entries import mode_and_seconds, printed_test_runs
 from sandbox_executor.entrypoint.whole_tree_tests import (
     STATUS_ABSENT,
+    WholeTreeRunOptions,
     WholeTreeTestResult,
     format_whole_tree_failure,
     run_whole_tree_tests,
@@ -102,15 +103,23 @@ def _measure_both(
 ) -> tuple[TestMeasurement, str, bool]:
     affected, affected_output = _measured_selection(repo_dir, selection)
     affected_empty = ran_no_tests(affected)
-    whole = run_whole_tree_tests(repo_dir, target_ref=target_ref, register_untracked=True)
+    whole = run_whole_tree_tests(
+        repo_dir,
+        target_ref=target_ref,
+        register_untracked=True,
+        options=WholeTreeRunOptions(log_fn=print),
+    )
     if whole.status == STATUS_ABSENT:
         return affected, affected_output, affected_empty
     if whole.blocks_push:
         measurement, output = _join_failed_measurements(affected, affected_output, whole)
         return measurement, output, affected_empty
     if affected_empty:
-        if for_rerun and whole.measurement is not None:
-            return whole.measurement, whole.output, True
+        if for_rerun:
+            if whole.measurement is not None and measurement_passed(whole.measurement):
+                return whole.measurement, whole.output, True
+            passing = TestMeasurement(1.0, 0, 0, 0, 0, None, "", mode=TEST_MODE_TARGETED, seconds=whole.seconds)
+            return passing, whole.output, True
         return replace(affected, seconds=(affected.seconds or 0.0) + whole.seconds), affected_output, True
     return affected, affected_output, False
 

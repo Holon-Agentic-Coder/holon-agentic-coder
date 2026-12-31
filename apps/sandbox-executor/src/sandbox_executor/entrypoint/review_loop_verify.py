@@ -196,6 +196,7 @@ def _run_pre_push_tests(
 @suite_run_kind(KIND_RESOLVER_PRE_PUSH)
 def _verify_whole_tree_tests(
     repo_dir: str,
+    iteration: int | None,
     run_cmd: RunCmd,
     tests: ReviewTestRun,
     *,
@@ -209,14 +210,29 @@ def _verify_whole_tree_tests(
         options=WholeTreeRunOptions(
             runner=ShortSummaryRunner(lambda argv, cwd, _timeout, env: run_cmd(argv, cwd=cwd, env=env, check=False)),
             git_cmd=run_cmd,
+            untracked_pathspec=_RESOLVER_PATHSPEC,
             log_fn=logger.info,
         ),
     )
     if whole.status == STATUS_ABSENT:
         return _targeted_not_measured(tests) if affected_empty else (True, True, None)
     if whole.blocks_push:
+        tests.run_error = None
         tests.record(TEST_MODE_TARGETED, whole.seconds)
-        return True, False, _bounded_error_context(format_whole_tree_failure(whole))
+        returncode = (
+            whole.measurement.exit_code
+            if whole.measurement is not None and whole.measurement.exit_code is not None
+            else 1
+        )
+        raw_output = whole.output or format_whole_tree_failure(whole)
+        proc = subprocess.CompletedProcess([], returncode, stdout=raw_output, stderr="")
+        return (
+            True,
+            False,
+            verification_error("test", proc, _bounded_error_context, workspace=repo_dir, iteration=iteration),
+        )
+    clear_full_output(repo_dir, "test")
+    clear_rejected_attempts(repo_dir)
     if affected_empty:
         return _targeted_not_measured(tests, whole.seconds)
     tests.record(TEST_MODE_TARGETED, whole.seconds)
@@ -229,7 +245,7 @@ def _verify_targeted_tests(
     targeted = (list(_changed_worktree_paths(repo_dir, run_cmd)), list(tests.named_paths))
     files = select_targeted_tests(repo_dir, *targeted)
     if not files:
-        return _verify_whole_tree_tests(repo_dir, run_cmd, tests, affected_empty=True)
+        return _verify_whole_tree_tests(repo_dir, iteration, run_cmd, tests, affected_empty=True)
     logger.info("Resolver pre-push: running %d targeted test file(s); every test is left to CI.", len(files))
     planned = _PrePushTests(
         targeted_impacted_command(files),
@@ -243,7 +259,7 @@ def _verify_targeted_tests(
     if not tests_ok:
         return lint_ok, tests_ok, error
     return _verify_whole_tree_tests(
-        repo_dir, run_cmd, tests, affected_empty=tests.run_error == NO_TARGETED_TESTS_REASON
+        repo_dir, iteration, run_cmd, tests, affected_empty=tests.run_error == NO_TARGETED_TESTS_REASON
     )
 
 

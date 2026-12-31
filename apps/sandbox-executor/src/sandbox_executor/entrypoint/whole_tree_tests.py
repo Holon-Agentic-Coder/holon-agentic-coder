@@ -182,6 +182,7 @@ class WholeTreeRunOptions:
     base_rerun: BaseRerun | None = None
     register_untracked: bool = False
     git_cmd: GitCmd | None = None
+    untracked_pathspec: Sequence[str] = ()
     timeout: float | None = None
     log_fn: LogFn | None = None
 
@@ -194,13 +195,13 @@ def _resolve_runner(runner: Runner | None) -> ShortSummaryRunner | _CapturingRun
     return ShortSummaryRunner()
 
 
-def _register_repo_untracked(repo_dir: str, git_cmd: GitCmd | None) -> str | None:
+def _register_repo_untracked(repo_dir: str, git_cmd: GitCmd | None, pathspec: Sequence[str] = ()) -> str | None:
     git_runner: GitCmd = git_cmd or (
         lambda args, *, cwd, check=False: subprocess.run(
             list(args), cwd=cwd, capture_output=True, text=True, check=check
         )
     )
-    return _register_untracked(repo_dir, git_runner, [])
+    return _register_untracked(repo_dir, git_runner, list(pathspec))
 
 
 def _cleared_pre_existing_result(
@@ -273,7 +274,7 @@ def run_whole_tree_tests(
         return WholeTreeTestResult(status=STATUS_ABSENT)
 
     if register_untracked or opts.register_untracked:
-        reg_error = _register_repo_untracked(repo_dir, opts.git_cmd)
+        reg_error = _register_repo_untracked(repo_dir, opts.git_cmd, opts.untracked_pathspec)
         if reg_error is not None:
             reason = f"could not register untracked files before whole-tree tests: {reg_error}"
             emit(f"Whole-tree tests: {reason}")

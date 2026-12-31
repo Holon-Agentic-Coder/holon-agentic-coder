@@ -6,7 +6,7 @@ import functools
 import logging
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from sandbox_executor.entrypoint.executor.impacted_tests import (
@@ -40,11 +40,17 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     select_targeted_tests,
     targeted_impacted_command,
 )
-from sandbox_executor.entrypoint.test_failure_classify import RerunResult, rerun_result
+from sandbox_executor.entrypoint.test_failure_classify import RerunResult, ShortSummaryRunner, rerun_result
 from sandbox_executor.entrypoint.test_failure_loop import measure_selection
 from sandbox_executor.entrypoint.test_measurement import checkout_identity, record_finished_run
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, frozen_env
+from sandbox_executor.entrypoint.whole_tree_tests import (
+    STATUS_ABSENT,
+    WholeTreeRunOptions,
+    format_whole_tree_failure,
+    run_whole_tree_tests,
+)
 from sandbox_executor.env_resolve import env_value, is_truthy
 from sandbox_executor.last_test_run import KIND_RESOLVER_PRE_PUSH, suite_run_kind
 from sandbox_executor.resolver_result import RAN_FULL_SUITE_KEY, RAN_TEST_FILES_KEY
@@ -187,13 +193,52 @@ def _run_pre_push_tests(
     return True, True, None
 
 
+def _whole_tree_runner(run_cmd: RunCmd) -> ShortSummaryRunner:
+    def _session(
+        argv: list[str], cwd: str, _timeout: float, env: Mapping[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        return run_cmd(argv, cwd=cwd, env=env, check=False)
+
+    return ShortSummaryRunner(_session)
+
+
+@suite_run_kind(KIND_RESOLVER_PRE_PUSH)
+def _verify_whole_tree_tests(
+    repo_dir: str,
+    run_cmd: RunCmd,
+    tests: ReviewTestRun,
+    *,
+    affected_empty: bool,
+) -> tuple[bool, bool, str | None]:
+    target_ref = env_value("HOLON_TARGET_BRANCH") or "main"
+    whole = run_whole_tree_tests(
+        repo_dir,
+        target_ref=target_ref,
+        register_untracked=True,
+        options=WholeTreeRunOptions(
+            runner=_whole_tree_runner(run_cmd),
+            git_cmd=run_cmd,
+            log_fn=logger.info,
+        ),
+    )
+    if whole.status == STATUS_ABSENT:
+        return _targeted_not_measured(tests) if affected_empty else (True, True, None)
+    if whole.blocks_push:
+        tests.record(TEST_MODE_TARGETED, whole.seconds)
+        return True, False, _bounded_error_context(format_whole_tree_failure(whole))
+    if affected_empty:
+        return _targeted_not_measured(tests, whole.seconds)
+    tests.record(TEST_MODE_TARGETED, whole.seconds)
+    return True, True, None
+
+
 def _verify_targeted_tests(
     repo_dir: str, iteration: int | None, run_cmd: RunCmd, tests: ReviewTestRun
 ) -> tuple[bool, bool, str | None]:
     targeted = (list(_changed_worktree_paths(repo_dir, run_cmd)), list(tests.named_paths))
     files = select_targeted_tests(repo_dir, *targeted)
     if not files:
-        return _targeted_not_measured(tests)
+        return _verify_whole_tree_tests(repo_dir, run_cmd, tests, affected_empty=True)
     logger.info("Resolver pre-push: running %d targeted test file(s); every test is left to CI.", len(files))
     planned = _PrePushTests(
         targeted_impacted_command(files),
@@ -203,7 +248,12 @@ def _verify_targeted_tests(
         {"run_selection": functools.partial(measure_selection, repo_dir, targeted=targeted)},
         empty_run_passes=True,
     )
-    return _run_pre_push_tests(repo_dir, iteration, run_cmd, planned, tests)
+    lint_ok, tests_ok, error = _run_pre_push_tests(repo_dir, iteration, run_cmd, planned, tests)
+    if not tests_ok:
+        return lint_ok, tests_ok, error
+    return _verify_whole_tree_tests(
+        repo_dir, run_cmd, tests, affected_empty=tests.run_error == NO_TARGETED_TESTS_REASON
+    )
 
 
 def _verify_tests(

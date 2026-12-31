@@ -45,9 +45,7 @@ class _WalkInputs:
     recorded_resolutions: dict[str, set[str]]
 
 
-def _resolve_part_merge_lineage(
-    context: FlowContext, plan_branch: str, ops: _TargetOps
-) -> _PartMergeLineage | None:
+def _resolve_part_merge_lineage(context: FlowContext, plan_branch: str, ops: _TargetOps) -> _PartMergeLineage | None:
     repo_dir = context.target_worktree
     has_mark = False
     recorded_merges: set[str] = set()
@@ -89,8 +87,12 @@ def _common_target_commits(repo_dir: str, head_ref: str, target_tip: str, target
 def _differing_paths(
     repo_dir: str, head_ref: str, target_tip: str, merge_bases: list[str], ops: _TargetOps
 ) -> list[str]:
-    runner = lambda args: _run_unforged_git(repo_dir, args).stdout
-    differing = sorted({path for base in merge_bases for path in net_changed_paths(repo_dir, base, head_ref, git_runner=runner)})
+    def runner(args: list[str]) -> str:
+        return _run_unforged_git(repo_dir, args).stdout
+
+    differing = sorted(
+        {path for base in merge_bases for path in net_changed_paths(repo_dir, base, head_ref, git_runner=runner)}
+    )
     if not differing:
         return []
     held = ops.held_by_target(repo_dir, merge_bases, target_tip, differing, head_ref)
@@ -113,7 +115,7 @@ def _reachable_walk_parents(
         visited.add(commit)
         parents = all_parents[commit]
         if commit in recorded_part_merges:
-            # why: a recorded part merge is followed to its first parent only so changes from the merged part are admitted
+            # why: follow a recorded part merge to its first parent only so merged part changes are admitted
             if parents and parents[0] in own_set:
                 stack.append(parents[0])
             continue
@@ -182,7 +184,6 @@ def _without_recorded_part_merges(
         kept = _unadmitted_paths(scratch, inputs)
     if admitted := [path for path in differing if path not in kept]:
         context.log(
-            "Stage 5: not a change of this pull request, brought in by recorded host merges: "
-            f"{', '.join(admitted)}"
+            f"Stage 5: not a change of this pull request, brought in by recorded host merges: {', '.join(admitted)}"
         )
     return kept

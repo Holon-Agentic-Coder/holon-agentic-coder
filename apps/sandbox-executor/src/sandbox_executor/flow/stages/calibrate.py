@@ -42,7 +42,7 @@ from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.flow.review_restart import _settle_deferred_head, stage5_merged_head_gate
 from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
 from sandbox_executor.flow.stage5_ci_budget import _EXCLUDED_TOTAL_KEY, _outside_stage_budget
-from sandbox_executor.flow.stages import calibrate_limit_wait
+from sandbox_executor.flow.stages import calibrate_limit_wait, stage5_waiting_ledger
 from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.flow.stages.calibrate_fastpath import _fastpath_stage_payload, _log_calibration_complete
 from sandbox_executor.flow.stages.calibrate_step_down import _step_down_calibration_model, _step_down_payload
@@ -108,15 +108,16 @@ def stage5_steps() -> Stage5Steps:
 
 
 def run_calibrate_stage(context: FlowContext) -> StageResult:
+    result: StageResult | None = None
     try:
-        if (refused := _stage5_conflict_gate(context)) is not None:
-            return refused
+        if (result := _stage5_conflict_gate(context)) is not None:
+            return result
         gated = stage5_merged_head_gate(context, defer_ci_wait=True, starts_stage_run=True)
         judge = partial(_judge_red_timing_gate, context, gated)
         stopped, merged_head_ci = _outside_stage_budget(context, "merged head", judge, starts_total=True)
-        return stopped or _calibrate_execution_branch(context, merged_head_ci)
+        return (result := stopped or _calibrate_execution_branch(context, merged_head_ci))
     finally:
-        if getattr(context, _MERGED_FOLLOW_UP_ATTR, None) is None:
+        if stage5_waiting_ledger._waiting_ledger_goes_out(context, result):
             _push_deferred_ledger_commits(context)
         restore_starting_branch(context, commit_ledger_rows=False)
 
@@ -253,8 +254,7 @@ def _finish_calibration(
     start_sha: str | None,
     merged_head_ci: dict[str, Any] | None,
 ) -> StageResult:
-    report_dict = outcome.report_dict
-    pushed, stale_warning = False, None
+    report_dict, pushed, stale_warning = outcome.report_dict, False, None
     # why: run_stage5 raises on every calibration failure, so reaching here means the report was generated.
     publish_attempted = not context.dry_run and bool(context.calibrated_branch)
     if publish_attempted:

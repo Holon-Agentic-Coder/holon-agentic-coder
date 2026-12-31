@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.calibrate_sync import _MERGED_FOLLOW_UP_ATTR
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import merged_head_routing, timing_gate_block
 from sandbox_executor.flow.review.approval_gates import GREEN, DiffGate, pipeline_gate_of, record_diff_gate
@@ -16,7 +17,9 @@ from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review.merged_head_resume import pending_scoped_restart
 from sandbox_executor.flow.review.merged_head_routing import _judge_red_timing_gate, route_merged_head_failure
+from sandbox_executor.flow.review.timing_gate_block import _TIMING_STOP_KEY
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
+from sandbox_executor.flow.stages.stage5_waiting_ledger import _waiting_ledger_goes_out
 from sandbox_executor.ledger import read_merged_rows
 
 from tests.flow.review.test_timing_gate_block import (
@@ -445,6 +448,49 @@ def test_an_untouched_timing_gate_still_red_refuses_calibration_and_keeps_the_co
     assert merged.ctx.stage_results["review"].payload["consensus"]["approved"] is True
     routing = _rows(tmp_path, "ci-failure-routing")[-1]["ci_failure_routing"]
     assert routing["reason"] == record["reason"] and baseline_block_of(merged.ctx, merged.head) is None
+
+
+STAYS_LOCAL = "ledger commits not pushed yet stay local until the next push"
+
+
+def test_only_a_stop_on_an_untouched_timing_gate_keeps_the_waiting_ledger_commits_local(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    merged = _MergedHead(tmp_path / "untouched", monkeypatch)
+    stopped, record = merged.judge(JOB)
+    assert record[_TIMING_STOP_KEY] is True
+    assert _waiting_ledger_goes_out(merged.ctx, stopped) is False
+    assert STAYS_LOCAL in merged.ctx.logs[-1]
+
+    of_target, ctx = _baseline(), _ctx(tmp_path / "target")
+    stopped, record = _route_under_baseline(ctx, Fakes([_check("failure")], steps=TEST_STEP), of_target)
+    assert record["blocked_on"] == "main-baseline-failing" and _TIMING_STOP_KEY not in record
+    assert _waiting_ledger_goes_out(ctx, stopped) is True
+
+    touched = _MergedHead(tmp_path / "touched", monkeypatch, TOUCHING_PATHS["conftest"])
+    stopped, _ = touched.judge(JOB)
+    assert stopped.payload["review_restart"] is True
+    assert _waiting_ledger_goes_out(touched.ctx, stopped) is True
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        None,
+        StageResult(FlowStage.CALIBRATE, StageStatus.FAILED, error="the target branch conflicts"),
+        StageResult(FlowStage.CALIBRATE, StageStatus.SUCCESS, payload={"merged_head_ci": {"state": "passed"}}),
+        StageResult(FlowStage.CALIBRATE, StageStatus.SUCCESS, payload={"merged_head_ci": None}),
+        StageResult(FlowStage.CALIBRATE, StageStatus.FAILED, payload={"merged_head_ci": "damaged"}),
+    ],
+    ids=["raised", "conflict", "success", "no-record", "record-of-another-shape"],
+)
+def test_every_other_end_of_stage5_lets_the_waiting_ledger_commits_out(
+    tmp_path: Path, result: StageResult | None
+) -> None:
+    ctx = _ctx(tmp_path)
+    assert _waiting_ledger_goes_out(ctx, result) is True and ctx.logs == []
+    setattr(ctx, _MERGED_FOLLOW_UP_ATTR, {"pr_number": 7})
+    assert _waiting_ledger_goes_out(ctx, result) is False and ctx.logs == []
 
 
 def test_a_touched_timing_gate_still_red_restarts_the_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

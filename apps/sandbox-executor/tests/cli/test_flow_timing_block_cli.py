@@ -213,6 +213,21 @@ class SlowJobFlow:
     def published_head(self) -> str:
         return _git(self.flow.repo.origin, "rev-parse", self.branch)
 
+    def commits_waiting_for_a_push(self) -> list[str]:
+        waiting = _git(self.flow.host, "rev-list", f"{self.published_head}..{self.branch}")
+        return waiting.splitlines()
+
+    def is_published(self, commit: str) -> bool:
+        return commit in _git(self.flow.repo.origin, "rev-list", self.branch).splitlines()
+
+    def resume_stage_5_while_still_red(self, seconds: int) -> None:
+        self.ci.run_again(seconds)
+        head = self.published_head
+        assert self.calibrate() == 1
+        assert f"and {seconds} s, limit 1200 s)" in self.errors["calibrate"]
+        assert self.published_head == head
+        assert self.ci.reruns() == [] and self.agents.handed == []
+
     def calibration_commits(self) -> list[str]:
         subjects = _git(self.flow.repo.origin, "log", "--format=%s", self.branch).splitlines()
         return [subject for subject in subjects if subject.startswith("chore(calibration)")]
@@ -336,19 +351,37 @@ def test_stage_5_refuses_an_untouched_timing_gate_with_nothing_calibrated_or_pus
     assert len(slow.ci.reruns()) == 1
 
 
-def test_a_resumed_stage_5_that_is_still_red_stops_again_with_the_new_time_and_pushes_nothing(
-    slow: SlowJobFlow,
-) -> None:
+def test_a_resumed_stage_5_that_is_still_red_pushes_nothing_until_a_green_run_lets_it_go_on(slow: SlowJobFlow) -> None:
     slow.approved_then_behind_the_target()
     assert slow.calibrate() == 1
-    slow.ci.run_again(1295)
 
-    assert slow.calibrate() == 1
-
+    slow.resume_stage_5_while_still_red(1295)
     assert f"{ONLY_THE_GATE}: {JOB} (last two runs 1328 s and 1295 s, limit 1200 s)" in slow.errors["calibrate"]
-    assert NOTHING_PUSHED in slow.errors["calibrate"]
-    assert slow.calibration_commits() == []
-    assert slow.agents.handed == [] and slow.ci.reruns() == []
+    assert NOTHING_PUSHED in slow.errors["calibrate"] and slow.calibration_commits() == []
+    waiting = slow.commits_waiting_for_a_push()
+    assert waiting != []
+
+    slow.resume_stage_5_while_still_red(1290)
+    assert set(waiting) < set(slow.commits_waiting_for_a_push())
+    waiting = slow.commits_waiting_for_a_push()
+
+    slow.ci.run_again(None)
+    assert slow.calibrate() == 0
+    assert all(map(slow.is_published, waiting)) and slow.calibration_commits() != []
+    assert slow.commits_waiting_for_a_push() == []
+
+
+def test_a_resumed_stage_5_that_is_still_red_after_the_calibration_push_pushes_nothing_more(slow: SlowJobFlow) -> None:
+    slow.approved_then_behind_the_target()
+    slow.ci.first_head_is_pending = True
+    assert slow.calibrate() == 1
+    assert ALREADY_PUSHED in slow.errors["calibrate"]
+    calibrated = slow.calibration_commits()
+
+    slow.resume_stage_5_while_still_red(1295)
+
+    assert slow.calibration_commits() == calibrated != []
+    assert slow.commits_waiting_for_a_push() != []
 
 
 def test_stage_5_stops_after_the_push_when_the_checks_of_the_merged_head_were_still_running(slow: SlowJobFlow) -> None:

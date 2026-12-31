@@ -61,6 +61,7 @@ from sandbox_executor.flow.review.merged_head_gate import (
 )
 from sandbox_executor.flow.review.off_slice_flake import _off_slice_class
 from sandbox_executor.flow.review.timing_gate_block import (
+    _TIMING_STOP_KEY,
     _judge_timing_gates,
     _lookup_twice,
     _record_timing_stop,
@@ -192,7 +193,8 @@ def _block_or_timing(
     _record_timing_stop(context, head, runs, timing.stop_reason)
     # why: the refused calibration keeps the reason, and a green resume would not retire a block left here
     retire_baseline_block(context)
-    return {**failed, "blocked_on": timing.stop_reason, "reason": timing.stop_reason}, timing
+    stop = {"blocked_on": timing.stop_reason, "reason": timing.stop_reason, _TIMING_STOP_KEY: True}
+    return {**failed, **stop}, timing
 
 
 def route_merged_head_failure(

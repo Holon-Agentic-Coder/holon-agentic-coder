@@ -29,6 +29,7 @@ from sandbox_executor.flow.review.timing_gate_touch import (
 from sandbox_executor.knowledge import CredentialRedactor
 
 _MAX_JOBS_NAMED = 3
+_TIMING_STOP_KEY = "stopped_on_timing_gate"
 _UNKNOWN_CHECKPOINT = "<the flow checkpoint>"
 
 

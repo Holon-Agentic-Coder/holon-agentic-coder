@@ -170,6 +170,56 @@ def test_the_mask_of_the_only_selection_of_a_run_invents_no_refusal(argument: st
     assert scoped_refusal(codex_event(command=command)) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        'bash -lc "DB_PASSWORD=\\"x {value}\\" ls; uv run pytest tests/test_ghp_{other}.py"',
+        'bash -lc "DB_PASSWORD=\\"x,{value}\\" ls; uv run pytest tests/test_ghp_{other}.py"',
+        'bash -lc "API_KEY=\\"x {value}\\" uv run pytest Authorization: Bearer -k{other}"',
+    ],
+)
+def test_a_value_that_the_first_mask_misses_stays_masked_beside_the_only_selection(command: str) -> None:
+    value, other = random_text("value the first mask misses"), random_text("credential as the only selection")
+    text = command.format(value=value, other=other)
+    recorded = _recorded(text)
+    assert value not in recorded and other not in recorded
+    assert scoped_refusal(codex_event(command=text)) is None
+
+
+SCRIPT_VALUES = ["{value}", "x {value}", "x -k{value}", "x tests/test_{value}.py"]
+SCRIPT_REFUSALS = [
+    (f"; {FULL_SUITE}", SUITE_REFUSAL),
+    (f" && {FULL_SUITE}", SUITE_REFUSAL),
+    ("\nmake test", SUITE_REFUSAL),
+    (f" && env -i {FULL_SUITE}", GUARD_REFUSAL),
+    (f"; unset {GUARD_VARIABLE}; {TARGETED}", GUARD_REFUSAL),
+    (f"; {TARGETED}", None),
+    (f" && {TARGETED}", None),
+]
+
+
+@pytest.mark.parametrize("start", ["API_KEY=", "export API_KEY="])
+@pytest.mark.parametrize("held", SCRIPT_VALUES)
+@pytest.mark.parametrize(("rest", "refusal"), SCRIPT_REFUSALS)
+def test_a_quoted_value_in_a_script_text_hides_no_command_after_it(
+    rest: str, refusal: str | None, held: str, start: str
+) -> None:
+    value = random_text("quoted value in a script text")
+    command = shlex.join(["bash", "-lc", f"{start}'{held.format(value=value)}'{rest}"])
+    recorded, reason = _recorded(command), scoped_refusal(codex_event(command=command))
+    assert value not in recorded and recorded.endswith(f"{rest}'")
+    assert reason is None if refusal is None else str(reason).startswith(f"{refusal}: ")
+
+
+@pytest.mark.parametrize("held", ["-k{value}", "tests/test_{value}.py"])
+def test_a_credential_behind_the_quotes_of_a_script_text_is_masked(held: str) -> None:
+    value = random_text("credential behind the quotes of a script")
+    script = f"curl -H Authorization: Bearer '{held.format(value=value)}'; {TARGETED}"
+    command = shlex.join(["bash", "-lc", script])
+    assert value not in _recorded(command) and TARGETED in _recorded(command)
+    assert scoped_refusal(codex_event(command=command)) is None
+
+
 @pytest.mark.parametrize("flag", ["--token", "--auth-token"])
 @pytest.mark.parametrize("value", ["-Alpha", "--Alpha", "-Alpha=Beta"])
 def test_a_list_value_that_starts_with_a_dash_is_masked_whole(flag: str, value: str) -> None:

@@ -26,6 +26,8 @@ FULL_SUITE_WORD, REMOVED_GUARD_WORD, NEITHER_WORD = "full_suite", "removed_guard
 _CHECK_WORDS = {FULL_SUITE: FULL_SUITE_WORD, REMOVED_GUARD: REMOVED_GUARD_WORD, None: NEITHER_WORD}
 # why: longer than the longest URL token the shared sweep reads and far below the length at which it shortens a text.
 _PROBE_LENGTH = 4096
+_WORD = re.compile(r"\w+")
+_TEST_RUNNER = re.compile(r"(?<![\w.-])py\.?test(?![\w.-])")
 _LINE_CONTINUATION = re.compile(r"\\\r?\n")
 _COMMAND_FLAG = re.compile(r"(?<![\w-])--?[\w-]+")
 # why: a quote before a space or an operator ends the enclosing `sh -c "..."`; it does not open more of the value.
@@ -52,7 +54,17 @@ def recorded_command(command: str | Sequence[str]) -> str:
         return masked
     recorded = _masked_twice(command, masked)
     # why: a credential can be the only word that narrows a run, so its mask alone could make a refused text of it.
-    return masked if _is_refused(recorded) and not _is_refused(command) else recorded
+    # why: the first mask stands in only when it shows no part of a value; else the test runner is masked too.
+    if _is_refused(recorded) and not _is_refused(command):
+        return _TEST_RUNNER.sub(REDACTION_MARKER, recorded) if _shows_masked(command, recorded, masked) else masked
+    return recorded
+
+
+# why: the first mask can cover only a part of a value (`Alpha,Beta`), so the words of a value are looked up one by one.
+def _shows_masked(command: str, recorded: str, masked: str) -> bool:
+    text, shown = _LINE_CONTINUATION.sub("", command), set(_WORD.findall(masked))
+    spans = _agy_args.covered_spans(text, recorded)
+    return any(word in shown for start, end in spans for word in _WORD.findall(text, start, end))
 
 
 def _is_refused(command: str) -> bool:

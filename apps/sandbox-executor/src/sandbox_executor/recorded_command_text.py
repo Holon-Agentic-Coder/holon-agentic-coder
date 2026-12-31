@@ -52,12 +52,12 @@ def recorded_command(command: str | Sequence[str]) -> str:
         return shlex.join(_masked_words(command))
     masked = _masked_text(command)
     # why: a refusal of the first mask stands, because the second one could turn it into a harmless text.
-    if len(command) > MAX_TWICE_MASKED_LENGTH or _is_refused(masked):
+    if len(command) > MAX_TWICE_MASKED_LENGTH or _refusal(masked):
         return masked
     recorded = _masked_twice(command, masked, _readings_of(len(command)))
     # why: a credential can be the only word that narrows a run, so its mask alone could make a refused text of it.
     # why: the first mask stands in only when it shows no part of a value; else the test runner is masked too.
-    if _is_refused(recorded) and not _is_refused(command):
+    if _refusal(recorded) and not _refusal(command):
         return _TEST_RUNNER.sub(REDACTION_MARKER, recorded) if _shows_masked(command, recorded, masked) else masked
     return recorded
 
@@ -73,8 +73,9 @@ def _shows_masked(command: str, recorded: str, masked: str) -> bool:
     return any(word in shown for start, end in spans for word in _WORD.findall(text, start, end))
 
 
-def _is_refused(command: str) -> bool:
-    return judge_scoped_turn(judged_texts(command), ()).reason is not None
+def _refusal(command: str, as_one: bool = False) -> str | None:
+    texts = [command] if as_one else judged_texts(command)
+    return judge_scoped_turn(texts, ()).reason
 
 
 # why: a masked word of a list can hide or invent a full-suite run, so the verdict on the real words is kept as one
@@ -113,20 +114,21 @@ def _text_masked_like(text: str, masked: str, readings: int) -> str:
     held = _agy_args.pieces(text, [*whole, *_agy_args.late_values(text), *shapes])
     values = sorted({*named, *held} - {*programs})
     covered = _agy_args.pieces(text, [*joined, *_agy_args.covered_spans(text, masked)])
-    spans = _maskable_spans(text, values, sorted(covered - {*values, *programs}), readings)
-    return masked if spans is None else _agy_args.with_masks(text, spans)
+    return _agy_args.with_masks(text, _maskable_spans(text, values, sorted(covered - {*values, *programs}), readings))
 
 
 # why: every part that changes the reading is halved and read again, which takes minutes for a long text full of them,
-# why: so the search ends without a result after the given number of readings.
-def _maskable_spans(text: str, values: list[Span], covered: list[Span], readings: int) -> list[Span] | None:
-    reading = _agy_args.scoped_reading(_agy_args.with_masks(text, values))
+# why: so after the given number of readings only a refusal keeps a part readable and all other parts are masked.
+def _maskable_spans(text: str, values: list[Span], covered: list[Span], readings: int) -> list[Span]:
+    shown = _agy_args.with_masks(text, values)
+    reading, refusal = _agy_args.scoped_reading(shown), _refusal(shown)
+    as_one = refusal == reading[0]
     spans, parts = [*values], [covered] if covered else []
-    for _ in range(readings):
-        if not parts:
-            break
-        part = parts.pop()
-        if _agy_args.scoped_reading(_agy_args.with_masks(text, [*spans, *part])) == reading:
+    while parts:
+        part, readings = parts.pop(), readings - 1
+        masked = _agy_args.with_masks(text, [*spans, *part])
+        reads_alike = _agy_args.scoped_reading(masked) == reading if readings >= 0 else refusal is None
+        if reads_alike or (readings < 0 and _refusal(masked, as_one) == refusal):
             spans.extend(part)
         elif len(part) > 1:
             middle = len(part) // 2
@@ -134,7 +136,7 @@ def _maskable_spans(text: str, values: list[Span], covered: list[Span], readings
         # why: an assignment before the program (`API_KEY=x uv run ...`) or a test id can still have its end masked.
         elif (name := _agy_args.NAMED_PART.search(text, *part[0])) and name.end() < part[0][1]:
             parts.append([(name.end(), part[0][1])])
-    return None if parts else spans
+    return spans
 
 
 # why: the scoped check cannot read a quoted `)` in a substitution, so a text it finds no command in, not even the
@@ -283,12 +285,14 @@ def _opens_masked_value(head: str, quote: str, value: str, certain: bool) -> boo
     joined = match[0] if (match := _JOINED_START.search(text)) else ""
     if not certain and (_AFTER_CLOSING_QUOTE.match(value) or {"'", '"'} & set(joined)):
         return False
+    gap = "\n" if "\n" in _LINE_CONTINUATION.sub("", value) else " "
+    probe = f"{quote}X{gap}X{quote}"
+    if REDACTION_MARKER not in (masked := _masked_text(f"{text}{probe}")):
+        return False
     # why: a quote joined to a masked start (`API_KEY=a'b c'`) holds more of that value.
     if joined and _masked_text(text).endswith(REDACTION_MARKER):
         return True
-    gap = "\n" if "\n" in _LINE_CONTINUATION.sub("", value) else " "
-    probe = f"{quote}X{gap}X{quote}"
-    return not _masked_text(f"{text}{probe}").endswith(f"X{quote}" if joined and not certain else probe)
+    return not masked.endswith(f"X{quote}" if joined and not certain else probe)
 
 
 # why: a key can end one word and its value fill the next (`password:` then the value); the plain word also finds such a
@@ -297,9 +301,8 @@ def _opens_masked_value(head: str, quote: str, value: str, certain: bool) -> boo
 def _holds_value_of(before: str, word: str) -> bool:
     tail = before[-_PROBE_LENGTH:]
     probes = (word[:_PROBE_LENGTH], "x")
-    return bool(before) and any(
-        not redact_text(f"{tail} {probe}").endswith(f" {redact_text(probe)}") for probe in probes
-    )
+    swept = ((probe, f"{tail} {probe}", redact_text(f"{tail} {probe}")) for probe in probes if before)
+    return any(text != whole and not text.endswith(f" {redact_text(probe)}") for probe, whole, text in swept)
 
 
 # why: the scoped check drops here-document lines before it reads quotes, so it can lose the script of a recorded list;
@@ -307,6 +310,8 @@ def _holds_value_of(before: str, word: str) -> bool:
 # why: a script with an open quote cannot be read on its own, so a refusal that only the whole text gives stands.
 def judged_texts(command: str) -> list[str]:
     texts = _texts_with_script(command)
+    if texts == [command]:
+        return texts
     whole, split = (judge_scoped_turn(judged, ()).reason for judged in ([command], texts))
     return texts if whole in (None, split) or split == REMOVED_GUARD else [command]
 

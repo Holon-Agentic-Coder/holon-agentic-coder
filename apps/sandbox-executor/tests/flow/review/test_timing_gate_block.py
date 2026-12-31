@@ -109,7 +109,10 @@ TARGET_FILES = {
     INDIRECT_HELPER: "def now(): ...\n",
     CONFTEST: "from tests.fixtures_for_all import repo\n",
     CONFTEST_HELPER: "def repo(): ...\n",
+    "pkg/tests/__init__.py": "from tests.package_setup import prepare\n",
+    "pkg/tests/package_setup.py": "def prepare(): ...\n",
     NEIGHBOURING_CONFTEST: "A = 1\n",
+    "pkg/tests/cli/__init__.py": "A = 1\n",
     CONFTEST_OF_GROWN_TEST: "A = 1\n",
     ".github/actions/ci-timing-gate/action.yml": "name: Gate\n",
     "scripts/check_ci_runtime_budget.py": "LIMIT = 1\n",
@@ -126,6 +129,9 @@ TOUCHING_PATHS = {
     "grown-test": GROWN_TEST,
     "conftest": CONFTEST,
     "indirect-helper": INDIRECT_HELPER,
+    "conftest-helper": CONFTEST_HELPER,
+    "package": "pkg/tests/__init__.py",
+    "package-helper": "pkg/tests/package_setup.py",
     "gate-action": ".github/actions/ci-timing-gate/action.yml",
     "budget-script": "scripts/check_ci_runtime_budget.py",
 }
@@ -334,7 +340,7 @@ def test_each_listed_kind_of_change_touches_the_job(tmp_path: Path, path: str) -
 
 def test_any_other_change_leaves_the_job_untouched_and_both_runs_are_read(tmp_path: Path) -> None:
     others = ("pkg/tests/test_other.py", "pkg/tests/unit/test_slow_too.py", NEIGHBOURING_CONFTEST)
-    context, head = branch_changing(tmp_path, OWN, *others)
+    context, head = branch_changing(tmp_path, OWN, "pkg/tests/cli/__init__.py", *others)
     github = TimedRunOnGitHub(path=f"{WORKFLOW_PATH}@refs/pull/5/merge")
     [job] = _timed_jobs(context, head, [TIMING_RUN], _GateReaders(github))
     classes = frozenset({"tests.unit.test_slow.TestSlow"})
@@ -355,10 +361,6 @@ def test_helpers_that_import_each_other_end_the_walk(tmp_path: Path, monkeypatch
     monkeypatch.setitem(TARGET_FILES, INDIRECT_HELPER, "from tests.helpers import start\n")
     assert _is_untouched(*branch_changing(tmp_path / "other", OWN))
     assert not _is_untouched(*branch_changing(tmp_path / "helper", INDIRECT_HELPER))
-
-
-def test_a_helper_that_only_an_applying_conftest_imports_touches_the_job(tmp_path: Path) -> None:
-    assert not _is_untouched(*branch_changing(tmp_path, CONFTEST_HELPER))
 
 
 def test_a_deleted_indirect_helper_touches_the_job(tmp_path: Path) -> None:

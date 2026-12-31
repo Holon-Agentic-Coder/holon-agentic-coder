@@ -687,6 +687,7 @@ these:
 - a file with a test that the output of the gate, in one of the two runs, names as grown or as new;
 - a module in a `tests` folder that such a test file imports;
 - a module in a `tests` folder that is imported indirectly, through other modules in `tests` folders;
+- the `__init__.py` of a package in a `tests` folder that holds such a test file or module, and what it imports there;
 - a `conftest.py` that applies to such a test file: one in the folder of the file or in a folder above it.
 
 Some jobs run `pytest` without naming a test file, for example the unit shards. For such a job every tracked

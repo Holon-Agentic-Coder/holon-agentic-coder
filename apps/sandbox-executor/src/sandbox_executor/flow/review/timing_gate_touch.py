@@ -224,9 +224,8 @@ def _conftests(paths: Iterable[str]) -> set[str]:
     return {path for path in paths if PurePosixPath(path).name == "conftest.py"}
 
 
-def _applying_conftests(test_files: Iterable[str], paths: Iterable[str]) -> set[str]:
-    folders = {folder for test_file in test_files for folder in PurePosixPath(test_file).parents}
-    return {path for path in _conftests(paths) if PurePosixPath(path).parent in folders}
+def _beside_or_above(files: Iterable[str], name: str) -> set[str]:
+    return {str(folder / name) for file in files for folder in PurePosixPath(file).parents}
 
 
 def _holds_test_class(path: str, test_class: str) -> bool:
@@ -301,7 +300,8 @@ class _TouchCheck:
             loaded.add(path)
             imported = self._imported_test_modules(path, index)
             all_read = all_read and imported is not None
-            waiting |= (imported or set()) - loaded
+            packages = set(filter(_in_tests_folder, _beside_or_above([path], "__init__.py") & self.branch.tracked))
+            waiting |= (packages | (imported or set())) - loaded
         # why: a changed file touches the job whatever an unread file imports, so the order of the walk does not count
         return loaded if all_read or loaded & self.branch.changed else None
 
@@ -311,7 +311,7 @@ class _TouchCheck:
         if block is None:
             return None
         if named := _named_test_files(block, tracked):
-            loaded = self._loaded_test_modules({*named, *_applying_conftests(named, tracked)})
+            loaded = self._loaded_test_modules({*named, *(_beside_or_above(named, "conftest.py") & tracked)})
             return None if loaded is None else {workflow_path, *loaded}
         # why: a shard runs a generated list of test files, so the workflow does not say which conftest.py applies
         return {workflow_path, *(_conftests(tracked) if _RUNS_PYTEST.search(block) else ())}
@@ -323,7 +323,7 @@ class _TouchCheck:
         named = {test_class for output in outputs for test_class in output.test_classes}
         known = self.branch.tracked | changed
         holding = {path for path in known if any(_holds_test_class(path, test_class) for test_class in named)}
-        return bool(changed & (holding | _applying_conftests(holding, changed)))
+        return bool(changed & (holding | _beside_or_above(holding, "conftest.py")))
 
     def _timed_job(self, run: FailedRun, origin: tuple[str, int], job: Mapping[str, Any]) -> _TimedJob:
         (workflow_path, attempt), run_id, job_name = origin, str(run.run_id), str(job.get("name") or "")

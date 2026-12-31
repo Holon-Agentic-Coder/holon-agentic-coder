@@ -34,6 +34,7 @@ _TRANSIENT_NETWORK_MARKERS = (
     "connection timed out",
     "operation timed out",
     "network is unreachable",
+    "the requested url returned error: 5",
 )
 
 _OBJECT_ID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")

@@ -11,7 +11,10 @@ from typing import Any, NamedTuple
 import pytest
 from sandbox_executor.cli import main
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
+from sandbox_executor.flow.context import StageResult
 from sandbox_executor.flow.run_lock import release_flow_run_lock
+from sandbox_executor.flow.stages import decomposition
+from sandbox_executor.flow.stages.children import run_children
 from sandbox_executor.flow.stages.flow_start_record import _checkpoint_key, _record_dir_path, _record_file
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_SENTENCE
@@ -420,9 +423,13 @@ def test_a_first_start_that_cannot_write_its_record_stops_before_any_branch_and_
 
 def test_a_part_whose_record_cannot_be_written_stops_its_parent_naming_the_record_file(flow: CommandFlow) -> None:
     flow.split_at_the_first_part()
-    home_inside_the_worktree = str(flow.home_inside_the_worktree)
-    # why: the parent writes its own record before its first role runs, so only the part meets the cause
-    flow.agents.during_dispatch = lambda role, role_args: flow.monkeypatch.setenv("HOME", home_inside_the_worktree)
+
+    def run_children_with_the_home_inside_the_worktree(*args: Any, **options: Any) -> StageResult:
+        flow.monkeypatch.setenv("HOME", str(flow.home_inside_the_worktree))
+        return run_children(*args, **options)
+
+    # why: the parent writes its own records before its first part starts, so only the part meets the cause
+    flow.monkeypatch.setattr(decomposition, "run_children", run_children_with_the_home_inside_the_worktree)
 
     stopped = flow.run(flow.write_intent(entropy_budget=5.0))
 

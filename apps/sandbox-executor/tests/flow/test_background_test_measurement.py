@@ -129,6 +129,13 @@ def _started(context: FlowContext, suite: BackgroundSuite) -> BackgroundTestMeas
     return measurement
 
 
+# why: a result read while the thread still runs is missing, and a busy host can start that thread late.
+def _wait_for_the_end(measurement: BackgroundTestMeasurement) -> None:
+    assert measurement._thread is not None
+    measurement._thread.join(30)
+    assert not measurement._thread.is_alive()
+
+
 def _in_stage(context: FlowContext, review: Any, suite: Any) -> Any:
     try:
         ensure_stage_measurement(context, context.target_worktree, suite)
@@ -153,6 +160,7 @@ class _HangingProcess:
     pid = 4242
 
     def __init__(self) -> None:
+        self.spawned = threading.Event()
         self.killed = threading.Event()
         self.returncode: int | None = None
 
@@ -172,6 +180,7 @@ def _hanging_suite(process: _HangingProcess, kills: list[tuple[int, int]], wait_
 
     def session(argv: list[str], *_args: Any, on_spawn: Any) -> subprocess.CompletedProcess[str]:
         on_spawn(process)
+        process.spawned.set()
         process.communicate()
         return subprocess.CompletedProcess(argv, process.returncode or 0, "", "")
 
@@ -284,7 +293,7 @@ def test_background_suite_runs_child_in_temporary_checkout(repo):
 def test_a_passing_run_approves_over_green_ci_and_records_a_later_summary_row(repo):
     context = _context(repo)
     clock = iter([0.0, 100.0, 130.0]).__next__
-    _started(context, SUITE(_measured(PASSED), clock=clock))
+    _wait_for_the_end(_started(context, SUITE(_measured(PASSED), clock=clock)))
 
     rate, failed = _gate_evidence(context, dict(GREEN_CI))
 
@@ -329,6 +338,7 @@ def test_a_timed_out_run_withholds_approval_over_green_ci_and_leaves_nothing_beh
     context = _context(repo)
     process, kills = _HangingProcess(), []
     _started(context, _hanging_suite(process, kills, wait_seconds=0.0))
+    assert process.spawned.wait(30)
     probe = dict(GREEN_CI)
 
     rate, failed = _gate_evidence(context, probe)
@@ -429,6 +439,7 @@ def test_stage_4_leaves_no_suite_process_and_no_checkout_on_any_path(repo, endin
 
     def review() -> str:
         assert stage_measurement(context) is not None
+        assert process.spawned.wait(30)
         if ending == "error":
             raise RuntimeError("review crashed")
         return ending
@@ -645,7 +656,9 @@ def test_a_failing_background_run_names_its_tests_at_the_halt_unless_the_reruns_
 @pytest.mark.usefixtures("no_earlier_runs")
 def test_a_background_run_that_did_not_finish_names_no_test_at_the_halt(repo):
     context = _context(repo)
-    measurement = _started(context, _hanging_suite(_HangingProcess(), [], wait_seconds=0.0))
+    process = _HangingProcess()
+    measurement = _started(context, _hanging_suite(process, [], wait_seconds=0.0))
+    assert process.spawned.wait(30)
 
     measurement.result_for(measurement.commit)
     close_stage_measurement(context)
@@ -657,6 +670,7 @@ def test_a_background_run_that_did_not_finish_names_no_test_at_the_halt(repo):
 def test_a_background_run_the_review_never_consulted_names_nothing_at_the_halt(repo):
     context = _context(repo)
     measurement = _started(context, SUITE(_measured(FAILED)))
+    _wait_for_the_end(measurement)
 
     finished = measurement.finished_result()
     close_stage_measurement(context)

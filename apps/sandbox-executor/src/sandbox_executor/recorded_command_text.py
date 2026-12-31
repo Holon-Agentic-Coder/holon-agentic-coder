@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import contextlib
+import re
+import shlex
+from collections.abc import Sequence
+
+from sandbox_executor import agy_tool_arguments as _agy_args
+from sandbox_executor.redaction import (
+    REDACTION_MARKER,
+    _is_secret_flag,
+    redact_command,
+    redact_command_args,
+    redact_text,
+)
+from sandbox_executor.review_command_words import program_index
+from sandbox_executor.review_full_suite_command import _segments, acting_segments
+
+# why: longer than the longest URL token the shared sweep reads and far below the length at which it shortens a text.
+_PROBE_LENGTH = 4096
+_LINE_CONTINUATION = re.compile(r"\\\r?\n")
+_COMMAND_FLAG = re.compile(r"(?<![\w-])--?[\w-]+")
+# why: a quote before a space or an operator ends the enclosing `sh -c "..."`; it does not open more of the value.
+_FLAG_VALUE = rf"""(?=\S)(?:{_agy_args.QUOTED})?(?:(?!\\?["'][\s;&|)]){_agy_args.QUOTED}|\\.|\S)*"""
+_AFTER_CLOSING_QUOTE = re.compile(r"[\s;&|)]")
+_JOINED_START = re.compile(r"[^\s=:;&|]+$")
+_COLON_KEY = re.compile(r"(?i)(?::|(?:authorization:|:\s+)bearer)\s*$")
+_HERE_DOCUMENT_SIGN = "<<"
+_HERE_DOCUMENT = re.compile(
+    rf"""(?sm)(?<!\S)\#[^\n]*|{_agy_args.QUOTED}|\\.|(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_][\w.-]*)\1([^\n]*)\n"""
+    r"(?:.*?\n)??[ \t]*\2[ \t]*$"
+)
+
+
+# why: a text with an open quote runs nothing that can be judged, so the stricter reading of its mask stands, unless
+# why: that mask took one value and missed another.
+def recorded_command(command: str | Sequence[str]) -> str:
+    if not isinstance(command, str):
+        return shlex.join(_masked_words(command))
+    text, masked = _LINE_CONTINUATION.sub("", command), _masked_text(command)
+    values = {text[start:end] for start, end in _agy_args.values_and_programs(text)[0]} - {REDACTION_MARKER}
+    misses_value = any(value in masked for value in values)
+    if _has_open_quote(text):
+        keeps_mask = not misses_value or REDACTION_MARKER not in masked
+    else:
+        keeps_mask = not misses_value and _agy_args.scoped_reading(masked) == _agy_args.scoped_reading(text)
+    return masked if keeps_mask else _agy_args.text_masked_like(text, masked)
+
+
+# why: the scoped check cannot read a quoted `)` in a substitution, so a text it finds no command in, not even the
+# why: harmless one put before it, is open only when a quote is. The line break ends a last comment and its apostrophe.
+def _has_open_quote(text: str) -> bool:
+    opened = () if acting_segments(f":\n{text}") else _agy_args.opened_quotes(f"{text}\n", set())[0]
+    return any(certain and match[1] in ("'", '"') for match, certain in opened)
+
+
+# why: the values are masked before the shared sweep, which reads one word at a time and would keep the rest of a
+# why: quoted value; the search is not a shell parse, so an apostrophe in a comment cannot hide a later flag.
+def _masked_text(command: str) -> str:
+    text = _LINE_CONTINUATION.sub("", command)
+    if flags := {flag for flag in _COMMAND_FLAG.findall(text) if _is_secret_flag(flag)}:
+        names = "|".join(map(re.escape, sorted(flags)))
+        # why: a stray backslash with a space after it is not the value, and neither is the next flag.
+        gap = r"(?:=|\s+(?:\\\s+)*(?!--?[\w-]+(?:\s|$)))"
+        text = re.sub(rf"(?s)(?<![\w-])({names})({gap}){_FLAG_VALUE}", rf"\1\2{REDACTION_MARKER}", text)
+    swept = redact_command_args([text])[0]
+    # why: the full-suite check splits a script at its newlines, so each line is joined on its own and kept apart.
+    return "\n".join(redact_command(line.split()) for line in swept.split("\n"))
+
+
+# why: the words are masked before they are quoted, because a mask over the joined text can take a closing quote with it
+# why: and the full-suite check cannot read what is left; each word is masked as text first, because the sweep across
+# why: the words would mask only the start of a value with an escaped space and leave its rest without the flag.
+def _masked_words(words: Sequence[str]) -> list[str]:
+    whole = _mask_split_quotes(words)
+    # why: the flag values are found before the text form strips a word, which would turn the value ` -x` into a flag.
+    flag_swept = redact_command_args(whole)
+    texts = [
+        swept
+        if swept == REDACTION_MARKER or _is_secret_flag(word.partition("=")[0])
+        else _agy_args.with_whole_value_masked(recorded_command(word), whole, at)
+        for at, (word, swept) in enumerate(zip(whole, flag_swept, strict=True))
+    ]
+    recorded: list[str] = []
+    for word, swept in zip(texts, redact_command_args(texts), strict=True):
+        is_value = swept == REDACTION_MARKER or _fills_key_before(words, whole, recorded, word)
+        recorded.append(REDACTION_MARKER if is_value else word)
+    return recorded
+
+
+def _fills_key_before(words: Sequence[str], whole: Sequence[str], recorded: Sequence[str], word: str) -> bool:
+    at = len(recorded)
+    # why: a key masked as a value itself still names the next word, so the words before are also probed unmasked.
+    heads = {" ".join(recorded[-2:]), " ".join(whole[max(at - 2, 0) : at]), *whole[at - 1 : at]}
+    keys = [head for head in heads if _holds_value_of(head, word)]
+    # why: up to the program, or without a colon, the word before (`X=auth:`, `apps/bearer`) may wait for no value.
+    if not keys or (at > (program := program_index(words) or 0) and any(map(_COLON_KEY.search, keys))):
+        return bool(keys)
+    shapes = (shlex.join([*recorded, shape, *words[at + 1 :]]) for shape in (word, REDACTION_MARKER))
+    shown, hidden = map(_agy_args.scoped_reading, shapes)
+    return at != program and shown == hidden
+
+
+# why: a quoted value can open in one word and close in a later one, and each word alone shows no complete value.
+def _mask_split_quotes(words: Sequence[str]) -> list[str]:
+    masked = list(words)
+    open_quotes: set[str] = set()
+    for at in range(len(masked)):
+        word, before = masked[at], _agy_args.text_before(masked, at)
+        opened, open_quotes = _agy_args.opened_quotes(word, _agy_args.quotes_before(masked, at, open_quotes))
+        for match, certain in opened:
+            end, closing = _agy_args.closing_quote(masked, at + 1, match[1])
+            if closing is None:
+                continue
+            value = " ".join([word[match.end() :], *masked[at + 1 : end], closing.string[: closing.start()]])
+            if _opens_masked_value(f"{before} {word[: match.start()]}", match[1], value, certain):
+                masked[at] = f"{word[: match.start()]}{match[1]}{REDACTION_MARKER}{match[1]}"
+                end, rest = _end_and_rest(masked, end, closing, value)
+                masked[at + 1 : end + 1] = [REDACTION_MARKER] * (end - at)
+                masked[end] += rest
+                open_quotes = set()
+                break
+    return masked
+
+
+# why: an apostrophe of prose (`don't`) can seem to close at the quote that opens a later value. Behind a key name the
+# why: whole closing word is masked, and so are the words up to the end of a value that starts there.
+def _end_and_rest(words: Sequence[str], end: int, closing: re.Match[str], value: str) -> tuple[int, str]:
+    quote, rest = closing[0], closing.string[closing.end() :]
+    if REDACTION_MARKER not in _masked_text(f"{value}X"):
+        return end, _agy_args.text_after_value(rest)
+    while quote not in rest and _opens_masked_value(value, quote, "X", True):
+        later, found = _agy_args.closing_quote(words, end + 1, quote)
+        if found is None:
+            break
+        value = " ".join([rest, *words[end + 1 : later], found.string[: found.start()]])
+        end, rest = later, found.string[found.end() :]
+    return min(end + _holds_value_of(rest, "x"), len(words) - 1), ""
+
+
+# why: a short stand-in with the same line break is probed, because the masking rules differ only in that and the
+# why: shared sweep shortens a long text. A quote that may as well close a value opens one only when text follows it
+# why: directly and no quote is joined to it, and behind other text only when the whole stand-in is masked.
+def _opens_masked_value(head: str, quote: str, value: str, certain: bool) -> bool:
+    text = head[-_PROBE_LENGTH:]
+    joined = match[0] if (match := _JOINED_START.search(text)) else ""
+    if not certain and (_AFTER_CLOSING_QUOTE.match(value) or {"'", '"'} & set(joined)):
+        return False
+    # why: a quote joined to a masked start (`API_KEY=a'b c'`) holds more of that value.
+    if joined and _masked_text(text).endswith(REDACTION_MARKER):
+        return True
+    gap = "\n" if "\n" in _LINE_CONTINUATION.sub("", value) else " "
+    probe = f"{quote}X{gap}X{quote}"
+    return not _masked_text(f"{text}{probe}").endswith(f"X{quote}" if joined and not certain else probe)
+
+
+# why: a key can end one word and its value fill the next (`password:` then the value); the plain word also finds such a
+# why: key when the value itself starts with a quote, which the sweep does not read. Only the text around the border is
+# why: probed, because the shared sweep shortens a long text, and that is no masked value.
+def _holds_value_of(before: str, word: str) -> bool:
+    tail = before[-_PROBE_LENGTH:]
+    probes = (word[:_PROBE_LENGTH], "x")
+    return bool(before) and any(
+        not redact_text(f"{tail} {probe}").endswith(f" {redact_text(probe)}") for probe in probes
+    )
+
+
+# why: the scoped check drops here-document lines before it reads quotes, so it can lose the script of a recorded list;
+# why: such a script is judged on its own and only its shell stays in the other text, so one run is not counted twice.
+def judged_texts(command: str) -> list[str]:
+    with contextlib.suppress(ValueError):
+        words = shlex.split(command)
+        # why: only a recorded list is one single command; in other text the words of a later command could be mixed in.
+        script = _agy_args.shell_script(words) if shlex.join(words) == command else None
+        if script and (program := program_index(words)) is not None and _hides_script(command, script):
+            return [shlex.join(words[: program + 1]), *_script_texts(script)]
+    return [command]
+
+
+def _hides_script(command: str, script: str) -> bool:
+    shown = acting_segments(command)
+    return _HERE_DOCUMENT_SIGN in script or any(segment not in shown for segment in acting_segments(script))
+
+
+# why: the check would drop the lines of a here-document in the script of an inner shell too, so that one is taken out.
+def _script_texts(script: str) -> list[str]:
+    inner_scripts = []
+    for segment in _segments(_HERE_DOCUMENT.sub(_without_document, script)) or ():
+        inner = _agy_args.shell_script(segment.words)
+        if inner and inner in segment.words:
+            shell = r"\s+".join(map(re.escape, segment.raw[: (at := segment.words.index(inner))]))
+            script = re.sub(rf"({shell}\s+){re.escape(segment.raw[at])}", r"\1:", script, count=1)
+            inner_scripts.append(inner)
+    return [script, *(text for inner in inner_scripts for text in _script_texts(inner))]
+
+
+def _without_document(found: re.Match[str]) -> str:
+    return found[3] if found[2] else found[0]

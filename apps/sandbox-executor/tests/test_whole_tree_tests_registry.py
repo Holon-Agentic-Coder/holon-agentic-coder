@@ -301,10 +301,6 @@ def _expr_references_tracked(node: ast.expr, scope: _ScopeState, ctx: _ScanConte
     return result
 
 
-def _call_is_git_ls_files(node: ast.Call) -> bool:
-    return any(isinstance(c, ast.Constant) and c.value == "ls-files" for c in ast.walk(node))
-
-
 def _node_uses_raw_scan(node: ast.AST) -> bool:
     if not isinstance(node, ast.Call):
         return False
@@ -312,7 +308,7 @@ def _node_uses_raw_scan(node: ast.AST) -> bool:
         return True
     if isinstance(node.func, ast.Name) and node.func.id in OS_SCAN_FUNCS:
         return True
-    return _call_is_git_ls_files(node)
+    return any(isinstance(c, ast.Constant) and c.value == "ls-files" for c in ast.walk(node))
 
 
 def _module_is_tree_checker(module_name: str, ctx: _ScanContext) -> bool:
@@ -402,7 +398,7 @@ def _call_scans_tracked_tree(call: ast.Call, scope: _ScopeState, ctx: _ScanConte
         return _expr_references_tracked(call.args[0], scope, ctx)
     if isinstance(func, ast.Name) and func.id in ctx.imports.os_scan_aliases and call.args:
         return _expr_references_tracked(call.args[0], scope, ctx)
-    if _call_is_git_ls_files(call):
+    if any(isinstance(c, ast.Constant) and c.value == "ls-files" for c in ast.walk(call)):
         return _git_ls_files_targets_tree(call, scope, ctx)
     return _checker_call_scans_tree(call, scope, ctx)
 

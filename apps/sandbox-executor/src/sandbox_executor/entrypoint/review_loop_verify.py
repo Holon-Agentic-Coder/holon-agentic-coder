@@ -6,7 +6,7 @@ import functools
 import logging
 import subprocess
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
 from sandbox_executor.entrypoint.executor.impacted_tests import (
@@ -193,15 +193,6 @@ def _run_pre_push_tests(
     return True, True, None
 
 
-def _whole_tree_runner(run_cmd: RunCmd) -> ShortSummaryRunner:
-    def _session(
-        argv: list[str], cwd: str, _timeout: float, env: Mapping[str, str]
-    ) -> subprocess.CompletedProcess[str]:
-        return run_cmd(argv, cwd=cwd, env=env, check=False)
-
-    return ShortSummaryRunner(_session)
-
-
 @suite_run_kind(KIND_RESOLVER_PRE_PUSH)
 def _verify_whole_tree_tests(
     repo_dir: str,
@@ -216,7 +207,7 @@ def _verify_whole_tree_tests(
         target_ref=target_ref,
         register_untracked=True,
         options=WholeTreeRunOptions(
-            runner=_whole_tree_runner(run_cmd),
+            runner=ShortSummaryRunner(lambda argv, cwd, _timeout, env: run_cmd(argv, cwd=cwd, env=env, check=False)),
             git_cmd=run_cmd,
             log_fn=logger.info,
         ),

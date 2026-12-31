@@ -83,10 +83,6 @@ class _CapturingRunner:
         return result
 
 
-def _default_git_cmd(args: Sequence[str], *, cwd: str, check: bool = False) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(list(args), cwd=cwd, capture_output=True, text=True, check=check)
-
-
 def _is_valid_relpath(raw: str) -> bool:
     if not raw or "\\" in raw:
         return False
@@ -190,6 +186,74 @@ class WholeTreeRunOptions:
     log_fn: LogFn | None = None
 
 
+def _resolve_runner(runner: Runner | None) -> ShortSummaryRunner | _CapturingRunner:
+    if isinstance(runner, ShortSummaryRunner):
+        return runner
+    if runner is not None:
+        return _CapturingRunner(runner)
+    return ShortSummaryRunner()
+
+
+def _register_repo_untracked(repo_dir: str, git_cmd: GitCmd | None) -> str | None:
+    git_runner: GitCmd = git_cmd or (
+        lambda args, *, cwd, check=False: subprocess.run(
+            list(args), cwd=cwd, capture_output=True, text=True, check=check
+        )
+    )
+    return _register_untracked(repo_dir, git_runner, [])
+
+
+def _cleared_pre_existing_result(
+    repo_dir: str,
+    files: tuple[str, ...],
+    measurement: TestMeasurement,
+    output: str,
+    opts: WholeTreeRunOptions,
+) -> WholeTreeTestResult | None:
+    failing_ids, excerpts = recorded_failures(output)
+    if not failing_ids or not initial_session_clearable(measurement.exit_code, output, failing_ids):
+        return None
+    compare = opts.base_rerun or BaseSnapshot(repo_dir, opts.target_ref)
+    if not _matches_base_failure(repo_dir, failing_ids, output, compare(failing_ids)):
+        return None
+    emit = opts.log_fn or logger.info
+    emit(f"Whole-tree tests: cleared pre-existing failure(s) on {opts.target_ref}: {', '.join(failing_ids)}")
+    record_finished_run(checkout_identity(repo_dir), True, "", files)
+    return WholeTreeTestResult(
+        status=STATUS_CLEARED_PRE_EXISTING,
+        measurement=measurement,
+        output=output,
+        failing_ids=failing_ids,
+        excerpts=excerpts,
+        pre_existing_ids=failing_ids,
+        file_count=len(files),
+        seconds=measurement.seconds or 0.0,
+    )
+
+
+def _failed_or_cleared_result(
+    repo_dir: str,
+    files: tuple[str, ...],
+    measurement: TestMeasurement,
+    output: str,
+    opts: WholeTreeRunOptions,
+) -> WholeTreeTestResult:
+    cleared = _cleared_pre_existing_result(repo_dir, files, measurement, output, opts)
+    if cleared is not None:
+        return cleared
+    failing_ids, excerpts = recorded_failures(output)
+    return WholeTreeTestResult(
+        STATUS_FAILED,
+        measurement,
+        output,
+        failing_ids,
+        excerpts,
+        file_count=len(files),
+        seconds=measurement.seconds or 0.0,
+        error_reason=measurement.run_error,
+    )
+
+
 def run_whole_tree_tests(
     repo_dir: str,
     *,
@@ -198,8 +262,8 @@ def run_whole_tree_tests(
     options: WholeTreeRunOptions | None = None,
 ) -> WholeTreeTestResult:
     opts = options or WholeTreeRunOptions()
-    resolved_target = target_ref if target_ref is not None else opts.target_ref
-    should_register = register_untracked or opts.register_untracked
+    if target_ref is not None:
+        opts = replace(opts, target_ref=target_ref)
     emit = opts.log_fn or logger.info
     files, load_error = load_whole_tree_tests(repo_dir)
     if load_error is not None:
@@ -208,21 +272,15 @@ def run_whole_tree_tests(
     if not files:
         return WholeTreeTestResult(status=STATUS_ABSENT)
 
-    if should_register:
-        reg_error = _register_untracked(repo_dir, opts.git_cmd or _default_git_cmd, [])
+    if register_untracked or opts.register_untracked:
+        reg_error = _register_repo_untracked(repo_dir, opts.git_cmd)
         if reg_error is not None:
             reason = f"could not register untracked files before whole-tree tests: {reg_error}"
             emit(f"Whole-tree tests: {reason}")
             return _failed_config_result(reason)
 
     limit = opts.timeout if opts.timeout is not None else configured_timeout()
-    active_runner: ShortSummaryRunner | _CapturingRunner = (
-        opts.runner
-        if isinstance(opts.runner, ShortSummaryRunner)
-        else _CapturingRunner(opts.runner)
-        if opts.runner
-        else ShortSummaryRunner()
-    )
+    active_runner = _resolve_runner(opts.runner)
     measurement = replace(
         measure_command(whole_tree_test_command(files), repo_dir, limit, active_runner),
         mode=TEST_MODE_TARGETED,
@@ -231,41 +289,7 @@ def run_whole_tree_tests(
     output = active_runner.last_output or measurement.output_excerpt
     emit(f"Whole-tree tests: {len(files)} file(s) in {seconds:.1f}s")
 
-    passed = measurement.exit_code == 0 and (measurement.rate is None or measurement.rate >= 1.0)
-    if passed:
-        return WholeTreeTestResult(
-            status=STATUS_PASSED,
-            measurement=measurement,
-            output=output,
-            file_count=len(files),
-            seconds=seconds,
-        )
+    if measurement.exit_code == 0 and (measurement.rate is None or measurement.rate >= 1.0):
+        return WholeTreeTestResult(STATUS_PASSED, measurement, output, file_count=len(files), seconds=seconds)
 
-    failing_ids, excerpts = recorded_failures(output)
-    if failing_ids and initial_session_clearable(measurement.exit_code, output, failing_ids):
-        compare = opts.base_rerun or BaseSnapshot(repo_dir, resolved_target)
-        base = compare(failing_ids)
-        if _matches_base_failure(repo_dir, failing_ids, output, base):
-            emit(f"Whole-tree tests: cleared pre-existing failure(s) on {resolved_target}: {', '.join(failing_ids)}")
-            record_finished_run(checkout_identity(repo_dir), True, "", files)
-            return WholeTreeTestResult(
-                status=STATUS_CLEARED_PRE_EXISTING,
-                measurement=measurement,
-                output=output,
-                failing_ids=failing_ids,
-                excerpts=excerpts,
-                pre_existing_ids=failing_ids,
-                file_count=len(files),
-                seconds=seconds,
-            )
-
-    return WholeTreeTestResult(
-        status=STATUS_FAILED,
-        measurement=measurement,
-        output=output,
-        failing_ids=failing_ids,
-        excerpts=excerpts,
-        file_count=len(files),
-        seconds=seconds,
-        error_reason=measurement.run_error,
-    )
+    return _failed_or_cleared_result(repo_dir, files, measurement, output, opts)

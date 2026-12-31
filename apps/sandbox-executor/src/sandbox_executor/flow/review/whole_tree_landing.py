@@ -1,12 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import replace as _replace
+from typing import Any as _Any
 
 from sandbox_executor.flow.github.stage5_test_failure import _whole_tree_tests
-from sandbox_executor.flow.review.consolidated_verification import (
-    _TARGETED_STEP,
-    _ConsolidatedTreeVerdict,
-)
 from sandbox_executor.last_test_run import (
     KIND_CONSOLIDATED as _KIND_CONSOLIDATED,
 )
@@ -15,17 +12,19 @@ from sandbox_executor.last_test_run import (
 )
 from sandbox_executor.resolver_result import bounded_output_tail as _bounded_output_tail
 
+_TARGETED_STEP = "targeted tests"
 
-def _is_lint_failure(verdict: _ConsolidatedTreeVerdict) -> bool:
+
+def _is_lint_failure(verdict: _Any) -> bool:
     return not verdict.lint_passed and "lint" in (verdict.step or "").lower()
 
 
 @_suite_run_kind(_KIND_CONSOLIDATED)
 def _join_whole_tree_verdict(
     worktree: str,
-    verdict: _ConsolidatedTreeVerdict,
+    verdict: _Any,
     target_branch: str = "main",
-) -> _ConsolidatedTreeVerdict:
+) -> _Any:
     if _is_lint_failure(verdict):
         return verdict
     result = _whole_tree_tests.run_whole_tree_tests(worktree, target_ref=target_branch)

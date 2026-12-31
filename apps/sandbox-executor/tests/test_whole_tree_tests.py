@@ -96,12 +96,7 @@ def _init_repo(tmp_path: Path, *, with_registry: bool = True, registry_text: str
     return repo
 
 
-def _completed(argv: list[str], returncode: int, stdout: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(argv, returncode, stdout, "")
-
-
-def _clean_git_repo_handle() -> Any:
-    return SimpleNamespace(run=lambda *_a, **_kw: ProcessResult(stdout="feature\n"))
+CLEAN_GIT_REPO = SimpleNamespace(run=lambda *_a, **_kw: ProcessResult(stdout="feature\n"))
 
 
 def test_command_uses_parallel_workers_and_unit_markers_without_full_suite() -> None:
@@ -142,7 +137,9 @@ def test_missing_registry_returns_absent_and_never_runs_pytest(tmp_path: Path) -
     started: list[list[str]] = []
     result = run_whole_tree_tests(
         str(repo),
-        options=WholeTreeRunOptions(runner=lambda argv, _c, _t: started.append(argv) or _completed(argv, 0, "")),
+        options=WholeTreeRunOptions(
+            runner=lambda argv, _c, _t: started.append(argv) or subprocess.CompletedProcess(argv, 0, "", "")
+        ),
     )
     assert result.status == STATUS_ABSENT and not result.blocks_push
     assert started == []
@@ -154,7 +151,7 @@ def test_red_listed_run_records_failed_test_names_and_logs_count_and_seconds(tmp
     result = run_whole_tree_tests(
         str(repo),
         options=WholeTreeRunOptions(
-            runner=lambda argv, _c, _t: _completed(argv, 1, _failing_output()),
+            runner=lambda argv, _c, _t: subprocess.CompletedProcess(argv, 1, _failing_output(), ""),
             base_rerun=lambda _ids: RerunResult(True, (), True, _passing_output(), 0, 0.1, str(repo)),
             log_fn=logs.append,
         ),
@@ -194,7 +191,7 @@ def test_main_comparison_clears_only_identical_pre_existing_failures(
     result = run_whole_tree_tests(
         str(repo),
         options=WholeTreeRunOptions(
-            runner=lambda argv, _c, _t: _completed(argv, 1, _failing_output()),
+            runner=lambda argv, _c, _t: subprocess.CompletedProcess(argv, 1, _failing_output(), ""),
             base_rerun=lambda _ids: base_result_fn(str(repo)),
             log_fn=logs.append,
         ),
@@ -213,8 +210,8 @@ def test_register_untracked_registers_new_files_for_git_ls_files(tmp_path: Path)
     def _runner(argv: list[str], cwd: str, _t: float) -> subprocess.CompletedProcess[str]:
         tracked = checked_git(Path(cwd), "ls-files").splitlines()
         if "src/untracked_bad.py" in tracked:
-            return _completed(argv, 1, _failing_output())
-        return _completed(argv, 0, _passing_output())
+            return subprocess.CompletedProcess(argv, 1, _failing_output(), "")
+        return subprocess.CompletedProcess(argv, 0, _passing_output(), "")
 
     result = run_whole_tree_tests(
         str(repo),
@@ -256,9 +253,7 @@ def test_execute_stage_fails_on_red_listed_test_and_preserves_empty_selection(
     )
     monkeypatch.setattr(executor_targeted_run, "_run_failure_loop", lambda *_a, **_kw: None)
 
-    fields = measure_targeted_executor_tests(
-        str(repo), _clean_git_repo_handle(), "success", inputs=TargetedSelectionInputs()
-    )
+    fields = measure_targeted_executor_tests(str(repo), CLEAN_GIT_REPO, "success", inputs=TargetedSelectionInputs())
     assert fields["test_exit_code"] == 1
     assert fields["test_pass_rate"] == 0.0
 
@@ -275,7 +270,7 @@ def test_execute_stage_fails_on_red_listed_test_and_preserves_empty_selection(
         ),
     )
     empty_fields = measure_targeted_executor_tests(
-        str(repo), _clean_git_repo_handle(), "success", inputs=TargetedSelectionInputs()
+        str(repo), CLEAN_GIT_REPO, "success", inputs=TargetedSelectionInputs()
     )
     assert empty_fields["test_pass_rate"] is None
     assert empty_fields["test_run_error"] == NO_TARGETED_TESTS_REASON
@@ -349,7 +344,7 @@ def test_execute_stage_repair_turn_gets_name_and_message_and_reruns_both(
 
     fields = measure_targeted_executor_tests(
         str(repo),
-        _clean_git_repo_handle(),
+        CLEAN_GIT_REPO,
         "success",
         fixer=FixRunner("claude-agent", "tier-1"),
         inputs=TargetedSelectionInputs(),
@@ -382,9 +377,7 @@ def test_execute_stage_pre_existing_listed_failure_allows_push(tmp_path: Path, m
         ),
     )
 
-    fields = measure_targeted_executor_tests(
-        str(repo), _clean_git_repo_handle(), "success", inputs=TargetedSelectionInputs()
-    )
+    fields = measure_targeted_executor_tests(str(repo), CLEAN_GIT_REPO, "success", inputs=TargetedSelectionInputs())
     assert fields["test_exit_code"] == 0
     assert fields["test_pass_rate"] == 1.0
 
@@ -399,12 +392,12 @@ def test_resolver_targeted_runs_listed_tests_and_handles_empty_selection_and_pre
     def _run_cmd(args: list[str], cwd: str, env: Any = None, check: bool = False) -> subprocess.CompletedProcess[str]:
         commands.append(list(args))
         if args[:2] == ["git", "status"]:
-            return _completed(args, 0, "?? src/untracked.py\0")
+            return subprocess.CompletedProcess(args, 0, "?? src/untracked.py\0", "")
         if args[:2] == ["git", "add"]:
-            return _completed(args, 0, "")
+            return subprocess.CompletedProcess(args, 0, "", "")
         if "-n" in args and LISTED_TEST_FILE in args:
-            return _completed(args, 1, _failing_output())
-        return _completed(args, 0, _passing_output())
+            return subprocess.CompletedProcess(args, 1, _failing_output(), "")
+        return subprocess.CompletedProcess(args, 0, _passing_output(), "")
 
     monkeypatch.setattr(review_loop_verify, "select_targeted_tests", lambda *_a: [AFFECTED_TEST_FILE])
     monkeypatch.setattr(
@@ -449,8 +442,8 @@ def test_resolver_without_targeted_switch_runs_same_commands_as_before(
     def _run_cmd(args: list[str], cwd: str, env: Any = None, check: bool = False) -> subprocess.CompletedProcess[str]:
         commands.append(list(args))
         if args[:2] == ["git", "status"]:
-            return _completed(args, 0, " M src/mod.py\0")
-        return _completed(args, 0, _passing_output())
+            return subprocess.CompletedProcess(args, 0, " M src/mod.py\0", "")
+        return subprocess.CompletedProcess(args, 0, _passing_output(), "")
 
     callbacks = VerifyCallbacks(
         run_cmd=_run_cmd,
@@ -538,7 +531,7 @@ def test_real_env_overlay_and_base_snapshot_on_synthetic_git_repo(tmp_path: Path
         argv: list[str], cwd: str, _timeout: float, env: dict[str, str]
     ) -> subprocess.CompletedProcess[str]:
         seen_env.update(env)
-        return _completed(argv, 0, _passing_output())
+        return subprocess.CompletedProcess(argv, 0, _passing_output(), "")
 
     result = run_whole_tree_tests(
         str(repo),

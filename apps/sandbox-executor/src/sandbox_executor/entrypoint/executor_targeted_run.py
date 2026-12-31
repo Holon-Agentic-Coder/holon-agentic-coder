@@ -61,6 +61,24 @@ def _measured_selection(repo_dir: str, selection: Sequence[str]) -> tuple[TestMe
     return measurement, summary_runner.last_output or measurement.output_excerpt
 
 
+def _combined_measurement(
+    affected: TestMeasurement,
+    whole_m: TestMeasurement,
+    combined_output: str,
+    whole_seconds: float,
+) -> TestMeasurement:
+    seconds = (affected.seconds or 0.0) + whole_seconds
+    if affected.rate is None or whole_m.rate is None:
+        reason = "; ".join(part for part in (affected.run_error, whole_m.run_error) if part) or None
+        return TestMeasurement(None, None, None, None, 1, reason, combined_output[-2000:], TEST_MODE_TARGETED, seconds)
+    passed = (affected.passed or 0) + (whole_m.passed or 0)
+    failed = (affected.failed or 0) + (whole_m.failed or 0)
+    errored = (affected.errored or 0) + (whole_m.errored or 0)
+    total = passed + failed + errored
+    rate = passed / total if total else None
+    return TestMeasurement(rate, passed, failed, errored, 1, None, combined_output[-2000:], TEST_MODE_TARGETED, seconds)
+
+
 def _join_failed_measurements(
     affected: TestMeasurement,
     affected_output: str,
@@ -72,36 +90,7 @@ def _join_failed_measurements(
         fallback = TestMeasurement(None, None, None, None, 1, whole.error_reason or out, out, mode=TEST_MODE_TARGETED)
         return whole_m or fallback, out
     combined_output = "\n".join(part for part in (affected_output, whole.output) if part)
-    if affected.rate is None or whole_m.rate is None:
-        reason = "; ".join(part for part in (affected.run_error, whole_m.run_error) if part) or None
-        merged = TestMeasurement(
-            None,
-            None,
-            None,
-            None,
-            1,
-            reason,
-            combined_output[-2000:],
-            mode=TEST_MODE_TARGETED,
-            seconds=(affected.seconds or 0.0) + whole.seconds,
-        )
-        return merged, combined_output
-    passed = (affected.passed or 0) + (whole_m.passed or 0)
-    failed = (affected.failed or 0) + (whole_m.failed or 0)
-    errored = (affected.errored or 0) + (whole_m.errored or 0)
-    total = passed + failed + errored
-    merged = TestMeasurement(
-        passed / total if total else None,
-        passed,
-        failed,
-        errored,
-        1,
-        None,
-        combined_output[-2000:],
-        mode=TEST_MODE_TARGETED,
-        seconds=(affected.seconds or 0.0) + whole.seconds,
-    )
-    return merged, combined_output
+    return _combined_measurement(affected, whole_m, combined_output, whole.seconds), combined_output
 
 
 def _measure_both(

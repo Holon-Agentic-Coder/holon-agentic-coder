@@ -42,10 +42,6 @@ def _ok_issue(body: str, comments: list[dict[str, Any]] | None = None) -> subpro
     return subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(payload), stderr="")
 
 
-def _failed_issue(stderr: str = "HTTP 502: Bad Gateway", stdout: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["gh"], 1, stdout=stdout, stderr=stderr)
-
-
 def _pin_origin(monkeypatch: pytest.MonkeyPatch, origin: str = _ORIGIN) -> None:
     monkeypatch.setattr(pr_closing_keyword, "_repo_from_remote", lambda *_a: origin)
     monkeypatch.setattr(pr_closing_guard, "repo_from_remote", lambda *_a: origin)
@@ -60,25 +56,22 @@ def _pin_origin(monkeypatch: pytest.MonkeyPatch, origin: str = _ORIGIN) -> None:
 
 def _intent_context(
     tmp_path: Path,
+    intent_overrides: dict[str, Any] | None = None,
     *,
-    work_item: int | None = 1958,
     closing_issue: str | None = None,
-    acceptance_criteria: list[str] | None = None,
-    description: str = "Deliver first slice.",
-    work_item_close: bool | None = None,
     dry_run: bool = False,
 ) -> Any:
     intent: dict[str, Any] = {
         "slug": "hac-refs-partial-intent",
-        "description": description,
+        "description": "Deliver first slice.",
         "goal": "Implement the requested slice.",
+        "work_item": 1958,
     }
-    if work_item is not None:
-        intent["work_item"] = work_item
-    if acceptance_criteria is not None:
-        intent["acceptance_criteria"] = acceptance_criteria
-    if work_item_close is not None:
-        intent["work_item_close"] = work_item_close
+    for key, value in (intent_overrides or {}).items():
+        if value is None:
+            intent.pop(key, None)
+        else:
+            intent[key] = value
     ctx = _ensemble_ctx(tmp_path, intent_data=intent, closing_issue=closing_issue, dry_run=dry_run)
     ctx.target_worktree = str(tmp_path)
     return ctx
@@ -101,7 +94,7 @@ def test_partial_intent_via_work_item_writes_refs_never_closes(tmp_path: Path, m
     responder = _IssueResponder({(None, "1958"): _ok_issue(f"- [ ] {_CRITERION_A}\n- [ ] {_CRITERION_B}\n")})
     stubs = _LoopStubs()
     stubs.github.cli = responder
-    ctx = _intent_context(tmp_path, work_item=1958, acceptance_criteria=[_CRITERION_A])
+    ctx = _intent_context(tmp_path, {"acceptance_criteria": [_CRITERION_A]})
 
     with stubs:
         res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1)
@@ -125,9 +118,8 @@ def test_partial_intent_via_closing_issue_rewrites_owner_repo_closing_keyword(
     stubs.github.cli = responder
     ctx = _intent_context(
         tmp_path,
-        work_item=None,
+        {"work_item": None, "acceptance_criteria": [_CRITERION_A]},
         closing_issue=f"{_ORIGIN}#77",
-        acceptance_criteria=[_CRITERION_A],
     )
 
     with stubs:
@@ -150,9 +142,10 @@ def test_partial_intent_rewrites_closing_keywords_inside_description(
     stubs.github.cli = responder
     ctx = _intent_context(
         tmp_path,
-        work_item=1958,
-        acceptance_criteria=[_CRITERION_A],
-        description="Fixes #1958 and Closes: #1958 as well as resolves GH-1958.",
+        {
+            "acceptance_criteria": [_CRITERION_A],
+            "description": "Fixes #1958 and Closes: #1958 as well as resolves GH-1958.",
+        },
     )
 
     with stubs:
@@ -178,7 +171,7 @@ def test_left_out_criterion_in_non_engine_comment_forces_refs(tmp_path: Path, mo
     responder = _IssueResponder({(None, "1958"): _ok_issue(f"- [ ] {_CRITERION_A}\n", comments=comments)})
     stubs = _LoopStubs()
     stubs.github.cli = responder
-    ctx = _intent_context(tmp_path, work_item=1958, acceptance_criteria=[_CRITERION_A])
+    ctx = _intent_context(tmp_path, {"acceptance_criteria": [_CRITERION_A]})
 
     with stubs:
         res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1)
@@ -197,7 +190,7 @@ def test_ticked_non_superseded_criterion_omitted_from_intent_forces_refs(
     responder = _IssueResponder({(None, "1958"): _ok_issue(f"- [ ] {_CRITERION_A}\n- [x] {_CRITERION_B}\n")})
     stubs = _LoopStubs()
     stubs.github.cli = responder
-    ctx = _intent_context(tmp_path, work_item=1958, acceptance_criteria=[_CRITERION_A])
+    ctx = _intent_context(tmp_path, {"acceptance_criteria": [_CRITERION_A]})
 
     with stubs:
         res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1)
@@ -215,7 +208,7 @@ def test_superseded_criterion_does_not_force_refs(tmp_path: Path, monkeypatch: p
     responder = _IssueResponder({(None, "1958"): _ok_issue(issue_body)})
     stubs = _LoopStubs()
     stubs.github.cli = responder
-    ctx = _intent_context(tmp_path, work_item=1958, acceptance_criteria=[_CRITERION_A])
+    ctx = _intent_context(tmp_path, {"acceptance_criteria": [_CRITERION_A]})
 
     with stubs:
         res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1)
@@ -249,7 +242,7 @@ def test_full_intent_and_unchanged_edge_cases_keep_exact_closes_body(
     responder = _IssueResponder({(None, "1958"): _ok_issue(issue_body)})
     stubs = _LoopStubs()
     stubs.github.cli = responder
-    ctx = _intent_context(tmp_path, work_item=1958, acceptance_criteria=intent_list)
+    ctx = _intent_context(tmp_path, {"acceptance_criteria": intent_list})
 
     with stubs:
         res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1)
@@ -263,7 +256,7 @@ def test_full_intent_and_unchanged_edge_cases_keep_exact_closes_body(
 @pytest.mark.parametrize(
     "bad_response",
     [
-        _failed_issue("HTTP 503: Service Unavailable"),
+        subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="HTTP 503: Service Unavailable"),
         subprocess.CompletedProcess(["gh"], 0, stdout="not-json", stderr=""),
     ],
 )
@@ -275,7 +268,7 @@ def test_unreadable_issue_writes_refs_logs_once_and_recovers_when_readable(
     failing_responder = _IssueResponder({(None, "1958"): bad_response})
     first_stubs = _LoopStubs()
     first_stubs.github.cli = failing_responder
-    ctx = _intent_context(tmp_path, work_item=1958, acceptance_criteria=[_CRITERION_A])
+    ctx = _intent_context(tmp_path, {"acceptance_criteria": [_CRITERION_A]})
 
     with first_stubs:
         first = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1)
@@ -314,9 +307,8 @@ def test_cross_repo_linked_issue_passes_repo_flag_to_gh_issue_view(
     stubs.github.cli = responder
     ctx = _intent_context(
         tmp_path,
-        work_item=None,
+        {"work_item": None, "acceptance_criteria": [_CRITERION_A]},
         closing_issue="other-owner/other-repo#88",
-        acceptance_criteria=[_CRITERION_A],
     )
 
     with stubs:
@@ -338,16 +330,14 @@ def test_dry_run_and_body_without_closing_keyword_never_call_github(
 
     dry_stubs = _LoopStubs()
     dry_stubs.github.cli = responder
-    dry_ctx = _intent_context(tmp_path / "dry", work_item=1958, acceptance_criteria=[_CRITERION_A], dry_run=True)
+    dry_ctx = _intent_context(tmp_path / "dry", {"acceptance_criteria": [_CRITERION_A]}, dry_run=True)
     with dry_stubs:
         run_review_loop(dry_ctx, target=EXEC_TARGET, max_iterations=1)
     assert responder.calls == []
 
     refs_stubs = _LoopStubs()
     refs_stubs.github.cli = responder
-    refs_ctx = _intent_context(
-        tmp_path / "refs", work_item=1958, acceptance_criteria=[_CRITERION_A], work_item_close=False
-    )
+    refs_ctx = _intent_context(tmp_path / "refs", {"acceptance_criteria": [_CRITERION_A], "work_item_close": False})
     with refs_stubs:
         res = run_review_loop(refs_ctx, target=EXEC_TARGET, max_iterations=1)
     assert res["consensus"]["approved"] is True
@@ -363,7 +353,7 @@ def test_second_review_loop_update_keeps_refs_for_partial_intent(
     install_fake_reviewers(monkeypatch)
     _pin_origin(monkeypatch)
     responder = _IssueResponder({(None, "1958"): _ok_issue(f"- [ ] {_CRITERION_A}\n- [ ] {_CRITERION_B}\n")})
-    ctx = _intent_context(tmp_path, work_item=1958, acceptance_criteria=[_CRITERION_A])
+    ctx = _intent_context(tmp_path, {"acceptance_criteria": [_CRITERION_A]})
 
     first_stubs = _LoopStubs()
     first_stubs.github.cli = responder
@@ -392,10 +382,12 @@ def test_foreign_closing_keyword_is_not_rewritten_and_still_refused_by_guard(
     stubs.github.cli = responder
     ctx = _intent_context(
         tmp_path,
-        work_item=None,
+        {
+            "work_item": None,
+            "acceptance_criteria": [_CRITERION_A],
+            "description": "Also Closes #999 by mistake.",
+        },
         closing_issue=f"{_ORIGIN}#1958",
-        acceptance_criteria=[_CRITERION_A],
-        description="Also Closes #999 by mistake.",
     )
 
     with stubs:

@@ -100,10 +100,6 @@ def _matches_linked_issue(ref: _IssueReference, target: _LinkedIssue, origin_slu
     return target.repo_name is not None and ref.repo.casefold() == target.repo_name.casefold()
 
 
-def _has_closing_keyword_for(body: str, target: _LinkedIssue, origin_slug: str | None) -> bool:
-    return any(_matches_linked_issue(_reference_of(m), target, origin_slug) for m in _CLOSING_REFERENCE.finditer(body))
-
-
 def _rewrite_closing_keywords(body: str, target: _LinkedIssue, origin_slug: str | None) -> str:
     def _replace(match: _re.Match[str]) -> str:
         if _matches_linked_issue(_reference_of(match), target, origin_slug):
@@ -154,7 +150,10 @@ def _apply_partial_intent_refs(rt: _LoopRuntime, pr_text: tuple[str, str]) -> tu
         return pr_text
     origin_slug = _origin_slug_of(rt.context)
     target = _resolve_linked_issue(rt.context, origin_slug)
-    if target is None or not _has_closing_keyword_for(body, target, origin_slug):
+    if target is None:
+        return pr_text
+    rewritten = _rewrite_closing_keywords(body, target, origin_slug)
+    if rewritten == body:
         return pr_text
     issue_data, error = _fetch_issue_data(rt, target, origin_slug)
     if error is not None or issue_data is None:
@@ -162,7 +161,7 @@ def _apply_partial_intent_refs(rt: _LoopRuntime, pr_text: tuple[str, str]) -> tu
         rt.context.log(
             f"[Review Loop] Could not read linked issue {issue_label} ({error}); rewriting closing keywords to Refs."
         )
-        return title, _rewrite_closing_keywords(body, target, origin_slug)
+        return title, rewritten
     if _has_uncovered_criteria(issue_data, rt.context):
-        return title, _rewrite_closing_keywords(body, target, origin_slug)
+        return title, rewritten
     return pr_text

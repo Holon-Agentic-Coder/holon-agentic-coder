@@ -34,44 +34,58 @@ class _TerminalRecordingGh:
     def __call__(self, cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
         self.calls.append(list(cmd))
         args = cmd[1:]
+        handlers = {
+            "pr view": self._pr_view,
+            "pr diff": lambda _a: SimpleNamespace(returncode=0, stdout="\n".join(self.diff_paths) + "\n", stderr=""),
+            "pr checks": lambda _a: SimpleNamespace(returncode=0, stdout=_PASSING_CHECKS, stderr=""),
+            "pr comment": self._pr_comment,
+            "pr edit": self._pr_edit,
+            "issue view": self._issue_view,
+            "issue edit": self._issue_edit,
+            "issue comment": self._issue_comment,
+        }
         key = " ".join(args[:2])
-        if key == "pr view":
-            fields = args[args.index("--json") + 1] if "--json" in args else ""
-            if fields == "body":
-                return SimpleNamespace(returncode=0, stdout=json.dumps({"body": self.pr_body}), stderr="")
-            payload = {
-                "number": 42,
-                "state": "OPEN",
-                "isDraft": False,
-                "headRefOid": "abc1234",
-                "baseRefName": "main",
-                "mergeable": "MERGEABLE",
-                "mergeStateStatus": "CLEAN",
-                "comments": [],
-                "url": _PR_URL,
-            }
-            return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
-        if key == "pr diff":
-            return SimpleNamespace(returncode=0, stdout="\n".join(self.diff_paths) + "\n", stderr="")
-        if key == "pr checks":
-            return SimpleNamespace(returncode=0, stdout=_PASSING_CHECKS, stderr="")
-        if key == "pr comment":
-            self.pr_comments.append(args[args.index("--body") + 1])
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        if key == "pr edit":
-            self.pr_body = args[args.index("--body") + 1]
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        if key == "issue view":
-            payload = {"body": self.issue_body, "comments": self.issue_comments}
-            return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
-        if key == "issue edit":
-            self.issue_body = args[args.index("--body") + 1]
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        if key == "issue comment":
-            self._next_comment_id += 1
-            self.issue_comments.append({"id": self._next_comment_id, "body": args[args.index("--body") + 1]})
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        raise AssertionError(f"unexpected gh argv {cmd}")
+        if key not in handlers:
+            raise AssertionError(f"unexpected gh argv {cmd}")
+        return handlers[key](args)
+
+    def _pr_view(self, args: list[str]) -> SimpleNamespace:
+        fields = args[args.index("--json") + 1] if "--json" in args else ""
+        if fields == "body":
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"body": self.pr_body}), stderr="")
+        payload = {
+            "number": 42,
+            "state": "OPEN",
+            "isDraft": False,
+            "headRefOid": "abc1234",
+            "baseRefName": "main",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "comments": [],
+            "url": _PR_URL,
+        }
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+
+    def _pr_comment(self, args: list[str]) -> SimpleNamespace:
+        self.pr_comments.append(args[args.index("--body") + 1])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def _pr_edit(self, args: list[str]) -> SimpleNamespace:
+        self.pr_body = args[args.index("--body") + 1]
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def _issue_view(self, _args: list[str]) -> SimpleNamespace:
+        payload = {"body": self.issue_body, "comments": self.issue_comments}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+
+    def _issue_edit(self, args: list[str]) -> SimpleNamespace:
+        self.issue_body = args[args.index("--body") + 1]
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def _issue_comment(self, args: list[str]) -> SimpleNamespace:
+        self._next_comment_id += 1
+        self.issue_comments.append({"id": self._next_comment_id, "body": args[args.index("--body") + 1]})
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
 
 
 def _make_context(tmp_path: Path, *, acceptance_criteria: list[str]) -> FlowContext:

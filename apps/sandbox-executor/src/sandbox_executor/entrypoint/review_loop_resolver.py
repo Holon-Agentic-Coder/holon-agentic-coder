@@ -14,6 +14,7 @@ from typing import Any
 
 from sandbox_executor.agent_runner import get_runner
 from sandbox_executor.budgets import _ACTIVE_STAGE_TIMER, load_budgets
+from sandbox_executor.entrypoint.contradicting_test_proof import record_contradicting_tests
 from sandbox_executor.entrypoint.rejected_attempt import load_rejected_attempt, read_saved_patch
 from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
 from sandbox_executor.entrypoint.resolver_turn_failure import (
@@ -24,11 +25,13 @@ from sandbox_executor.entrypoint.resolver_turn_failure import (
 from sandbox_executor.entrypoint.review_loop_prompt import (
     FindingDisposition,
     FindingRow,
+    _load_resolver_touch_set,
     _read_json_payload,
     serialize_finding_disposition,
 )
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
 from sandbox_executor.flow_limits import NO_FALLBACK_PAYLOAD_KEY, active_flow_limits, flow_limits_scope
+from sandbox_executor.out_of_touch_set_evidence import remove_contradicting_test_proof
 from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
 from sandbox_executor.quota_park import (
     RECORD_TIME_FORMAT,
@@ -137,6 +140,7 @@ def _run_resolver_agent(
     dispositions_path: str,
 ) -> list[dict[str, Any]]:
     os.makedirs(os.path.dirname(dispositions_path), exist_ok=True)
+    remove_contradicting_test_proof(repo_dir)
     run_budgeted_turn(repo_dir, agent_name, model_name, prompt)
     with contextlib.suppress(OSError, ValueError), open(dispositions_path, encoding="utf-8") as f:
         parsed = json.load(f)
@@ -211,6 +215,15 @@ def _run_resolver_with_step_down(
         return attempt, park, step_downs
 
 
+def _measure_contradicting_tests(
+    args: argparse.Namespace, repo_dir: str, result: _ResolverRunOutcome, failed_tests: tuple[str, ...]
+) -> None:
+    findings_file = getattr(args, "findings_file", None) or getattr(args, "result_file", None)
+    if findings_file and not getattr(args, "dry_run", False):
+        touch_set = _load_resolver_touch_set(findings_file)
+        record_contradicting_tests(repo_dir, args.iteration, touch_set, result.dispositions, failed_tests)
+
+
 def _build_resolver_outcome(
     args: argparse.Namespace,
     head_branch: str,
@@ -222,6 +235,8 @@ def _build_resolver_outcome(
     rejected = (
         load_rejected_attempt(repo_dir, args.iteration) if findings and not result.tests_ok and result.lint_ok else None
     )
+    failed_tests = rejected.failed_tests if rejected else ()
+    _measure_contradicting_tests(args, repo_dir, result, failed_tests)
     payload: dict[str, Any] = {
         RESOLVER_RESULT_MARKER: True,
         "target": args.target,
@@ -236,7 +251,7 @@ def _build_resolver_outcome(
         "output_tail": bounded_output_tail(result.output_tail or result.error),
         "rejected_patch": rejected.patch_path if rejected else None,
         "rejected_patch_text": read_saved_patch(repo_dir, rejected) if rejected else "",
-        "failed_tests": list(rejected.failed_tests) if rejected else [],
+        "failed_tests": list(failed_tests),
         "test_summary": rejected.summary if rejected else None,
         **result.test_fields,
     }

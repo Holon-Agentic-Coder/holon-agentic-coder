@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import re
 import shlex
 from collections.abc import Sequence
 
 from sandbox_executor import agy_tool_arguments as _agy_args
+from sandbox_executor.agy_tool_arguments import Span
 from sandbox_executor.redaction import (
     REDACTION_MARKER,
     _is_secret_flag,
-    is_secret_env_name,
     redact_command,
     redact_command_args,
+    redact_credential_shapes,
     redact_text,
 )
 from sandbox_executor.review_command_words import program_index
@@ -21,6 +23,8 @@ from sandbox_executor.review_test_selection import SELECTION_FLAGS
 
 # why: the second mask reads a text once per key, which takes minutes for the longest commands a runner reports.
 MAX_TWICE_MASKED_LENGTH = 50_000
+# why: the scoped check reads about two million characters per second, so this keeps the second mask below a second.
+_MAX_READ_LENGTH = 500_000
 UNMASKED_CHECK = "unmasked_check"
 FULL_SUITE_WORD, REMOVED_GUARD_WORD, NEITHER_WORD = "full_suite", "removed_guard", "neither"
 _CHECK_WORDS = {FULL_SUITE: FULL_SUITE_WORD, REMOVED_GUARD: REMOVED_GUARD_WORD, None: NEITHER_WORD}
@@ -36,8 +40,6 @@ _AFTER_CLOSING_QUOTE = re.compile(r"[\s;&|)]")
 _JOINED_START = re.compile(r"[^\s=:;&|]+$")
 _COLON_KEY = re.compile(rf"(?::|{_agy_args.SCHEME})\s*$")
 _FLAG_VALUE_KEY = re.compile(r"(?::|(?i:bearer))\s*$")
-_VALUE_REST = re.compile(r"[^\s;&|]*")
-_KEY_NAME = re.compile(r"""(?<![\w-])([\w-]++)["']?(?=\s*[:=])""")
 _HERE_DOCUMENT_SIGN = "<<"
 _HERE_DOCUMENT = re.compile(
     rf"""(?sm)(?<!\S)\#[^\n]*|{_agy_args.QUOTED}|\\.|(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_][\w.-]*)\1([^\n]*)\n"""
@@ -52,12 +54,16 @@ def recorded_command(command: str | Sequence[str]) -> str:
     # why: a refusal of the first mask stands, because the second one could turn it into a harmless text.
     if len(command) > MAX_TWICE_MASKED_LENGTH or _is_refused(masked):
         return masked
-    recorded = _masked_twice(command, masked)
+    recorded = _masked_twice(command, masked, _readings_of(len(command)))
     # why: a credential can be the only word that narrows a run, so its mask alone could make a refused text of it.
     # why: the first mask stands in only when it shows no part of a value; else the test runner is masked too.
     if _is_refused(recorded) and not _is_refused(command):
         return _TEST_RUNNER.sub(REDACTION_MARKER, recorded) if _shows_masked(command, recorded, masked) else masked
     return recorded
+
+
+def _readings_of(length: int) -> int:
+    return _MAX_READ_LENGTH // max(length, 1)
 
 
 # why: the first mask can cover only a part of a value (`Alpha,Beta`), so the words of a value are looked up one by one.
@@ -85,15 +91,50 @@ def check_of_unmasked_words(commands: Sequence[str | Sequence[str]], recorded: S
 
 # why: a text with an open quote runs nothing that can be judged, so the stricter reading of its mask stands, unless
 # why: that mask took one value and missed another.
-def _masked_twice(command: str, masked: str) -> str:
+def _masked_twice(command: str, masked: str, readings: int) -> str:
     text = _LINE_CONTINUATION.sub("", command)
-    values = {text[start:end] for start, end in _agy_args.values_and_programs(text)[0]} - {REDACTION_MARKER}
+    values = {text[start:end] for start, end in _agy_args.values_and_programs(text, readings)[0]} - {REDACTION_MARKER}
     misses_value = any(value in masked for value in values)
     if _has_open_quote(text):
         keeps_mask = not misses_value or REDACTION_MARKER not in masked
     else:
         keeps_mask = not misses_value and _agy_args.scoped_reading(masked) == _agy_args.scoped_reading(text)
-    return masked if keeps_mask else _agy_args.text_masked_like(text, masked)
+    return masked if keeps_mask else _text_masked_like(text, masked, readings)
+
+
+# why: the first mask can take a closing quote, an operator or a program with a value and miss the value of a later key,
+# why: so all it covers and every named value is masked again in the text itself. The quote after a key can also close
+# why: a search text (`grep "token=" f`), so only the start of a named value is masked whatever the scoped check reads.
+def _text_masked_like(text: str, masked: str, readings: int) -> str:
+    named, programs = _agy_args.values_and_programs(text, readings)
+    whole, joined = _agy_args.whole_values(text)
+    shapes = _agy_args.covered_spans(text, redact_credential_shapes(text))
+    # why: a credential is masked whatever the scoped check reads; the bisection is only for what else was covered.
+    held = _agy_args.pieces(text, [*whole, *_agy_args.late_values(text), *shapes])
+    values = sorted({*named, *held} - {*programs})
+    covered = _agy_args.pieces(text, [*joined, *_agy_args.covered_spans(text, masked)])
+    spans = _maskable_spans(text, values, sorted(covered - {*values, *programs}), readings)
+    return masked if spans is None else _agy_args.with_masks(text, spans)
+
+
+# why: every part that changes the reading is halved and read again, which takes minutes for a long text full of them,
+# why: so the search ends without a result after the given number of readings.
+def _maskable_spans(text: str, values: list[Span], covered: list[Span], readings: int) -> list[Span] | None:
+    reading = _agy_args.scoped_reading(_agy_args.with_masks(text, values))
+    spans, parts = [*values], [covered] if covered else []
+    for _ in range(readings):
+        if not parts:
+            break
+        part = parts.pop()
+        if _agy_args.scoped_reading(_agy_args.with_masks(text, [*spans, *part])) == reading:
+            spans.extend(part)
+        elif len(part) > 1:
+            middle = len(part) // 2
+            parts.extend((part[middle:], part[:middle]))
+        # why: an assignment before the program (`API_KEY=x uv run ...`) or a test id can still have its end masked.
+        elif (name := _agy_args.NAMED_PART.search(text, *part[0])) and name.end() < part[0][1]:
+            parts.append([(name.end(), part[0][1])])
+    return None if parts else spans
 
 
 # why: the scoped check cannot read a quoted `)` in a substitution, so a text it finds no command in, not even the
@@ -122,37 +163,48 @@ def _masked_text(command: str) -> str:
 # why: the words would mask only the start of a value with an escaped space and leave its rest without the flag.
 def _masked_words(words: Sequence[str]) -> list[str]:
     whole = _mask_split_quotes(words)
-    is_long = sum(map(len, words)) > MAX_TWICE_MASKED_LENGTH
-    texts = _words_masked_alone(words, whole, is_long)
+    length = sum(map(len, words))
+    readings = 0 if length > MAX_TWICE_MASKED_LENGTH else _readings_of(length)
+    texts = _words_masked_alone(words, whole, readings)
+    holds_value = functools.cache(_holds_value_of)
     recorded: list[str] = []
     for word, swept in zip(texts, redact_command_args(texts), strict=True):
-        keys = _keys_before(whole, recorded, word)
-        is_value = swept == REDACTION_MARKER or (keys and (is_long or _claims_word(keys, texts, recorded)))
+        keys = [head for head in _heads_before(whole, recorded) if holds_value(head, word)]
+        is_value = swept == REDACTION_MARKER
+        if keys and not is_value:
+            # why: a claim reads the whole list twice; without readings left, the word behind a key counts as its value.
+            readings -= 2
+            is_value = readings < 0 or _claims_word(keys, texts, recorded)
         recorded.append(REDACTION_MARKER if is_value else word)
     return recorded
 
 
 # why: the word after a flag is its value even when it starts with a dash, which the shared sweep takes for a flag; the
 # why: flag is looked up in the unmasked words, so a flag that is masked as a value itself still names the next word.
-def _words_masked_alone(words: Sequence[str], whole: Sequence[str], is_long: bool) -> list[str]:
+def _words_masked_alone(words: Sequence[str], whole: Sequence[str], readings: int) -> list[str]:
+    @functools.cache
+    def masked_alone(word: str) -> str:
+        masked = _masked_text(word)
+        return _masked_twice(word, masked, readings) if readings else masked
+
+    script, eval_at = _agy_args.shell_script(whole), _agy_args.eval_index(whole)
     texts: list[str] = []
     for at, (word, swept) in enumerate(zip(whole, redact_command_args(whole), strict=True)):
         if at and _is_secret_flag(words[at - 1]):
             texts.append(REDACTION_MARKER)
         elif swept == REDACTION_MARKER or _is_secret_flag(word.partition("=")[0]):
             texts.append(swept)
+        elif at > eval_at or _agy_args.is_script(whole, at, script):
+            texts.append(masked_alone(word))
         else:
-            masked = _masked_text(word)
-            text = masked if is_long else _masked_twice(word, masked)
-            texts.append(_agy_args.with_whole_value_masked(text, whole, at))
+            texts.append(_agy_args.with_whole_value_masked(masked_alone(word)))
     return texts
 
 
-def _keys_before(whole: Sequence[str], recorded: Sequence[str], word: str) -> list[str]:
+# why: a key masked as a value itself still names the next word, so the words before are also probed unmasked.
+def _heads_before(whole: Sequence[str], recorded: Sequence[str]) -> set[str]:
     at = len(recorded)
-    # why: a key masked as a value itself still names the next word, so the words before are also probed unmasked.
-    heads = {" ".join(recorded[-2:]), " ".join(whole[max(at - 2, 0) : at]), *whole[at - 1 : at]}
-    return [head for head in heads if _holds_value_of(head, word)]
+    return {" ".join(recorded[-2:]), " ".join(whole[max(at - 2, 0) : at]), *whole[at - 1 : at]}
 
 
 # why: up to the program, or without a colon, the word before (`X=auth:`, `apps/bearer`) may wait for no value; but
@@ -169,58 +221,53 @@ def _claims_word(keys: Sequence[str], words: Sequence[str], recorded: Sequence[s
     return at != program and shown == hidden
 
 
-def _quotes_before(words: Sequence[str], at: int, open_quotes: set[str]) -> set[str]:
-    return set() if open_quotes and _agy_args.is_script(words, at) else open_quotes
-
-
 # why: the shared sweep reads a text that starts with `--flag=` as one value up to its end, but the word ends the value.
 def _text_before(words: Sequence[str], at: int) -> str:
     parts = ((word, *word.partition("=")) for word in words[max(0, at - 2) : at])
     return " ".join(value if value and _is_secret_flag(flag) else word for word, flag, _, value in parts)
 
 
-# why: text joined to the closing quote is still the value; of a key name in it only the part that makes it a key is
-# why: kept, because without it the value of that key would be recorded and the rest can be the end of the first value.
-def _text_after_value(rest: str) -> str:
-    joined = _VALUE_REST.match(rest)
-    end = joined.end() if joined else 0
-    keys = (match for match in _KEY_NAME.finditer(rest) if match.start() < end and is_secret_env_name(match[1]))
-    if (key := next(keys, None)) is None:
-        return rest[end:]
-    suffixes = (key[1][at:] for at in range(len(key[1]) - 1, -1, -1))
-    return f"{next(filter(is_secret_env_name, suffixes))}{rest[key.end() :]}"
-
-
 # why: a quoted value can open in one word and close in a later one, and each word alone shows no complete value.
 def _mask_split_quotes(words: Sequence[str]) -> list[str]:
-    masked = list(words)
+    masked, script = list(words), _agy_args.shell_script(words)
+    # why: most quotes stand behind no key, and that is told without a look at the words up to the closing quote.
+    gaps = " \n" if any("\n" in word for word in words) else " "
+    opens_value = functools.cache(_opens_masked_value)
     open_quotes: set[str] = set()
+    passed: dict[str, int] = {}
     for at in range(len(masked)):
         word, before = masked[at], _text_before(masked, at)
-        opened, open_quotes = _agy_args.opened_quotes(word, _quotes_before(masked, at, open_quotes))
+        starts_new = bool(open_quotes) and _agy_args.is_script(masked, at, script)
+        opened, open_quotes = _agy_args.opened_quotes(word, set() if starts_new else open_quotes)
         for match, certain in opened:
-            end, closing = _agy_args.closing_quote(masked, at + 1, match[1])
+            head = f"{before} {word[: match.start()]}"
+            first = word[match.end() :][:1] or " "
+            if not any(opens_value(head, match[1], f"{first}X{gap}X", certain) for gap in gaps):
+                continue
+            end, closing = _agy_args.closing_quote(masked, at + 1, match[1], passed)
             if closing is None:
                 continue
             value = " ".join([word[match.end() :], *masked[at + 1 : end], closing.string[: closing.start()]])
-            if _opens_masked_value(f"{before} {word[: match.start()]}", match[1], value, certain):
+            if _opens_masked_value(head, match[1], value, certain):
                 masked[at] = f"{word[: match.start()]}{match[1]}{REDACTION_MARKER}{match[1]}"
-                end, rest = _end_and_rest(masked, end, closing, value)
+                end, rest = _end_and_rest(masked, end, closing, value, passed)
                 masked[at + 1 : end + 1] = [REDACTION_MARKER] * (end - at)
                 masked[end] += rest
-                open_quotes = set()
+                open_quotes, script = set(), _agy_args.shell_script(masked)
                 break
     return masked
 
 
 # why: an apostrophe of prose (`don't`) can seem to close at the quote that opens a later value. Behind a key name the
 # why: whole closing word is masked, and so are the words up to the end of a value that starts there.
-def _end_and_rest(words: Sequence[str], end: int, closing: re.Match[str], value: str) -> tuple[int, str]:
+def _end_and_rest(
+    words: Sequence[str], end: int, closing: re.Match[str], value: str, passed: dict[str, int]
+) -> tuple[int, str]:
     quote, rest = closing[0], closing.string[closing.end() :]
     if REDACTION_MARKER not in _masked_text(f"{value}X"):
-        return end, _text_after_value(rest)
+        return end, _agy_args.text_after_value(rest)
     while quote not in rest and _opens_masked_value(value, quote, "X", True):
-        later, found = _agy_args.closing_quote(words, end + 1, quote)
+        later, found = _agy_args.closing_quote(words, end + 1, quote, passed)
         if found is None:
             break
         value = " ".join([rest, *words[end + 1 : later], found.string[: found.start()]])

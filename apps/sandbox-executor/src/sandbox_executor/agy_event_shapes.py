@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import re
+import shlex
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from sandbox_executor.agy_tool_arguments import FILE_KEYS, argument_mappings, call_commands
-from sandbox_executor.recorded_command_text import UNMASKED_CHECK
+from sandbox_executor.agy_tool_arguments import FILE_KEYS, argument_mappings
+from sandbox_executor.recorded_command_text import judged_texts
 from sandbox_executor.redaction import redact_command_args
+from sandbox_executor.review_full_suite_command import FULL_SUITE
+from sandbox_executor.review_scoped_guard import REMOVED_GUARD, judge_scoped_turn
 
+UNMASKED_CHECK = "unmasked_check"
+FULL_SUITE_WORD, REMOVED_GUARD_WORD, NEITHER_WORD = "full_suite", "removed_guard", "neither"
+_CHECK_WORDS = {FULL_SUITE: FULL_SUITE_WORD, REMOVED_GUARD: REMOVED_GUARD_WORD, None: NEITHER_WORD}
 MASKED_KEY = "<masked>"
 MAX_EVENT_KINDS = 32
 MAX_SHAPE_DEPTH = 6
@@ -130,6 +136,24 @@ def _retain_measured_metrics(previous: Mapping[str, Any], current: Mapping[str, 
         merged["_lines"] = previous.get("_lines", current.get("_lines"))
     if not isinstance(current.get("_passed"), bool):
         merged["_passed"] = previous.get("_passed", current.get("_passed"))
+
+
+def call_commands(call: Mapping[str, Any]) -> list[str]:
+    further = call.get("further_commands")
+    recorded = (call.get("command"), *(further if isinstance(further, list) else ()))
+    return [command for command in recorded if isinstance(command, str) and command.strip()]
+
+
+# why: a masked word of a list can hide or invent a full-suite run, so the verdict on the real words is kept as one
+# why: fixed word where it differs; the unmasked text itself never leaves this function.
+def check_of_unmasked_words(commands: Sequence[str | Sequence[str]], recorded: Sequence[str]) -> str | None:
+    pairs = zip(commands, recorded, strict=True)
+    unmasked = [text if isinstance(command, str) else shlex.join(command) for command, text in pairs]
+    if unmasked == list(recorded):
+        return None
+    judged = ([text for command in texts for text in judged_texts(command)] for texts in (unmasked, recorded))
+    reason, shown_reason = (judge_scoped_turn(texts, ()).reason for texts in judged)
+    return None if reason == shown_reason else _CHECK_WORDS[reason]
 
 
 def _merged_kind(

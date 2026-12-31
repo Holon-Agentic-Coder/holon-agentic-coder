@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.host_flow_records import (
@@ -18,16 +19,17 @@ from sandbox_executor.flow.stage5_resolver_edits import (
     _names_at_commits,
     _paths_changed_by,
 )
-from sandbox_executor.flow.stages.part_merge_record import read_part_merges
+from sandbox_executor.flow.stages.part_merge_record import part_merge_record
 from sandbox_executor.git import net_changed_paths
 from sandbox_executor.plan_paths import bare_branch, split_plan_branch
 
 
 @dataclass(frozen=True)
 class _TargetOps:
-    read_target_tip: Callable[[FlowContext, str], str | None]
-    held_by_target: Callable[[str, list[str], str, list[str], str], set[str]]
+    read_target: Callable[[FlowContext, str], Any]
+    held_by_target: Callable[[str, Any, list[str], str], set[str]]
     recorded_target: Callable[[FlowContext, str | None], str | None]
+    comparison_of_target: type[Any]
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,7 @@ def _resolve_part_merge_lineage(context: FlowContext, plan_branch: str, ops: _Ta
         if bare in seen:
             break
         seen.add(bare)
-        merges = read_part_merges(repo_dir, current)
+        merges = part_merge_record(repo_dir, current).read()
         if merges is not None:
             has_mark = True
             recorded_merges.update(merges)
@@ -87,15 +89,19 @@ def _common_target_commits(repo_dir: str, head_ref: str, target_tip: str, target
 def _differing_paths(
     repo_dir: str, head_ref: str, target_tip: str, merge_bases: list[str], ops: _TargetOps
 ) -> list[str]:
-    def runner(args: list[str]) -> str:
-        return _run_unforged_git(repo_dir, args).stdout
-
     differing = sorted(
-        {path for base in merge_bases for path in net_changed_paths(repo_dir, base, head_ref, git_runner=runner)}
+        {
+            path
+            for base in merge_bases
+            for path in net_changed_paths(
+                repo_dir, base, head_ref, git_runner=lambda args: _run_unforged_git(repo_dir, args).stdout
+            )
+        }
     )
     if not differing:
         return []
-    held = ops.held_by_target(repo_dir, merge_bases, target_tip, differing, head_ref)
+    comparison = ops.comparison_of_target(None, merge_bases, target_tip)
+    held = ops.held_by_target(repo_dir, comparison, differing, head_ref)
     return [path for path in differing if path not in held]
 
 
@@ -159,7 +165,7 @@ def _without_recorded_part_merges(
     if lineage is None:
         return None
     repo_dir = context.target_worktree
-    target_tip = ops.read_target_tip(context, lineage.root_target)
+    target_tip = ops.read_target(context, lineage.root_target).tip
     if not target_tip:
         detail = f"origin has no target branch '{lineage.root_target}' to compare with"
         raise HostRemoteError("comparison", lineage.root_target, "origin", detail)

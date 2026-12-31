@@ -246,16 +246,6 @@ def _held_by_target_branch(repo_dir: str, comparison: _Comparison, paths: list[s
         return taken - _changed_by_the_flow(scratch, tip, head, comparison.merge_bases, sorted(taken - held))
 
 
-def _read_target_tip(context: FlowContext, target_branch: str) -> str | None:
-    return _read_target(context, target_branch).tip
-
-
-def _held_by_target_for_tip(
-    repo_dir: str, merge_bases: list[str], target_tip: str, paths: list[str], head_ref: str
-) -> set[str]:
-    return _held_by_target_branch(repo_dir, _Comparison(None, merge_bases, target_tip), paths, head_ref)
-
-
 def _without_recorded_resolver_edits(
     context: FlowContext, comparison: _Comparison, changed: list[str], head_ref: str
 ) -> list[str]:
@@ -264,7 +254,7 @@ def _without_recorded_resolver_edits(
         if context.plan_branch
         else _execution_parent_plan_branch(str(context.execution_branch or ""))
     )
-    ops = _TargetOps(_read_target_tip, _held_by_target_for_tip, _recorded_target)
+    ops = _TargetOps(_read_target, _held_by_target_branch, _recorded_target, _Comparison)
     if (part_checked := _without_recorded_part_merges(context, plan_branch, head_ref, ops)) is not None:
         return part_checked
     if not changed or not comparison.own_commits_after:

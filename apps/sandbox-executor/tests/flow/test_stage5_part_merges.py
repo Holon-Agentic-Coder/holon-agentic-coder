@@ -12,8 +12,8 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, S
 from sandbox_executor.flow.host_flow_records import _split_record
 from sandbox_executor.flow.stages.flow_start_record import _new_start_key, _write_flow_start_record
 from sandbox_executor.flow.stages.part_merge_record import (
-    _part_merge_record,
     mark_part_merges_recorded,
+    part_merge_record,
     record_part_merge,
 )
 from sandbox_executor.flow.target_probe import TargetProbe
@@ -372,7 +372,7 @@ def test_unreadable_part_merge_record_makes_stage5_not_ready_without_leaking_pat
         / ".holon"
         / "flow-trust"
         / "flow-part-merges"
-        / _part_merge_record(str(repo), PLAN_BRANCH).file_name
+        / part_merge_record(str(repo), PLAN_BRANCH).file_name
     )
     if damage == "corrupt_json":
         record_file.write_text("{")

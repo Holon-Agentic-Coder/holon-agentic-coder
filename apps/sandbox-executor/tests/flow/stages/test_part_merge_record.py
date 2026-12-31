@@ -13,9 +13,8 @@ from sandbox_executor.flow.github.merge import MergeResult
 from sandbox_executor.flow.stages import children, decomposition
 from sandbox_executor.flow.stages.child_parent_sync import _ParentSyncGate
 from sandbox_executor.flow.stages.part_merge_record import (
-    _part_merge_record,
     mark_part_merges_recorded,
-    read_part_merges,
+    part_merge_record,
     record_part_merge,
 )
 
@@ -59,7 +58,7 @@ def _part_entry(status: str = REVIEW_DONE, merge_commit: str | None = None) -> d
 
 def _record_file(work: Path, plan_branch: str = PLAN_BRANCH) -> Path:
     home = Path(os.environ["HOME"])
-    return home / ".holon" / "flow-trust" / "flow-part-merges" / _part_merge_record(str(work), plan_branch).file_name
+    return home / ".holon" / "flow-trust" / "flow-part-merges" / part_merge_record(str(work), plan_branch).file_name
 
 
 def _run_git_merge_for_pr(work: Path, origin: Path, mode: str) -> str:
@@ -144,7 +143,7 @@ def test_run_decomposed_plan_marks_part_merges_and_fails_cleanly_when_unwritable
     result = decomposition._run_decomposed_plan(context, "2026-12-31T00:00:00Z", summary_row, {})
 
     assert result.status == StageStatus.SUCCESS
-    assert read_part_merges(str(work), PLAN_BRANCH) == ()
+    assert part_merge_record(str(work), PLAN_BRANCH).read() == ()
 
     record_file = _record_file(work)
     record_file.unlink()
@@ -177,7 +176,7 @@ def test_merge_ready_child_records_merge_commit_and_squash_merge_outside_worktre
     assert state["merge_sha"] is not None
     assert entry["status"] == MERGED
     assert entry["merge_commit"] == state["merge_sha"]
-    assert read_part_merges(str(work), PLAN_BRANCH) == (state["merge_sha"],)
+    assert part_merge_record(str(work), PLAN_BRANCH).read() == (state["merge_sha"],)
     record_file = _record_file(work)
     assert record_file.is_file()
     assert not str(record_file.resolve()).startswith(str(work.resolve()))
@@ -213,7 +212,7 @@ def test_write_failure_stops_stage3_without_marking_merged_and_resume_records_wi
     assert PLAN_BRANCH.removesuffix("/_") in str(failed.error)
     assert "permission bits" in str(failed.error)
     assert entry["status"] == REVIEW_DONE
-    assert read_part_merges(str(work), PLAN_BRANCH) == ()
+    assert part_merge_record(str(work), PLAN_BRANCH).read() == ()
 
     ran_child = False
 
@@ -227,7 +226,7 @@ def test_write_failure_stops_stage3_without_marking_merged_and_resume_records_wi
     assert resumed.status == StageStatus.SUCCESS, resumed.error
     assert not ran_child
     assert state["merge_sha"] is not None
-    assert read_part_merges(str(work), PLAN_BRANCH) == (state["merge_sha"],)
+    assert part_merge_record(str(work), PLAN_BRANCH).read() == (state["merge_sha"],)
     assert resumed.payload[PROGRESS_KEY][0]["status"] == MERGED
 
 
@@ -260,7 +259,7 @@ def test_resume_after_interruption_records_github_confirmed_merge(
     )
 
     assert result.status == StageStatus.SUCCESS, result.error
-    assert read_part_merges(str(work), PLAN_BRANCH) == (state["merge_sha"],)
+    assert part_merge_record(str(work), PLAN_BRANCH).read() == (state["merge_sha"],)
     assert entry["status"] == MERGED
 
 
@@ -288,7 +287,7 @@ def test_checkpoint_only_merge_commit_is_never_recorded_and_does_not_count_as_me
     assert result.status == StageStatus.FAILED
     assert entry["status"] != MERGED
     assert entry["merge_commit"] is None
-    assert read_part_merges(str(work), PLAN_BRANCH) == ()
+    assert part_merge_record(str(work), PLAN_BRANCH).read() == ()
 
 
 def test_unmarked_split_records_nothing_and_invented_merge_id_needs_no_local_object(
@@ -298,8 +297,8 @@ def test_unmarked_split_records_nothing_and_invented_merge_id_needs_no_local_obj
     invented = "f" * 40
 
     record_part_merge(str(work), PLAN_BRANCH, invented)
-    assert read_part_merges(str(work), PLAN_BRANCH) is None
+    assert part_merge_record(str(work), PLAN_BRANCH).read() is None
 
     mark_part_merges_recorded(str(work), PLAN_BRANCH)
     record_part_merge(str(work), PLAN_BRANCH, invented)
-    assert read_part_merges(str(work), PLAN_BRANCH) == (invented,)
+    assert part_merge_record(str(work), PLAN_BRANCH).read() == (invented,)

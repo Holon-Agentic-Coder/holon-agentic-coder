@@ -19,24 +19,20 @@ _REVIEW_DONE_STATUS = "review_done"
 _PENDING_STATUS = "pending"
 
 
-def _part_merge_record(worktree: str, plan_branch: str) -> _HostRecord:
+def part_merge_record(worktree: str, plan_branch: str) -> _HostRecord:
     plan = bare_branch(plan_branch)
     key = f"{os.path.realpath(worktree)}\0{plan}"
     return _HostRecord(worktree, _PART_MERGES, plan, hashlib.sha256(key.encode("utf-8")).hexdigest() + ".json")
 
 
 def mark_part_merges_recorded(worktree: str, plan_branch: str) -> None:
-    record = _part_merge_record(worktree, plan_branch)
+    record = part_merge_record(worktree, plan_branch)
     if record.read() is None:
         record.write(())
 
 
-def read_part_merges(worktree: str, plan_branch: str) -> tuple[str, ...] | None:
-    return _part_merge_record(worktree, plan_branch).read()
-
-
 def record_part_merge(worktree: str, plan_branch: str, merge_commit: str | None) -> None:
-    record = _part_merge_record(worktree, plan_branch)
+    record = part_merge_record(worktree, plan_branch)
     existing = record.read()
     if existing is None:
         return
@@ -68,7 +64,7 @@ def _demote_unrecorded_merged(
     worktree: str, plan_branch: str, progress: list[dict[str, Any]]
 ) -> tuple[set[str] | None, str | None]:
     try:
-        recorded = read_part_merges(worktree, plan_branch)
+        recorded = part_merge_record(worktree, plan_branch).read()
     except _HostRecordError as exc:
         return None, str(exc)
     if recorded is None:

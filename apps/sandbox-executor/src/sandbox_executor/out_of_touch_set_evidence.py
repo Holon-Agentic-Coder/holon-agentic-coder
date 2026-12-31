@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import ast
+import contextlib
+import json
+import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from sandbox_executor.excluded_paths import (
@@ -11,19 +16,27 @@ from sandbox_executor.excluded_paths import (
     excluded_entries,
     unnamed_excluded_refusals,
 )
+from sandbox_executor.git import run_git
 from sandbox_executor.intent_payload_rules import scope_path
-from sandbox_executor.ledger.merged import plan_row_rank, plans_row_revision
+from sandbox_executor.ledger.merged import plan_row_rank, plans_row_revision, read_merged_rows_at_ref
 from sandbox_executor.plan_metric_fields import with_plan_metrics
+from sandbox_executor.plan_paths import is_row_of_plan, plan_branch_of
 from sandbox_executor.resolver_evidence import OPEN
 from sandbox_executor.review_report_dispositions import (
     OUT_OF_TOUCH_SET_MARKER,
     OUT_OF_TOUCH_SET_MARKER_RE,
     FindingDisposition,
 )
-from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, normalise_touch_path
+from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, normalise_touch_path, out_of_set_files
 
 CORRECTION_RECORDED_BY = "stage4-review-loop"
 REVIEW_WIDENING_STAGE = "review"
+CONTRADICTING_TEST_REASON = "test from main that passes on main and fails with the branch merged"
+CONTRADICTING_TEST_PROOF_FILE = os.path.join(".holon", "review", "contradicting-tests.json")
+CONTRADICTING_TEST_PROOF_VERSION = 1
+_MAX_NAMED_WEAKENINGS = 5
+_MAX_DETAIL_CHARS = 160
+_REGULAR_FILE_MODES = ("100644 ", "100755 ")
 _MARKER_LINE_RE = OUT_OF_TOUCH_SET_MARKER_RE
 _TOKEN_SEPARATOR_RE = re.compile(r"[,;\s]+")
 _TOKEN_WRAPPERS = "`'\"()[]<>{}"
@@ -32,6 +45,7 @@ _LINE_SUFFIX_RE = re.compile(r":\d+(?:-\d+)?\Z")
 _DRIVE_PATH_RE = re.compile(r"\A[A-Za-z]:[\\/]")
 _GLOB_CHARACTERS = frozenset("*?[]{}")
 _ABSOLUTE_PREFIXES = ("/", "\\", "~")
+_PLAIN_REPOSITORY_PATH_RE = re.compile(r"\A[A-Za-z0-9_.][A-Za-z0-9_./-]*\Z")
 
 
 @dataclass(frozen=True)
@@ -47,6 +61,7 @@ class WidenDecision:
     action: Literal["widen", "halt"]
     paths_to_add: tuple[str, ...]
     reason: str
+    proven_paths: tuple[str, ...] = ()
 
 
 def _bare_token(token: str) -> str:
@@ -64,6 +79,113 @@ def _is_repository_relative(token: str) -> bool:
     if any(char in _GLOB_CHARACTERS for char in token):
         return False
     return ".." not in token.replace("\\", "/").split("/")
+
+
+def is_test_file_path(path: str) -> bool:
+    pure = PurePosixPath(path)
+    if not _PLAIN_REPOSITORY_PATH_RE.match(path) or ".." in pure.parts or "tests" not in pure.parts[:-1]:
+        return False
+    return pure.suffix == ".py" and (pure.stem.startswith("test_") or pure.stem.endswith("_test"))
+
+
+def remove_contradicting_test_proof(repo_dir: str) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(repo_dir, CONTRADICTING_TEST_PROOF_FILE))
+
+
+def write_contradicting_test_proof(repo_dir: str, iteration: int, head_sha: str, files: Sequence[str]) -> None:
+    target = os.path.join(repo_dir, CONTRADICTING_TEST_PROOF_FILE)
+    atomic_tmp_path = target + ".tmp"
+    proof = {
+        "version": CONTRADICTING_TEST_PROOF_VERSION,
+        "iteration": iteration,
+        "head_sha": head_sha,
+        "files": list(files),
+    }
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(atomic_tmp_path, "w", encoding="utf-8") as handle:
+        json.dump(proof, handle, indent=2)
+    os.replace(atomic_tmp_path, target)
+
+
+def _regular_file_at(repo_dir: str, commit: str, path: str) -> str:
+    listed = run_git(["ls-tree", commit, "--", path], cwd=repo_dir, check=False)
+    entry = listed.stdout.strip() if listed.returncode == 0 else ""
+    return entry if entry.startswith(_REGULAR_FILE_MODES) else ""
+
+
+def is_unchanged_since(repo_dir: str, merge_base: str, path: str) -> bool:
+    on_main = _regular_file_at(repo_dir, merge_base, path)
+    return bool(on_main) and on_main == _regular_file_at(repo_dir, "HEAD", path)
+
+
+def widened_test_files(repo_dir: str, head_branch: str, commit: str = "HEAD") -> tuple[str, ...]:
+    if not head_branch or not os.path.isdir(repo_dir):
+        return ()
+    plan_branch = plan_branch_of(head_branch)
+    # why: rows are read at a commit, so an edit the agent makes to the plan rows in the worktree cannot hide a file.
+    rows = read_merged_rows_at_ref(repo_dir, commit, "plans.jsonl")
+    entries = [
+        entry
+        for row in rows
+        if is_row_of_plan(row, plan_branch) and isinstance(row.get("scope_widening"), list)
+        for entry in row["scope_widening"]
+        if isinstance(entry, dict) and str(entry.get("reason") or "").endswith(CONTRADICTING_TEST_REASON)
+    ]
+    return tuple(dict.fromkeys(str(entry["path"]) for entry in entries if entry.get("path")))
+
+
+@dataclass(frozen=True)
+class Weakening:
+    test: str
+    rule: str
+    detail: str
+
+
+class UncheckableTestError(Exception):
+    pass
+
+
+def source_on_main(repo_dir: str, merge_base: str, path: str) -> str | None:
+    listed = run_git(["ls-tree", merge_base, "--", path], cwd=repo_dir, check=False)
+    if listed.returncode != 0:
+        raise UncheckableTestError("the file on main cannot be read")
+    if not listed.stdout.strip():
+        return None
+    shown = run_git(["show", f"{merge_base}:{path}"], cwd=repo_dir, check=False)
+    if shown.returncode != 0 or not listed.stdout.startswith(_REGULAR_FILE_MODES):
+        raise UncheckableTestError("the file on main cannot be read")
+    return shown.stdout
+
+
+def repaired_source(repo_dir: str, path: str) -> str:
+    root = Path(repo_dir).resolve()
+    target = root / path
+    if not os.path.lexists(target):
+        raise UncheckableTestError("the file is deleted or renamed")
+    if target.resolve() != target or not target.is_file():
+        raise UncheckableTestError("the file is no longer a regular file")
+    try:
+        return target.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise UncheckableTestError("the file cannot be read") from exc
+
+
+def parsed_test(source: str) -> ast.Module:
+    try:
+        return ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        raise UncheckableTestError("the file cannot be parsed") from exc
+
+
+def _named(weakening: Weakening) -> str:
+    first_line = weakening.detail.partition("\n")[0][:_MAX_DETAIL_CHARS]
+    return f"{weakening.test}: {weakening.rule}" + (f" ({first_line})" if first_line else "")
+
+
+def described(found: Sequence[Weakening]) -> str:
+    more = len(found) - _MAX_NAMED_WEAKENINGS
+    return "; ".join(map(_named, found[:_MAX_NAMED_WEAKENINGS])) + (f"; and {more} more" if more > 0 else "")
 
 
 def named_paths(evidence: str | None) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -98,6 +220,14 @@ def collect_requests(dispositions: Iterable[FindingDisposition]) -> OutOfTouchSe
     if not finding_ids:
         return None
     return OutOfTouchSetRequest(tuple(reasons), tuple(finding_ids), tuple(reasons.items()), tuple(rejected))
+
+
+def refused_test_files(
+    touch_set: TouchSet, failed: Iterable[str], dispositions: Iterable[FindingDisposition], changed: Iterable[str]
+) -> list[str]:
+    request = collect_requests(dispositions)
+    refused = out_of_set_files(touch_set, [*failed, *(request.paths if request else ()), *changed])
+    return [path for path in dict.fromkeys(refused) if is_test_file_path(path)]
 
 
 def _expansion_path(item: Any) -> str | None:
@@ -192,8 +322,10 @@ def widened_plan_row(
     reasons = dict(request.reasons)
     prior_expansions = latest.get("scope_expansion")
     prior_widening = latest.get("scope_widening")
+    asked_for = OUT_OF_TOUCH_SET_MARKER.rstrip(":")
+    causes = dict.fromkeys(decision.proven_paths, CONTRADICTING_TEST_REASON)
     widened = [
-        {"path": path, "reason": f"finding {reasons.get(path, '')}: {OUT_OF_TOUCH_SET_MARKER.rstrip(':')}"}
+        {"path": path, "reason": f"finding {reasons.get(path, '')}: {causes.get(path, asked_for)}"}
         for path in decision.paths_to_add
     ]
     return {

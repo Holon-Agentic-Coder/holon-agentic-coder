@@ -451,7 +451,18 @@ def test_the_part_of_a_python_payload_that_can_be_decoded_is_read_however_deep_t
         *(f"Rate limit {noun} were lost" for noun in ("error", "errors", "response", "responses")),
         *(
             f"Rate limit errors are {participle}"
-            for participle in "swallowed untested ignored dropped masked lost hidden unhandled logged skipped".split()
+            for participle in [
+                "swallowed",
+                "untested",
+                "ignored",
+                "dropped",
+                "masked",
+                "lost",
+                "hidden",
+                "unhandled",
+                "logged",
+                "skipped",
+            ]
         ),
         *(f"Too many requests are {participle} by a poller" for participle in ("sent", "made")),
     ],

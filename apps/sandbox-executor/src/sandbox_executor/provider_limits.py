@@ -24,7 +24,8 @@ JUDGED_TAIL_LINES = 8
 
 _ESTABLISHED_WORDING = (
     re.compile(
-        r"(?i)(?:HTTP|status|code|error)[\s:=]*429\b|\b429\b[^\w#]*(?:too\s+many|(?:insufficient[\s_-])?quota|rate(?:[\s_-]?limit(?:ed)?)?|resource(?:[\s_-]exhausted)?)|RESOURCE_EXHAUSTED"
+        r"(?i)(?:HTTP|status|code|error)[\s:=]*429\b|\b429\b[^\w#]*(?:too\s+many|quota|rate(?:[\s_-]?limit(?:ed)?)?|resource(?:[\s_-]exhausted)?)|RESOURCE_EXHAUSTED"
+        r"|\b429\sinsufficient_quota\b"
         r"|quota\s+(?:exceeded|exhausted)|exceeded\s+(?:your|the)\s+(?:current\s+)?quota"
         r"|rate[\s_-]?limit(?:ed)?|too\s+many\s+requests|usage\s+limit|temporarily\s+limiting\s+requests"
         r"|spend(?:ing)?\s+limit|billing\s+(?:hard\s+)?limit|credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits"
@@ -120,8 +121,7 @@ def _json_error_field(key: str, value: object) -> str:
         return f"code {stated}" if stated else ""
     if key == "status" and stated.isdigit():
         return f"status {stated}"
-    unquoted_lines = [line for line in stated.splitlines() if strip_quoted_spans(line).strip()]
-    return _opening_statement("\n".join(unquoted_lines)) if isinstance(value, str) else ""
+    return _opening_statement(strip_quoted_spans(stated)) if isinstance(value, str) else ""
 
 
 def _json_error_fields(payload: dict[str, object]) -> list[str]:
@@ -256,11 +256,11 @@ def _opening_statement(text: str) -> str:
 def _line_statements(line: str) -> list[str]:
     decoded = _unquoted_json_payload(line)
     if decoded is None:
-        return [line]
+        return [strip_quoted_spans(line)]
     payload, payload_start, payload_end = decoded
-    label = line[:payload_start]
-    fields = [] if introduces_printed_data(strip_quoted_spans(label)) else _json_error_fields(payload)
-    return [stated for stated in (label, *fields, line[payload_end:]) if strip_quoted_spans(stated).strip()]
+    label = strip_quoted_spans(line[:payload_start])
+    fields = [] if introduces_printed_data(label) else _json_error_fields(payload)
+    return [stated for stated in (label, *fields, strip_quoted_spans(line[payload_end:])) if stated.strip()]
 
 
 def _first_wording(statement: str, wording: tuple[re.Pattern[str], ...]) -> re.Match[str] | None:
@@ -269,10 +269,8 @@ def _first_wording(statement: str, wording: tuple[re.Pattern[str], ...]) -> re.M
 
 
 def _leads_with_wording(stated: str, wording: tuple[re.Pattern[str], ...]) -> bool:
-    statement = _EXCEPTION_MODULE_RE.sub("", stated)
-    unquoted = strip_quoted_spans(statement, keep_length=True)
-    first = _first_wording(unquoted, wording)
-    return first is not None and not is_copied_line(unquoted) and not only_mentions_a_limit(statement, first)
+    first = _first_wording(_EXCEPTION_MODULE_RE.sub("", stated), wording)
+    return first is not None and not is_copied_line(stated) and not only_mentions_a_limit(first)
 
 
 # why: a runner error line whose payload was cut short cannot be decoded, and it is still the runner's own line.
@@ -286,10 +284,9 @@ def _stated_limit(text: str, wording: tuple[re.Pattern[str], ...]) -> list[str]:
     beside: list[str] = []
     for line in (line for line in (text or "").splitlines() if line.strip()):
         is_cut = _is_cut_runner_payload(line)
-        for stated in [line] if is_cut else _line_statements(line):
-            statement = stated if is_cut else strip_quoted_spans(stated)
+        for statement in [line] if is_cut else _line_statements(line):
             found = _first_wording(statement, wording)
-            if found and (is_cut or _leads_with_wording(stated, wording)):
+            if found and (is_cut or _leads_with_wording(statement, wording)):
                 stating.append(statement)
             # why: text beside the limit may name its account or its reset, but a mention of another limit may not.
             elif _first_wording(statement, _ALL_WORDING) is None and not has_words_of_a_mention(statement):

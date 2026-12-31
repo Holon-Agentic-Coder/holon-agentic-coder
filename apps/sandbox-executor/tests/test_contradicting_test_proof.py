@@ -9,14 +9,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import review_loop_resolver
-from sandbox_executor.entrypoint.contradicting_test_proof import weakenings
+from sandbox_executor.entrypoint import contradicting_test_proof, review_loop_resolver
+from sandbox_executor.entrypoint.contradicting_test_proof import MAX_PROVEN_FILES, record_contradicting_tests
 from sandbox_executor.entrypoint.review_loop_resolver import (
-    MAX_PROVEN_FILES,
     _build_resolver_outcome,
     _ResolverRunOutcome,
     _run_resolver_agent,
-    record_contradicting_tests,
 )
 from sandbox_executor.entrypoint.weakened_test_rules import (
     CASE_RULE,
@@ -25,6 +23,7 @@ from sandbox_executor.entrypoint.weakened_test_rules import (
     STOP_RULE,
     STRUCTURE_RULE,
 )
+from sandbox_executor.entrypoint.weakening_comparison import weakenings
 from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_PROOF_FILE, remove_contradicting_test_proof
 from sandbox_executor.review_report import FindingDisposition
 
@@ -229,7 +228,7 @@ def test_a_path_that_leaves_the_repository_or_reads_as_an_option_never_reaches_a
     path: str, make_branch: MakeBranch, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = make_branch({CONTRADICTING: READS_THE_NAME})
-    monkeypatch.setattr(review_loop_resolver, "BaseSnapshot", _refused_snapshot)
+    monkeypatch.setattr(contradicting_test_proof, "BaseSnapshot", _refused_snapshot)
 
     assert _proof_after(repo, _failed(path), [_asks_for(path)]) is None
 
@@ -240,7 +239,7 @@ def _refused_snapshot(*_args: Any, **_options: Any) -> Any:
 
 def test_a_file_in_the_touch_set_is_not_measured(make_branch: MakeBranch, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = make_branch({CONTRADICTING: READS_THE_NAME})
-    monkeypatch.setattr(review_loop_resolver, "BaseSnapshot", _refused_snapshot)
+    monkeypatch.setattr(contradicting_test_proof, "BaseSnapshot", _refused_snapshot)
 
     record_contradicting_tests(str(repo), 1, [STORE, CONTRADICTING], (), _failed(CONTRADICTING))
     record_contradicting_tests(str(repo), 1, [], (), _failed(CONTRADICTING))
@@ -251,7 +250,7 @@ def test_a_file_in_the_touch_set_is_not_measured(make_branch: MakeBranch, monkey
 def test_at_most_five_files_are_measured(make_branch: MakeBranch, monkeypatch: pytest.MonkeyPatch) -> None:
     names = [f"tests/test_rows_{number}.py" for number in range(MAX_PROVEN_FILES + 1)]
     repo = make_branch(dict.fromkeys(names, READS_THE_NAME))
-    monkeypatch.setattr(review_loop_resolver, "_passes_on_main_and_fails_at_head", lambda *_args: True)
+    monkeypatch.setattr(contradicting_test_proof, "_passes_on_main_and_fails_at_head", lambda *_args: True)
 
     proof = _proof_after(repo, _failed(*names))
 
@@ -289,7 +288,7 @@ def test_a_proof_that_cannot_be_made_leaves_no_file_and_raises_nothing(
     def broken(*_args: Any) -> None:
         raise failure
 
-    monkeypatch.setattr(review_loop_resolver, "_prove", broken)
+    monkeypatch.setattr(contradicting_test_proof, "_prove", broken)
 
     assert _proof_after(repo, _failed(CONTRADICTING)) is None
     assert not forged.exists()

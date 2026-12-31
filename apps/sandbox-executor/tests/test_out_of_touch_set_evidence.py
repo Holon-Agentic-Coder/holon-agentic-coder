@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 from sandbox_executor.calibration_predicted import select_metrics_row, select_plans_row
-from sandbox_executor.entrypoint.contradicting_test_proof import weakenings
 from sandbox_executor.entrypoint.weakened_test_rules import CHECK_RULE, CONSTANT_RULE, STOP_RULE
+from sandbox_executor.entrypoint.weakening_comparison import weakenings
 from sandbox_executor.out_of_touch_set_evidence import (
     CONTRADICTING_TEST_REASON,
     CORRECTION_RECORDED_BY,

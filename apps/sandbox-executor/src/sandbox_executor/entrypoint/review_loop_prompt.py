@@ -6,11 +6,11 @@ import shlex
 from collections.abc import Sequence
 from typing import Any
 
-from sandbox_executor.entrypoint.contradicting_test_proof import weakenings
 from sandbox_executor.entrypoint.executor.impacted_tests import resolve_impacted_tests
 from sandbox_executor.entrypoint.targeted_test_mode import UNIT_TEST_MARKER_SELECTION as UNIT_TEST_MARKER_SELECTION
 from sandbox_executor.entrypoint.targeted_test_mode import select_targeted_tests, targeted_impacted_command
 from sandbox_executor.entrypoint.test_failure_classify import _merge_base
+from sandbox_executor.entrypoint.weakening_comparison import weakenings
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG

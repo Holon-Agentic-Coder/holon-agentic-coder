@@ -7,16 +7,15 @@ import functools
 import json
 import logging
 import os
-import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.agent_runner import get_runner
 from sandbox_executor.budgets import _ACTIVE_STAGE_TIMER, load_budgets
-from sandbox_executor.entrypoint.base_snapshot import RerunResult
+from sandbox_executor.entrypoint.contradicting_test_proof import record_contradicting_tests
 from sandbox_executor.entrypoint.rejected_attempt import load_rejected_attempt, read_saved_patch
 from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
 from sandbox_executor.entrypoint.resolver_turn_failure import (
@@ -24,7 +23,6 @@ from sandbox_executor.entrypoint.resolver_turn_failure import (
     run_turn_retrying_network_failures,
     without_benign_warnings,
 )
-from sandbox_executor.entrypoint.review_loop_commit_status import parse_porcelain_z_paths
 from sandbox_executor.entrypoint.review_loop_prompt import (
     FindingDisposition,
     FindingRow,
@@ -32,22 +30,9 @@ from sandbox_executor.entrypoint.review_loop_prompt import (
     _read_json_payload,
     serialize_finding_disposition,
 )
-from sandbox_executor.entrypoint.test_failure_classify import (
-    BaseSnapshot,
-    _merge_base,
-    base_check_of,
-    file_of_test_node,
-)
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
-from sandbox_executor.env_resolve import env_value
 from sandbox_executor.flow_limits import NO_FALLBACK_PAYLOAD_KEY, active_flow_limits, flow_limits_scope
-from sandbox_executor.git import run_git
-from sandbox_executor.out_of_touch_set_evidence import (
-    is_unchanged_since,
-    refused_test_files,
-    remove_contradicting_test_proof,
-    write_contradicting_test_proof,
-)
+from sandbox_executor.out_of_touch_set_evidence import remove_contradicting_test_proof
 from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
 from sandbox_executor.quota_park import (
     RECORD_TIME_FORMAT,
@@ -62,14 +47,10 @@ from sandbox_executor.quota_park import (
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
 from sandbox_executor.quota_step_down import step_down_for_quota
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, TEST_RUNS_KEY, bounded_output_tail
-from sandbox_executor.touch_set import TouchSet
 from sandbox_executor.turns import TurnResult, run_turn
 
 logger = logging.getLogger(__name__)
 
-MAX_PROVEN_FILES = 5
-_TESTS_FAILED = 1
-_RUN_INTERRUPTED = 2
 _clock = time.monotonic
 
 
@@ -235,67 +216,6 @@ def _run_resolver_with_step_down(
         )
         print(parked_line(park), file=sys.stderr)
         return attempt, park, step_downs
-
-
-def _ran_a_test(run: RerunResult) -> bool:
-    records = run.records
-    return records is not None and records.readable and not records.ended_early and records.tests > records.skipped
-
-
-def _cannot_be_collected(run: RerunResult) -> bool:
-    records = run.records
-    if run.exit_code != _RUN_INTERRUPTED or records is None or not records.readable or not records.records:
-        return False
-    return all(record.outcome == "error" and record.phase == "collect" for record in records.records)
-
-
-def _passes_on_main_and_fails_at_head(repo_dir: str, target_branch: str, head_sha: str, path: str) -> bool:
-    on_main = BaseSnapshot(repo_dir, target_branch, records=True)((path,))
-    if base_check_of(on_main) != "passed" or not _ran_a_test(on_main):
-        return False
-    # why: the merge base of HEAD and its own commit is that commit, so this measures the committed branch head.
-    at_head = BaseSnapshot(repo_dir, head_sha, records=True)((path,))
-    if not at_head.ran:
-        return False
-    # why: the file passed on main, so an error in its import, set-up or teardown comes from the branch as well.
-    return _cannot_be_collected(at_head) or (at_head.exit_code == _TESTS_FAILED and _ran_a_test(at_head))
-
-
-def _prove(repo_dir: str, iteration: int, candidates: Sequence[str]) -> None:
-    target_branch = env_value("HOLON_TARGET_BRANCH") or "main"
-    merge_base = _merge_base(repo_dir, target_branch)
-    head = run_git(["rev-parse", "HEAD"], cwd=repo_dir, check=False)
-    head_sha = head.stdout.strip()
-    if merge_base is None or head.returncode != 0 or not head_sha:
-        return
-    unchanged = [path for path in candidates if is_unchanged_since(repo_dir, merge_base, path)][:MAX_PROVEN_FILES]
-    proven = [path for path in unchanged if _passes_on_main_and_fails_at_head(repo_dir, target_branch, head_sha, path)]
-    if proven:
-        logger.info("Resolver: %s pass(es) on main and fail(s) with the branch.", ", ".join(proven))
-        write_contradicting_test_proof(repo_dir, iteration, head_sha, proven)
-
-
-def record_contradicting_tests(
-    repo_dir: str,
-    iteration: int,
-    touch_set_paths: Sequence[str],
-    dispositions: Iterable[FindingDisposition],
-    failed_tests: Iterable[str],
-) -> None:
-    try:
-        # why: only the runs below may prove a file, so whatever the agent left at this path is dropped first.
-        remove_contradicting_test_proof(repo_dir)
-        touch_set = TouchSet.from_row(list(touch_set_paths))
-        if touch_set is None or not touch_set.entries:
-            return
-        status = run_git(["status", "--porcelain", "-z", "--untracked-files=all"], cwd=repo_dir, check=False)
-        # why: a file that cannot be imported is reported by its path alone, without the id of a test.
-        failed = [file_of_test_node(test) or test for test in failed_tests]
-        changed = parse_porcelain_z_paths(status.stdout or "")
-        if candidates := refused_test_files(touch_set, failed, dispositions, changed):
-            _prove(repo_dir, iteration, candidates)
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.warning("Resolver: contradicting tests could not be measured (%s).", type(exc).__name__)
 
 
 def _measure_contradicting_tests(

@@ -11,9 +11,9 @@ from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import review_loop, review_loop_resolver, review_loop_test_repair
-from sandbox_executor.entrypoint.contradicting_test_proof import weakenings
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.entrypoint.weakened_test_rules import CHECK_RULE, CONSTANT_RULE, STRUCTURE_RULE
+from sandbox_executor.entrypoint.weakening_comparison import weakenings
 from sandbox_executor.flow import (
     FlowContext,
     FlowStage,

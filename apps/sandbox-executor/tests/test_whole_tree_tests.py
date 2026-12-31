@@ -813,10 +813,11 @@ def test_resolver_untracked_registration_uses_resolver_pathspec(
 def test_unmeasurable_on_main_blocks_in_all_three_places(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _init_repo(tmp_path)
 
-    def _unmeasurable(_ids: Any) -> RerunResult:
-        return RerunResult(False, (), False, "", None, 0.0, str(repo))
-
-    monkeypatch.setattr(whole_tree_tests, "BaseSnapshot", lambda *_a, **_kw: _unmeasurable)
+    monkeypatch.setattr(
+        whole_tree_tests,
+        "BaseSnapshot",
+        lambda *_a, **_kw: lambda _ids: RerunResult(False, (), False, "", None, 0.0, str(repo)),
+    )
     monkeypatch.setattr(
         whole_tree_tests,
         "measure_command",

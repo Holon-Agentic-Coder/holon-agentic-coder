@@ -1,7 +1,9 @@
 import contextlib
+import functools
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -9,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tests.hermetic_fixtures import (
+    REPO_ROOT,
     describe_index_changes,
     knowledge_index_snapshot,
     pytest_suite_command,
@@ -22,6 +25,10 @@ _XDIST_WORKER = "PYTEST_XDIST_WORKER"
 _PYTEST_CURRENT_TEST = "PYTEST_CURRENT_TEST"
 SURVIVAL_SHARD_FILES_VAR = "SURVIVAL_SHARD_FILES"
 SURVIVAL_CHILD_JUNIT_VAR = "SURVIVAL_CHILD_JUNIT"
+
+_SOURCE_DIR = os.path.join(REPO_ROOT, "apps", "sandbox-executor", "src")
+_NO_BYTECODE = "PYTHONDONTWRITEBYTECODE"
+_BYTECODE_PREFIX = "PYTHONPYCACHEPREFIX"
 
 CANARY_MARKER_CONTENT = "canary-alive-guard-marker-2026"
 
@@ -112,7 +119,38 @@ def _pytest_summary(stdout: str) -> str:
     return lines[-1] if lines else "<no output>"
 
 
+def _bytecode_failure(module: Sequence[str], root: str, env: Mapping[str, str]) -> str | None:
+    cmd = [sys.executable, "-m", *module]
+    try:
+        stored = subprocess.run(cmd, cwd=root, env=env, check=False, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired as expired:
+        return f"{module[0]} timed out after {expired.timeout} seconds"
+    return f"{module[0]} exited {stored.returncode}: {stored.stdout}{stored.stderr}" if stored.returncode else None
+
+
+# why: a child may write no bytecode, so without this every pytest it starts rewrites the hypothesis plugin again,
+# why: which more than doubles the start of each of its many pytest processes.
+# why: the changed environment reaches three child processes: compileall, pytest and the xdist worker of that pytest.
+# why: each runs without PYTHONDONTWRITEBYTECODE, which would stop the storing, and without PYTEST_*, which would hand
+# why: over the options and worker identity of the outer run; PYTHONPYCACHEPREFIX is set only when the child has it.
+@functools.cache
+def _store_bytecode_for_children(bytecode_prefix: str | None) -> None:
+    env = {name: value for name, value in os.environ.items() if name != _NO_BYTECODE and not name.startswith("PYTEST_")}
+    if bytecode_prefix is not None:
+        env[_BYTECODE_PREFIX] = bytecode_prefix
+    # why: a pytest stopped by the timeout can leave a worker that still writes here, which must not fail the guard.
+    with tempfile.TemporaryDirectory(prefix="holon-stress-bytecode-", ignore_cleanup_errors=True) as root:
+        Path(root, "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        Path(root, "test_start.py").write_text("def test_start():\n    assert True\n", encoding="utf-8")
+        pytest_start = ["pytest", "-q", "-n", "1", "-p", "no:cacheprovider", "--basetemp", os.path.join(root, "tmp")]
+        for module in (["compileall", "-q", _SOURCE_DIR], pytest_start):
+            # why: a child without stored bytecode is slower but still valid, so the guard goes on and says so.
+            if failure := _bytecode_failure(module, root, env):
+                print(f"stress-child bytecode not stored, {failure}")
+
+
 def run_child(cmd: list[str], *, label: str, cwd: str, env: dict[str, str], timeout: int) -> ChildRun:
+    _store_bytecode_for_children(env.get(_BYTECODE_PREFIX))
     start = time.monotonic()
     completed = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
     run = ChildRun(completed, time.monotonic() - start, _pytest_summary(completed.stdout))

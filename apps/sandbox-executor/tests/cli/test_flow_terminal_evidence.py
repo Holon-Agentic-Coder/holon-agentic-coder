@@ -74,7 +74,7 @@ INTENT_CRITERIA = (
     "No docstrings or comments are added except `# why:` comments.",
 )
 WITH_INTENT = replace(EVIDENCE, intent_criteria=INTENT_CRITERIA)
-NAMED_ABSENT_BRACKETED = "named file not in the diff: src/[ab].py"
+NAMED_ABSENT_BRACKETED = "open for a person: src/[ab].py"
 PR_URL = "https://github.com/org/repo/pull/42"
 
 
@@ -89,11 +89,11 @@ def _attested_by(evidence: PullRequestEvidence, comment: str, ticked_text: str) 
         ("Update `src/feature.py`", EVIDENCE, (True, RECORDED_MET_REASON)),
         ("Update `src/feature.py`", JUDGED_UNMET, (False, "no handler")),
         ("Update `src/feature.py`", UNRECORDED, (False, NO_RECORD_REASON)),
-        ("Update `src/feature.py` and `src/absent.py`", EVIDENCE, (False, "named file not in the diff: src/absent.py")),
+        ("Update `src/feature.py` and `src/absent.py`", EVIDENCE, (False, "open for a person: src/absent.py")),
         (
             "Gate reuses `entrypoint/review_gate.py`",
             EVIDENCE,
-            (False, "named file not in the diff: entrypoint/review_gate.py"),
+            (False, "open for a person: entrypoint/review_gate.py"),
         ),
         ("Wire `present_fn` handler", EVIDENCE, (True, RECORDED_MET_REASON)),
         ("Wire `absent_fn` handler", UNRECORDED, (False, NO_RECORD_REASON)),
@@ -164,7 +164,7 @@ def test_attestation_never_meets_an_unticked_criterion_and_a_ticked_one_is_still
     assert criterion_verdict("Update `src/feature.py`", True, EVIDENCE) == (True, RECORDED_MET_REASON)
     assert criterion_verdict("Add `src/absent.py`", True, EVIDENCE) == (
         False,
-        "named file not in the diff: src/absent.py",
+        "open for a person: src/absent.py",
     )
 
 
@@ -256,7 +256,7 @@ def test_a_reworded_criterion_is_judged_on_the_wording_that_is_not_struck() -> N
     assert criterion_verdict(reworded, False, EVIDENCE) == (True, RECORDED_MET_REASON)
     assert criterion_verdict("~~Add~~ Rework `src/other.py`", False, EVIDENCE) == (
         False,
-        "named file not in the diff: src/other.py",
+        "open for a person: src/other.py",
     )
     assert criterion_verdict("~~old~~ new wording", False, UNRECORDED) == (False, NO_RECORD_REASON)
 
@@ -352,30 +352,30 @@ def test_a_section_heading_inside_a_code_fence_is_no_section() -> None:
         (
             "Only test modules (test_*.py or *_test.py) are scoped as tests",
             WITHOUT_TEST_FILE,
-            (False, "named file not in the diff: _test.py"),
+            (False, "open for a person: test_*.py"),
         ),
-        ("Every `*.json` file is formatted", EVIDENCE, (False, "named file not in the diff: *.json")),
+        ("Every `*.json` file is formatted", EVIDENCE, (False, "open for a person: *.json")),
         (
             "Files matching src/*.py or `config/?.yaml` stay sorted",
             EVIDENCE,
-            (False, "named file not in the diff: config/?.yaml"),
+            (False, "open for a person: config/?.yaml"),
         ),
         ("Update `src/feature.py` beside `src/*.py`", EVIDENCE, (True, RECORDED_MET_REASON)),
         ("Update src/feature.py beside *_absent.py and src/[ab].py", EVIDENCE, (False, NAMED_ABSENT_BRACKETED)),
         (
             "Update src/feature.py, not src/*/absent.py or absent.py*",
             EVIDENCE,
-            (False, "named file not in the diff: absent.py"),
+            (False, "open for a person: absent.py"),
         ),
         (
             "Update src/feature.py and src/absent.py, not *_x.py",
             EVIDENCE,
-            (False, "named file not in the diff: src/absent.py"),
+            (False, "open for a person: src/absent.py"),
         ),
         (
             "Link [src/absent.py](https://example.org/x) is updated",
             EVIDENCE,
-            (False, "named file not in the diff: src/absent.py"),
+            (False, "open for a person: src/absent.py"),
         ),
     ],
 )
@@ -404,7 +404,7 @@ def test_a_file_name_pattern_is_judged_as_a_glob(
 def test_markup_footnotes_and_punctuation_around_a_path_never_make_it_a_pattern(token: str) -> None:
     assert criterion_verdict(f"Update {token} soon", False, EVIDENCE) == (
         False,
-        "named file not in the diff: src/config.yaml",
+        "open for a person: src/config.yaml",
     )
 
 
@@ -412,14 +412,14 @@ def test_markup_footnotes_and_punctuation_around_a_path_never_make_it_a_pattern(
     ("pattern", "met"), [("src/*.py", True), ("test_?.py", False), ("**/*.py", True), ("`src/*.py`", True)]
 )
 def test_a_real_wildcard_inside_the_cleaned_token_is_judged_as_a_glob(pattern: str, met: bool) -> None:
-    unmet = (False, f"named file not in the diff: {pattern.strip('`')}")
+    unmet = (False, f"open for a person: {pattern.strip('`')}")
     verdict = (True, RECORDED_MET_REASON) if met else unmet
     assert criterion_verdict(f"Files matching {pattern} stay sorted", False, EVIDENCE) == verdict
 
 
 @pytest.mark.parametrize("name", ["_flow_terminal.py", "__init__.py", "src/__init__.py"])
 def test_leading_underscores_of_a_file_name_are_kept(name: str) -> None:
-    assert criterion_verdict(f"Update {name}", False, EVIDENCE) == (False, f"named file not in the diff: {name}")
+    assert criterion_verdict(f"Update {name}", False, EVIDENCE) == (False, f"open for a person: {name}")
 
 
 @pytest.mark.parametrize("separator", [",", ",/", " src/*/"], ids=["comma", "slash", "wildcard_dir"])
@@ -566,7 +566,7 @@ def test_numbered_items_in_a_comment_are_ticked_when_met_and_named_when_unmet(
     assert exit_code == 0
     assert gh.issue_comments[0]["body"] == "1) [x] Update `src/feature.py`\n2) [ ] Add `src/missing.py`\n"
     assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
-    assert "- Add `src/missing.py`: this pull request cannot meet it" in gh.issue_body
+    assert "- Add `src/missing.py`: open for a person: src/missing.py" in gh.issue_body
     assert "card_move" not in state
 
 
@@ -630,7 +630,7 @@ def test_a_tick_met_by_a_merged_earlier_pull_request_stays_met_on_a_later_one(
     ("merged_state", "reason"),
     [
         (True, ATTESTED_REASON),
-        (False, "named file not in the diff: src/config.yaml"),
+        (False, "open for a person: src/config.yaml"),
         (None, ATTESTATION_UNREAD_REASON),
     ],
     ids=["earlier_pull_request_merged", "earlier_pull_request_open", "state_unreadable"],
@@ -710,7 +710,7 @@ def test_an_attested_item_is_reported_as_attested_and_not_as_verified_at_the_cur
     assert rerun_exit_code == 0 and gh.issue_body.count(f"- {ROLLOUT}: {note}") == 1
 
 
-OTHER_CHANGES = replace(EVIDENCE, changed_paths=("src/other.py", "tests/test_other.py"))
+OTHER_CHANGES = replace(EVIDENCE, changed_paths=("src/feature.py", "src/other.py", "tests/test_other.py"))
 STRUCK_THEN_LIVE = "~~Add a.py~~ superseded by #9; still add `src/config.yaml`"
 
 
@@ -767,7 +767,7 @@ def test_every_named_path_missing_from_the_diff_is_unmet_whatever_the_wording(
     evidence = replace(OTHER_CHANGES, attested_criteria=attested)
 
     assert not is_superseded(criterion)
-    assert criterion_verdict(criterion, ticked, evidence) == (False, f"named file not in the diff: {named_file}")
+    assert criterion_verdict(criterion, ticked, evidence) == (False, f"open for a person: {named_file}")
 
 
 def test_a_named_file_missing_from_the_diff_still_moves_a_partly_met_card_and_keeps_refs(
@@ -781,8 +781,8 @@ def test_a_named_file_missing_from_the_diff_still_moves_a_partly_met_card_and_ke
     assert gh.mutations == [] and "card_move" not in state
     assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
     assert (
-        "- Reads `src/config.yaml` and updates it: this pull request cannot meet it"
-        " (named file not in the diff: src/config.yaml); to be delivered in a follow-up slice of #1843\n"
+        "- Reads `src/config.yaml` and updates it: open for a person: src/config.yaml;"
+        " to be confirmed by a person on #1843\n"
     ) in gh.issue_body
     pr_body_edits = [call[call.index("--body") + 1] for call in gh.calls if call[1:3] == ["pr", "edit"]]
     assert pr_body_edits and all("Refs #1843" in body and "Closes" not in body for body in pr_body_edits)
@@ -806,7 +806,7 @@ def test_a_held_row_keeps_the_earlier_met_evidence_for_the_next_run_but_attests_
 @pytest.mark.parametrize("token", ["docs/notes.txt", "`docs/notes.txt`", "./config/app.ini"])
 def test_a_slashed_path_with_an_unlisted_extension_missing_from_the_diff_is_unmet(token: str) -> None:
     named = token.strip("`")
-    assert criterion_verdict(f"Update {token} too", False, EVIDENCE) == (False, f"named file not in the diff: {named}")
+    assert criterion_verdict(f"Update {token} too", False, EVIDENCE) == (False, f"open for a person: {named}")
 
 
 @pytest.mark.parametrize("token", ["`Dockerfile.dev`", "Dockerfile.dev", "'Dockerfile.dev'"])
@@ -815,7 +815,7 @@ def test_a_file_at_head_with_an_unlisted_extension_missing_from_the_diff_is_unme
 
     assert criterion_verdict(f"Pin {token} to the base", False, at_head) == (
         False,
-        "named file not in the diff: Dockerfile.dev",
+        "open for a person: Dockerfile.dev",
     )
     in_diff = replace(at_head, changed_paths=(*EVIDENCE.changed_paths, "Dockerfile.dev"))
     assert criterion_verdict(f"Pin {token} to the base", False, in_diff) == (True, RECORDED_MET_REASON)
@@ -837,7 +837,7 @@ def test_a_dotted_name_that_resolves_to_a_code_name_or_abbreviation_is_not_a_fil
     ],
 )
 def test_missing_bare_file_with_known_extension_is_unmet(criterion: str, expected_file: str) -> None:
-    assert criterion_verdict(criterion, False, EVIDENCE) == (False, f"named file not in the diff: {expected_file}")
+    assert criterion_verdict(criterion, False, EVIDENCE) == (False, f"open for a person: {expected_file}")
 
 
 def test_undecided_bare_name_gets_open_for_a_person_and_deleted_file_is_not_missing() -> None:

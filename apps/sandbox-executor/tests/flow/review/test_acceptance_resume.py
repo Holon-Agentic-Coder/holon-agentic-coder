@@ -295,8 +295,8 @@ def test_a_resume_reads_the_changed_paths_against_the_pull_request_base(
         context, github=_fake_github(repo, criteria, pr_base="release"), run_acceptance_check_fn=_check
     )
 
-    assert result["approved"] is False
-    assert "1 acceptance criteria unmet: Add `feature.py`" in result["error"]
+    left_open = [(criteria[1], "open for a person: feature.py")]
+    assert unmet_in_record(result["consensus"][ACCEPTANCE_RECORD_KEY]) == left_open and result["approved"] is True
     assert judged_bases == ([] if has_record else ["release"])
     assert result["consensus"]["base_branch"] == "release"
 

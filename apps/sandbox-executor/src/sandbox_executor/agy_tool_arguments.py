@@ -6,8 +6,9 @@ import json
 import posixpath
 import re
 import shlex
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
-from typing import Any, TypeGuard
+from typing import Any
 
 from sandbox_executor.redaction import (
     REDACTION_MARKER,
@@ -71,6 +72,8 @@ _QUOTE_TOKEN = rf"""(?<!\S)#[^\n]*\n|{QUOTED}|(\\?["'])|\\."""
 _PROSE_APOSTROPHE = r"""(?<![^\s"(])[A-Za-z]+'(?!\S*')[A-Za-z]*"""
 # why: an apostrophe in a word of prose (`don't`) can be text or an opening quote, so each word is read both ways.
 _QUOTE_READINGS = (re.compile(rf"(?s){_QUOTE_TOKEN}"), re.compile(rf"(?s){_PROSE_APOSTROPHE}|{_QUOTE_TOKEN}"))
+_HERE_DOCUMENT = re.compile(rf"""(?s)(?<!\S)\#[^\n]*|{QUOTED}|\\.|(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_][\w.-]*+)\1""")
+_CLOSING_LINE = re.compile(r"(?m)^[ \t]*([A-Za-z_][\w.-]*)[ \t]*$")
 
 
 def _mapping_or_json(value: Any) -> Mapping[str, Any]:
@@ -101,27 +104,6 @@ def argument_mappings(raw: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
     return tuple(mappings)
 
 
-def merged_tool_fields(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    # why: containers are merged before envelopes and raw so caller-controlled arguments cannot override event fields.
-    merged: dict[str, Any] = {}
-    for mapping in argument_mappings(raw):
-        merged.update(mapping)
-    if extra:
-        merged.update(extra)
-    return merged
-
-
-def _is_command(value: Any) -> TypeGuard[str | list[str]]:
-    if isinstance(value, list):
-        return all(isinstance(word, str) for word in value) and any(word.strip() for word in value)
-    return isinstance(value, str) and bool(value.strip())
-
-
-def extract_tool_commands(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> list[str | list[str]]:
-    sources = (*argument_mappings(raw), extra) if extra else argument_mappings(raw)
-    return [value for mapping in sources for key in COMMAND_KEYS if _is_command(value := mapping.get(key))]
-
-
 # why: whether a word starts inside a quote of an earlier word cannot be told for sure, so it is read from each state;
 # why: a quote is certain only when every reading leaves it open, and a complete quoted text leaves none open.
 def opened_quotes(word: str, open_quotes: frozenset[str]) -> tuple[list[tuple[re.Match[str], bool]], frozenset[str]]:
@@ -147,6 +129,22 @@ def _lone_quotes(reading: re.Pattern[str], word: str, start: int) -> dict[int, r
 
 def _closing_pattern(quote: str) -> str:
     return r'(?<!\\)"' if quote == '"' else re.escape(quote)
+
+
+# why: the lines that can close a here-document are found once, because each opened one would else read the whole rest.
+def without_here_documents(script: str) -> str:
+    closings: dict[str, list[Span]] = {}
+    for line in _CLOSING_LINE.finditer(script):
+        closings.setdefault(line[1], []).append(line.span())
+    kept, start, at = "", 0, 0
+    while opened := _HERE_DOCUMENT.search(script, at):
+        at = opened.start() + 2 if opened[2] else opened.end()
+        if ends := closings.get(opened[2]):
+            body = script.find("\n", opened.end()) + 1 or len(script) + 1
+            if (closing := bisect_left(ends, (body, 0))) < len(ends):
+                kept += script[start : opened.start()] + script[opened.end() : body - 1]
+                start = at = ends[closing][1]
+    return kept + script[start:]
 
 
 # why: a value whose own closing quote never comes still ends at the next quote of its kind, escaped or not.

@@ -18,7 +18,7 @@ from sandbox_executor.redaction import (
     redact_text,
 )
 from sandbox_executor.review_command_words import program_index
-from sandbox_executor.review_full_suite_command import _segments
+from sandbox_executor.review_full_suite_command import _inline_script, _segments
 from sandbox_executor.review_scoped_guard import REMOVED_GUARD
 from sandbox_executor.review_test_selection import SELECTION_FLAGS
 
@@ -39,10 +39,6 @@ _FLAG_VALUE = rf"""(?=\S)(?:{_agy_args.QUOTED})?(?:(?!\\?["'][\s;&|)]){_agy_args
 _AFTER_CLOSING_QUOTE = re.compile(r"[\s;&|)]")
 _JOINED_START = re.compile(r"[^\s=:;&|]+$")
 _COLON_KEY = re.compile(rf"(?::|{_agy_args.SCHEME})\s*$")
-_HERE_DOCUMENT = re.compile(
-    rf"""(?sm)(?<!\S)\#[^\n]*|{_agy_args.QUOTED}|\\.|(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_][\w.-]*)\1([^\n]*)\n"""
-    r"(?:.*?\n)??[ \t]*\2[ \t]*$"
-)
 
 
 def recorded_command(command: str | Sequence[str]) -> str:
@@ -236,7 +232,6 @@ def _text_before(words: Sequence[str], at: int) -> str:
 # why: a quoted value can open in one word and close in a later one, and each word alone shows no complete value.
 def _mask_split_quotes(words: Sequence[str]) -> list[str]:
     masked, script = list(words), _agy_args.shell_script(words)
-    # why: most quotes stand behind no key, and that is told without a look at the words up to the closing quote.
     gaps = " \n" if any("\n" in word for word in words) else " "
     opens_value = functools.cache(_opens_masked_value)
     open_quotes: frozenset[str] = frozenset()
@@ -247,12 +242,13 @@ def _mask_split_quotes(words: Sequence[str]) -> list[str]:
         starts_new = bool(open_quotes) and _agy_args.is_script(masked, at, script)
         opened, open_quotes = read_quotes(word, frozenset() if starts_new else open_quotes)
         for match, certain in opened:
-            head = f"{before} {word[: match.start()]}"
-            first = word[match.end() :][:1] or " "
-            if not any(opens_value(head, match[1], f"{first}X{gap}X", certain) for gap in gaps):
-                continue
+            # why: most quotes close in no later word, and that is told without a masking of the text before them.
             end, closing = _agy_args.closing_quote(masked, at + 1, match[1], passed)
             if closing is None:
+                continue
+            head = f"{before} {word[: match.start()]}"[-_PROBE_LENGTH:]
+            first = word[match.end() :][:1] or " "
+            if not any(opens_value(head, match[1], f"{first}X{gap}X", certain) for gap in gaps):
                 continue
             value = " ".join([word[match.end() :], *masked[at + 1 : end], closing.string[: closing.start()]])
             if _opens_masked_value(head, match[1], value, certain):
@@ -333,7 +329,11 @@ def _texts_with_script(command: str) -> list[str]:
     return [command]
 
 
+# why: a script that the check surely reads from the whole command is not read once more on its own.
 def _hides_script(command: str, script: str) -> bool:
+    read = _segments(command) if "<<" not in command else None
+    if any(segment.words and _inline_script(segment.words) == script for segment in read or ()):
+        return False
     shown = _agy_args.segments_of(command)
     return "<<" in script or any(segment not in shown for segment in _agy_args.segments_of(script))
 
@@ -341,7 +341,7 @@ def _hides_script(command: str, script: str) -> bool:
 # why: the check would drop the lines of a here-document in the script of an inner shell too, so that one is taken out.
 def _script_texts(script: str) -> list[str]:
     inner_scripts = []
-    for segment in _segments(_HERE_DOCUMENT.sub(lambda found: found[3] if found[2] else found[0], script)) or ():
+    for segment in _segments(_agy_args.without_here_documents(script)) or ():
         inner = _agy_args.shell_script(segment.words)
         if inner and inner in segment.words:
             shell = r"\s+".join(map(re.escape, segment.raw[: (at := segment.words.index(inner))]))

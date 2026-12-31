@@ -4,7 +4,7 @@ import json
 import logging
 import shlex
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -796,3 +796,54 @@ def test_a_value_behind_a_backslash_uncovers_no_value_that_the_first_mask_misses
 def test_a_test_path_behind_an_empty_assignment_or_a_line_break_is_masked(command: str, form: str) -> None:
     value = random_text("test path behind a key")
     assert value not in _recorded(COMMAND_FORMS[form](command.format(value=value)))
+
+
+REPEATED_UNITS = {
+    "line-with-escaped-apostrophes": "- the user\\'s value isn\\'t set\n",
+    "escaped-apostrophe": "\\' ",
+    "assignment-with-an-open-quote": "API_KEY=\\'a b ",
+    "flag-with-an-open-quote": "--token \\'a ",
+    "quoted-here-document": "cat <<\\'A\\'\n",
+    "opened-here-document": "cat <<A\n",
+    "single-quote": "'",
+    "double-quote": '"',
+    "both-quotes": "'\"",
+    "backslash": "\\",
+    "backslash-and-space": "\\ ",
+    "dash": "-",
+    "dash-words": "-a --b ",
+    "empty-assignment": "API_KEY= ",
+    "colon-key": "password: ",
+    "scheme-name": "Bearer ",
+    "comment-with-an-apostrophe": "# it's\n",
+    "substitution": "$( ",
+    "semicolon": ";",
+    "url-with-a-password": f"https://user:{random_text('password of a repeated address')}@example.org/x ",
+    "plain-letters": "a",
+}
+# why: a list whose value is masked is judged twice, by its real words and by its recorded text.
+REPEATED_FORMS = {**COMMAND_FORMS, "script-with-a-value": lambda text: ["bash", "-lc", f"ls --token x; {text}"]}
+# why: a slow part grows with the square of the length and passes this bound on every machine; the code needs far less.
+REPEATED_UNIT_SECONDS = 8.0
+
+
+@pytest.mark.parametrize("form", REPEATED_FORMS)
+@pytest.mark.parametrize("length", [10_000, 49_900, 50_100, 100_000])
+@pytest.mark.parametrize("name", REPEATED_UNITS)
+def test_a_text_of_one_repeated_unit_is_recorded_without_a_long_wait(
+    name: str, length: int, form: str, record_property: Callable[[str, object], None]
+) -> None:
+    event = codex_event(command=REPEATED_FORMS[form](_repeated("", REPEATED_UNITS[name], length)[:length]))
+    started = time.process_time()
+    recorded_calls(event)
+    seconds = time.process_time() - started
+    record_property("processor_seconds", round(seconds, 2))
+    assert seconds < REPEATED_UNIT_SECONDS
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_two_values_in_a_row_that_close_in_later_words_are_both_masked(quote: str) -> None:
+    value, other = random_text("first quoted value over two words"), random_text("second quoted value over two words")
+    words = ["curl", f"API_KEY={quote}x", f"{value}{quote}", f"API_KEY={quote}y", f"{other}{quote}", "https://x"]
+    masked = [f"API_KEY={quote}{REDACTION_MARKER}{quote}", REDACTION_MARKER]
+    assert _recorded(words) == shlex.join(["curl", *masked, *masked, "https://x"])

@@ -10,7 +10,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor import agy_tool_arguments as _agy_args
 from sandbox_executor.agy_event_shapes import (
     UNMASKED_CHECK,
     add_step_tool_call,
@@ -20,7 +19,9 @@ from sandbox_executor.agy_event_shapes import (
     check_of_unmasked_words,
     collect_agy_event_shapes,
     extract_argument_keys,
+    extract_tool_commands,
     extract_tool_files,
+    merged_tool_fields,
 )
 from sandbox_executor.flow_observability_summary import NOT_MEASURED, TOKEN_FIELDS, _as_float, _as_int, _map
 from sandbox_executor.flow_observability_summary import summarise_flow_observability as summarise_flow_observability
@@ -203,9 +204,9 @@ def _tool_call_fields(raw: Mapping[str, Any], commands: Sequence[str | list[str]
 
 
 def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    comb = _agy_args.merged_tool_fields(raw, extra)
+    comb = merged_tool_fields(raw, extra)
     name = str(comb.get("tool_name") or comb.get("name") or comb.get("type") or "shell")
-    fields, dur = _tool_call_fields(raw, _agy_args.extract_tool_commands(raw, extra)), _duration(comb)
+    fields, dur = _tool_call_fields(raw, extract_tool_commands(raw, extra)), _duration(comb)
     return {
         "kind": _call_kind(name, call_commands(fields)),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,

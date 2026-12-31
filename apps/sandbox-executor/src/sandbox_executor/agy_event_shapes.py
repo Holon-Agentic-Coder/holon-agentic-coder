@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, TypeGuard
 
 from sandbox_executor.agy_tool_arguments import (
     _ARG_CONTAINERS,
@@ -14,11 +14,12 @@ from sandbox_executor.agy_tool_arguments import (
     _envelopes_of,
     _mapping_or_json,
     argument_mappings,
+    refusal_reason,
 )
 from sandbox_executor.recorded_command_text import judged_texts
 from sandbox_executor.redaction import redact_command_args
 from sandbox_executor.review_full_suite_command import FULL_SUITE
-from sandbox_executor.review_scoped_guard import REMOVED_GUARD, judge_scoped_turn
+from sandbox_executor.review_scoped_guard import REMOVED_GUARD
 
 UNMASKED_CHECK = "unmasked_check"
 FULL_SUITE_WORD, REMOVED_GUARD_WORD, NEITHER_WORD = "full_suite", "removed_guard", "neither"
@@ -134,6 +135,27 @@ def _mapping_files(mapping: Mapping[str, Any]) -> list[str]:
     return found
 
 
+def merged_tool_fields(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    # why: containers are merged before envelopes and raw so caller-controlled arguments cannot override event fields.
+    merged: dict[str, Any] = {}
+    for mapping in argument_mappings(raw):
+        merged.update(mapping)
+    if extra:
+        merged.update(extra)
+    return merged
+
+
+def _is_command(value: Any) -> TypeGuard[str | list[str]]:
+    if isinstance(value, list):
+        return all(isinstance(word, str) for word in value) and any(word.strip() for word in value)
+    return isinstance(value, str) and bool(value.strip())
+
+
+def extract_tool_commands(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> list[str | list[str]]:
+    sources = (*argument_mappings(raw), extra) if extra else argument_mappings(raw)
+    return [value for mapping in sources for key in COMMAND_KEYS if _is_command(value := mapping.get(key))]
+
+
 def extract_tool_files(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> list[str]:
     sources = (*argument_mappings(raw), extra) if extra else argument_mappings(raw)
     found = [path for mapping in sources for path in _mapping_files(mapping)]
@@ -169,7 +191,7 @@ def check_of_unmasked_words(commands: Sequence[str | Sequence[str]], recorded: S
     if unmasked == list(recorded):
         return None
     judged = ([text for command in texts for text in judged_texts(command)] for texts in (unmasked, recorded))
-    reason, shown_reason = (judge_scoped_turn(texts, ()).reason for texts in judged)
+    reason, shown_reason = map(refusal_reason, judged)
     return None if reason == shown_reason else _CHECK_WORDS[reason]
 
 

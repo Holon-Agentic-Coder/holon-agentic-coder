@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from collections import defaultdict
 from dataclasses import dataclass, field
 
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.git_refs import _resolve_branch_ref
+from sandbox_executor.flow.git_refs import _execution_parent_plan_branch, _resolve_branch_ref
 from sandbox_executor.flow.host_flow_records import (
-    _automatic_merge,
     _common_base,
     _HostRecordError,
     _merge_records_of,
@@ -15,9 +13,15 @@ from sandbox_executor.flow.host_flow_records import (
     _run_unforged_git,
     _scratch_repository,
     _split_record,
-    _stored_parents,
 )
 from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip
+from sandbox_executor.flow.stage5_part_merges import _TargetOps, _without_recorded_part_merges
+from sandbox_executor.flow.stage5_resolver_edits import (
+    _differing_from_automatic_merge,
+    _merge_bases,
+    _recorded_resolver_edits,
+    _tree_entries,
+)
 from sandbox_executor.git import run_git
 from sandbox_executor.plan_paths import bare_branch, is_child_plan_branch, split_plan_branch
 from sandbox_executor.ref_names import lineage_root
@@ -87,11 +91,6 @@ def _read_plan(context: FlowContext, plan_branch: str) -> _OriginRead:
         return _OriginRead()
     _fetch_missing_commit(repo_dir, plan_branch, tip)
     return _OriginRead(tip)
-
-
-def _merge_bases(repo_dir: str, one: str, other: str) -> list[str]:
-    found = _run_unforged_git(repo_dir, ["merge-base", "--all", one, other], check=False)
-    return found.stdout.split() if found.returncode == 0 else []
 
 
 def _common_commits(repo_dir: str, head_ref: str, other: str, branch: str) -> list[str]:
@@ -202,38 +201,6 @@ def _comparison_of(context: FlowContext, plan_branch: str | None, head_ref: str)
     return _local_comparison(context, plan_branch, head_ref, _named_target(context), merge_bases)
 
 
-def _tree_entries(repo_dir: str, ref: str, paths: list[str]) -> dict[str, str]:
-    args = ["ls-tree", "-z", "--full-tree", ref, "--", *paths]
-    listed = _run_unforged_git(repo_dir, args).stdout
-    return {path: entry for entry, _tab, path in (line.partition("\t") for line in listed.split("\0") if line)}
-
-
-def _differing_from_automatic_merge(
-    scratch: str, commit: str, parents: list[str], paths: list[str], attributes_of: str | None = None
-) -> set[str]:
-    merged = _automatic_merge(scratch, parents, attributes_of)
-    # why: without any result nothing shows that the merge was clean
-    if merged is None:
-        return set(paths)
-    tree, conflicted = merged
-    automatic, at_commit = _tree_entries(scratch, tree, paths), _tree_entries(scratch, commit, paths)
-    return {path for path in paths if path in conflicted or automatic.get(path) != at_commit.get(path)}
-
-
-def _paths_changed_by(scratch: str, commit: str, own_parents: dict[str, list[str]], paths: list[str]) -> set[str]:
-    parents = own_parents[commit]
-    if len(parents) == 2:
-        differing = _differing_from_automatic_merge(scratch, commit, parents, paths)
-        # why: a target branch can have files merged as a union, but the flow could forge attributes in its own commits
-        if differing and parents[1] not in own_parents:
-            differing &= _differing_from_automatic_merge(scratch, commit, parents, paths, parents[1])
-        return differing
-    # why: diff-tree ignores the display settings of the repository, and -m lists what differs from any parent
-    shown = ["diff-tree", "--root", "-m", "-r", "--no-commit-id", "--name-only", "--no-renames", "-z"]
-    listed = _run_unforged_git(scratch, [*shown, commit, "--", *paths]).stdout
-    return {path for path in listed.split("\0") if path}
-
-
 def _changed_by_merging(scratch: str, tip: str, head: str, name_at_tip: dict[str, str]) -> set[str]:
     # why: the common base holds markers or one side of a conflict, so only the merge of tip and head tells the change
     names = sorted({*name_at_tip, *name_at_tip.values()})
@@ -279,58 +246,27 @@ def _held_by_target_branch(repo_dir: str, comparison: _Comparison, paths: list[s
         return taken - _changed_by_the_flow(scratch, tip, head, comparison.merge_bases, sorted(taken - held))
 
 
-def _earlier_names(scratch: str, parents: list[str]) -> dict[str, set[str]]:
-    earlier: dict[str, set[str]] = defaultdict(set)
-    if len(parents) != 2:
-        return earlier
-    steps = [(base, parent) for base in _merge_bases(scratch, *parents) for parent in parents]
-    # why: a file added to a directory that the other side renamed moves only in the automatic merge
-    if merged := _automatic_merge(scratch, parents):
-        steps += [(parent, merged[0]) for parent in parents]
-    for old, new in steps:
-        for before, after in _renames_between(scratch, old, new):
-            earlier[after].add(before)
-    return earlier
+def _read_target_tip(context: FlowContext, target_branch: str) -> str | None:
+    return _read_target(context, target_branch).tip
 
 
-def _with_earlier_names(names: set[str], earlier: dict[str, set[str]]) -> set[str]:
-    found, unvisited = set(names), [*names]
-    while unvisited:
-        added = earlier.get(unvisited.pop(), set()) - found
-        found |= added
-        unvisited += added
-    return found
-
-
-def _names_at_commits(
-    path: str, parents: dict[str, list[str]], earlier: dict[str, dict[str, set[str]]]
-) -> dict[str, set[str]]:
-    names: dict[str, set[str]] = defaultdict(lambda: {path})
-    # why: after the merge that brought a rename, the old name can belong to another file
-    for commit, linked in parents.items():
-        before_commit = _with_earlier_names(names[commit], earlier[commit])
-        for parent in linked:
-            names[parent] |= before_commit
-    return names
-
-
-def _recorded_resolver_edits(repo_dir: str, changed: list[str], recorded: dict[str, set[str]]) -> set[str]:
-    with _scratch_repository(repo_dir) as scratch:
-        parents = {commit: _stored_parents(scratch, commit) for commit in recorded}
-        earlier = {commit: _earlier_names(scratch, linked) for commit, linked in parents.items()}
-        names = {path: _names_at_commits(path, parents, earlier) for path in changed}
-        # why: a target branch that renames a resolved file leaves only its old name in the record
-        edits = {path for path in changed if any(names[path][commit] & recorded[commit] for commit in recorded)}
-        for commit, paths in recorded.items():
-            if unexplained := sorted(set().union(*(names[edit][commit] for edit in edits)) - paths):
-                changed_names = _paths_changed_by(scratch, commit, parents, unexplained)
-                edits -= {edit for edit in edits if names[edit][commit] & changed_names}
-    return edits
+def _held_by_target_for_tip(
+    repo_dir: str, merge_bases: list[str], target_tip: str, paths: list[str], head_ref: str
+) -> set[str]:
+    return _held_by_target_branch(repo_dir, _Comparison(None, merge_bases, target_tip), paths, head_ref)
 
 
 def _without_recorded_resolver_edits(
     context: FlowContext, comparison: _Comparison, changed: list[str], head_ref: str
 ) -> list[str]:
+    plan_branch = (
+        str(context.plan_branch)
+        if context.plan_branch
+        else _execution_parent_plan_branch(str(context.execution_branch or ""))
+    )
+    ops = _TargetOps(_read_target_tip, _held_by_target_for_tip, _recorded_target)
+    if (part_checked := _without_recorded_part_merges(context, plan_branch, head_ref, ops)) is not None:
+        return part_checked
     if not changed or not comparison.own_commits_after:
         return changed
     repo_dir = context.target_worktree

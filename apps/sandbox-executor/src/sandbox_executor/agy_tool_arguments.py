@@ -7,20 +7,9 @@ import shlex
 from bisect import bisect_left
 from collections.abc import Sequence
 
-from sandbox_executor.redaction import (
-    REDACTION_MARKER,
-    _is_secret_flag,
-    is_secret_env_name,
-    redact_text,
-)
+from sandbox_executor import review_full_suite_command as _suite
+from sandbox_executor.redaction import REDACTION_MARKER, _is_secret_flag, is_secret_env_name, redact_text
 from sandbox_executor.review_command_words import program_index
-from sandbox_executor.review_full_suite_command import (
-    FULL_SUITE,
-    _inline_script,
-    acting_segments,
-    kind_of_test_run,
-    runs_full_suite,
-)
 from sandbox_executor.review_scoped_guard import REMOVED_GUARD, _removes_guard
 from sandbox_executor.review_test_selection import SELECTION_FLAGS, narrows_tests
 
@@ -91,12 +80,21 @@ def has_open_quote(text: str) -> bool:
     return any(certain and match[1] in ("'", '"') for match, certain in opened)
 
 
-# why: the words of an eval are read once more as a script of their own, so a text that nests many of them is not read.
+# why: an eval or inline shell script is read once more, so depth is bounded per segment instead of dropping the rest.
 @functools.lru_cache(maxsize=_REMEMBERED_TEXTS)
 def segments_of(text: str) -> list[list[str]]:
-    commands = re.split(r"[;()\n]|(?<![<>])[|&](?!>)", re.sub(r"""[\\'"]""", "", text))
-    is_nested = any(len(re.findall(r"\beval\b", command)) > _MAX_NESTED_EVALS for command in commands)
-    return [] if is_nested else acting_segments(text)
+    acting: list[list[str]] = []
+
+    def collect(script: str, depth: int) -> None:
+        segments = None if depth > _MAX_NESTED_EVALS else _suite._segments(_suite._without_heredoc_bodies(script))
+        for segment, read_only in zip(segments or (), _suite._read_only_flags(segments or []), strict=True):
+            if not read_only and segment.words:
+                acting.append(segment.words)
+                if inner := _suite._inline_script(segment.words):
+                    collect(inner, depth + 1)
+
+    collect(text, 0)
+    return acting
 
 
 def _lone_quotes(reading: re.Pattern[str], word: str, start: int) -> dict[int, re.Match[str]]:
@@ -139,7 +137,7 @@ def closing_quote(
 
 def shell_script(words: Sequence[str]) -> str | None:
     at = program_index(words)
-    return None if at is None else _inline_script(words[at:])
+    return None if at is None else _suite._inline_script(words[at:])
 
 
 # why: the script of a shell is one whole argument, so it never starts inside a quote that an earlier word left open,
@@ -192,14 +190,14 @@ def scoped_reading(command: str) -> tuple[str | None, list[bool], list[str | boo
 
 def refusal_reason(texts: Sequence[str]) -> str | None:
     judged = {_judged_command(tuple(words))[0] for text in texts for words in segments_of(text)}
-    return next((reason for reason in (REMOVED_GUARD, FULL_SUITE) if reason in judged), None)
+    return next((reason for reason in (REMOVED_GUARD, _suite.FULL_SUITE) if reason in judged), None)
 
 
 @functools.lru_cache(maxsize=_REMEMBERED_COMMANDS)
 def _judged_command(command: tuple[str, ...]) -> tuple[str | None, bool | None]:
     words = list(command)
-    run = runs_full_suite(words) if kind_of_test_run(words) else None
-    return REMOVED_GUARD if _removes_guard(words) else FULL_SUITE if run else None, run
+    run = _suite.runs_full_suite(words) if _suite.kind_of_test_run(words) else None
+    return REMOVED_GUARD if _removes_guard(words) else _suite.FULL_SUITE if run else None, run
 
 
 @functools.lru_cache(maxsize=_REMEMBERED_COMMANDS)

@@ -867,3 +867,11 @@ def test_two_values_in_a_row_that_close_in_later_words_are_both_masked(quote: st
     words = ["curl", f"API_KEY={quote}x", f"{value}{quote}", f"API_KEY={quote}y", f"{other}{quote}", "https://x"]
     masked = [f"API_KEY={quote}{REDACTION_MARKER}{quote}", REDACTION_MARKER]
     assert _recorded(words) == shlex.join(["curl", *masked, *masked, "https://x"])
+
+
+@pytest.mark.parametrize("prefix", [f"echo '{'eval ' * 11}'", f"{'eval ' * 11}true"])
+def test_many_eval_words_in_an_earlier_segment_never_hide_a_full_suite_run(prefix: str) -> None:
+    event = codex_event(command=["bash", "--token", "-c", f"{prefix}; {FULL_SUITE}"])
+    (call,) = recorded_calls(event)
+    assert call[CHECK_FIELD] == "full_suite"
+    assert str(scoped_refusal(event)).startswith(f"{SUITE_REFUSAL}: ")

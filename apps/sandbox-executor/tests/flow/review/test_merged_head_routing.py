@@ -16,7 +16,6 @@ from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review.merged_head_resume import pending_scoped_restart
 from sandbox_executor.flow.review.merged_head_routing import route_merged_head_failure
-from sandbox_executor.flow.review.timing_gate_touch import _GateReaders
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.ledger import read_merged_rows
 
@@ -398,7 +397,7 @@ class _MergedHead:
         self.ctx = _ctx(tmp_path)
         record_diff_gate(self.ctx, DiffGate(True, self.head))
         self.github = TimedRunOnGitHub()
-        monkeypatch.setattr(timing_gate_block, "_gh_gate_readers", lambda *_args: _GateReaders(self.github))
+        monkeypatch.setattr(timing_gate_block, "_gh_reader", lambda *_args: self.github)
         self.fakes = Fakes([])
         self.baseline = BaselineSeams(target_head=lambda: None)
 

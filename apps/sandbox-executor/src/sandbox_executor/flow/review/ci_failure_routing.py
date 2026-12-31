@@ -49,11 +49,8 @@ _ClassifiedRun = tuple[FailedRun, str]
 
 
 @dataclass(frozen=True)
-class _RoutedDecision:
-    head: str
-    cls: str
-    decision: str
-    reason: str = ""
+class _ReasonedBlock:
+    reason: str
 
 
 def _failed_runs_from_status(ci_status: Mapping[str, Any]) -> list[FailedRun]:
@@ -194,27 +191,24 @@ def _routing_row(context: FlowContext, last: Mapping[str, Any]) -> dict[str, Any
     }
 
 
-def _record_decision(context: FlowContext, routed: _RoutedDecision, runs: Sequence[FailedRun]) -> dict[str, Any]:
+def record_routing(
+    context: FlowContext, head: str, cls: str, decision: str | _ReasonedBlock, runs: Sequence[FailedRun]
+) -> dict[str, Any]:
     # why: records imports review_report, so a module-level import would cycle
     from sandbox_executor.flow.review.records import record_review_action
 
-    head, cls, decision = routed.head, routed.cls, routed.decision
+    reason = decision.reason if isinstance(decision, _ReasonedBlock) else ""
+    decided = BLOCK if isinstance(decision, _ReasonedBlock) else decision
     run_ids = list(dict.fromkeys(run.run_id for run in runs if run.run_id))
     spent = max((_reruns_spent(context, head, run_id) for run_id in run_ids), default=0)
-    last = {"head_sha": head, "classification": cls, "decision": decision, "run_ids": run_ids, "reruns": spent}
-    if routed.reason:
-        last["reason"] = routed.reason
+    last = {"head_sha": head, "classification": cls, "decision": decided, "run_ids": run_ids, "reruns": spent}
+    if reason:
+        last["reason"] = reason
     _routing_state(context)["last"] = last
-    if decision == RERUN and cls in NOISE_CLASSES:
+    if decided == RERUN and cls in NOISE_CLASSES:
         count_ci_noise_churn(context, head, f"{','.join(sorted(run_ids))}:{spent}")
     apply_last_classification(context, head)
     ledger_path = os.path.join(context.target_worktree, "holon-knowledge", "ledger", "executions.jsonl")
     row = record_review_action(context, ledger_path, _routing_row(context, last))
     last["action_id"] = (row or {}).get("action_id")
     return last
-
-
-def record_routing(
-    context: FlowContext, head: str, cls: str, decision: str, runs: Sequence[FailedRun]
-) -> dict[str, Any]:
-    return _record_decision(context, _RoutedDecision(head, cls, decision), runs)

@@ -28,9 +28,8 @@ from sandbox_executor.flow.review.ci_failure_routing import (
     RESOLVE,
     FailedRun,
     _last_routing,
-    _record_decision,
+    _ReasonedBlock,
     _reruns_spent,
-    _RoutedDecision,
     baseline_block_of,
     record_routing,
     retire_baseline_block,
@@ -41,7 +40,7 @@ from sandbox_executor.flow.review.timing_gate_touch import (
     _block_of_job,
     _GateOutput,
     _GateReaders,
-    _gh_gate_readers,
+    _gh_reader,
     _parse_gate_output,
     _timed_jobs,
     _UnreadableError,
@@ -422,7 +421,7 @@ def test_the_default_readers_start_gh_under_the_proxy_values(tmp_path: Path, mon
     (stub_dir / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{stub_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.delenv("HTTPS_PROXY", raising=False)
-    readers = _gh_gate_readers(context.target_worktree, {"HTTPS_PROXY": "http://proxy.invalid:3128"})
+    readers = _GateReaders(_gh_reader(context.target_worktree, {"HTTPS_PROXY": "http://proxy.invalid:3128"}))
     [job] = _timed_jobs(context, head, [timing_run()], readers)
     assert job.untouched and job.earlier is not None
     seen = (stub_dir / "seen").read_text(encoding="utf-8").splitlines()
@@ -434,7 +433,7 @@ def test_a_missing_gh_is_an_unreadable_answer(tmp_path: Path, monkeypatch: pytes
         raise subprocess.TimeoutExpired(["gh"], 30)
 
     context, head = branch_changing(tmp_path, OWN)
-    readers = _gh_gate_readers(context.target_worktree, {})
+    readers = _GateReaders(_gh_reader(context.target_worktree, {}))
     monkeypatch.setattr(type(timing_gate_touch._run_gh), "__call__", refuse)
     with pytest.raises(_UnreadableError, match="the workflow of the job"):
         _timed_jobs(context, head, [timing_run()], readers)
@@ -460,7 +459,7 @@ def _stop(context: FlowContext, reason: str) -> None:
     if reason == MAIN_BASELINE:
         record_routing(context, HEAD, MAIN_BASELINE, BLOCK, [timing_run()])
     else:
-        _record_decision(context, _RoutedDecision(HEAD, NOISE_TIMING, BLOCK, reason), [timing_run()])
+        record_routing(context, HEAD, NOISE_TIMING, _ReasonedBlock(reason), [timing_run()])
 
 
 def test_a_stop_carries_its_own_reason_through_the_checkpoint_until_it_is_judged_anew(tmp_path: Path) -> None:
@@ -546,7 +545,7 @@ class _Review:
         target = ReviewTarget(raw="feature", head_branch=self.context.execution_branch, head_sha=self.head)
         monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_: (target, None))
         monkeypatch.setattr(ci_noise_rerun, "BaselineSeams", lambda **_: self.baseline)
-        monkeypatch.setattr(timing_gate_block, "_gh_gate_readers", lambda *_: _GateReaders(self.github))
+        monkeypatch.setattr(timing_gate_block, "_gh_reader", lambda *_: self.github)
         self.context.stage_results["execute"] = StageResult(
             FlowStage.EXECUTE, StageStatus.SUCCESS, payload={"test_pass_rate": 1.0, "exit_code": 0}
         )

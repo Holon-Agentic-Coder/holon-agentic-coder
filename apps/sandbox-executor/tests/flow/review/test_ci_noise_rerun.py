@@ -28,7 +28,6 @@ from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspe
 from sandbox_executor.flow.review.ci_noise_rerun import defect_check_names, rerun_noise_once
 from sandbox_executor.flow.review.ci_outcome import describe_ci_outcome
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
-from sandbox_executor.flow.review.timing_gate_touch import _GateReaders
 from sandbox_executor.ledger import read_merged_rows
 
 from tests.flow.github.fake_github import ci_check_row
@@ -822,7 +821,7 @@ def test_a_timing_only_failure_without_an_objection_is_still_rerun_once(tmp_path
 
 
 def _untouched_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spent: bool) -> tuple[FlowContext, str]:
-    monkeypatch.setattr(timing_gate_block, "_gh_gate_readers", lambda *_args: _GateReaders(TimedRunOnGitHub()))
+    monkeypatch.setattr(timing_gate_block, "_gh_reader", lambda *_args: TimedRunOnGitHub())
     ctx, head = branch_changing(tmp_path, OWN)
     if spent:
         note_rerun(ctx, head, [RUN_ID])

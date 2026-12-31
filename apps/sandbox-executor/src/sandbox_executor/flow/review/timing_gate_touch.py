@@ -105,8 +105,8 @@ class _GateReaders:
     source_at: Callable[[FlowContext, str, str], str | None] = _source_at
 
 
-def _gh_gate_readers(repo_dir: str, proxy_env: Mapping[str, str]) -> _GateReaders:
-    return _GateReaders(lambda args: _run_gh.stdout(["gh", *args], repo_dir, proxy_env))
+def _gh_reader(repo_dir: str, proxy_env: Mapping[str, str]) -> Callable[[list[str]], str | None]:
+    return lambda args: _run_gh.stdout(["gh", *args], repo_dir, proxy_env)
 
 
 def _read_twice[T](subject: str, read: Callable[[], T | None]) -> T:

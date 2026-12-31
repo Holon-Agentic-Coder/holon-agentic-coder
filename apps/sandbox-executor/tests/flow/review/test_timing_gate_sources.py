@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.ci_failure_routing import FailedRun
-from sandbox_executor.flow.review.timing_gate_sources import dynamic_test_modules, support_files
+from sandbox_executor.flow.review.timing_gate_sources import _dynamic_test_modules, _support_files
 from sandbox_executor.flow.review.timing_gate_touch import (
     _GateReaders,
     _source_at,
@@ -232,7 +232,7 @@ def test_shard_support_files_touch_using_job_only(tmp_path: Path, support_path: 
 )
 def test_support_files_detection(job_block: str, expected: set[str]) -> None:
     tracked = {"Makefile", "scripts/unit_test_shard.py", "scripts/unit_test_timings.json"}
-    assert support_files(job_block, tracked) == expected
+    assert _support_files(job_block, tracked) == expected
 
 
 @pytest.mark.parametrize(
@@ -264,7 +264,7 @@ def test_dynamic_test_modules_extraction(source: str, expected: set[str]) -> Non
     tree = parse_source(source)
     assert tree is not None
     index = build_module_index(BASE_FILES)
-    assert dynamic_test_modules(tree, PLAIN_TEST, index) == expected
+    assert _dynamic_test_modules(tree, PLAIN_TEST, index) == expected
 
 
 @pytest.mark.parametrize(

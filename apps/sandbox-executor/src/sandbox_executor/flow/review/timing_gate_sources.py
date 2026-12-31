@@ -24,24 +24,24 @@ _SHELL_PREFIXES = frozenset(
 )
 
 
-def in_tests_folder(path: str) -> bool:
+def _in_tests_folder(path: str) -> bool:
     return "tests" in path.split("/")[:-1]
 
 
-def named_test_files(job_block: str, tracked: Iterable[str]) -> list[str]:
+def _named_test_files(job_block: str, tracked: Iterable[str]) -> list[str]:
     named = {token.removeprefix("./") for token in _PYTHON_PATH.findall(job_block)}
-    return sorted(path for path in named & set(tracked) if in_tests_folder(path) or "/test_" in f"/{path}")
+    return sorted(path for path in named & set(tracked) if _in_tests_folder(path) or "/test_" in f"/{path}")
 
 
-def conftests(paths: Iterable[str]) -> set[str]:
+def _conftests(paths: Iterable[str]) -> set[str]:
     return {path for path in paths if PurePosixPath(path).name == "conftest.py"}
 
 
-def beside_or_above(files: Iterable[str], name: str) -> set[str]:
+def _beside_or_above(files: Iterable[str], name: str) -> set[str]:
     return {str(folder / name) for file in files for folder in PurePosixPath(file).parents}
 
 
-def holds_test_class(path: str, test_class: str) -> bool:
+def _holds_test_class(path: str, test_class: str) -> bool:
     if not path.endswith(".py"):
         return False
     parts = path.removesuffix(".py").split("/")
@@ -49,7 +49,7 @@ def holds_test_class(path: str, test_class: str) -> bool:
     return any(f"{test_class}.".startswith(f"{'.'.join(parts[root:])}.") for root in roots)
 
 
-def runs_pytest(job_block: str) -> bool:
+def _runs_pytest(job_block: str) -> bool:
     return _RUNS_PYTEST.search(job_block) is not None
 
 
@@ -111,7 +111,7 @@ def _invokes_make(command_line: str) -> bool:
     return False
 
 
-def support_files(job_block: str, tracked: Iterable[str]) -> set[str]:
+def _support_files(job_block: str, tracked: Iterable[str]) -> set[str]:
     tracked_set = set(tracked)
     uncommented = "\n".join(_strip_comment(line) for line in job_block.splitlines())
     found = {path for path in _REFERENCED_SUPPORT_FILES if path in tracked_set and _mentions_path(uncommented, path)}
@@ -148,6 +148,6 @@ def _pytest_plugins_names(tree: ast.Module) -> Iterator[str]:
             yield from _string_literals(value)
 
 
-def dynamic_test_modules(tree: ast.Module, importer_path: str, index: ModuleIndex) -> set[str]:
+def _dynamic_test_modules(tree: ast.Module, importer_path: str, index: ModuleIndex) -> set[str]:
     names = (*_pytest_plugins_names(tree), *_literal_import_module_names(tree))
     return {resolved for dotted in names if (resolved := index.resolve(dotted, importer_path)) is not None}

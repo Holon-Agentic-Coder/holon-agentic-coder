@@ -19,14 +19,14 @@ from sandbox_executor.flow.review.main_baseline_guard import (
     _tracked_paths,
 )
 from sandbox_executor.flow.review.timing_gate_sources import (
-    beside_or_above,
-    conftests,
-    dynamic_test_modules,
-    holds_test_class,
-    in_tests_folder,
-    named_test_files,
-    runs_pytest,
-    support_files,
+    _beside_or_above,
+    _conftests,
+    _dynamic_test_modules,
+    _holds_test_class,
+    _in_tests_folder,
+    _named_test_files,
+    _runs_pytest,
+    _support_files,
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.intent_prototype_imports import ModuleIndex, build_module_index, import_bindings, parse_source
@@ -274,9 +274,9 @@ class _TouchCheck:
         modules = {
             *bindings.module_aliases.values(),
             *(item.module_path for item in bindings.symbol_imports),
-            *dynamic_test_modules(tree, path, index),
+            *_dynamic_test_modules(tree, path, index),
         }
-        return set(filter(in_tests_folder, modules))
+        return set(filter(_in_tests_folder, modules))
 
     def _loaded_test_modules(self, roots: Iterable[str]) -> set[str] | None:
         index = build_module_index(self.branch.tracked)
@@ -286,7 +286,7 @@ class _TouchCheck:
             loaded.add(path)
             imported = self._imported_test_modules(path, index)
             all_read = all_read and imported is not None
-            packages = set(filter(in_tests_folder, beside_or_above([path], "__init__.py") & self.branch.tracked))
+            packages = set(filter(_in_tests_folder, _beside_or_above([path], "__init__.py") & self.branch.tracked))
             waiting |= (packages | (imported or set())) - loaded
         # why: a changed file touches the job whatever an unread file imports, so the order of the walk does not count
         return loaded if all_read or loaded & self.branch.changed else None
@@ -296,12 +296,12 @@ class _TouchCheck:
         block = _block_of_job(workflow, job_name) if workflow else None
         if block is None:
             return None
-        support = support_files(block, tracked)
-        if named := named_test_files(block, tracked):
-            loaded = self._loaded_test_modules({*named, *(beside_or_above(named, "conftest.py") & tracked)})
+        support = _support_files(block, tracked)
+        if named := _named_test_files(block, tracked):
+            loaded = self._loaded_test_modules({*named, *(_beside_or_above(named, "conftest.py") & tracked)})
             return None if loaded is None else {workflow_path, *support, *loaded}
         # why: a shard runs a generated list of test files, so the workflow does not say which conftest.py applies
-        return {workflow_path, *support, *(conftests(tracked) if runs_pytest(block) else ())}
+        return {workflow_path, *support, *(_conftests(tracked) if _runs_pytest(block) else ())}
 
     def _changes_one_of(self, job_files: Iterable[str], outputs: Iterable[_GateOutput]) -> bool | None:
         changed = self.branch.changed
@@ -309,8 +309,8 @@ class _TouchCheck:
             return True
         named = {test_class for output in outputs for test_class in output.test_classes}
         known = self.branch.tracked | changed
-        holding = {path for path in known if any(holds_test_class(path, test_class) for test_class in named)}
-        direct = holding | beside_or_above(holding, "conftest.py")
+        holding = {path for path in known if any(_holds_test_class(path, test_class) for test_class in named)}
+        direct = holding | _beside_or_above(holding, "conftest.py")
         if changed & direct:
             return True
         roots = direct & self.branch.tracked

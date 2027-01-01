@@ -26,7 +26,10 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.add_argument(
         "--fix",
         action="store_true",
-        help="Build missing or stale sandbox images and re-check setup without modifying environment files or credentials.",
+        help=(
+            "Build missing or stale sandbox images and re-check setup without modifying environment files or "
+            "credentials."
+        ),
     )
     parser.add_argument(
         "--timeout",

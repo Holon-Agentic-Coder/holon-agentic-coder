@@ -264,7 +264,9 @@ def test_doctor_json_error_payload(capsys: pytest.CaptureFixture[str], monkeypat
         doctor_setup,
         "collect_setup_report",
         lambda *_a, **_kw: doctor_setup.SetupReport(
-            items=(doctor_setup.SetupItem("model", "invalid", False, "unrecognised", "holon models --agent antigravity"),)
+            items=(
+                doctor_setup.SetupItem("model", "invalid", False, "unrecognised", "holon models --agent antigravity"),
+            )
         ),
     )
     with pytest.raises(SystemExit) as exc_info:

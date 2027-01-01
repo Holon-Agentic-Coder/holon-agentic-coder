@@ -329,7 +329,9 @@ class TestDoctor:
                 doctor_setup,
                 "collect_setup_report",
                 lambda *_args, **_kwargs: doctor_setup.SetupReport(
-                    items=(doctor_setup.SetupItem("model", "invalid", False, "unrecognised", "holon models --agent pi"),)
+                    items=(
+                        doctor_setup.SetupItem("model", "invalid", False, "unrecognised", "holon models --agent pi"),
+                    )
                 ),
             )
             mp.setattr(sys, "stdout", stdout)
@@ -388,7 +390,9 @@ def test_doctor_exits_nonzero_when_setup_item_fails(
     failing = doctor_setup.SetupReport(
         items=(
             doctor_setup.SetupItem("docker", "ok", True, "ok", ""),
-            doctor_setup.SetupItem("github_auth", "missing", False, "no GitHub token found", "gh auth login -h github.com -s workflow"),
+            doctor_setup.SetupItem(
+                "github_auth", "missing", False, "no GitHub token found", "gh auth login -h github.com -s workflow"
+            ),
         )
     )
     monkeypatch.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: probe)
@@ -455,7 +459,9 @@ def test_doctor_fix_builds_images_and_rechecks_and_gates_exit_code(
         return doctor_setup.SetupReport(
             items=(
                 doctor_setup.SetupItem("holon/agent-pi", "present", True, "image is up to date", ""),
-                doctor_setup.SetupItem("github_auth", "missing", False, "no token", "gh auth login -h github.com -s workflow"),
+                doctor_setup.SetupItem(
+                    "github_auth", "missing", False, "no token", "gh auth login -h github.com -s workflow"
+                ),
             ),
             fix_error=fix_error,
         )

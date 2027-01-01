@@ -180,7 +180,9 @@ def collect_setup_report(
     fix_error: str = "",
 ) -> SetupReport:
     probe_deps = deps or SetupProbeDeps()
-    resolved_runner = resolution.agent.value if resolution.agent is not None and not resolution.agent_error_kind else None
+    resolved_runner = (
+        resolution.agent.value if resolution.agent is not None and not resolution.agent_error_kind else None
+    )
     selection = selection_for_runner(resolved_runner)
     docker_item = _check_docker(probe_deps.docker_run)
     image_items = _check_images(selection, docker_item.ok, probe_deps)

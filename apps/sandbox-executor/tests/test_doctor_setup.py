@@ -9,31 +9,21 @@ from sandbox_executor import claude_keychain, doctor_setup, image_setup, image_s
 from sandbox_executor.agent_defaults import DEFAULT_MODELS, Resolution
 from sandbox_executor.claude_keychain import KeychainLookup, LookupStatus
 from sandbox_executor.exit_errors import CliRefusal
-from sandbox_executor.runners import RUNNER_SPECS
+from sandbox_executor.runners import RUNNER_SPECS, RunnerSpec
 
 from tests.leak_assertions import assert_no_fragment, make_gh_probe, make_probe
 
+_GH_MISSING_RESULT = subprocess.CompletedProcess(["gh", "auth", "token"], 1, stdout="", stderr="not logged in")
+
 
 def _ok_resolution(agent: str = "pi-agent", model: str = "claude-opus-5-5") -> doctor_setup.SetupResolution:
-    return doctor_setup.SetupResolution(
-        agent=Resolution(agent, "flag", "--agent"),
-        model=Resolution(model, "flag", "--model"),
-    )
+    agent_res = Resolution(agent, "flag", "--agent")
+    model_res = Resolution(model, "flag", "--model")
+    return doctor_setup.SetupResolution(agent=agent_res, model=model_res)
 
 
 def _ok_image_statuses(selection: image_setup.ImageSelection) -> list[image_setup.ImageStatus]:
     return [image_setup.ImageStatus(image, image_setup.ImageState.PRESENT) for image in selection.images]
-
-
-def _gh_missing(_argv: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["gh", "auth", "token"], 1, stdout="", stderr="not logged in")
-
-
-def _gh_with_token(token: str):
-    def _run(_argv: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(["gh", "auth", "token"], 0, stdout=f"{token}\n", stderr="")
-
-    return _run
 
 
 def test_all_setup_items_pass_in_fixed_order_and_match_text_and_json(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -45,12 +35,24 @@ def test_all_setup_items_pass_in_fixed_order_and_match_text_and_json(monkeypatch
     )
     gh_token = make_gh_probe()
     agent_key = make_probe("k")
-    deps = doctor_setup.SetupProbeDeps(env={"GITHUB_TOKEN": gh_token, "HOLON_AGENT_KEY": agent_key}, gh_run=_gh_missing)
+    deps = doctor_setup.SetupProbeDeps(
+        env={"GITHUB_TOKEN": gh_token, "HOLON_AGENT_KEY": agent_key},
+        gh_run=lambda _argv: _GH_MISSING_RESULT,
+    )
 
     report = doctor_setup.collect_setup_report(_ok_resolution("pi-agent", "claude-opus-5-5"), deps)
 
     assert report.ok is True
-    expected_names = ["docker", "holon/base", "holon/orchestrator", "holon/agent-pi", "github_auth", "runner", "model", "credentials"]
+    expected_names = [
+        "docker",
+        "holon/base",
+        "holon/orchestrator",
+        "holon/agent-pi",
+        "github_auth",
+        "runner",
+        "model",
+        "credentials",
+    ]
     assert [item.name for item in report.items] == expected_names
     assert all(item.ok and item.fix == "" for item in report.items)
     payload = report.to_dict()
@@ -80,8 +82,8 @@ def test_missing_and_stale_items_report_single_line_fixes_without_short_circuiti
 
     monkeypatch.setattr(image_setup, "read_image_statuses", _statuses)
     monkeypatch.delenv("HOLON_AGENT_KEY", raising=False)
-    monkeypatch.setattr(RUNNER_SPECS["pi"], "check_credentials", lambda: "missing")
-    deps = doctor_setup.SetupProbeDeps(env={}, gh_run=_gh_missing)
+    monkeypatch.setattr(RunnerSpec, "check_credentials", lambda _self: "missing")
+    deps = doctor_setup.SetupProbeDeps(env={}, gh_run=lambda _argv: _GH_MISSING_RESULT)
 
     report = doctor_setup.collect_setup_report(_ok_resolution("pi-agent", "claude-opus-5-5"), deps)
 
@@ -108,7 +110,7 @@ def test_docker_failure_still_lists_every_image_as_unknown_and_checks_later_item
         raise CliRefusal("Error: 'docker' is not on the PATH. Install Docker, then rerun.")
 
     monkeypatch.setattr(image_setup_docker, "require_docker_for_build", _fail_docker)
-    deps = doctor_setup.SetupProbeDeps(env={}, gh_run=_gh_missing)
+    deps = doctor_setup.SetupProbeDeps(env={}, gh_run=lambda _argv: _GH_MISSING_RESULT)
     resolution = doctor_setup.SetupResolution(agent_error_kind="missing", agent_error_detail="no runner")
 
     report = doctor_setup.collect_setup_report(resolution, deps)
@@ -134,7 +136,7 @@ def test_image_inspect_refusal_marks_images_unknown_and_continues(monkeypatch: p
         raise CliRefusal("Error: image holon/base could not be inspected")
 
     monkeypatch.setattr(image_setup, "read_image_statuses", _refuse_inspect)
-    deps = doctor_setup.SetupProbeDeps(env={"GITHUB_TOKEN": make_gh_probe()}, gh_run=_gh_missing)
+    deps = doctor_setup.SetupProbeDeps(env={"GITHUB_TOKEN": make_gh_probe()}, gh_run=lambda _argv: _GH_MISSING_RESULT)
     resolution = doctor_setup.SetupResolution(
         agent=Resolution("pi-agent", "flag", "--agent"),
         model_error_kind="invalid",
@@ -166,7 +168,8 @@ def test_missing_model_with_resolved_runner_suggests_runner_default_model(monkey
         model_error_kind="missing",
         model_error_detail="Model is mandatory",
     )
-    report = doctor_setup.collect_setup_report(resolution, doctor_setup.SetupProbeDeps(env={}, gh_run=_gh_missing))
+    deps = doctor_setup.SetupProbeDeps(env={}, gh_run=lambda _argv: _GH_MISSING_RESULT)
+    report = doctor_setup.collect_setup_report(resolution, deps)
     by_name = {item.name: item for item in report.items}
     assert by_name["model"].state == "missing"
     assert by_name["model"].fix == f"HOLON_MODEL={DEFAULT_MODELS['pi']}"
@@ -182,9 +185,8 @@ def test_credential_fix_follows_runner_spec_accepts_generic_agent_key(monkeypatc
     monkeypatch.setattr(claude_keychain, "lookup_token", lambda: KeychainLookup(LookupStatus.MISSING))
     generic_runner = next(aid for aid, spec in RUNNER_SPECS.items() if spec.accepts_generic_agent_key)
     oauth_runner = next(aid for aid, spec in RUNNER_SPECS.items() if not spec.accepts_generic_agent_key)
-    monkeypatch.setattr(RUNNER_SPECS[generic_runner], "check_credentials", lambda: "missing")
-    monkeypatch.setattr(RUNNER_SPECS[oauth_runner], "check_credentials", lambda: "missing")
-    deps = doctor_setup.SetupProbeDeps(env={}, gh_run=_gh_missing)
+    monkeypatch.setattr(RunnerSpec, "check_credentials", lambda _self: "missing")
+    deps = doctor_setup.SetupProbeDeps(env={}, gh_run=lambda _argv: _GH_MISSING_RESULT)
 
     generic_report = doctor_setup.collect_setup_report(_ok_resolution(f"{generic_runner}-agent", "m"), deps)
     oauth_report = doctor_setup.collect_setup_report(_ok_resolution(f"{oauth_runner}-agent", "m"), deps)
@@ -203,18 +205,18 @@ def test_local_gateway_and_runner_check_credentials_satisfy_credentials(monkeypa
         lambda run=None, package_dir=None, selection=image_setup.EVERY_IMAGE: _ok_image_statuses(selection),
     )
     local_runner = next(aid for aid, spec in RUNNER_SPECS.items() if spec.supports_local_gateway)
-    monkeypatch.setattr(RUNNER_SPECS[local_runner], "check_credentials", lambda: "missing")
+    monkeypatch.setattr(RunnerSpec, "check_credentials", lambda _self: "missing")
     local_report = doctor_setup.collect_setup_report(
         _ok_resolution(f"{local_runner}-agent", "m"),
-        doctor_setup.SetupProbeDeps(env={"HOLON_LOCAL_LLM": "1"}, gh_run=_gh_missing),
+        doctor_setup.SetupProbeDeps(env={"HOLON_LOCAL_LLM": "1"}, gh_run=lambda _argv: _GH_MISSING_RESULT),
     )
     local_cred = next(item for item in local_report.items if item.name == "credentials")
     assert local_cred.ok is True
 
-    monkeypatch.setattr(RUNNER_SPECS[local_runner], "check_credentials", lambda: None)
+    monkeypatch.setattr(RunnerSpec, "check_credentials", lambda _self: None)
     session_report = doctor_setup.collect_setup_report(
         _ok_resolution(f"{local_runner}-agent", "m"),
-        doctor_setup.SetupProbeDeps(env={}, gh_run=_gh_missing),
+        doctor_setup.SetupProbeDeps(env={}, gh_run=lambda _argv: _GH_MISSING_RESULT),
     )
     session_cred = next(item for item in session_report.items if item.name == "credentials")
     assert session_cred.ok is True
@@ -229,10 +231,11 @@ def test_run_image_fix_builds_selected_or_all_images_and_catches_refusal(
     env_file.write_text("HOLON_AGENT=pi\n", encoding="utf-8")
     before_env = dict(os.environ)
 
-    def _record_build(selection: image_setup.ImageSelection, run=None, package_dir=None) -> None:
-        built.append(selection)
-
-    monkeypatch.setattr(image_setup, "build_selected_images", _record_build)
+    monkeypatch.setattr(
+        image_setup,
+        "build_selected_images",
+        lambda selection, run=None, package_dir=None: built.append(selection),
+    )
     assert doctor_setup.run_image_fix("pi-agent") is None
     assert doctor_setup.run_image_fix(None) is None
     assert built == [image_setup.ImageSelection("pi"), image_setup.EVERY_IMAGE]
@@ -268,9 +271,10 @@ def test_setup_report_never_leaks_any_secret_value(monkeypatch: pytest.MonkeyPat
     }
     keychain_token = make_probe("k")
     monkeypatch.setattr(claude_keychain, "lookup_token", lambda: KeychainLookup(LookupStatus.FOUND, keychain_token))
+    gh_found = subprocess.CompletedProcess(["gh", "auth", "token"], 0, stdout=f"{probes['GITHUB_TOKEN']}\n", stderr="")
 
     for agent_id in ("pi-agent", "claude-agent"):
-        deps = doctor_setup.SetupProbeDeps(env=probes, gh_run=_gh_with_token(probes["GITHUB_TOKEN"]))
+        deps = doctor_setup.SetupProbeDeps(env=probes, gh_run=lambda _argv: gh_found)
         report = doctor_setup.collect_setup_report(_ok_resolution(agent_id, "m"), deps)
         combined = "\n".join(doctor_setup.format_setup_lines(report)) + "\n" + str(report.to_dict())
         for value in (*probes.values(), keychain_token):

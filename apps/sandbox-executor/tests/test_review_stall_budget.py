@@ -266,7 +266,7 @@ def test_budget_cut_reviewer_preserves_redacted_partial_report_and_output_tail(
 ) -> None:
     _clear_holon_env(monkeypatch)
     head_sha = commit_reviewed_repo(tmp_path)
-    secret = "ghp_1234567890abcdef1234567890abcdef1234"
+    secret = "ghp_" + "1234567890abcdef1234567890abcdef1234"
     head_marker = "BEGINNING_SHOULD_BE_DROPPED"
     tail_marker = "FINAL_DIAGNOSTIC_TAIL_LINE"
     huge_output = f"{head_marker}\n" + ("x" * 70_000) + f"\nsecret={secret}\n{tail_marker}\n"

@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import dataclasses
 import signal
+import sys
 from collections.abc import Callable
 from typing import Any
+
+from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.resolver_result import bounded_output_tail
 
 
 @dataclasses.dataclass(frozen=True)
@@ -18,6 +22,7 @@ class TurnCutCause:
     memory_limit_mib: int | None = None
     budget_seconds: float | None = None
     breach_elapsed_seconds: float | None = None
+
 
 RESOLVER_NETWORK_RETRIES: int = 1
 
@@ -56,6 +61,32 @@ def is_network_failure(output: str) -> bool:
 
 def _output_of(result: Any) -> str:
     return f"{getattr(result, 'stdout', '') or ''}\n{getattr(result, 'stderr', '') or ''}"
+
+
+def record_cut_try(
+    records: list[dict[str, Any]],
+    attempt_number: int,
+    cause: TurnCutCause,
+    patch_path: str | None = None,
+) -> None:
+    summary = redact_agent_secrets(cause.summary)
+    tail = bounded_output_tail(cause.output_tail)
+    records.append(
+        {
+            "attempt": attempt_number,
+            "kind": cause.kind,
+            "summary": summary,
+            "elapsed_seconds": round(cause.elapsed_seconds, 1),
+            "output_tail": tail,
+            "patch_path": patch_path,
+        }
+    )
+    parts = [f"Resolver cut try {attempt_number}: {summary} after {cause.elapsed_seconds:.0f}s"]
+    if patch_path:
+        parts.append(f"copy={patch_path}")
+    if tail:
+        parts.append(f"output_tail={tail}")
+    print("; ".join(parts), file=sys.stderr)
 
 
 def run_turn_retrying_network_failures(

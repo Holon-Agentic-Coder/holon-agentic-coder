@@ -18,6 +18,7 @@ from sandbox_executor.entrypoint import review_loop_prompt as _prompt
 from sandbox_executor.entrypoint import review_loop_resolver as _resolver
 from sandbox_executor.entrypoint import review_loop_verify as _verify
 from sandbox_executor.entrypoint.rejected_attempt import previous_failure_section
+from sandbox_executor.entrypoint.resolver_second_try import ResolverSecondTry
 from sandbox_executor.entrypoint.review_loop_args import build_parser, require_agent_and_model
 from sandbox_executor.entrypoint.review_loop_commit import (
     CommitCallbacks,
@@ -133,6 +134,8 @@ def _execute_resolver_turn(
     error: str | None = None
     output_tail = ""
     quota_stop: QuotaStop | None = None
+    cause: Any = None
+    guard: Any = None
     raw_dispositions: list[dict[str, Any]] = []
     try:
         with head_guard(
@@ -147,13 +150,15 @@ def _execute_resolver_turn(
         error = f"Resolver turn failed: {_bounded_error_context(str(exc))}"
         output_tail = getattr(exc, "output_tail", "")
         quota_stop = getattr(exc, "quota_stop", None)
+        cause = getattr(exc, "cause", None)
     finally:
         if os.path.exists(dispositions_path):
             with contextlib.suppress(OSError):
                 os.remove(dispositions_path)
-    if error is None and guard.refused and guard.outcome:  # why: a commit off the branch would never be pushed
+    head_refused = bool(guard and guard.refused)
+    if error is None and head_refused and guard.outcome:  # why: a commit off the branch would never be pushed
         error = f"Resolver turn moved HEAD off '{head_branch}': {guard.outcome.message}"
-    return _ResolverTurnAttempt(raw_dispositions, error, output_tail, quota_stop)
+    return _ResolverTurnAttempt(raw_dispositions, error, output_tail, quota_stop, cause, head_refused)
 
 
 def _run_resolver_mode(
@@ -187,7 +192,8 @@ def _run_resolver_mode(
         no_fallback=_resolver_no_fallback(findings_source),
     )
     take_turn = functools.partial(_run_resolver_with_step_down, repo_dir, head_branch, args.iteration, target=target)
-    repair = TestRepair(repo_dir, args.iteration, take_turn, _RESOLVER_TESTS)
+    second_try = ResolverSecondTry(repo_dir, args.iteration, pre_resolver_head, take_turn)
+    repair = TestRepair(repo_dir, args.iteration, second_try.run_turn, _RESOLVER_TESTS)
     if error is None and findings and not args.dry_run:
         prompt = _build_resolver_prompt(
             repo_dir,
@@ -232,6 +238,7 @@ def _run_resolver_mode(
         quota_park=repair.quota_park,
         model_step_downs=tuple(repair.step_downs),
         test_fields=_RESOLVER_TESTS.outcome_fields(),
+        cut_tries=tuple(second_try.cut_tries),
     )
     outcome = _build_resolver_outcome(args, head_branch, repo_dir, findings, result)
     _write_json_result_file(args.result_file, outcome)

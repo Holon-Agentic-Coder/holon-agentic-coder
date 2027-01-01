@@ -157,16 +157,20 @@ def _merge_in_worktree(
     old_tip: str,
 ) -> tuple[str | None, str | None]:
     git = functools.partial(run_git, cwd=worktree, check=False)
-    checkout = git(["checkout", "-b", new_branch, plan_ref])
+    # why: keeping old_tip as first parent preserves carried commits on --first-parent diffs against plan_ref.
+    checkout = git(["checkout", "-b", new_branch, old_tip])
     if checkout.returncode != 0:
         return None, f"could not create carry-over branch: {redact_agent_secrets((checkout.stderr or '').strip())}"
+    if _is_ancestor_commit(worktree, plan_ref, old_tip):
+        git(["checkout", "--detach", plan_ref])
+        return old_tip, None
     try:
-        record = record_merge(git, old_tip)
+        record = record_merge(git, plan_ref)
     except MergeGuardError as exc:
         git(["checkout", "--detach", plan_ref])
         return None, str(exc)
-    start = start_merge(git, record, ["merge", "--no-ff", "--no-commit", old_tip])
-    conflict_error = _settle_merge_conflicts(worktree, start.returncode, start.git_text)
+    start = start_merge(git, record, ["merge", "--no-ff", "--no-commit", plan_ref])
+    conflict_error = _settle_merge_conflicts(worktree, start.exit_code, start.git_text)
     if conflict_error is not None:
         _abort_worktree_merge(git, record, plan_ref)
         return None, conflict_error

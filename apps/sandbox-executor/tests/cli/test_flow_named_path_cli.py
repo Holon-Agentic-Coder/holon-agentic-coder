@@ -317,3 +317,105 @@ def test_an_approved_record_saved_before_the_list_existed_ticks_only_the_name_in
     assert [box["met"] for box in verification["boxes"]] == [True, False]
     assert verification["boxes"][1]["reason"] == f"open for a person: {WORKFLOW}"
     assert f"- [x] {IN_THE_DIFF}\n- [ ] {AFTER_A_RELEASE}\n" in gh.issue_body
+
+
+@pytest.mark.parametrize(
+    ("judged", "name"),
+    [
+        (Judged(f"Add `{SETTINGS}`", (SETTINGS,)), SETTINGS),
+        (Judged(f"A new file {SETTINGS} is added", (SETTINGS,)), SETTINGS),
+        (Judged("Add `jobs/nightly.py` in the root folder", ("jobs/nightly.py",)), "jobs/nightly.py"),
+        (Judged("Add a new module `jobs.nightly`", ("jobs.nightly",)), "jobs.nightly"),
+        (Judged("Add `config/*.json` files", ("config/*.json",)), "config/*.json"),
+        (Judged("Add `*_test.py` files in the root folder", ("*_test.py",)), "*_test.py"),
+        (Judged(f"Update `{SCRIPT}`", (SCRIPT,)), SCRIPT),
+        (Judged(f"`{ROOT_FILE}` is updated", (ROOT_FILE,)), ROOT_FILE),
+        (Judged("The greeting is sent to 10.0.0.0/8 alone", ("10.0.0.0/8",)), "10.0.0.0/8"),
+        (Judged("The greeting is sent to 10.0.0.0/8 alone"), "10.0.0.0/8"),
+        (Judged("The greeting is sent to 10.0.0.0/8, not elsewhere", ("10.0.0.0/8",)), "10.0.0.0/8"),
+        (Judged("The greeting is sent to 10.0.0.0/8. Nothing else receives it", ("10.0.0.0/8",)), "10.0.0.0/8"),
+        (Judged("The greeting is sent to (10.0.0.0/8) alone", ("10.0.0.0/8",)), "10.0.0.0/8"),
+        (Judged("The greeting is sent to [10.0.0.0/8] alone", ("10.0.0.0/8",)), "10.0.0.0/8"),
+    ],
+    ids=[
+        "ignored-file-imperative",
+        "ignored-file-new-passive",
+        "root-file-asked",
+        "root-module-asked",
+        "root-pattern-asked",
+        "root-glob-asked",
+        "tracked-file-imperative",
+        "tracked-file-passive",
+        "unquoted-cidr-listed",
+        "unquoted-cidr-unlisted",
+        "unquoted-cidr-comma",
+        "unquoted-cidr-full-stop",
+        "unquoted-cidr-parentheses",
+        "unquoted-cidr-square-brackets",
+    ],
+)
+def test_a_listed_asked_name_or_unquoted_cidr_stays_open_on_every_run(
+    named: NamedPathReview, monkeypatch: pytest.MonkeyPatch, judged: Judged, name: str
+) -> None:
+    named.ask(Judged(CODE), judged)
+
+    first = named.person.run()
+
+    assert named.person.agents.reviews == 1
+    assert_open_in_stage_4_and_at_the_gate(named, first, judged.criterion, name, monkeypatch)
+
+    rerun = named.person.run()
+
+    assert (named.person.agents.reviews, named.person.judged, named.person.calibrated) == (0, 1, [True, True])
+    assert_open_in_stage_4_and_at_the_gate(named, rerun, judged.criterion, name, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "judged",
+    [
+        Judged(f"Each turn of the greeting adds a row to `{TURNS}`", (TURNS,)),
+        Judged("The greeting is the one `jobs/nightly.py` expects", ("jobs/nightly.py",)),
+        Judged("The greeting is printed when `jobs.nightly` calls the handler", ("jobs.nightly",)),
+        Judged("The greeting is the same for every `config/*.json` file", ("config/*.json",)),
+        Judged(f"A push to main starts `{WORKFLOW}` and prints the greeting", (WORKFLOW,)),
+        Judged(f"When `{SCRIPT}` is changed, the greeting refreshes", (SCRIPT,)),
+        Judged("Update `src/app.py` to print the greeting", ("src/app.py",)),
+        Judged("See https://example.com/10.0.0.0/8 for the greeting format"),
+        Judged("The greeting was updated on 2026/01/02"),
+        Judged("At least 3/4 of greetings succeed"),
+        Judged("Requires greeting format 1.2.3"),
+        Judged("The greeting connects to 10.0.0.1 alone"),
+        Judged("The greeting supports read/write mode"),
+    ],
+    ids=[
+        "ignored-turn-log-mentioned",
+        "short-path-mentioned",
+        "dotted-module-mentioned",
+        "pattern-mentioned",
+        "tracked-file-trigger",
+        "tracked-file-condition-clause",
+        "asked-file-changed-in-diff",
+        "web-address-not-cidr",
+        "date-not-cidr",
+        "fraction-not-cidr",
+        "version-not-cidr",
+        "bare-ipv4-not-cidr",
+        "slash-words-not-cidr",
+    ],
+)
+def test_a_mentioned_changed_or_non_cidr_criterion_stays_met_on_every_run(
+    named: NamedPathReview, monkeypatch: pytest.MonkeyPatch, judged: Judged
+) -> None:
+    named.ask(judged)
+
+    first = named.person.run()
+
+    assert_met_in_stage_4_and_at_the_gate(named, first, judged.criterion, monkeypatch)
+
+    rerun = named.person.run()
+
+    assert (rerun, named.person.status, named.person.agents.reviews, named.person.judged) == (0, "approved", 0, 1)
+    assert named.person.calibrated == [True, True]
+    verification, gh = named.gate(monkeypatch)
+    assert verification["all_met"] is True
+    assert f"- [x] {judged.criterion}\n" in gh.issue_body

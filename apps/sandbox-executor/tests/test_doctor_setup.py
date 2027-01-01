@@ -20,15 +20,17 @@ from sandbox_executor.image_setup import EVERY_IMAGE, ImageSelection, ImageState
 from tests.leak_assertions import assert_no_fragment, make_gh_probe, make_probe
 
 
-def _no_gh(_argv: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["gh", "auth", "token"], 1, stdout="", stderr="not logged in")
+class _FakeGh:
+    def __init__(self, token: str | None = None) -> None:
+        self.token = token
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if self.token is None:
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="not logged in")
+        return subprocess.CompletedProcess(argv, 0, stdout=f"{self.token}\n", stderr="")
 
 
-def _ok_gh(token: str):
-    def _run(_argv: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(["gh", "auth", "token"], 0, stdout=f"{token}\n", stderr="")
-
-    return _run
+_NO_GH = _FakeGh()
 
 
 def _isolate_host_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -63,7 +65,7 @@ def test_all_failing_items_reported_in_fixed_order_in_one_run(monkeypatch: pytes
             model_error="Model is mandatory",
         ),
         env={},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     assert not report.ok
     expected_names = ["docker", *EVERY_IMAGE.images, "github_auth", "runner", "model", "credential_source"]
@@ -104,7 +106,7 @@ def test_resolved_runner_inspects_needed_images_and_maps_states(
     report = doctor_setup.collect_setup_report(
         doctor_setup.ResolutionOutcome(runner="claude-agent", model="claude-opus-5-5"),
         env=env,
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     assert seen_selections == [ImageSelection("claude-agent")]
     assert not report.ok
@@ -135,7 +137,7 @@ def test_image_inspect_refusal_marks_needed_images_unknown_without_aborting(
     report = doctor_setup.collect_setup_report(
         doctor_setup.ResolutionOutcome(runner="antigravity-agent", model="gemini-4-neon"),
         env={"GITHUB_TOKEN": make_gh_probe(), "HOLON_AGENT_KEY": make_probe("k")},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     assert not report.ok
     by_name = {item.name: item for item in report.items}
@@ -163,7 +165,7 @@ def test_runner_and_model_fixes_distinguish_missing_and_invalid(
     missing_model = doctor_setup.collect_setup_report(
         doctor_setup.ResolutionOutcome(runner="antigravity-agent", model=None, model_error="Model is mandatory"),
         env={},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     model_item = {item.name: item for item in missing_model.items}["model"]
     assert model_item.state == "missing"
@@ -174,7 +176,7 @@ def test_runner_and_model_fixes_distinguish_missing_and_invalid(
             runner="claude-agent", model=None, model_error="Unrecognised model", model_invalid=True
         ),
         env={},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     invalid_model_item = {item.name: item for item in invalid_model.items}["model"]
     assert invalid_model_item.state == "invalid"
@@ -183,7 +185,7 @@ def test_runner_and_model_fixes_distinguish_missing_and_invalid(
     invalid_runner = doctor_setup.collect_setup_report(
         doctor_setup.ResolutionOutcome(runner=None, runner_error="Unmapped runner", runner_invalid=True),
         env={},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     runner_item = {item.name: item for item in invalid_runner.items}["runner"]
     assert runner_item.state == "invalid"
@@ -206,7 +208,7 @@ def test_credential_fixes_follow_runner_spec_and_local_llm_opt_in(
     generic_report = doctor_setup.collect_setup_report(
         doctor_setup.ResolutionOutcome(runner="antigravity-agent", model="gemini-4-neon"),
         env={},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     generic_cred = {item.name: item for item in generic_report.items}["credential_source"]
     assert not generic_cred.ok
@@ -215,7 +217,7 @@ def test_credential_fixes_follow_runner_spec_and_local_llm_opt_in(
     oauth_report = doctor_setup.collect_setup_report(
         doctor_setup.ResolutionOutcome(runner="claude-agent", model="claude-opus-5-5"),
         env={},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     oauth_cred = {item.name: item for item in oauth_report.items}["credential_source"]
     assert not oauth_cred.ok
@@ -224,7 +226,7 @@ def test_credential_fixes_follow_runner_spec_and_local_llm_opt_in(
     local_report = doctor_setup.collect_setup_report(
         doctor_setup.ResolutionOutcome(runner="pi-agent", model="claude-opus-5-5"),
         env={"HOLON_LOCAL_LLM": "1"},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     local_cred = {item.name: item for item in local_report.items}["credential_source"]
     assert local_cred.ok
@@ -235,7 +237,7 @@ def test_credential_fixes_follow_runner_spec_and_local_llm_opt_in(
     session_report = doctor_setup.collect_setup_report(
         doctor_setup.ResolutionOutcome(runner="antigravity-agent", model="gemini-4-neon"),
         env={},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     session_cred = {item.name: item for item in session_report.items}["credential_source"]
     assert session_cred.ok
@@ -298,7 +300,7 @@ def test_text_and_json_parity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     report = doctor_setup.collect_setup_report(
         doctor_setup.ResolutionOutcome(runner="claude-agent", model="claude-opus-5-5"),
         env={"GITHUB_TOKEN": make_gh_probe()},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     payload = report.to_dict()
     text = "\n".join(doctor_setup.format_setup_lines(report))
@@ -337,7 +339,7 @@ def test_no_secret_value_leaks_on_passing_or_failing_paths(monkeypatch: pytest.M
     passing = doctor_setup.collect_setup_report(
         doctor_setup.ResolutionOutcome(runner="claude-agent", model="claude-opus-5-5"),
         env=secrets,
-        gh_run=_ok_gh(secrets["GITHUB_TOKEN"]),
+        gh_run=_FakeGh(secrets["GITHUB_TOKEN"]),
     )
     assert passing.ok
     passing_text = "\n".join(doctor_setup.format_setup_lines(passing)) + "\n" + json.dumps(passing.to_dict())
@@ -363,7 +365,7 @@ def test_no_secret_value_leaks_on_passing_or_failing_paths(monkeypatch: pytest.M
             model_error=f"bad model {secrets['ANTHROPIC_API_KEY']}",
         ),
         env=secrets,
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     assert not failing.ok
     failing_text = "\n".join(doctor_setup.format_setup_lines(failing)) + "\n" + json.dumps(failing.to_dict())

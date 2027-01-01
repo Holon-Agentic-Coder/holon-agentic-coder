@@ -51,7 +51,6 @@ from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_RESOLVER_EVIDENCE,
     TEST_SOURCE_STAGE_3,
     HeadEvidenceDecisionInput,
-    PrHeadLookup,
     _attach_failure_outcome,
     _attach_local_counts,
     _attribute_test_source,
@@ -78,6 +77,7 @@ from sandbox_executor.flow.review.local_test_excerpt import (
     local_test_excerpt,
     measured_failure_excerpt,
 )
+from sandbox_executor.flow.review.pull_request_head_ci import _pr_head_ci_lookup
 from sandbox_executor.flow.review.resolver_test_head import (
     _resolver_measured_note,
     _resolver_reuse_note,
@@ -223,7 +223,7 @@ class _ReviewTestGate:
         self._repo_dir = repo_dir
         env = dict(proxy_env or {})
         reader = pr_head or (lambda t: GitHubAdapter(repo_dir, env).pr_head_sha(t, PR_HEAD_TIMEOUT_SECONDS))
-        self._get_pr_head = PrHeadLookup(reader, target or context.execution_branch or context.intent_branch or "")
+        self._get_pr_head = _pr_head_ci_lookup(repo_dir, reader, target, context)
         self._stage_3 = (exec_result.payload if exec_result else None) or {}
         rate, exit_code = _test_evidence(exec_result)
         self._stage_3_pre_existing = stage_3_pre_existing_ids(self._stage_3, FailureClass.PRE_EXISTING.value)

@@ -3,25 +3,59 @@ from __future__ import annotations
 import functools
 
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip
+from sandbox_executor.flow.git_refs import _has_origin_remote
+from sandbox_executor.flow.host_flow_records import (
+    _automatic_merge,
+    _HostRecord,
+    _HostRecordError,
+    _merge_records_of,
+    _run_unforged_git,
+    _scratch_repository,
+    _stored_parents,
+)
+from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip, push_commit
 from sandbox_executor.flow.merge_git import git_out
-from sandbox_executor.flow.stage5_base import _fetch_missing_commit, _merge_bases, _run_unforged_git, _target_tip
+from sandbox_executor.flow.stage5_base import _fetch_missing_commit, _target_tip
+from sandbox_executor.flow.target_sync_branch import _rev_sha
 from sandbox_executor.git import run_git
 from sandbox_executor.merge_commit_guard import MergeGuardError, settle_leftover_merge
 from sandbox_executor.touch_set import code_paths
 
 
-def _own_code(repo_dir: str, commit: str, target_tip: str) -> set[tuple[str, str]]:
-    bases = _merge_bases(repo_dir, commit, target_tip)
-    if not bases:
-        detail = f"commit {commit} of the plan branch has no common commit with the target branch"
-        raise HostRemoteError("comparison", "the plan branch", "origin", detail)
-    own: set[tuple[str, str]] = set()
-    for base in bases:
-        args = ["diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames", "-z", base, commit, "--"]
-        fields = _run_unforged_git(repo_dir, args).stdout.split("\0")
-        own |= {(path, change) for change, path in zip(fields[::2], fields[1::2], strict=False) if code_paths([path])}
-    return own
+def _commit_code_paths(scratch: str, commit: str) -> set[str]:
+    args = ["diff-tree", "--root", "-m", "-r", "--no-commit-id", "--name-only", "--no-renames", "-z", commit, "--"]
+    listed = _run_unforged_git(scratch, args).stdout
+    return set(code_paths([path for path in listed.split("\0") if path]))
+
+
+def _merge_differing_code(
+    scratch: str, commit: str, parents: list[str], attributes_of: str | None = None
+) -> set[str]:
+    merged = _automatic_merge(scratch, parents, attributes_of)
+    # why: without an automatic merge result nothing proves the merge carried no code of its own
+    if merged is None:
+        return _commit_code_paths(scratch, commit)
+    auto_tree, conflicted = merged
+    args = ["diff-tree", "-r", "--no-commit-id", "--name-only", "--no-renames", "-z", auto_tree, commit, "--"]
+    listed = _run_unforged_git(scratch, args).stdout
+    paths = [path for path in listed.split("\0") if path]
+    return set(code_paths([*paths, *conflicted]))
+
+
+def _unresolved_merge_code(
+    scratch: str, branch: str, commit: str, parents: list[str], unpublished: dict[str, _HostRecord]
+) -> set[str]:
+    differing = _merge_differing_code(scratch, commit, parents)
+    # why: a target branch can merge files with custom attributes, while unpublished commits could forge attributes
+    if differing and parents[1] not in unpublished:
+        differing &= _merge_differing_code(scratch, commit, parents, parents[1])
+    if not differing:
+        return differing
+    try:
+        resolved = unpublished[commit].read()
+    except _HostRecordError as exc:
+        raise HostRemoteError("comparison", branch, "origin", str(exc)) from exc
+    return differing - set(resolved) if resolved else differing
 
 
 def _unpublished_code(context: FlowContext, branch: str, local: str) -> tuple[str | None, list[str]]:
@@ -35,14 +69,63 @@ def _unpublished_code(context: FlowContext, branch: str, local: str) -> tuple[st
     if not target_tip:
         detail = "it cannot be read, so the unpublished commits of the plan branch cannot be compared with it"
         raise HostRemoteError("comparison", context.target_branch, "origin", detail)
-    unpublished = ["rev-list", local, "--not", target_tip, *([tip] if tip else []), "--"]
+    revisions = [local, "--not", target_tip, *([tip] if tip else [])]
+    records = _merge_records_of(repo_dir, revisions)
+    if not records:
+        return tip, []
     changed: set[str] = set()
-    # why: a change taken back later still hides itself, because its commit becomes the merge base of the execution
-    for commit in _run_unforged_git(repo_dir, unpublished).stdout.split():
-        published = _merge_bases(repo_dir, commit, tip)[:1] if tip else []
-        known = {change for plan in published for change in _own_code(repo_dir, plan, target_tip)}
-        changed |= {path for path, _change in _own_code(repo_dir, commit, target_tip) ^ known}
+    # why: each commit is judged by its own change so a later revert or clean merge never hides unauthorized code
+    with _scratch_repository(repo_dir) as scratch:
+        for commit in records:
+            parents = _stored_parents(scratch, commit)
+            if len(parents) == 2:
+                changed |= _unresolved_merge_code(scratch, branch, commit, parents, records)
+            else:
+                changed |= _commit_code_paths(scratch, commit)
     return tip, sorted(changed)
+
+
+def _is_unforged_ancestor(repo_dir: str, ancestor: str, descendant: str) -> bool:
+    return _run_unforged_git(repo_dir, ["merge-base", "--is-ancestor", ancestor, descendant], check=False).returncode == 0
+
+
+def _unpublished_plan_target_merge_head(context: FlowContext, branch: str) -> str | None:
+    repo_dir = context.target_worktree
+    if not _has_origin_remote(repo_dir):
+        return None
+    local = _rev_sha(repo_dir, f"refs/heads/{branch}")
+    if not local or local == _rev_sha(repo_dir, f"refs/remotes/origin/{branch}"):
+        return None
+    tip = _origin_branch_tip(repo_dir, branch, context.log)
+    if tip:
+        _fetch_missing_commit(repo_dir, branch, tip)
+    if tip == local or (tip and not _is_unforged_ancestor(repo_dir, tip, local)):
+        return None
+    target_tip = _target_tip(context)
+    if not target_tip:
+        detail = "it cannot be read, so the unpublished commits of the plan branch cannot be compared with it"
+        raise HostRemoteError("comparison", context.target_branch, "origin", detail)
+    revisions = [local, "--not", target_tip, *([tip] if tip else [])]
+    listed = _run_unforged_git(repo_dir, ["rev-list", "--merges", "--format=%P", *revisions, "--"]).stdout.splitlines()
+    for parent_line in listed[1::2]:
+        parents = parent_line.split()
+        if len(parents) == 2 and _is_unforged_ancestor(repo_dir, parents[1], target_tip):
+            return local
+    return None
+
+
+def _publish_unpublished_plan_merge(context: FlowContext, branch: str) -> str | None:
+    try:
+        head = _unpublished_plan_target_merge_head(context, branch)
+    except HostRemoteError as exc:
+        return str(exc)
+    if head is None:
+        return None
+    try:
+        push_commit(context.target_worktree, head, branch, log=context.log)
+    except HostRemoteError as exc:
+        return f"push of the target sync merge commit of '{branch}' to origin failed: {exc}"
+    return None
 
 
 def _leave_out_unpublished_code(context: FlowContext, branch: str) -> str | None:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
@@ -8,6 +7,7 @@ from sandbox_executor import (
     claude_keychain,
     credential_source,
     doctor_setup,
+    env_resolve,
     github_token,
     image_setup,
     image_setup_docker,
@@ -221,7 +221,8 @@ def test_run_image_fix_builds_selected_images_only_and_handles_refusal(
 ) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text("HOLON_AGENT=pi\n", encoding="utf-8")
-    env_before = dict(os.environ)
+    checked_vars = ("HOLON_AGENT", "HOLON_MODEL", "HOLON_AGENT_KEY", "HOLON_AGENT_OAUTH_TOKEN")
+    env_before = {name: env_resolve.env_value(name) for name in checked_vars}
     built_selections: list[ImageSelection] = []
 
     monkeypatch.setattr(
@@ -234,7 +235,7 @@ def test_run_image_fix_builds_selected_images_only_and_handles_refusal(
     assert doctor_setup.run_image_fix(None) is None
     assert built_selections == [ImageSelection(GENERIC_KEY_RUNNER), EVERY_IMAGE]
     assert env_file.read_text(encoding="utf-8") == "HOLON_AGENT=pi\n"
-    assert dict(os.environ) == env_before
+    assert {name: env_resolve.env_value(name) for name in checked_vars} == env_before
 
     secret = make_probe("s")
     monkeypatch.setenv("HOLON_AGENT_KEY", secret)

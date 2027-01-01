@@ -473,9 +473,7 @@ def test_a_listed_name_only_mentioned_or_in_the_diff_stays_met(
         "Allow traffic from [10.0.0.0/8], and drop the rest",
     ],
 )
-def test_an_unquoted_ipv4_cidr_is_held_open_for_a_person(
-    rule_repo: tuple[str, str, str], criterion: str
-) -> None:
+def test_an_unquoted_ipv4_cidr_is_held_open_for_a_person(rule_repo: tuple[str, str, str], criterion: str) -> None:
     repo_dir, _without_rules, head = rule_repo
 
     assert _judged((repo_dir, head), "10.0.0.0/8", "10.0.0.0/8", criterion=criterion) == (

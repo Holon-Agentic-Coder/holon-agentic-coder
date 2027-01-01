@@ -146,9 +146,7 @@ def _matches_passive_after(tokens: list[str], target_index: int) -> bool:
         if after_aux < len(tokens) and tokens[after_aux] in _PAST_VERBS:
             return True
         return (
-            after_aux + 1 < len(tokens)
-            and not _is_negation(tokens[after_aux])
-            and tokens[after_aux + 1] in _PAST_VERBS
+            after_aux + 1 < len(tokens) and not _is_negation(tokens[after_aux]) and tokens[after_aux + 1] in _PAST_VERBS
         )
     return False
 
@@ -162,11 +160,7 @@ def _matches_passive(tokens: list[str]) -> bool:
 def _is_negated_before_new(tokens: list[str], new_index: int) -> bool:
     if new_index >= 1 and tokens[new_index - 1] in _NEGATION_WORDS:
         return True
-    return (
-        new_index >= 2
-        and tokens[new_index - 1] in {"a", "an", "any"}
-        and tokens[new_index - 2] in _NEGATION_WORDS
-    )
+    return new_index >= 2 and tokens[new_index - 1] in {"a", "an", "any"} and tokens[new_index - 2] in _NEGATION_WORDS
 
 
 def _is_negated_after_target(tokens: list[str], target_index: int) -> bool:

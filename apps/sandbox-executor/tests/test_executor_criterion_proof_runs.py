@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,9 +25,16 @@ from sandbox_executor.entrypoint.executor.criterion_proof_runs import (
     run_base_proof_tests,
     run_head_proof_tests,
 )
+from sandbox_executor.entrypoint.failure_records import RunRecords, TestFailureRecord
 from sandbox_executor.resolver_result import TEST_RUNS_KEY
 
 from tests.process_helpers import checked_git
+
+
+@pytest.fixture(autouse=True)
+def _use_active_venv(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", sys.prefix)
+    monkeypatch.setenv("UV_NO_SYNC", "1")
 
 
 def _create_temp_repo(root: Path, files: dict[str, str]) -> Path:
@@ -379,3 +387,101 @@ def test_base_classify_unreadable_exit_codes_as_not_measured_and_records_zero_se
     assert classified.results["tests/test_a.py::test_one"].status == BASE_STATUS_NOT_MEASURED
     assert classified.run_entry is not None
     assert classified.run_entry["test_seconds"] == 0.0
+
+
+def test_base_collection_error_ignores_stdlib_init_and_other_dir_conftest(tmp_path: Path) -> None:
+    snapshot_root = tmp_path / "snap"
+    snapshot_root.mkdir()
+    records = RunRecords(
+        tests=2,
+        failures=0,
+        errors=2,
+        skipped=0,
+        records=(
+            TestFailureRecord(
+                node_id="",
+                outcome="error",
+                phase="collect",
+                message="collection failure",
+                text=(
+                    f"ImportError while importing test module '{snapshot_root}/tests/test_broken.py'.\n"
+                    "Traceback:\n"
+                    "/usr/local/lib/python3.13/importlib/__init__.py:88: in import_module\n"
+                    "tests/test_broken.py:1: in <module>\n"
+                    "E   ModuleNotFoundError: No module named 'missing_mod'"
+                ),
+                system_out="",
+                system_err="",
+            ),
+            TestFailureRecord(
+                node_id="",
+                outcome="error",
+                phase="collect",
+                message="collection failure",
+                text=(
+                    f"ImportError while loading conftest '{snapshot_root}/other_pkg/conftest.py'.\n"
+                    "other_pkg/conftest.py:1: in <module>\n"
+                    "E   ModuleNotFoundError: No module named 'other_dep'"
+                ),
+                system_out="",
+                system_err="",
+            ),
+        ),
+    )
+    rerun = proof_runs.RerunResult(
+        passed=False,
+        failing_ids=(),
+        ran=True,
+        output="",
+        exit_code=2,
+        seconds=0.1,
+        cwd=str(snapshot_root),
+        records=records,
+    )
+
+    classified = proof_runs._classify_base_run(
+        (
+            "tests/test_broken.py::test_one",
+            "other_pkg/test_dep.py::test_two",
+            "tests/test_unrelated.py::test_three",
+        ),
+        rerun,
+    )
+
+    assert classified.results["tests/test_broken.py::test_one"].status == BASE_STATUS_NOT_PASSING
+    assert classified.results["other_pkg/test_dep.py::test_two"].status == BASE_STATUS_NOT_PASSING
+    assert classified.results["tests/test_unrelated.py::test_three"].status == BASE_STATUS_NOT_MEASURED
+
+    root_conftest_records = RunRecords(
+        tests=1,
+        failures=0,
+        errors=1,
+        skipped=0,
+        records=(
+            TestFailureRecord(
+                node_id="",
+                outcome="error",
+                phase="collect",
+                message="collection failure",
+                text=(
+                    f"ImportError while loading conftest '{snapshot_root}/conftest.py'.\n"
+                    "E   ModuleNotFoundError: No module named 'root_dep'"
+                ),
+                system_out="",
+                system_err="",
+            ),
+        ),
+    )
+    root_rerun = proof_runs.RerunResult(
+        passed=False,
+        failing_ids=(),
+        ran=True,
+        output="",
+        exit_code=2,
+        seconds=0.1,
+        cwd=str(snapshot_root),
+        records=root_conftest_records,
+    )
+
+    root_classified = proof_runs._classify_base_run(("tests/test_unrelated.py::test_three",), root_rerun)
+    assert root_classified.results["tests/test_unrelated.py::test_three"].status == BASE_STATUS_NOT_PASSING

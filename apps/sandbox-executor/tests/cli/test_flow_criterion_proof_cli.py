@@ -257,6 +257,8 @@ def _run_in_process_executor(
 
 def _wire_fake_agents(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(harness.host)
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", sys.prefix)
+    monkeypatch.setenv("UV_NO_SYNC", "1")
     monkeypatch.setenv("HOLON_AGENT", "claude-agent")
     monkeypatch.setenv("HOLON_MODEL", "claude-opus-4-6")
     monkeypatch.setattr(host_remote, "PUSH_BACKOFF_SECONDS", 0.0)

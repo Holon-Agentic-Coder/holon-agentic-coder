@@ -156,25 +156,41 @@ def _selector_error_targets(selector: str) -> tuple[str, ...]:
     return tuple(targets)
 
 
-def _text_mentions_target(text: str, target: str) -> bool:
+def _root_prefixes(root_dir: str) -> tuple[str, ...]:
+    if not root_dir:
+        return ()
+    candidates = (root_dir, os.path.realpath(root_dir))
+    return tuple(dict.fromkeys(path.replace("\\", "/").rstrip("/") for path in candidates if path))
+
+
+def _text_mentions_target(text: str, target: str, root_prefixes: tuple[str, ...] = ()) -> bool:
     if not text or not target:
         return False
     normalised = text.replace("\\", "/")
-    return re.search(rf"(?:^|[/\s'\"]){re.escape(target)}(?:$|[:\s'\".,)])", normalised) is not None
+    candidates = (target, *(f"{prefix}/{target}" for prefix in root_prefixes))
+    for candidate in candidates:
+        prefix = r"(?:^|[\s'\"`(])(?:\./)?" if candidate == target else r"(?:^|[\s'\"`(])"
+        if re.search(rf"{prefix}{re.escape(candidate)}(?:$|[:\s'\"`.,)])", normalised, re.MULTILINE):
+            return True
+    return False
 
 
-def _collection_error_for_selector(selector: str, records: RunRecords) -> str | None:
+def _collection_error_for_selector(
+    selector: str, records: RunRecords, root_prefixes: tuple[str, ...] = ()
+) -> str | None:
     targets = _selector_error_targets(selector)
     for record in records.records:
         if record.outcome != "error" or record.phase != "collect":
             continue
         haystack = "\n".join(part for part in (record.node_id, record.message, record.text) if part)
-        if any(_text_mentions_target(haystack, target) for target in targets):
+        if any(_text_mentions_target(haystack, target, root_prefixes) for target in targets):
             return _first_output_line(record.text) or record.message.strip()[:200] or "collection failed on target"
     return None
 
 
-def _classify_base_selector_from_records(selector: str, records: RunRecords) -> BaseSelectorResult:
+def _classify_base_selector_from_records(
+    selector: str, records: RunRecords, root_prefixes: tuple[str, ...] = ()
+) -> BaseSelectorResult:
     matched = _matching_records(records.records, selector)
     if matched:
         failing = [record for record in matched if record.outcome in ("failed", "error")]
@@ -184,7 +200,7 @@ def _classify_base_selector_from_records(selector: str, records: RunRecords) -> 
         if any(record.outcome == "passed" for record in matched):
             return BaseSelectorResult(selector, BASE_STATUS_PASSED, "passed on target branch code")
         return BaseSelectorResult(selector, BASE_STATUS_NOT_PASSING, "skipped on target branch code")
-    if error_reason := _collection_error_for_selector(selector, records):
+    if error_reason := _collection_error_for_selector(selector, records, root_prefixes):
         return BaseSelectorResult(selector, BASE_STATUS_NOT_PASSING, error_reason)
     return BaseSelectorResult(selector, BASE_STATUS_NOT_MEASURED, "not collected on target branch")
 
@@ -218,7 +234,10 @@ def _classify_base_run(selectors: tuple[str, ...], rerun: RerunResult) -> BasePr
     records = rerun.records
     if records is None or not records.readable:
         return _classify_base_unreadable(selectors, rerun, entry)
-    results = {selector: _classify_base_selector_from_records(selector, records) for selector in selectors}
+    root_prefixes = _root_prefixes(rerun.cwd)
+    results = {
+        selector: _classify_base_selector_from_records(selector, records, root_prefixes) for selector in selectors
+    }
     failure_reason = next(
         (res.reason for res in results.values() if res.status == BASE_STATUS_NOT_PASSING and res.reason), ""
     )

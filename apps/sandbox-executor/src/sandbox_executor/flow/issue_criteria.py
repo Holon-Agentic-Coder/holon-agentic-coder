@@ -85,6 +85,30 @@ def intent_criteria(context: FlowContext) -> tuple[str, ...]:
     return tuple(listed)
 
 
+def _outer_brackets_pair(token: str) -> bool:
+    if len(token) < 2 or not (token.startswith("[") and token.endswith("]")):
+        return False
+    depth = 0
+    for char in token[:-1]:
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth <= 0:
+                return False
+    return depth == 1
+
+
+def _strip_unpaired_brackets(token: str) -> str:
+    if " " in token:
+        return token
+    while token.startswith("[") and token.count("[") > token.count("]"):
+        token = token[1:]
+    while token.endswith("]") and token.count("]") > token.count("["):
+        token = token[:-1]
+    return token
+
+
 def without_paired_markup(token: str) -> str:
     for _layer in range(2):
         marker = next(
@@ -92,8 +116,9 @@ def without_paired_markup(token: str) -> str:
         )
         if marker is not None:
             token = token[len(marker) : -len(marker)]
-        elif token.startswith("[") and token.endswith("]"):
+        elif _outer_brackets_pair(token):
             token = token[1:-1]
+        token = _strip_unpaired_brackets(token)
     return token
 
 

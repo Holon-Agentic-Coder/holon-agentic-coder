@@ -24,6 +24,7 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
     holds_pull_request_section,
     place_pull_request_section,
     pull_request_section,
+    without_pull_request_section,
 )
 from sandbox_executor.cli.commands._flow_terminal_untick import (
     CheckboxEditLog,
@@ -168,12 +169,34 @@ def with_stale_tick_failure(result: dict[str, Any], failure: str | None) -> dict
     return {**result, STALE_TICK_ERROR: failure, "write_failed": True}
 
 
+def remove_earlier_section(adapter: GitHubAdapter, issue_number: int, issue_body: str) -> str | None:
+    if not holds_pull_request_section(issue_body):
+        return None
+    proc = adapter.gh(["issue", "view", str(issue_number), "--json", "body"])
+    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    if not isinstance(data, dict):
+        return "the issue body re-read failed"
+    fresh_body = str(data.get("body") or "")
+    stripped = without_pull_request_section(fresh_body)
+    if stripped == fresh_body:
+        return None
+    edited = adapter.gh(["issue", "edit", str(issue_number), "--body", stripped])
+    return None if edited.returncode == 0 else "the issue body edit failed"
+
+
+def _url_read_failure_after_section_removal(target: SyncTarget) -> str:
+    issue_body = str(target.issue_data.get("body") or "")
+    removal_failure = remove_earlier_section(target.adapter, target.issue_number, issue_body)
+    cause = "the pull request URL read failed"
+    return f"{cause}; {removal_failure}" if removal_failure else cause
+
+
 def _record_unverified(target: SyncTarget, evaluated: list[dict[str, Any]]) -> str | None:
     section = None
     if holds_pull_request_section(str(target.issue_data.get("body") or "")):
         pr_url = _read_pull_request_url(target.adapter, target.verdict.pr_number)
         if pr_url is None:
-            return "the pull request URL read failed"
+            return _url_read_failure_after_section_removal(target)
         section = pull_request_section(pr_url, target.verdict.head_sha, target.issue_number, evaluated)
     return _record_with_section(target, evaluated, section)
 
@@ -181,7 +204,7 @@ def _record_unverified(target: SyncTarget, evaluated: list[dict[str, Any]]) -> s
 def _record_until_first_failure(target: SyncTarget, evaluated: list[dict[str, Any]]) -> str | None:
     pr_url = _read_pull_request_url(target.adapter, target.verdict.pr_number)
     if pr_url is None:
-        return "the pull request URL read failed"
+        return _url_read_failure_after_section_removal(target)
     section = pull_request_section(pr_url, target.verdict.head_sha, target.issue_number, evaluated)
     return _record_with_section(target, evaluated, section)
 

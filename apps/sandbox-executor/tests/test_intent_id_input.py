@@ -29,10 +29,6 @@ MODEL = "claude-sonnet-5-5"
 SEQ = 1794391544
 
 
-def _normalise_whitespace(text: str) -> str:
-    return " ".join(text.split())
-
-
 def _fenced_blocks(markdown: str) -> list[str]:
     return [match.group(1) for match in re.finditer(r"`{3,}[a-zA-Z]*\n(.*?)\n`{3,}", markdown, re.DOTALL)]
 
@@ -62,13 +58,13 @@ def _plan_decided_splits_paragraph(architecture_text: str) -> str:
         re.MULTILINE | re.DOTALL,
     )
     assert match is not None
-    return _normalise_whitespace(match.group(0))
+    return " ".join(match.group(0).split())
 
 
 def _git_flow_section_2_2(git_flow_text: str) -> str:
     match = re.search(r"### 2\.2 Sub-Intent Branch.*?(?=\n### 2\.3 |\Z)", git_flow_text, re.DOTALL)
     assert match is not None
-    return _normalise_whitespace(match.group(0))
+    return " ".join(match.group(0).split())
 
 
 def test_architecture_doc_matches_git_flow_section_2_2_on_sub_intent_lineage() -> None:
@@ -92,7 +88,7 @@ def test_architecture_doc_matches_git_flow_section_2_2_on_sub_intent_lineage() -
 @pytest.mark.parametrize("rel_path", INTENT_INPUT_DOCS)
 def test_intent_input_docs_document_intent_id_and_deprecated_branch_alias(rel_path: str) -> None:
     raw = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
-    normalised = _normalise_whitespace(raw)
+    normalised = " ".join(raw.split())
 
     assert "`intent_id`" in normalised
     assert "bare ID without `/_`" in normalised
@@ -109,7 +105,7 @@ def test_intent_input_docs_document_intent_id_and_deprecated_branch_alias(rel_pa
 
 def test_intent_markdown_spec_rules_do_not_name_only_branch() -> None:
     raw = (REPO_ROOT / "docs/intent/intent_markdown_spec.md").read_text(encoding="utf-8")
-    normalised = _normalise_whitespace(raw)
+    normalised = " ".join(raw.split())
     assert "matches the target `{intent_id}/_` (or its deprecated alias `{branch}/_`)" in normalised
     assert "matching `intent_id` (or its deprecated alias `branch`)" in normalised
 

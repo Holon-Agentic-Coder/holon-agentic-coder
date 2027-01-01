@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 
 import pytest
-from sandbox_executor import claude_keychain, github_token, image_setup, image_setup_docker
+from sandbox_executor import claude_keychain, env_registry, github_token, image_setup, image_setup_docker
 from sandbox_executor.agent_defaults import DEFAULT_MODELS
 from sandbox_executor.claude_keychain import KeychainLookup, LookupStatus
 from sandbox_executor.doctor_setup import (
@@ -18,6 +17,7 @@ from sandbox_executor.doctor_setup import (
     format_setup_lines,
     run_image_fix,
 )
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.image_setup import EVERY_IMAGE, ImageSelection, ImageState, ImageStatus
 from sandbox_executor.runners import RUNNER_SPECS
@@ -211,7 +211,7 @@ def test_run_image_fix_builds_images_only_and_catches_cli_refusal(
     user_env.parent.mkdir(parents=True)
     original_env_text = "HOLON_AGENT=pi\n"
     user_env.write_text(original_env_text, encoding="utf-8")
-    env_snapshot = dict(os.environ)
+    env_snapshot = {var.name: env_value(var.name) for var in env_registry.ENVIRONMENT_VARIABLES}
 
     built_selections: list[ImageSelection] = []
 
@@ -233,7 +233,7 @@ def test_run_image_fix_builds_images_only_and_catches_cli_refusal(
     assert run_image_fix(None) is None
     assert built_selections == [ImageSelection("pi-agent"), EVERY_IMAGE]
     assert user_env.read_text(encoding="utf-8") == original_env_text
-    assert dict(os.environ) == env_snapshot
+    assert {var.name: env_value(var.name) for var in env_registry.ENVIRONMENT_VARIABLES} == env_snapshot
 
     secret = make_gh_probe()
     monkeypatch.setenv("GITHUB_TOKEN", secret)

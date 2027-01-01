@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator
 from urllib.parse import urlsplit
 
 import pytest
-from sandbox_executor import cli, local_llm, local_llm_container, local_llm_health
+from sandbox_executor import cli, doctor_setup, local_llm, local_llm_container, local_llm_health
 from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.launcher import proxy_readiness, root_ca
 
@@ -385,6 +385,13 @@ def _invalid_value_case(
         mp.setattr(tempfile, "_get_candidate_names", colliding)
         mp.setattr(local_llm, "host_models_json", lambda *_a, **_k: host_config)
         mp.setattr(cli_doctor, "run_preflight_probe", probe_stand_in)
+        mp.setattr(
+            doctor_setup,
+            "collect_setup_report",
+            lambda *_a, **_k: doctor_setup.SetupReport(
+                items=(doctor_setup.SetupItem("docker", "ok", True, "ready", ""),)
+            ),
+        )
         mp.setattr(subprocess, "run", docker)
         yield out, docker
 

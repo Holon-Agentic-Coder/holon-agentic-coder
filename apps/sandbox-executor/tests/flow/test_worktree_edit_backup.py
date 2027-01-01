@@ -196,11 +196,11 @@ def _make_stale_worktree(work: Path, resolver_dir: Path, new_app_content: str) -
 
 def _run_resumed_until_sync(context: FlowContext, monkeypatch: pytest.MonkeyPatch) -> None:
     engine = PipelineEngine(context, from_stage="review")
-
-    def stop_at_sync(_flow_context: FlowContext, stage: FlowStage, _boundary: object) -> StageResult:
-        return StageResult(stage=stage, status=StageStatus.FAILED, error=SYNC_STOPPED_THE_RUN)
-
-    monkeypatch.setattr(pipeline, "at_stage_boundary", stop_at_sync)
+    monkeypatch.setattr(
+        pipeline,
+        "at_stage_boundary",
+        lambda _ctx, stage, _boundary: StageResult(stage=stage, status=StageStatus.FAILED, error=SYNC_STOPPED_THE_RUN),
+    )
     monkeypatch.setattr(pipeline, "validate_stage_ledger", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(engine, "save_checkpoint", lambda *_args, **_kwargs: None)
     results = engine.run()

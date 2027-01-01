@@ -163,6 +163,7 @@ class SlotOrchestrator:
             self._seams.post_merge.check_awaiting()
         rows = load_slot_table(self._slot_table_path)
         now = self._seams.now()
+        self._launch_refusals.begin_pass()
         if self._seams.idle_time is not None:
             self._seams.idle_time.begin_pass()
         self._apply_exit_actions(self._running_slots(), exit_codes, {row.slot_id: row for row in rows}, now)
@@ -186,7 +187,7 @@ class SlotOrchestrator:
         return build_status_payload(
             slots=status_slots(rows, self._running, self._draining, self._state_dir, self._flow_state_dir),
             queue=(*status_queue(state.remaining, state.skipped), *self._resumes.waiting_rows()),
-            launch_refusals=self._launch_refusals.split_held(open_q, cards_by_id, now)[1],
+            launch_refusals=self._launch_refusals.pass_refusals(open_q, cards_by_id, now),
         )
 
     def _queued_entries(self, raw_cards: Iterable[dict[str, object]]) -> list[WorkEntry]:

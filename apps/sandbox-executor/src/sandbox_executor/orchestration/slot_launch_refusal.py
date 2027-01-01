@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.orchestration.slot_card_launcher import newest_launch_capture
+from sandbox_executor.orchestration.slot_launch_captures import bound_launch_captures, newest_launch_capture
 from sandbox_executor.orchestration.slot_card_parking import (
     DEFAULT_CARD_MAX_ATTEMPTS,
     CardAttempt,
@@ -117,6 +117,11 @@ class SlotLaunchRefusals:
         # why: a passing readiness check clears the card's record in the main store, so the count lives in its own
         self._store = store_type(self._state_dir / LAUNCH_REFUSALS_DIR, stage_log=card_stages.log)
         self._active_launches: dict[str, _ActiveLaunch] = {}
+        self._pass_refused: dict[str, WaitingEntry] = {}
+
+    def begin_pass(self) -> None:
+        self._pass_refused.clear()
+        bound_launch_captures(self._state_dir)
 
     def checkpoint_before_ns(self, slot_id: str) -> int | None:
         active = self._active_launches.get(slot_id)
@@ -138,10 +143,13 @@ class SlotLaunchRefusals:
                 self._active_launches[row.slot_id] = _ActiveLaunch(
                     attempt, dict(child_env), prior_record, earlier_capture, before_ns
                 )
+            else:
+                self._pass_refused.pop(entry.entry_id, None)
             return True
         self._active_launches.pop(row.slot_id, None)
         if not staged:
             self._card_stages.launch_recorded(row, entry, REASON_LAUNCH_REFUSED, now, staged=False)
+            self._pass_refused[entry.entry_id] = WaitingEntry(entry.entry_id, entry.pick_class, REASON_LAUNCH_REFUSED)
             return False
         detail = refusal_detail(self._echoed_capture(attempt, earlier_capture), child_env)
         self._record_staged_refusal(attempt, detail)
@@ -186,6 +194,11 @@ class SlotLaunchRefusals:
             WaitingEntry(entry.entry_id, entry.pick_class, _held_reason(records.get(entry.entry_id))) for entry in held
         )
         return launchable, held_rows
+
+    def pass_refusals(
+        self, entries: Iterable[WorkEntry], cards_by_id: Mapping[str, Mapping[str, object]], now: float
+    ) -> tuple[WaitingEntry, ...]:
+        return (*self.split_held(entries, cards_by_id, now)[1], *self._pass_refused.values())
 
     def _echoed_capture(self, attempt: CardAttempt, earlier_capture: Path | None) -> str:
         capture = newest_launch_capture(self._state_dir, attempt.row.slot_id, attempt.entry.entry_id)

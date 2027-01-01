@@ -134,10 +134,6 @@ class _StubRunner:
         return "1.0.0"
 
 
-def _rows(repo_dir: Path) -> list[dict[str, Any]]:
-    return read_observability_rows(repo_dir / DEFAULT_LOG_RELPATH)
-
-
 def _install_popen(monkeypatch: pytest.MonkeyPatch, factory: Callable[..., Any]) -> None:
     real_run_turn = run_turn
 
@@ -180,12 +176,11 @@ def test_planner_kind_and_reprompt_keep_planner(tmp_path: Path, monkeypatch: pyt
         entropy_budget=15.0,
     )
 
-    def fake_run_turn(*ra: Any, **rkw: Any) -> Any:
-        return run_turn(*ra, popen_factory=fake_popen, tool_sampler=None, child_lister=None, **rkw)
-
     hooks = PlannerHooks(
         run_cmd=lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout="", stderr=""),
-        run_turn=fake_run_turn,
+        run_turn=lambda *ra, **rkw: run_turn(
+            *ra, popen_factory=fake_popen, tool_sampler=None, child_lister=None, **rkw
+        ),
         get_runner=lambda _name: _StubRunner(),
         unique_temp_file=lambda prefix, suffix: str(tmp_path / f"{prefix}1{suffix}"),
         get_file_structure=lambda _repo: "",
@@ -196,7 +191,7 @@ def test_planner_kind_and_reprompt_keep_planner(tmp_path: Path, monkeypatch: pyt
         ctx, "Plan {intent_json}", {"intent_id": "I-1"}, ReplanNotice("", ""), hooks
     )
     assert outcome is not None and len(outcome.turns) == 2
-    rows = _rows(tmp_path)
+    rows = read_observability_rows(tmp_path / DEFAULT_LOG_RELPATH)
     assert [(r["stage"], r["turn_kind"]) for r in rows] == [("plan", PLANNER), ("plan", PLANNER)]
 
 
@@ -230,7 +225,7 @@ def test_executor_kind_and_followup_keep_executor(tmp_path: Path, monkeypatch: p
     exec_run.intent_data = {"intent_id": "I-1"}
     exec_run._stage_timer = StageTimer("execute", 60.0)
     exec_run._supervise_authoring("base", "full", TurnBudgets(turn_seconds=60.0, stall_seconds=60.0))
-    rows = _rows(tmp_path)
+    rows = read_observability_rows(tmp_path / DEFAULT_LOG_RELPATH)
     assert [(r["stage"], r["turn_kind"]) for r in rows] == [("execute", EXECUTOR), ("execute", EXECUTOR)]
 
 
@@ -248,7 +243,7 @@ def test_executor_self_check_repair_kind(tmp_path: Path, monkeypatch: pytest.Mon
         args=SimpleNamespace(agent_name="claude-agent", model_name="claude-opus-5-5"),
     )
     self_check.run_self_check(run_obj)
-    rows = _rows(tmp_path)
+    rows = read_observability_rows(tmp_path / DEFAULT_LOG_RELPATH)
     assert [(r["stage"], r["turn_kind"]) for r in rows] == [("execute", EXECUTOR_SELF_CHECK_REPAIR)]
 
 
@@ -265,7 +260,7 @@ def test_executor_self_explaining_repair_kind(tmp_path: Path, monkeypatch: pytes
         repo, str(tmp_path), ("claude-agent", "claude-opus-5-5"), "E-1", "a.py:1: added docstring"
     )
     assert ok is True
-    rows = _rows(tmp_path)
+    rows = read_observability_rows(tmp_path / DEFAULT_LOG_RELPATH)
     assert [(r["stage"], r["turn_kind"]) for r in rows] == [("execute", EXECUTOR_SELF_EXPLAINING_REPAIR)]
 
 
@@ -286,7 +281,7 @@ def test_executor_test_failure_fix_kind_across_tiers(tmp_path: Path, monkeypatch
     with pytest.raises(RuntimeError):
         loop.ports.fix_turn(req_one)
     assert loop.ports.fix_turn(req_two) is None
-    rows = _rows(tmp_path)
+    rows = read_observability_rows(tmp_path / DEFAULT_LOG_RELPATH)
     assert [(r["stage"], r["turn_kind"]) for r in rows] == [
         ("execute", EXECUTOR_TEST_FAILURE_FIX),
         ("execute", EXECUTOR_TEST_FAILURE_FIX),
@@ -323,7 +318,7 @@ def test_reviewer_kind_under_concurrent_threads(tmp_path: Path) -> None:
         template_text="Review `{repo_dir}`.",
     )
     assert [r.status for r in results] == [ReviewerStatus.COMPLETED, ReviewerStatus.COMPLETED]
-    rows = _rows(repo_dir)
+    rows = read_observability_rows(repo_dir / DEFAULT_LOG_RELPATH)
     assert [(r["stage"], r["turn_kind"]) for r in rows] == [("review", REVIEWER), ("review", REVIEWER)]
 
 
@@ -370,7 +365,7 @@ def test_resolver_review_finding_kind_with_worktree_and_step_down(
     )
     attempt = repair.first_turn("Fix F-1")
     assert attempt.error is None
-    rows = _rows(worktree)
+    rows = read_observability_rows(worktree / DEFAULT_LOG_RELPATH)
     assert [(r["stage"], r["turn_kind"]) for r in rows] == [
         ("review", RESOLVER_REVIEW_FINDING),
         ("review", RESOLVER_REVIEW_FINDING),
@@ -404,7 +399,7 @@ def test_resolver_test_failure_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     ]
     result = repair.commit_repaired([{"id": "F-1"}], lambda _raw: commit_answers.pop(0))
     assert result.error is None
-    rows = _rows(tmp_path)
+    rows = read_observability_rows(tmp_path / DEFAULT_LOG_RELPATH)
     assert [(r["stage"], r["turn_kind"]) for r in rows] == [("review", RESOLVER_TEST_FAILURE)]
 
 
@@ -429,23 +424,38 @@ def test_acceptance_checker_kind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     req_file.write_text(json.dumps(acceptance_request(criteria, "diff", head)), encoding="utf-8")
     args = argparse.Namespace(acceptance_request_file=str(req_file), result_file=str(tmp_path / "res.json"))
     assert acceptance_check.run(args, str(repo_dir), "claude-agent", "claude-opus-5-5", "feature") == 0
-    rows = _rows(repo_dir)
+    rows = read_observability_rows(repo_dir / DEFAULT_LOG_RELPATH)
     assert [(r["stage"], r["turn_kind"]) for r in rows] == [("review", ACCEPTANCE_CHECKER)]
 
 
 def test_identity_resets_after_normal_exit_and_exception(tmp_path: Path) -> None:
-    def ok_popen(*_a: Any, **_kw: Any) -> _FakeProcess:
-        return _FakeProcess()
-
     with turn_identity(RESOLVER_REVIEW_FINDING, "review"):
-        run_turn(["claude"], cwd=str(tmp_path), popen_factory=ok_popen, tool_sampler=None, child_lister=None)
-    run_turn(["claude"], cwd=str(tmp_path), popen_factory=ok_popen, tool_sampler=None, child_lister=None)
+        run_turn(
+            ["claude"],
+            cwd=str(tmp_path),
+            popen_factory=lambda *_a, **_kw: _FakeProcess(),
+            tool_sampler=None,
+            child_lister=None,
+        )
+    run_turn(
+        ["claude"],
+        cwd=str(tmp_path),
+        popen_factory=lambda *_a, **_kw: _FakeProcess(),
+        tool_sampler=None,
+        child_lister=None,
+    )
 
     with pytest.raises(RuntimeError), turn_identity(EXECUTOR_SELF_CHECK_REPAIR, "execute"):
         raise RuntimeError("boom")
-    run_turn(["claude"], cwd=str(tmp_path), popen_factory=ok_popen, tool_sampler=None, child_lister=None)
+    run_turn(
+        ["claude"],
+        cwd=str(tmp_path),
+        popen_factory=lambda *_a, **_kw: _FakeProcess(),
+        tool_sampler=None,
+        child_lister=None,
+    )
 
-    rows = _rows(tmp_path)
+    rows = read_observability_rows(tmp_path / DEFAULT_LOG_RELPATH)
     assert [(r["stage"], r["turn_kind"]) for r in rows] == [
         ("review", RESOLVER_REVIEW_FINDING),
         ("turn", NOT_MEASURED),
@@ -494,7 +504,7 @@ def test_failed_turns_record_identity_and_not_measured_fields(tmp_path: Path) ->
         )
     assert nonzero.returncode == 2
 
-    rows = _rows(tmp_path)
+    rows = read_observability_rows(tmp_path / DEFAULT_LOG_RELPATH)
     assert [(r["stage"], r["turn_kind"]) for r in rows] == [
         ("execute", EXECUTOR_SELF_CHECK_REPAIR),
         ("review", RESOLVER_TEST_FAILURE),

@@ -77,11 +77,6 @@ def _in_process_dispatcher(role: str, runner: str, model: str, positional_args: 
 
 
 @pytest.fixture
-def conflict_worktree(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Path:
-    return flow_history_copy(tmp_path_factory, tmp_path, BASE_FILES, APP_CONFLICT).work
-
-
-@pytest.fixture
 def _capture_push(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     pushed: list[str] = []
     real = host_remote.push_commit
@@ -117,8 +112,14 @@ def _sync_for_stage(work: Path, stage: str) -> Any:
 
 @pytest.mark.parametrize("stage", ["plan", "execute", "review", "calibrate"])
 def test_sync_conflict_resolver_records_sync_stage_and_kind(
-    conflict_worktree: Path, _capture_push: list[str], monkeypatch: pytest.MonkeyPatch, stage: str
+    tmp_path_factory: pytest.TempPathFactory,
+    tmp_path: Path,
+    _capture_push: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
 ) -> None:
+    conflict_worktree = flow_history_copy(tmp_path_factory, tmp_path, BASE_FILES, APP_CONFLICT).work
+
     def resolve_app(work: Path) -> int:
         (work / APP).write_text("x = 1\ny = 2\n", encoding="utf-8")
         return 0
@@ -131,8 +132,12 @@ def test_sync_conflict_resolver_records_sync_stage_and_kind(
 
 
 def test_sync_conflict_resolver_keeps_stage_across_tier_retry(
-    conflict_worktree: Path, _capture_push: list[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path_factory: pytest.TempPathFactory,
+    tmp_path: Path,
+    _capture_push: list[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    conflict_worktree = flow_history_copy(tmp_path_factory, tmp_path, BASE_FILES, APP_CONFLICT).work
     attempts = 0
 
     def fail_then_resolve(work: Path) -> int:

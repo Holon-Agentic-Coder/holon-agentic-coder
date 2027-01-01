@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.host_flow_records import _renames_between, _run_unforged_git, _scratch_repository
@@ -8,7 +9,14 @@ from sandbox_executor.flow.stage5_base import _merge_bases
 from sandbox_executor.git import GitCommandError
 from sandbox_executor.touch_set import TouchSet, out_of_set_files
 
-_MergeRenameEntries = list[tuple[list[tuple[str, str]], list[tuple[str, str]]]]
+
+@dataclass(frozen=True)
+class _PathStep:
+    renamed_to: dict[str, str]
+    vacated: frozenset[str]
+
+
+_MergeRenameEntries = list[tuple[list[tuple[str, str]], list[_PathStep]]]
 
 
 def _resolve_commit(repo_dir: str, ref: str) -> str | None:
@@ -45,21 +53,39 @@ def _target_merges(own_parents: dict[str, list[str]]) -> dict[str, tuple[str, st
     return merges
 
 
-def _parse_log_renames(output: str) -> list[tuple[str, str]]:
+def _flush_step(steps: list[_PathStep], renamed_to: dict[str, str], vacated: set[str]) -> None:
+    if renamed_to or vacated:
+        steps.append(_PathStep(dict(renamed_to), frozenset(vacated)))
+        renamed_to.clear()
+        vacated.clear()
+
+
+def _parse_commit_steps(output: str) -> list[_PathStep]:
     tokens = output.split("\0")
-    pairs: list[tuple[str, str]] = []
+    steps: list[_PathStep] = []
+    renamed_to: dict[str, str] = {}
+    vacated: set[str] = set()
     index = 0
     while index < len(tokens):
         status = tokens[index].lstrip("\n")
-        if status.startswith("R") and index + 2 < len(tokens):
-            pairs.append((tokens[index + 1], tokens[index + 2]))
+        if status == "\x1e":
+            _flush_step(steps, renamed_to, vacated)
+            index += 1
+        elif status.startswith("R") and index + 2 < len(tokens):
+            old, new = tokens[index + 1], tokens[index + 2]
+            renamed_to[new] = old
+            vacated.add(old)
             index += 3
+        elif status in ("A", "D") and index + 1 < len(tokens):
+            vacated.add(tokens[index + 1])
+            index += 2
         else:
             index += 1
-    return pairs
+    _flush_step(steps, renamed_to, vacated)
+    return steps
 
 
-def _commit_renames_between(scratch: str, base: str, target_parent: str) -> list[tuple[str, str]]:
+def _commit_steps_between(scratch: str, base: str, target_parent: str) -> list[_PathStep]:
     args = [
         "log",
         "--topo-order",
@@ -67,17 +93,15 @@ def _commit_renames_between(scratch: str, base: str, target_parent: str) -> list
         "--first-parent",
         "--find-renames",
         "-l0",
-        "--diff-filter=R",
+        "--diff-filter=ADR",
         "--name-status",
         "-z",
-        "--format=",
+        "--format=%x1e",
         f"{base}..{target_parent}",
         "--",
     ]
-    logged = _run_unforged_git(scratch, args, check=False)
-    if logged.returncode != 0:
-        return []
-    return _parse_log_renames(logged.stdout)
+    logged = _run_unforged_git(scratch, args)
+    return _parse_commit_steps(logged.stdout)
 
 
 def _merge_target_renames(scratch: str, merges: dict[str, tuple[str, str]]) -> dict[str, _MergeRenameEntries]:
@@ -85,21 +109,32 @@ def _merge_target_renames(scratch: str, merges: dict[str, tuple[str, str]]) -> d
     for commit, (flow_parent, target_parent) in merges.items():
         bases = _merge_bases(scratch, flow_parent, target_parent)
         renames_by_merge[commit] = [
-            (_renames_between(scratch, base, target_parent), _commit_renames_between(scratch, base, target_parent))
+            (_renames_between(scratch, base, target_parent), _commit_steps_between(scratch, base, target_parent))
             for base in bases
         ]
     return renames_by_merge
 
 
+def _step_back(paths: set[str], step: _PathStep) -> set[str]:
+    shifted: set[str] = set()
+    for path in paths:
+        if path in step.renamed_to:
+            shifted.add(step.renamed_to[path])
+        elif path not in step.vacated:
+            shifted.add(path)
+    return shifted
+
+
 def _apply_merge_renames(active: set[str], entries: _MergeRenameEntries) -> set[str]:
-    next_names = set(active)
-    for direct, stepped in entries:
-        next_names.update(old for old, new in direct if new in active)
+    if not entries:
+        return set(active)
+    next_names: set[str] = set()
+    for direct, commit_steps in entries:
         traced = set(active)
-        for old, new in stepped:
-            if new in traced:
-                traced.add(old)
+        for step in commit_steps:
+            traced = _step_back(traced, step)
         next_names |= traced
+        next_names.update(old for old, new in direct if new in active)
     return next_names
 
 

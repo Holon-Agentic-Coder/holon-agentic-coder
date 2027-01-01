@@ -297,3 +297,87 @@ def test_no_rename_history_read_when_all_changes_are_in_scope(repo: Path, monkey
     readiness, _logs = _readiness(repo, [ALPHA])
 
     assert (readiness.ready, readiness.out_of_scope_files) == (True, ())
+
+
+def test_reused_intermediate_path_in_one_merge_stays_reported(repo: Path) -> None:
+    _commit(repo, ALPHA, "".join([*BASE_LINES, "flow edit\n"]))
+    _rename_on_main(repo, ALPHA, BETA)
+    _rename_on_main(repo, BETA, GAMMA)
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, BETA, "unrelated new file at beta\n")
+    _git(repo, "push", "-q", "origin", "main")
+    _merge_main(repo)
+    _commit(repo, BETA, "unrelated new file at beta\nflow edit on reused path\n")
+
+    readiness, logs = _readiness(repo, [ALPHA])
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (BETA,))
+    assert any(GAMMA in line and ALPHA in line for line in logs)
+
+
+def test_reused_intermediate_path_across_two_merges_stays_reported(repo: Path) -> None:
+    _commit(repo, ALPHA, "".join([*BASE_LINES, "flow edit\n"]))
+    _rename_on_main(repo, ALPHA, BETA)
+    _merge_main(repo)
+    _rename_on_main(repo, BETA, GAMMA)
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, BETA, "unrelated new file at beta\n")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    subprocess.run(["git", "merge", "-q", "--no-ff", "main"], cwd=repo, capture_output=True, text=True, check=False)
+    (repo / BETA).write_text("unrelated new file at beta\n")
+    (repo / GAMMA).write_text("".join([*BASE_LINES, "flow edit\n"]))
+    _git(repo, "add", "--", BETA, GAMMA)
+    _git(repo, "commit", "-q", "-m", "merge main")
+    _commit(repo, BETA, "unrelated new file at beta\nflow edit on reused path\n")
+
+    readiness, logs = _readiness(repo, [ALPHA])
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (BETA,))
+    assert any(GAMMA in line and ALPHA in line for line in logs)
+
+
+def test_flow_file_at_vacated_intermediate_path_in_one_merge_stays_reported(repo: Path) -> None:
+    _commit(repo, ALPHA, "".join([*BASE_LINES, "flow edit\n"]))
+    _rename_on_main(repo, ALPHA, BETA)
+    _rename_on_main(repo, BETA, GAMMA)
+    _merge_main(repo)
+    _commit(repo, BETA, "flow created file at vacated path\n")
+
+    readiness, logs = _readiness(repo, [ALPHA])
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (BETA,))
+    assert any(GAMMA in line and ALPHA in line for line in logs)
+
+
+def test_flow_file_at_vacated_intermediate_path_across_two_merges_stays_reported(repo: Path) -> None:
+    _commit(repo, ALPHA, "".join([*BASE_LINES, "flow edit\n"]))
+    _rename_on_main(repo, ALPHA, BETA)
+    _merge_main(repo)
+    _rename_on_main(repo, BETA, GAMMA)
+    _merge_main(repo)
+    _commit(repo, BETA, "flow created file at vacated path\n")
+
+    readiness, logs = _readiness(repo, [ALPHA])
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (BETA,))
+    assert any(GAMMA in line and ALPHA in line for line in logs)
+
+
+def test_deleted_and_recreated_renamed_path_stays_reported(repo: Path) -> None:
+    _commit(repo, ALPHA, "".join([*BASE_LINES, "flow edit\n"]))
+    _rename_on_main(repo, ALPHA, BETA)
+    _merge_main(repo)
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "rm", "-q", BETA)
+    _git(repo, "commit", "-q", "-m", "delete beta")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", EXECUTION_BRANCH)
+    subprocess.run(["git", "merge", "-q", "--no-ff", "main"], cwd=repo, capture_output=True, text=True, check=False)
+    _git(repo, "rm", "-q", "-f", BETA)
+    _git(repo, "commit", "-q", "-m", "merge main")
+    _commit(repo, BETA, "flow recreated deleted path\n")
+
+    readiness, _logs = _readiness(repo, [ALPHA])
+
+    assert (readiness.ready, readiness.out_of_scope_files) == (False, (BETA,))

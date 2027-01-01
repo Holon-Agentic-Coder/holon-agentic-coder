@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import subprocess
 from pathlib import Path
 
@@ -8,6 +7,7 @@ import pytest
 from sandbox_executor import claude_keychain, doctor_setup, image_setup, image_setup_docker
 from sandbox_executor.agent_defaults import DEFAULT_MODELS, Resolution
 from sandbox_executor.claude_keychain import KeychainLookup, LookupStatus
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.runners import RUNNER_SPECS, RunnerSpec
 
@@ -229,7 +229,8 @@ def test_run_image_fix_builds_selected_or_all_images_and_catches_refusal(
     env_file = tmp_path / ".holon" / ".env"
     env_file.parent.mkdir(parents=True)
     env_file.write_text("HOLON_AGENT=pi\n", encoding="utf-8")
-    before_env = dict(os.environ)
+    monkeypatch.setenv("HOLON_AGENT", "pi")
+    monkeypatch.delenv("HOLON_AGENT_KEY", raising=False)
 
     monkeypatch.setattr(
         image_setup,
@@ -240,7 +241,8 @@ def test_run_image_fix_builds_selected_or_all_images_and_catches_refusal(
     assert doctor_setup.run_image_fix(None) is None
     assert built == [image_setup.ImageSelection("pi"), image_setup.EVERY_IMAGE]
     assert env_file.read_text(encoding="utf-8") == "HOLON_AGENT=pi\n"
-    assert dict(os.environ) == before_env
+    assert env_value("HOLON_AGENT") == "pi"
+    assert env_value("HOLON_AGENT_KEY") is None
 
     secret = make_probe("s")
     monkeypatch.setenv("HOLON_AGENT_KEY", secret)

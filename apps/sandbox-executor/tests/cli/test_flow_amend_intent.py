@@ -259,9 +259,10 @@ def test_amend_intent_records_row_saves_checkpoint_and_rewinds(
     assert amended_row["status"] == "amended"
     assert amended_row["goal"] == _AMENDED_GOAL
     assert amended_row["branch"] == "I-1797263586-amend-resume-1765000000"
+    assert amended_row["intent_id"] == "I-1797263586-amend-resume-1765000000"
+    assert amended_row["intent_branch"] == "I-1797263586-amend-resume-1765000000/_"
     assert str(amended_row["amended_at"]).endswith("Z")
     assert "scope_widening" not in amended_row
-    assert "intent_id" not in amended_row
     saved = json.loads(Path(checkpoint_path).read_text(encoding="utf-8"))
     assert saved["context"]["intent_data"]["goal"] == _AMENDED_GOAL
 
@@ -562,3 +563,164 @@ def test_amend_intent_preserves_explicit_from_stage(
     assert code == 0
     assert captured[0]["from_stage"] == explicit_stage
     assert captured[0]["context"].intent_data["goal"] == _AMENDED_GOAL
+
+
+def _sub_intent_lineage() -> dict[str, object]:
+    return {
+        "parent_intent_id": "I-1797263586-parent",
+        "parent_intent_branch": "I-1797263586-parent/_",
+        "deciding_branch": "I-1797263586-parent/P-1797263590-CLA-X/E-1797263600-CLA-X/_",
+        "parent_plan_id": "P-1797263590-CLA-X",
+        "parent_execution_id": "E-1797263600-CLA-X",
+    }
+
+
+def _sub_intent_checkpoint_intent() -> dict[str, object]:
+    return {
+        **_checkpoint_intent(),
+        "intent_branch": "I-1797263586-amend-resume-1765000000/_",
+        "scope": ["src/app.py"],
+        "sub_intent_depth": 1,
+        "repairs_base": True,
+        **_sub_intent_lineage(),
+    }
+
+
+def test_amend_intent_row_names_follow_branch_over_intent_file_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, worktree: Path, recorded_rows: list[dict[str, object]]
+) -> None:
+    checkpoint_path = _checkpoint_file(tmp_path)
+    payload = {**_user_fields(), "goal": _AMENDED_GOAL, "intent_id": "I-other", "intent_branch": "I-other/_"}
+    intent_file = _write_json(tmp_path / "intent.json", payload)
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--amend-intent"])
+
+    assert code == 0
+    assert recorded_rows[0]["branch"] == "I-1797263586-amend-resume-1765000000"
+    assert recorded_rows[0]["intent_id"] == "I-1797263586-amend-resume-1765000000"
+    assert recorded_rows[0]["intent_branch"] == "I-1797263586-amend-resume-1765000000/_"
+
+
+def test_amend_intent_without_checkpoint_intent_branch_succeeds_without_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, worktree: Path
+) -> None:
+    intent = {key: value for key, value in _checkpoint_intent().items() if key != "branch"}
+    context = FlowContext(target_worktree=str(worktree), intent_data=intent)
+    context.intent_branch = None
+    checkpoint_path = _write_json(
+        tmp_path / "checkpoint.json", {"context": context.to_dict(), "current_stage": "execute"}
+    )
+    intent_file = _write_json(tmp_path / "intent.json", {**_user_fields(), "goal": _AMENDED_GOAL})
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--amend-intent"])
+
+    assert code == 0
+    assert len(captured) == 1
+    assert captured[0]["context"].intent_data["goal"] == _AMENDED_GOAL
+    assert not (worktree / "holon-knowledge").exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])
+def test_sub_intent_amendment_omitting_lineage_fields_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    worktree: Path,
+    recorded_rows: list[dict[str, object]],
+    dry_run: bool,
+) -> None:
+    checkpoint_path = _checkpoint_file(tmp_path, intent=_sub_intent_checkpoint_intent(), stage="review")
+    intent_file = _write_json(tmp_path / "intent.json", {**_user_fields(), "scope": ["src/app.py", "src/extra.py"]})
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+    argv = ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--amend-intent"]
+    if dry_run:
+        argv.append("--dry-run")
+
+    code = _run_flow(monkeypatch, argv)
+
+    assert code == 0
+    assert len(captured) == 1
+    lineage = _sub_intent_lineage()
+    assert {key: captured[0]["context"].intent_data[key] for key in lineage} == lineage
+    if not dry_run:
+        saved = json.loads(Path(checkpoint_path).read_text(encoding="utf-8"))["context"]["intent_data"]
+        assert {key: saved[key] for key in lineage} == lineage
+        assert {key: recorded_rows[0][key] for key in lineage} == lineage
+
+
+def test_sub_intent_amendment_dropping_title_refuses_naming_only_title(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], worktree: Path
+) -> None:
+    checkpoint_path = _checkpoint_file(tmp_path, intent=_sub_intent_checkpoint_intent(), stage="review")
+    payload = {**_user_fields(), "scope": ["src/app.py", "src/extra.py"]}
+    payload.pop("title")
+    intent_file = _write_json(tmp_path / "intent.json", payload)
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(
+        monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--amend-intent", "--dry-run"]
+    )
+
+    assert code == 1
+    stderr = capsys.readouterr().err
+    assert "title" in stderr
+    assert "drops" in stderr
+    for key in _sub_intent_lineage():
+        assert key not in stderr
+    assert not captured
+
+
+def test_sub_intent_amendment_cannot_overwrite_recorded_lineage_fields(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, worktree: Path, recorded_rows: list[dict[str, object]]
+) -> None:
+    checkpoint_path = _checkpoint_file(tmp_path, intent=_sub_intent_checkpoint_intent(), stage="review")
+    payload = {
+        **_user_fields(),
+        "scope": ["src/app.py", "src/extra.py"],
+        "parent_intent_id": "I-other",
+        "parent_intent_branch": "I-other/_",
+        "deciding_branch": "I-other/P-other/_",
+        "parent_plan_id": "P-other",
+        "parent_execution_id": "E-other",
+    }
+    intent_file = _write_json(tmp_path / "intent.json", payload)
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--amend-intent"])
+
+    assert code == 0
+    lineage = _sub_intent_lineage()
+    saved = json.loads(Path(checkpoint_path).read_text(encoding="utf-8"))["context"]["intent_data"]
+    assert {key: saved[key] for key in lineage} == lineage
+    assert {key: recorded_rows[0][key] for key in lineage} == lineage
+
+
+def test_sub_intent_resume_without_flag_ignores_differing_lineage_fields(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, worktree: Path
+) -> None:
+    checkpoint_path = _checkpoint_file(tmp_path, intent=_sub_intent_checkpoint_intent(), stage="review")
+    payload = {
+        **_user_fields(),
+        "scope": ["src/app.py"],
+        "parent_intent_id": "I-other",
+        "parent_intent_branch": "I-other/_",
+        "deciding_branch": "I-other/P-other/_",
+        "parent_plan_id": "P-other",
+        "parent_execution_id": "E-other",
+    }
+    intent_file = _write_json(tmp_path / "intent.json", payload)
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--dry-run"])
+
+    assert code == 0
+    assert len(captured) == 1
+    lineage = _sub_intent_lineage()
+    assert {key: captured[0]["context"].intent_data[key] for key in lineage} == lineage

@@ -139,6 +139,7 @@ def test_loopback_webhook_delivery_and_metadata_only_logging(caplog: pytest.LogC
         assert received[2].number == 88
         assert received[3].event_type == "push"
         assert fwd.status()["last_event_at"] is not None
+        assert fwd.status()["repo"] == "org/repo"
 
         log_text = caplog.text
         assert secret_sentinel not in log_text

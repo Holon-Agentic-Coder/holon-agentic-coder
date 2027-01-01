@@ -177,6 +177,7 @@ class WebhookForwarder:
         with self._lock:
             return {
                 "mode": self._mode,
+                "repo": self._repo,
                 "last_event_at": self._last_event_at,
                 "fallback_interval": self._config.fallback_interval,
                 "reason": self._reason,

@@ -46,7 +46,7 @@ _INLINE_STATUS_RE = re.compile(
     re.IGNORECASE,
 )
 _NO_DOC_COMMENT_TRIGGER_RE = re.compile(r"\b(?:docstrings?|comments?|self[- ]explaining)\b")
-_NO_DOC_COMMENT_CLAUSES_RE = re.compile(r"\s*(?:[:;,.]|\band\b|\bor\b)\s*")
+_NO_DOC_COMMENT_CLAUSES_RE = re.compile(r"\s*(?:(?<!why):|[;,.]|\band\b|\bor\b|\bexcept\b)\s*")
 _NO_DOC_COMMENT_ALLOWED_RE = re.compile(
     r"^(?:"
     r"(?:code|added\s+code|new\s+code|changed\s+code|modified\s+code|added\s+lines|new\s+lines|files?|python\s+files?)\s+"
@@ -57,9 +57,9 @@ _NO_DOC_COMMENT_ALLOWED_RE = re.compile(
     r"(?:no|zero|without(?:\s+any)?)\s+(?:new\s+|added\s+|explanatory\s+)?(?:docstrings?|comments?)"
     r"(?:\s+(?:in|on|for)\s+(?:any\s+|all\s+)?(?:new|added|changed|modified|touched|python|shell|code|source|test)?\s*"
     r"(?:code|files?|lines?|modules?|languages?))?"
-    r"|(?:except|other\s+than|besides)\s+(?:for\s+)?(?:#\s*why\s*:?\s*)?comments?"
+    r"|(?:for\s+)?(?:#\s*why:?\s*)?comments?"
     r"(?:\s+(?:that|which)\s+(?:record|explain|state|document)\s+a?\s*reasons?\s+(?:the\s+code\s+cannot\s+show)?)?"
-    r"|(?:only\s+)?(?:#\s*why\s*:?\s*)?comments?\s+(?:are\s+)?allowed"
+    r"|(?:only\s+)?(?:#\s*why:?\s*)?comments?\s+(?:are\s+)?allowed"
     r"|enforced\s+before\s+(?:the\s+)?push"
     r"|which\s+the\s+check\s+before\s+(?:the\s+)?push\s+already\s+(?:decides|checks|enforces)"
     r")$"

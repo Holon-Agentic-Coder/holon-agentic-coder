@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sandbox_executor import cli, local_llm, local_llm_container, local_llm_health, local_llm_json
+from sandbox_executor import cli, doctor_setup, local_llm, local_llm_container, local_llm_health, local_llm_json
 from sandbox_executor.agent_defaults import MissingModelError, resolve_model
 from sandbox_executor.agent_runner import get_runner
 from sandbox_executor.cli import doctor
@@ -662,6 +662,13 @@ def _run_doctor_json(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], model: str
 ) -> tuple[int, dict]:
     monkeypatch.setattr(doctor, "run_preflight_probe", _skipped_probe)
+    monkeypatch.setattr(
+        doctor_setup,
+        "collect_setup_report",
+        lambda *_a, **_kw: doctor_setup.SetupReport(
+            items=(doctor_setup.SetupItem("docker", "ready", True, "docker and buildx ready", ""),)
+        ),
+    )
     args = argparse.Namespace(agent="pi-agent", model=model, json=True, timeout=None)
     code = doctor.run_doctor(args, fetch=_fetcher(HEALTH_WARM))
     return code, json.loads(capsys.readouterr().out)

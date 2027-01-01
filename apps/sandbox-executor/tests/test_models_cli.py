@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from sandbox_executor import cli
+from sandbox_executor import cli, doctor_setup
 from sandbox_executor.agent_defaults import (
     RUNNER_CAPABILITIES,
     detect_runner_auth_status,
@@ -321,6 +321,13 @@ def test_doctor_shows_canonical_model_and_alias_in_text_and_json(
         return ok_probe
 
     monkeypatch.setattr("sandbox_executor.cli.doctor.run_preflight_probe", _fake_probe)
+    monkeypatch.setattr(
+        doctor_setup,
+        "collect_setup_report",
+        lambda *_a, **_kw: doctor_setup.SetupReport(
+            items=(doctor_setup.SetupItem("docker", "ready", True, "docker and buildx ready", ""),)
+        ),
+    )
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["doctor", "--agent", "claude", "--model", "fable"])
     assert exc_info.value.code == 0
@@ -407,6 +414,13 @@ def test_doctor_accepts_antigravity_gemini_4_neon(
         return ok_probe
 
     monkeypatch.setattr("sandbox_executor.cli.doctor.run_preflight_probe", _fake_probe)
+    monkeypatch.setattr(
+        doctor_setup,
+        "collect_setup_report",
+        lambda *_a, **_kw: doctor_setup.SetupReport(
+            items=(doctor_setup.SetupItem("docker", "ready", True, "docker and buildx ready", ""),)
+        ),
+    )
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["doctor", "--agent", "antigravity-agent", "--model", "gemini-4-neon"])
     assert exc_info.value.code == 0

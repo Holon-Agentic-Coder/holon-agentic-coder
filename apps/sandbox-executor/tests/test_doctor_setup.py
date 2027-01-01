@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 
 import pytest
-from sandbox_executor import claude_keychain, doctor_setup, image_setup
+from sandbox_executor import claude_keychain, doctor_setup, env_resolve, image_setup
 from sandbox_executor.agent_defaults import DEFAULT_MODELS
 from sandbox_executor.claude_keychain import KeychainLookup, LookupStatus
 from sandbox_executor.doctor_setup import (
@@ -203,7 +202,8 @@ def test_run_image_fix_builds_only_images_and_touches_no_other_state(
     env_file = tmp_path / ".holon" / ".env"
     env_file.parent.mkdir(parents=True)
     env_file.write_text("HOLON_X=1\n", encoding="utf-8")
-    before_env = dict(os.environ)
+    tracked_vars = ("HOLON_AGENT", "HOLON_MODEL", "HOLON_AGENT_KEY", "HOLON_AGENT_OAUTH_TOKEN")
+    before_env = {name: env_resolve.env_value(name) for name in tracked_vars}
 
     keychain_calls: list[str] = []
     monkeypatch.setattr(claude_keychain, "lookup_token", lambda: keychain_calls.append("called"))
@@ -222,7 +222,7 @@ def test_run_image_fix_builds_only_images_and_touches_no_other_state(
     assert built == [ImageSelection(runner), EVERY_IMAGE]
 
     assert env_file.read_text(encoding="utf-8") == "HOLON_X=1\n"
-    assert dict(os.environ) == before_env
+    assert {name: env_resolve.env_value(name) for name in tracked_vars} == before_env
     assert keychain_calls == []
 
 

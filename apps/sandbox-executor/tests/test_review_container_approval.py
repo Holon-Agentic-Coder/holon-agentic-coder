@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor import workspace_mount
+from sandbox_executor import cli, git_flow, workspace_mount
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.entrypoint import review_loop as review_loop_entrypoint
 from sandbox_executor.entrypoint import review_loop_prepare
@@ -204,7 +204,7 @@ def _write_executable(path: Path, body: str) -> None:
 
 
 def _install_capture_docker(bin_dir: Path, capture_file: Path) -> None:
-    script = f"""#!{sys.executable}
+    script = f"""#!{sys.executable} -S
 import json, pathlib, sys
 args = sys.argv[1:]
 if args[:2] == ["image", "inspect"]:
@@ -256,7 +256,7 @@ def _install_fake_gh(bin_dir: Path, head_sha: str, log_file: Path) -> None:
         "conclusion": "success",
         "steps": [{"name": "Run unit tests", "conclusion": "success"}],
     }
-    script = f"""#!{sys.executable}
+    script = f"""#!{sys.executable} -S
 import json, pathlib, sys
 args = sys.argv[1:]
 with pathlib.Path({str(log_file)!r}).open("a", encoding="utf-8") as handle:
@@ -302,12 +302,6 @@ local_tests.run_measurement = lambda *_a, **_k: TestMeasurement(1.0, 1, 0, 0, 0,
     (stub_dir / "sitecustomize.py").write_text(code, encoding="utf-8")
 
 
-def _install_host_uid_sitecustomize(stub_dir: Path) -> None:
-    stub_dir.mkdir(parents=True, exist_ok=True)
-    code = "import os\nfrom sandbox_executor import git_flow\ngit_flow.SANDBOX_CONTAINER_UID = os.getuid()\n"
-    (stub_dir / "sitecustomize.py").write_text(code, encoding="utf-8")
-
-
 def _clean_host_env(bin_dir: Path, git_config: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOLON_") and k != "PYTHONPATH"}
     env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
@@ -330,7 +324,9 @@ def _run_child_review_loop(
     return subprocess.run(cmd, env=child_env, capture_output=True, text=True, check=False)
 
 
-def test_real_launcher_environment_triggers_workspace_mounted_holdback(tmp_path: Path) -> None:
+def test_real_launcher_environment_triggers_workspace_mounted_holdback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     repo, head_sha = _init_repo(tmp_path)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -339,16 +335,19 @@ def test_real_launcher_environment_triggers_workspace_mounted_holdback(tmp_path:
     git_config = tmp_path / "gitconfig"
     _install_capture_docker(bin_dir, capture_file)
     _install_fake_gh(bin_dir, head_sha, gh_log)
-    host_stub_dir = tmp_path / "host_stub_site"
-    _install_host_uid_sitecustomize(host_stub_dir)
 
     host_env = _clean_host_env(bin_dir, git_config)
-    host_env["PYTHONPATH"] = f"{host_stub_dir}:{_SRC_ROOT}"
-    launch = subprocess.run(
+    for key in list(os.environ):
+        if key.startswith("HOLON_"):
+            monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("PATH", host_env["PATH"])
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(git_config))
+    monkeypatch.setattr(git_flow, "SANDBOX_CONTAINER_UID", os.getuid())
+    monkeypatch.setattr(
+        sys,
+        "argv",
         [
-            sys.executable,
-            "-m",
-            "sandbox_executor.cli",
+            "holon",
             "review",
             BRANCH,
             "--agent",
@@ -361,13 +360,12 @@ def test_real_launcher_environment_triggers_workspace_mounted_holdback(tmp_path:
             "--skip-push",
             f"--target-worktree={repo}",
         ],
-        env=host_env,
-        capture_output=True,
-        text=True,
-        check=False,
     )
-    assert launch.returncode == 1
-    assert capture_file.exists(), launch.stderr
+    with pytest.raises(SystemExit) as launch_exc:
+        cli.main()
+    launch_err = capsys.readouterr().err
+    assert launch_exc.value.code == 1
+    assert capture_file.exists(), launch_err
     captured = json.loads(capture_file.read_text(encoding="utf-8"))
     docker_env: dict[str, str] = captured["env"]
     container_args: list[str] = captured["container_args"]

@@ -6,14 +6,15 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor import cli, git_flow
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 
 BRANCH = "feature/host-acc"
 CRITERIA = ("Add feature implementation", "Keep existing behaviour")
-_SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -117,7 +118,7 @@ def _write_executable(path: Path, body: str) -> None:
 
 
 def _install_fake_docker(bin_dir: Path, scenario_path: Path, events_path: Path) -> None:
-    script = f"""#!{sys.executable}
+    script = f"""#!{sys.executable} -S
 import json, pathlib, subprocess, sys
 args = sys.argv[1:]
 if args[:2] == ["image", "inspect"]:
@@ -217,7 +218,7 @@ sys.exit(0)
 
 
 def _install_fake_gh(bin_dir: Path, scenario_path: Path, events_path: Path) -> None:
-    script = f"""#!{sys.executable}
+    script = f"""#!{sys.executable} -S
 import json, pathlib, subprocess, sys
 args = sys.argv[1:]
 cfg = json.loads(pathlib.Path({str(scenario_path)!r}).read_text(encoding="utf-8"))
@@ -294,13 +295,18 @@ _DEFAULT_CLI_OPTIONS: dict[str, Any] = {
 }
 
 
-def _install_host_uid_sitecustomize(stub_dir: Path) -> None:
-    stub_dir.mkdir(parents=True, exist_ok=True)
-    code = "import os\nfrom sandbox_executor import git_flow\ngit_flow.SANDBOX_CONTAINER_UID = os.getuid()\n"
-    (stub_dir / "sitecustomize.py").write_text(code, encoding="utf-8")
+@pytest.fixture
+def gh_write_guard() -> list[str]:
+    # why: the suite guard refuses every gh write verb, and here the gh first on the search path is the fake one
+    return []
 
 
-def _run_cli(tmp_path: Path, **overrides: Any) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
+def _run_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    **overrides: Any,
+) -> tuple[SimpleNamespace, list[dict[str, Any]]]:
     opts = {**_DEFAULT_CLI_OPTIONS, **overrides}
     command = str(opts["command"])
     target = str(opts["target"])
@@ -324,18 +330,18 @@ def _run_cli(tmp_path: Path, **overrides: Any) -> tuple[subprocess.CompletedProc
     scenario_path.write_text(json.dumps(scenario), encoding="utf-8")
     _install_fake_docker(bin_dir, scenario_path, events_path)
     _install_fake_gh(bin_dir, scenario_path, events_path)
-    stub_dir = tmp_path / "host_stub_site"
-    _install_host_uid_sitecustomize(stub_dir)
 
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HOLON_") and k != "PYTHONPATH"}
-    env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
-    env["GIT_CONFIG_GLOBAL"] = str(tmp_path / "gitconfig")
-    env["PYTHONPATH"] = f"{stub_dir}:{_SRC_ROOT}"
-    proc = subprocess.run(
+    for key in list(os.environ):
+        if key.startswith("HOLON_"):
+            monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    monkeypatch.setattr(git_flow, "SANDBOX_CONTAINER_UID", os.getuid())
+    monkeypatch.setattr(
+        sys,
+        "argv",
         [
-            sys.executable,
-            "-m",
-            "sandbox_executor.cli",
+            "holon",
             command,
             target,
             "--agent",
@@ -348,11 +354,15 @@ def _run_cli(tmp_path: Path, **overrides: Any) -> tuple[subprocess.CompletedProc
             "--skip-push",
             f"--target-worktree={repo}",
         ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
     )
+    capfd.readouterr()
+    try:
+        cli.main()
+        returncode = 0
+    except SystemExit as exc:
+        returncode = int(exc.code) if isinstance(exc.code, int) else (1 if exc.code else 0)
+    captured = capfd.readouterr()
+    proc = SimpleNamespace(returncode=returncode, stdout=captured.out, stderr=captured.err)
     events = (
         [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines() if line.strip()]
         if events_path.exists()
@@ -371,8 +381,14 @@ def _approve_indices(events: list[dict[str, Any]]) -> list[int]:
 
 @pytest.mark.parametrize("command", ["review", "review-loop", "pr-review-loop"])
 @pytest.mark.parametrize("target", [BRANCH, "99"])
-def test_host_runs_acceptance_once_then_posts_approval(tmp_path: Path, command: str, target: str) -> None:
-    proc, events = _run_cli(tmp_path, command=command, target=target)
+def test_host_runs_acceptance_once_then_posts_approval(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    command: str,
+    target: str,
+) -> None:
+    proc, events = _run_cli(tmp_path, monkeypatch, capfd, command=command, target=target)
 
     assert proc.returncode == 0, proc.stderr
     assert "[REVIEW APPROVED]" in proc.stdout
@@ -388,8 +404,10 @@ def test_host_runs_acceptance_once_then_posts_approval(tmp_path: Path, command: 
     assert review_ends[0] < acc_starts[0] < acc_ends[0] < approves[0]
 
 
-def test_uncommitted_container_ledger_row_does_not_void_approval(tmp_path: Path) -> None:
-    proc, events = _run_cli(tmp_path, review_mode="approved_with_ledger_row")
+def test_uncommitted_container_ledger_row_does_not_void_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    proc, events = _run_cli(tmp_path, monkeypatch, capfd, review_mode="approved_with_ledger_row")
 
     assert proc.returncode == 0, proc.stderr
     assert "[REVIEW APPROVED]" in proc.stdout
@@ -406,9 +424,13 @@ def test_uncommitted_container_ledger_row_does_not_void_approval(tmp_path: Path)
     ],
 )
 def test_approves_without_acceptance_check_when_no_criteria_apply(
-    tmp_path: Path, intent_mode: str, issue_mode: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    intent_mode: str,
+    issue_mode: str,
 ) -> None:
-    proc, events = _run_cli(tmp_path, intent_mode=intent_mode, issue_mode=issue_mode)
+    proc, events = _run_cli(tmp_path, monkeypatch, capfd, intent_mode=intent_mode, issue_mode=issue_mode)
 
     assert proc.returncode == 0, proc.stderr
     assert "[REVIEW APPROVED]" in proc.stdout
@@ -417,8 +439,13 @@ def test_approves_without_acceptance_check_when_no_criteria_apply(
 
 
 @pytest.mark.parametrize("review_mode", ["unapproved_exit1", "unapproved_exit0"])
-def test_unapproved_container_skips_acceptance_and_exits_one(tmp_path: Path, review_mode: str) -> None:
-    proc, events = _run_cli(tmp_path, review_mode=review_mode)
+def test_unapproved_container_skips_acceptance_and_exits_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    review_mode: str,
+) -> None:
+    proc, events = _run_cli(tmp_path, monkeypatch, capfd, review_mode=review_mode)
 
     assert proc.returncode == 1
     assert "[REVIEW APPROVED]" not in proc.stdout
@@ -444,9 +471,13 @@ def test_unapproved_container_skips_acceptance_and_exits_one(tmp_path: Path, rev
     ],
 )
 def test_host_fails_closed_without_approval_on_every_error_case(
-    tmp_path: Path, kwargs: dict[str, Any], expected_stderr: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    kwargs: dict[str, Any],
+    expected_stderr: str,
 ) -> None:
-    proc, events = _run_cli(tmp_path, **kwargs)
+    proc, events = _run_cli(tmp_path, monkeypatch, capfd, **kwargs)
 
     assert proc.returncode != 0
     assert "[REVIEW APPROVED]" not in proc.stdout
@@ -456,9 +487,13 @@ def test_host_fails_closed_without_approval_on_every_error_case(
         assert not _approve_indices(events)
 
 
-def test_host_conflict_gate_refuses_approval_without_starting_new_review(tmp_path: Path) -> None:
+def test_host_conflict_gate_refuses_approval_without_starting_new_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
     proc, events = _run_cli(
         tmp_path,
+        monkeypatch,
+        capfd,
         mergeable="CONFLICTING",
         merge_state="DIRTY",
         with_origin=False,

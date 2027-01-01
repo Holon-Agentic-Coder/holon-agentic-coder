@@ -135,8 +135,11 @@ def _settle_merge_conflicts(worktree: str, start_returncode: int, start_text: st
     elif start_returncode != 0:
         return f"merge failed: {redact_agent_secrets(start_text)}"
     leftover = unmerged_paths(worktree)
-    if leftover or any(holds_conflict_markers(worktree, path) for path in leftover):
+    if leftover:
         return f"unresolved conflict paths ({', '.join(sorted(leftover))})"
+    marked = sorted(path for path in unmerged if holds_conflict_markers(worktree, path))
+    if marked:
+        return f"conflict markers remain ({', '.join(marked)})"
     return None
 
 

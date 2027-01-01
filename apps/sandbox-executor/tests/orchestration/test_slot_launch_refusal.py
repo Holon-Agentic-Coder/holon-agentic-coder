@@ -216,11 +216,36 @@ def test_a_long_refusal_is_cut_to_its_last_lines_and_the_length_bound() -> None:
 
 
 def test_no_part_of_an_environment_value_survives_a_cut_a_line_join_or_an_overlap() -> None:
-    child_env = {"KEY": "BEGIN\nsecret body", "FIRST": "abcXYZ", "SECOND": "XYZdef", "SHORT": "XYZ"}
+    child_env = {"KEY": "BEGIN\nsecret body", "FIRST": "abcXYZ", "SECOND": "XYZdef", "GH_TOKEN": "XYZ"}
     key_across_the_line_cut = "zero\nBEGIN\nsecret body\nabcXYZdef\none\ntwo\nthree"
     assert refusal_detail(key_across_the_line_cut, child_env) == "<KEY>; <FIRST>; one; two; three"
     at_the_length_cut = refusal_detail("abcXYZ" + "-" * (REFUSAL_DETAIL_MAX_CHARS - 3), child_env)
     assert at_the_length_cut == "ST>" + "-" * (REFUSAL_DETAIL_MAX_CHARS - 3)
+    short_secret_overlap = refusal_detail("token=XYZ_long and XYZdef and XYZ", child_env)
+    assert short_secret_overlap == "token=XYZ_long and <SECOND> and <GH_TOKEN>"
+    short_secret_at_cut = refusal_detail("qwer" + "-" * (REFUSAL_DETAIL_MAX_CHARS - 2), {"GH_TOKEN": "qwer"})
+    assert "qwer" not in short_secret_at_cut
+    assert short_secret_at_cut.endswith("-" * (REFUSAL_DETAIL_MAX_CHARS - 2))
+
+
+def test_short_non_secret_env_values_leave_issue_numbers_and_timestamps_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", "host-path-value")
+    monkeypatch.setenv("HOME", "host-home-value")
+    monkeypatch.setenv("HOLON_LOCAL_LLM", "1")
+    harness = _Harness(tmp_path, env_var_names=("HOLON_LOCAL_LLM",))
+    harness.spawn.child_stderr = b"2026-12-31 12:31:01 flow refused for issue 1971\n"
+    payload = harness.pass_after()
+    expected = "2026-12-31 12:31:01 flow refused for issue 1971"
+    assert harness.launch_details() == [("stopped", expected)]
+    assert payload["queue"] == _queued(f"launch refused; attempt 1 of 3; backing off; {expected}")
+
+
+def test_six_char_non_secret_and_short_secret_env_values_are_redacted() -> None:
+    env = {"PLAIN_FLAG": "12345", "PLAIN_LONGER": "123456", "GH_TOKEN": "a9b8"}
+    text = "flag=12345 longer=123456 tok=a9b8 embedded=xa9b8y"
+    assert refusal_detail(text, env) == "flag=12345 longer=<PLAIN_LONGER> tok=<GH_TOKEN> embedded=xa9b8y"
 
 
 def test_a_refused_card_is_not_relaunched_inside_the_back_off(harness: _Harness) -> None:

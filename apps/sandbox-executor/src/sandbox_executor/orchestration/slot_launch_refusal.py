@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
@@ -19,20 +20,39 @@ from sandbox_executor.orchestration.slot_resume import SlotResumes
 from sandbox_executor.orchestration.slot_stage_runner import CardStages
 from sandbox_executor.orchestration.slot_status import WaitingEntry
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
+from sandbox_executor.redaction import is_secret_env_name
 
 LAUNCH_REFUSALS_DIR = "launch-refusals"
 CAUSE_LAUNCH_REFUSED = "launch_refused"
 REFUSAL_TAIL_LINES = 5
 REFUSAL_DETAIL_MAX_CHARS = 400
+MIN_UNCONDITIONAL_REDACT_LEN = 6
+
+
+def _substring_spans(text: str, value: str, name: str) -> list[tuple[int, int, str]]:
+    spans: list[tuple[int, int, str]] = []
+    start = text.find(value)
+    while start != -1:
+        spans.append((start, start + len(value), name))
+        start = text.find(value, start + 1)
+    return spans
+
+
+def _whole_word_spans(text: str, value: str, name: str) -> list[tuple[int, int, str]]:
+    # why: explicit ASCII word-character lookarounds still match short secrets that begin or end with punctuation
+    pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(value)}(?![A-Za-z0-9_])")
+    return [(match.start(), match.end(), name) for match in pattern.finditer(text)]
 
 
 def _env_value_spans(text: str, child_env: Mapping[str, str]) -> list[tuple[int, int, str]]:
     spans: list[tuple[int, int, str]] = []
     for name, value in child_env.items():
-        start = text.find(value) if value else -1
-        while start != -1:
-            spans.append((start, start + len(value), name))
-            start = text.find(value, start + 1)
+        if not value:
+            continue
+        if len(value) >= MIN_UNCONDITIONAL_REDACT_LEN:
+            spans.extend(_substring_spans(text, value, name))
+        elif is_secret_env_name(name):
+            spans.extend(_whole_word_spans(text, value, name))
     return sorted(spans, key=lambda span: (span[0], -span[1]))
 
 

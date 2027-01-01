@@ -13,6 +13,7 @@ from sandbox_executor.entrypoint.review_loop_resolver import _ResolverTurnAttemp
 from sandbox_executor.entrypoint.targeted_test_mode import ReviewTestRun
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
 from sandbox_executor.review_report import FindingDisposition
+from sandbox_executor.turn_identity import RESOLVER_REVIEW_FINDING, RESOLVER_TEST_FAILURE, turn_identity
 
 MAX_TEST_REPAIR_TURNS = 2
 _clock = time.monotonic
@@ -68,7 +69,8 @@ class TestRepair:
 
     def first_turn(self, prompt: str) -> _ResolverTurnAttempt:
         self.prompt = prompt
-        return self._recorded_turn(prompt)
+        with turn_identity(RESOLVER_REVIEW_FINDING, "review"):
+            return self._recorded_turn(prompt)
 
     def _recorded_turn(self, prompt: str) -> _ResolverTurnAttempt:
         attempt, self.quota_park, step_downs = self.take_turn(prompt)
@@ -85,7 +87,7 @@ class TestRepair:
             print(f"Resolver: repair turn {turn} of {MAX_TEST_REPAIR_TURNS}: {result.error}", file=sys.stderr)
             if not self.timer.has_time_left():
                 return failing._replace(error=f"{failing.error}\nRepair turn {turn} not started: {self.timer.breach()}")
-            with active_stage_timer(self.timer):
+            with active_stage_timer(self.timer), turn_identity(RESOLVER_TEST_FAILURE, "review"):
                 attempt = self._recorded_turn(self._repair_prompt(turn, result.error or ""))
             if attempt.error is not None:
                 return failing._replace(error=f"{failing.error}\nRepair turn {turn} failed: {attempt.error}")

@@ -12,22 +12,23 @@ Both files use schema version `1` and share the `"not_measured"` sentinel policy
 Defined by `TURN_OBSERVABILITY_SCHEMA` in `sandbox_executor.flow_observability` (printable via
 `holon flow-timing --schema`).
 
-| Field                | Type / Allowed Values      | Description                            |
-| -------------------- | -------------------------- | -------------------------------------- |
-| `timestamp_utc`      | `string` (ISO-8601 UTC)    | UTC timestamp when the turn started.   |
-| `stage`              | `string`                   | Flow stage name (e.g. `plan`, `exec`). |
-| `runner`             | `string \| "not_measured"` | Runner identifier or `"not_measured"`. |
-| `model`              | `string \| "not_measured"` | Model identifier or `"not_measured"`.  |
-| `model_wait_seconds` | `float \| "not_measured"`  | Measured model wait duration.          |
-| `tokens_in`          | `int \| "not_measured"`    | Input tokens consumed in the turn.     |
-| `tokens_out`         | `int \| "not_measured"`    | Output tokens generated in the turn.   |
-| `tokens_cached_read` | `int \| "not_measured"`    | Cached input tokens read in the turn.  |
-| `tokens_cache_write` | `int \| "not_measured"`    | Tokens written to the prompt cache.    |
-| `tool_calls`         | `list[object]`             | Normalized tool invocations.           |
-| `edits`              | `list[object]`             | File edit records extracted from turn. |
-| `test_runs`          | `list[object]`             | Test command executions in the turn.   |
-| `idle_seconds`       | `float \| "not_measured"`  | Residual in-turn idle time.            |
-| `wall_seconds`       | `float`                    | Engine wall-clock seconds for turn.    |
+| Field                | Type / Allowed Values      | Description                                                                                                    |
+| -------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `timestamp_utc`      | `string` (ISO-8601 UTC)    | UTC timestamp when the turn started.                                                                           |
+| `stage`              | `string`                   | Flow stage (`plan`, `execute`, `review`, `calibrate`, `"turn"` for unclassified callers, or `"not_measured"`). |
+| `turn_kind`          | `string \| "not_measured"` | Allow-listed kind of agent turn or `"not_measured"` for unclassified callers.                                  |
+| `runner`             | `string \| "not_measured"` | Runner identifier or `"not_measured"`.                                                                         |
+| `model`              | `string \| "not_measured"` | Model identifier or `"not_measured"`.                                                                          |
+| `model_wait_seconds` | `float \| "not_measured"`  | Measured model wait duration.                                                                                  |
+| `tokens_in`          | `int \| "not_measured"`    | Input tokens consumed in the turn.                                                                             |
+| `tokens_out`         | `int \| "not_measured"`    | Output tokens generated in the turn.                                                                           |
+| `tokens_cached_read` | `int \| "not_measured"`    | Cached input tokens read in the turn.                                                                          |
+| `tokens_cache_write` | `int \| "not_measured"`    | Tokens written to the prompt cache.                                                                            |
+| `tool_calls`         | `list[object]`             | Normalized tool invocations.                                                                                   |
+| `edits`              | `list[object]`             | File edit records extracted from turn.                                                                         |
+| `test_runs`          | `list[object]`             | Test command executions in the turn.                                                                           |
+| `idle_seconds`       | `float \| "not_measured"`  | Residual in-turn idle time.                                                                                    |
+| `wall_seconds`       | `float`                    | Engine wall-clock seconds for turn.                                                                            |
 
 A row holds one more key, `tokens_by_model` (`optional_fields` in the schema), when the runner reports the usage of
 several models for the turn, or of exactly one model that is not the `model` of the row. A row whose `model` is
@@ -36,6 +37,21 @@ several models for the turn, or of exactly one model that is not the `model` of 
 itself are then the counts of the whole turn. A row does not hold the key when the one reported model equals its
 `model`, or when that one model has no count at all. Model names are compared as they are written, so a turn started
 with an alias such as `opus` holds the key with the full name that the runner reports.
+
+### Turn Kinds and Stage Values
+
+Every row emitted by a holon flow turn records one of ten allow-listed `turn_kind` values (defined in
+`sandbox_executor.turn_identity.TURN_KINDS`), or `"not_measured"` when an unclassified caller invokes `run_turn`
+directly without setting a turn identity:
+
+- `plan`: `planner`
+- `execute`: `executor`, `executor_self_check_repair`, `executor_self_explaining_repair`, `executor_test_failure_fix`
+- `review`: `reviewer`, `resolver_review_finding`, `resolver_test_failure`, `acceptance_checker`
+- Any target-sync stage (`plan`, `execute`, `review`, `calibrate`, or `"not_measured"` when an older host omits `stage`
+  from the conflict resolver role input): `resolver_merge_conflict`
+
+Unclassified callers default `stage` to `"turn"` and `turn_kind` to `"not_measured"`. Schema version remains `1`;
+`turn_kind` is additive and pre-`turn_kind` rows remain readable.
 
 ### Nested `turns.jsonl` Objects
 
@@ -59,6 +75,7 @@ with an alias such as `opus` holds the key with the full name that the runner re
 {
   "timestamp_utc": "2026-12-20T17:00:00+00:00",
   "stage": "execute",
+  "turn_kind": "executor",
   "runner": "claude",
   "model": "claude-sonnet-4-6",
   "model_wait_seconds": 3.0,

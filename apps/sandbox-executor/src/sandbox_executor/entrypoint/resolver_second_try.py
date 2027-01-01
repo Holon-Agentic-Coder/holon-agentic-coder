@@ -7,7 +7,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 
 from sandbox_executor.budgets import _ACTIVE_STAGE_TIMER, StageTimer, active_stage_timer, load_budgets
 from sandbox_executor.entrypoint.executor.oom_reason import CGROUP_DIR, memory_max_bytes
@@ -58,7 +58,7 @@ class TurnEndSnapshot:
     cgroup_dir: str = CGROUP_DIR
 
 
-def is_cut_off_cause(cause: TurnCutCause | None) -> bool:
+def is_cut_off_cause(cause: TurnCutCause | None) -> TypeGuard[TurnCutCause]:
     return cause is not None and cause.kind in _CUT_OFF_KINDS
 
 

@@ -120,6 +120,8 @@ def test_amendment_row_is_committed_and_pushed_on_both_branches(repos: AmendRepo
         assert rows[0] == _checkpoint_intent()
         assert rows[-1]["status"] == "amended"
         assert rows[-1]["branch"] == _INTENT_PREFIX
+        assert rows[-1]["intent_id"] == _INTENT_PREFIX
+        assert rows[-1]["intent_branch"] == _INTENT_BRANCH
         assert rows[-1]["scope"] == ["src/app.py", "./src/extra.py (new)"]
         assert rows[-1]["ledger_revision"] == 2
         assert rows[-1]["amended_at"].endswith("Z")
@@ -149,6 +151,9 @@ def test_row_of_a_plan_revised_in_place_is_also_pushed_on_that_plan_branch(repos
 
     plan_rows = read_merged_rows_at_ref(str(repos.origin), f"refs/heads/{plan_branch}", "intents.jsonl")
     assert [plan_row["status"] for plan_row in plan_rows] == ["created", "amended"]
+    assert plan_rows[-1]["branch"] == _INTENT_PREFIX
+    assert plan_rows[-1]["intent_id"] == _INTENT_PREFIX
+    assert plan_rows[-1]["intent_branch"] == _INTENT_BRANCH
     assert plan_rows[-1][AMENDMENT_IN_PLACE_KEY] == in_place
     assert [len(rows) for rows in repos.origin_rows().values()] == [2, 2]
     assert checked_git(repos.host, "status", "--porcelain") == ""
@@ -418,8 +423,136 @@ def test_row_branch_falls_back_to_the_bare_intent_prefix() -> None:
         "scope": ["src/app.py"],
         "status": "amended",
         "amended_at": "2026-12-18T00:00:00Z",
+        "intent_id": _INTENT_PREFIX,
+        "intent_branch": _INTENT_BRANCH,
         "branch": _INTENT_PREFIX,
     }
+
+
+def test_row_names_strip_leaf_from_checkpoint_branch_and_keep_branch() -> None:
+    checkpoint_intent = {"scope": ["src/app.py"], "branch": _INTENT_BRANCH}
+
+    row = amendment_row(_INTENT_BRANCH, checkpoint_intent, {"scope": ["src/app.py"]}, "2026-12-18T00:00:00Z")
+
+    assert row["intent_id"] == _INTENT_PREFIX
+    assert not row["intent_id"].endswith("/_")
+    assert row["intent_branch"] == _INTENT_BRANCH
+    assert not row["intent_branch"].endswith("/_/_")
+    assert row["branch"] == _INTENT_BRANCH
+
+
+def test_row_names_follow_branch_over_other_intent_id() -> None:
+    checkpoint_intent = {"scope": ["src/app.py"], "branch": _INTENT_PREFIX, "intent_id": "I-other-checkpoint"}
+    user_fields = {"scope": ["src/app.py"], "intent_id": "I-other-file", "intent_branch": "I-other-file/_"}
+
+    row = amendment_row(_INTENT_BRANCH, checkpoint_intent, user_fields, "2026-12-18T00:00:00Z")
+
+    assert row["intent_id"] == _INTENT_PREFIX
+    assert row["intent_branch"] == _INTENT_BRANCH
+    assert row["branch"] == _INTENT_PREFIX
+
+
+@pytest.mark.parametrize("missing_branch", [None, ""])
+def test_missing_intent_branch_without_checkpoint_branch_raises_no_error(
+    tmp_path: Path, missing_branch: str | None
+) -> None:
+    row = amendment_row(missing_branch, {"scope": ["src/app.py"]}, {"scope": ["src/app.py"]}, "2026-12-18T00:00:00Z")
+
+    assert row["branch"] == ""
+    assert "intent_id" not in row
+    assert "intent_branch" not in row
+    context = FlowContext(target_worktree=str(tmp_path / "absent"), intent_data={})
+    context.intent_branch = missing_branch
+    amend_record.record_amendment_row(context, row)
+    assert not (tmp_path / "absent").exists()
+
+
+def _earlier_version_amendment_row(fields: dict[str, Any]) -> dict[str, Any]:
+    row = amendment_row(_INTENT_BRANCH, _checkpoint_intent(), fields, "2026-12-18T00:00:00Z")
+    row.pop("intent_id", None)
+    row.pop("intent_branch", None)
+    return {**row, "ledger_revision": 2, "created_at": "2026-12-18T00:00:00Z"}
+
+
+def test_retry_matches_earlier_version_row_without_names_and_reuses_it_unchanged(repos: AmendRepos) -> None:
+    context = FlowContext.from_dict(json.loads(repos.checkpoint.read_text(encoding="utf-8"))["context"])
+    earlier_row = _earlier_version_amendment_row(_widened_fields())
+    append_error = amend_record._append_ledger_row(
+        context, _INTENT_BRANCH, "intents.jsonl", earlier_row, "intent: amend"
+    )
+    assert append_error is None
+
+    repos.amend(_widened_fields())
+
+    rows = repos.origin_rows()
+    assert [len(branch_rows) for branch_rows in rows.values()] == [2, 2]
+    assert rows[_INTENT_BRANCH][-1] == earlier_row
+    assert rows[_EXECUTION_BRANCH][-1] == earlier_row
+    assert "intent_id" not in rows[_EXECUTION_BRANCH][-1]
+    assert "intent_branch" not in rows[_EXECUTION_BRANCH][-1]
+
+
+def test_amendment_with_different_goal_after_earlier_version_row_appends_new_row(repos: AmendRepos) -> None:
+    context = FlowContext.from_dict(json.loads(repos.checkpoint.read_text(encoding="utf-8"))["context"])
+    earlier_row = _earlier_version_amendment_row(_widened_fields())
+    append_error = amend_record._append_ledger_row(
+        context, _INTENT_BRANCH, "intents.jsonl", earlier_row, "intent: amend"
+    )
+    assert append_error is None
+
+    different_goal = {**_widened_fields(), "goal": f"A different goal; {SELF_EXPLAINING_MARKER}."}
+    repos.amend(different_goal)
+
+    rows = repos.origin_rows()
+    assert [row.get("ledger_revision") for row in rows[_INTENT_BRANCH]] == [None, 2, 3]
+    assert [row.get("ledger_revision") for row in rows[_EXECUTION_BRANCH]] == [None, 3]
+    assert rows[_INTENT_BRANCH][-1] == rows[_EXECUTION_BRANCH][-1]
+    assert rows[_EXECUTION_BRANCH][-1]["goal"] == different_goal["goal"]
+    assert rows[_EXECUTION_BRANCH][-1]["intent_id"] == _INTENT_PREFIX
+    assert rows[_EXECUTION_BRANCH][-1]["intent_branch"] == _INTENT_BRANCH
+
+
+def test_row_keeps_all_five_sub_intent_lineage_fields_from_checkpoint() -> None:
+    lineage = {
+        "parent_intent_id": "I-1797595029-parent",
+        "parent_intent_branch": "I-1797595029-parent/_",
+        "deciding_branch": "I-1797595029-parent/P-1797595056-CLA-X/E-1797596524-CLA-X/_",
+        "parent_plan_id": "P-1797595056-CLA-X",
+        "parent_execution_id": "E-1797596524-CLA-X",
+        "sub_intent_depth": 1,
+        "repairs_base": "main",
+    }
+    checkpoint_intent = {"scope": ["src/app.py"], "created_at": "2026-12-14T15:53:20Z", **lineage}
+    overwriting_fields = {
+        "scope": ["src/app.py"],
+        "parent_intent_id": "I-other",
+        "parent_intent_branch": "I-other/_",
+        "deciding_branch": "I-other/P-other/_",
+        "parent_plan_id": "P-other",
+        "parent_execution_id": "E-other",
+    }
+
+    row = amendment_row(_INTENT_BRANCH, checkpoint_intent, overwriting_fields, "2026-12-18T00:00:00Z")
+
+    assert {key: row[key] for key in lineage} == lineage
+    assert "created_at" not in row
+
+
+def test_row_omits_unrecorded_lineage_fields_for_plan_split_and_root_intent() -> None:
+    plan_split_lineage = {
+        "parent_intent_id": "I-1797595029-parent",
+        "parent_intent_branch": "I-1797595029-parent/_",
+        "deciding_branch": "I-1797595029-parent/P-1797595056-CLA-X/_",
+        "parent_plan_id": "P-1797595056-CLA-X",
+    }
+    checkpoint_intent = {"scope": ["src/app.py"], **plan_split_lineage}
+    child_row = amendment_row(_INTENT_BRANCH, checkpoint_intent, {"scope": ["src/app.py"]}, "2026-12-18T00:00:00Z")
+    root_row = amendment_row(_INTENT_BRANCH, _checkpoint_intent(), _user_fields(), "2026-12-18T00:00:00Z")
+
+    assert {key: child_row[key] for key in plan_split_lineage} == plan_split_lineage
+    assert "parent_execution_id" not in child_row
+    for key in (*plan_split_lineage, "parent_execution_id"):
+        assert key not in root_row
 
 
 def test_row_keeps_the_lineage_keys_of_the_checkpoint_intent() -> None:

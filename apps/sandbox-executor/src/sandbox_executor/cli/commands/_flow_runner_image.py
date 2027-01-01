@@ -11,13 +11,19 @@ from sandbox_executor.agent_id import normalise_agent_id
 from sandbox_executor.cli.preflight import flow_dispatches_agent
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.preflight import preflight_skipped_by_env
-from sandbox_executor.preflight_image_commit import ENGINE_SOURCE_DIR, ImageCommitCheck, check_image_source_commit
+from sandbox_executor.preflight_image_commit import ENGINE_SOURCE_DIR
+from sandbox_executor.runner_image_check import (
+    InstalledImageCheck,
+    RunnerImageCheck,
+    check_runner_image,
+    installed_stale_message,
+)
 
 logger = logging.getLogger(__name__)
 
 _BUILD_TIMEOUT_SECONDS = 3600
 
-ImageCheck = Callable[[str], ImageCommitCheck | None]
+ImageCheck = Callable[[str], RunnerImageCheck | None]
 
 
 def _image_refresh_skipped(args: argparse.Namespace, context: Any | None) -> bool:
@@ -65,7 +71,7 @@ def refresh_stale_runner_image(
     context: Any | None,
     agent: str,
     *,
-    check: ImageCheck = check_image_source_commit,
+    check: ImageCheck = check_runner_image,
     build: Callable[[], int] = rebuild_runner_images,
 ) -> None:
     if _image_refresh_skipped(args, context):
@@ -76,5 +82,7 @@ def refresh_stale_runner_image(
     found = check(image)
     if found is None or not found.stale:
         return
+    if isinstance(found, InstalledImageCheck):
+        raise CliRefusal(f"Error: {installed_stale_message(found)}")
     logger.info("Runner image %s is stale; rebuilding before the first stage: %s", image, found.describe())
     _rebuild_then_recheck(image, check, build)

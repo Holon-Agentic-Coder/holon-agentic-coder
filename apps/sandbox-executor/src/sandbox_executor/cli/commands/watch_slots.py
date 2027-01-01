@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import cast
 
 from sandbox_executor.cli.commands._flow_registry_launch import seams_reading_flow_registry, watch_slots_registry_dir
+from sandbox_executor.cli.commands.watch_slots_board_reads import BoardReadSchedule
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, card_seams
 from sandbox_executor.cli.commands.watch_slots_queue import load_queue
@@ -303,10 +304,13 @@ def _run_table_mode(args: argparse.Namespace) -> int:
     board_changed = (seams or OrchestratorSeams()).board_changed
     payload = _settled_table_pass(orchestrator, settlement, board_changed)
     listener = None if args.once else PushWakeListener(repo=args.card_repo)
-    while listener is not None:
-        if listener.wait(args.poll_seconds, time.sleep):
-            board_changed()
-        payload = _settled_table_pass(orchestrator, settlement, board_changed)
+    if listener is not None:
+        BoardReadSchedule(args.poll_seconds).run_loop(
+            listener,
+            time.sleep,
+            board_changed,
+            lambda: _settled_table_pass(orchestrator, settlement, board_changed),
+        )
     _report_payload(payload, args.json)
     return 0
 

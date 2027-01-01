@@ -124,10 +124,6 @@ def _next_carry_over_branch(
         timestamp += 1
 
 
-def _delete_local_branch(repo_dir: str, branch: str) -> None:
-    run_git(["branch", "-D", branch], cwd=repo_dir, check=False)
-
-
 def _settle_merge_conflicts(worktree: str, start_returncode: int, start_text: str) -> str | None:
     unmerged = unmerged_paths(worktree)
     if unmerged:
@@ -222,7 +218,7 @@ def _create_and_publish_carry_over(
     except (RuntimeError, TimeoutError, OSError) as exc:
         carried_sha, merge_error = None, redact_agent_secrets(str(exc))
     if merge_error is not None or not carried_sha:
-        _delete_local_branch(repo_dir, new_branch)
+        run_git(["branch", "-D", new_branch], cwd=repo_dir, check=False)
         context.log(f"Stage 3: did not carry over commits from kept execution branch '{old_branch}': {merge_error}.")
         _clear_carry_over_note(context)
         return
@@ -232,7 +228,7 @@ def _create_and_publish_carry_over(
         lambda: _carry_over_row(context, exec_id, old_branch, carried_sha),
     )
     if publish_error is not None:
-        _delete_local_branch(repo_dir, new_branch)
+        run_git(["branch", "-D", new_branch], cwd=repo_dir, check=False)
         context.log(f"Stage 3: could not publish carried execution branch for '{old_branch}': {publish_error}.")
         return
     _clear_carry_over_note(context)

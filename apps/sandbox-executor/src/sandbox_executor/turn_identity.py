@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
@@ -49,7 +49,7 @@ _CURRENT_TURN_IDENTITY: ContextVar[TurnIdentity | None] = ContextVar("sandbox_ex
 
 
 @contextlib.contextmanager
-def turn_identity(kind: str | None = None, stage: str | None = None) -> Iterator[TurnIdentity]:
+def turn_identity(kind: str | None = None, stage: str | None = None) -> Generator[TurnIdentity]:
     previous = _CURRENT_TURN_IDENTITY.get()
     merged = TurnIdentity(
         kind=previous.kind if kind is None and previous is not None else kind,

@@ -49,6 +49,17 @@ _FALLBACK_TEMPLATE = (
 )
 
 
+def _load_input_mapping(path: str) -> tuple[dict[str, Any], tuple[str, ...]]:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read the conflict resolver input '{path}': {exc}") from exc
+    paths = data.get("paths") if isinstance(data, dict) else None
+    if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths):
+        raise ValueError("the conflict resolver input names no conflict paths")
+    return data, tuple(paths)
+
+
 @dataclass(frozen=True)
 class ResolverInput:
     paths: tuple[str, ...]
@@ -64,17 +75,11 @@ class ResolverInput:
 
     @classmethod
     def from_file(cls, path: str) -> ResolverInput:
-        try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise ValueError(f"cannot read the conflict resolver input '{path}': {exc}") from exc
-        paths = data.get("paths") if isinstance(data, dict) else None
-        if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths):
-            raise ValueError("the conflict resolver input names no conflict paths")
+        data, paths = _load_input_mapping(path)
         intent = data.get("intent")
         raw_stage = data.get("stage")
         return cls(
-            paths=tuple(paths),
+            paths=paths,
             merge_base=str(data.get("merge_base") or ""),
             ours_sha=str(data.get("ours_sha") or "HEAD"),
             theirs_sha=str(data.get("theirs_sha") or "MERGE_HEAD"),

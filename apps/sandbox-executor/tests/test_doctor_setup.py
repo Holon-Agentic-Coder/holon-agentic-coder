@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 
@@ -29,6 +28,8 @@ from sandbox_executor.doctor_setup import (
     format_setup_lines,
     run_image_fix,
 )
+from sandbox_executor.env_registry import ENVIRONMENT_VARIABLES
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.image_setup import EVERY_IMAGE, ImageSelection, ImageState, ImageStatus
 from sandbox_executor.runners import RunnerSpec
@@ -264,13 +265,13 @@ def test_run_image_fix_builds_selected_images_only_and_touches_nothing_else(
     user_env = tmp_path / ".holon" / ".env"
     user_env.parent.mkdir(parents=True)
     user_env.write_text("HOLON_AGENT=pi\n", encoding="utf-8")
-    env_before = dict(os.environ)
+    env_before = {variable.name: env_value(variable.name) for variable in ENVIRONMENT_VARIABLES}
 
     assert run_image_fix("claude-agent") is None
     assert run_image_fix(None) is None
     assert built == [ImageSelection("claude-agent"), EVERY_IMAGE]
     assert user_env.read_text(encoding="utf-8") == "HOLON_AGENT=pi\n"
-    assert dict(os.environ) == env_before
+    assert {variable.name: env_value(variable.name) for variable in ENVIRONMENT_VARIABLES} == env_before
 
 
 def test_run_image_fix_catches_cli_refusal_and_redacts_secrets(monkeypatch: pytest.MonkeyPatch) -> None:

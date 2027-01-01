@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor import cli
+from sandbox_executor import agent_defaults, cli
 from sandbox_executor.agent_defaults import Resolution
 from sandbox_executor.cli.commands import _installed_image_setup as image_setup_helper
 from sandbox_executor.cli.commands import _role, intent, review
@@ -439,6 +439,8 @@ def test_intent_refuses_before_worktree_and_dispatch(
 ) -> None:
     if env_agent is not None:
         monkeypatch.setenv("HOLON_AGENT", env_agent)
+    else:
+        monkeypatch.setattr(agent_defaults, "detect_harness_agent", lambda _env=None: None)
     monkeypatch.setattr(image_setup_helper, "PACKAGE_DIR", _installed_dir(tmp_path))
     monkeypatch.setattr(image_setup_helper, "check_runner_image", lambda _image: _STALE_ORCHESTRATOR)
     monkeypatch.setattr(image_setup_helper, "is_interactive", lambda: False)

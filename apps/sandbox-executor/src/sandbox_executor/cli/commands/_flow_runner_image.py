@@ -91,13 +91,16 @@ def _handle_installed_flow_images(
     deps = InstalledImageDeps(check=check)
     selection = ImageSelection(runner)
     if isinstance(found, InstalledImageCheck):
-        if found.stale:
-            handle_installed_image_issue(found, selection, (image,), deps=deps)
+        if not is_installed_package():
+            if found.stale:
+                handle_installed_image_issue(found, selection, (image,), deps=deps)
             return
-        if is_installed_package():
-            issue = _inspect_orchestrator_issue(check)
-            if issue is not None:
-                handle_installed_image_issue([issue], selection, (ORCHESTRATOR_IMAGE,), deps=deps)
+        runner_issue = found if found.stale else None
+        orchestrator_issue = _inspect_orchestrator_issue(check)
+        issues = [issue for issue in (runner_issue, orchestrator_issue) if issue is not None]
+        if issues:
+            recheck_images = (image, ORCHESTRATOR_IMAGE) if found.stale else (ORCHESTRATOR_IMAGE,)
+            handle_installed_image_issue(issues, selection, recheck_images, deps=deps)
         return
     if not is_installed_package():
         return

@@ -18,6 +18,7 @@ from sandbox_executor.entrypoint import review_loop_prompt as _prompt
 from sandbox_executor.entrypoint import review_loop_resolver as _resolver
 from sandbox_executor.entrypoint import review_loop_verify as _verify
 from sandbox_executor.entrypoint.rejected_attempt import previous_failure_section
+from sandbox_executor.entrypoint.resolver_second_try import ResolverSecondTry
 from sandbox_executor.entrypoint.review_loop_args import build_parser, require_agent_and_model
 from sandbox_executor.entrypoint.review_loop_commit import (
     CommitCallbacks,
@@ -52,7 +53,6 @@ from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.module_budget_guard import with_module_budget_flag
 from sandbox_executor.plan_artifact_format import format_own_plan_artifacts
 from sandbox_executor.plan_paths import is_row_of_plan, plan_branch_of
-from sandbox_executor.quota_park import QuotaStop
 from sandbox_executor.ref_names import INTENT_SUFFIX
 from sandbox_executor.worktree_head import head_guard
 
@@ -129,31 +129,36 @@ def _execute_resolver_turn(
 ) -> _ResolverTurnAttempt:
     dispositions_path = os.path.join(repo_dir, ".holon", "review", f"iter-{iteration}", "dispositions.json")
     agent_name, model_name = agent_model
-    label = f"resolver turn (iteration {iteration})"
-    error: str | None = None
-    output_tail = ""
-    quota_stop: QuotaStop | None = None
+    caught: Exception | None = None
+    guard: Any = None
     raw_dispositions: list[dict[str, Any]] = []
     try:
         with head_guard(
             repo_dir,
             head_branch,
-            label,
+            f"resolver turn (iteration {iteration})",
             lambda message: print(message, file=sys.stderr),
             run=lambda args, cwd=None, check=False, **_: run_cmd(["git", *args], cwd=cwd, check=check),
         ) as guard:
             raw_dispositions = _run_resolver_agent(repo_dir, agent_name, model_name, prompt, dispositions_path)
     except Exception as exc:
-        error = f"Resolver turn failed: {_bounded_error_context(str(exc))}"
-        output_tail = getattr(exc, "output_tail", "")
-        quota_stop = getattr(exc, "quota_stop", None)
+        caught = exc
     finally:
         if os.path.exists(dispositions_path):
             with contextlib.suppress(OSError):
                 os.remove(dispositions_path)
-    if error is None and guard.refused and guard.outcome:  # why: a commit off the branch would never be pushed
+    error = f"Resolver turn failed: {_bounded_error_context(str(caught))}" if caught is not None else None
+    head_refused = bool(guard is not None and guard.refused)
+    if error is None and head_refused and guard.outcome:  # why: a commit off the branch would never be pushed
         error = f"Resolver turn moved HEAD off '{head_branch}': {guard.outcome.message}"
-    return _ResolverTurnAttempt(raw_dispositions, error, output_tail, quota_stop)
+    return _ResolverTurnAttempt(
+        raw_dispositions,
+        error,
+        getattr(caught, "output_tail", ""),
+        getattr(caught, "quota_stop", None),
+        getattr(caught, "turn_cause", None),
+        head_refused,
+    )
 
 
 def _run_resolver_mode(
@@ -187,7 +192,8 @@ def _run_resolver_mode(
         no_fallback=_resolver_no_fallback(findings_source),
     )
     take_turn = functools.partial(_run_resolver_with_step_down, repo_dir, head_branch, args.iteration, target=target)
-    repair = TestRepair(repo_dir, args.iteration, take_turn, _RESOLVER_TESTS)
+    second_try = ResolverSecondTry(repo_dir, head_branch, args.iteration, pre_resolver_head, take_turn)
+    repair = TestRepair(repo_dir, args.iteration, second_try.take_turn, _RESOLVER_TESTS)
     if error is None and findings and not args.dry_run:
         prompt = _build_resolver_prompt(
             repo_dir,
@@ -232,6 +238,7 @@ def _run_resolver_mode(
         quota_park=repair.quota_park,
         model_step_downs=tuple(repair.step_downs),
         test_fields=_RESOLVER_TESTS.outcome_fields(),
+        cut_turns=tuple(second_try.cut_turns),
     )
     outcome = _build_resolver_outcome(args, head_branch, repo_dir, findings, result)
     _write_json_result_file(args.result_file, outcome)

@@ -15,8 +15,15 @@ from typing import Any
 from sandbox_executor.agent_runner import get_runner
 from sandbox_executor.budgets import _ACTIVE_STAGE_TIMER, load_budgets
 from sandbox_executor.entrypoint.contradicting_test_proof import record_contradicting_tests
+from sandbox_executor.entrypoint.executor.oom_reason import CGROUP_DIR, oom_kill_count
 from sandbox_executor.entrypoint.rejected_attempt import load_rejected_attempt, read_saved_patch
 from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
+from sandbox_executor.entrypoint.resolver_second_try import (
+    _ACTIVE_PROCESS_TRACKER,
+    TurnCutCause,
+    TurnEndSnapshot,
+    classify_turn_cut_cause,
+)
 from sandbox_executor.entrypoint.resolver_turn_failure import (
     exit_description,
     run_turn_retrying_network_failures,
@@ -49,6 +56,7 @@ from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, TEST_RUNS_K
 from sandbox_executor.turns import TurnResult, run_turn
 
 _clock = time.monotonic
+_cgroup_dir = CGROUP_DIR
 
 
 def _resolver_no_fallback(findings_source: str | None) -> bool:
@@ -64,11 +72,13 @@ class ResolverTurnError(RuntimeError):
         *,
         quota_stop: QuotaStop | None = None,
         quota_cause: str | None = None,
+        turn_cause: TurnCutCause | None = None,
     ) -> None:
         super().__init__(message)
         self.output_tail = output_tail
         self.quota_stop = quota_stop
         self.quota_cause = quota_cause
+        self.turn_cause = turn_cause
 
 
 def _turn_result_of(outcome: Any, code: int) -> TurnResult:
@@ -96,6 +106,11 @@ def run_budgeted_turn(repo_dir: str, agent_name: str, model_name: str, prompt: s
     runner = get_runner(agent_name)
     # why: the HOLON_TURN_*_SECONDS budgets of the executor and planner apply to the resolver too
     turn_budgets = load_budgets(os.environ).turn
+    tracker = _ACTIVE_PROCESS_TRACKER.get()
+    tracker_kwargs = (
+        {"popen_factory": tracker.popen_factory, "child_lister": tracker.child_lister} if tracker is not None else {}
+    )
+    oom_before = oom_kill_count(_cgroup_dir)
     with delivered_prompt(runner, model_name, prompt) as delivery:
         if delivery is None:
             raise AttributeError(
@@ -108,27 +123,53 @@ def run_budgeted_turn(repo_dir: str, agent_name: str, model_name: str, prompt: s
             turn_budgets=turn_budgets,
             watch_tree=repo_dir,
             stage_timer=_ACTIVE_STAGE_TIMER.get(),
+            **tracker_kwargs,
             **delivery.run_turn_kwargs,
         )
         started = _clock()
         outcome = run_turn_retrying_network_failures(run_delivered_turn)
         elapsed_seconds = max(0.0, _clock() - started)
+    oom_after = oom_kill_count(_cgroup_dir)
     # why: a failed turn decides nothing, so its exit code is checked before any dispositions file it left behind
     code = getattr(outcome, "returncode", getattr(outcome, "exit_code", 0))
     output = f"{getattr(outcome, 'stdout', '') or ''}\n{getattr(outcome, 'stderr', '') or ''}"
+    tail = bounded_output_tail(without_benign_warnings(output))
     breach = getattr(outcome, "breach", None)
     if breach is not None:  # why: a timed-out turn decides nothing, even when the runner exits 0 on SIGTERM
+        cause = classify_turn_cut_cause(
+            TurnEndSnapshot(
+                elapsed_seconds,
+                tail,
+                code,
+                breach=breach,
+                oom_before=oom_before,
+                oom_after=oom_after,
+                cgroup_dir=_cgroup_dir,
+            )
+        )
         raise ResolverTurnError(
-            f"{role} agent timed out: {breach} after {elapsed_seconds:.0f}s",
-            bounded_output_tail(without_benign_warnings(output)),
+            f"{role} agent timed out: {breach} after {elapsed_seconds:.0f}s", tail, turn_cause=cause
         )
     if code != 0:
         label, quota_stop, quota_cause = _classify_resolver_turn_failure(code, outcome)
+        cause = classify_turn_cut_cause(
+            TurnEndSnapshot(
+                elapsed_seconds,
+                tail,
+                code,
+                quota_stop=quota_stop,
+                oom_before=oom_before,
+                oom_after=oom_after,
+                cgroup_dir=_cgroup_dir,
+            )
+        )
+        detail = f"{label}: {cause.description}" if cause.kind == "oom" else label
         raise ResolverTurnError(
-            f"{role} agent {label} after {elapsed_seconds:.0f}s",
-            bounded_output_tail(without_benign_warnings(output)),
+            f"{role} agent {detail} after {elapsed_seconds:.0f}s",
+            tail,
             quota_stop=quota_stop,
             quota_cause=quota_cause,
+            turn_cause=cause,
         )
 
 
@@ -148,7 +189,10 @@ def _run_resolver_agent(
             return parsed["dispositions"]
         if isinstance(parsed, list):
             return parsed
-    raise ResolverTurnError("Resolver agent produced no usable output")
+    raise ResolverTurnError(
+        "Resolver agent produced no usable output",
+        turn_cause=TurnCutCause("no_output", 0.0, "", "produced no usable output"),
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -157,6 +201,8 @@ class _ResolverTurnAttempt:
     error: str | None
     output_tail: str
     quota_stop: QuotaStop | None = None
+    turn_cause: TurnCutCause | None = None
+    head_refused: bool = False
 
 
 @dataclasses.dataclass
@@ -184,6 +230,7 @@ class _ResolverRunOutcome:
     quota_park: dict[str, Any] | None = None
     model_step_downs: tuple[dict[str, Any], ...] = ()
     test_fields: dict[str, Any] = dataclasses.field(default_factory=dict)
+    cut_turns: tuple[dict[str, Any], ...] = ()
 
 
 def _run_resolver_with_step_down(
@@ -261,4 +308,6 @@ def _build_resolver_outcome(
         payload[QUOTA_PARK_KEY] = result.quota_park
     if result.model_step_downs:
         payload[STEP_DOWNS_KEY] = list(result.model_step_downs)
+    if result.cut_turns:
+        payload["cut_turns"] = list(result.cut_turns)
     return payload

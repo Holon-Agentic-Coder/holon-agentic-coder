@@ -14,6 +14,7 @@ import pytest
 from sandbox_executor.agent_defaults import DEFAULT_MODELS
 from sandbox_executor.image_build_commit import IMAGE_BUILD_COMMIT_STAMP, UNKNOWN_SOURCE_COMMIT
 from sandbox_executor.image_build_context import assemble_image_build_context
+from sandbox_executor.runners import RUNNER_SPECS
 
 from tests.cli.test_setup_cli import RUNNER, RUNNER_TARGETS, StandInDocker, install_stand_in_docker
 from tests.process_helpers import checked_git
@@ -302,10 +303,18 @@ def _run_installed_setup(
     home, system_temp = work_dir / "home", work_dir / "system-temp"
     for directory in (home, system_temp):
         directory.mkdir(exist_ok=True)
+    cred_key = "HOLON_AGENT_KEY" if RUNNER_SPECS[runner].accepts_generic_agent_key else "HOLON_AGENT_OAUTH_TOKEN"
     return subprocess.run(
         [sys.executable, "-I", "-S", "-B", "-c", SETUP_PROGRAM, str(site_dir), runner],
         cwd=work_dir,
-        env={"PATH": str(docker.bin_dir), "HOME": str(home), "TMPDIR": str(system_temp)},
+        env={
+            "PATH": str(docker.bin_dir),
+            "HOME": str(home),
+            "TMPDIR": str(system_temp),
+            "GITHUB_TOKEN": "ghp_test_token",
+            "HOLON_MODEL": DEFAULT_MODELS[runner],
+            cred_key: "test-dummy-credential",
+        },
         check=False,
         timeout=BUILD_TIMEOUT_SECONDS,
         capture_output=True,

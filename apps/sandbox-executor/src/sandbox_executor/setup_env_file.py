@@ -11,14 +11,13 @@ from sandbox_executor.exit_errors import CliRefusal
 
 _UTF8_BOM = "\ufeff"
 _KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_FORBIDDEN_CHARS = ("\n", "\r", "\x00")
 
 
 def _format_entry(key: str, value: str, target: Path) -> str:
     reason = config_env.accept_key(key)
     if reason is not None:
         raise CliRefusal(f"Error: cannot write {key} to {target}: {reason}.")
-    if any(ch in value for ch in _FORBIDDEN_CHARS):
+    if "\x00" in value or len(f"{value}x".splitlines()) > 1:
         raise CliRefusal(f"Error: value for {key} contains an unsupported line break or null character.")
     if "'" in value and '"' in value:
         raise CliRefusal(f"Error: value for {key} cannot contain both single and double quotes.")
@@ -66,7 +65,7 @@ def _read_existing(target: Path) -> str:
 
 def _write_atomic(target: Path, content: str) -> None:
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         os.chmod(target.parent, 0o700)
         fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".env.", suffix=".tmp")
     except OSError as exc:

@@ -217,7 +217,6 @@ def _prompt_runner_credential(agent: str, working_env: dict[str, str], io: Setup
 
 
 def _prompt_missing_items(
-    explicit_agent: str | None,
     runner: Resolution | None,
     working_env: dict[str, str],
     io: SetupIO,
@@ -261,7 +260,7 @@ def run_guided_setup(
             "Error: holon setup cannot prompt without an interactive terminal. Missing configuration:\n"
             + "\n".join(missing)
         )
-    pending = _prompt_missing_items(explicit_agent, runner, working_env, setup_io, check_process_env=check_process_env)
+    pending = _prompt_missing_items(runner, working_env, setup_io, check_process_env=check_process_env)
     if not pending:
         return None
     written = update_user_env_file(pending, path=setup_io.env_path)

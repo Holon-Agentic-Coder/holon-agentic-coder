@@ -9,9 +9,10 @@ import os
 import sys
 
 import pytest
-from sandbox_executor import cli, local_llm
+from sandbox_executor import cli, doctor_setup, local_llm
 from sandbox_executor.cli import doctor as cli_doctor
 
+from tests.leak_assertions import assert_no_fragment, make_probe
 from tests.test_local_llm import HEALTH_COLD, HEALTH_OFF, HEALTH_SMALL_PROMPT, HEALTH_WARM, _config, _fetcher
 
 _SHARED_SERVER_CONFIG = {
@@ -158,7 +159,7 @@ class TestDoctor:
         )
         assert code == 0
         payload = json.loads(output)
-        assert set(payload) == {"agent", "model", "credentials", "preflight", "environment", "configuration"}
+        assert set(payload) == {"agent", "model", "credentials", "preflight", "environment", "configuration", "setup"}
         assert set(payload["environment"]) == {"ok", "lines", "warnings"}
         lines = payload["environment"]["lines"]
         assert sum(line.startswith("gateway=http://127.0.0.1:8000/") for line in lines) == 1
@@ -204,14 +205,18 @@ class TestDoctor:
             output_excerpt="",
             hint="",
         )
+        passing_setup = getattr(self, "_setup_report", None) or doctor_setup.SetupReport(
+            items=(doctor_setup.SetupItem("docker", "ok", True, "ready", ""),)
+        )
         args = argparse.Namespace(
-            agent="antigravity-agent", model="gemini-3.8-flash-medium", json=as_json, timeout=None
+            agent="antigravity-agent", model="gemini-3.8-flash-medium", json=as_json, timeout=None, fix=False
         )
         stream = _strict_utf8_stream(io.BytesIO())
         with self._monkeypatch.context() as mp:
             _set_clean_env(mp, env)
             mp.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: host_config)
             mp.setattr(cli_doctor, "run_preflight_probe", lambda *_args, **_kwargs: probe)
+            mp.setattr(doctor_setup, "collect_setup_report", lambda *_args, **_kwargs: passing_setup)
             # why: a strict UTF-8 byte stream fails like a terminal on text that a StringIO would accept
             mp.setattr(sys, "stdout", stream)
             code = cli.run_doctor(args, fetch=fetch)
@@ -347,6 +352,92 @@ class TestDoctor:
         payload = json.loads(output)
         assert "error" in payload
         assert "local_opt_in" not in payload
+        assert "setup" in payload
+        assert payload["setup"]["ok"] is False
+
+    def test_unified_doctor_exits_nonzero_when_setup_item_fails(self):
+        failing_setup = doctor_setup.SetupReport(
+            items=(
+                doctor_setup.SetupItem("docker", "ok", True, "ready", ""),
+                doctor_setup.SetupItem("github_auth", "missing", False, "no token found", doctor_setup.GITHUB_AUTH_FIX),
+            )
+        )
+        self._setup_report = failing_setup
+        code, output = self.run_unified_doctor({}, _fetcher(HEALTH_OFF))
+        assert code == 1
+        assert "Setup:" in output
+        assert doctor_setup.GITHUB_AUTH_FIX in output
+
+        code_json, output_json = self.run_unified_doctor({}, _fetcher(HEALTH_OFF), as_json=True)
+        assert code_json == 1
+        payload = json.loads(output_json)
+        assert payload["setup"] == failing_setup.to_dict()
+
+    @pytest.mark.parametrize(("after_fix_ok", "expected_code"), [(True, 0), (False, 1)])
+    def test_doctor_fix_builds_images_and_rechecks(self, after_fix_ok: bool, expected_code: int):
+        from sandbox_executor.preflight import PreflightResult, PreflightStatus
+
+        probe = PreflightResult(
+            status=PreflightStatus.OK,
+            agent="antigravity-agent",
+            model="gemini-3.8-flash-medium",
+            image="holon/agent-antigravity",
+            exit_code=0,
+            output_excerpt="",
+            hint="",
+        )
+        events: list[str] = []
+        report = doctor_setup.SetupReport(
+            items=(
+                doctor_setup.SetupItem("docker", "ok", True, "ready", ""),
+                doctor_setup.SetupItem(
+                    "github_auth",
+                    "ok" if after_fix_ok else "missing",
+                    after_fix_ok,
+                    "source=GITHUB_TOKEN" if after_fix_ok else "no token found",
+                    "" if after_fix_ok else doctor_setup.GITHUB_AUTH_FIX,
+                ),
+            )
+        )
+
+        def _fake_fix(runner: str | None) -> str | None:
+            events.append(f"fix:{runner}")
+            return None
+
+        def _fake_collect(*_args, **_kwargs) -> doctor_setup.SetupReport:
+            events.append("collect")
+            return report
+
+        args = cli.build_parser().parse_args(
+            ["doctor", "--agent", "antigravity-agent", "--model", "gemini-3.8-flash-medium", "--fix", "--json"]
+        )
+        assert args.fix is True
+        stdout = _strict_utf8_stream(io.BytesIO())
+        with self._monkeypatch.context() as mp:
+            _set_clean_env(mp, {})
+            mp.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: None)
+            mp.setattr(cli_doctor, "run_preflight_probe", lambda *_args, **_kwargs: probe)
+            mp.setattr(doctor_setup, "run_image_fix", _fake_fix)
+            mp.setattr(doctor_setup, "collect_setup_report", _fake_collect)
+            mp.setattr(sys, "stdout", stdout)
+            code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
+        assert code == expected_code
+        assert events == ["fix:antigravity-agent", "collect"]
+        payload = json.loads(stdout.buffer.getvalue().decode("utf-8"))
+        assert payload["setup"]["ok"] is after_fix_ok
+
+    def test_doctor_cli_never_leaks_secrets_in_setup_output(self):
+        secret = make_probe("ghp_")
+        self._setup_report = doctor_setup.SetupReport(
+            items=(doctor_setup.SetupItem("docker", "failing", False, "daemon down", doctor_setup.DOCKER_FIX),)
+        )
+        code, output = self.run_unified_doctor(
+            {"GITHUB_TOKEN": secret, "HOLON_AGENT_KEY": secret},
+            _fetcher(HEALTH_OFF),
+            as_json=True,
+        )
+        assert code == 1
+        assert_no_fragment(output, secret)
 
 
 def test_the_doctor_command_dispatches_straight_to_the_doctor_report() -> None:

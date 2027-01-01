@@ -520,8 +520,11 @@ def _run_main(monkeypatch, argv: list[str]) -> int:
 
 @pytest.mark.parametrize(("status", "code"), [(PreflightStatus.OK, 0), (PreflightStatus.EXPIRED_KEY, 1)])
 def test_doctor_exit_codes_and_json(probe_env, monkeypatch, capsys, status, code):
+    from sandbox_executor import doctor_setup
+
     probe = _CallRecorder(return_value=_result(status))
     monkeypatch.setattr("sandbox_executor.cli.doctor.run_preflight_probe", probe)
+    monkeypatch.setattr(doctor_setup, "collect_setup_report", lambda *_a, **_kw: doctor_setup.SetupReport(items=()))
     argv = ["--agent", "antigravity-agent", "--model", "gemini-3.8-flash-medium", "--json", "--timeout", "3"]
     assert _run_main(monkeypatch, ["holon", "doctor", *argv]) == code
     payload = json.loads(capsys.readouterr().out)
@@ -542,10 +545,13 @@ def test_doctor_exits_with_error_without_agent(probe_env, monkeypatch, capsys):
 
 
 def test_doctor_reports_harness_detection(probe_env, monkeypatch, capsys):
+    from sandbox_executor import doctor_setup
+
     monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.setenv("HOLON_MODEL", "claude-opus-5-5")
     probe = _CallRecorder(return_value=_result(PreflightStatus.OK))
     monkeypatch.setattr("sandbox_executor.cli.doctor.run_preflight_probe", probe)
+    monkeypatch.setattr(doctor_setup, "collect_setup_report", lambda *_a, **_kw: doctor_setup.SetupReport(items=()))
     assert _run_main(monkeypatch, ["holon", "doctor"]) == 0
     out = capsys.readouterr().out
     assert "claude-agent (source: harness, harness detection, marker CLAUDECODE)" in out
@@ -634,10 +640,13 @@ def test_cli_prints_harness_and_skipped_preflight_info_on_stderr(probe_env, monk
 
 @pytest.mark.parametrize("as_json", [False, True])
 def test_doctor_reports_each_decision_once(probe_env, monkeypatch, capsys, cli_logging, as_json):
+    from sandbox_executor import doctor_setup
+
     monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.setenv("HOLON_MODEL", "claude-opus-5-5")
     argv = ["holon", "doctor", "--json"] if as_json else ["holon", "doctor"]
     monkeypatch.setattr("sandbox_executor.cli.doctor.run_preflight_probe", lambda *_, **__: _result(PreflightStatus.OK))
+    monkeypatch.setattr(doctor_setup, "collect_setup_report", lambda *_a, **_kw: doctor_setup.SetupReport(items=()))
     assert _run_main(monkeypatch, argv) == 0
     captured = capsys.readouterr()
     combined = captured.out + captured.err

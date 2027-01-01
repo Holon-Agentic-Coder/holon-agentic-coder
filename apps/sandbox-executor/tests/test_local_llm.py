@@ -661,7 +661,10 @@ def _skipped_probe(agent: str, model: str, **_kwargs: object) -> PreflightResult
 def _run_doctor_json(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], model: str
 ) -> tuple[int, dict]:
+    from sandbox_executor import doctor_setup
+
     monkeypatch.setattr(doctor, "run_preflight_probe", _skipped_probe)
+    monkeypatch.setattr(doctor_setup, "collect_setup_report", lambda *_a, **_kw: doctor_setup.SetupReport(items=()))
     args = argparse.Namespace(agent="pi-agent", model=model, json=True, timeout=None)
     code = doctor.run_doctor(args, fetch=_fetcher(HEALTH_WARM))
     return code, json.loads(capsys.readouterr().out)

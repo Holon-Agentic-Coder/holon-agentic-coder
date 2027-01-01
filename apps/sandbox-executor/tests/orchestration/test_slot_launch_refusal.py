@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import IO
 
 import pytest
+from sandbox_executor.orchestration import slot_card_launcher
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, FlowTarget
 from sandbox_executor.orchestration.slot_card_parking import (
@@ -154,7 +155,9 @@ def test_a_refused_launch_echoes_the_captured_stderr_to_the_orchestrator_stderr(
 ) -> None:
     harness.spawn.child_stderr = b"first line\n  second line, no newline at the end"
     harness.pass_after()
-    assert capsys.readouterr().err == "first line\n  second line, no newline at the end\n"
+    err = capsys.readouterr().err
+    assert err.endswith("first line\n  second line, no newline at the end\n")
+    assert f"slot={_SLOT} card={_CARD}" in err.splitlines()[0]
 
 
 def test_a_declared_environment_value_reaches_no_stage_row_and_no_refusal_record(
@@ -185,11 +188,11 @@ def test_a_child_that_wrote_nothing_keeps_the_bare_launch_refused_detail(
     harness.spawn.child_stderr = b" \n\n"
     harness.pass_after()
     assert harness.launch_details() == [("stopped", "launch refused")]
-    assert capsys.readouterr().err == " \n\n"
+    assert capsys.readouterr().err.endswith(" \n\n")
     assert harness.refusals.load()[_CARD].attempts == 1
 
 
-def _no_room_for_a_capture(launcher: CardFlowLauncher, slug: str) -> Path:
+def _no_room_for_a_capture(captures_dir: Path, slug: str) -> Path:
     raise OSError(errno.ENOSPC, "No space left on device")
 
 
@@ -197,8 +200,8 @@ def test_a_launch_that_cannot_create_its_capture_never_repeats_an_earlier_refusa
     harness: _Harness, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     harness.pass_after()
-    assert capsys.readouterr().err == f"{_REFUSAL}\n"
-    monkeypatch.setattr(CardFlowLauncher, "_next_capture", _no_room_for_a_capture)
+    assert capsys.readouterr().err.endswith(f"{_REFUSAL}\n")
+    monkeypatch.setattr(slot_card_launcher, "next_launch_capture", _no_room_for_a_capture)
     harness.pass_after(_PAST_BACK_OFF)
     assert harness.launch_details() == [("stopped", _REFUSAL), ("stopped", "launch refused")]
     assert capsys.readouterr().err == ""

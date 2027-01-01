@@ -542,16 +542,21 @@ The review loop fails closed:
   fetch or a git command that times out is unverifiable. Without `origin` the local branches are compared.
 - **Reviewers.** Zero reviewers, any `FAILED` reviewer (including an unparseable report), any `CHANGES_REQUESTED`
   verdict or any finding (a single nit) blocks approval, as do a dirty PR, an unresolved ref and failing or unknown CI.
-- **Posting.** The report is posted only when at least one reviewer completed and no infrastructure step (sandbox check,
-  target resolution, diff) failed; otherwise nothing is posted and no `ACT-POST` row is written. It names each
-  reviewer's real agent, model, status, verdict and counts (a failed reviewer with its redacted reason), lists every
-  finding, and is titled with the intent title, else the PR title, else the PR number or branch. A consensus whose post
-  fails or raises is `post_failed`, never approved; the `ACT-POST` failure row is still written.
+- **Posting and host acceptance check.** A review container never posts an approving review and never prints
+  `[REVIEW APPROVED]` on its own: after an approved loop it hands its result JSON to the host through
+  `--host-result-file` (mounted via `result_file`) and reports that the host still checks the acceptance criteria. On
+  the host, `holon review` validates the container result and head coverage, runs the linked issue's acceptance check
+  once (when the branch's intent row names `work_item` and the issue holds criteria), and only after the check passes
+  posts the approving review and prints `[REVIEW APPROVED]`. Unapproved runs at the iteration cap still post their open
+  findings when at least one reviewer completed and no infrastructure step failed. A consensus whose post fails or
+  raises is `post_failed`, never approved; the `ACT-POST` failure row is still written. Missing or invalid results,
+  unreadable ledgers or issues, unmet acceptance criteria, head changes to other code, conflict-gate refusals, or
+  posting failures exit 1 without posting an approval.
 - **Dry runs.** A dry run measures nothing and dispatches no reviewer, so it reports `not_measured` and is never
   approved.
-- **Exit code.** The command exits 0 only when the ensemble verdict is `APPROVED` and the consensus is approved and
-  posted; otherwise it exits 1 and prints the reason. The summary prints one line per reviewer. It never merges and
-  never enables auto-merge.
+- **Exit code.** The command exits 0 only when the ensemble verdict is `APPROVED`, the host acceptance check passes
+  (when applicable), and the approving review is posted on the host; otherwise it exits 1 and prints the reason. The
+  summary prints one line per reviewer. It never merges and never enables auto-merge.
 - **Bounded waits.** Pending CI checks are re-probed every `CI_REGISTRATION_POLL_SECONDS` (15 s) until they settle or
   the iteration's `review_iteration` budget runs out; checks still pending then count as a CI finding.
 

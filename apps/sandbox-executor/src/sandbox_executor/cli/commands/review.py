@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import sys
+import tempfile
 from typing import Any
 
 from sandbox_executor import cli, git_flow_worktrees
@@ -14,6 +16,12 @@ from sandbox_executor.cli.options import (
     _TOKEN_REDUCE_HELP,
     add_target_worktree_option,
 )
+from sandbox_executor.entrypoint.review_loop_args import HOST_RESULT_FILE_FLAG
+from sandbox_executor.flow.review.standalone_approval import (
+    _complete_standalone_approval,
+    _StandaloneApprovalOptions,
+)
+from sandbox_executor.launcher.containers import _RESULT_CONTAINER_PATH
 from sandbox_executor.review_ensemble import ENSEMBLE_SIZE_HELP
 from sandbox_executor.review_target import is_pr_reference, resolve_review_target
 
@@ -134,6 +142,7 @@ def _build_container_review_args(args: argparse.Namespace) -> list[str]:
         f"--ensemble-size={args.ensemble_size}",
         # why: the container parser defaults to full mode, and a command without a test switch is targeted.
         "--targeted-review-tests",
+        f"{HOST_RESULT_FILE_FLAG}={_RESULT_CONTAINER_PATH}",
     ]
     if not getattr(args, "auto_pr", True):
         container_args.append("--no-auto-pr")
@@ -161,15 +170,45 @@ def _run_container_review(args: argparse.Namespace, effective_token_reduce: bool
     agent_id = cli.normalise_agent_id(args.agent)
     image_name = cli.image_for_agent(args.agent)
     container_args = _build_container_review_args(args)
-    kwargs: dict[str, Any] = {
-        "agent_id": agent_id,
-        "token_reduce": effective_token_reduce,
-        "target_worktree": _container_review_worktree(args),
-        "model": args.model,
-    }
-    if getattr(args, "mitm_web", False):
-        kwargs["mitm_web"] = True
-    sys.exit(cli.run_docker_container("review-loop", image_name, container_args, **kwargs))
+    worktree = _container_review_worktree(args)
+    tmp_dir = os.path.expanduser("~/.holon/tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    fd, host_result_path = tempfile.mkstemp(prefix="holon-review-result-", suffix=".json", dir=tmp_dir)
+    try:
+        try:
+            os.fchmod(fd, 0o666)
+        finally:
+            os.close(fd)
+        kwargs: dict[str, Any] = {
+            "agent_id": agent_id,
+            "token_reduce": effective_token_reduce,
+            "target_worktree": worktree,
+            "model": args.model,
+            "result_file": host_result_path,
+        }
+        if getattr(args, "mitm_web", False):
+            kwargs["mitm_web"] = True
+        exit_code = cli.run_docker_container("review-loop", image_name, container_args, **kwargs)
+        if exit_code != 0:
+            sys.exit(exit_code)
+        host_exit_code, host_message = _complete_standalone_approval(
+            _StandaloneApprovalOptions(
+                worktree=worktree,
+                target=args.target,
+                result_path=host_result_path,
+                agent=args.agent,
+                model=args.model,
+                skip_push=bool(getattr(args, "skip_push", False)),
+                token_reduce=effective_token_reduce,
+                mitm_web=bool(getattr(args, "mitm_web", False)),
+                max_iterations=int(getattr(args, "max_iterations", 25)),
+            )
+        )
+        print(host_message, file=sys.stdout if host_exit_code == 0 else sys.stderr)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(host_result_path)
+    sys.exit(host_exit_code)
 
 
 def run(args: argparse.Namespace) -> int | None:

@@ -142,6 +142,7 @@ def _execute_resolver_turn(
         ) as guard:
             raw_dispositions = _run_resolver_agent(repo_dir, agent_name, model_name, prompt, dispositions_path)
     except Exception as exc:
+        logger.warning("resolver turn failed (%s)", type(exc).__name__)
         caught = exc
     finally:
         if os.path.exists(dispositions_path):

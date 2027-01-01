@@ -31,6 +31,7 @@ from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, read_contai
 from sandbox_executor.turns import TurnResult
 
 from tests.flow.helpers import _git
+from tests.leak_assertions import make_gh_probe
 
 
 class _StubRunner:
@@ -592,7 +593,7 @@ def test_secret_in_cut_try_output_is_redacted_in_log_and_result(
     result_file = _write_findings(tmp_path / "result.json")
     _patch_uv(monkeypatch, repo)
     monkeypatch.setattr(review_loop_resolver, "get_runner", lambda *_a: _StubRunner())
-    secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz1234"
+    secret = make_gh_probe()
     calls = 0
 
     def _fake_run_turn(cmd: list[str], **_kw: Any) -> TurnResult:

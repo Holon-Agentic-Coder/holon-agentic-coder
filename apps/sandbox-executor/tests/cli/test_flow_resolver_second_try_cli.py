@@ -19,6 +19,7 @@ from sandbox_executor.turns import TurnResult
 from tests.cli.test_flow_background_fail_closed_cli import ReviewResumeRun, flow
 from tests.flow.helpers import _git
 from tests.git_global_isolation import isolate_git_global_config
+from tests.leak_assertions import make_gh_probe
 
 __all__ = ["flow"]
 
@@ -117,7 +118,7 @@ def _pushed_app(run: ReviewResumeRun) -> str:
 
 def test_flow_approves_after_second_try_finishes_on_top_of_cut_edits(flow, monkeypatch, capsys) -> None:
     flow.agents.objecting_reviews = 1
-    secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz1234"
+    secret = make_gh_probe()
     resolver = _CutTurnResolver(
         flow,
         monkeypatch,

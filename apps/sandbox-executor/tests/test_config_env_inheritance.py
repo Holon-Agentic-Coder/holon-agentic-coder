@@ -7,7 +7,7 @@ import shutil
 import subprocess
 
 import pytest
-from sandbox_executor import cli, config_env
+from sandbox_executor import cli, config_env, doctor_setup
 from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.launcher import container_env
 from sandbox_executor.preflight import PreflightResult, PreflightStatus
@@ -134,6 +134,11 @@ def test_probe_uses_the_same_env_file_route(token_layers, monkeypatch):
 def _doctor(as_json: bool, capsys, monkeypatch: pytest.MonkeyPatch) -> tuple[int, str]:
     args = argparse.Namespace(agent="pi", model="claude-opus-5-5", json=as_json, timeout=None)
     monkeypatch.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: _probe())
+    monkeypatch.setattr(
+        doctor_setup,
+        "collect_setup_report",
+        lambda *_a, **_kw: doctor_setup.SetupReport(items=(doctor_setup.SetupItem("docker", "ok", True, "ok", ""),)),
+    )
     code = cli.run_doctor(args)
     captured = capsys.readouterr()
     return code, captured.out + captured.err

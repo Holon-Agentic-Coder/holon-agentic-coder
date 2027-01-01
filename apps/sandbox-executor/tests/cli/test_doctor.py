@@ -9,9 +9,10 @@ import os
 import sys
 
 import pytest
-from sandbox_executor import cli, local_llm
+from sandbox_executor import cli, doctor_setup, local_llm
 from sandbox_executor.cli import doctor as cli_doctor
 
+from tests.leak_assertions import assert_no_fragment, make_gh_probe, make_probe
 from tests.test_local_llm import HEALTH_COLD, HEALTH_OFF, HEALTH_SMALL_PROMPT, HEALTH_WARM, _config, _fetcher
 
 _SHARED_SERVER_CONFIG = {
@@ -158,7 +159,7 @@ class TestDoctor:
         )
         assert code == 0
         payload = json.loads(output)
-        assert set(payload) == {"agent", "model", "credentials", "preflight", "environment", "configuration"}
+        assert set(payload) == {"agent", "model", "credentials", "preflight", "environment", "configuration", "setup"}
         assert set(payload["environment"]) == {"ok", "lines", "warnings"}
         lines = payload["environment"]["lines"]
         assert sum(line.startswith("gateway=http://127.0.0.1:8000/") for line in lines) == 1
@@ -212,6 +213,13 @@ class TestDoctor:
             _set_clean_env(mp, env)
             mp.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: host_config)
             mp.setattr(cli_doctor, "run_preflight_probe", lambda *_args, **_kwargs: probe)
+            mp.setattr(
+                doctor_setup,
+                "collect_setup_report",
+                lambda *_args, **_kwargs: doctor_setup.SetupReport(
+                    items=(doctor_setup.SetupItem("docker", "ok", True, "ok", ""),)
+                ),
+            )
             # why: a strict UTF-8 byte stream fails like a terminal on text that a StringIO would accept
             mp.setattr(sys, "stdout", stream)
             code = cli.run_doctor(args, fetch=fetch)
@@ -317,6 +325,13 @@ class TestDoctor:
             _set_clean_env(mp, {})
             mp.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: _HOST_LOCAL_CONFIG)
             mp.setattr(cli_doctor, "run_preflight_probe", _forbidden_probe)
+            mp.setattr(
+                doctor_setup,
+                "collect_setup_report",
+                lambda *_args, **_kwargs: doctor_setup.SetupReport(
+                    items=(doctor_setup.SetupItem("model", "invalid", False, "unrecognised", "holon models --agent pi"),)
+                ),
+            )
             mp.setattr(sys, "stdout", stdout)
             mp.setattr(sys, "stderr", stderr)
             code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
@@ -350,4 +365,154 @@ class TestDoctor:
 
 
 def test_the_doctor_command_dispatches_straight_to_the_doctor_report() -> None:
-    assert cli.build_parser().parse_args(["doctor"])._run is cli_doctor.run_doctor
+    parsed = cli.build_parser().parse_args(["doctor", "--fix"])
+    assert parsed._run is cli_doctor.run_doctor
+    assert parsed.fix is True
+
+
+@pytest.mark.parametrize("as_json", (False, True))
+def test_doctor_exits_nonzero_when_setup_item_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    from sandbox_executor.preflight import PreflightResult, PreflightStatus
+
+    probe = PreflightResult(
+        status=PreflightStatus.OK,
+        agent="pi-agent",
+        model="claude-opus-5-5",
+        image="holon/agent-pi",
+        exit_code=0,
+        output_excerpt="",
+        hint="",
+    )
+    failing = doctor_setup.SetupReport(
+        items=(
+            doctor_setup.SetupItem("docker", "ok", True, "ok", ""),
+            doctor_setup.SetupItem("github_auth", "missing", False, "no GitHub token found", "gh auth login -h github.com -s workflow"),
+        )
+    )
+    monkeypatch.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: probe)
+    monkeypatch.setattr(doctor_setup, "collect_setup_report", lambda *_a, **_kw: failing)
+    args = argparse.Namespace(agent="pi-agent", model="claude-opus-5-5", json=as_json, timeout=None, fix=False)
+
+    code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
+    out = capsys.readouterr().out
+
+    assert code == 1
+    if as_json:
+        payload = json.loads(out)
+        assert payload["setup"] == failing.to_dict()
+        assert payload["setup"]["ok"] is False
+    else:
+        assert "setup:" in out
+        assert "gh auth login -h github.com -s workflow" in out
+
+
+def test_doctor_resolution_error_includes_setup_in_json_and_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = doctor_setup.SetupReport(
+        items=(doctor_setup.SetupItem("runner", "missing", False, "no runner", "HOLON_AGENT=<runner>"),)
+    )
+    monkeypatch.setattr(doctor_setup, "collect_setup_report", lambda *_a, **_kw: report)
+    _set_clean_env(monkeypatch, {})
+
+    args_json = argparse.Namespace(agent=None, model=None, json=True, timeout=None, fix=False)
+    assert cli.run_doctor(args_json, fetch=_fetcher(HEALTH_OFF)) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["setup"] == report.to_dict()
+
+    args_text = argparse.Namespace(agent=None, model=None, json=False, timeout=None, fix=False)
+    assert cli.run_doctor(args_text, fetch=_fetcher(HEALTH_OFF)) == 1
+    captured = capsys.readouterr()
+    assert "setup:" in captured.out
+    assert "HOLON_AGENT=<runner>" in captured.out
+
+
+def test_doctor_fix_builds_images_and_rechecks_and_gates_exit_code(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sandbox_executor.preflight import PreflightResult, PreflightStatus
+
+    events: list[str] = []
+    probe = PreflightResult(
+        status=PreflightStatus.OK,
+        agent="pi-agent",
+        model="claude-opus-5-5",
+        image="holon/agent-pi",
+        exit_code=0,
+        output_excerpt="",
+        hint="",
+    )
+    monkeypatch.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: probe)
+
+    def _fix(runner: str | None) -> str | None:
+        events.append(f"fix:{runner}")
+        return None
+
+    def _collect(resolution, deps=None, *, fix_error: str = ""):
+        events.append(f"check:{fix_error}")
+        return doctor_setup.SetupReport(
+            items=(
+                doctor_setup.SetupItem("holon/agent-pi", "present", True, "image is up to date", ""),
+                doctor_setup.SetupItem("github_auth", "missing", False, "no token", "gh auth login -h github.com -s workflow"),
+            ),
+            fix_error=fix_error,
+        )
+
+    monkeypatch.setattr(doctor_setup, "run_image_fix", _fix)
+    monkeypatch.setattr(doctor_setup, "collect_setup_report", _collect)
+    args = argparse.Namespace(agent="pi-agent", model="claude-opus-5-5", json=True, timeout=None, fix=True)
+
+    code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
+    payload = json.loads(capsys.readouterr().out)
+
+    assert code == 1
+    assert events == ["fix:pi-agent", "check:"]
+    assert payload["setup"]["ok"] is False
+
+
+def test_doctor_cli_never_leaks_secrets_in_text_or_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sandbox_executor import image_setup, image_setup_docker
+    from sandbox_executor.preflight import PreflightResult, PreflightStatus
+
+    gh_token = make_gh_probe()
+    agent_key = make_probe("k")
+    oauth_token = make_probe("o")
+    _set_clean_env(
+        monkeypatch,
+        {
+            "GITHUB_TOKEN": gh_token,
+            "HOLON_AGENT_KEY": agent_key,
+            "HOLON_AGENT_OAUTH_TOKEN": oauth_token,
+        },
+    )
+    monkeypatch.setattr(image_setup_docker, "require_docker_for_build", lambda _run=None: None)
+    monkeypatch.setattr(
+        image_setup,
+        "read_image_statuses",
+        lambda run=None, package_dir=None, selection=image_setup.EVERY_IMAGE: [
+            image_setup.ImageStatus(image, image_setup.ImageState.PRESENT) for image in selection.images
+        ],
+    )
+    probe = PreflightResult(
+        status=PreflightStatus.OK,
+        agent="pi-agent",
+        model="claude-opus-5-5",
+        image="holon/agent-pi",
+        exit_code=0,
+        output_excerpt="",
+        hint="",
+    )
+    monkeypatch.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: probe)
+
+    for as_json in (False, True):
+        args = argparse.Namespace(agent="pi-agent", model="claude-opus-5-5", json=as_json, timeout=None, fix=False)
+        code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
+        captured = capsys.readouterr()
+        assert code == 0
+        combined = captured.out + captured.err
+        for secret in (gh_token, agent_key, oauth_token):
+            assert_no_fragment(combined, secret)

@@ -52,6 +52,7 @@ from sandbox_executor.entrypoint.test_run_entries import mode_and_seconds, print
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.last_test_run import KIND_STAGE_3, bounded_failed_tests, suite_run_kind
 from sandbox_executor.model_tiers import start_tier, tier_ladder
+from sandbox_executor.turn_identity import EXECUTOR_TEST_FAILURE_FIX, turn_identity
 
 TEST_SOURCE_STAGE_3 = "stage_3"
 _MAX_LOGGED_STRAY_PATHS = 5
@@ -118,7 +119,8 @@ def _fix_turn(workspace: str, repo: Any, fixer: FixRunner, branch: str, clock: _
     def fix(request: FixRequest) -> object:
         started = time.monotonic()
         try:
-            verdict = run_agent_turn(workspace, fixer.runner, request.tier or fixer.model, fix_prompt(request))
+            with turn_identity(EXECUTOR_TEST_FAILURE_FIX, "execute"):
+                verdict = run_agent_turn(workspace, fixer.runner, request.tier or fixer.model, fix_prompt(request))
         finally:
             clock.longest_fix = max(clock.longest_fix, time.monotonic() - started)
         if verdict is not None:

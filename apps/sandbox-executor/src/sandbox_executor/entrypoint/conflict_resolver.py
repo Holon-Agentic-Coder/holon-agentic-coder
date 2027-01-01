@@ -30,11 +30,13 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     targeted_impacted_command,
     with_targeted_rule_appended,
 )
+from sandbox_executor.flow_observability_summary import NOT_MEASURED
 from sandbox_executor.ledger.reconcile import ConflictResolutionError
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.review_scoped_guard import targeted_turn_env
+from sandbox_executor.turn_identity import RESOLVER_MERGE_CONFLICT, turn_identity
 from sandbox_executor.turns import TurnResult, run_turn
 
 TEMPLATE_PATH = os.path.join("holon-config", "prompts", "conflict_resolver.template.md")
@@ -58,6 +60,7 @@ class ResolverInput:
     plan_path: str
     tier: str
     targeted_tests: bool = False
+    stage: str = ""
 
     @classmethod
     def from_file(cls, path: str) -> ResolverInput:
@@ -69,6 +72,7 @@ class ResolverInput:
         if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths):
             raise ValueError("the conflict resolver input names no conflict paths")
         intent = data.get("intent")
+        raw_stage = data.get("stage")
         return cls(
             paths=tuple(paths),
             merge_base=str(data.get("merge_base") or ""),
@@ -80,6 +84,7 @@ class ResolverInput:
             tier=str(data.get("tier") or ""),
             # why: only an exact true turns the targeted verification on; any other value keeps the full suite.
             targeted_tests=data.get("targeted_tests") is True,
+            stage=raw_stage.strip() if isinstance(raw_stage, str) else "",
         )
 
 
@@ -204,7 +209,8 @@ def resolve(repo_dir: str, request: ResolverInput, runner_name: str, model: str)
         command = shlex.join(targeted_impacted_command(files)) if files else ""
         turn_env = targeted_turn_env(repo_dir, targeted_command=command)
     prompt = build_prompt(repo_dir, request, decision_file)
-    failure = run_agent_turn(repo_dir, runner_name, model, prompt, env=turn_env)
+    with turn_identity(RESOLVER_MERGE_CONFLICT, request.stage or NOT_MEASURED):
+        failure = run_agent_turn(repo_dir, runner_name, model, prompt, env=turn_env)
     return failure or verify_resolution(*verification)
 
 

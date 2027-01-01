@@ -38,6 +38,7 @@ from sandbox_executor.merge_commit_guard import (
     verify_merge_commit,
 )
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.turn_identity import EXECUTOR_SELF_EXPLAINING_REPAIR, turn_identity
 
 _LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
 _CONFLICT_STATUS_PREFIXES: tuple[str, ...] = ("UU ", "AA ", "UD ", "DU ", "AU ", "UA ", "DD ")
@@ -248,7 +249,8 @@ def repair_self_explaining_violations(
 ) -> bool:
     branch = repo.run(["rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
     try:
-        verdict = run_agent_turn(repo_dir, *fixer, SELF_EXPLAINING_REPAIR_PROMPT.format(violations=violations))
+        with turn_identity(EXECUTOR_SELF_EXPLAINING_REPAIR, "execute"):
+            verdict = run_agent_turn(repo_dir, *fixer, SELF_EXPLAINING_REPAIR_PROMPT.format(violations=violations))
     except Exception as exc:
         print(
             f"Warning: the self-explaining repair turn could not run: {redact_agent_secrets(str(exc))}", file=sys.stderr

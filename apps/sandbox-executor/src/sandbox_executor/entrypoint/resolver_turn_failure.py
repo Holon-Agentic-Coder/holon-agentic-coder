@@ -1,8 +1,23 @@
 from __future__ import annotations
 
+import dataclasses
 import signal
 from collections.abc import Callable
 from typing import Any
+
+
+@dataclasses.dataclass(frozen=True)
+class TurnCutCause:
+    kind: str
+    summary: str
+    elapsed_seconds: float
+    output_tail: str
+    exit_code: int | None = None
+    signal_name: str | None = None
+    oom_killed: bool = False
+    memory_limit_mib: int | None = None
+    budget_seconds: float | None = None
+    breach_elapsed_seconds: float | None = None
 
 RESOLVER_NETWORK_RETRIES: int = 1
 
@@ -10,11 +25,20 @@ _NETWORK_FAILURE_MARKERS = ("enotfound", "eai_again", "can't reach the api serve
 _BENIGN_WARNING_MARKERS = ("doesn't recognize the model", "context window")
 
 
+def signal_of_exit_code(code: int) -> signal.Signals | None:
+    number = -code if code < 0 else (code - 128 if code > 128 else None)
+    if number is None:
+        return None
+    for member in signal.Signals:
+        if member.value == number:
+            return member
+    return None
+
+
 def exit_description(code: int) -> str:
-    if code < 0:
-        for member in signal.Signals:
-            if member.value == -code:
-                return f"exited with code {code} ({member.name})"
+    sig = signal_of_exit_code(code)
+    if sig is not None:
+        return f"exited with code {code} ({sig.name})"
     return f"exited with code {code}"
 
 

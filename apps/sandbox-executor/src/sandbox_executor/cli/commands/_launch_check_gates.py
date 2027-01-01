@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor import base_ci_settle, issue_overlap, preflight_image_commit
+from sandbox_executor import base_ci_settle, issue_overlap, runner_image_check
 from sandbox_executor.agent_defaults import (
     AGENT_IMAGE_MAPPING,
     MissingAgentRunnerError,
@@ -19,7 +19,7 @@ from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.orchestration import StaticLaunchReport
 from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
 from sandbox_executor.out_of_touch_set_evidence import excluded_intent_entries, exclusion_refusal
-from sandbox_executor.preflight_image_commit import ImageCommitCheck
+from sandbox_executor.runner_image_check import InstalledImageCheck, RunnerImageCheck, installed_stale_message
 from sandbox_executor.touch_set import normalise_touch_path
 
 OK = "ok"
@@ -33,7 +33,7 @@ STATIC_CHECK_GATES = frozenset({"slug_length", "line_budget"})
 
 OverlapProbe = Callable[[Mapping[str, Any], str], str | None]
 BaseCiProbe = Callable[[str, Mapping[str, Any]], BaseCiVerdict]
-ImageProbe = Callable[[str], ImageCommitCheck | None]
+ImageProbe = Callable[[str], RunnerImageCheck | None]
 
 
 @dataclass(frozen=True)
@@ -52,7 +52,7 @@ class GateProbes:
     base_ci: BaseCiProbe = lambda repo_root, intent: evaluate_base_ci(
         repo_root, intent, ci_head_checks, BaseCiSeams(), wait=False
     )
-    image: ImageProbe = preflight_image_commit.check_image_source_commit
+    image: ImageProbe = runner_image_check.check_runner_image
 
 
 def _overlap_gate(intent: Mapping[str, Any], repo_root: str, probe: OverlapProbe) -> LaunchGate:
@@ -94,7 +94,11 @@ def _runner_image_gate(agent: str | None, probe: ImageProbe) -> LaunchGate:
     check = probe(image)
     if check is None:
         return LaunchGate("runner_image", UNKNOWN, f"image {image} could not be compared with the host engine")
-    return LaunchGate("runner_image", REBUILDS if check.stale else OK, check.describe())
+    if not check.stale:
+        return LaunchGate("runner_image", OK, check.describe())
+    if isinstance(check, InstalledImageCheck):
+        return LaunchGate("runner_image", BLOCKED, installed_stale_message(check))
+    return LaunchGate("runner_image", REBUILDS, check.describe())
 
 
 def _scope_paths(intent: Mapping[str, Any]) -> tuple[str, ...]:

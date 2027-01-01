@@ -352,3 +352,66 @@ def test_an_old_form_child_still_gets_a_plan_branch_below_it(child_flow):
     assert split_plan_branch(plan_branch)[0] == OLD_CHILD.removesuffix("/_")
     assert not is_child_plan_branch(plan_branch)
     assert _git(child_flow.origin, "rev-parse", OLD_CHILD) == child_flow.intent_commit
+
+
+def _commit_code_on_child(host: Path, path: str, content: str) -> None:
+    target = host / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    _git(host, "add", "--", path)
+    _git(host, "commit", "-q", "-m", f"code: {path}")
+
+
+def test_adopting_an_unpublished_plan_with_forged_code_is_refused(child_flow):
+    child_flow.plan()
+    origin_before = child_flow.origin_tip
+    _git(child_flow.host, "checkout", "-q", "-B", CHILD, f"origin/{CHILD}")
+    _commit_code_on_child(child_flow.host, "src/forged.py", "forged\n")
+    commit_child_plan(child_flow.host, CHILD, entropy=2.0)
+
+    result = child_flow.plan()
+
+    assert result.status == StageStatus.FAILED
+    assert "src/forged.py" in str(result.error)
+    assert child_flow.origin_tip == origin_before
+    assert any("src/forged.py" in line for line in child_flow.context.logs)
+
+
+def test_publishing_after_planning_refuses_unpublished_code(child_flow):
+    origin_before = child_flow.origin_tip
+    child_flow.agents.after_commit = lambda work: _commit_code_on_child(work, "src/sneaked.py", "sneaked\n")
+
+    result = child_flow.plan()
+
+    assert result.status == StageStatus.FAILED
+    assert "src/sneaked.py" in str(result.error)
+    assert child_flow.origin_tip == origin_before
+    assert any("src/sneaked.py" in line for line in child_flow.context.logs)
+
+
+def test_publishing_after_amendment_refuses_unpublished_code(child_flow):
+    child_flow.plan()
+    origin_before = child_flow.origin_tip
+    _git(child_flow.host, "checkout", "-q", "-B", CHILD, f"origin/{CHILD}")
+    _commit_code_on_child(child_flow.host, "src/amended_code.py", "amended\n")
+    commit_child_plan(child_flow.host, CHILD, entropy=2.0)
+
+    continued = f"{CHILD.removesuffix('/_')}/E-9-CLA-CO5.5/_"
+    error = plan_child._publish_child_plan(child_flow.context, CHILD, continued=continued)
+
+    assert error is not None and "src/amended_code.py" in error
+    assert child_flow.origin_tip == origin_before
+    assert any("src/amended_code.py" in line for line in child_flow.context.logs)
+
+
+def test_unpublished_plan_notes_and_ledger_rows_publish_normally(child_flow):
+    child_flow.plan()
+    _git(child_flow.host, "checkout", "-q", "-B", CHILD, f"origin/{CHILD}")
+    _commit_code_on_child(child_flow.host, "executions/E-9-CLA-CO5.5.md", "# Notes\n")
+    _commit_code_on_child(child_flow.host, "holon-knowledge/ledger/executions.jsonl", "{}\n")
+    tip = commit_child_plan(child_flow.host, CHILD, entropy=2.0)
+
+    result = child_flow.plan()
+
+    assert result.status == StageStatus.SUCCESS, result.error
+    assert child_flow.origin_tip == tip

@@ -8,8 +8,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor import review_scoped_hand_back
+from sandbox_executor import review_scoped_hand_back, review_turn_trace
 from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus, run_ensemble, run_reviewer
+from sandbox_executor.review_ensemble_types import (
+    TRAILER_CLOSE,
+    ParsedTrailer,
+    ReviewCounts,
+    ReviewerVerdict,
+    ReviewFinding,
+)
 from sandbox_executor.review_request import ScopedInputs
 from sandbox_executor.review_scoped_guard import SCOPED_TEST_FILE_LIMIT, guard_record_path
 from sandbox_executor.review_scoped_hand_back import (
@@ -158,6 +165,65 @@ def test_a_scoped_turn_whose_commands_were_not_measured_is_refused(tmp_path: Pat
     result = _reviewer(tmp_path, ScriptedTurns(turn))
     assert result.status is ReviewerStatus.FAILED
     assert result.reason == f"scoped review refused, its commands were not measured: {why}"
+
+
+ONE_NIT = ParsedTrailer(
+    ReviewerVerdict.APPROVED, ReviewCounts(0, 0, 1), (ReviewFinding("nit", "src/app.py", 3, "Rename it."),)
+)
+UNMEASURED = "its commands were not measured: a command call carried no command (tool run_command, argument keys: none)"
+
+
+def _partly_measured(report_text: str) -> Turn:
+    def turn(report_path: Path) -> TurnResult:
+        report_path.write_text(report_text, encoding="utf-8")
+        events = (agy_event(1, "run_command", CommandLine=TARGETED_TEST), agy_event(2, "run_command"))
+        return TurnResult(0, tool_calls=recorded_calls(*events))
+
+    return turn
+
+
+def _verdict_lines(log: pytest.LogCaptureFixture) -> list[str]:
+    return [message for message in log.messages if "verdict" in message]
+
+
+@pytest.mark.parametrize(
+    ("report_text", "line"),
+    [
+        (report("Private words.", ONE_NIT), "APPROVED, critical 0, important 0, nit 1"),
+        (
+            report("Private words.", replace(ONE_NIT, verdict=ReviewerVerdict.CHANGES_REQUESTED)),
+            "CHANGES_REQUESTED, critical 0, important 0, nit 1",
+        ),
+        (report("Private words.", replace(ONE_NIT, counts=ReviewCounts(0, 0, 0))), "could not be read"),
+        (report("Private words."), "APPROVED, critical 0, important 0, nit 0"),
+        (report("Private words.").replace(TRAILER_CLOSE, ""), "could not be read"),
+    ],
+)
+def test_a_refused_unmeasured_turn_logs_its_verdict_and_counts_only(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, report_text: str, line: str
+) -> None:
+    caplog.set_level(logging.INFO, logger=review_turn_trace.logger.name)
+    result = _reviewer(tmp_path, ScriptedTurns(*[_partly_measured(report_text)] * 3))
+    assert (result.status, result.reason) == (ReviewerStatus.FAILED, f"scoped review refused, {UNMEASURED}")
+    assert _verdict_lines(caplog) == [f"Reviewer 1 refused turn verdict: {line}"]
+    assert not any("Private words" in message or "Rename it" in message for message in caplog.messages)
+
+
+def test_a_turn_refused_twice_as_not_measured_logs_both_verdicts(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger=review_turn_trace.logger.name)
+    turns = ScriptedTurns(_partly_measured(report("First.", ONE_NIT)), _partly_measured(report("Second.")))
+    result = _ensemble(tmp_path, turns)
+    assert result.reason == f"scoped review refused twice: {UNMEASURED}"
+    assert result.reason.startswith(review_turn_trace.UNMEASURED_STARTS)
+    assert len(_verdict_lines(caplog)) == 2
+
+
+def test_a_turn_refused_for_a_full_suite_run_logs_no_verdict(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger=review_turn_trace.logger.name)
+    assert _reviewer(tmp_path, ScriptedTurns(_ran(FULL_SUITE))).reason == REFUSED
+    assert _verdict_lines(caplog) == []
 
 
 def _ran_beyond_the_limit(report_path: Path) -> TurnResult:

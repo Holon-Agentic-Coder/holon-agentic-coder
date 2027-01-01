@@ -15,6 +15,7 @@ from sandbox_executor.cli.commands._flow_amend_in_place import (
     decide_split_amendment,
 )
 from sandbox_executor.cli.commands._flow_amend_record import SCOPE_ONLY_FIELDS, amendment_row, record_amendment_row
+from sandbox_executor.cli.commands._flow_amend_row import AMENDMENT_LINEAGE_KEYS
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.context import FlowStage
@@ -53,20 +54,18 @@ _RUNTIME_METADATA_KEYS = frozenset(
         "status",
         "created_at",
         "intent_id",
+        "intent_branch",
         "branch",
         "id",
         "work_item_context",
         "consulted_knowledge_ids",
         "replan_feedback",
         "original_slug",
-        "parent_intent_id",
-        "sub_intent_depth",
-        "repairs_base",
         "root_scope",
         AMENDMENT_IN_PLACE_KEY,
         _SPLIT_AMENDMENT_KEY,
     }
-)
+) | frozenset(AMENDMENT_LINEAGE_KEYS)
 # why: the resume refresh path already adopts these fields, so they are never silently ignored
 _REFRESH_HANDLED_KEYS = frozenset(REFRESHED_INTENT_FIELDS) | frozenset(REFRESHED_SCOPE_EXPANSION_FIELDS)
 _IMMUTABLE_LINEAGE_KEYS = ("slug", "target_branch")

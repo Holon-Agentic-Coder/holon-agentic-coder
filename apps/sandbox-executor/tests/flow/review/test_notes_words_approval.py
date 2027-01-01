@@ -57,6 +57,16 @@ TICKED = "- [x] the greeting is returned"
 OPEN = "- [ ] the greeting is returned"
 OPEN_BOX_LINE = 9
 OPEN_BOX_BLOCKER = f"{NOTES_REL}:{OPEN_BOX_LINE}: unchecked acceptance checklist item: the greeting is returned"
+BEFORE_CHANGE_FAILURE_LINES = (
+    (
+        "Red before green (fourth acceptance criterion): "
+        "before the guard existed the eight cases failed because the resume"
+    ),
+    (
+        "**Fourth criterion: the tamper cases failed before the change.** "
+        "Before the guard existed the eight tamper cases of the"
+    ),
+)
 
 
 def notes_with(*prose: str, box: str = TICKED) -> str:
@@ -96,6 +106,7 @@ def saved_review_state(review: ResumedReview) -> dict[str, Any]:
         pytest.param(VERDICT_DESCRIPTION_LINES, id="verdict-descriptions"),
         pytest.param(EARLIER_RUN_COUNT_LINES, id="counts-of-earlier-runs"),
         pytest.param(RULE_AND_REASON_LINES, id="a-rule-and-a-reason"),
+        pytest.param(BEFORE_CHANGE_FAILURE_LINES, id="before-change-failure-prose"),
     ],
 )
 def test_words_in_the_notes_leave_an_approval_that_the_next_round_reuses(

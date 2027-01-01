@@ -1,15 +1,16 @@
 from __future__ import annotations
 
+import stat
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import stage5, target_sync_hooks
+from sandbox_executor.flow import host_remote, stage5, target_sync_hooks
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
-from sandbox_executor.flow.host_flow_records import _split_record
+from sandbox_executor.flow.host_flow_records import _merge_record, _split_record
 from sandbox_executor.flow.target_probe import TargetProbe
-from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
+from sandbox_executor.flow.target_sync_hooks import at_stage_boundary, at_turn_boundary
 from sandbox_executor.flow.target_sync_result import CodeResolution, SyncBoundary
 from sandbox_executor.merge_commit_guard import MERGED_TIP_REF_PREFIX, RECORDED_HEAD_REF_PREFIX
 
@@ -35,8 +36,12 @@ LEDGER_ROW = "holon-knowledge/ledger/pending/plans/I-1-demo.jsonl"
 
 def _move_target(repo: Path, branch: str = "main", path: str = "src/of_main.py") -> None:
     other = repo.parent / "other"
-    subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(repo.parent / "origin.git"), str(other)], check=True)
+    if not other.exists():
+        subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(repo.parent / "origin.git"), str(other)], check=True)
+    else:
+        _git(other, "fetch", "-q", "origin")
     _git(other, "checkout", "-q", branch)
+    _git(other, "reset", "-q", "--hard", f"origin/{branch}")
     _commit(other, path, "main\n")
     _git(other, "push", "-q", "origin", branch)
     _git(repo, "fetch", "-q", "origin")
@@ -298,3 +303,253 @@ def test_a_resolver_that_changes_the_open_merge_publishes_no_code(
 
     assert at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START) is None
     assert _git(origin, "rev-parse", PLAN_BRANCH) != before and not _is_published(repo, hidden)
+
+
+def _refuse_next_pushes(repo: Path, monkeypatch: pytest.MonkeyPatch, count: int = 1) -> None:
+    monkeypatch.setattr(host_remote, "PUSH_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(host_remote, "PUSH_ATTEMPTS", 1)
+    origin = repo.parent / "origin.git"
+    counter = repo.parent / "refuse_pushes.count"
+    counter.write_text(f"{count}\n")
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'counter="{counter}"\n'
+        'remaining=$(cat "$counter" 2>/dev/null || echo 0)\n'
+        'if [ "$remaining" -gt 0 ]; then\n'
+        '  echo $((remaining - 1)) > "$counter"\n'
+        '  echo "origin refused push ($remaining left)" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+    )
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    # why: test conftest sets a global core.hooksPath, so origin.git must point at its own hooks directory
+    _git(origin, "config", "core.hooksPath", str(origin / "hooks"))
+
+
+def _setup_conflict_resolver(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[list[int], FlowContext]:
+    _publish_child_code(repo)
+    _move_target(repo, path=CHILD)
+    calls: list[int] = []
+
+    def resolve(worktree: str, code_paths: list[str], _probe: TargetProbe) -> CodeResolution:
+        calls.append(len(calls) + 1)
+        assert code_paths == [CHILD]
+        (Path(worktree) / CHILD).write_text("resolved\n")
+        _git(repo, "add", "--", CHILD)
+        return CodeResolution(resolved=True, tier="fake", attempts=1, test_result="passed")
+
+    monkeypatch.setattr(target_sync_hooks, "_ConflictCodeResolver", lambda *_args: resolve)
+    return calls, _context(repo, scope=[OWN])
+
+
+@pytest.mark.parametrize("target_moved", [False, True], ids=["target unchanged", "target moved"])
+def test_refused_push_merge_is_published_at_next_stage_boundary(
+    repo: Path, target_moved: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = repo.parent / "origin.git"
+    _move_target(repo)
+    _refuse_next_pushes(repo, monkeypatch, 1)
+    context = _context(repo, scope=[OWN])
+
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
+
+    assert failure is not None and "origin refused push" in str(failure.error)
+    first_merge = _git(repo, "rev-parse", PLAN_BRANCH)
+    assert _git(origin, "rev-parse", PLAN_BRANCH) != first_merge
+
+    if target_moved:
+        _move_target(repo, path="src/of_main_2.py")
+
+    assert at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START) is None
+    if target_moved:
+        assert _git(origin, "rev-parse", PLAN_BRANCH) != first_merge
+        assert _git(origin, "merge-base", "--is-ancestor", first_merge, PLAN_BRANCH) == ""
+    else:
+        assert _git(origin, "rev-parse", PLAN_BRANCH) == first_merge
+
+
+@pytest.mark.parametrize("target_moved", [False, True], ids=["target unchanged", "target moved"])
+def test_refused_push_clean_same_file_merge_is_published_without_reset(
+    repo: Path, target_moved: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = repo.parent / "origin.git"
+    shared = "src/shared.py"
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, shared, "top\nline2\nline3\nline4\nline5\nbottom\n")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "checkout", "-q", PLAN_BRANCH)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "base shared", "main")
+    _commit(repo, shared, "top-plan\nline2\nline3\nline4\nline5\nbottom\n")
+    _git(repo, "push", "-q", "origin", PLAN_BRANCH)
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, shared, "top\nline2\nline3\nline4\nline5\nbottom-main\n")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "fetch", "-q", "origin")
+
+    _refuse_next_pushes(repo, monkeypatch, 1)
+    context = _context(repo, scope=[OWN])
+
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
+
+    assert failure is not None and "origin refused push" in str(failure.error)
+    first_merge = _git(repo, "rev-parse", PLAN_BRANCH)
+    assert _git(origin, "rev-parse", PLAN_BRANCH) != first_merge
+
+    if target_moved:
+        _move_target(repo, path="src/of_main_2.py")
+
+    assert at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START) is None
+    if target_moved:
+        assert _git(origin, "rev-parse", PLAN_BRANCH) != first_merge
+        assert _git(origin, "merge-base", "--is-ancestor", first_merge, PLAN_BRANCH) == ""
+    else:
+        assert _git(origin, "rev-parse", PLAN_BRANCH) == first_merge
+
+
+@pytest.mark.parametrize("target_moved", [False, True], ids=["target unchanged", "target moved cleanly"])
+def test_refused_push_merge_is_published_at_turn_boundary(
+    repo: Path, target_moved: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = repo.parent / "origin.git"
+    _move_target(repo)
+    _refuse_next_pushes(repo, monkeypatch, 1)
+    context = _context(repo, scope=[OWN])
+    context.execution_branch = None
+
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
+
+    assert failure is not None and "origin refused push" in str(failure.error)
+    first_merge = _git(repo, "rev-parse", PLAN_BRANCH)
+    assert _git(origin, "rev-parse", PLAN_BRANCH) != first_merge
+
+    if target_moved:
+        _move_target(repo, path="src/of_main_2.py")
+
+    assert at_turn_boundary(context, FlowStage.EXECUTE) is None
+    assert _git(origin, "rev-parse", PLAN_BRANCH) == first_merge
+
+
+@pytest.mark.parametrize("extra_commit", [None, PLAN_FILE, LEDGER_ROW], ids=["merge only", "with plan", "with ledger"])
+def test_recorded_conflict_merge_is_published_after_refused_push(
+    repo: Path, extra_commit: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = repo.parent / "origin.git"
+    calls, context = _setup_conflict_resolver(repo, monkeypatch)
+    _refuse_next_pushes(repo, monkeypatch, 1)
+
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
+
+    assert failure is not None and "origin refused push" in str(failure.error)
+    assert len(calls) == 1
+    first_merge = _git(repo, "rev-parse", PLAN_BRANCH)
+    assert _merge_record(str(repo), first_merge).read() == (CHILD,)
+
+    if extra_commit is not None:
+        _git(repo, "checkout", "-q", PLAN_BRANCH)
+        _commit(repo, extra_commit, "{}\n")
+    expected_tip = _git(repo, "rev-parse", PLAN_BRANCH)
+
+    assert at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START) is None
+    assert len(calls) == 1
+    assert _git(origin, "rev-parse", PLAN_BRANCH) == expected_tip
+    assert _git(origin, "merge-base", "--is-ancestor", first_merge, PLAN_BRANCH) == ""
+
+
+def test_unrecorded_conflict_merge_is_set_back_and_not_published(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls, context = _setup_conflict_resolver(repo, monkeypatch)
+    _refuse_next_pushes(repo, monkeypatch, 1)
+
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
+
+    assert failure is not None and "origin refused push" in str(failure.error)
+    first_merge = _git(repo, "rev-parse", PLAN_BRANCH)
+    record = _merge_record(str(repo), first_merge)
+    next((repo.parent / "home").rglob(record.file_name)).unlink()
+
+    assert at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START) is None
+    assert len(calls) == 2
+    assert not _is_published(repo, first_merge)
+
+
+def test_unreadable_conflict_merge_record_stops_with_reason(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _calls, context = _setup_conflict_resolver(repo, monkeypatch)
+    _refuse_next_pushes(repo, monkeypatch, 1)
+
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
+
+    assert failure is not None and "origin refused push" in str(failure.error)
+    first_merge = _git(repo, "rev-parse", PLAN_BRANCH)
+    record = _merge_record(str(repo), first_merge)
+    next((repo.parent / "home").rglob(record.file_name)).write_text("{invalid json")
+
+    second = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
+
+    assert second is not None and "cannot be read" in str(second.error)
+    assert not _is_published(repo, first_merge)
+
+
+def test_repeated_push_refusal_keeps_merge_and_later_boundary_publishes_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = repo.parent / "origin.git"
+    _move_target(repo)
+    _refuse_next_pushes(repo, monkeypatch, 2)
+    context = _context(repo, scope=[OWN])
+
+    first_failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
+    assert first_failure is not None and "origin refused push" in str(first_failure.error)
+    first_merge = _git(repo, "rev-parse", PLAN_BRANCH)
+    assert not _is_published(repo, first_merge)
+
+    second_failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
+    assert second_failure is not None and "origin refused push" in str(second_failure.error)
+    assert _git(repo, "rev-parse", PLAN_BRANCH) == first_merge
+    assert not _is_published(repo, first_merge)
+
+    assert at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_START) is None
+    assert _git(origin, "rev-parse", PLAN_BRANCH) == first_merge
+
+
+def _prepare_bad_merge(repo: Path, case: str) -> None:
+    _git(repo, "checkout", "-q", PLAN_BRANCH)
+    if case == "merge_adds_code":
+        _git(repo, "merge", "-q", "--no-ff", "--no-commit", "origin/main")
+        (repo / HIDDEN).write_text("hidden\n")
+        _git(repo, "add", "--", HIDDEN)
+        _git(repo, "commit", "-q", "-m", "sync: merge with hidden")
+    elif case == "merge_ours_drops_target":
+        _git(repo, "merge", "-q", "--no-ff", "-s", "ours", "-m", "sync: ours", "origin/main")
+    elif case == "code_before_merge":
+        _commit(repo, HIDDEN, "hidden\n")
+        _git(repo, "merge", "-q", "--no-ff", "-m", "sync: merge", "origin/main")
+    elif case == "code_reverted_before_merge":
+        _commit(repo, HIDDEN, "hidden\n")
+        _git(repo, "rm", "-q", "--", HIDDEN)
+        _git(repo, "commit", "-q", "-m", "revert hidden")
+        _git(repo, "merge", "-q", "--no-ff", "-m", "sync: merge", "origin/main")
+    else:
+        _git(repo, "checkout", "-q", "-B", EXECUTION_BRANCH, PLAN_BRANCH)
+        _commit(repo, HIDDEN, "hidden\n")
+        _git(repo, "checkout", "-q", PLAN_BRANCH)
+        _git(repo, "merge", "-q", "--no-ff", "-m", "join side", EXECUTION_BRANCH)
+        _git(repo, "merge", "-q", "--no-ff", "-m", "sync: merge", "origin/main")
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["merge_adds_code", "merge_ours_drops_target", "code_before_merge", "code_reverted_before_merge", "merge_joins_code"],
+)
+def test_unpublished_merge_with_own_code_is_set_back_when_target_did_not_move(repo: Path, case: str) -> None:
+    _move_target(repo)
+    _prepare_bad_merge(repo, case)
+    bad_merge = _git(repo, "rev-parse", PLAN_BRANCH)
+
+    assert at_stage_boundary(_context(repo, scope=[OWN]), FlowStage.EXECUTE, SyncBoundary.STAGE_START) is None
+    assert not _is_published(repo, bad_merge)
+    published = _published_files(repo)
+    assert HIDDEN not in published and "src/of_main.py" in published

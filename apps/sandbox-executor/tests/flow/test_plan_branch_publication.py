@@ -37,7 +37,9 @@ LEDGER_ROW = "holon-knowledge/ledger/pending/plans/I-1-demo.jsonl"
 def _move_target(repo: Path, branch: str = "main", path: str = "src/of_main.py") -> None:
     other = repo.parent / "other"
     if not other.exists():
-        subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(repo.parent / "origin.git"), str(other)], check=True)
+        subprocess.run(
+            ["git", "clone", "-q", "--no-hardlinks", str(repo.parent / "origin.git"), str(other)], check=True
+        )
     else:
         _git(other, "fetch", "-q", "origin")
     _git(other, "checkout", "-q", branch)
@@ -327,9 +329,7 @@ def _refuse_next_pushes(repo: Path, monkeypatch: pytest.MonkeyPatch, count: int 
     _git(origin, "config", "core.hooksPath", str(origin / "hooks"))
 
 
-def _setup_conflict_resolver(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[list[int], FlowContext]:
+def _setup_conflict_resolver(repo: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[int], FlowContext]:
     _publish_child_code(repo)
     _move_target(repo, path=CHILD)
     calls: list[int] = []
@@ -458,9 +458,7 @@ def test_recorded_conflict_merge_is_published_after_refused_push(
     assert _git(origin, "merge-base", "--is-ancestor", first_merge, PLAN_BRANCH) == ""
 
 
-def test_unrecorded_conflict_merge_is_set_back_and_not_published(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unrecorded_conflict_merge_is_set_back_and_not_published(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls, context = _setup_conflict_resolver(repo, monkeypatch)
     _refuse_next_pushes(repo, monkeypatch, 1)
 
@@ -542,7 +540,13 @@ def _prepare_bad_merge(repo: Path, case: str) -> None:
 
 @pytest.mark.parametrize(
     "case",
-    ["merge_adds_code", "merge_ours_drops_target", "code_before_merge", "code_reverted_before_merge", "merge_joins_code"],
+    [
+        "merge_adds_code",
+        "merge_ours_drops_target",
+        "code_before_merge",
+        "code_reverted_before_merge",
+        "merge_joins_code",
+    ],
 )
 def test_unpublished_merge_with_own_code_is_set_back_when_target_did_not_move(repo: Path, case: str) -> None:
     _move_target(repo)

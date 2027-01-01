@@ -28,9 +28,7 @@ def _commit_code_paths(scratch: str, commit: str) -> set[str]:
     return set(code_paths([path for path in listed.split("\0") if path]))
 
 
-def _merge_differing_code(
-    scratch: str, commit: str, parents: list[str], attributes_of: str | None = None
-) -> set[str]:
+def _merge_differing_code(scratch: str, commit: str, parents: list[str], attributes_of: str | None = None) -> set[str]:
     merged = _automatic_merge(scratch, parents, attributes_of)
     # why: without an automatic merge result nothing proves the merge carried no code of its own
     if merged is None:
@@ -86,7 +84,9 @@ def _unpublished_code(context: FlowContext, branch: str, local: str) -> tuple[st
 
 
 def _is_unforged_ancestor(repo_dir: str, ancestor: str, descendant: str) -> bool:
-    return _run_unforged_git(repo_dir, ["merge-base", "--is-ancestor", ancestor, descendant], check=False).returncode == 0
+    return (
+        _run_unforged_git(repo_dir, ["merge-base", "--is-ancestor", ancestor, descendant], check=False).returncode == 0
+    )
 
 
 def _unpublished_plan_target_merge_head(context: FlowContext, branch: str) -> str | None:

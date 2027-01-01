@@ -195,8 +195,13 @@ def _early_result_after_salvage(context: FlowContext, req: SyncRequest, reprobed
     deferred = req.boundary is SyncBoundary.TURN and not reprobed.conflicted_paths
     if not unchanged and not deferred:
         return None
-    if req.branch == context.plan_branch and (error := _publish_unpublished_plan_merge(context, req.branch)) is not None:
-        return SyncResult("blocked", reprobed.head_sha, reprobed.head_sha, reprobed.target_sha, probe=reprobed, error=error)
+    if (
+        req.branch == context.plan_branch
+        and (error := _publish_unpublished_plan_merge(context, req.branch)) is not None
+    ):
+        return SyncResult(
+            "blocked", reprobed.head_sha, reprobed.head_sha, reprobed.target_sha, probe=reprobed, error=error
+        )
     # why: a leftover merge record or prior refused push can leave the branch with the target already merged
     status = "unchanged" if unchanged else "deferred"
     return SyncResult(status, reprobed.head_sha, reprobed.head_sha, reprobed.target_sha, probe=reprobed)

@@ -9,6 +9,7 @@ import pytest
 from sandbox_executor.cli.commands import _flow_terminal as terminal
 from sandbox_executor.cli.commands import flow as flow_command
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
+from sandbox_executor.cli.commands._flow_terminal_closing import ready_comment_body
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY
@@ -202,7 +203,7 @@ def test_json_output_names_the_state_file(
 def test_the_ready_comment_is_not_posted_again_for_the_same_head_sha(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    already = {"body": f"posted\n\n<!-- holon-pr-ready:{_HEAD_SHA} -->"}
+    already = {"body": ready_comment_body(_HEAD_SHA)}
     gh = FakeGh(view=(0, _view_payload(comments=[already])))
     assert _run(monkeypatch, _parse(), _gate_context(tmp_path), gh) == 0
     assert not [call for call in gh.calls if call[1:3] == ["pr", "comment"]]

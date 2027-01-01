@@ -16,6 +16,7 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance_sync import (
     SyncTarget,
     clear_earlier_section,
     record_evaluated,
+    remove_earlier_section,
     with_stale_tick_failure,
 )
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
@@ -85,7 +86,10 @@ def _evaluate_issue(
 ) -> _EvaluatedIssue | dict[str, Any]:
     issue_data = fetch_issue_data(adapter, issue_number)
     if issue_data is None:
-        return issue_not_fetched_result(issue_number, verdict.head_sha)
+        return {
+            **issue_not_fetched_result(issue_number, verdict.head_sha),
+            STALE_TICK_ERROR: f"failed to fetch linked issue #{issue_number}",
+        }
     listed_intent = intent_criteria(context)
     # why: a ticked box no earlier resolution comment reported met was ticked by a person and keeps its tick
     earlier = read_earlier_reports(issue_data, verdict.pr_number, listed_intent)
@@ -96,7 +100,10 @@ def _evaluate_issue(
         return with_stale_tick_failure(criteria_not_parsed_result(issue_number, verdict.head_sha), failure)
     changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
     if isinstance(changed_paths, str):
-        return changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths)
+        removal_failure = remove_earlier_section(adapter, issue_number, str(issue_data.get("body") or ""))
+        return with_stale_tick_failure(
+            changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths), removal_failure
+        )
     reviewed_base = str(review_consensus(context).get("base_branch") or context.target_branch)
     attested, unconfirmed = issue_attestations(issue_data, verdict.pr_number, partial(pull_request_is_merged, adapter))
     asked = asked_texts(context, issue_data, attested)
@@ -153,8 +160,11 @@ def clear_stale_acceptance(adapter: GitHubAdapter, context: FlowContext, pr_numb
     ci = None if raw_checks is None else summarise_ci_checks(raw_checks)
     issue = _evaluate_issue(adapter, context, replace(_observed_from_view(view), ci=ci), issue_number)
     if isinstance(issue, dict):
-        has_no_criteria = issue["error"] == ACCEPTANCE_CRITERIA_NOT_PARSED
-        return issue.get(STALE_TICK_ERROR) if has_no_criteria else str(issue.get("cause") or issue["error"])
+        if issue["error"] == ACCEPTANCE_CRITERIA_NOT_PARSED:
+            return issue.get(STALE_TICK_ERROR)
+        cause = str(issue.get("cause") or issue["error"])
+        extra = issue.get(STALE_TICK_ERROR)
+        return f"{cause}; {extra}" if extra and extra != cause else cause
     return clear_earlier_section(issue.target, issue.boxes)
 
 

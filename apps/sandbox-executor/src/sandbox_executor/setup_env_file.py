@@ -6,7 +6,7 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
-from sandbox_executor.config_env import accept_key, user_env_path
+from sandbox_executor import config_env
 from sandbox_executor.exit_errors import CliRefusal
 
 _UTF8_BOM = "\ufeff"
@@ -15,7 +15,7 @@ _FORBIDDEN_CHARS = ("\n", "\r", "\x00")
 
 
 def _format_entry(key: str, value: str, target: Path) -> str:
-    reason = accept_key(key)
+    reason = config_env.accept_key(key)
     if reason is not None:
         raise CliRefusal(f"Error: cannot write {key} to {target}: {reason}.")
     if any(ch in value for ch in _FORBIDDEN_CHARS):
@@ -94,7 +94,7 @@ def _write_atomic(target: Path, content: str) -> None:
 
 
 def update_user_env_file(updates: Mapping[str, str], path: Path | None = None) -> Path:
-    target = user_env_path() if path is None else path
+    target = config_env.user_env_path() if path is None else path
     if not updates:
         return target
     formatted = {key: _format_entry(key, value, target) for key, value in updates.items()}

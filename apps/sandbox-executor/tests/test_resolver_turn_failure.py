@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import signal
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from sandbox_executor.entrypoint.resolver_turn_failure import (
     exit_description,
     is_network_failure,
     run_turn_retrying_network_failures,
+    signal_for_exit_code,
     without_benign_warnings,
 )
 from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError, _run_resolver_agent
@@ -73,13 +75,38 @@ def test_resolver_network_retries_is_one() -> None:
     [
         (-6, "exited with code -6 (SIGABRT)"),
         (-9, "exited with code -9 (SIGKILL)"),
+        (-15, "exited with code -15 (SIGTERM)"),
+        (137, "exited with code 137 (SIGKILL)"),
+        (143, "exited with code 143 (SIGTERM)"),
         (0, "exited with code 0"),
         (1, "exited with code 1"),
+        (127, "exited with code 127"),
+        (128, "exited with code 128"),
+        (255, "exited with code 255"),
         (-500, "exited with code -500"),
     ],
 )
 def test_exit_description(code: int, expected: str) -> None:
     assert exit_description(code) == expected
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (-9, signal.SIGKILL),
+        (-15, signal.SIGTERM),
+        (137, signal.SIGKILL),
+        (143, signal.SIGTERM),
+        (0, None),
+        (1, None),
+        (127, None),
+        (128, None),
+        (255, None),
+        (-500, None),
+    ],
+)
+def test_signal_for_exit_code(code: int, expected: signal.Signals | None) -> None:
+    assert signal_for_exit_code(code) is expected
 
 
 def test_without_benign_warnings_drops_only_the_warning_line() -> None:

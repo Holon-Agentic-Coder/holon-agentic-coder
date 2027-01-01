@@ -10,11 +10,20 @@ _NETWORK_FAILURE_MARKERS = ("enotfound", "eai_again", "can't reach the api serve
 _BENIGN_WARNING_MARKERS = ("doesn't recognize the model", "context window")
 
 
+def signal_for_exit_code(code: int) -> signal.Signals | None:
+    signum = -code if code < 0 else (code - 128 if code > 128 else None)
+    if signum is None:
+        return None
+    for member in signal.Signals:
+        if member.value == signum:
+            return member
+    return None
+
+
 def exit_description(code: int) -> str:
-    if code < 0:
-        for member in signal.Signals:
-            if member.value == -code:
-                return f"exited with code {code} ({member.name})"
+    member = signal_for_exit_code(code)
+    if member is not None:
+        return f"exited with code {code} ({member.name})"
     return f"exited with code {code}"
 
 

@@ -19,7 +19,12 @@ from sandbox_executor.orchestration.slot_exit_settlement import checkpoint_mtime
 from sandbox_executor.orchestration.slot_launch_captures import bound_launch_captures, newest_launch_capture
 from sandbox_executor.orchestration.slot_lifecycle import REASON_LAUNCH_REFUSED
 from sandbox_executor.orchestration.slot_redraft import IntentReadiness
-from sandbox_executor.orchestration.slot_resume import SlotResumes
+from sandbox_executor.orchestration.slot_resume import (
+    SLOT_RESUMES_FILE,
+    ResumeRecordsUnreadable,
+    SlotResumes,
+    read_resume_records,
+)
 from sandbox_executor.orchestration.slot_stage_runner import CardStages
 from sandbox_executor.orchestration.slot_status import WaitingEntry
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
@@ -133,7 +138,16 @@ class SlotLaunchRefusals:
         row, entry, now = attempt.row, attempt.entry, attempt.now
         earlier_capture = newest_launch_capture(self._state_dir, row.slot_id, entry.entry_id)
         prior_record = self._store.load().get(entry.entry_id) if staged else None
-        before_ns = checkpoint_mtime_ns(self._flow_state_dir, row.slot_id, entry.entry_id) if staged else 0
+        before_ns = (
+            checkpoint_mtime_ns(
+                self._flow_state_dir,
+                row.slot_id,
+                entry.entry_id,
+                recorded_checkpoint=self._recorded_checkpoint(entry.entry_id),
+            )
+            if staged
+            else 0
+        )
         if launch():
             self._card_stages.launch_recorded(row, entry, None, now, staged=staged)
             if staged:
@@ -199,6 +213,13 @@ class SlotLaunchRefusals:
         self, entries: Iterable[WorkEntry], cards_by_id: Mapping[str, Mapping[str, object]], now: float
     ) -> tuple[WaitingEntry, ...]:
         return (*self.split_held(entries, cards_by_id, now)[1], *self._pass_refused.values())
+
+    def _recorded_checkpoint(self, entry_id: str) -> str:
+        try:
+            record = read_resume_records(self._state_dir / SLOT_RESUMES_FILE).get(entry_id)
+        except ResumeRecordsUnreadable:
+            return ""
+        return record.checkpoint if record is not None else ""
 
     def _echoed_capture(self, attempt: CardAttempt, earlier_capture: Path | None) -> str:
         capture = newest_launch_capture(self._state_dir, attempt.row.slot_id, attempt.entry.entry_id)

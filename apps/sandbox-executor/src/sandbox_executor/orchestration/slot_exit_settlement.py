@@ -41,13 +41,26 @@ def _checkpoint_mtime_ns_for_state(state_path: Path, slug: str) -> int:
     return max((_file_mtime_ns(candidate) for candidate in candidates), default=0)
 
 
-def checkpoint_mtime_ns(flow_state_dir: Path, slot_id: str, entry_id: str | None = None) -> int:
+def checkpoint_mtime_ns(
+    flow_state_dir: Path,
+    slot_id: str,
+    entry_id: str | None = None,
+    *,
+    recorded_checkpoint: str | Path | None = None,
+) -> int:
     if entry_id is not None:
         card_slug = card_flow_slug(slot_id, entry_id)
         newest = _checkpoint_mtime_ns_for_state(slot_state_path(flow_state_dir, card_slug), card_slug)
         launch = recorded_launch(flow_state_dir, slot_id)
         if launch is not None and launch.state_path.stem.removeprefix(_STATE_PREFIX) == card_slug:
             newest = max(newest, _checkpoint_mtime_ns_for_state(launch.state_path, card_slug))
+        if recorded_checkpoint:
+            checkpoint_path = Path(recorded_checkpoint)
+            newest = max(
+                newest,
+                _file_mtime_ns(checkpoint_path),
+                _checkpoint_mtime_ns_for_state(slot_state_path(checkpoint_path.parent, card_slug), card_slug),
+            )
         return newest
     launch = recorded_launch(flow_state_dir, slot_id)
     if launch is None:

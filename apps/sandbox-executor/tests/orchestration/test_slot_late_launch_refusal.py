@@ -9,6 +9,7 @@ from typing import IO
 
 import pytest
 from sandbox_executor.orchestration.card_moves import COLUMN_READY
+from sandbox_executor.orchestration.flow_exit import confirm_launching, record_launching
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, FlowTarget
 from sandbox_executor.orchestration.slot_card_parking import (
@@ -252,3 +253,40 @@ def test_late_refusal_of_resumed_card_parks_resume_with_refusal_text(late_harnes
     launches_before = len(late_harness.spawn.children)
     late_harness.pass_after(_PAST_BACK_OFF)
     assert len(late_harness.spawn.children) == launches_before
+
+
+def test_late_refusal_of_resumed_card_with_checkpoint_outside_flow_state_dir(
+    late_harness: _LateHarness, tmp_path: Path
+) -> None:
+    slug = f"{_SLOT}-c{_CARD}"
+    launch_copy = late_harness.state_dir / "launch-intents" / f"{slug}.json"
+    launch_copy.parent.mkdir(parents=True, exist_ok=True)
+    launch_copy.write_text(json.dumps({"slug": slug, "target_branch": "main"}), encoding="utf-8")
+    external_dir = tmp_path / "separate-worktree-state"
+    cp = external_dir / f"checkpoint-{slug}.json"
+    cp.parent.mkdir(parents=True, exist_ok=True)
+    cp.write_text(json.dumps({"intent_slug": slug}), encoding="utf-8")
+    os.utime(cp, (500.0, 500.0))
+    record_launching(late_harness.flow_state_dir, _SLOT, late_harness.flow_state_dir / f"state-{_SLOT}-c99.json")
+    confirm_launching(late_harness.flow_state_dir, _SLOT)
+    write_resume_records(
+        late_harness.state_dir / SLOT_RESUMES_FILE,
+        {_CARD: ResumeRecord(_SLOT, (), 1, "prior halt", RESUME_QUEUED, "", str(cp))},
+    )
+
+    launched = late_harness.pass_after()
+    assert launched["slots"] == [{"slot_id": _SLOT, "state": "running", "entry_id": _CARD, "runner_class": "local"}]
+
+    late_harness.spawn.children[-1].exit_code = 1
+    settled = late_harness.pass_after(5.0)
+
+    synthetic = json.loads((late_harness.flow_state_dir / f"state-{_SLOT}.json").read_text(encoding="utf-8"))
+    assert synthetic["checkpoint_written"] is False
+    records = read_resume_records(late_harness.state_dir / SLOT_RESUMES_FILE)
+    assert records[_CARD].state == RESUME_PARKED
+    assert "late refusal: model endpoint rejected request" in records[_CARD].reason
+    assert settled["slots"] == [{"slot_id": _SLOT, "state": "open", "entry_id": "", "runner_class": "local"}]
+    assert [(row["outcome"], row["detail"]) for row in late_harness.stage_rows("launch")] == [
+        ("advanced", ""),
+        ("stopped", "late refusal: model endpoint rejected request"),
+    ]

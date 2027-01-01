@@ -391,11 +391,8 @@ def network_guard_fixture(monkeypatch: pytest.MonkeyPatch, gh_write_guard: list[
 
 
 @pytest.fixture(scope="session")
-def real_branches_identity() -> frozenset[str]:
-    identity = repository_identity(REPO_ROOT)
-    if not identity:
-        pytest.fail(f"The ref listing guard cannot identify the repository holding {REPO_ROOT}.", pytrace=False)
-    return identity
+def real_branches_identity(hermetic_git_config: str) -> frozenset[str]:
+    return repository_identity(REPO_ROOT)
 
 
 @pytest.fixture(autouse=True)

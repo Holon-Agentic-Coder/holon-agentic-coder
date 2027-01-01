@@ -202,10 +202,8 @@ def test_non_listing_command_in_the_guarded_repository_runs_unchanged(guarded_re
     assert blocked == []
 
 
-def test_flow_status_list_mode_aimed_at_the_checkout_is_caught(
-    tmp_path: Path, real_branches_guard: list[str], real_branches_identity: frozenset[str]
-) -> None:
-    if not real_branches_identity:
+def test_flow_status_list_mode_aimed_at_the_checkout_is_caught(tmp_path: Path, real_branches_guard: list[str]) -> None:
+    if not repository_identity(REPO_ROOT):
         pytest.fail(f"git cannot identify the checkout at {REPO_ROOT}", pytrace=False)
     row = {"slug": "listed", "attempt": 1, "pid": 100, "started_at": "2026-01-01T00:00:00Z", "exit_code": 0}
     (tmp_path / flow_run_rows.RUN_ROWS_FILENAME).write_text(json.dumps(row) + "\n", encoding="utf-8")

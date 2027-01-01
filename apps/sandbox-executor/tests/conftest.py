@@ -390,17 +390,12 @@ def network_guard_fixture(monkeypatch: pytest.MonkeyPatch, gh_write_guard: list[
         pytest.fail("Network access ran in this test: " + "; ".join(blocked), pytrace=False)
 
 
-@pytest.fixture(scope="session")
-def real_branches_identity(hermetic_git_config: str) -> frozenset[str]:
-    return repository_identity(REPO_ROOT)
-
-
 @pytest.fixture(autouse=True)
 def real_branches_guard(
-    monkeypatch: pytest.MonkeyPatch, network_guard_fixture: list[str], real_branches_identity: frozenset[str]
+    monkeypatch: pytest.MonkeyPatch, network_guard_fixture: list[str], hermetic_git_config: str
 ) -> Iterator[list[str]]:
     blocked: list[str] = []
-    monkeypatch.setattr(subprocess, "Popen", real_branches_popen(blocked, real_branches_identity))
+    monkeypatch.setattr(subprocess, "Popen", real_branches_popen(blocked, repository_identity(REPO_ROOT)))
     yield blocked
     if blocked:
         pytest.fail(

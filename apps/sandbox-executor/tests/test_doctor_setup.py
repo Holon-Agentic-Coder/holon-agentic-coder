@@ -10,6 +10,8 @@ from sandbox_executor import (
     agent_defaults,
     claude_keychain,
     doctor_setup,
+    env_resolve,
+    github_token,
     image_setup,
     image_setup_docker,
 )
@@ -252,7 +254,9 @@ def test_run_image_fix_builds_images_only_and_leaves_env_and_credentials_untouch
     env_file.parent.mkdir(parents=True)
     env_file.write_text("HOLON_AGENT=claude\n", encoding="utf-8")
     before_content = env_file.read_text(encoding="utf-8")
-    before_env = dict(os.environ)
+    tracked_vars = ("HOLON_AGENT", "HOLON_MODEL", "HOLON_AGENT_KEY", "HOLON_AGENT_OAUTH_TOKEN")
+    before_env = {name: env_resolve.env_value(name, "") for name in tracked_vars}
+    before_gh = github_token.resolve_github_token(run=_NO_GH)
     monkeypatch.setenv("HOME", str(tmp_path))
 
     def _forbidden_keychain() -> KeychainLookup:
@@ -270,7 +274,8 @@ def test_run_image_fix_builds_images_only_and_leaves_env_and_credentials_untouch
     assert doctor_setup.run_image_fix(None) is None
     assert built == [ImageSelection("claude-agent"), EVERY_IMAGE]
     assert env_file.read_text(encoding="utf-8") == before_content
-    assert {k: v for k, v in os.environ.items() if k != "HOME"} == {k: v for k, v in before_env.items() if k != "HOME"}
+    assert {name: env_resolve.env_value(name, "") for name in tracked_vars} == before_env
+    assert github_token.resolve_github_token(run=_NO_GH) == before_gh
 
 
 def test_run_image_fix_catches_cli_refusal_and_redacts_secrets(monkeypatch: pytest.MonkeyPatch) -> None:

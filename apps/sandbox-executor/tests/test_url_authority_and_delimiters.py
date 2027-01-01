@@ -12,7 +12,7 @@ import tempfile
 from collections.abc import Iterator
 
 import pytest
-from sandbox_executor import cli, local_llm, local_llm_health, preflight_probe_cmd
+from sandbox_executor import cli, doctor_setup, local_llm, local_llm_health, preflight_probe_cmd
 from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.launcher import env_files
 
@@ -310,6 +310,8 @@ def test_credential_in_invalid_envelope_value_never_echoed(monkeypatch, tmp_path
             rejected = "TIMEOUT" not in case_id and "BUDGET" not in case_id
             with _invalid_value_case(case_id, env, host_config, credential, home) as (out, docker):
                 codes = _invalid_value_doctor(out)
+                # why: doctor setup checks invoke docker; only run_docker_container's argv belongs to the launch check
+                docker.argv.clear()
                 codes.append(cli.run_docker_container("planner", "img", [], agent_id="pi"))
             if _leaks(_without_fixture_paths(out, docker.argv, home), credential):
                 failures.append(case_id)
@@ -506,6 +508,7 @@ def _run_unparseable_doctor(
         # why: plain stand-ins, not MagicMocks, as in `_doctor`
         mp.setattr(local_llm, "host_models_json", lambda *_a, host_config=host_config, **_k: host_config)
         mp.setattr(cli_doctor, "run_preflight_probe", probe_stand_in)
+        mp.setattr(doctor_setup, "collect_setup_report", lambda *_a, **_kw: doctor_setup.SetupReport(items=()))
         assert local_llm_health.health_url(value) is None
 
         def fetch(url: str, timeout: float, probed: list[str] = probed) -> bytes:

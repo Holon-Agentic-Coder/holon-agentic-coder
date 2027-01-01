@@ -39,6 +39,7 @@ from sandbox_executor.flow.stages.execute_resume_id import _local_executions_bef
 from sandbox_executor.flow.stages.execute_veto import execution_veto_error
 from sandbox_executor.flow.stages.plan_decision import _over_budget_failure, _plan_budget_decision
 from sandbox_executor.flow.stages.plan_support import replan_feedback_env
+from sandbox_executor.flow.stages.replanned_touch_set import _ensure_replanned_touch_set
 from sandbox_executor.flow.stages.stage_support import stage_success
 from sandbox_executor.flow.stages.token_scope_guard import token_scope_failure
 from sandbox_executor.flow.stages.touch_set_guard import touch_set_violation_result
@@ -138,8 +139,10 @@ class ExecuteStage(_AmendedExecutionMixin, _ExecuteOutcomeMixin):
             # why: so admitting the parent union would only serialise the flow behind unrelated PRs.
             return plan_refresh_stage_failure(context, state.start_time)
         # why: always refresh plan_branch onto origin/<target> before dispatch, even without an admission wait
-        return admission_stage_failure(context, state.start_time) or plan_refresh_stage_failure(
-            context, state.start_time
+        return (
+            _ensure_replanned_touch_set(context, state.start_time)
+            or admission_stage_failure(context, state.start_time)
+            or plan_refresh_stage_failure(context, state.start_time)
         )
 
     def resume_point(self) -> StageResult | None:

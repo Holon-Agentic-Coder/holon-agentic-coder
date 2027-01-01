@@ -24,6 +24,11 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     add_target_worktree_option(parser, default=".")
     parser.add_argument("--json", action="store_true", help="Output the resolution and probe result as JSON.")
     parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="Build missing or stale sandbox images and re-check.",
+    )
+    parser.add_argument(
         "--timeout",
         type=float,
         default=None,

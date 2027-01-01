@@ -6,7 +6,7 @@
 - **Intent Branch:** `I-1798792071-agy-1-c1997/_`
 - **Evaluating Agent:** `antigravity-agent/gemini-4-neon`
 - **Plan Agent:** `antigravity-agent/gemini-4-neon`
-- **Evaluation Timestamp:** `2027-01-01T09:24:27.000Z`
+- **Evaluation Timestamp:** `2027-01-01T09:33:54.000Z`
 - **Evaluated Commit SHA:** `edbb37a35eb8455f6e0c84505832baf4cd594f9e`
 - **Base SHA:** `f6851e53953431c878680eae16648a423200efe7`
 - **Merge-Base SHA:** `f6851e53953431c878680eae16648a423200efe7`
@@ -87,7 +87,7 @@ Declared entries the diff did not touch:
 - **Pipeline runs:** `1`
 - **Pipeline reruns:** `0`
 - **Non-defect churn (target merge):** `0`
-- **Non-defect churn (bookkeeping):** `0`
+- **Non-defect churn (bookkeeping):** `1`
 - **Non-defect churn (CI noise):** `0`
 - **Review iterations:** `2` of cap `25`; converged: `yes`
 
@@ -96,9 +96,9 @@ Declared entries the diff did not touch:
 ## 7. Self-Explaining Code Counts
 
 Against the merge base with origin/main: added 0 docstring(s), added 0 comment(s), removed 0 docstring(s) and removed 0
-comment(s) across 12 changed file(s).
+comment(s) across 13 changed file(s).
 
-- Changed files checked: 12
+- Changed files checked: 13
 - Added docstrings: 0
 - Added comments (not '# why:'): 0
 - Removed docstrings: 0

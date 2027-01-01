@@ -27,8 +27,9 @@ from sandbox_executor.runner_image_check import (
 _ACCEPTED_ANSWERS = frozenset({"y", "yes"})
 
 
-def is_installed_package(package_dir: Path = PACKAGE_DIR) -> bool:
-    return (package_dir / PACKAGED_INPUTS_DIRNAME).is_dir()
+def is_installed_package(package_dir: Path | None = None) -> bool:
+    root = PACKAGE_DIR if package_dir is None else package_dir
+    return (root / PACKAGED_INPUTS_DIRNAME).is_dir()
 
 
 def is_interactive() -> bool:
@@ -55,9 +56,10 @@ def missing_image_check(
     image: str,
     *,
     runner: str | None = None,
-    is_missing: Callable[[str], bool] = image_missing_locally,
+    is_missing: Callable[[str], bool] | None = None,
 ) -> MissingInstalledImage | None:
-    if is_missing(image):
+    probe = image_missing_locally if is_missing is None else is_missing
+    if probe(image):
         return MissingInstalledImage(image=image, runner=runner or runner_for_image(image))
     return None
 

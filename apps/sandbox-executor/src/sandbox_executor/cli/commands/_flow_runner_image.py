@@ -8,15 +8,22 @@ from typing import Any
 
 from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING
 from sandbox_executor.agent_id import normalise_agent_id
+from sandbox_executor.cli.commands._installed_image_setup import (
+    InstalledImageDeps,
+    InstalledImageIssue,
+    handle_installed_image_issue,
+    is_installed_package,
+    missing_image_check,
+)
 from sandbox_executor.cli.preflight import flow_dispatches_agent
 from sandbox_executor.exit_errors import CliRefusal
+from sandbox_executor.image_setup import ORCHESTRATOR_IMAGE, ImageSelection
 from sandbox_executor.preflight import preflight_skipped_by_env
 from sandbox_executor.preflight_image_commit import ENGINE_SOURCE_DIR
 from sandbox_executor.runner_image_check import (
     InstalledImageCheck,
     RunnerImageCheck,
     check_runner_image,
-    installed_stale_message,
 )
 
 logger = logging.getLogger(__name__)
@@ -66,6 +73,41 @@ def _rebuild_then_recheck(image: str, check: ImageCheck, build: Callable[[], int
         raise CliRefusal(f"Error: runner image {image} is still stale after one rebuild: {after.describe()}")
 
 
+def _inspect_orchestrator_issue(check: ImageCheck) -> InstalledImageIssue | None:
+    orchestrator = check(ORCHESTRATOR_IMAGE)
+    if isinstance(orchestrator, InstalledImageCheck):
+        return orchestrator if orchestrator.stale else None
+    if orchestrator is None:
+        return missing_image_check(ORCHESTRATOR_IMAGE)
+    return None
+
+
+def _handle_installed_flow_images(
+    runner: str,
+    image: str,
+    found: InstalledImageCheck | None,
+    check: ImageCheck,
+) -> None:
+    deps = InstalledImageDeps(check=check)
+    selection = ImageSelection(runner)
+    if isinstance(found, InstalledImageCheck):
+        if found.stale:
+            handle_installed_image_issue(found, selection, (image,), deps=deps)
+            return
+        if is_installed_package():
+            issue = _inspect_orchestrator_issue(check)
+            if issue is not None:
+                handle_installed_image_issue([issue], selection, (ORCHESTRATOR_IMAGE,), deps=deps)
+        return
+    if not is_installed_package():
+        return
+    issues = [
+        issue for issue in (missing_image_check(image), _inspect_orchestrator_issue(check)) if issue is not None
+    ]
+    if issues:
+        handle_installed_image_issue(issues, selection, (image, ORCHESTRATOR_IMAGE), deps=deps)
+
+
 def refresh_stale_runner_image(
     args: argparse.Namespace,
     context: Any | None,
@@ -76,13 +118,15 @@ def refresh_stale_runner_image(
 ) -> None:
     if _image_refresh_skipped(args, context):
         return
-    image = AGENT_IMAGE_MAPPING.get(normalise_agent_id(agent))
+    runner = normalise_agent_id(agent)
+    image = AGENT_IMAGE_MAPPING.get(runner)
     if not image:
         return
     found = check(image)
-    if found is None or not found.stale:
+    if found is None or isinstance(found, InstalledImageCheck):
+        _handle_installed_flow_images(runner, image, found, check)
         return
-    if isinstance(found, InstalledImageCheck):
-        raise CliRefusal(f"Error: {installed_stale_message(found)}")
+    if not found.stale:
+        return
     logger.info("Runner image %s is stale; rebuilding before the first stage: %s", image, found.describe())
     _rebuild_then_recheck(image, check, build)

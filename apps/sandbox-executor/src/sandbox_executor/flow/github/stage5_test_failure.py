@@ -10,6 +10,7 @@ from sandbox_executor.entrypoint import (
     targeted_test_mode,
     test_failure_classify,
     test_failure_record,
+    whole_tree_tests,
 )
 from sandbox_executor.failure_classification import UNDIAGNOSED_CLASSIFICATION
 from sandbox_executor.flow.context import FlowContext
@@ -24,6 +25,7 @@ _UNIT_TEST_MARKER_SELECTION = targeted_test_mode.UNIT_TEST_MARKER_SELECTION
 _select_targeted_tests = targeted_test_mode.select_targeted_tests
 _run_targeted_selection = targeted_test_mode.run_targeted_selection
 _failed_test_ids_from_output = review_failure_detail.failed_test_ids
+_whole_tree_tests = whole_tree_tests
 
 UNKNOWN_EXECUTION_ID = "E-unknown"
 _LOG_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*Z ?")

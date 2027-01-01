@@ -181,7 +181,9 @@ def _is_full_suite_verdict(verdict: _ConsolidatedTreeVerdict | None) -> bool:
     return verdict.test_mode == "full" or "task test" in (verdict.step or "")
 
 
-def _verify_targeted_tree(measure: _TreeMeasure, worktree: str) -> _ConsolidatedTreeVerdict:
+def _verify_targeted_tree(
+    measure: _TreeMeasure, worktree: str, target_branch: str = "main"
+) -> _ConsolidatedTreeVerdict:
     if (failed := _failed_lint(worktree)) is not None:
         return failed
     # why: the targeted measurement takes no full-suite slot and never starts the full-suite command.
@@ -194,7 +196,10 @@ def _verify_targeted_tree(measure: _TreeMeasure, worktree: str) -> _Consolidated
         verdict = _ConsolidatedTreeVerdict(False, False, _TARGETED_STEP, bounded_output_tail(detail))
     elif measurement.rate is None and (refusal := _unmeasured_fix_refusal(worktree)):
         verdict = _ConsolidatedTreeVerdict(False, False, _TARGETED_STEP, refusal, tests_measured=False)
-    return replace(verdict, test_mode=measurement.mode, test_seconds=measurement.seconds)
+    verdict = replace(verdict, test_mode=measurement.mode, test_seconds=measurement.seconds)
+    from sandbox_executor.flow.review.whole_tree_landing import _join_whole_tree_verdict
+
+    return _join_whole_tree_verdict(worktree, verdict, target_branch)
 
 
 def _verify_consolidated_tree(worktree: str) -> _ConsolidatedTreeVerdict:

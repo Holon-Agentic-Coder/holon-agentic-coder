@@ -2,13 +2,25 @@ from __future__ import annotations
 
 import itertools
 import json
+import string
 from typing import Any
 
 from sandbox_executor.flow_observability import build_turn_record
 from sandbox_executor.review_turn_trace import full_suite_refusal
 from sandbox_executor.turns import TurnConfig, TurnResult
 
+from tests import seeded_secrets
+
 _CALL_IDS = itertools.count(1)
+
+
+def random_text(label: str) -> str:
+    rng = seeded_secrets.generator(f"recorded-step-commands:{label}")
+    return "".join(rng.choice(string.ascii_letters) for _ in range(24))
+
+
+def codex_event(**arguments: Any) -> dict[str, Any]:
+    return {"type": "item.completed", "item": {"type": "command_execution", "exit_code": 0, **arguments}}
 
 
 def claude_event(tool: str | None, **tool_input: Any) -> dict[str, Any]:

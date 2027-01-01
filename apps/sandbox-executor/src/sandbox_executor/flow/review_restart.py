@@ -36,17 +36,21 @@ from sandbox_executor.flow.review.merged_head_resume import (
     resumed_restart,
     withdraw_after_rejected_restart,
 )
-from sandbox_executor.flow.review.merged_head_routing import refuse_calibration, route_merged_head_failure
+from sandbox_executor.flow.review.merged_head_routing import (
+    _ALREADY_PUSHED,
+    _NOT_PUSHED,
+    _NOTHING_PUSHED,
+    _PUSHED_KEY,
+    _recorded_push,
+    refuse_calibration,
+    route_merged_head_failure,
+)
 from sandbox_executor.git import run_git
 
 MAX_MERGED_HEAD_REVIEW_RESTARTS = 3
 NO_APPROVAL = "no Stage 4 approval recorded"
 _DEFERRED_HEAD_KEY = "deferred_merged_head"
-_PUSHED_KEY = "calibration_pushed"
 _GATE_RECORD_KEYS = frozenset({"state", "head_sha", "runs", "reruns", "reason"})
-_NOTHING_PUSHED = "nothing was calibrated or pushed"
-_ALREADY_PUSHED = "the calibration commits are already pushed"
-_NOT_PUSHED = "no calibration commit was pushed to the execution branch"
 _NO_COMMIT_ON_HEAD = "No calibration commit was pushed for this head."
 _COMMITS_ON_HEAD = "This head carries the pushed calibration commits."
 _NONE_RECORDED = "none recorded"
@@ -94,13 +98,6 @@ def _refuse_unapproved(context: FlowContext, start: str) -> tuple[StageResult, d
         "nothing was calibrated or pushed. Run the review stage first (resume from review) to record an approval."
     )
     return _stage_failure(context, FlowStage.CALIBRATE, start, error, merged_head_ci=record), record
-
-
-def _recorded_push(context: FlowContext, record: dict[str, Any]) -> bool | None:
-    earlier = context.stage_results.get(FlowStage.CALIBRATE.value)
-    payload = earlier.payload if earlier is not None else {}
-    pushed, head = payload.get(_PUSHED_KEY), (payload.get("merged_head_ci") or {}).get("head_sha")
-    return pushed if isinstance(pushed, bool) and head and head == record.get("head_sha") else None
 
 
 def _settled_before_head_check(context: FlowContext, start: str) -> tuple[StageResult | None, dict[str, Any]] | None:

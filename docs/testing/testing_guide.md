@@ -106,6 +106,20 @@ without file names stay refused. Run a test file that a plan adds in a `uv run p
 guard also fails every test marked `stress`, even when its file is named on its own, because such a test starts the
 whole suite itself; add `-m "not stress"` to deselect them.
 
+#### Whole-Tree Scanning Tests in Targeted Mode
+
+Tests that scan the whole source or test tree (and can therefore break from any module change even when not selected by
+import-graph impact) are listed in `holon-config/hygiene/whole_tree_tests.json`. With targeted test mode enabled, the
+execute stage, the review resolver, and the combined/consolidated review tree each run the listed files in a parallel
+`pytest` run of their own (`-n auto --dist worksteal -m "not integration_test and not stress"`) alongside the affected
+tests before pushing. Any failure that matches an identical failure on `main` is cleared and logged; new failures in the
+execute stage or review resolver return to the agent of the same stage run with the failing test name and message.
+
+When adding a new test that scans the repository, package, or test tree, add its repository-relative POSIX path to
+`holon-config/hygiene/whole_tree_tests.json` and verify the registry with
+`uv run pytest apps/sandbox-executor/tests/test_whole_tree_tests_registry.py`. The registry test statically enforces
+completeness, existence, uniqueness, unit-selection membership, and the 4-core timing budget (`<= 90` seconds).
+
 ---
 
 ## 2. Running Linting and Format Checks

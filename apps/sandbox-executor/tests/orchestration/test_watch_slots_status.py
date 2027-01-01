@@ -32,7 +32,9 @@ from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, build_w
 from tests.orchestration.slot_rigs import LEDGER_FILE
 
 _HELD_REASON = "launch refused; attempt 1 of 3; backing off; coverage record refused"
-_ITEM_LIST_CALL = ["gh", "project", "item-list", "2", "--owner", "owner", "--format", "json", "--limit", "200"]
+_STATUS_FIELD_ID = 77
+_REST_FIELDS_CALL = ["gh", "api", "/orgs/owner/projectsV2/2/fields"]
+_REST_ITEMS_CALL = ["gh", "api", "--paginate", f"/orgs/owner/projectsV2/2/items?per_page=100&fields={_STATUS_FIELD_ID}"]
 
 _FAKE_TOOL = """
 import json
@@ -45,7 +47,8 @@ call = [tool.name, *sys.argv[1:]]
 with (outside / "calls.log").open("a", encoding="utf-8") as log:
     log.write(json.dumps(call) + "\\n")
 answers = {
-    ("gh", "project", "item-list"): lambda: (outside / "board.json").read_text(encoding="utf-8"),
+    ("gh", "api", "/orgs/owner/projectsV2/2/fields"): lambda: json.dumps([{"id": 77, "name": "Status"}]),
+    ("gh", "api", "--paginate"): lambda: (outside / "board.json").read_text(encoding="utf-8"),
     ("gh", "api", "rate_limit"): lambda: "5000",
 }
 if call[:2] == ["holon", "launch-check"]:
@@ -83,10 +86,21 @@ class _WatchedTable:
 
     def offers_ready_cards(self, *numbers: int) -> None:
         items = [
-            {"status": "Ready", "content": {"type": "Issue", "number": number, "repository": "owner/repo", "body": ""}}
+            {
+                "id": 1000 + number,
+                "content_type": "Issue",
+                "content": {
+                    "number": number,
+                    "state": "open",
+                    "repository": {"full_name": "owner/repo"},
+                    "body": "",
+                    "labels": [],
+                },
+                "fields": [{"id": _STATUS_FIELD_ID, "name": "Status", "value": {"name": {"raw": "Ready"}}}],
+            }
             for number in numbers
         ]
-        (self._outside / "board.json").write_text(json.dumps({"items": items}), encoding="utf-8")
+        (self._outside / "board.json").write_text(json.dumps(items), encoding="utf-8")
 
     def has_drafted(self, *numbers: int) -> None:
         for number in numbers:
@@ -160,7 +174,7 @@ def test_status_changes_no_file_and_starts_nothing_with_an_open_slot_and_an_elig
     watched.run("--status", "--settle-superseded")
 
     assert watched.snapshot() == before
-    assert watched.calls() == [_ITEM_LIST_CALL]
+    assert watched.calls() == [_REST_FIELDS_CALL, _REST_ITEMS_CALL]
     assert json.loads(capsys.readouterr().out) == {
         "slots": [
             _slot("slot-running", "running", "31"),
@@ -184,7 +198,7 @@ def test_status_of_a_table_that_never_ran_creates_no_directory_and_drafts_nothin
 
     assert watched.snapshot() == before
     assert not watched.state_dir.exists()
-    assert watched.calls() == [_ITEM_LIST_CALL]
+    assert watched.calls() == [_REST_FIELDS_CALL, _REST_ITEMS_CALL]
     assert json.loads(capsys.readouterr().out) == {
         "slots": [_slot("slot-open", "open")],
         "queue": [_waiting("41", "drafting")],

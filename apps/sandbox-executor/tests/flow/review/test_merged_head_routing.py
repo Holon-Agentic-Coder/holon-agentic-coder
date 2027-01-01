@@ -16,7 +16,11 @@ from sandbox_executor.flow.review.delta_review import delta_state_of
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review.merged_head_resume import pending_scoped_restart
-from sandbox_executor.flow.review.merged_head_routing import _judge_red_timing_gate, route_merged_head_failure
+from sandbox_executor.flow.review.merged_head_routing import (
+    _judge_red_timing_gate,
+    refuse_calibration,
+    route_merged_head_failure,
+)
 from sandbox_executor.flow.review.timing_gate_block import _TIMING_STOP_KEY
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.flow.stages.stage5_waiting_ledger import _waiting_ledger_goes_out
@@ -620,3 +624,50 @@ def test_a_failed_read_before_the_calibration_is_tried_once_more_and_then_named(
     logged = [line for line in ctx.logs if "could not be read" in line]
     assert len(failed_reads) == unread and len(logged) == unread - 1
     assert all(f"{named} could not be read" in line for line in logged)
+
+
+def test_refuse_calibration_keeps_already_pushed_wording_for_same_head(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    ctx.stage_results[FlowStage.CALIBRATE.value] = StageResult(
+        FlowStage.CALIBRATE,
+        StageStatus.FAILED,
+        "2026-01-01T00:00:00Z",
+        "2026-01-01T00:00:01Z",
+        payload={"merged_head_ci": {"head_sha": MERGED}, "calibration_pushed": True},
+        error="previous stop",
+    )
+    stopped = refuse_calibration(ctx, "2026-01-01T00:01:00Z", _red())
+    assert stopped.status == StageStatus.FAILED
+    assert stopped.payload["calibration_pushed"] is True
+    assert "the calibration commits are already pushed" in str(stopped.error)
+    assert "nothing was calibrated or pushed" not in str(stopped.error)
+
+
+@pytest.mark.parametrize(
+    "prior_payload",
+    [
+        None,
+        {"merged_head_ci": {"head_sha": MERGED}, "calibration_pushed": False},
+        {"merged_head_ci": {"head_sha": MERGED}},
+        {"merged_head_ci": {"head_sha": "different-head"}, "calibration_pushed": True},
+    ],
+    ids=["no-prior-stage", "pushed-false", "pushed-absent", "different-head"],
+)
+def test_refuse_calibration_keeps_nothing_pushed_when_same_head_was_not_pushed(
+    tmp_path: Path, prior_payload: dict[str, Any] | None
+) -> None:
+    ctx = _ctx(tmp_path)
+    if prior_payload is not None:
+        ctx.stage_results[FlowStage.CALIBRATE.value] = StageResult(
+            FlowStage.CALIBRATE,
+            StageStatus.FAILED,
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:01Z",
+            payload=prior_payload,
+            error="previous stop",
+        )
+    stopped = refuse_calibration(ctx, "2026-01-01T00:01:00Z", _red())
+    assert stopped.status == StageStatus.FAILED
+    assert "calibration_pushed" not in stopped.payload
+    assert "nothing was calibrated or pushed" in str(stopped.error)
+    assert "the calibration commits are already pushed" not in str(stopped.error)

@@ -339,6 +339,7 @@ def _run_installed_doctor(
             "PATH": str(docker.bin_dir),
             "HOME": str(home),
             "TMPDIR": str(system_temp),
+            "GITHUB_TOKEN": "ghp_test_token",
             "HOLON_AGENT_KEY": "test-dummy-key",
             "ANTHROPIC_API_KEY": "test-dummy-key",
         },
@@ -385,7 +386,9 @@ def _assert_stale_doctor_then_setup_passes(
     combined = stale.stdout + stale.stderr
     assert stale.returncode != 0, combined
     assert docker.run_calls() == []
-    assert [call.arguments[:2] for call in docker.calls()] == [["image", "inspect"]]
+    assert docker.bake_calls() == []
+    inspected = {call.arguments[-1] for call in docker.calls() if call.arguments[:2] == ["image", "inspect"]}
+    assert {"holon/base", "holon/orchestrator", f"holon/agent-{DOCTOR_RUNNER}"} <= inspected
     assert f"holon/agent-{DOCTOR_RUNNER}" in combined
     assert expected_image_digest in combined
     assert expected_installed_digest in combined

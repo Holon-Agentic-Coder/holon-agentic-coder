@@ -11,6 +11,7 @@ from typing import Any
 
 from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY
 from sandbox_executor.flow.context import FlowContext, FlowStage
+from sandbox_executor.flow.issue_criteria import resolve_issue_number
 from sandbox_executor.flow.review.delta_review_forwarding import discard_forwarded_decision
 from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.review_target import ReviewTarget
@@ -60,14 +61,10 @@ def _recorded_halt_kind(state: Any) -> str | None:
     return kind if isinstance(kind, str) and kind else None
 
 
-def _recorded_base(context: FlowContext, target_branch: str) -> str:
-    return str(_review_consensus(context).get("base_branch") or target_branch)
-
-
 def _base_changed(context: FlowContext, target_branch: str, pr_base: str | None) -> bool:
     if not pr_base:
         return False
-    return pr_base != _recorded_base(context, target_branch)
+    return pr_base != str(_review_consensus(context).get("base_branch") or target_branch)
 
 
 def _withdraw_old_diff_state(context: FlowContext) -> None:
@@ -91,12 +88,8 @@ def _withdraw_if_base_changed(context: FlowContext, target_branch: str, pr_base:
     return True
 
 
-def _handover_path(repo_dir: str) -> str:
-    return os.path.join(repo_dir, _BASE_HANDOVER_REL)
-
-
 def _write_review_base(repo_dir: str, head_branch: str, base_branch: str) -> None:
-    path = _handover_path(repo_dir)
+    path = os.path.join(repo_dir, _BASE_HANDOVER_REL)
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         # why: a fresh temp file renamed over the target never follows a link planted in the shared worktree.
@@ -115,14 +108,14 @@ def _write_review_base(repo_dir: str, head_branch: str, base_branch: str) -> Non
 
 def _discard_review_base(repo_dir: str) -> None:
     with contextlib.suppress(OSError):
-        os.remove(_handover_path(repo_dir))
+        os.remove(os.path.join(repo_dir, _BASE_HANDOVER_REL))
 
 
 def _read_review_base(repo_dir: str, head_branch: str) -> str | None:
     if not head_branch:
         return None
     try:
-        with open(_handover_path(repo_dir), encoding="utf-8") as handle:
+        with open(os.path.join(repo_dir, _BASE_HANDOVER_REL), encoding="utf-8") as handle:
             payload = json.load(handle)
     except (OSError, ValueError):
         return None
@@ -151,13 +144,20 @@ def _host_pr_number(rt: Any, state: Any, pr_number_of: Callable[[FlowContext, in
     direct = (target.pr_number if target is not None else None) or state.pr_res.get("pr_number")
     if direct:
         return str(direct)
-    if _review_consensus(rt.context).get("status") == "base_changed" or os.path.exists(_handover_path(rt.repo_dir)):
+    if _review_consensus(rt.context).get("status") == "base_changed" or os.path.exists(
+        os.path.join(rt.repo_dir, _BASE_HANDOVER_REL)
+    ):
         return pr_number_of(rt.context, target.pr_number if target is not None else None)
     return ""
 
 
 def _prepare_host_review_base(rt: Any, state: Any, callbacks: _ResumeCallbacks) -> None:
-    if state is None or rt.effective_dry_run or state.resolved_target is None:
+    if (
+        state is None
+        or rt.effective_dry_run
+        or state.resolved_target is None
+        or resolve_issue_number(rt.context) is None
+    ):
         return
     pr_number = _host_pr_number(rt, state, callbacks.pr_number_of)
     if not pr_number or not rt.github.available:

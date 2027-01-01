@@ -173,10 +173,6 @@ def _prior_acceptance_record(context: FlowContext, in_container: bool) -> dict[s
     return dict(prior_record) if isinstance(prior_record, dict) else None
 
 
-def _resume_acceptance(rt: _LoopRuntime, state: _ReviewLoopState, in_container: bool) -> dict[str, Any] | None:
-    return acceptance_resume.resume_from_runtime(rt, state, in_container)
-
-
 def run_review_loop(  # noqa: PLR0913
     context: FlowContext,
     target: str | None = None,
@@ -267,7 +263,7 @@ def run_review_loop(  # noqa: PLR0913
         return refused
     if (stall_refusal := _stall_retry_refusal(context, rt.repo_dir, state)) is not None:
         return stall_refusal
-    if (standalone := _resume_acceptance(rt, state, in_container)) is not None:
+    if (standalone := acceptance_resume.resume_from_runtime(rt, state, in_container)) is not None:
         return standalone
     acceptance_check.drop_stale_unmet(state)
     drop_carried_criteria_of_a_part(rt, state)

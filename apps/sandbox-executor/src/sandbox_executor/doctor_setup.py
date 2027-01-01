@@ -21,7 +21,7 @@ from sandbox_executor.image_setup_docker import require_docker_for_build
 from sandbox_executor.launcher.messages import redact_cli_error
 from sandbox_executor.preflight_image_commit import CommandRunner as DockerCommandRunner
 from sandbox_executor.redaction import DEFAULT_ENV_LITERAL_NAMES, REDACTION_MARKER
-from sandbox_executor.runners import RUNNER_SPECS
+from sandbox_executor.runners import RUNNER_SPECS, RunnerSpec
 
 _MIN_SECRET_LEN = 4
 _GH_AUTH_FIX = "gh auth login -h github.com -s workflow"
@@ -185,22 +185,25 @@ def _check_model(resolution: ResolutionOutcome, env: Mapping[str, str] | None) -
     return SetupItem("model", "missing", False, detail, fix)
 
 
-def _check_credential_source(resolution: ResolutionOutcome, env: Mapping[str, str] | None) -> SetupItem:
-    if not resolution.runner:
-        return SetupItem("credential_source", "missing", False, "runner not resolved", _GENERIC_KEY_FIX)
-    norm = normalise_agent_id(resolution.runner)
-    spec = RUNNER_SPECS.get(norm)
-    if spec is None:
-        return SetupItem("credential_source", "missing", False, "runner not resolved", _GENERIC_KEY_FIX)
-    source = runner_credential_source(resolution.runner, env)
+def _credential_source_detail(runner: str, spec: RunnerSpec, env: Mapping[str, str] | None) -> str | None:
+    source = runner_credential_source(runner, env)
     if source != NO_CREDENTIAL_SOURCE:
-        return SetupItem("credential_source", "ok", True, f"source={source}", "")
+        return f"source={source}"
     if spec.supports_local_gateway and env_flag("HOLON_LOCAL_LLM", env=env):
-        return SetupItem("credential_source", "ok", True, "source=local_llm", "")
-    if env is not None and any((env.get(name) or "").strip() for name in spec.api_key_env_vars):
-        return SetupItem("credential_source", "ok", True, "source=session/env", "")
-    if env is None and spec.check_credentials() is None:
-        return SetupItem("credential_source", "ok", True, "source=session/env", "")
+        return "source=local_llm"
+    has_env_key = env is not None and any((env.get(name) or "").strip() for name in spec.api_key_env_vars)
+    if has_env_key or (env is None and spec.check_credentials() is None):
+        return "source=session/env"
+    return None
+
+
+def _check_credential_source(resolution: ResolutionOutcome, env: Mapping[str, str] | None) -> SetupItem:
+    spec = RUNNER_SPECS.get(normalise_agent_id(resolution.runner)) if resolution.runner else None
+    if resolution.runner is None or spec is None:
+        return SetupItem("credential_source", "missing", False, "runner not resolved", _GENERIC_KEY_FIX)
+    detail = _credential_source_detail(resolution.runner, spec, env)
+    if detail is not None:
+        return SetupItem("credential_source", "ok", True, detail, "")
     fix = _GENERIC_KEY_FIX if spec.accepts_generic_agent_key else _OAUTH_TOKEN_FIX
     return SetupItem("credential_source", "missing", False, "no credential found", fix)
 

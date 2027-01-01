@@ -422,3 +422,82 @@ def test_asking_the_ignore_rules_leaves_no_temporary_directory(
 
     assert [_ignored_at_head(repo_dir, head, path) for path in ("run.log", "keep.log")] == [True, False]
     assert len(created) == 2 and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("criterion", "name"),
+    [
+        ("Add `.holon/settings.json`", ".holon/settings.json"),
+        ("A new file .holon/settings.json is added", ".holon/settings.json"),
+        ("Add `pkg/runner.py` in the root folder", "pkg/runner.py"),
+        ("A new module `pkg.runner` is added", "pkg.runner"),
+        ("Add `pkg/*_test.py` files", "pkg/*_test.py"),
+        ("Update `scripts/release.sh`", "scripts/release.sh"),
+        ("`tasks.toml` is updated", "tasks.toml"),
+    ],
+)
+def test_a_listed_name_asked_to_change_is_not_lifted(
+    rule_repo: tuple[str, str, str], criterion: str, name: str
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+
+    assert _judged((repo_dir, head), name, name, criterion=criterion) == (False, f"open for a person: {name}")
+
+
+@pytest.mark.parametrize(
+    ("criterion", "name", "changed"),
+    [
+        (f"Each turn of the greeting adds a row to `{TURNS}`", TURNS, (CHANGED,)),
+        ("When `scripts/release.sh` is changed, the gate runs", "scripts/release.sh", (CHANGED,)),
+        ("A push to main starts `.github/workflows/release.yml`", ".github/workflows/release.yml", (CHANGED,)),
+        ("Update `scripts/release.sh`", "scripts/release.sh", (CHANGED, "scripts/release.sh")),
+    ],
+)
+def test_a_listed_name_only_mentioned_or_in_the_diff_stays_met(
+    rule_repo: tuple[str, str, str], criterion: str, name: str, changed: tuple[str, ...]
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+
+    assert _judged((repo_dir, head), name, name, changed=changed, criterion=criterion) == MET_VERDICT
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        "Allow traffic from 10.0.0.0/8 alone",
+        "Allow traffic from 10.0.0.0/8, and drop the rest",
+        "Allow traffic from 10.0.0.0/8.",
+        "Allow traffic from (10.0.0.0/8) alone",
+        "Allow traffic from [10.0.0.0/8] alone",
+        "Allow traffic from (10.0.0.0/8).",
+        "Allow traffic from [10.0.0.0/8], and drop the rest",
+    ],
+)
+def test_an_unquoted_ipv4_cidr_is_held_open_for_a_person(
+    rule_repo: tuple[str, str, str], criterion: str
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+
+    assert _judged((repo_dir, head), "10.0.0.0/8", "10.0.0.0/8", criterion=criterion) == (
+        False,
+        "open for a person: 10.0.0.0/8",
+    )
+    assert _judged((repo_dir, head), "10.0.0.0/8", criterion=criterion) == (False, "open for a person: 10.0.0.0/8")
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        "See https://example.com/docs/10.0.0.0/8 for details",
+        "Created on 2026/01/02 for the release",
+        "At least 3/4 of requests succeed",
+        "Requires version 1.2.3 or 1.2.3.4",
+        "Connects to 10.0.0.1 alone",
+        "Supports read/write mode",
+        "Rejects out of range 256.0.0.0/8 and 10.0.0.0/33",
+    ],
+)
+def test_non_cidr_tokens_are_not_taken_for_names(rule_repo: tuple[str, str, str], criterion: str) -> None:
+    repo_dir, _without_rules, head = rule_repo
+
+    assert _judged((repo_dir, head), "", criterion=criterion) == MET_VERDICT

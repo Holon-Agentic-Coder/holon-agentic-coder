@@ -4,7 +4,6 @@ import dataclasses
 import functools
 import json
 import os
-import sys
 from collections.abc import Mapping
 from typing import Any
 
@@ -255,7 +254,7 @@ def _post_host_approval(
         raise _StandaloneApprovalError(post_error)
 
 
-def _complete_standalone_approval(options: _StandaloneApprovalOptions) -> int:
+def _complete_standalone_approval(options: _StandaloneApprovalOptions) -> tuple[int, str]:
     try:
         loop_res = _read_container_result(options.result_path)
         resolved = _resolve_host_target(options.worktree, options.target)
@@ -271,7 +270,5 @@ def _complete_standalone_approval(options: _StandaloneApprovalOptions) -> int:
         _run_acceptance_gate(context, review_target, resolved, github, loop_res)
         _post_host_approval(context, options, resolved, github, loop_res)
     except _StandaloneApprovalError as exc:
-        print(f"Error: {redact_agent_secrets(str(exc))}", file=sys.stderr)
-        return 1
-    print("[REVIEW APPROVED] Review Loop reached consensus approval and passed the host acceptance check.")
-    return 0
+        return 1, f"Error: {redact_agent_secrets(str(exc))}"
+    return 0, "[REVIEW APPROVED] Review Loop reached consensus approval and passed the host acceptance check."

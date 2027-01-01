@@ -191,7 +191,7 @@ def _run_container_review(args: argparse.Namespace, effective_token_reduce: bool
         exit_code = cli.run_docker_container("review-loop", image_name, container_args, **kwargs)
         if exit_code != 0:
             sys.exit(exit_code)
-        host_exit_code = _complete_standalone_approval(
+        host_exit_code, host_message = _complete_standalone_approval(
             _StandaloneApprovalOptions(
                 worktree=worktree,
                 target=args.target,
@@ -204,6 +204,7 @@ def _run_container_review(args: argparse.Namespace, effective_token_reduce: bool
                 max_iterations=int(getattr(args, "max_iterations", 25)),
             )
         )
+        print(host_message, file=sys.stdout if host_exit_code == 0 else sys.stderr)
     finally:
         with contextlib.suppress(OSError):
             os.remove(host_result_path)

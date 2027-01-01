@@ -294,6 +294,12 @@ _DEFAULT_CLI_OPTIONS: dict[str, Any] = {
 }
 
 
+def _install_host_uid_sitecustomize(stub_dir: Path) -> None:
+    stub_dir.mkdir(parents=True, exist_ok=True)
+    code = "import os\nfrom sandbox_executor import git_flow\ngit_flow.SANDBOX_CONTAINER_UID = os.getuid()\n"
+    (stub_dir / "sitecustomize.py").write_text(code, encoding="utf-8")
+
+
 def _run_cli(tmp_path: Path, **overrides: Any) -> tuple[subprocess.CompletedProcess[str], list[dict[str, Any]]]:
     opts = {**_DEFAULT_CLI_OPTIONS, **overrides}
     command = str(opts["command"])
@@ -318,11 +324,13 @@ def _run_cli(tmp_path: Path, **overrides: Any) -> tuple[subprocess.CompletedProc
     scenario_path.write_text(json.dumps(scenario), encoding="utf-8")
     _install_fake_docker(bin_dir, scenario_path, events_path)
     _install_fake_gh(bin_dir, scenario_path, events_path)
+    stub_dir = tmp_path / "host_stub_site"
+    _install_host_uid_sitecustomize(stub_dir)
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOLON_") and k != "PYTHONPATH"}
     env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
     env["GIT_CONFIG_GLOBAL"] = str(tmp_path / "gitconfig")
-    env["PYTHONPATH"] = str(_SRC_ROOT)
+    env["PYTHONPATH"] = f"{stub_dir}:{_SRC_ROOT}"
     proc = subprocess.run(
         [
             sys.executable,

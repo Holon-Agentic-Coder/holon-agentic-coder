@@ -302,6 +302,12 @@ local_tests.run_measurement = lambda *_a, **_k: TestMeasurement(1.0, 1, 0, 0, 0,
     (stub_dir / "sitecustomize.py").write_text(code, encoding="utf-8")
 
 
+def _install_host_uid_sitecustomize(stub_dir: Path) -> None:
+    stub_dir.mkdir(parents=True, exist_ok=True)
+    code = "import os\nfrom sandbox_executor import git_flow\ngit_flow.SANDBOX_CONTAINER_UID = os.getuid()\n"
+    (stub_dir / "sitecustomize.py").write_text(code, encoding="utf-8")
+
+
 def _clean_host_env(bin_dir: Path, git_config: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOLON_") and k != "PYTHONPATH"}
     env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
@@ -333,8 +339,11 @@ def test_real_launcher_environment_triggers_workspace_mounted_holdback(tmp_path:
     git_config = tmp_path / "gitconfig"
     _install_capture_docker(bin_dir, capture_file)
     _install_fake_gh(bin_dir, head_sha, gh_log)
+    host_stub_dir = tmp_path / "host_stub_site"
+    _install_host_uid_sitecustomize(host_stub_dir)
 
     host_env = _clean_host_env(bin_dir, git_config)
+    host_env["PYTHONPATH"] = f"{host_stub_dir}:{_SRC_ROOT}"
     launch = subprocess.run(
         [
             sys.executable,

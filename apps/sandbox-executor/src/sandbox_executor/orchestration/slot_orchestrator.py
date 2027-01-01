@@ -146,13 +146,12 @@ class SlotOrchestrator:
         self._resumes = SlotResumes(
             self._state_dir, self._card_stages, wired, flow_state_dir=self._flow_state_dir, flows=flows
         )
-        self._stage_budgets = SlotStageBudgets(self._state_dir, self._ledger, self._card_moves)
-        self._exit_actions = SlotExitActions(
-            exit_hooks, self._seams.post_merge, self._ledger, self._card_moves, self._resumes, self._stage_budgets
-        )
+        budgets = SlotStageBudgets(self._state_dir, self._ledger, self._card_moves)
+        refusals = SlotLaunchRefusals(self._state_dir, self._card_stages, self._seams.readiness, resumes=self._resumes)
+        self._stage_budgets, self._launch_refusals = budgets, refusals
         self._card_parking = SlotCardParking(self._state_dir, stage_log=self._card_stages.log)
-        self._launch_refusals = SlotLaunchRefusals(
-            self._state_dir, self._card_stages, self._seams.readiness, resumes=self._resumes
+        self._exit_actions = SlotExitActions(
+            exit_hooks, self._seams.post_merge, self._ledger, self._card_moves, self._resumes, budgets, refusals
         )
         self._pending: list[WorkEntry] = []
         self._running: dict[str, WorkEntry] = {}
@@ -164,6 +163,7 @@ class SlotOrchestrator:
             self._seams.post_merge.check_awaiting()
         rows = load_slot_table(self._slot_table_path)
         now = self._seams.now()
+        self._launch_refusals.begin_pass()
         if self._seams.idle_time is not None:
             self._seams.idle_time.begin_pass()
         self._apply_exit_actions(self._running_slots(), exit_codes, {row.slot_id: row for row in rows}, now)
@@ -187,7 +187,7 @@ class SlotOrchestrator:
         return build_status_payload(
             slots=status_slots(rows, self._running, self._draining, self._state_dir, self._flow_state_dir),
             queue=(*status_queue(state.remaining, state.skipped), *self._resumes.waiting_rows()),
-            launch_refusals=self._launch_refusals.split_held(open_q, cards_by_id, now)[1],
+            launch_refusals=self._launch_refusals.pass_refusals(open_q, cards_by_id, now),
         )
 
     def _queued_entries(self, raw_cards: Iterable[dict[str, object]]) -> list[WorkEntry]:
@@ -227,7 +227,8 @@ class SlotOrchestrator:
         self, running: dict[str, WorkEntry], exit_codes: Mapping[str, int], rows: Mapping[str, SlotRow], now: float
     ) -> None:
         for slot_id in list(running):
-            state = resolve_exit_state(self._flow_state_dir, slot_id, exit_codes)
+            before = self._launch_refusals.checkpoint_before_ns(slot_id)
+            state = resolve_exit_state(self._flow_state_dir, slot_id, exit_codes, checkpoint_before_ns=before)
             if state is None:
                 continue
             classification = classify_flow_exit(state, exit_codes.get(slot_id, 0))

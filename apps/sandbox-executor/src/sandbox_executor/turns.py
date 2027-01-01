@@ -169,12 +169,14 @@ def run_turn(
     try:
         proc = turn_supervision._spawn_turn_process(request)
     except OSError as exc:
-        return TurnResult(
+        result = TurnResult(
             returncode=127,
             stderr=f"Failed to start agent: {exc}",
             elapsed_seconds=max(0.0, cfg.clock() - start),
             start_error=exc.strerror or str(exc),
         )
+        record_turn_observability(cfg, result, "", started_utc, cmd=request.cmd)
+        return result
 
     readers = turn_streams._start_stream_readers(proc)
     state = turn_supervision._init_supervision_state(cfg, start)

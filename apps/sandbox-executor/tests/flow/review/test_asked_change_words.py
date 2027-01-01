@@ -166,10 +166,48 @@ def test_runtime_or_command_driven_changes_do_not_ask_for_a_change(criterion: st
         f"Never remove `{TARGET}`",
         f"A new file `{TARGET}` is not added",
         f"Update `{OTHER}` without changing `{TARGET}`",
+        f"Do not add a new file `{TARGET}`",
+        f"Never create a new module `{TARGET}`",
+        f"Update `{OTHER}` without creating a new file `{TARGET}`",
+        f"Update `{OTHER}` without adding a new file `{TARGET}`",
+        f"This isn't a new file `{TARGET}`",
+        f"Don't add a new file `{TARGET}`",
+        f"The gate will not add, update or delete `{TARGET}`",
+        f"Do not add, update, or delete `{TARGET}`",
+        f"Do not add and update `{TARGET}`",
     ],
 )
 def test_negations_do_not_ask_for_a_change(criterion: str) -> None:
     assert _criterion_asks_to_change(criterion, TARGET) is False
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        f"The gate reads `{TARGET}`, and the summary is updated",
+        f"The gate reads `{TARGET}`, and `{OTHER}` is updated",
+        f"The gate reads `{TARGET}` and `{OTHER}` is updated",
+        f"The gate reads `{TARGET}`, `{OTHER}` is updated",
+        f"`{TARGET}` reads `{OTHER}` and the summary are updated",
+        f"The tests read and update `{TARGET}`",
+        f"Update `{OTHER}` to read `{TARGET}`",
+        f"Update `{OTHER}` to match the format that `{TARGET}` reads",
+        f"Update `{OTHER}` so each turn adds a row to `{TARGET}`",
+        f"Update `{OTHER}` which reads `{TARGET}`",
+    ],
+)
+def test_coordinate_subordinate_and_compound_clauses_do_not_bleed(criterion: str) -> None:
+    assert _criterion_asks_to_change(criterion, TARGET) is False
+
+
+def test_mixed_imperative_matches_asked_target_but_not_mentioned_target() -> None:
+    criterion = f"Update `{OTHER}` to read `{TARGET}`"
+    assert _criterion_asks_to_change(criterion, OTHER) is True
+    assert _criterion_asks_to_change(criterion, TARGET) is False
+
+    purpose = f"Update `{OTHER}` so each turn adds a row to `{TARGET}`"
+    assert _criterion_asks_to_change(purpose, OTHER) is True
+    assert _criterion_asks_to_change(purpose, TARGET) is False
 
 
 @pytest.mark.parametrize(
@@ -196,11 +234,14 @@ def test_empty_name_returns_false() -> None:
 def test_linear_time_on_long_non_matching_and_near_matching_lines() -> None:
     no_match = "word " * 20_000
     near_match = ("when scripts/measure.sh is not changed; " * 2_600) + "a" * 1_200
+    whitespace_run = f"Update {OTHER} " + (" " * 100_000) + f"and {TARGET}"
     assert len(no_match) >= 100_000
     assert len(near_match) >= 100_000
+    assert len(whitespace_run) >= 100_000
 
     started = time.monotonic()
     assert _criterion_asks_to_change(no_match, TARGET) is False
     assert _criterion_asks_to_change(near_match, TARGET) is False
+    assert _criterion_asks_to_change(whitespace_run, TARGET) is True
     elapsed = time.monotonic() - started
     assert elapsed < 2.0

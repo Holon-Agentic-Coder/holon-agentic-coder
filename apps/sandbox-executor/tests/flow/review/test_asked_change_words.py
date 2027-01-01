@@ -235,13 +235,19 @@ def test_linear_time_on_long_non_matching_and_near_matching_lines() -> None:
     no_match = "word " * 20_000
     near_match = ("when scripts/measure.sh is not changed; " * 2_600) + "a" * 1_200
     whitespace_run = f"Update {OTHER} " + (" " * 100_000) + f"and {TARGET}"
+    unsplit_conjunctions = "The gate reads " + ("and update " * 9_100) + TARGET
+    repeated_new_artifact = ("new file word " * 7_200) + ("word " * 10) + TARGET
     assert len(no_match) >= 100_000
     assert len(near_match) >= 100_000
     assert len(whitespace_run) >= 100_000
+    assert len(unsplit_conjunctions) >= 100_000
+    assert len(repeated_new_artifact) >= 100_000
 
     started = time.monotonic()
     assert _criterion_asks_to_change(no_match, TARGET) is False
     assert _criterion_asks_to_change(near_match, TARGET) is False
     assert _criterion_asks_to_change(whitespace_run, TARGET) is True
+    assert _criterion_asks_to_change(unsplit_conjunctions, TARGET) is False
+    assert _criterion_asks_to_change(repeated_new_artifact, TARGET) is False
     elapsed = time.monotonic() - started
     assert elapsed < 2.0

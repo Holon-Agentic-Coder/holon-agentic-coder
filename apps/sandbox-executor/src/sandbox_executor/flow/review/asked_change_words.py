@@ -121,33 +121,43 @@ def _split_condition_head(piece: str) -> list[str]:
     return [left, ", ".join(parts[index:])]
 
 
-def _should_split_imperative(left: str, separator: str) -> bool:
-    left_tokens = [tok.lower() for tok in _TOKEN_RE.findall(left)]
-    if not left_tokens:
+def _should_split_imperative(first_token: str, last_token: str, has_negation: bool, separator: str) -> bool:
+    if not first_token:
         return True
     has_comma = "," in separator
     sep_words = _TOKEN_RE.findall(separator.lower())
     conj = sep_words[0] if sep_words else ""
-    if not has_comma and conj == "and" and left_tokens[0] not in _IMPERATIVE_VERBS:
+    if not has_comma and conj == "and" and first_token not in _IMPERATIVE_VERBS:
         return False
-    return not (
-        any(_is_negation(tok) for tok in left_tokens)
-        and conj != "but"
-        and (not conj or left_tokens[-1] in _IMPERATIVE_VERBS)
-    )
+    return not (has_negation and conj != "but" and (not conj or last_token in _IMPERATIVE_VERBS))
 
 
 def _split_imperatives(text: str) -> list[str]:
     parts: list[str] = []
     start = 0
+    scanned_end = 0
+    first_token = ""
+    last_token = ""
+    has_negation = False
     for match in _IMPERATIVE_SPLIT_RE.finditer(text):
-        left = text[start : match.start()]
-        if not _should_split_imperative(left, match.group(0)):
+        for raw_tok in _TOKEN_RE.findall(text[scanned_end : match.start()]):
+            tok = raw_tok.lower()
+            if not first_token:
+                first_token = tok
+            last_token = tok
+            if _is_negation(tok):
+                has_negation = True
+        scanned_end = match.start()
+        if not _should_split_imperative(first_token, last_token, has_negation, match.group(0)):
             continue
-        piece = left.strip()
+        piece = text[start : match.start()].strip()
         if piece:
             parts.append(piece)
         start = match.end()
+        scanned_end = start
+        first_token = ""
+        last_token = ""
+        has_negation = False
     tail = text[start:].strip()
     if tail:
         parts.append(tail)
@@ -215,10 +225,8 @@ def _auxiliary_end(tokens: list[str], index: int) -> int | None:
     return None
 
 
-def _is_comma_coordinated_clause(tokens: list[str], target_index: int, saw_comma: bool) -> bool:
-    return (
-        saw_comma and tokens[target_index + 1 : target_index + 3] == [",", "and"] and "," not in tokens[:target_index]
-    )
+def _is_comma_coordinated_clause(tokens: list[str], target_index: int, saw_comma: bool, has_prior_comma: bool) -> bool:
+    return saw_comma and not has_prior_comma and tokens[target_index + 1 : target_index + 3] == [",", "and"]
 
 
 def _has_past_verb_at(tokens: list[str], after_aux: int) -> bool:
@@ -227,7 +235,7 @@ def _has_past_verb_at(tokens: list[str], after_aux: int) -> bool:
     return after_aux + 1 < len(tokens) and not _is_negation(tokens[after_aux]) and tokens[after_aux + 1] in _PAST_VERBS
 
 
-def _matches_passive_after(tokens: list[str], target_index: int) -> bool:
+def _matches_passive_after(tokens: list[str], target_index: int, has_prior_comma: bool) -> bool:
     limit = min(len(tokens), target_index + _PASSIVE_WINDOW + 1)
     saw_comma = False
     saw_and = False
@@ -237,7 +245,7 @@ def _matches_passive_after(tokens: list[str], target_index: int) -> bool:
             saw_comma = True
             continue
         if tok == "and":
-            if _is_comma_coordinated_clause(tokens, target_index, saw_comma):
+            if _is_comma_coordinated_clause(tokens, target_index, saw_comma, has_prior_comma):
                 return False
             saw_and = True
             continue
@@ -258,15 +266,11 @@ def _matches_passive(clause: str) -> bool:
     tokens = [tok.lower() for tok in _PASSIVE_TOKEN_RE.findall(clause)]
     if not tokens or tokens[0] in _NEGATION_WORDS:
         return False
-    return any(_matches_passive_after(tokens, idx) for idx, tok in enumerate(tokens) if tok == _SENTINEL)
-
-
-def _is_negated_before_new(tokens: list[str], new_index: int) -> bool:
-    for idx in range(new_index):
-        tok = tokens[idx]
-        if _is_negation(tok):
-            return True
-        if tok == "instead" and idx + 1 < new_index and tokens[idx + 1] == "of":
+    has_prior_comma = False
+    for idx, tok in enumerate(tokens):
+        if tok == ",":
+            has_prior_comma = True
+        elif tok == _SENTINEL and _matches_passive_after(tokens, idx, has_prior_comma):
             return True
     return False
 
@@ -278,9 +282,9 @@ def _is_negated_after_target(tokens: list[str], target_index: int) -> bool:
 
 def _matches_new_artifact(tokens: list[str]) -> bool:
     for idx, tok in enumerate(tokens):
+        if _is_negation(tok) or (tok == "of" and idx > 0 and tokens[idx - 1] == "instead"):
+            return False
         if tok != "new" or idx + 1 >= len(tokens) or tokens[idx + 1] not in _ARTIFACT_NOUNS:
-            continue
-        if _is_negated_before_new(tokens, idx):
             continue
         limit = min(len(tokens), idx + _NEW_WINDOW + 2)
         for target_idx in range(idx + 2, limit):

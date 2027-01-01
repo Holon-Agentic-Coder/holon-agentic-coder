@@ -57,17 +57,17 @@ def test_escaped_double_quoted_targeted_inline_script_is_not_refused(command: st
 @pytest.mark.parametrize(
     "command",
     [
-        "bash -lc \"echo 'open; uv run task test\"",
-        "bash -c \"echo 'open; uv run task test\"",
-        "sh -c \"echo 'open; uv run task test\"",
-        "zsh -c \"echo 'open; uv run task test\"",
-        "eval \"echo 'open; uv run task test\"",
-        "bash -lc \"uv run 'task test\"",
-        "bash -lc \"uv run task test; echo 'open\"",
-        "bash -c \"echo 'open; uv run pytest\"",
-        "sh -c \"uv run 'pytest\"",
-        "zsh -c \"uv run pytest; echo 'open\"",
-        "eval \"echo 'open; uv run pytest\"",
+        'bash -lc "echo \'open; uv run task test"',
+        'bash -c "echo \'open; uv run task test"',
+        'sh -c "echo \'open; uv run task test"',
+        'zsh -c "echo \'open; uv run task test"',
+        'eval "echo \'open; uv run task test"',
+        'bash -lc "uv run \'task test"',
+        'bash -lc "uv run task test; echo \'open"',
+        'bash -c "echo \'open; uv run pytest"',
+        'sh -c "uv run \'pytest"',
+        'zsh -c "uv run pytest; echo \'open"',
+        'eval "echo \'open; uv run pytest"',
     ],
 )
 def test_unreadable_inline_script_naming_full_suite_is_refused(command: str) -> None:
@@ -77,10 +77,10 @@ def test_unreadable_inline_script_naming_full_suite_is_refused(command: str) -> 
 @pytest.mark.parametrize(
     "command",
     [
-        "bash -lc \"echo 'open; ls\"",
-        "bash -lc \"echo 'open; uv run pytest tests/test_a.py\"",
-        "sh -c \"echo 'open; ls\"",
-        "eval \"echo 'open; uv run pytest tests/test_a.py\"",
+        'bash -lc "echo \'open; ls"',
+        'bash -lc "echo \'open; uv run pytest tests/test_a.py"',
+        'sh -c "echo \'open; ls"',
+        'eval "echo \'open; uv run pytest tests/test_a.py"',
     ],
 )
 def test_unreadable_inline_script_without_full_suite_is_not_refused(command: str) -> None:
@@ -96,8 +96,8 @@ def test_top_level_unreadable_command_without_shell_or_eval_is_not_refused() -> 
     [
         'bash -lc "echo \\"it\'s\\" u; uv run task test"',
         'bash -lc "bash -c \\"uv run task test\\""',
-        "bash -lc \"echo 'open; uv run task test\"",
-        "eval \"echo 'open; uv run pytest\"",
+        'bash -lc "echo \'open; uv run task test"',
+        'eval "echo \'open; uv run pytest"',
     ],
 )
 def test_inline_full_suite_with_guard_record_is_only_flagged(command: str) -> None:

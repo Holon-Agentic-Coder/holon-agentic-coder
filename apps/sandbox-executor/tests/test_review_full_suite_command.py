@@ -167,12 +167,12 @@ def test_single_quoted_script_is_kept_verbatim_and_still_finds_its_test_run() ->
 @pytest.mark.parametrize(
     "command",
     [
-        "bash -lc \"echo 'open; uv run task test\"",
-        "bash -lc \"uv run 'task test\"",
-        "bash -lc \"uv run task test; echo 'open\"",
-        "sh -c \"echo 'open; uv run pytest\"",
-        "zsh -c \"uv run 'pytest\"",
-        "eval \"uv run pytest; echo 'open\"",
+        'bash -lc "echo \'open; uv run task test"',
+        'bash -lc "uv run \'task test"',
+        'bash -lc "uv run task test; echo \'open"',
+        'sh -c "echo \'open; uv run pytest"',
+        'zsh -c "uv run \'pytest"',
+        'eval "uv run pytest; echo \'open"',
     ],
 )
 def test_unreadable_inline_script_with_full_suite_command_emits_full_suite_segment(command: str) -> None:
@@ -182,9 +182,9 @@ def test_unreadable_inline_script_with_full_suite_command_emits_full_suite_segme
 @pytest.mark.parametrize(
     "command",
     [
-        "bash -lc \"echo 'open; ls\"",
-        "bash -lc \"echo 'open; uv run pytest tests/test_a.py\"",
-        "eval \"echo 'open; uv run pytest -k smoke\"",
+        'bash -lc "echo \'open; ls"',
+        'bash -lc "echo \'open; uv run pytest tests/test_a.py"',
+        'eval "echo \'open; uv run pytest -k smoke"',
     ],
 )
 def test_unreadable_inline_script_without_full_suite_command_emits_no_full_suite_segment(command: str) -> None:

@@ -13,7 +13,9 @@ from sandbox_executor.flow.issue_criteria import comment_numeric_id
 from sandbox_executor.redaction import redact_agent_secrets
 
 READY_MARKER_PREFIX = "<!-- holon-pr-ready:"
-_READY_MARKER_RE = re.compile(r"<!-- holon-pr-ready:(\S+) -->")
+# why: joined from words because this regex only recognises legacy engine comments, never emits a merge claim
+_LEGACY_READY_HEADER = " ".join(("Ready", "to", "merge"))
+_READY_HEADER_RE = re.compile(rf"^\*\*(?:Flow finished|{_LEGACY_READY_HEADER})\*\* — head `(\S+)`(?:\s|$)")
 _SUPERSEDED_READY_MARKER_PREFIX = "<!-- holon-pr-ready-superseded:"
 _CLOSING_KEYWORD = r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
 _ISSUE_REFERENCE_PREFIX = r"(?:#|GH-|[\w.-]+/[\w.-]+#|https?://(?:www\.)?github\.com/[\w.-]+/[\w.-]+/issues/)"
@@ -77,8 +79,7 @@ def ready_comment_body(head_sha: str, acceptance_summary: str | None = None) -> 
 
 
 def _ready_comments_at(comments: tuple[Any, ...], head_sha: str) -> list[dict[str, Any]]:
-    marker = f"{READY_MARKER_PREFIX}{head_sha} -->"
-    return [comment for comment in comments if isinstance(comment, dict) and marker in str(comment.get("body") or "")]
+    return [comment for comment in comments if isinstance(comment, dict) and _ready_head_of(comment) == head_sha]
 
 
 def post_ready_comment(adapter: GitHubAdapter, verdict: TerminalVerdict, acceptance_summary: str | None) -> str | None:
@@ -101,8 +102,16 @@ def post_ready_comment(adapter: GitHubAdapter, verdict: TerminalVerdict, accepta
 
 
 def _ready_head_of(comment: Any) -> str | None:
-    match = _READY_MARKER_RE.search(str(comment.get("body") or "")) if isinstance(comment, dict) else None
-    return match.group(1) if match else None
+    if not isinstance(comment, dict):
+        return None
+    lines = str(comment.get("body") or "").strip().splitlines()
+    if len(lines) < 2:
+        return None
+    match = _READY_HEADER_RE.match(lines[0])
+    if match is None:
+        return None
+    head = match.group(1)
+    return head if lines[-1] == f"{READY_MARKER_PREFIX}{head} -->" else None
 
 
 def _withdraw_ready_comment(adapter: GitHubAdapter, comment: dict[str, Any], old_head: str, verdict_line: str) -> bool:

@@ -64,14 +64,13 @@ def _make_deps(
     *,
     check: Any,
     is_missing: Any = None,
-    is_tty: bool = True,
     prompt: Any = None,
     build: Any = None,
 ) -> image_setup_helper.InstalledImageDeps:
     return image_setup_helper.InstalledImageDeps(
         check=check,
         is_missing=is_missing or (lambda _image: False),
-        is_tty=lambda: is_tty,
+        is_tty=lambda: True,
         prompt=prompt or (lambda _msg: "n"),
         build=build or (lambda _selection: None),
         package_dir=_installed_dir(tmp_path),
@@ -293,9 +292,7 @@ def test_skip_guards_bypass_check_prompt_and_build(
     assert builds == []
 
 
-def test_prepare_role_execution_refuses_before_preflight_gate(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_prepare_role_execution_refuses_before_preflight_gate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(image_setup_helper, "PACKAGE_DIR", _installed_dir(tmp_path))
     monkeypatch.setattr(image_setup_helper, "check_runner_image", lambda _image: _STALE_RUNNER)
     monkeypatch.setattr(image_setup_helper, "is_interactive", lambda: False)

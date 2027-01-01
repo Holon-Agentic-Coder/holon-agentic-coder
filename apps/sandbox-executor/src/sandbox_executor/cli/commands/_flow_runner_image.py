@@ -101,9 +101,7 @@ def _handle_installed_flow_images(
         return
     if not is_installed_package():
         return
-    issues = [
-        issue for issue in (missing_image_check(image), _inspect_orchestrator_issue(check)) if issue is not None
-    ]
+    issues = [issue for issue in (missing_image_check(image), _inspect_orchestrator_issue(check)) if issue is not None]
     if issues:
         handle_installed_image_issue(issues, selection, (image, ORCHESTRATOR_IMAGE), deps=deps)
 

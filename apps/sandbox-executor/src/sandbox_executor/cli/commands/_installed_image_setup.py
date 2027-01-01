@@ -33,7 +33,9 @@ def is_installed_package(package_dir: Path | None = None) -> bool:
 
 
 def is_interactive() -> bool:
-    return bool(sys.stdin.isatty() and sys.stdout.isatty())
+    stdin = sys.stdin
+    stdout = sys.stdout
+    return stdin is not None and stdout is not None and bool(stdin.isatty() and stdout.isatty())
 
 
 @dataclass(frozen=True)

@@ -399,3 +399,23 @@ def test_foreign_closing_keyword_is_not_rewritten_and_still_refused_by_guard(
         f"{_ORIGIN}#1958", [f"{_ORIGIN}#999"]
     )
     assert _pr_opens(stubs.github) == []
+
+
+def test_disallowed_pr_never_calls_github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    install_fake_reviewers(monkeypatch)
+    _pin_origin(monkeypatch)
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target",
+        lambda *_a: (None, "cannot resolve target"),
+    )
+    responder = _IssueResponder({})
+    stubs = _LoopStubs()
+    stubs.github.cli = responder
+    ctx = _intent_context(tmp_path, {"acceptance_criteria": [_CRITERION_A]})
+
+    with stubs:
+        run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1)
+
+    assert responder.calls == []
+    assert not any("Could not read linked issue" in line for line in ctx.logs)
+    assert _pr_opens(stubs.github) == []

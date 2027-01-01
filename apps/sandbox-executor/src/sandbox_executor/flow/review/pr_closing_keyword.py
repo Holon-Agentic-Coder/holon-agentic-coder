@@ -146,7 +146,13 @@ def _has_uncovered_criteria(issue_data: dict[str, _Any], context: _FlowContext) 
 
 def _apply_partial_intent_refs(rt: _LoopRuntime, pr_text: tuple[str, str]) -> tuple[str, str]:
     title, body = pr_text
-    if rt.effective_dry_run or not rt.auto_pr or not rt.github.available or not _CLOSING_REFERENCE.search(body):
+    if (
+        rt.effective_dry_run
+        or not rt.ci_seams.pr_allowed
+        or not rt.auto_pr
+        or not rt.github.available
+        or not _CLOSING_REFERENCE.search(body)
+    ):
         return pr_text
     origin_slug = _origin_slug_of(rt.context)
     target = _resolve_linked_issue(rt.context, origin_slug)

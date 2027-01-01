@@ -18,8 +18,10 @@ from sandbox_executor.flow.git_refs import (
     _is_ancestor_commit,
     _list_child_branches,
 )
-from sandbox_executor.flow.host_remote import push_commit, remote_error
+from sandbox_executor.flow.host_remote import HostRemoteError, push_commit, remote_error
 from sandbox_executor.flow.partial_head import _execution_seq
+from sandbox_executor.flow.plan_branch_publication import _unpublished_code
+from sandbox_executor.flow.stage5_base import _run_unforged_git
 from sandbox_executor.flow.stages.plan_amend_refusal import _predating_plan_branches
 from sandbox_executor.flow.stages.plan_resume import _missing_reason, record_plan_branch
 from sandbox_executor.git import run_git
@@ -77,6 +79,17 @@ def _publish_child_plan(context: FlowContext, branch: str, continued: str = "") 
             f"the local head of '{branch}' holds an unpublished plan but has diverged from origin; refusing "
             "to publish it. Delete the local branch to continue from origin"
         )
+    if is_child_plan_branch(branch):
+        local = _run_unforged_git(repo_dir, ["rev-parse", "--verify", f"{local_ref}^{{commit}}"]).stdout.strip()
+        try:
+            _tip, code = _unpublished_code(context, branch, local)
+        except HostRemoteError as exc:
+            context.log(f"Stage 2: refusing to publish '{branch}': {exc}")
+            return str(exc)
+        if code:
+            reason = f"the unpublished commits of '{branch}' change code, refusing to publish it: {', '.join(code)}"
+            context.log(f"Stage 2: {reason}")
+            return reason
     # why: a re-plan keeps the branch, so an execution of the earlier revision would look like one of this plan
     _supersede_earlier_executions(context, bare_branch(branch), continued)
     record_error = record_plan_branch(context, branch)

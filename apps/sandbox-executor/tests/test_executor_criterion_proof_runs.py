@@ -283,3 +283,99 @@ def test_base_runner_classifies_passing_and_failing_selectors_in_one_process(tmp
     assert calls == 1
     assert base.results["tests/test_val.py::test_changed"].status == BASE_STATUS_NOT_PASSING
     assert base.results["tests/test_val.py::test_unchanged"].status == BASE_STATUS_PASSED
+
+
+def test_base_runner_new_module_import_error_does_not_mask_tautology_in_other_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _create_temp_repo(tmp_path, {"src/app.py": "X = 1\n"})
+    (repo / "src" / "app.py").write_text("X = 2\n", encoding="utf-8")
+    (repo / "src" / "new_feature.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_new_feature.py").write_text(
+        "from new_feature import greet\n\ndef test_greet():\n    assert greet() == 'hi'\n", encoding="utf-8"
+    )
+    (repo / "tests" / "test_tautology.py").write_text("def test_always_true():\n    assert True\n", encoding="utf-8")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", "add new feature and tautology")
+
+    calls = 0
+    real_run = proof_runs.run_in_process_group
+
+    def counting_session(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        nonlocal calls
+        calls += 1
+        return real_run(*args, **kwargs)
+
+    base = run_base_proof_tests(
+        str(repo),
+        "main",
+        ["tests/test_new_feature.py::test_greet", "tests/test_tautology.py::test_always_true"],
+        session=counting_session,
+    )
+
+    assert calls == 1
+    assert base.results["tests/test_new_feature.py::test_greet"].status == BASE_STATUS_NOT_PASSING
+    assert base.results["tests/test_tautology.py::test_always_true"].status == BASE_STATUS_PASSED
+
+    notes = (
+        "## Acceptance Criteria Proof\n\n"
+        "- Criterion: greet() returns hi\n"
+        "- Tests: tests/test_new_feature.py::test_greet\n"
+        "- Entry point: new_feature.greet\n\n"
+        "- Criterion: X is updated to 2\n"
+        "- Tests: tests/test_tautology.py::test_always_true\n"
+        "- Entry point: app.X\n"
+    )
+    run = _make_run(repo, ["greet() returns hi", "X is updated to 2"], notes)
+    monkeypatch.setattr(criterion_proof, "run_agent_turn", lambda *_a, **_kw: None)
+
+    fields = run_criterion_proof(run)
+
+    assert fields[CRITERION_PROOF_PROVEN_FIELD] == 1
+    assert [item["criterion"] for item in fields[CRITERION_PROOF_UNPROVEN_FIELD]] == ["X is updated to 2"]
+
+
+def test_head_runner_nonexistent_selector_does_not_abort_valid_selector(tmp_path: Path) -> None:
+    repo = _create_temp_repo(
+        tmp_path,
+        {
+            "tests/test_cases.py": "def test_pass():\n    assert True\n\ndef test_other():\n    assert False\n",
+        },
+    )
+    calls = 0
+    real_run = proof_runs.run_in_process_group
+
+    def counting_session(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        nonlocal calls
+        calls += 1
+        return real_run(*args, **kwargs)
+
+    head = run_head_proof_tests(
+        str(repo),
+        ["tests/test_cases.py::test_pass", "tests/test_cases.py::test_nonexistent"],
+        session=counting_session,
+    )
+
+    assert calls == 1
+    assert head.results["tests/test_cases.py::test_pass"].passed is True
+    assert head.results["tests/test_cases.py::test_nonexistent"].passed is False
+
+
+def test_base_classify_unreadable_exit_codes_as_not_measured_and_records_zero_seconds() -> None:
+    rerun = proof_runs.RerunResult(
+        passed=False,
+        failing_ids=(),
+        ran=True,
+        output="fatal error before junitxml",
+        exit_code=2,
+        seconds=0.0,
+        cwd="",
+        records=None,
+    )
+
+    classified = proof_runs._classify_base_run(("tests/test_a.py::test_one",), rerun)
+
+    assert classified.results["tests/test_a.py::test_one"].status == BASE_STATUS_NOT_MEASURED
+    assert classified.run_entry is not None
+    assert classified.run_entry["test_seconds"] == 0.0

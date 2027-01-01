@@ -171,6 +171,24 @@ def test_parse_proof_entries_handles_prettier_wrapping_bold_and_backticks() -> N
     assert entries[0].unchanged_quote == "`keeps existing defaults`"
 
 
+def test_parse_proof_entries_handles_backticked_field_labels_from_prompt() -> None:
+    notes = (
+        "## Acceptance Criteria Proof\n\n"
+        "- `Criterion:` The CLI prints a greeting\n"
+        "- `Tests:` `tests/test_cli.py::test_hello`\n"
+        "- `Entry point:` `holon hello` CLI\n"
+        "- `Unchanged quote:` `keeps existing defaults`\n"
+    )
+
+    entries = parse_proof_entries(notes)
+
+    assert len(entries) == 1
+    assert entries[0].criterion == "The CLI prints a greeting"
+    assert entries[0].tests == ("tests/test_cli.py::test_hello",)
+    assert entries[0].entry_point == "`holon hello` CLI"
+    assert entries[0].unchanged_quote == "`keeps existing defaults`"
+
+
 @pytest.mark.parametrize(
     ("criterion", "quote", "expected"),
     [

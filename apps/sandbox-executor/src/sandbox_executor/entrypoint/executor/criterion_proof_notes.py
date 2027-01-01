@@ -36,8 +36,9 @@ _PRESERVATION_PATTERNS = tuple(re.compile(rf"\b{re.escape(term)}\b") for term in
 _FILE_LISTING = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]
 _SECTION_HEADING_RE = re.compile(r"^##\s+acceptance\s+criteria\s+proof\s*$", re.IGNORECASE | re.MULTILINE)
 _NEXT_H2_RE = re.compile(r"^##\s+", re.MULTILINE)
+_FIELD_NAME_PATTERN = r"(criterion|tests?|entry\s+point|unchanged\s+quote)"
 _FIELD_LINE_RE = re.compile(
-    r"^(?:[-*+]\s+)?(?:\*\*)?(criterion|tests?|entry\s+point|unchanged\s+quote)(?:\*\*)?\s*:\s*(?:\*\*)?(.*)$",
+    rf"^(?:[-*+]\s+)?(?:\*\*)?(?:`{_FIELD_NAME_PATTERN}\s*:`|`?{_FIELD_NAME_PATTERN}`?(?:\*\*)?\s*:)(?:\*\*)?\s*(.*)$",
     re.IGNORECASE,
 )
 _LIST_PREFIX_RE = re.compile(r"^[-*+]\s+")
@@ -185,10 +186,10 @@ def parse_proof_entries(notes_text: str) -> tuple[ProofEntry, ...]:
             continue
         field_match = _FIELD_LINE_RE.match(stripped)
         if field_match is not None:
-            field_name = _normalised_field_name(field_match.group(1))
+            field_name = _normalised_field_name(field_match.group(1) or field_match.group(2))
             if field_name == "criterion" and current:
                 _flush_entry(entries, current)
-            current[field_name] = field_match.group(2).strip()
+            current[field_name] = field_match.group(3).strip()
             active_field = field_name
             continue
         if active_field is not None:

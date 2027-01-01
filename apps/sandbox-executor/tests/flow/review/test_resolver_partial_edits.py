@@ -410,8 +410,7 @@ def test_untracked_leftovers_stay_unchanged_and_out_of_patch_with_resolver_edits
         f"?? {LEFTOVER_TWO}",
     ]
     assert outcome.error == (
-        f"partial resolver edits to {len(expected_paths)} file(s) saved at {patch} "
-        f"(git apply restores them); {FAILURE}"
+        f"partial resolver edits to {len(expected_paths)} file(s) saved at {patch} (git apply restores them); {FAILURE}"
     )
     saved_lines = [line for line in context.logs if "Saved partial resolver edits" in line]
     assert len(saved_lines) == 1

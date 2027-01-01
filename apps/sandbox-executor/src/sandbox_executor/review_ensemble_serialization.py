@@ -41,6 +41,8 @@ def serialize_reviewer_result(result: ReviewerResult) -> dict[str, Any]:
         payload["guard_flags"] = list(result.guard_flags)
     if result.copy_seconds is not None:
         payload["copy_seconds"] = result.copy_seconds
+    if result.diff_paths is not None:
+        payload["diff_paths"] = result.diff_paths
     return payload
 
 
@@ -81,6 +83,14 @@ def _deserialize_non_negative_seconds(value: Any, field_name: str) -> float | No
     return seconds
 
 
+def _deserialize_non_negative_int(value: Any, field_name: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"Invalid {field_name}: {value!r}")
+    return value
+
+
 def _deserialize_guard_flags(value: Any) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -115,6 +125,7 @@ def deserialize_reviewer_result(data: Mapping[str, Any]) -> ReviewerResult:
     elapsed_seconds = _deserialize_non_negative_seconds(data.get("elapsed_seconds"), "elapsed_seconds")
     guard_flags = _deserialize_guard_flags(data.get("guard_flags"))
     copy_seconds = _deserialize_non_negative_seconds(data.get("copy_seconds"), "copy_seconds")
+    diff_paths = _deserialize_non_negative_int(data.get("diff_paths"), "diff_paths")
 
     if status is ReviewerStatus.COMPLETED:
         if verdict is None:
@@ -125,6 +136,7 @@ def deserialize_reviewer_result(data: Mapping[str, Any]) -> ReviewerResult:
             elapsed_seconds=elapsed_seconds,
             guard_flags=guard_flags,
             copy_seconds=copy_seconds,
+            diff_paths=diff_paths,
         )
 
     return replace(
@@ -132,6 +144,7 @@ def deserialize_reviewer_result(data: Mapping[str, Any]) -> ReviewerResult:
         elapsed_seconds=elapsed_seconds,
         guard_flags=guard_flags,
         copy_seconds=copy_seconds,
+        diff_paths=diff_paths,
     )
 
 

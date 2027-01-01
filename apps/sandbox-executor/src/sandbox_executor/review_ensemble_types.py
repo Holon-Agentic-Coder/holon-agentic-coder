@@ -76,6 +76,8 @@ class ReviewerResult:
     guard_flags: tuple[str, ...] = ()
     # why: copy_seconds is copy telemetry present only in isolated runs, not part of review-outcome identity.
     copy_seconds: float | None = field(default=None, compare=False)
+    # why: diff_paths is pass metadata used by the stall guard, not part of review-outcome identity.
+    diff_paths: int | None = field(default=None, compare=False)
 
     @property
     def reason(self) -> str | None:

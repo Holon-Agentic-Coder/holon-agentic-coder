@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import getpass
-import os
 import shutil
 import subprocess
 import sys
@@ -45,21 +44,38 @@ class SetupIO:
     env_path: Path | None = None
 
 
-def _effective_env(env: Mapping[str, str], cwd: str | None) -> dict[str, str]:
-    merged = dict(env)
-    config = load_effective_config(merged, cwd=cwd)
+def _effective_env(env: Mapping[str, str] | None, cwd: str | None) -> dict[str, str]:
+    merged = dict(env) if env is not None else {}
+    config = load_effective_config(env, cwd=cwd)
     apply_to_environ(config, merged)
     return merged
 
 
-def _has_github_auth(env: Mapping[str, str], io: SetupIO) -> bool:
+def _has_github_auth(env: Mapping[str, str], io: SetupIO, *, check_process_env: bool = False) -> bool:
+    if check_process_env:
+        if env.get("GITHUB_TOKEN"):
+            return True
+        token, _source = resolve_github_token(None, run=io.run_gh_lookup)
+        return token is not None
     token, _source = resolve_github_token(env, run=io.run_gh_lookup)
     return token is not None
 
 
-def _resolve_runner(explicit_agent: str | None, env: Mapping[str, str]) -> Resolution | None:
+def _resolve_runner(
+    explicit_agent: str | None, env: Mapping[str, str], *, check_process_env: bool = False
+) -> Resolution | None:
     try:
         return resolve_agent_runner(explicit_agent, env, log=False)
+    except MissingAgentRunnerError:
+        if not check_process_env:
+            return None
+    except UnmappedAgentRunnerError as exc:
+        raise CliRefusal(
+            f"Error: {exc}\nName a supported runner with --agent or HOLON_AGENT, "
+            "or build the images of every runner with --all."
+        ) from exc
+    try:
+        return resolve_agent_runner(explicit_agent, None, log=False)
     except MissingAgentRunnerError:
         return None
     except UnmappedAgentRunnerError as exc:
@@ -105,12 +121,12 @@ def _missing_credential_fix(norm_agent: str) -> str:
 
 
 def _collect_missing_fixes(
-    explicit_agent: str | None, env: Mapping[str, str], io: SetupIO
+    explicit_agent: str | None, env: Mapping[str, str], io: SetupIO, *, check_process_env: bool = False
 ) -> tuple[Resolution | None, list[str]]:
     missing: list[str] = []
-    if not _has_github_auth(env, io):
+    if not _has_github_auth(env, io, check_process_env=check_process_env):
         missing.append(f"- GitHub authentication: run '{_GH_LOGIN_DISPLAY}' or set GITHUB_TOKEN in ~/.holon/.env.")
-    runner = _resolve_runner(explicit_agent, env)
+    runner = _resolve_runner(explicit_agent, env, check_process_env=check_process_env)
     if runner is None:
         missing.append(
             "- Agent runner (HOLON_AGENT): pass --agent <runner>, set HOLON_AGENT in ~/.holon/.env, "
@@ -128,7 +144,9 @@ def _collect_missing_fixes(
     return runner, missing
 
 
-def _prompt_github_auth(working_env: dict[str, str], io: SetupIO, pending: dict[str, str]) -> None:
+def _prompt_github_auth(
+    working_env: dict[str, str], io: SetupIO, pending: dict[str, str], *, check_process_env: bool = False
+) -> None:
     if io.which("gh"):
         answer = io.read_line(f"GitHub auth is missing. Run '{_GH_LOGIN_DISPLAY}' now? [Y/n]: ").strip().lower()
         if answer in ("", "y", "yes"):
@@ -136,7 +154,7 @@ def _prompt_github_auth(working_env: dict[str, str], io: SetupIO, pending: dict[
                 io.run_gh_login()
             else:
                 subprocess.run(_GH_LOGIN_CMD, check=False, text=True)
-            if _has_github_auth(working_env, io):
+            if _has_github_auth(working_env, io, check_process_env=check_process_env):
                 return
             io.write_out("GitHub CLI login did not produce a token; enter GITHUB_TOKEN instead.")
     token = io.read_secret("Enter GITHUB_TOKEN (input hidden): ").strip()
@@ -203,11 +221,13 @@ def _prompt_missing_items(
     runner: Resolution | None,
     working_env: dict[str, str],
     io: SetupIO,
+    *,
+    check_process_env: bool = False,
 ) -> dict[str, str]:
     pending: dict[str, str] = {}
     try:
-        if not _has_github_auth(working_env, io):
-            _prompt_github_auth(working_env, io, pending)
+        if not _has_github_auth(working_env, io, check_process_env=check_process_env):
+            _prompt_github_auth(working_env, io, pending, check_process_env=check_process_env)
         agent = runner.value if runner is not None else _prompt_runner(working_env, io, pending)
         if not _has_valid_model(agent, working_env):
             _prompt_model(agent, working_env, io, pending)
@@ -226,9 +246,9 @@ def run_guided_setup(
     cwd: str | None = None,
 ) -> Path | None:
     setup_io = io or SetupIO()
-    env: MutableMapping[str, str] = os.environ if environ is None else environ
-    working_env = _effective_env(env, cwd=cwd)
-    runner, missing = _collect_missing_fixes(explicit_agent, working_env, setup_io)
+    check_process_env = environ is None
+    working_env = _effective_env(environ, cwd=cwd)
+    runner, missing = _collect_missing_fixes(explicit_agent, working_env, setup_io, check_process_env=check_process_env)
     if not missing:
         return None
     interactive = (
@@ -241,9 +261,10 @@ def run_guided_setup(
             "Error: holon setup cannot prompt without an interactive terminal. Missing configuration:\n"
             + "\n".join(missing)
         )
-    pending = _prompt_missing_items(explicit_agent, runner, working_env, setup_io)
+    pending = _prompt_missing_items(explicit_agent, runner, working_env, setup_io, check_process_env=check_process_env)
     if not pending:
         return None
     written = update_user_env_file(pending, path=setup_io.env_path)
-    env.update(pending)
+    if environ is not None:
+        environ.update(pending)
     return written

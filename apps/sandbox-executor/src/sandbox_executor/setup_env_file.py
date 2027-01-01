@@ -73,6 +73,7 @@ def _write_atomic(target: Path, content: str) -> None:
         raise CliRefusal(f"Error: cannot prepare {target}: {exc}") from exc
 
     tmp_path = Path(tmp_name)
+    replaced = False
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -81,16 +82,14 @@ def _write_atomic(target: Path, content: str) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_path, target)
+        replaced = True
     except OSError as exc:
-        if fd >= 0:
-            os.close(fd)
-        tmp_path.unlink(missing_ok=True)
         raise CliRefusal(f"Error: cannot write {target}: {exc}") from exc
-    except BaseException:
+    finally:
         if fd >= 0:
             os.close(fd)
-        tmp_path.unlink(missing_ok=True)
-        raise
+        if not replaced:
+            tmp_path.unlink(missing_ok=True)
 
 
 def update_user_env_file(updates: Mapping[str, str], path: Path | None = None) -> Path:

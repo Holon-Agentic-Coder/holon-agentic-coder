@@ -215,7 +215,7 @@ def test_stand_in_gh_binary_satisfies_github_auth_without_prompting(
     tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bin_dir = _install_stand_in_gh(tmp_path, "gho_stand_in_token")
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setattr(github_token, "_run_gh", github_token.GhCli(10.0))
     io = SetupIO(
         is_interactive=lambda: True,

@@ -26,7 +26,10 @@ _TOKEN_RE = re.compile(
 )
 _QUOTED_RE = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)""", re.S)
 _DOUBLE_QUOTE_ESCAPE_RE = re.compile(r'\\(["\\$`\n])')
-_OPERATOR_SPLIT_RE = re.compile(r"&&|\|\||;;|[;&|()\n]")
+_UNREADABLE_TOKEN_RE = re.compile(
+    r"[ \t\r]+|\\\n|#[^\n]*|(?P<operator>&&|\|\||;;|[;&|()\n])"
+    r"""|(?P<word>(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\.|[^\s;&|()\n'"\\]+|['"\\])+)"""
+)
 _STRIP_QUOTES = str.maketrans("", "", "'\"`")
 _HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
 _PYTEST_MODULE_RE = re.compile(r"-m\s*(?:pytest|py\.test)")
@@ -73,10 +76,16 @@ def _inline_acting_segments(script: str) -> list[list[str]]:
 
 
 def _unreadable_script_segments(script: str) -> list[list[str]]:
-    cleaned = _without_heredoc_bodies(script).translate(_STRIP_QUOTES)
+    parts: list[list[str]] = [[]]
+    for token in _UNREADABLE_TOKEN_RE.finditer(_without_heredoc_bodies(script)):
+        if token.lastgroup == "operator":
+            parts.append([])
+        elif token.lastgroup == "word":
+            word = _QUOTED_RE.sub(_unquote_token, token[0]).translate(_STRIP_QUOTES)
+            if word:
+                parts[-1].append(word)
     found: list[list[str]] = []
-    for part in _OPERATOR_SPLIT_RE.split(cleaned):
-        words = part.split()
+    for words in parts:
         match = next((words[at:] for at in range(len(words)) if runs_full_suite(words[at:])), None)
         if match is not None:
             found.append(match)

@@ -36,15 +36,19 @@ from sandbox_executor.runners import RunnerSpec
 from tests.leak_assertions import assert_no_fragment, make_probe
 
 
-def _no_gh(_argv: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["gh", "auth", "token"], 1, stdout="", stderr="not logged in")
+class _FakeGh:
+    def __init__(self, returncode: int, stdout: str = "", stderr: str = "") -> None:
+        self._returncode = returncode
+        self._stdout = stdout
+        self._stderr = stderr
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        self.calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, self._returncode, stdout=self._stdout, stderr=self._stderr)
 
 
-def _with_gh(token: str):
-    def _run(_argv: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(["gh", "auth", "token"], 0, stdout=f"{token}\n", stderr="")
-
-    return _run
+_NO_GH = _FakeGh(1, stderr="not logged in")
 
 
 def _stub_no_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -83,7 +87,7 @@ def test_all_items_reported_in_fixed_order_when_everything_fails(
     report = collect_setup_report(
         ResolutionState(runner_error="Agent runner is mandatory", runner_invalid=False),
         env={},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     assert not report.ok
     expected_names = ["docker", *EVERY_IMAGE.images, "github_auth", "runner", "model", "credential_source"]
@@ -120,7 +124,7 @@ def test_image_inspect_refusal_marks_needed_images_unknown_without_aborting(
     report = collect_setup_report(
         ResolutionState(runner="claude-agent", model=DEFAULT_MODELS["claude"]),
         env={},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     assert not report.ok
     expected_names = ["docker", *selection.images, "github_auth", "runner", "model", "credential_source"]
@@ -150,7 +154,7 @@ def test_image_states_present_missing_and_stale(monkeypatch: pytest.MonkeyPatch,
     report = collect_setup_report(
         ResolutionState(runner="pi-agent", model=DEFAULT_MODELS["pi"]),
         env={"GITHUB_TOKEN": make_probe("gh"), "HOLON_AGENT_KEY": make_probe("ak")},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     assert not report.ok
     by_name = {item.name: item for item in report.items}
@@ -177,7 +181,7 @@ def test_model_missing_vs_invalid_fixes(monkeypatch: pytest.MonkeyPatch, tmp_pat
     missing_report = collect_setup_report(
         ResolutionState(runner="claude-agent", model_error="Model is mandatory", model_invalid=False),
         env={},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     missing_model = {item.name: item for item in missing_report.items}["model"]
     assert missing_model.state == "missing"
@@ -186,7 +190,7 @@ def test_model_missing_vs_invalid_fixes(monkeypatch: pytest.MonkeyPatch, tmp_pat
     invalid_report = collect_setup_report(
         ResolutionState(runner="claude-agent", model_error="Unrecognised model 'bad'", model_invalid=True),
         env={},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     invalid_model = {item.name: item for item in invalid_report.items}["model"]
     assert invalid_model.state == "invalid"
@@ -210,7 +214,7 @@ def test_credential_fix_driven_by_accepts_generic_agent_key(
         "read_image_statuses",
         lambda run=None, selection=EVERY_IMAGE: [ImageStatus(img, ImageState.PRESENT) for img in selection.images],
     )
-    report = collect_setup_report(ResolutionState(runner=runner, model="m"), env={}, gh_run=_no_gh)
+    report = collect_setup_report(ResolutionState(runner=runner, model="m"), env={}, gh_run=_NO_GH)
     cred_item = {item.name: item for item in report.items}["credential_source"]
     assert not cred_item.ok
     assert cred_item.fix == expected_fix
@@ -229,7 +233,7 @@ def test_local_llm_opt_in_satisfies_credential_source_for_local_gateway_runner(
     report = collect_setup_report(
         ResolutionState(runner="pi-agent", model="qwen3"),
         env={"GITHUB_TOKEN": make_probe("gh"), "HOLON_LOCAL_LLM": "1"},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     assert report.ok
     cred_item = {item.name: item for item in report.items}["credential_source"]
@@ -298,7 +302,7 @@ def test_json_and_text_parity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     report = collect_setup_report(
         ResolutionState(runner="pi-agent", model=DEFAULT_MODELS["pi"]),
         env={},
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
     )
     payload = report.to_dict()
     text = "\n".join(format_setup_lines(report))
@@ -335,7 +339,7 @@ def test_no_secret_leaks_on_passing_or_failing_paths(monkeypatch: pytest.MonkeyP
     passing = collect_setup_report(
         ResolutionState(runner="claude-agent", model=DEFAULT_MODELS["claude"]),
         env=secrets,
-        gh_run=_with_gh(secrets["GITHUB_TOKEN"]),
+        gh_run=_FakeGh(0, stdout=f"{secrets['GITHUB_TOKEN']}\n"),
     )
     passing_blob = json.dumps(passing.to_dict()) + "\n" + "\n".join(format_setup_lines(passing))
     for secret in (*secrets.values(), keychain_token):
@@ -355,7 +359,7 @@ def test_no_secret_leaks_on_passing_or_failing_paths(monkeypatch: pytest.MonkeyP
     failing = collect_setup_report(
         ResolutionState(runner_error=leaking_error, runner_invalid=True),
         env=secrets,
-        gh_run=_no_gh,
+        gh_run=_NO_GH,
         fix_error=leaking_error,
     )
     failing_blob = json.dumps(failing.to_dict()) + "\n" + "\n".join(format_setup_lines(failing))

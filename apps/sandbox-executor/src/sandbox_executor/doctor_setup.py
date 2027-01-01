@@ -81,8 +81,11 @@ def _redact_text(message: object, env: Mapping[str, str] | None = None) -> str:
     return text
 
 
-def _first_line(text: str) -> str:
-    return next((line.strip() for line in text.splitlines() if line.strip()), "")
+def _redact_detail(message: object, env: Mapping[str, str] | None = None, fallback: str = "") -> str:
+    text = _redact_text(message, env)
+    first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    cleaned = first.removeprefix("Error: ")
+    return cleaned or fallback
 
 
 def _selection_for(runner: str | None) -> ImageSelection:
@@ -95,12 +98,11 @@ def _check_docker(docker_run: DockerCommandRunner | None, env: Mapping[str, str]
     try:
         image_setup_docker.require_docker_for_build(run=docker_run)
     except CliRefusal as exc:
-        detail = _first_line(_redact_text(exc.message, env)).removeprefix("Error: ")
         return SetupItem(
             name="docker",
             state="failing",
             ok=False,
-            detail=detail or "Docker is unavailable",
+            detail=_redact_detail(exc.message, env, "Docker is unavailable"),
             fix=DOCKER_FIX,
         )
     return SetupItem(name="docker", state="ok", ok=True, detail="ready", fix="")
@@ -111,7 +113,7 @@ def _image_item(status: ImageStatus, repeat_command: str, env: Mapping[str, str]
         return SetupItem(name=status.image, state="present", ok=True, detail="up to date", fix="")
     if status.state is ImageState.MISSING:
         return SetupItem(name=status.image, state="missing", ok=False, detail="missing", fix=repeat_command)
-    detail = _first_line(_redact_text(status.reason, env)) or "stale"
+    detail = _redact_detail(status.reason, env, "stale")
     return SetupItem(name=status.image, state="stale", ok=False, detail=detail, fix=repeat_command)
 
 
@@ -135,7 +137,7 @@ def _check_images(
     try:
         statuses = image_setup.read_image_statuses(run=docker_run, selection=selection)
     except CliRefusal as exc:
-        reason = _first_line(_redact_text(exc.message, env)).removeprefix("Error: ") or "image state unknown"
+        reason = _redact_detail(exc.message, env, "image state unknown")
         return [
             SetupItem(name=image, state="unknown", ok=False, detail=reason, fix=selection.repeat_command)
             for image in selection.images
@@ -154,7 +156,7 @@ def _check_runner(resolution: ResolutionState, env: Mapping[str, str] | None) ->
     if resolution.runner:
         return SetupItem(name="runner", state="ok", ok=True, detail=resolution.runner, fix="")
     state = "invalid" if resolution.runner_invalid else "missing"
-    detail = _first_line(_redact_text(resolution.runner_error or "agent runner not configured", env))
+    detail = _redact_detail(resolution.runner_error or "agent runner not configured", env)
     return SetupItem(name="runner", state=state, ok=False, detail=detail, fix=RUNNER_FIX)
 
 
@@ -169,7 +171,7 @@ def _check_model(resolution: ResolutionState, env: Mapping[str, str] | None) -> 
         state = "missing"
         default_model = DEFAULT_MODELS.get(norm_runner) if norm_runner else None
         fix = f"HOLON_MODEL={default_model}" if default_model else MODEL_FIX
-    detail = _first_line(_redact_text(resolution.model_error or "model not configured", env))
+    detail = _redact_detail(resolution.model_error or "model not configured", env)
     return SetupItem(name="model", state=state, ok=False, detail=detail, fix=fix)
 
 
@@ -234,7 +236,7 @@ def run_image_fix(
 def format_setup_lines(report: SetupReport) -> list[str]:
     lines = ["Setup:"]
     if report.fix_error:
-        lines.append(f"  fix_error: {_first_line(report.fix_error)}")
+        lines.append(f"  fix_error: {_redact_detail(report.fix_error)}")
     for item in report.items:
         line = f"  {item.name}: {item.state} ({item.detail})"
         if not item.ok and item.fix:

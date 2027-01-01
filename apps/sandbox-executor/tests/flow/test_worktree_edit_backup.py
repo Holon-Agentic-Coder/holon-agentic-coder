@@ -180,3 +180,113 @@ def test_a_resumed_review_run_saves_the_hand_edit_before_the_flow_start_sync(
     assert _status(work) == []
     _git(work, "apply", str(patch))
     assert (work / OTHER).read_bytes() == hand_edited_bytes
+
+
+def _make_stale_worktree(work: Path, resolver_dir: Path, new_app_content: str) -> None:
+    branch = _git(work, "symbolic-ref", "--short", "HEAD")
+    old = _git(work, "rev-parse", branch)
+    _git(work, "worktree", "add", "-q", "--detach", str(resolver_dir), branch)
+    (resolver_dir / APP).write_text(new_app_content, encoding="utf-8")
+    _git(resolver_dir, "add", "-A")
+    _git(resolver_dir, "commit", "-qm", "advance branch under flow worktree")
+    new = _git(resolver_dir, "rev-parse", "HEAD")
+    _git(work, "update-ref", f"refs/heads/{branch}", new, old)
+    _git(work, "worktree", "remove", "--force", str(resolver_dir))
+
+
+def _run_resumed_until_sync(context: FlowContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = PipelineEngine(context, from_stage="review")
+
+    def stop_at_sync(_flow_context: FlowContext, stage: FlowStage, _boundary: object) -> StageResult:
+        return StageResult(stage=stage, status=StageStatus.FAILED, error=SYNC_STOPPED_THE_RUN)
+
+    monkeypatch.setattr(pipeline, "at_stage_boundary", stop_at_sync)
+    monkeypatch.setattr(pipeline, "validate_stage_ledger", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(engine, "save_checkpoint", lambda *_args, **_kwargs: None)
+    results = engine.run()
+    assert results[FlowStage.REVIEW.value].error == SYNC_STOPPED_THE_RUN
+
+
+def test_resumed_run_skips_stale_recovery_when_uncommitted_paths_cannot_be_read(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_stale_worktree(work, tmp_path / "resolver", "x = 'branch advance'\n")
+    state_before = _repository_state(work)
+    app_before = (work / APP).read_bytes()
+    context = _context(work)
+
+    def fail_reading(*_args: object) -> tuple[str, ...]:
+        raise _PartialEditsError("git status failed: unreadable")
+
+    monkeypatch.setattr(worktree_edit_backup, "_uncommitted_resolver_paths", fail_reading)
+
+    _run_resumed_until_sync(context, monkeypatch)
+
+    assert _repository_state(work) == state_before
+    assert (work / APP).read_bytes() == app_before
+    assert any(UNREADABLE in line for line in context.logs)
+    assert any("skipped stale-worktree recovery" in line and "no copy" in line for line in context.logs)
+    assert worktree_edit_backup._BACKUP_FAILED_ATTR not in context.to_dict()
+
+
+@pytest.mark.parametrize(
+    "save_failure",
+    [
+        pytest.param(_PartialEditsError("git update-index failed"), id="partial-edits-error"),
+        pytest.param(OSError("No space left on device"), id="os-error"),
+    ],
+)
+def test_resumed_run_skips_stale_recovery_when_copy_cannot_be_saved(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, save_failure: Exception
+) -> None:
+    _make_stale_worktree(work, tmp_path / "resolver", "x = 'branch advance'\n")
+    state_before = _repository_state(work)
+    app_before = (work / APP).read_bytes()
+    context = _context(work)
+
+    def fail_saving(*_args: object) -> None:
+        raise save_failure
+
+    monkeypatch.setattr(worktree_edit_backup, "_save_partial_edits", fail_saving)
+
+    _run_resumed_until_sync(context, monkeypatch)
+
+    assert _repository_state(work) == state_before
+    assert (work / APP).read_bytes() == app_before
+    assert any(FINDING in line and NOT_SAVED in line for line in context.logs)
+    assert any("skipped stale-worktree recovery" in line and "no copy" in line for line in context.logs)
+    assert worktree_edit_backup._BACKUP_FAILED_ATTR not in context.to_dict()
+
+
+def test_resumed_run_still_recovers_stale_worktree_after_copy_is_saved(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_stale_worktree(work, tmp_path / "resolver", "x = 'branch advance'\n")
+    context = _context(work)
+
+    _run_resumed_until_sync(context, monkeypatch)
+
+    assert _status(work) == []
+    assert (work / APP).read_text(encoding="utf-8") == "x = 'branch advance'\n"
+    assert len(_patches(work)) == 1
+    assert any("brought 1 path(s) to HEAD" in line for line in context.logs)
+
+
+def test_resumed_run_recovers_stale_worktree_with_nothing_to_save_even_after_earlier_backup_failure(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_stale_worktree(work, tmp_path / "resolver", "x = 'branch advance'\n")
+    context = _context(work)
+
+    def fail_reading(*_args: object) -> tuple[str, ...]:
+        raise _PartialEditsError("transient read error")
+
+    monkeypatch.setattr(worktree_edit_backup, "_uncommitted_resolver_paths", fail_reading)
+    _run_resumed_until_sync(context, monkeypatch)
+    assert _status(work) != []
+
+    monkeypatch.setattr(worktree_edit_backup, "_uncommitted_resolver_paths", lambda _worktree: ())
+    _run_resumed_until_sync(context, monkeypatch)
+
+    assert _status(work) == []
+    assert (work / APP).read_text(encoding="utf-8") == "x = 'branch advance'\n"

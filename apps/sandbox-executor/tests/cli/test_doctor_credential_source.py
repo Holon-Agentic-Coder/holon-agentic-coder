@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from sandbox_executor import claude_keychain, cli
+from sandbox_executor import claude_keychain, cli, doctor_setup
 from sandbox_executor.claude_keychain import KeychainLookup, LookupStatus
 from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.credential_source import (
@@ -112,6 +112,7 @@ def _run_doctor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, as_json: bool) 
     for withheld in (AGENT_KEY_VARIABLE, "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "HOLON_AGENT_OAUTH_TOKEN"):
         monkeypatch.delenv(withheld, raising=False)
     monkeypatch.setattr(cli_doctor, "run_preflight_probe", lambda *_probe, **_options: _preflight_probe())
+    monkeypatch.setattr(doctor_setup, "collect_setup_report", lambda *_a, **_kw: doctor_setup.SetupReport(items=()))
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))

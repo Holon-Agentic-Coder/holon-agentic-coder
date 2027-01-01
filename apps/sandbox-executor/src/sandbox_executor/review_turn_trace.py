@@ -9,11 +9,28 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor.agy_event_shapes import (
+    FULL_SUITE_WORD,
+    NEITHER_WORD,
+    REMOVED_GUARD_WORD,
+    UNMASKED_CHECK,
+    call_commands,
+)
+from sandbox_executor.recorded_command_text import judged_texts
 from sandbox_executor.redaction import TRUNCATION_MARKER, redact_command_args
 from sandbox_executor.review_command_words import is_command_call
+from sandbox_executor.review_ensemble_trailer import (
+    _check_consistency,
+    _extract_trailer_block,
+    _load_trailer_object,
+    _parse_counts,
+    _parse_findings,
+    _parse_verdict,
+)
+from sandbox_executor.review_ensemble_types import ReviewCounts, ReviewerVerdict, TrailerError
 from sandbox_executor.review_full_suite_command import acting_segments, runs_full_suite
 from sandbox_executor.review_request import ScopedInputs
-from sandbox_executor.review_scoped_guard import judge_scoped_turn
+from sandbox_executor.review_scoped_guard import GUARD_VARIABLE, GuardJudgement, judge_scoped_turn
 from sandbox_executor.turns import TurnResult
 
 logger = logging.getLogger(__name__)
@@ -21,13 +38,23 @@ logger = logging.getLogger(__name__)
 SCOPED_INPUTS_KEY = "scoped_inputs"
 SCOPED_REVIEW = "scoped review"
 SCOPED_REFUSAL = f"{SCOPED_REVIEW} refused"
-UNMEASURED_REFUSAL = f"{SCOPED_REFUSAL}, its commands were not measured"
+_UNMEASURED = "its commands were not measured"
+UNMEASURED_REFUSAL = f"{SCOPED_REFUSAL}, {_UNMEASURED}"
+REFUSED_TWICE = f"{SCOPED_REFUSAL} twice: "
+UNMEASURED_STARTS = (UNMEASURED_REFUSAL, f"{REFUSED_TWICE}{_UNMEASURED}")
 REQUEST_NAME = "request.json"
 REWRITTEN_REQUEST_REFUSAL = f"{SCOPED_REFUSAL}, its {REQUEST_NAME} was missing or rewritten"
 MAX_TEXT_CHARS = 200
 MAX_LOGGED_CALLS = 60
+_NO_COMMAND = ("", "")
 _OUTPUT_FORMAT_FLAG = "--output-format"
 _VERBOSE_FLAG = "--verbose"
+# why: a check of the unmasked words leaves no text to judge, so a fixed command with the same verdict is judged.
+_STAND_INS = {
+    FULL_SUITE_WORD: "uv run task test",
+    REMOVED_GUARD_WORD: f"unset {GUARD_VARIABLE}",
+    NEITHER_WORD: "uv run pytest tests/test_app.py",
+}
 
 
 def with_event_stream(argv: list[str]) -> list[str]:
@@ -78,18 +105,26 @@ def full_suite_refusal(turns: Sequence[TurnResult], records: Sequence[Mapping[st
     calls = [call for turn in turns for call in turn.tool_calls]
     if not calls:
         return f"{UNMEASURED_REFUSAL}: the runner reported no tool events"
-    commands = [command for call in calls if (command := _recorded_command(call)) is not None]
-    judgement = judge_scoped_turn([command for command in commands if command], records)
+    pairs = [pair for call in calls for pair in _judged_pairs(call)]
+    judgement = judge_scoped_turn([judged for judged, _ in pairs if judged], records)
     if judgement.reason is not None:
-        return f"{SCOPED_REVIEW} {judgement.reason}: {_safe_text(judgement.subject)}"
-    if "" in commands:
+        return f"{SCOPED_REVIEW} {judgement.reason}: {_safe_text(_shown_subject(judgement, pairs))}"
+    if _NO_COMMAND in pairs:
         return _unmeasured_command_refusal(calls)
     return None
 
 
+# why: the reviewer has to act on the refusal, so it names the recorded command and never the stand-in judged for it.
+def _shown_subject(judgement: GuardJudgement, pairs: Sequence[tuple[str, str]]) -> str:
+    for judged, shown in pairs:
+        if judged and judge_scoped_turn([judged], ()).reason == judgement.reason:
+            return f"{shown}{judgement.subject.removeprefix(judged)}"
+    return judgement.subject
+
+
 def _unmeasured_command_refusal(calls: Sequence[Any]) -> str:
     for call in calls:
-        if _recorded_command(call) != "":
+        if _judged_pairs(call) != [_NO_COMMAND]:
             continue
         if "tool" not in call and "argument_keys" not in call:
             return f"{UNMEASURED_REFUSAL}: a command call carried no command"
@@ -105,14 +140,42 @@ def _unmeasured_command_refusal(calls: Sequence[Any]) -> str:
 
 def scoped_commands(turns: Sequence[TurnResult]) -> list[str]:
     calls = (call for turn in turns for call in turn.tool_calls)
-    return [command for call in calls if (command := _recorded_command(call))]
+    return [judged for call in calls for judged, _ in _judged_pairs(call) if judged]
 
 
-def _recorded_command(call: Any) -> str | None:
+# why: each command is judged on its own, because a quote or here-document left open in one would hide the next.
+def _judged_pairs(call: Any) -> list[tuple[str, str]]:
     if not isinstance(call, Mapping) or not is_command_call(call):
-        return None
-    command = call.get("command")
-    return command if isinstance(command, str) and command.strip() else ""
+        return []
+    commands = call_commands(call)
+    if (check := _known_check(call)) is not None:
+        return [(_STAND_INS[check], "; ".join(commands))]
+    return [(text, text) for command in commands or [""] for text in judged_texts(command)]
+
+
+def _known_check(call: Mapping[str, Any]) -> str | None:
+    word = call.get(UNMASKED_CHECK)
+    return word if isinstance(word, str) and word in _STAND_INS else None
+
+
+# why: a refused report is discarded, so this line is all that says what the turn found; only numbers leave the report.
+def log_refused_verdict(scratch: str, report_text: str) -> None:
+    try:
+        verdict, counts = _stated_verdict(report_text)
+    except TrailerError:
+        _emit(scratch, "refused turn verdict: could not be read")
+        return
+    found = f"critical {counts.critical}, important {counts.important}, nit {counts.nit}"
+    _emit(scratch, f"refused turn verdict: {verdict}, {found}")
+
+
+# why: an approval that lists a finding is no valid verdict, but this line reports what the turn stated, so only the
+# why: counts are held to the listed findings, as for a report that asks for changes.
+def _stated_verdict(report_text: str) -> tuple[ReviewerVerdict, ReviewCounts]:
+    trailer = _load_trailer_object(_extract_trailer_block(report_text))
+    verdict, counts = _parse_verdict(trailer["verdict"]), _parse_counts(trailer)
+    _check_consistency(ReviewerVerdict.CHANGES_REQUESTED, counts, _parse_findings(trailer["findings"]))
+    return verdict, counts
 
 
 def _turn_lines(turn: TurnResult) -> Iterator[str]:
@@ -136,13 +199,25 @@ def _ending(turn: TurnResult) -> str:
 
 
 def _call_text(call: Mapping[str, Any]) -> str:
-    kind, command = str(call.get("kind") or "unknown"), str(call.get("command") or "")
-    full_suite = any(map(runs_full_suite, acting_segments(command)))
-    scope = f" ({'full_suite' if full_suite else 'targeted'})" if kind == "test_run" else ""
+    kind, commands = str(call.get("kind") or "unknown"), call_commands(call)
+    label = _scope_label(call, kind)
+    scope = f" ({label})" if label else ""
     seconds = _measured_seconds(call)
     time_taken = "not measured" if seconds is None else f"{seconds:.3f}s"
-    subject = command or ", ".join(_strings(call.get("files")) or ())
-    return f"{kind}{scope} {time_taken}: {_safe_text(subject) or 'no command or file reported'}"
+    subjects = commands or [", ".join(_strings(call.get("files")) or ())]
+    return f"{kind}{scope} {time_taken}: {'; '.join(map(_safe_text, subjects)) or 'no command or file reported'}"
+
+
+# why: a shortened long script is recorded as a shell call, so a refused check is labelled whatever the kind is.
+def _scope_label(call: Mapping[str, Any], kind: str) -> str:
+    check = _known_check(call)
+    if check in (FULL_SUITE_WORD, REMOVED_GUARD_WORD):
+        return check
+    if kind != "test_run":
+        return ""
+    judged = [] if check else itertools.chain.from_iterable(map(judged_texts, call_commands(call)))
+    full_suite = any(runs_full_suite(words) for text in judged for words in acting_segments(text))
+    return FULL_SUITE_WORD if full_suite else "targeted"
 
 
 def _measured_seconds(call: Mapping[str, Any]) -> float | None:

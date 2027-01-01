@@ -25,10 +25,17 @@ from sandbox_executor.cli.commands._launch_check_gates import (
 )
 from sandbox_executor.orchestration import StaticLaunchReport
 from sandbox_executor.preflight_image_commit import ImageCommitCheck
+from sandbox_executor.runner_image_check import (
+    InstalledImageCheck,
+    RunnerImageCheck,
+    installed_stale_message,
+)
 
 GATE_NAMES = ["overlap", "base_ci", "runner_image", "reserved_paths", "slug_length", "line_budget"]
 STATIC_KEYS = ["intent_path", "ok", "errors", "warnings", "overlapping_files"]
 HOST_SHA = "a" * 40
+OLD_DIGEST = "sha256:" + "1" * 64
+NEW_DIGEST = "sha256:" + "2" * 64
 INTENT: dict[str, Any] = {"slug": "demo-flow", "scope": ["pkg/a.py", "pkg/b.py (new)"], "goal": "Rename helper"}
 READY_REPORT = StaticLaunchReport(intent_path="intent.json", ok=True, errors=(), warnings=(), overlapping_files=())
 GREEN_VERDICT = BaseCiVerdict(branch="main", head_sha="b" * 40, verdict=GREEN)
@@ -38,12 +45,19 @@ FRESH_IMAGE = ImageCommitCheck(
 STALE_IMAGE = ImageCommitCheck(
     image="holon/agent-claude", image_commit="c" * 40, host_commit=HOST_SHA, build_inputs_changed=True
 )
+INSTALLED_STALE_IMAGE = InstalledImageCheck(
+    image="holon/agent-claude",
+    runner="claude",
+    image_digest=OLD_DIGEST,
+    installed_digest=NEW_DIGEST,
+    reason="it was built from other build inputs",
+)
 
 
 def _probes(
     overlap: str | None | BaseException = None,
     base_ci: BaseCiVerdict | BaseException = GREEN_VERDICT,
-    image: ImageCommitCheck | None = FRESH_IMAGE,
+    image: RunnerImageCheck | None = FRESH_IMAGE,
 ) -> GateProbes:
     def overlap_probe(_intent: Mapping[str, Any], _repo_root: str) -> str | None:
         if isinstance(overlap, BaseException):
@@ -244,3 +258,27 @@ def test_human_report_prints_one_line_per_gate_that_is_not_ok(
         "  gate overlap: waits: held by #12",
         "  gate runner_image: unknown: image holon/agent-claude could not be compared with the host engine",
     ]
+
+
+def test_installed_stale_image_blocks_launch_check_with_setup_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_probes: list[GateProbes], capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_probes[0] = _probes(image=INSTALLED_STALE_IMAGE)
+    expected_detail = installed_stale_message(INSTALLED_STALE_IMAGE)
+
+    assert _run(tmp_path, monkeypatch, as_json=True) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert list(payload) == [*STATIC_KEYS, "gates"]
+    assert payload["ok"] is False
+    gate = next(item for item in payload["gates"] if item["name"] == "runner_image")
+    assert gate["status"] == BLOCKED
+    assert gate["detail"] == expected_detail
+    assert payload["errors"] == [f"gate runner_image blocked: {expected_detail}"]
+    assert "holon/agent-claude" in expected_detail
+    assert OLD_DIGEST in expected_detail
+    assert NEW_DIGEST in expected_detail
+    assert "holon setup --agent claude" in expected_detail
+
+    assert _run(tmp_path, monkeypatch, as_json=False) == 1
+    human = capsys.readouterr().out
+    assert f"  gate runner_image: blocked: {expected_detail}" in human

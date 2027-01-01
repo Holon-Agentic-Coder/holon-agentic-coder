@@ -127,6 +127,15 @@ source file before you build. If git cannot list these files, the command stops 
 `make build-images` and `build_all_images.sh` do not set the digest label. After either of them, the next `holon setup`
 therefore builds its images once more, mostly from the layer cache.
 
+Before a run, an installed package compares the runner image's `org.holon.build-context-digest` label against the digest
+of its packaged build context using the same staleness rule as `holon setup`, without git or network access. When the
+image is stale, `holon doctor`, `holon plan`, `holon execute`, `holon flow` (which stops without building), and
+`holon launch-check` (which reports the `runner_image` gate as `blocked` and exits `1`) report the image, both digests,
+and `holon setup --agent <runner>` as the fix.
+
+In an engine checkout (including an editable install), pre-run checks keep using the `org.holon.source-commit` git
+check, `holon flow` keeps its automatic rebuild, and `holon launch-check` keeps the `rebuilds` status.
+
 ---
 
 ## Build Performance Benchmarks

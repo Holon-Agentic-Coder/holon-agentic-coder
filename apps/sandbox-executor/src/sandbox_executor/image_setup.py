@@ -17,13 +17,13 @@ from sandbox_executor.image_build_context import (
     assemble_image_build_context,
 )
 from sandbox_executor.image_setup_docker import (
-    IMAGE_CONTEXT_DIGEST_LABEL,
     bake_image,
     read_image_labels,
     require_docker_daemon,
     require_docker_for_build,
 )
-from sandbox_executor.preflight_image_commit import IMAGE_SOURCE_COMMIT_LABEL, CommandRunner, _full_sha_or_none
+from sandbox_executor.preflight_image_commit import IMAGE_SOURCE_COMMIT_LABEL, CommandRunner
+from sandbox_executor.runner_image_check import IMAGE_CONTEXT_DIGEST_LABEL, image_stale_reason
 from sandbox_executor.runners import RUNNER_SPECS
 
 IMAGE_PREFIX = "holon/"
@@ -81,22 +81,11 @@ def _assembled_context(package_dir: Path, run: CommandRunner | None) -> Generato
         yield context
 
 
-def _stale_reason(labels: dict[str, object], context: ImageBuildContext) -> str | None:
-    if IMAGE_CONTEXT_DIGEST_LABEL not in labels:
-        return f"it has no {IMAGE_CONTEXT_DIGEST_LABEL} label"
-    if labels[IMAGE_CONTEXT_DIGEST_LABEL] != context.digest:
-        return "it was built from other build inputs"
-    image_commit = _full_sha_or_none(labels.get(IMAGE_SOURCE_COMMIT_LABEL))
-    if image_commit is None and _full_sha_or_none(context.source_commit) is not None:
-        return f"its {IMAGE_SOURCE_COMMIT_LABEL} label holds no full commit"
-    return None
-
-
 def _image_status(image: str, context: ImageBuildContext, run: CommandRunner | None) -> ImageStatus:
     labels = read_image_labels(image, run)
     if labels is None:
         return ImageStatus(image, ImageState.MISSING)
-    reason = _stale_reason(labels, context)
+    reason = image_stale_reason(labels, context)
     return ImageStatus(image, ImageState.PRESENT) if reason is None else ImageStatus(image, ImageState.STALE, reason)
 
 

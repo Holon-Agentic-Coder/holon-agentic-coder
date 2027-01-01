@@ -421,9 +421,6 @@ def test_doctor_fix_builds_images_then_rechecks_and_exits_based_on_remaining_ite
     )
     events: list[str] = []
 
-    def _fix(runner: str | None) -> None:
-        events.append(f"fix:{runner}")
-
     def _collect_still_missing(*_args, **_kwargs) -> doctor_setup.SetupReport:
         events.append("collect")
         return doctor_setup.SetupReport(
@@ -440,7 +437,7 @@ def test_doctor_fix_builds_images_then_rechecks_and_exits_based_on_remaining_ite
     with monkeypatch.context() as mp:
         _set_clean_env(mp, {})
         mp.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: probe)
-        mp.setattr(doctor_setup, "run_image_fix", _fix)
+        mp.setattr(doctor_setup, "run_image_fix", lambda runner: events.append(f"fix:{runner}") or None)
         mp.setattr(doctor_setup, "collect_setup_report", _collect_still_missing)
         mp.setattr(sys, "stdout", stream)
         code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
@@ -455,7 +452,7 @@ def test_doctor_fix_builds_images_then_rechecks_and_exits_based_on_remaining_ite
     with monkeypatch.context() as mp:
         _set_clean_env(mp, {})
         mp.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: probe)
-        mp.setattr(doctor_setup, "run_image_fix", _fix)
+        mp.setattr(doctor_setup, "run_image_fix", lambda runner: events.append(f"fix:{runner}") or None)
         mp.setattr(
             doctor_setup,
             "collect_setup_report",

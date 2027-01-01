@@ -24,16 +24,16 @@ from sandbox_executor.runners import RUNNER_SPECS
 
 from tests.leak_assertions import assert_no_fragment, make_gh_probe, make_probe
 
+_GH_MISSING_RESULT = subprocess.CompletedProcess(["gh", "auth", "token"], 1, stdout="", stderr="not logged in")
+
 
 def _fake_gh_missing(_argv: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["gh", "auth", "token"], 1, stdout="", stderr="not logged in")
+    return _GH_MISSING_RESULT
 
 
 def _fake_gh_found(token: str):
-    def _run(_argv: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(["gh", "auth", "token"], 0, stdout=f"{token}\n", stderr="")
-
-    return _run
+    result = subprocess.CompletedProcess(["gh", "auth", "token"], 0, stdout=f"{token}\n", stderr="")
+    return lambda _argv: result
 
 
 def _present_statuses(selection: ImageSelection) -> list[ImageStatus]:
@@ -215,10 +215,11 @@ def test_run_image_fix_builds_images_only_and_catches_cli_refusal(
 
     built_selections: list[ImageSelection] = []
 
-    def _record_build(selection: ImageSelection, run=None, package_dir=image_setup.PACKAGE_DIR) -> None:
-        built_selections.append(selection)
-
-    monkeypatch.setattr(image_setup, "build_selected_images", _record_build)
+    monkeypatch.setattr(
+        image_setup,
+        "build_selected_images",
+        lambda selection, run=None, package_dir=image_setup.PACKAGE_DIR: built_selections.append(selection),
+    )
     monkeypatch.setattr(
         claude_keychain, "lookup_token", lambda: (_ for _ in ()).throw(AssertionError("keychain must not be touched"))
     )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import sys
 import tempfile
@@ -170,10 +171,14 @@ def _run_container_review(args: argparse.Namespace, effective_token_reduce: bool
     image_name = cli.image_for_agent(args.agent)
     container_args = _build_container_review_args(args)
     worktree = _container_review_worktree(args)
-    with tempfile.TemporaryDirectory(prefix="holon-review-result-") as temp_dir:
-        host_result_path = os.path.join(temp_dir, "review_result.json")
-        with open(host_result_path, "w", encoding="utf-8"):
-            pass
+    tmp_dir = os.path.expanduser("~/.holon/tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    fd, host_result_path = tempfile.mkstemp(prefix="holon-review-result-", suffix=".json", dir=tmp_dir)
+    try:
+        try:
+            os.fchmod(fd, 0o666)
+        finally:
+            os.close(fd)
         kwargs: dict[str, Any] = {
             "agent_id": agent_id,
             "token_reduce": effective_token_reduce,
@@ -199,6 +204,9 @@ def _run_container_review(args: argparse.Namespace, effective_token_reduce: bool
                 max_iterations=int(getattr(args, "max_iterations", 25)),
             )
         )
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(host_result_path)
     sys.exit(host_exit_code)
 
 

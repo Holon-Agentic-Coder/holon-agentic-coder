@@ -55,7 +55,7 @@ def _read_container_result(result_path: str) -> dict[str, Any]:
     try:
         with open(result_path, encoding="utf-8") as handle:
             raw_text = handle.read()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise _StandaloneApprovalError(f"Review container result file could not be read: {exc}") from exc
     if not raw_text.strip():
         raise _StandaloneApprovalError("Review container result file is empty.")

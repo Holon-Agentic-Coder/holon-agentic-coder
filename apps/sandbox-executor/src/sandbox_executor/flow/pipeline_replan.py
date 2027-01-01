@@ -5,7 +5,7 @@ from typing import Protocol
 
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS, MAX_SUB_INTENT_DEPTH
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.git_refs import _resolve_branch_ref
+from sandbox_executor.flow.replan_carry_over import _branch_has_passing_tests
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow.stages.excluded_retry_support import _carry_excluded_retry_files, _context_excluded_refusals
 from sandbox_executor.flow.stages.plan_amend import _plan_branch_for_replan
@@ -22,9 +22,7 @@ from sandbox_executor.flow.stages.touch_set_guard import (
 from sandbox_executor.flow.stages.touch_set_widening import try_preserve_passing_widening
 from sandbox_executor.flow.target_sync_hooks import at_turn_boundary
 from sandbox_executor.flow.test_evidence import recorded_test_pass_rate
-from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.module_budget_guard import budget_config_changes
-from sandbox_executor.ref_names import execution_id_of
 
 _REPLAN_TRIGGER_KEYS = ("over_budget", TOUCH_SET_VIOLATION, _TOUCH_SET_WIDENING_EXCLUDED)
 
@@ -179,19 +177,7 @@ def _execution_has_passing_tests(context: FlowContext, exec_branch: str, result:
     repo_dir = context.target_worktree
     if not repo_dir or not os.path.exists(os.path.join(repo_dir, ".git")):
         return False
-    ref = _resolve_branch_ref(repo_dir, exec_branch)
-    if not ref:
-        return False
-    exec_id = execution_id_of(exec_branch)
-    rows = read_merged_rows_at_ref(repo_dir, ref, "executions.jsonl")
-    measured = [
-        rate
-        for row in rows
-        if row.get("entry_type") == "summary"
-        and (not exec_id or row.get("execution_id") == exec_id)
-        and (rate := recorded_test_pass_rate(row.get("test_pass_rate"))) is not None
-    ]
-    return bool(measured) and measured[-1] == 1.0
+    return _branch_has_passing_tests(repo_dir, exec_branch)
 
 
 def _note_replan_carry_over(context: FlowContext, result: StageResult, save: object) -> None:

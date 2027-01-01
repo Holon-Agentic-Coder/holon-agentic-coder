@@ -26,6 +26,7 @@ from sandbox_executor.flow.host_remote import fetch_base, publish_new_child_bran
 from sandbox_executor.flow.partial_head import _newest_partial_head
 from sandbox_executor.flow.partial_salvage import salvage_for_resume
 from sandbox_executor.flow.plan_refresh import plan_refresh_stage_failure
+from sandbox_executor.flow.replan_carry_over import _carry_over_refused_execution
 from sandbox_executor.flow.stages import codemod_executor
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow.stages.excluded_retry_support import _excluded_retry_instruction
@@ -73,6 +74,7 @@ class ExecuteStage(_AmendedExecutionMixin, _ExecuteOutcomeMixin):
             self.admit_and_refresh_plan,
             self.resume_point,
             self.continue_amended_execution,
+            self.carry_over_replan,
             self.salvage_partial,
             self.dispatch_executor,
             self.adopt_execution_branch,
@@ -163,10 +165,14 @@ class ExecuteStage(_AmendedExecutionMixin, _ExecuteOutcomeMixin):
         state.executor_args = [str(context.plan_branch), context.agent, context.model]
         return None
 
+    def carry_over_replan(self) -> StageResult | None:
+        _carry_over_refused_execution(self.context, self.state)
+        return None
+
     def salvage_partial(self) -> StageResult | None:
         context, state = self.context, self.state
         # why: an amendment applied in place has already settled the branch, so no recovery path may pick another
-        if not self.resume_partial or state.republished or state.continued_branch:
+        if not self.resume_partial or state.republished or state.continued_branch or len(state.executor_args) > 3:
             return None
         branch, reuse_error = _republish_recorded_execution(context, state.plan_prefix, state.existing_executions)
         if not reuse_error and not branch:

@@ -138,11 +138,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
         include:
           - os: ubuntu-latest
             timing-min-delta: 120
-            shards: 3
+            shards: 4
 
     steps:
       - name: Record job start time
@@ -303,7 +303,7 @@ jobs:
         uses: ./.github/actions/bookkeeping-gate
         with:
           job-name: unit-shard
-          os: shard 1 of 3
+          os: shard 1 of 4
 
       - name: Bookkeeping gate (shard 1 of 2)
         id: bookkeeping_shard_1

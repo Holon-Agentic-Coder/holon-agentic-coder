@@ -34,10 +34,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
         include:
           - os: ubuntu-latest
-            shards: 3
+            shards: 4
 
     steps:
       - name: Record job start time

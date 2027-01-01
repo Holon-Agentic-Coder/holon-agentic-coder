@@ -206,8 +206,8 @@ def test_record_ceiling_message_on_wall_clock_is_unchanged(capsys: pytest.Captur
     )
 
 
-def test_ubuntu_suites_run_in_three_shards() -> None:
-    assert UBUNTU_SHARDS == 3
+def test_ubuntu_suites_run_in_four_shards() -> None:
+    assert UBUNTU_SHARDS == 4
 
 
 def test_junit_counts_of_a_mixed_report(tmp_path: Path) -> None:

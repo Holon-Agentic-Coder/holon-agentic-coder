@@ -660,9 +660,10 @@ def test_main_push_refuses_rollup_with_skipped_shards() -> None:
         49,
         SHA_B,
         job("unit (ubuntu-latest)", marker=FULL_RUN_DONE),
-        job("unit-shard (ubuntu-latest, shard 1 of 3)", marker=FULL_RUN_SKIPPED),
-        job("unit-shard (ubuntu-latest, shard 2 of 3)", marker=FULL_RUN_SKIPPED),
-        job("unit-shard (ubuntu-latest, shard 3 of 3)", marker=FULL_RUN_SKIPPED),
+        job("unit-shard (ubuntu-latest, shard 1 of 4)", marker=FULL_RUN_SKIPPED),
+        job("unit-shard (ubuntu-latest, shard 2 of 4)", marker=FULL_RUN_SKIPPED),
+        job("unit-shard (ubuntu-latest, shard 3 of 4)", marker=FULL_RUN_SKIPPED),
+        job("unit-shard (ubuntu-latest, shard 4 of 4)", marker=FULL_RUN_SKIPPED),
         pull_requests=[{"number": 99, "base": {"ref": "main"}}],
     )
     main_ctx = context(

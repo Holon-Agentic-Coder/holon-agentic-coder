@@ -1,8 +1,9 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import pytest
 from sandbox_executor import flow_run_rows
@@ -202,6 +203,8 @@ def test_non_listing_command_in_the_guarded_repository_runs_unchanged(guarded_re
 
 
 def test_flow_status_list_mode_aimed_at_the_checkout_is_caught(tmp_path: Path, real_branches_guard: list[str]) -> None:
+    if not repository_identity(REPO_ROOT):
+        pytest.fail(f"git cannot identify the checkout at {REPO_ROOT}", pytrace=False)
     row = {"slug": "listed", "attempt": 1, "pid": 100, "started_at": "2026-01-01T00:00:00Z", "exit_code": 0}
     (tmp_path / flow_run_rows.RUN_ROWS_FILENAME).write_text(json.dumps(row) + "\n", encoding="utf-8")
     with pytest.raises((RealBranchesReadBlockedError, SystemExit)):
@@ -216,15 +219,234 @@ def test_the_guard_wraps_the_network_guarded_popen() -> None:
     assert any(base.__module__ == network_guard.__name__ for base in subprocess.Popen.__mro__)
 
 
-def _run_affected_list_mode_tests(base: Path, capsys: pytest.CaptureFixture[str]) -> list[str]:
-    completed: list[str] = []
+def _run_guarded_listing(
+    guarded_repo: GuardedRepository,
+    argv: list[str],
+    cwd: Path,
+    env: dict[str, str] | None = None,
+) -> tuple[subprocess.Popen[str], list[str]]:
+    blocked: list[str] = []
+    popen_cls = guarded_popen(blocked, guarded_repo.identity)
+    proc = popen_cls(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc.communicate()
+    return proc, blocked
+
+
+def test_process_invalid_git_dir_does_not_poison_cached_identity(
+    guarded_repo: GuardedRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "missing-git-dir"))
+    proc, blocked = _run_guarded_listing(guarded_repo, ["git", "for-each-ref"], cwd=guarded_repo.main)
+    assert proc.returncode != 0
+    assert blocked == []
+
+    monkeypatch.delenv("GIT_DIR")
+    blocked_after: list[str] = []
+    with pytest.raises(RealBranchesReadBlockedError):
+        guarded_popen(blocked_after, guarded_repo.identity)(["git", "for-each-ref"], cwd=guarded_repo.main)
+    assert blocked_after == [f"git for-each-ref in {guarded_repo.main}"]
+
+
+def test_process_unrelated_git_dir_and_work_tree_do_not_poison_cached_identity(
+    guarded_repo: GuardedRepository, unrelated_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_DIR", str(unrelated_repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(unrelated_repo))
+    proc, blocked = _run_guarded_listing(guarded_repo, ["git", "for-each-ref"], cwd=guarded_repo.main)
+    assert proc.returncode == 0
+    assert blocked == []
+
+    monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_WORK_TREE")
+    blocked_after: list[str] = []
+    with pytest.raises(RealBranchesReadBlockedError):
+        guarded_popen(blocked_after, guarded_repo.identity)(["git", "for-each-ref"], cwd=guarded_repo.main)
+    assert blocked_after == [f"git for-each-ref in {guarded_repo.main}"]
+
+
+def test_process_guarded_git_dir_does_not_poison_unrelated_cached_identity(
+    guarded_repo: GuardedRepository, unrelated_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_DIR", str(guarded_repo.main / ".git"))
+    blocked: list[str] = []
+    with pytest.raises(RealBranchesReadBlockedError):
+        guarded_popen(blocked, guarded_repo.identity)(["git", "for-each-ref"], cwd=unrelated_repo)
+    assert blocked == [f"git for-each-ref in {unrelated_repo}"]
+
+    monkeypatch.delenv("GIT_DIR")
+    proc, blocked_after = _run_guarded_listing(guarded_repo, ["git", "for-each-ref"], cwd=unrelated_repo)
+    assert proc.returncode == 0
+    assert blocked_after == []
+
+
+def test_cli_git_dir_and_work_tree_override_environment(
+    guarded_repo: GuardedRepository, unrelated_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_DIR", str(unrelated_repo / ".git"))
+    blocked: list[str] = []
+    with pytest.raises(RealBranchesReadBlockedError):
+        guarded_popen(blocked, guarded_repo.identity)(
+            ["git", "--git-dir", str(guarded_repo.main / ".git"), "for-each-ref"], cwd=unrelated_repo
+        )
+    assert len(blocked) == 1
+
+    monkeypatch.setenv("GIT_DIR", str(guarded_repo.main / ".git"))
+    proc, blocked_after = _run_guarded_listing(
+        guarded_repo,
+        [
+            "git",
+            f"--git-dir={unrelated_repo / '.git'}",
+            "--work-tree",
+            str(unrelated_repo),
+            "for-each-ref",
+        ],
+        cwd=guarded_repo.main,
+    )
+    assert proc.returncode == 0
+    assert blocked_after == []
+
+
+def test_env_mapping_replaces_process_environment(
+    guarded_repo: GuardedRepository, unrelated_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_DIR", str(guarded_repo.main / ".git"))
+    env_without_git_dir = {key: value for key, value in os.environ.items() if key != "GIT_DIR"}
+    proc, blocked = _run_guarded_listing(
+        guarded_repo, ["git", "for-each-ref"], cwd=unrelated_repo, env=env_without_git_dir
+    )
+    assert proc.returncode == 0
+    assert blocked == []
+
+    monkeypatch.setenv("GIT_DIR", str(unrelated_repo / ".git"))
+    blocked_guarded: list[str] = []
+    with pytest.raises(RealBranchesReadBlockedError):
+        guarded_popen(blocked_guarded, guarded_repo.identity)(
+            ["git", "for-each-ref"], cwd=guarded_repo.main, env=env_without_git_dir
+        )
+    assert blocked_guarded == [f"git for-each-ref in {guarded_repo.main}"]
+
+
+def test_repeated_dash_c_options_are_applied_in_order(
+    guarded_repo: GuardedRepository, unrelated_repo: Path, tmp_path: Path
+) -> None:
+    sub = guarded_repo.main / "sub"
+    sub.mkdir()
+    blocked_sub: list[str] = []
+    with pytest.raises(RealBranchesReadBlockedError):
+        guarded_popen(blocked_sub, guarded_repo.identity)(
+            ["git", "-C", str(guarded_repo.main), "-C", "sub", "for-each-ref"], cwd=unrelated_repo
+        )
+    assert blocked_sub == [f"git for-each-ref in {sub}"]
+
+    blocked_empty: list[str] = []
+    with pytest.raises(RealBranchesReadBlockedError):
+        guarded_popen(blocked_empty, guarded_repo.identity)(
+            ["git", "-C", str(guarded_repo.main), "-C", "", "for-each-ref"], cwd=unrelated_repo
+        )
+    assert blocked_empty == [f"git for-each-ref in {guarded_repo.main}"]
+
+    proc, blocked_unrelated = _run_guarded_listing(
+        guarded_repo,
+        ["git", "-C", str(guarded_repo.main), "-C", str(unrelated_repo.resolve()), "for-each-ref"],
+        cwd=tmp_path,
+    )
+    assert proc.returncode == 0
+    assert blocked_unrelated == []
+
+
+@pytest.mark.parametrize("via_env", [True, False])
+def test_git_common_dir_is_honoured_from_env_and_process(
+    guarded_repo: GuardedRepository, unrelated_repo: Path, monkeypatch: pytest.MonkeyPatch, via_env: bool
+) -> None:
+    common_dir = str(guarded_repo.main / ".git")
+    blocked: list[str] = []
+    if via_env:
+        child_env = {**os.environ, "GIT_COMMON_DIR": common_dir}
+        with pytest.raises(RealBranchesReadBlockedError):
+            guarded_popen(blocked, guarded_repo.identity)(["git", "for-each-ref"], cwd=unrelated_repo, env=child_env)
+    else:
+        monkeypatch.setenv("GIT_COMMON_DIR", common_dir)
+        with pytest.raises(RealBranchesReadBlockedError):
+            guarded_popen(blocked, guarded_repo.identity)(["git", "for-each-ref"], cwd=unrelated_repo)
+        monkeypatch.delenv("GIT_COMMON_DIR")
+    assert blocked == [f"git for-each-ref in {unrelated_repo}"]
+
+    proc, blocked_after = _run_guarded_listing(guarded_repo, ["git", "for-each-ref"], cwd=unrelated_repo)
+    assert proc.returncode == 0
+    assert blocked_after == []
+
+
+def test_unidentifiable_checkout_fails_only_the_checkout_guard_test() -> None:
+    child_env = {**os.environ, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+    benign = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "--no-header",
+            "apps/sandbox-executor/tests/test_real_branches_guard.py::test_the_guard_wraps_the_network_guarded_popen",
+        ],
+        cwd=REPO_ROOT,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert benign.returncode == 0, benign.stdout + benign.stderr
+
+    checkout_guard = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "--no-header",
+            "apps/sandbox-executor/tests/test_real_branches_guard.py::test_flow_status_list_mode_aimed_at_the_checkout_is_caught",
+        ],
+        cwd=REPO_ROOT,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    combined = checkout_guard.stdout + checkout_guard.stderr
+    assert checkout_guard.returncode != 0, combined
+    assert "git cannot identify the checkout" in combined
+
+
+class _RecordingCapsys:
+    def __init__(self, capsys: pytest.CaptureFixture[str]) -> None:
+        self._capsys = capsys
+        self._chunks: list[str] = []
+
+    def readouterr(self) -> Any:
+        captured = self._capsys.readouterr()
+        self._chunks.append(captured.out + captured.err)
+        return captured
+
+    def drain(self) -> str:
+        self.readouterr()
+        return "".join(self._chunks)
+
+
+def _run_affected_list_mode_tests(base: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, str]:
+    recorded: dict[str, str] = {}
     for affected_test in AFFECTED_LIST_MODE_TESTS:
         test_directory = base / affected_test.__name__
         test_directory.mkdir(parents=True)
-        affected_test(test_directory, capsys)
-        capsys.readouterr()
-        completed.append(affected_test.__name__)
-    return completed
+        recorder: Any = _RecordingCapsys(capsys)
+        affected_test(test_directory, recorder)
+        recorded[affected_test.__name__] = recorder.drain()
+    return recorded
+
+
+def _record_stand_in_flow_status(log_dir: Path, capsys: pytest.CaptureFixture[str]) -> str:
+    recorder = _RecordingCapsys(capsys)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--flow-log-dir", str(log_dir), "flow-status"])
+    assert exit_info.value.code == 0
+    return recorder.drain()
 
 
 def _plant_sub_intent_branches(stand_in: Path) -> None:
@@ -238,10 +460,11 @@ def test_affected_list_mode_tests_ignore_sub_intent_branches_of_a_stand_in_check
     stand_in, _origin = flow_repos
     monkeypatch.chdir(stand_in)
     before = _run_affected_list_mode_tests(tmp_path / "before", capsys)
+    control_before = _record_stand_in_flow_status(tmp_path / "control-before", capsys)
     _plant_sub_intent_branches(stand_in)
-    with pytest.raises(SystemExit) as exit_info:
-        main(["--flow-log-dir", str(tmp_path / "control"), "flow-status"])
-    assert exit_info.value.code == 0
-    assert f'{STAND_IN_CHILD}  sub_intent="child"' in capsys.readouterr().out.splitlines()
+    control_after = _record_stand_in_flow_status(tmp_path / "control-after", capsys)
     after = _run_affected_list_mode_tests(tmp_path / "after", capsys)
-    assert after == before == [affected_test.__name__ for affected_test in AFFECTED_LIST_MODE_TESTS]
+    assert control_after != control_before
+    assert f'{STAND_IN_CHILD}  sub_intent="child"' in control_after.splitlines()
+    assert all(before.values())
+    assert after == before

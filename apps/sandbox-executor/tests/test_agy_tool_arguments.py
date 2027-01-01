@@ -5,7 +5,8 @@ import string
 from typing import Any
 
 import pytest
-from sandbox_executor.agy_tool_arguments import COMMAND_KEYS, FILE_KEYS
+from sandbox_executor.agy_event_shapes import FILE_KEYS
+from sandbox_executor.agy_tool_arguments import COMMAND_KEYS
 from sandbox_executor.flow_observability import build_turn_record, summarise_flow_observability
 from sandbox_executor.review_turn_trace import SCOPED_REVIEW, UNMEASURED_REFUSAL, full_suite_refusal
 from sandbox_executor.turns import TurnConfig, TurnResult
@@ -118,7 +119,6 @@ def test_consecutive_step_updates_for_the_same_step_index_retain_command_and_dur
     [
         {"arguments": "{not valid json"},
         {"arguments": '["uv", "run", "task", "test"]'},
-        {"tool_info": {"name": "run_command", "parameters": {"command": ["uv", "run", "pytest"]}}},
         {"tool_info": {"name": "run_command", "parameters": {"CommandLine": 42}}},
     ],
 )
@@ -129,6 +129,12 @@ def test_malformed_json_arguments_and_non_string_commands_fail_closed(payload: d
     assert call["command"] == ""
     reason = scoped_refusal(event)
     assert reason is not None and reason.startswith(UNMEASURED_REFUSAL)
+
+
+def test_a_command_given_as_a_list_of_words_is_recorded() -> None:
+    event = agy_step_event(1, "run_command", "tool_info.parameters", {"command": ["uv", "run", "pytest"]})
+    (call,) = recorded_calls(event)
+    assert (call["command"], call["kind"]) == ("uv run pytest", "test_run")
 
 
 def test_older_turn_records_without_argument_keys_remain_readable() -> None:
@@ -208,3 +214,83 @@ def test_run_command_with_command_line_and_conversation_id_records_command_and_e
     assert full_call["kind"] == "test_run"
     assert full_call["argument_keys"] == ["CommandLine", "conversation_id"]
     assert scoped_refusal(full_suite_event) == f"{FULL_SUITE_REFUSAL}: {FULL_SUITE}"
+
+
+@pytest.mark.parametrize("blank", ["\\\n", " \\\n ", "\\\r\n"])
+@pytest.mark.parametrize("tool", ["run_command", "custom_tool"])
+def test_a_line_continuation_alone_never_hides_the_command_beside_it(tool: str, blank: str) -> None:
+    event = agy_step_event(1, tool, "input", {"command": blank, "cmd": FULL_SUITE})
+    (call,) = recorded_calls(event)
+    assert call["command"] == FULL_SUITE
+    assert "further_commands" not in call
+    assert scoped_refusal(event) == f"{FULL_SUITE_REFUSAL}: {FULL_SUITE}"
+
+
+UNREAD = agy_step_event(1, "run_command", "input", {"script": "x"})
+VIEWED = agy_step_event(1, "view_file", "input", {"Path": "src/app.py"})
+VIEW_CLOSED = agy_step_event(1, "view_file", "input", {})
+RUN_CLOSED = agy_step_event(1, "run_command", "input", {})
+MEASURED = agy_step_event(1, "run_command", "input", {"command": TARGETED})
+NAMELESS_CLOSED = agy_step_event(1, None, "input", {})
+NAMELESS_UNREAD = agy_step_event(1, None, "input", {"script": "x"})
+WRITE_CLOSED = agy_step_event(1, "write_to_file", "input", {})
+WROTE_A, WROTE_B = (
+    agy_step_event(1, "write_to_file", "input", {"TargetFile": path, "content": "x = 1\n"})
+    for path in ("src/a.py", "src/b.py")
+)
+
+
+@pytest.mark.parametrize(
+    ("updates", "tools"),
+    [
+        ((UNREAD, VIEWED), ["run_command", "view_file"]),
+        ((UNREAD, VIEW_CLOSED), ["run_command", "view_file"]),
+        ((UNREAD, NAMELESS_CLOSED, VIEWED), ["run_command", "view_file"]),
+        ((RUN_CLOSED, VIEWED), ["run_command", "view_file"]),
+        ((NAMELESS_UNREAD, VIEWED), ["", "view_file"]),
+        ((NAMELESS_UNREAD, NAMELESS_CLOSED, VIEWED), ["", "view_file"]),
+        ((UNREAD, VIEWED, MEASURED), ["run_command", "view_file", "run_command"]),
+        ((UNREAD, VIEWED, RUN_CLOSED), ["run_command", "view_file"]),
+        ((VIEW_CLOSED, MEASURED, NAMELESS_UNREAD), ["view_file", "run_command", ""]),
+        ((WRITE_CLOSED, UNREAD, WROTE_A, MEASURED), ["run_command", "write_to_file", "run_command"]),
+    ],
+)
+def test_an_update_of_another_tool_never_hides_a_call_without_a_command(
+    updates: tuple[dict[str, Any], ...], tools: list[str]
+) -> None:
+    assert [call["tool"] for call in recorded_calls(*updates)] == tools
+    reason = scoped_refusal(*updates)
+    assert reason is not None and reason.startswith(UNMEASURED_REFUSAL)
+
+
+@pytest.mark.parametrize(
+    ("updates", "expected"),
+    [
+        ((MEASURED, VIEWED, RUN_CLOSED), [("run_command", TARGETED), ("view_file", "")]),
+        ((MEASURED, VIEW_CLOSED, RUN_CLOSED), [("run_command", TARGETED), ("view_file", "")]),
+        ((MEASURED, VIEWED, MEASURED), [("view_file", ""), ("run_command", TARGETED)]),
+        ((VIEWED, MEASURED), [("view_file", ""), ("run_command", TARGETED)]),
+        ((RUN_CLOSED, MEASURED), [("run_command", TARGETED)]),
+        ((RUN_CLOSED, VIEWED, MEASURED), [("view_file", ""), ("run_command", TARGETED)]),
+        ((UNREAD, MEASURED), [("run_command", TARGETED)]),
+        ((NAMELESS_CLOSED, MEASURED), [("run_command", TARGETED)]),
+    ],
+)
+def test_a_measured_step_stays_measured_through_its_later_updates(
+    updates: tuple[dict[str, Any], ...], expected: list[tuple[str, str]]
+) -> None:
+    assert [(call["tool"], call["command"]) for call in recorded_calls(*updates)] == expected
+    assert scoped_refusal(*updates) is None
+
+
+@pytest.mark.parametrize(
+    "updates", [(WROTE_A, MEASURED, WROTE_B), (RUN_CLOSED, WROTE_A, MEASURED, WROTE_B)], ids=["adjacent", "filled"]
+)
+def test_a_file_written_before_another_tool_stays_recorded_beside_a_later_one(
+    updates: tuple[dict[str, Any], ...],
+) -> None:
+    assert [(call["tool"], call["files"]) for call in recorded_calls(*updates)] == [
+        ("write_to_file", ["src/a.py"]),
+        ("run_command", []),
+        ("write_to_file", ["src/b.py"]),
+    ]

@@ -253,7 +253,8 @@ def test_turn_without_tool_events_logs_that_commands_were_not_measured(
     _review(tmp_path, ScriptedTurns([TurnResult(0, elapsed_seconds=4.0)]))
     assert _trace_lines(trace)[1:] == [
         "Reviewer 2 turn 1 summary: commands not measured, the runner reported no tool events; "
-        "4.000s wall, stop reason unknown"
+        "4.000s wall, stop reason unknown",
+        "Reviewer 2 refused turn verdict: APPROVED, critical 0, important 0, nit 0",
     ]
 
 

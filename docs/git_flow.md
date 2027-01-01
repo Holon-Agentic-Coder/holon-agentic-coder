@@ -683,16 +683,20 @@ these:
 - the action that runs the timing gate, `.github/actions/ci-timing-gate/`;
 - a timing gate script, `scripts/ci_timing_*.py`;
 - the budget check `scripts/check_ci_runtime_budget.py`;
+- `scripts/unit_test_timings.json` or `scripts/unit_test_shard.py` when the job references it, or `Makefile` when the
+  job runs `make` or names `Makefile`;
 - a test file that the commands of the job name;
 - a file with a test that the output of the gate, in one of the two runs, names as grown or as new;
-- a module in a `tests` folder that such a test file imports;
-- a module in a `tests` folder that is imported indirectly, through other modules in `tests` folders;
-- the `__init__.py` of a package in a `tests` folder that holds such a test file or module, and what it imports there;
+- a module in a `tests` folder that such a test file (or an applicable `conftest.py`) loads via `import`,
+  `pytest_plugins`, or `importlib.import_module` with a fixed string name;
+- a module in a `tests` folder that is loaded indirectly, through other modules in `tests` folders;
+- the `__init__.py` of a package in a `tests` folder that holds such a test file or module, and what it loads there;
 - a `conftest.py` that applies to such a test file: one in the folder of the file or in a folder above it.
 
 Some jobs run `pytest` without naming a test file, for example the unit shards. For such a job every tracked
-`conftest.py` counts. A changed test helper does not count for it, unless the gate names a test in that same file,
-because otherwise nearly every change to a helper would belong to these jobs.
+`conftest.py` counts. A changed test helper does not count for it unless a grown or new test named by the gate output
+(or its applicable `conftest.py`) loads that helper directly or transitively, because otherwise nearly every change to a
+helper would belong to these jobs.
 
 A red roll-up check stands for its red shards. The gate output names only its slowest tests, so a grown test that it
 does not name does not count, and neither does product code that makes a test slower without one of these changes. When
@@ -709,7 +713,8 @@ The merged-head check of Stage 5 follows the same rule and names `--from-stage c
 merged head has finished and only timing gates are red, Stage 5 judges that head before the calibration, so a stop
 leaves nothing calibrated or pushed. When checks of the merged head still run, or the checks or the test result cannot
 be read in two tries, Stage 5 does not wait: it calibrates, pushes and judges the new head. The flow log names what
-could not be read. A stop at that point says that the calibration commits are already pushed.
+could not be read. A stop at that point — and any resumed stop on that same head while the job is still red — says that
+the calibration commits are already pushed.
 
 A resume after a green run makes a new calibration commit, so CI starts again on the new head and the flow judges the
 checks of that head.

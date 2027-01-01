@@ -8,8 +8,8 @@ from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.image_build_context import CONTEXT_APP_DIR, ImageBuildContext
 from sandbox_executor.launcher.image_presence import image_missing_locally
 from sandbox_executor.preflight_image_commit import CommandRunner, _inspect_image_labels, _run_quietly
+from sandbox_executor.runner_image_check import IMAGE_CONTEXT_DIGEST_LABEL as IMAGE_CONTEXT_DIGEST_LABEL
 
-IMAGE_CONTEXT_DIGEST_LABEL = "org.holon.build-context-digest"
 SOURCE_COMMIT_VARIABLE = "SOURCE_COMMIT"
 BAKE_FILE = CONTEXT_APP_DIR / "docker-bake.hcl"
 DOCKER_CHECK_TIMEOUT_SECONDS = 10.0

@@ -258,3 +258,51 @@ def test_a_child_pytest_that_replaces_the_import_path_runs_inside_a_targeted_tur
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert targeted.run("pytest").returncode == pytest.ExitCode.USAGE_ERROR
+
+
+def test_targeted_guard_allows_real_whole_tree_list_and_refuses_unscoped_runs(tmp_path: Path) -> None:
+    import json
+
+    from sandbox_executor.entrypoint.whole_tree_tests import WHOLE_TREE_TESTS_RELPATH
+
+    repo_root = Path(__file__).resolve().parents[3]
+    listed = json.loads(repo_root.joinpath(*WHOLE_TREE_TESTS_RELPATH).read_text(encoding="utf-8"))["tests"]
+    assert listed
+
+    tree = tmp_path / "real_list_tree"
+    affected = "apps/sandbox-executor/tests/test_affected_sample.py"
+    for rel in [*listed, affected]:
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    (tree / "pytest.ini").write_text(
+        "[pytest]\naddopts = -p no:cacheprovider --import-mode=importlib\n", encoding="utf-8"
+    )
+
+    plugin_dir = shutil.copytree(PLUGIN_SOURCE, tmp_path / "plugin_real_list")
+    base = _child_base_env(Path(sys.executable).parent)
+    env = targeted_turn_env(str(tree), base=base, plugin_dir=str(plugin_dir))
+    assert env is not None
+
+    def _run_args(args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", *args],
+            cwd=tree,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=CHILD_RUN_SECONDS,
+        )
+
+    listed_run = _run_args(["-q", "-m", "not integration_test and not stress", *listed])
+    assert listed_run.returncode == 0, listed_run.stdout + listed_run.stderr
+
+    combined_run = _run_args(["-q", "-m", "not integration_test and not stress", *listed, affected])
+    assert combined_run.returncode == 0, combined_run.stdout + combined_run.stderr
+
+    no_files = _run_args(["-q"])
+    assert no_files.returncode == pytest.ExitCode.USAGE_ERROR
+
+    directory_run = _run_args(["-q", "apps/sandbox-executor/tests"])
+    assert directory_run.returncode == pytest.ExitCode.USAGE_ERROR

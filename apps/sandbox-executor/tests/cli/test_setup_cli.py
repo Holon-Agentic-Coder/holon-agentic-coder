@@ -60,6 +60,8 @@ elif arguments[:2] == ["image", "inspect"]:
     if not labels_file(arguments[-1]).exists():
         sys.exit("Error response from daemon: No such image: " + arguments[-1])
     print(labels_file(arguments[-1]).read_text(encoding="utf-8"))
+elif arguments[:1] == ["run"]:
+    print("OK")
 """
 
 
@@ -90,6 +92,9 @@ class StandInDocker:
 
     def bake_calls(self) -> list[DockerCall]:
         return [call for call in self.calls() if call.arguments[:2] == ["buildx", "bake"]]
+
+    def run_calls(self) -> list[DockerCall]:
+        return [call for call in self.calls() if call.arguments[:1] == ["run"]]
 
     def baked_targets(self) -> list[str]:
         return [call.arguments[-1] for call in self.bake_calls()]

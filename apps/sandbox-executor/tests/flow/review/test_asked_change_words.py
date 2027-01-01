@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+import time
+
+import pytest
+from sandbox_executor.flow.review.asked_change_words import _criterion_asks_to_change
+
+TARGET = "scripts/measure.sh"
+OTHER = "greetings.toml"
+
+IMPERATIVE_VERBS = (
+    "add",
+    "create",
+    "change",
+    "update",
+    "modify",
+    "extend",
+    "edit",
+    "rename",
+    "replace",
+    "remove",
+    "delete",
+)
+PAST_VERBS = (
+    "added",
+    "created",
+    "changed",
+    "updated",
+    "modified",
+    "extended",
+    "edited",
+    "renamed",
+    "replaced",
+    "removed",
+    "deleted",
+)
+PASSIVE_AUXILIARIES = ("is", "are", "was", "were", "must be", "should be", "has been")
+ARTIFACT_NOUNS = ("file", "files", "module", "script", "test", "workflow", "pattern")
+FORMATS = ("{name}", "`{name}`", "**{name}**", "*{name}*", "_{name}_", "**`{name}`**")
+
+
+@pytest.mark.parametrize("verb", IMPERATIVE_VERBS)
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_clause_initial_imperative_matches_at_start_and_in_later_clause(verb: str, fmt: str) -> None:
+    rendered = fmt.format(name=TARGET)
+    assert _criterion_asks_to_change(f"{verb.capitalize()} {rendered}", TARGET) is True
+    assert _criterion_asks_to_change(f"Keep the greeting; {verb} {rendered}", TARGET) is True
+    assert _criterion_asks_to_change(f"Keep the greeting, and {verb} {rendered}", TARGET) is True
+
+
+@pytest.mark.parametrize("aux", PASSIVE_AUXILIARIES)
+@pytest.mark.parametrize("past", PAST_VERBS)
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_passive_voice_matches_every_auxiliary_and_past_form(aux: str, past: str, fmt: str) -> None:
+    rendered = fmt.format(name=TARGET)
+    assert _criterion_asks_to_change(f"{rendered} {aux} {past}", TARGET) is True
+    assert _criterion_asks_to_change(f"**{rendered} {aux} {past}**", TARGET) is True
+
+
+@pytest.mark.parametrize("noun", ARTIFACT_NOUNS)
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_new_artifact_noun_matches_every_noun_and_format(noun: str, fmt: str) -> None:
+    rendered = fmt.format(name=TARGET)
+    assert _criterion_asks_to_change(f"A new {noun} {rendered} prints the greeting", TARGET) is True
+    assert _criterion_asks_to_change(f"The **new {noun}** {rendered} handles it", TARGET) is True
+
+
+def test_emphasised_glob_pattern_is_not_corrupted() -> None:
+    assert _criterion_asks_to_change("Add **_test.py**", "*_test.py") is True
+    assert _criterion_asks_to_change("Add `*_test.py`", "*_test.py") is True
+    assert _criterion_asks_to_change("*_test.py is **now** added to src/*", "*_test.py") is True
+    assert _criterion_asks_to_change("A new pattern `config/*.json` is added", "config/*.json") is True
+
+
+def test_name_both_asked_and_mentioned_counts_as_asked() -> None:
+    criterion = f"The gate reads `{TARGET}`. Update `{TARGET}` to support flags."
+    assert _criterion_asks_to_change(criterion, TARGET) is True
+
+
+def test_both_of_two_asked_names_are_seen() -> None:
+    assert _criterion_asks_to_change(f"Add `{TARGET}` and `{OTHER}`", TARGET) is True
+    assert _criterion_asks_to_change(f"Add `{TARGET}` and `{OTHER}`", OTHER) is True
+    assert _criterion_asks_to_change(f"Add `{TARGET}`, `{OTHER}`", TARGET) is True
+    assert _criterion_asks_to_change(f"Add `{TARGET}`, `{OTHER}`", OTHER) is True
+    assert _criterion_asks_to_change(f"`{TARGET}` and `{OTHER}` are updated", TARGET) is True
+    assert _criterion_asks_to_change(f"`{TARGET}` and `{OTHER}` are updated", OTHER) is True
+    assert _criterion_asks_to_change(f"Add new files `{TARGET}` and `{OTHER}`", TARGET) is True
+    assert _criterion_asks_to_change(f"Add new files `{TARGET}` and `{OTHER}`", OTHER) is True
+
+
+def test_wording_does_not_bleed_across_sentence_boundary() -> None:
+    criterion = f"Add `{TARGET}`. The gate reads `{OTHER}`."
+    assert _criterion_asks_to_change(criterion, TARGET) is True
+    assert _criterion_asks_to_change(criterion, OTHER) is False
+
+    passive = f"`{TARGET}` is updated! `{OTHER}` stays unchanged."
+    assert _criterion_asks_to_change(passive, TARGET) is True
+    assert _criterion_asks_to_change(passive, OTHER) is False
+
+    multiline = f"Add `{TARGET}`\nThe gate handles `{OTHER}`"
+    assert _criterion_asks_to_change(multiline, TARGET) is True
+    assert _criterion_asks_to_change(multiline, OTHER) is False
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        f"When `{TARGET}` is changed, the gate runs",
+        f"Whenever `{TARGET}` is updated, the greeting refreshes",
+        f"If `{TARGET}` is modified, the check reruns",
+        f"Unless `{TARGET}` is removed, the job stays active",
+        f"Once `{TARGET}` is created, the runner starts",
+        f"After `{TARGET}` is edited, tests pass",
+        f"Before `{TARGET}` is replaced, backup runs",
+        f"While `{TARGET}` is extended, locks hold",
+        f"Until `{TARGET}` is deleted, old output stays",
+        f"Each time `{TARGET}` is changed, the greeting updates",
+        f"The gate reruns when a new file `{TARGET}` is added",
+        f"The gate reruns each time `{TARGET}` is changed",
+    ],
+)
+def test_condition_and_time_clauses_do_not_ask_for_a_change(criterion: str) -> None:
+    assert _criterion_asks_to_change(criterion, TARGET) is False
+
+
+def test_main_clause_after_condition_clause_still_matches() -> None:
+    criterion = f"When `{TARGET}` is changed, update `{OTHER}`"
+    assert _criterion_asks_to_change(criterion, TARGET) is False
+    assert _criterion_asks_to_change(criterion, OTHER) is True
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        f"`{TARGET}` is updated by a command",
+        f"`{TARGET}` is created by the command",
+        f"`{TARGET}` is updated by a run",
+        f"`{TARGET}` is created by the run",
+        f"`{TARGET}` is modified by running the tool",
+        f"`{TARGET}` is created during a run",
+        f"`{TARGET}` is updated at run time",
+        f"`{TARGET}` is updated at runtime",
+        f"A new file `{TARGET}` is created at run time",
+        f"A new file `{TARGET}` is added by a run",
+        f"The command creates a new file `{TARGET}`",
+        f"A run adds a new file `{TARGET}`",
+    ],
+)
+def test_runtime_or_command_driven_changes_do_not_ask_for_a_change(criterion: str) -> None:
+    assert _criterion_asks_to_change(criterion, TARGET) is False
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        f"`{TARGET}` is not changed",
+        f"`{TARGET}` is never updated",
+        f"`{TARGET}` must not be updated",
+        f"`{TARGET}` should not be modified",
+        f"`{TARGET}` has not been removed",
+        f"No new file `{TARGET}` is added",
+        f"Without a new file `{TARGET}`",
+        f"Not a new file `{TARGET}`",
+        f"Do not add `{TARGET}`",
+        f"Don't update `{TARGET}`",
+        f"Never remove `{TARGET}`",
+        f"A new file `{TARGET}` is not added",
+        f"Update `{OTHER}` without changing `{TARGET}`",
+    ],
+)
+def test_negations_do_not_ask_for_a_change(criterion: str) -> None:
+    assert _criterion_asks_to_change(criterion, TARGET) is False
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        f"Each turn of the greeting adds a row to `{TARGET}`",
+        f"The greeting has the format that `{TARGET}` reads",
+        f"A push to main starts `{TARGET}` and prints the greeting",
+        f"The gate handles `{TARGET}` as before",
+        f"Every `{TARGET}` file is sorted",
+        f"`{TARGET}` is only run",
+        f"The greeting is printed after `{TARGET}` ran",
+        f"Update `src/{TARGET}`",
+    ],
+)
+def test_other_subjects_and_wordings_do_not_match(criterion: str) -> None:
+    assert _criterion_asks_to_change(criterion, TARGET) is False
+
+
+def test_empty_name_returns_false() -> None:
+    assert _criterion_asks_to_change("Add scripts/measure.sh", "") is False
+
+
+def test_linear_time_on_long_non_matching_and_near_matching_lines() -> None:
+    no_match = "word " * 20_000
+    near_match = ("when scripts/measure.sh is not changed; " * 2_600) + "a" * 1_200
+    assert len(no_match) >= 100_000
+    assert len(near_match) >= 100_000
+
+    started = time.monotonic()
+    assert _criterion_asks_to_change(no_match, TARGET) is False
+    assert _criterion_asks_to_change(near_match, TARGET) is False
+    elapsed = time.monotonic() - started
+    assert elapsed < 2.0

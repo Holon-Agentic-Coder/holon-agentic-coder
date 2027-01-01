@@ -64,16 +64,12 @@ class BaseProofRun:
     failure_reason: str = ""
 
 
-def _normalised_node_id(node_id: str) -> str:
-    return node_id.replace("\\", "/").removeprefix("./")
-
-
 def _matching_records(records: tuple[TestFailureRecord, ...], selector: str) -> list[TestFailureRecord]:
-    target = _normalised_node_id(selector)
+    target = selector.replace("\\", "/").removeprefix("./")
     param_prefix = f"{target}["
     matched: list[TestFailureRecord] = []
     for record in records:
-        recorded = _normalised_node_id(record.node_id)
+        recorded = record.node_id.replace("\\", "/").removeprefix("./")
         if recorded == target or recorded.startswith(param_prefix):
             matched.append(record)
     return matched
@@ -143,25 +139,30 @@ def _classify_base_unreadable(selectors: tuple[str, ...], rerun: RerunResult) ->
     return BaseProofRun({s: BaseSelectorResult(s, BASE_STATUS_NOT_MEASURED, reason) for s in selectors}, entry, reason)
 
 
+def _unmeasured_base_reason(rerun: RerunResult) -> str:
+    if not rerun.ran:
+        return "target branch run could not start or timed out"
+    if rerun.records is not None and rerun.records.ended_early:
+        return "target branch run ended early"
+    if rerun.exit_code == _PYTEST_INTERNAL_ERROR:
+        return "pytest internal error on target branch"
+    return ""
+
+
 def _classify_base_run(selectors: tuple[str, ...], rerun: RerunResult) -> BaseProofRun:
     entry = (
         run_entry(CRITERION_PROOF_BASE_SOURCE, TEST_MODE_TARGETED, rerun.seconds) if rerun.seconds is not None else None
     )
+    if unmeasured := _unmeasured_base_reason(rerun):
+        return BaseProofRun({s: BaseSelectorResult(s, BASE_STATUS_NOT_MEASURED, unmeasured) for s in selectors}, entry)
     records = rerun.records
-    if not rerun.ran:
-        reason = "target branch run could not start or timed out"
-        return BaseProofRun({s: BaseSelectorResult(s, BASE_STATUS_NOT_MEASURED, reason) for s in selectors}, entry)
-    if records is not None and records.ended_early:
-        reason = "target branch run ended early"
-        return BaseProofRun({s: BaseSelectorResult(s, BASE_STATUS_NOT_MEASURED, reason) for s in selectors}, entry)
-    if rerun.exit_code == _PYTEST_INTERNAL_ERROR:
-        reason = "pytest internal error on target branch"
-        return BaseProofRun({s: BaseSelectorResult(s, BASE_STATUS_NOT_MEASURED, reason) for s in selectors}, entry)
     if records is None or not records.readable:
         return _classify_base_unreadable(selectors, rerun)
     results = {selector: _classify_base_selector_from_records(selector, rerun, records) for selector in selectors}
-    failure_reasons = [res.reason for res in results.values() if res.status == BASE_STATUS_NOT_PASSING and res.reason]
-    return BaseProofRun(results, entry, failure_reasons[0] if failure_reasons else "")
+    failure_reason = next(
+        (res.reason for res in results.values() if res.status == BASE_STATUS_NOT_PASSING and res.reason), ""
+    )
+    return BaseProofRun(results, entry, failure_reason)
 
 
 def run_head_proof_tests(

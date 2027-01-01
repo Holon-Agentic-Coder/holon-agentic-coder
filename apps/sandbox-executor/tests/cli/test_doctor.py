@@ -9,9 +9,10 @@ import os
 import sys
 
 import pytest
-from sandbox_executor import cli, local_llm
+from sandbox_executor import cli, doctor_setup, local_llm
 from sandbox_executor.cli import doctor as cli_doctor
 
+from tests.leak_assertions import assert_no_fragment, make_gh_probe, make_probe
 from tests.test_local_llm import HEALTH_COLD, HEALTH_OFF, HEALTH_SMALL_PROMPT, HEALTH_WARM, _config, _fetcher
 
 _SHARED_SERVER_CONFIG = {
@@ -158,7 +159,7 @@ class TestDoctor:
         )
         assert code == 0
         payload = json.loads(output)
-        assert set(payload) == {"agent", "model", "credentials", "preflight", "environment", "configuration"}
+        assert set(payload) == {"agent", "model", "credentials", "preflight", "environment", "configuration", "setup"}
         assert set(payload["environment"]) == {"ok", "lines", "warnings"}
         lines = payload["environment"]["lines"]
         assert sum(line.startswith("gateway=http://127.0.0.1:8000/") for line in lines) == 1
@@ -212,6 +213,13 @@ class TestDoctor:
             _set_clean_env(mp, env)
             mp.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: host_config)
             mp.setattr(cli_doctor, "run_preflight_probe", lambda *_args, **_kwargs: probe)
+            mp.setattr(
+                doctor_setup,
+                "collect_setup_report",
+                lambda *_args, **_kwargs: doctor_setup.SetupReport(
+                    items=(doctor_setup.SetupItem("docker", "ok", True, "ready", ""),)
+                ),
+            )
             # why: a strict UTF-8 byte stream fails like a terminal on text that a StringIO would accept
             mp.setattr(sys, "stdout", stream)
             code = cli.run_doctor(args, fetch=fetch)
@@ -317,6 +325,16 @@ class TestDoctor:
             _set_clean_env(mp, {})
             mp.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: _HOST_LOCAL_CONFIG)
             mp.setattr(cli_doctor, "run_preflight_probe", _forbidden_probe)
+            mp.setattr(
+                doctor_setup,
+                "collect_setup_report",
+                lambda outcome, **_kwargs: doctor_setup.SetupReport(
+                    items=(
+                        doctor_setup.SetupItem("docker", "ok", True, "ready", ""),
+                        doctor_setup.SetupItem("model", "invalid", False, "unrecognised", "holon models --agent pi"),
+                    )
+                ),
+            )
             mp.setattr(sys, "stdout", stdout)
             mp.setattr(sys, "stderr", stderr)
             code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
@@ -350,4 +368,171 @@ class TestDoctor:
 
 
 def test_the_doctor_command_dispatches_straight_to_the_doctor_report() -> None:
-    assert cli.build_parser().parse_args(["doctor"])._run is cli_doctor.run_doctor
+    parsed = cli.build_parser().parse_args(["doctor", "--fix"])
+    assert parsed._run is cli_doctor.run_doctor
+    assert parsed.fix is True
+
+
+def test_doctor_exits_nonzero_when_setup_item_fails_even_if_probe_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.preflight import PreflightResult, PreflightStatus
+
+    probe = PreflightResult(
+        status=PreflightStatus.OK,
+        agent="antigravity-agent",
+        model="gemini-3.8-flash-medium",
+        image="holon/agent-antigravity",
+        exit_code=0,
+        output_excerpt="",
+        hint="",
+    )
+    failing_report = doctor_setup.SetupReport(
+        items=(
+            doctor_setup.SetupItem("docker", "ok", True, "ready", ""),
+            doctor_setup.SetupItem("github_auth", "missing", False, "no token found", doctor_setup.GITHUB_AUTH_FIX),
+        )
+    )
+    args = argparse.Namespace(agent="antigravity-agent", model="gemini-3.8-flash-medium", json=True, timeout=None)
+    stream = _strict_utf8_stream(io.BytesIO())
+    with monkeypatch.context() as mp:
+        _set_clean_env(mp, {})
+        mp.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: probe)
+        mp.setattr(doctor_setup, "collect_setup_report", lambda *_a, **_kw: failing_report)
+        mp.setattr(sys, "stdout", stream)
+        code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
+    payload = json.loads(stream.buffer.getvalue().decode("utf-8"))
+    assert code == 1
+    assert payload["setup"]["ok"] is False
+    assert payload["setup"]["items"][1]["fix"] == doctor_setup.GITHUB_AUTH_FIX
+
+
+def test_doctor_fix_builds_images_then_rechecks_and_exits_based_on_remaining_items(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sandbox_executor.preflight import PreflightResult, PreflightStatus
+
+    probe = PreflightResult(
+        status=PreflightStatus.OK,
+        agent="antigravity-agent",
+        model="gemini-3.8-flash-medium",
+        image="holon/agent-antigravity",
+        exit_code=0,
+        output_excerpt="",
+        hint="",
+    )
+    events: list[str] = []
+
+    def _fix(runner: str | None) -> None:
+        events.append(f"fix:{runner}")
+
+    def _collect_still_missing(*_args, **_kwargs) -> doctor_setup.SetupReport:
+        events.append("collect")
+        return doctor_setup.SetupReport(
+            items=(
+                doctor_setup.SetupItem("docker", "ok", True, "ready", ""),
+                doctor_setup.SetupItem("github_auth", "missing", False, "no token found", doctor_setup.GITHUB_AUTH_FIX),
+            )
+        )
+
+    args = argparse.Namespace(
+        agent="antigravity-agent", model="gemini-3.8-flash-medium", json=False, timeout=None, fix=True
+    )
+    stream = _strict_utf8_stream(io.BytesIO())
+    with monkeypatch.context() as mp:
+        _set_clean_env(mp, {})
+        mp.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: probe)
+        mp.setattr(doctor_setup, "run_image_fix", _fix)
+        mp.setattr(doctor_setup, "collect_setup_report", _collect_still_missing)
+        mp.setattr(sys, "stdout", stream)
+        code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
+    assert code == 1
+    assert events == ["fix:antigravity-agent", "collect"]
+    output = stream.buffer.getvalue().decode("utf-8")
+    assert "Setup:" in output
+    assert doctor_setup.GITHUB_AUTH_FIX in output
+
+    events.clear()
+    stream2 = _strict_utf8_stream(io.BytesIO())
+    with monkeypatch.context() as mp:
+        _set_clean_env(mp, {})
+        mp.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: probe)
+        mp.setattr(doctor_setup, "run_image_fix", _fix)
+        mp.setattr(
+            doctor_setup,
+            "collect_setup_report",
+            lambda *_a, **_kw: (
+                events.append("collect")
+                or doctor_setup.SetupReport(items=(doctor_setup.SetupItem("docker", "ok", True, "ready", ""),))
+            ),
+        )
+        mp.setattr(sys, "stdout", stream2)
+        code2 = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
+    assert code2 == 0
+    assert events == ["fix:antigravity-agent", "collect"]
+
+
+def test_doctor_setup_never_leaks_secrets_in_cli_text_or_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.preflight import PreflightResult, PreflightStatus
+
+    gh_secret = make_gh_probe()
+    agent_secret = make_probe("k")
+    probe = PreflightResult(
+        status=PreflightStatus.OK,
+        agent="antigravity-agent",
+        model="gemini-3.8-flash-medium",
+        image="holon/agent-antigravity",
+        exit_code=0,
+        output_excerpt="",
+        hint="",
+    )
+    report = doctor_setup.SetupReport(
+        items=(
+            doctor_setup.SetupItem("docker", "ok", True, "ready", ""),
+            doctor_setup.SetupItem("github_auth", "ok", True, "source=GITHUB_TOKEN", ""),
+            doctor_setup.SetupItem("credential_source", "ok", True, "source=HOLON_AGENT_KEY", ""),
+        )
+    )
+    for as_json in (False, True):
+        args = argparse.Namespace(
+            agent="antigravity-agent", model="gemini-3.8-flash-medium", json=as_json, timeout=None
+        )
+        stdout = _strict_utf8_stream(io.BytesIO())
+        stderr = _strict_utf8_stream(io.BytesIO())
+        with monkeypatch.context() as mp:
+            _set_clean_env(mp, {"GITHUB_TOKEN": gh_secret, "HOLON_AGENT_KEY": agent_secret})
+            mp.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: probe)
+            mp.setattr(doctor_setup, "collect_setup_report", lambda *_a, **_kw: report)
+            mp.setattr(sys, "stdout", stdout)
+            mp.setattr(sys, "stderr", stderr)
+            code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
+        combined = stdout.buffer.getvalue().decode("utf-8") + stderr.buffer.getvalue().decode("utf-8")
+        assert code == 0
+        assert_no_fragment(combined, gh_secret)
+        assert_no_fragment(combined, agent_secret)
+
+
+def test_doctor_resolution_error_includes_setup_in_json_and_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    report = doctor_setup.SetupReport(
+        items=(
+            doctor_setup.SetupItem("docker", "ok", True, "ready", ""),
+            doctor_setup.SetupItem("model", "invalid", False, "unrecognised", "holon models --agent pi"),
+        )
+    )
+    for as_json in (False, True):
+        args = argparse.Namespace(agent="pi-agent", model=_UNRECOGNISED_MODEL, json=as_json, timeout=None)
+        stdout = _strict_utf8_stream(io.BytesIO())
+        stderr = _strict_utf8_stream(io.BytesIO())
+        with monkeypatch.context() as mp:
+            _set_clean_env(mp, {})
+            mp.setattr(local_llm, "host_models_json", lambda *_a, **_kw: _HOST_LOCAL_CONFIG)
+            mp.setattr(doctor_setup, "collect_setup_report", lambda *_a, **_kw: report)
+            mp.setattr(sys, "stdout", stdout)
+            mp.setattr(sys, "stderr", stderr)
+            code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
+        out = stdout.buffer.getvalue().decode("utf-8")
+        assert code == 1
+        if as_json:
+            payload = json.loads(out)
+            assert payload["setup"] == report.to_dict()
+        else:
+            assert "Setup:" in out
+            assert "holon models --agent pi" in out

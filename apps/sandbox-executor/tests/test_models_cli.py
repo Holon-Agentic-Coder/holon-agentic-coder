@@ -302,6 +302,12 @@ def test_normalise_model_and_effort_coordination() -> None:
     assert effort is None
 
 
+def _passing_setup_report():
+    from sandbox_executor import doctor_setup
+
+    return doctor_setup.SetupReport(items=(doctor_setup.SetupItem("docker", "ok", True, "ready", ""),))
+
+
 def test_doctor_shows_canonical_model_and_alias_in_text_and_json(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -321,6 +327,10 @@ def test_doctor_shows_canonical_model_and_alias_in_text_and_json(
         return ok_probe
 
     monkeypatch.setattr("sandbox_executor.cli.doctor.run_preflight_probe", _fake_probe)
+    monkeypatch.setattr(
+        "sandbox_executor.doctor_setup.collect_setup_report",
+        lambda *_a, **_kw: _passing_setup_report(),
+    )
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["doctor", "--agent", "claude", "--model", "fable"])
     assert exc_info.value.code == 0
@@ -407,6 +417,10 @@ def test_doctor_accepts_antigravity_gemini_4_neon(
         return ok_probe
 
     monkeypatch.setattr("sandbox_executor.cli.doctor.run_preflight_probe", _fake_probe)
+    monkeypatch.setattr(
+        "sandbox_executor.doctor_setup.collect_setup_report",
+        lambda *_a, **_kw: _passing_setup_report(),
+    )
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["doctor", "--agent", "antigravity-agent", "--model", "gemini-4-neon"])
     assert exc_info.value.code == 0

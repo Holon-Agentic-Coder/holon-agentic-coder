@@ -113,9 +113,7 @@ def _check_docker(docker_run: CommandRunner | None, env: Mapping[str, str] | Non
     return SetupItem("docker", "ok", True, "ready", "")
 
 
-def _item_from_image_status(
-    status: ImageStatus, repeat_command: str, env: Mapping[str, str] | None
-) -> SetupItem:
+def _item_from_image_status(status: ImageStatus, repeat_command: str, env: Mapping[str, str] | None) -> SetupItem:
     if status.state is ImageState.PRESENT:
         return SetupItem(status.image, "present", True, "up to date", "")
     if status.state is ImageState.MISSING:

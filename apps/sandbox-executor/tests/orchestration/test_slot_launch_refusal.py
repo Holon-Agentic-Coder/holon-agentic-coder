@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import IO
 
 import pytest
+from sandbox_executor.cli.commands.watch_slots import _report_payload
+from sandbox_executor.orchestration import slot_card_launcher
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, FlowTarget
 from sandbox_executor.orchestration.slot_card_parking import (
@@ -27,7 +29,7 @@ from sandbox_executor.orchestration.slot_launcher import LaunchedChild, Subproce
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams, SlotOrchestrator
 from sandbox_executor.orchestration.slot_status import SlotStateRow, WaitingEntry, build_status_payload
 from sandbox_executor.orchestration.slot_table import SlotRow
-from sandbox_executor.orchestration.work_queue import WorkEntry
+from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 from tests.orchestration.slot_rigs import SlotRig
 
 _CARD = "42"
@@ -154,7 +156,9 @@ def test_a_refused_launch_echoes_the_captured_stderr_to_the_orchestrator_stderr(
 ) -> None:
     harness.spawn.child_stderr = b"first line\n  second line, no newline at the end"
     harness.pass_after()
-    assert capsys.readouterr().err == "first line\n  second line, no newline at the end\n"
+    err = capsys.readouterr().err
+    assert err.endswith("first line\n  second line, no newline at the end\n")
+    assert f"slot={_SLOT} card={_CARD}" in err.splitlines()[0]
 
 
 def test_a_declared_environment_value_reaches_no_stage_row_and_no_refusal_record(
@@ -185,11 +189,11 @@ def test_a_child_that_wrote_nothing_keeps_the_bare_launch_refused_detail(
     harness.spawn.child_stderr = b" \n\n"
     harness.pass_after()
     assert harness.launch_details() == [("stopped", "launch refused")]
-    assert capsys.readouterr().err == " \n\n"
+    assert capsys.readouterr().err.endswith(" \n\n")
     assert harness.refusals.load()[_CARD].attempts == 1
 
 
-def _no_room_for_a_capture(launcher: CardFlowLauncher, slug: str) -> Path:
+def _no_room_for_a_capture(captures_dir: Path, slug: str) -> Path:
     raise OSError(errno.ENOSPC, "No space left on device")
 
 
@@ -197,8 +201,8 @@ def test_a_launch_that_cannot_create_its_capture_never_repeats_an_earlier_refusa
     harness: _Harness, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     harness.pass_after()
-    assert capsys.readouterr().err == f"{_REFUSAL}\n"
-    monkeypatch.setattr(CardFlowLauncher, "_next_capture", _no_room_for_a_capture)
+    assert capsys.readouterr().err.endswith(f"{_REFUSAL}\n")
+    monkeypatch.setattr(slot_card_launcher, "next_launch_capture", _no_room_for_a_capture)
     harness.pass_after(_PAST_BACK_OFF)
     assert harness.launch_details() == [("stopped", _REFUSAL), ("stopped", "launch refused")]
     assert capsys.readouterr().err == ""
@@ -216,11 +220,36 @@ def test_a_long_refusal_is_cut_to_its_last_lines_and_the_length_bound() -> None:
 
 
 def test_no_part_of_an_environment_value_survives_a_cut_a_line_join_or_an_overlap() -> None:
-    child_env = {"KEY": "BEGIN\nsecret body", "FIRST": "abcXYZ", "SECOND": "XYZdef", "SHORT": "XYZ"}
+    child_env = {"KEY": "BEGIN\nsecret body", "FIRST": "abcXYZ", "SECOND": "XYZdef", "GH_TOKEN": "XYZ"}
     key_across_the_line_cut = "zero\nBEGIN\nsecret body\nabcXYZdef\none\ntwo\nthree"
     assert refusal_detail(key_across_the_line_cut, child_env) == "<KEY>; <FIRST>; one; two; three"
     at_the_length_cut = refusal_detail("abcXYZ" + "-" * (REFUSAL_DETAIL_MAX_CHARS - 3), child_env)
     assert at_the_length_cut == "ST>" + "-" * (REFUSAL_DETAIL_MAX_CHARS - 3)
+    short_secret_overlap = refusal_detail("token=XYZ_long and XYZdef and XYZ", child_env)
+    assert short_secret_overlap == "token=XYZ_long and <SECOND> and <GH_TOKEN>"
+    short_secret_at_cut = refusal_detail("qwer" + "-" * (REFUSAL_DETAIL_MAX_CHARS - 2), {"GH_TOKEN": "qwer"})
+    assert "qwer" not in short_secret_at_cut
+    assert short_secret_at_cut.endswith("-" * (REFUSAL_DETAIL_MAX_CHARS - 2))
+
+
+def test_short_non_secret_env_values_leave_issue_numbers_and_timestamps_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", "host-path-value")
+    monkeypatch.setenv("HOME", "host-home-value")
+    monkeypatch.setenv("HOLON_LOCAL_LLM", "1")
+    harness = _Harness(tmp_path, env_var_names=("HOLON_LOCAL_LLM",))
+    harness.spawn.child_stderr = b"2026-12-31 12:31:01 flow refused for issue 1971\n"
+    payload = harness.pass_after()
+    expected = "2026-12-31 12:31:01 flow refused for issue 1971"
+    assert harness.launch_details() == [("stopped", expected)]
+    assert payload["queue"] == _queued(f"launch refused; attempt 1 of 3; backing off; {expected}")
+
+
+def test_six_char_non_secret_and_short_secret_env_values_are_redacted() -> None:
+    env = {"PLAIN_FLAG": "12345", "PLAIN_LONGER": "123456", "GH_TOKEN": "a9b8"}
+    text = "flag=12345 longer=123456 tok=a9b8 embedded=xa9b8y"
+    assert refusal_detail(text, env) == "flag=12345 longer=<PLAIN_LONGER> tok=<GH_TOKEN> embedded=xa9b8y"
 
 
 def test_a_refused_card_is_not_relaunched_inside_the_back_off(harness: _Harness) -> None:
@@ -342,3 +371,92 @@ def test_held_cards_join_the_queue_and_clear_all_idle_in_the_status_payload() ->
         {"entry_id": _CARD, "pick_class": "launch_ready", "reason": "launch refused"},
     ]
     assert with_held["all_idle"] is False
+
+
+class _TogglePlainLauncher(SubprocessLauncher):
+    def __init__(self) -> None:
+        super().__init__()
+        self.exit_code: int | None = 1
+
+    def launch(self, row: SlotRow, child_env: dict[str, str]) -> LaunchedChild:
+        code = self.exit_code
+        return LaunchedChild(poll=lambda: code)
+
+
+@pytest.mark.parametrize(
+    ("entry_id", "pick_class"),
+    [("acceptance:slot-1", "unmet_acceptance"), ("resume:slot-1", RESUME_PICK_CLASS)],
+)
+def test_refused_non_card_launch_is_listed_and_clears_all_idle_until_launched_or_idle(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    entry_id: str,
+    pick_class: str,
+) -> None:
+    monkeypatch.setenv("PATH", "host-path-value")
+    monkeypatch.setenv("HOME", "host-home-value")
+    harness = _Harness(tmp_path)
+    harness.cards = []
+    launcher = _TogglePlainLauncher()
+    harness.orchestrator = harness.new_orchestrator(launcher)
+    harness.orchestrator._pending.append(WorkEntry(entry_id=entry_id, pick_class=pick_class))
+
+    refused_payload = harness.pass_after()
+    assert refused_payload["queue"] == [{"entry_id": entry_id, "pick_class": pick_class, "reason": "launch refused"}]
+    assert refused_payload["all_idle"] is False
+    _report_payload(refused_payload, as_json=False)
+    assert "all slots idle" not in capsys.readouterr().out
+
+    launcher.exit_code = None
+    launched_payload = harness.pass_after(1.0)
+    assert launched_payload["queue"] == []
+    assert launched_payload["slots"][0]["state"] == "running"
+
+    idle_harness = _Harness(tmp_path / "idle")
+    idle_harness.cards = []
+    idle_payload = idle_harness.pass_after()
+    assert idle_payload["queue"] == []
+    assert idle_payload["all_idle"] is True
+    _report_payload(idle_payload, as_json=False)
+    assert "all slots idle" in capsys.readouterr().out
+
+
+def test_card_refusal_and_non_card_refusal_in_same_pass_are_both_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", "host-path-value")
+    monkeypatch.setenv("HOME", "host-home-value")
+    harness = _Harness(tmp_path)
+    harness.table.write_text(
+        json.dumps(
+            [
+                {"slot_id": "slot-1", "agent": "a", "model": "m", "runner_class": "local"},
+                {"slot_id": "slot-2", "agent": "a", "model": "m", "runner_class": "local"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    target = FlowTarget(harness.state_dir / "worktree", harness._flow_state_dir, harness._flow_state_of)
+
+    class _RefusingCardAndPlainLauncher(CardFlowLauncher):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, **kwargs)
+            self.plain_launches: list[str] = []
+
+        def launch(self, row: SlotRow, child_env: dict[str, str]) -> LaunchedChild:
+            self.plain_launches.append(row.slot_id)
+            return LaunchedChild(poll=lambda: 1)
+
+    launcher = _RefusingCardAndPlainLauncher(
+        target, harness._intent_files, "owner/repo", harness.state_dir, harness.spawn
+    )
+    harness.orchestrator = harness.new_orchestrator(launcher)
+    harness.orchestrator._pending.append(WorkEntry(entry_id="acceptance:slot-1", pick_class="unmet_acceptance"))
+
+    payload = harness.pass_after()
+    by_id = {row["entry_id"]: row for row in payload["queue"]}
+    assert set(by_id) == {_CARD, "acceptance:slot-1"}
+    assert by_id["acceptance:slot-1"]["reason"] == "launch refused"
+    assert by_id[_CARD]["reason"].startswith("launch refused; attempt 1 of 3; backing off;")
+    assert payload["all_idle"] is False

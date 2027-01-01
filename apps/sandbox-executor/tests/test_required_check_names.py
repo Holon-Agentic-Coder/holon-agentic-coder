@@ -237,18 +237,20 @@ def test_the_derived_unit_and_build_names_match_the_required_ones() -> None:
         "unit (ubuntu-latest)",
         "unit (macos-latest, shard 1 of 2)",
         "unit (macos-latest, shard 2 of 2)",
-        "unit-shard (ubuntu-latest, shard 1 of 3)",
-        "unit-shard (ubuntu-latest, shard 2 of 3)",
-        "unit-shard (ubuntu-latest, shard 3 of 3)",
+        "unit-shard (ubuntu-latest, shard 1 of 4)",
+        "unit-shard (ubuntu-latest, shard 2 of 4)",
+        "unit-shard (ubuntu-latest, shard 3 of 4)",
+        "unit-shard (ubuntu-latest, shard 4 of 4)",
         MACOS_GATE,
     }
     assert names["make.yml"] == {"build (ubuntu-latest)", "build (macos-latest)", MACOS_GATE}
     assert names["docker-build.yml"] == {"build"}
     assert names["test-stress.yml"] == {
         "Workspace survival (ubuntu-latest)",
-        "Workspace survival shard (ubuntu-latest, shard 1 of 3)",
-        "Workspace survival shard (ubuntu-latest, shard 2 of 3)",
-        "Workspace survival shard (ubuntu-latest, shard 3 of 3)",
+        "Workspace survival shard (ubuntu-latest, shard 1 of 4)",
+        "Workspace survival shard (ubuntu-latest, shard 2 of 4)",
+        "Workspace survival shard (ubuntu-latest, shard 3 of 4)",
+        "Workspace survival shard (ubuntu-latest, shard 4 of 4)",
         "Hermetic canary guard (ubuntu-latest)",
     }
 

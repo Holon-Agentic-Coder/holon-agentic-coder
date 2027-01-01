@@ -32,6 +32,7 @@ from scripts.ci_main_push_gate import (
     is_main_push,
 )
 from scripts.ci_merge_push_gate import GateRules
+from scripts.ci_timing_shards import UBUNTU_SHARDS
 from tests.ci_bookkeeping_fakes import (
     API,
     FULL_RUN_DONE,
@@ -556,7 +557,7 @@ def test_main_runs_in_full_when_the_token_may_not_read_pull_requests(
 
 def unit_shards(*overrides: dict[str, object]) -> list[dict[str, object]]:
     return [
-        job(f"unit-shard (ubuntu-latest, shard {index} of 3)", **{"marker": FULL_RUN_DONE, **changed})
+        job(f"unit-shard (ubuntu-latest, shard {index} of {UBUNTU_SHARDS})", **{"marker": FULL_RUN_DONE, **changed})
         for index, changed in enumerate(overrides, start=1)
     ]
 
@@ -564,11 +565,23 @@ def unit_shards(*overrides: dict[str, object]) -> list[dict[str, object]]:
 @pytest.mark.parametrize(
     ("shards", "rule"),
     [
-        pytest.param([{"marker": FULL_RUN_SKIPPED}] * 3, "main-push-head-skip-unproven", id="all skipped"),
-        pytest.param([{}, {}, {"marker": FULL_RUN_SKIPPED}], "main-push-head-skip-unproven", id="one skipped"),
-        pytest.param([{}, {}], "main-push-head-job-missing", id="one missing"),
-        pytest.param([{}, {}, {"conclusion": "failure"}], "main-push-head-job-not-successful", id="one failed"),
-        pytest.param([{}, {}, {"conclusion": "cancelled"}], "main-push-head-job-not-successful", id="one cancelled"),
+        pytest.param([{"marker": FULL_RUN_SKIPPED}] * UBUNTU_SHARDS, "main-push-head-skip-unproven", id="all skipped"),
+        pytest.param(
+            [*([{}] * (UBUNTU_SHARDS - 1)), {"marker": FULL_RUN_SKIPPED}],
+            "main-push-head-skip-unproven",
+            id="one skipped",
+        ),
+        pytest.param([{}] * (UBUNTU_SHARDS - 1), "main-push-head-job-missing", id="one missing"),
+        pytest.param(
+            [*([{}] * (UBUNTU_SHARDS - 1)), {"conclusion": "failure"}],
+            "main-push-head-job-not-successful",
+            id="one failed",
+        ),
+        pytest.param(
+            [*([{}] * (UBUNTU_SHARDS - 1)), {"conclusion": "cancelled"}],
+            "main-push-head-job-not-successful",
+            id="one cancelled",
+        ),
     ],
 )
 def test_a_green_roll_up_never_hides_a_shard_without_a_real_success(shards: list[dict[str, object]], rule: str) -> None:
@@ -580,16 +593,16 @@ def test_a_green_roll_up_never_hides_a_shard_without_a_real_success(shards: list
 
 
 def test_a_green_roll_up_over_three_real_shard_successes_skips() -> None:
-    fake = merged_scene(job(), *unit_shards({}, {}, {}))
+    fake = merged_scene(job(), *unit_shards(*([{}] * UBUNTU_SHARDS)))
 
     assert safe_decide(push_context(), fake.client).rule == "main-push-tested-tree"
 
 
-SHARD_QUERY = {"job_name": "unit-shard", "os_name": "shard 1 of 3"}
+SHARD_QUERY = {"job_name": "unit-shard", "os_name": f"shard 1 of {UBUNTU_SHARDS}"}
 
 
 def test_a_shard_skips_on_main_after_three_green_shards_and_a_green_roll_up() -> None:
-    fake = merged_scene(job(), *unit_shards({}, {}, {}))
+    fake = merged_scene(job(), *unit_shards(*([{}] * UBUNTU_SHARDS)))
 
     assert safe_decide(push_context(**SHARD_QUERY), fake.client).rule == "main-push-tested-tree"
 
@@ -597,7 +610,7 @@ def test_a_shard_skips_on_main_after_three_green_shards_and_a_green_roll_up() ->
 @pytest.mark.parametrize("queried", [SHARD_QUERY, {}], ids=["shard", "roll-up"])
 @pytest.mark.parametrize("conclusion", ["failure", "cancelled", "skipped"])
 def test_green_shards_never_hide_a_roll_up_without_success(conclusion: str, queried: dict[str, object]) -> None:
-    fake = merged_scene(job(conclusion=conclusion), *unit_shards({}, {}, {}))
+    fake = merged_scene(job(conclusion=conclusion), *unit_shards(*([{}] * UBUNTU_SHARDS)))
 
     decision = safe_decide(push_context(**queried), fake.client)
 
@@ -605,7 +618,7 @@ def test_green_shards_never_hide_a_roll_up_without_success(conclusion: str, quer
 
 
 def test_a_shard_runs_on_main_when_the_head_has_no_roll_up() -> None:
-    fake = merged_scene(*unit_shards({}, {}, {}))
+    fake = merged_scene(*unit_shards(*([{}] * UBUNTU_SHARDS)))
 
     decision = safe_decide(push_context(**SHARD_QUERY), fake.client)
 
@@ -613,8 +626,8 @@ def test_a_shard_runs_on_main_when_the_head_has_no_roll_up() -> None:
 
 
 def test_a_shard_on_main_waits_for_the_roll_up_of_the_head() -> None:
-    fake = merged_scene(job(status="in_progress", conclusion=None), *unit_shards({}, {}, {}))
-    settler = HeadJobSettler(fake, 1, job(), *unit_shards({}, {}, {}))
+    fake = merged_scene(job(status="in_progress", conclusion=None), *unit_shards(*([{}] * UBUNTU_SHARDS)))
+    settler = HeadJobSettler(fake, 1, job(), *unit_shards(*([{}] * UBUNTU_SHARDS)))
 
     decision = decide_main_push(push_context(**SHARD_QUERY), fake.client, GATE_RULES, sleep=settler)
 
@@ -622,7 +635,7 @@ def test_a_shard_on_main_waits_for_the_roll_up_of_the_head() -> None:
 
 
 def test_a_shard_runs_on_main_when_the_roll_up_never_finishes() -> None:
-    fake = merged_scene(job(status="in_progress", conclusion=None), *unit_shards({}, {}, {}))
+    fake = merged_scene(job(status="in_progress", conclusion=None), *unit_shards(*([{}] * UBUNTU_SHARDS)))
 
     decision = decide_main_push(push_context(**SHARD_QUERY), fake.client, GATE_RULES, sleep=HeadJobSettler(fake))
 
@@ -636,7 +649,7 @@ def test_a_shard_runs_on_main_when_the_roll_up_never_finishes() -> None:
 def test_a_superseded_push_skips_for_a_shard_as_for_the_unsplit_job(
     last_shard: dict[str, object], queried: dict[str, object]
 ) -> None:
-    fake = merged_scene(job(), *unit_shards({}, {}, last_shard)).set_tip(MAIN_TIP)
+    fake = merged_scene(job(), *unit_shards(*([{}] * (UBUNTU_SHARDS - 1)), last_shard)).set_tip(MAIN_TIP)
     fake.add_comparison(MERGE, MAIN_TIP, "scripts/next_merge.py")
 
     decision = safe_decide(push_context(**queried), fake.client)

@@ -7,6 +7,7 @@ from sandbox_executor.orchestration.flow_exit import FINISHED_FLOW_CLASSES, Flow
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_exit_settlement import halt_cause_from_state, park_halted_card
+from sandbox_executor.orchestration.slot_launch_refusal import SlotLaunchRefusals
 from sandbox_executor.orchestration.slot_lifecycle import StageRecord
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner, pr_reference
 from sandbox_executor.orchestration.slot_resume import SlotResumes
@@ -35,8 +36,14 @@ class SlotExitActions:
     card_moves: SlotCardMoves
     resumes: SlotResumes | None = None
     stage_budgets: SlotStageBudgets | None = None
+    launch_refusals: SlotLaunchRefusals | None = None
 
     def settle(self, flow: FinishedFlow, now: float) -> WorkEntry | None:
+        if self.launch_refusals is not None and self.launch_refusals.record_late_refusal(
+            flow.slot_id, flow.classification.exit_code, flow.state, now
+        ):
+            park_halted_card(self.ledger, self.card_moves, flow.slot_id, flow.entry, now)
+            return None
         if self._parked_by_stage_budget(flow, now):
             return None
         record = self._stage_record(flow)

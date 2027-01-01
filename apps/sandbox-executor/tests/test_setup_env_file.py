@@ -10,18 +10,14 @@ from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.setup_env_file import update_user_env_file
 
 
-def _mode(path: Path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)
-
-
 def test_creates_new_env_with_0600_and_parent_0700(tmp_path: Path) -> None:
     target = tmp_path / "nested" / ".holon" / ".env"
 
     result = update_user_env_file({"HOLON_AGENT": "codex", "GITHUB_TOKEN": "ghp_test_token"}, path=target)
 
     assert result == target
-    assert _mode(target.parent) == 0o700
-    assert _mode(target) == 0o600
+    assert stat.S_IMODE(target.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
     parsed = parse_env_text(target.read_text(encoding="utf-8"), str(target))
     assert parsed.warnings == []
     assert parsed.values == {"HOLON_AGENT": "codex", "GITHUB_TOKEN": "ghp_test_token"}
@@ -31,20 +27,15 @@ def test_tightens_loose_permissions_and_preserves_comments_blank_lines_and_order
     target = tmp_path / ".holon" / ".env"
     target.parent.mkdir(mode=0o755)
     original = (
-        "# User configuration\n"
-        "\n"
-        "HOLON_AGENT=codex\n"
-        "# Keep this comment\n"
-        "HOLON_EXTRA=keep-me\n"
-        "HOLON_MODEL=old-model\n"
+        "# User configuration\n\nHOLON_AGENT=codex\n# Keep this comment\nHOLON_EXTRA=keep-me\nHOLON_MODEL=old-model\n"
     )
     target.write_text(original, encoding="utf-8")
     os.chmod(target, 0o644)
 
     update_user_env_file({"HOLON_MODEL": "gpt-5.4", "GITHUB_TOKEN": "ghp_added"}, path=target)
 
-    assert _mode(target.parent) == 0o700
-    assert _mode(target) == 0o600
+    assert stat.S_IMODE(target.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
     assert target.read_text(encoding="utf-8") == (
         "# User configuration\n"
         "\n"

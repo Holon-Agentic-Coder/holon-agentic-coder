@@ -32,22 +32,14 @@ _GH_LOGIN_CMD = ["gh", "auth", "login", "-h", "github.com", "-s", "workflow"]
 _GH_LOGIN_DISPLAY = "gh auth login -h github.com -s workflow"
 
 
-def _default_is_interactive() -> bool:
-    return bool(sys.stdin.isatty() and sys.stdout.isatty())
-
-
-def _default_gh_login() -> subprocess.CompletedProcess[str]:
-    return subprocess.run(_GH_LOGIN_CMD, check=False, text=True)
-
-
 @dataclass(frozen=True)
 class SetupIO:
-    is_interactive: Callable[[], bool] = _default_is_interactive
+    is_interactive: Callable[[], bool] | None = None
     read_line: Callable[[str], str] = input
     read_secret: Callable[[str], str] = getpass.getpass
     write_out: Callable[[str], object] = print
     run_gh_lookup: CommandRunner | None = None
-    run_gh_login: Callable[[], subprocess.CompletedProcess[str]] = _default_gh_login
+    run_gh_login: Callable[[], subprocess.CompletedProcess[str]] | None = None
     which: Callable[[str], str | None] = shutil.which
     store_keychain_token: Callable[[str], bool] = store_token
     env_path: Path | None = None
@@ -117,9 +109,7 @@ def _collect_missing_fixes(
 ) -> tuple[Resolution | None, list[str]]:
     missing: list[str] = []
     if not _has_github_auth(env, io):
-        missing.append(
-            f"- GitHub authentication: run '{_GH_LOGIN_DISPLAY}' or set GITHUB_TOKEN in ~/.holon/.env."
-        )
+        missing.append(f"- GitHub authentication: run '{_GH_LOGIN_DISPLAY}' or set GITHUB_TOKEN in ~/.holon/.env.")
     runner = _resolve_runner(explicit_agent, env)
     if runner is None:
         missing.append(
@@ -142,7 +132,10 @@ def _prompt_github_auth(working_env: dict[str, str], io: SetupIO, pending: dict[
     if io.which("gh"):
         answer = io.read_line(f"GitHub auth is missing. Run '{_GH_LOGIN_DISPLAY}' now? [Y/n]: ").strip().lower()
         if answer in ("", "y", "yes"):
-            io.run_gh_login()
+            if io.run_gh_login is not None:
+                io.run_gh_login()
+            else:
+                subprocess.run(_GH_LOGIN_CMD, check=False, text=True)
             if _has_github_auth(working_env, io):
                 return
             io.write_out("GitHub CLI login did not produce a token; enter GITHUB_TOKEN instead.")
@@ -238,7 +231,12 @@ def run_guided_setup(
     runner, missing = _collect_missing_fixes(explicit_agent, working_env, setup_io)
     if not missing:
         return None
-    if not setup_io.is_interactive():
+    interactive = (
+        setup_io.is_interactive()
+        if setup_io.is_interactive is not None
+        else bool(sys.stdin.isatty() and sys.stdout.isatty())
+    )
+    if not interactive:
         raise CliRefusal(
             "Error: holon setup cannot prompt without an interactive terminal. Missing configuration:\n"
             + "\n".join(missing)

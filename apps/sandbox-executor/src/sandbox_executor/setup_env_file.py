@@ -45,7 +45,7 @@ def _merge_lines(existing_text: str, formatted: Mapping[str, str]) -> str:
     last_occurrence: dict[str, int] = {}
     for index, line in enumerate(lines):
         key = _line_key(line)
-        if key in formatted:
+        if key is not None and key in formatted:
             last_occurrence[key] = index
     for key, entry in formatted.items():
         if key in last_occurrence:

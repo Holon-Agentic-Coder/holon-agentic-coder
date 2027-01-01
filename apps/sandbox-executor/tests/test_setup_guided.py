@@ -66,8 +66,9 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home
 
 
-def _no_gh(_argv: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(_argv, 1, stdout="", stderr="")
+def _no_gh(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    result = subprocess.CompletedProcess(argv, 1, stdout="", stderr="")
+    return result
 
 
 def _install_stand_in_gh(tmp_path: Path, token: str) -> Path:
@@ -238,7 +239,7 @@ def test_oauth_runner_stores_in_keychain_when_available_without_writing_env(isol
         read_secret=lambda _prompt: oauth_secret,
         run_gh_lookup=_no_gh,
         which=lambda _name: None,
-        store_keychain_token=lambda tok: (stored_tokens.append(tok) or True),
+        store_keychain_token=lambda tok: stored_tokens.append(tok) or True,
     )
     env = {"GITHUB_TOKEN": "ghp_existing", "HOLON_AGENT": OAUTH_RUNNER, "HOLON_MODEL": OAUTH_MODEL}
 
@@ -273,9 +274,7 @@ def test_oauth_runner_falls_back_to_holon_agent_oauth_token_when_keychain_unavai
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in parsed.values
 
 
-def test_multi_layer_user_and_project_env_are_detected_and_not_reprompted(
-    tmp_path: Path, isolated_home: Path
-) -> None:
+def test_multi_layer_user_and_project_env_are_detected_and_not_reprompted(tmp_path: Path, isolated_home: Path) -> None:
     user_env = isolated_home / ".holon" / ".env"
     user_env.parent.mkdir(mode=0o700)
     user_env.write_text("GITHUB_TOKEN=ghp_user\nHOLON_AGENT_KEY=sk_user\n", encoding="utf-8")

@@ -134,6 +134,15 @@ def holds_pull_request_section(issue_body: str) -> bool:
     return "".join(_lines_outside_pull_request_sections(issue_body)) != issue_body
 
 
+def without_pull_request_section(issue_body: str) -> str:
+    if not holds_pull_request_section(issue_body):
+        return issue_body
+    remaining = _lines_outside_pull_request_sections(issue_body)
+    while remaining and not remaining[0].strip():
+        remaining.pop(0)
+    return "".join(remaining)
+
+
 def place_pull_request_section(issue_body: str, section: str) -> str:
     remaining = _lines_outside_pull_request_sections(issue_body)
     while remaining and not remaining[0].strip():

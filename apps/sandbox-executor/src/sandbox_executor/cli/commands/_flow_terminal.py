@@ -9,7 +9,6 @@ from typing import Any
 
 from sandbox_executor.cli.commands._flow_terminal_acceptance import (
     STALE_TICK_ERROR,
-    clear_stale_acceptance,
     reported_stale_tick_error,
     resolve_issue_number,
     verify_and_sync_acceptance,
@@ -19,7 +18,6 @@ from sandbox_executor.cli.commands._flow_terminal_closing import (
     post_ready_comment,
     restore_closing_keyword,
     withdraw_every_ready_comment,
-    withdraw_ready_comments,
 )
 from sandbox_executor.cli.commands._flow_terminal_gate import (
     GateSeams,
@@ -35,6 +33,11 @@ from sandbox_executor.cli.commands._flow_terminal_independent_check import (
     verdict_status,
 )
 from sandbox_executor.cli.commands._flow_terminal_tokens import stage_token_totals
+from sandbox_executor.cli.commands._flow_terminal_withdrawal import (
+    withdraw_earlier_ready_comments,
+    withdraw_for_halt,
+    withdraw_for_not_ready_gate,
+)
 from sandbox_executor.exit_codes import AWAITING_INDEPENDENT_CHECK_EXIT_CODE
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
@@ -187,15 +190,6 @@ def _restore_closing_keyword(adapter: GitHubAdapter, context: FlowContext, pr_nu
     return None if failure is None else redact_agent_secrets(f"the closing keyword could not be restored: {failure}")
 
 
-def _withdraw_earlier_ready_comments(
-    adapter: GitHubAdapter, verdict: TerminalVerdict, current_head: str | None, verdict_line: str
-) -> str | None:
-    failure = withdraw_ready_comments(adapter, verdict.comments, current_head, verdict_line)
-    if failure is not None:
-        print(f"WARNING: {failure} on PR {verdict.pr_number}", file=sys.stderr)
-    return failure
-
-
 def _notice_pr_number(verdict: TerminalVerdict) -> int | None:
     text = str(verdict.pr_number).strip()
     return int(text) if text.isdecimal() and int(text) > 0 else None
@@ -255,7 +249,7 @@ def _ready_record_errors(adapter: GitHubAdapter, verdict: TerminalVerdict, summa
         )
         errors["comment_error"] = comment_error
     verdict_line = f"ready at head `{verdict.head_sha}`" + (f"; acceptance: {summary}" if summary else "")
-    if withdrawal_error := _withdraw_earlier_ready_comments(adapter, verdict, verdict.head_sha, verdict_line):
+    if withdrawal_error := withdraw_earlier_ready_comments(adapter, verdict, verdict.head_sha, verdict_line):
         errors["ready_withdrawal_error"] = withdrawal_error
     return errors
 
@@ -264,7 +258,7 @@ def _finish_ready_gate(
     adapter: GitHubAdapter, context: FlowContext, path: str, verdict: TerminalVerdict, state: dict[str, Any]
 ) -> int:
     if verdict.awaits_independent_check:
-        if withdrawal_error := _withdraw_earlier_ready_comments(adapter, verdict, None, verdict.cause):
+        if withdrawal_error := withdraw_earlier_ready_comments(adapter, verdict, None, verdict.cause):
             state = {**state, "ready_withdrawal_error": withdrawal_error}
             _write_state_file(path, state)
         if has_unmet_criterion(state.get("acceptance_verification") or {}):
@@ -294,9 +288,7 @@ def _record_halt(context: FlowContext, path: str, pipeline_exit: int) -> int:
         adapter = GitHubAdapter(context.target_worktree, review_proxy_env(context))
         if closing_rewrite_error := _hold_closing_keyword(adapter, context, str(review_pr_number)):
             state["closing_rewrite_error"] = closing_rewrite_error
-        # why: a limit-parked flow judges its head again after the quota reset, so its ticks wait for that verdict
-        stale_tick_failure = None if parked else clear_stale_acceptance(adapter, context, str(review_pr_number))
-        state.update(reported_stale_tick_error(stale_tick_failure))
+        state.update(withdraw_for_halt(adapter, context, str(review_pr_number), state["cause"], parked=parked))
     _write_state_file(path, state)
     # why: a limit-parked flow is resumed after the quota reset and keeps its issue; a halted flow gives it back
     if not parked:
@@ -327,16 +319,15 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
     _write_state_file(path, _acceptance_pending(state) if verdict.ready else state)
     print(terminal_gate_report_line(verdict), file=sys.stderr)
     if not verdict.ready:
-        _withdraw_earlier_ready_comments(seams.adapter, verdict, None, f"not ready: {verdict.cause}")
-        if verdict.pr_number and (failure := clear_stale_acceptance(seams.adapter, context, verdict.pr_number)):
-            _write_state_file(path, {**state, **reported_stale_tick_error(failure)})
+        if errors := withdraw_for_not_ready_gate(seams.adapter, context, verdict):
+            _write_state_file(path, {**state, **errors})
         return 1
     acceptance = verify_and_sync_acceptance(seams.adapter, context, verdict)
     state = {**state, **reported_stale_tick_error(acceptance.pop(STALE_TICK_ERROR, None))}
     state_with_acceptance = _record_acceptance(path, state, acceptance)
     if state_with_acceptance is None:
         cause = str(acceptance.get("cause") or "the acceptance criteria could not be verified")
-        if withdrawal_error := _withdraw_earlier_ready_comments(seams.adapter, verdict, None, f"not ready: {cause}"):
+        if withdrawal_error := withdraw_earlier_ready_comments(seams.adapter, verdict, None, f"not ready: {cause}"):
             unmet_state = _unmet_acceptance_state(state, acceptance)
             _write_state_file(path, {**unmet_state, "ready_withdrawal_error": withdrawal_error})
         return unmet_acceptance_exit_code(acceptance)

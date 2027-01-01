@@ -7,12 +7,32 @@ from tests.test_workflow_triggers import parse_triggers
 
 SELF_DOC_BEHAVIOR_WORKFLOW = "test-self-doc-behavior.yml"
 SELF_DOC_PULL_REQUEST_TYPES = ["opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"]
-GUARD_OPERANDS = (
-    "github.event.action != 'edited'",
-    "github.event.changes.title != null",
-    "github.event.changes.base != null",
-)
-UNGUARDED_SAMPLE = """\
+_EDITED_SKIP_TOKENS = ("github.event.action", "github.event.changes")
+
+_JOB_ACTION_SKIP_SAMPLE = """\
+name: Sample
+on:
+  pull_request:
+    types: [opened, edited]
+jobs:
+  build:
+    if: ${{ github.event.action != 'edited' }}
+    runs-on: ubuntu-latest
+"""
+
+_JOB_CHANGES_SKIP_SAMPLE = """\
+name: Sample
+on:
+  pull_request:
+    types: [opened, edited]
+jobs:
+  build:
+    if:
+      ${{ github.event.changes.title != null || github.event.changes.base != null }}
+    runs-on: ubuntu-latest
+"""
+
+_STEP_ACTION_SKIP_SAMPLE = """\
 name: Sample
 on:
   pull_request:
@@ -20,19 +40,42 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    steps:
+      - name: Check
+        if: ${{ github.event.action != 'edited' }}
+        run: python3 scripts/check_self_doc_behavior.py
+"""
+
+_STEP_CHANGES_SKIP_SAMPLE = """\
+name: Sample
+on:
+  pull_request:
+    types: [opened, edited]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check
+        if: ${{ github.event.changes.title != null }}
+        run: python3 scripts/check_self_doc_behavior.py
 """
 
 
 def _guard_values(text: str) -> list[tuple[int, str]]:
-    # why: Prettier folds a long job-level `if:` value across lines, so operands may sit below the key.
+    # why: Prettier folds a long `if:` value across lines, so operands may sit below the key.
     lines = text.splitlines()
     values: list[tuple[int, str]] = []
     for index, line in enumerate(lines):
         stripped = line.strip()
-        if not stripped.startswith("if:"):
+        if stripped.startswith("- if:"):
+            indent = len(line) - len(line.lstrip()) + 2
+            first_part = stripped[len("- if:") :].strip()
+        elif stripped.startswith("if:"):
+            indent = len(line) - len(line.lstrip())
+            first_part = stripped[len("if:") :].strip()
+        else:
             continue
-        indent = len(line) - len(line.lstrip())
-        parts = [stripped[len("if:") :].strip()]
+        parts = [first_part]
         for continuation in lines[index + 1 :]:
             if not continuation.strip():
                 break
@@ -43,45 +86,39 @@ def _guard_values(text: str) -> list[tuple[int, str]]:
     return values
 
 
-def workflow_lists_edited_without_guard(text: str) -> bool:
+def workflow_skips_edited(text: str) -> bool:
     lists_edited = "edited" in parse_triggers(text).get("pull_request", {}).get("types", [])
-    guards_event_changes = any("github.event.changes" in value for _, value in _guard_values(text))
-    return lists_edited and not guards_event_changes
+    skips_on_event = any(token in value for _, value in _guard_values(text) for token in _EDITED_SKIP_TOKENS)
+    return lists_edited and skips_on_event
 
 
-def _job_guard_value(text: str) -> str:
-    lines = text.splitlines()
-    job_line = lines.index("  self-doc-behavior:")
-    for index, line in enumerate(lines[job_line + 1 :], start=job_line + 1):
-        if line.startswith("    if:"):
-            for guard_index, value in _guard_values(text):
-                if guard_index == index:
-                    return value
-            break
-        if line.startswith("    runs-on:"):
-            break
-    raise AssertionError("no job-level if guard between 'self-doc-behavior:' and 'runs-on:'")
-
-
-def test_self_doc_behavior_skips_a_body_only_edit() -> None:
-    guard = _job_guard_value((WORKFLOWS / SELF_DOC_BEHAVIOR_WORKFLOW).read_text(encoding="utf-8"))
-    positions = [guard.index(operand) for operand in GUARD_OPERANDS]
-    assert positions == sorted(positions)
-
-
-def test_self_doc_behavior_still_runs_for_title_base_and_label_changes() -> None:
+def test_self_doc_behavior_runs_on_every_edited_event_and_keeps_its_contract() -> None:
     text = (WORKFLOWS / SELF_DOC_BEHAVIOR_WORKFLOW).read_text(encoding="utf-8")
     triggers = parse_triggers(text)
+    assert "name: Test - Self-Doc Behavior" in text
     assert triggers["pull_request"]["types"] == SELF_DOC_PULL_REQUEST_TYPES
-    guard = _job_guard_value(text)
-    assert "github.event.changes.title" in guard
-    assert "github.event.changes.base" in guard
+    assert triggers["merge_group"]["types"] == ["checks_requested"]
+    assert "group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}" in text
+    assert "cancel-in-progress: true" in text
+    assert "  self-doc-behavior:" in text
+    assert "scripts/check_self_doc_behavior.py" in text
+    assert not workflow_skips_edited(text)
 
 
 @pytest.mark.parametrize("path", sorted(WORKFLOWS.glob("*.yml")), ids=lambda path: path.name)
-def test_every_workflow_listing_edited_guards_it_on_event_changes(path: Path) -> None:
-    assert not workflow_lists_edited_without_guard(path.read_text(encoding="utf-8"))
+def test_no_workflow_listing_edited_skips_for_it(path: Path) -> None:
+    assert not workflow_skips_edited(path.read_text(encoding="utf-8"))
 
 
-def test_an_unguarded_edited_workflow_is_detected() -> None:
-    assert workflow_lists_edited_without_guard(UNGUARDED_SAMPLE)
+@pytest.mark.parametrize(
+    "sample",
+    [
+        _JOB_ACTION_SKIP_SAMPLE,
+        _JOB_CHANGES_SKIP_SAMPLE,
+        _STEP_ACTION_SKIP_SAMPLE,
+        _STEP_CHANGES_SKIP_SAMPLE,
+    ],
+    ids=["job-event-action", "job-event-changes", "step-event-action", "step-event-changes"],
+)
+def test_an_edited_skip_condition_is_detected(sample: str) -> None:
+    assert workflow_skips_edited(sample)

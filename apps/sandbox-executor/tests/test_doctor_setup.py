@@ -16,7 +16,7 @@ from sandbox_executor.agent_defaults import DEFAULT_MODELS
 from sandbox_executor.claude_keychain import KeychainLookup, LookupStatus
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.image_setup import EVERY_IMAGE, ImageSelection, ImageState, ImageStatus
-from sandbox_executor.runners import RUNNER_SPECS
+from sandbox_executor.runners import RUNNER_SPECS, RunnerSpec
 
 from tests.leak_assertions import assert_no_fragment, make_gh_probe, make_probe
 
@@ -173,8 +173,7 @@ def test_model_and_credential_fixes_reflect_runner_spec_attributes(monkeypatch: 
     monkeypatch.setattr(github_token, "resolve_github_token", lambda **_kw: (make_gh_probe(), "GITHUB_TOKEN"))
     monkeypatch.setattr(claude_keychain, "lookup_token", lambda: KeychainLookup(LookupStatus.MISSING))
     monkeypatch.setattr(credential_source, "runner_credential_source", lambda *_a, **_kw: "none")
-    monkeypatch.setattr(RUNNER_SPECS[GENERIC_KEY_RUNNER], "check_credentials", lambda: "missing")
-    monkeypatch.setattr(RUNNER_SPECS[OAUTH_ONLY_RUNNER], "check_credentials", lambda: "missing")
+    monkeypatch.setattr(RunnerSpec, "check_credentials", lambda _self: "missing")
 
     missing_model_report = doctor_setup.collect_setup_report(
         doctor_setup.SetupResolution(runner=f"{GENERIC_KEY_RUNNER}-agent", model_error="Model is mandatory"),
@@ -203,7 +202,7 @@ def test_local_gateway_satisfies_credential_source_when_supported(monkeypatch: p
     _stub_ready_docker(monkeypatch)
     monkeypatch.setattr(github_token, "resolve_github_token", lambda **_kw: (make_gh_probe(), "GITHUB_TOKEN"))
     monkeypatch.setattr(credential_source, "runner_credential_source", lambda *_a, **_kw: "none")
-    monkeypatch.setattr(RUNNER_SPECS[LOCAL_GATEWAY_RUNNER], "check_credentials", lambda: "missing")
+    monkeypatch.setattr(RunnerSpec, "check_credentials", lambda _self: "missing")
 
     resolution = doctor_setup.SetupResolution(
         runner=f"{LOCAL_GATEWAY_RUNNER}-agent",

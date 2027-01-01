@@ -118,9 +118,7 @@ def _setup_text_lines(sections: _DoctorSections) -> list[str]:
     return [*fix_lines, *doctor_setup.format_setup_lines(sections.setup_report)]
 
 
-def _emit_resolution_error(
-    args: argparse.Namespace, resolution: _DoctorResolution, sections: _DoctorSections
-) -> int:
+def _emit_resolution_error(args: argparse.Namespace, resolution: _DoctorResolution, sections: _DoctorSections) -> int:
     agent_id = getattr(args, "agent", None) or (resolution.agent_res.value if resolution.agent_res else None)
     finding = _local_opt_in_finding(args, agent_id)
     if args.json:
@@ -184,9 +182,7 @@ def run_doctor(args: argparse.Namespace, fetch: local_llm_health.Fetcher | None 
     env_code, env_lines, environment = _collect_environment(fetch)
     configuration, config_lines = _configuration_section(args)
     resolution = _resolve_runner_and_model(args)
-    fix_error = (
-        doctor_setup.run_image_fix(resolution.setup_resolution.runner) if getattr(args, "fix", False) else None
-    )
+    fix_error = doctor_setup.run_image_fix(resolution.setup_resolution.runner) if getattr(args, "fix", False) else None
     setup_report = doctor_setup.collect_setup_report(resolution.setup_resolution)
     sections = _DoctorSections(
         env_code=env_code,

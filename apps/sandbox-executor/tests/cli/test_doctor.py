@@ -329,7 +329,9 @@ class TestDoctor:
                 doctor_setup,
                 "collect_setup_report",
                 lambda *_args, **_kwargs: doctor_setup.SetupReport(
-                    items=(doctor_setup.SetupItem("model", "invalid", False, "unrecognised", "holon models --agent pi"),)
+                    items=(
+                        doctor_setup.SetupItem("model", "invalid", False, "unrecognised", "holon models --agent pi"),
+                    )
                 ),
             )
             mp.setattr(sys, "stdout", stdout)
@@ -388,7 +390,9 @@ def test_doctor_exits_nonzero_when_setup_fails_even_if_probe_passes(monkeypatch:
     failing_setup = doctor_setup.SetupReport(
         items=(
             doctor_setup.SetupItem("docker", "ready", True, "docker and buildx ready", ""),
-            doctor_setup.SetupItem("github_auth", "missing", False, "no GitHub token configured", doctor_setup.GITHUB_AUTH_FIX),
+            doctor_setup.SetupItem(
+                "github_auth", "missing", False, "no GitHub token configured", doctor_setup.GITHUB_AUTH_FIX
+            ),
         )
     )
     args = argparse.Namespace(
@@ -460,7 +464,9 @@ def test_doctor_fix_builds_images_then_rechecks_and_gates_exit_code(monkeypatch:
 
     still_missing = doctor_setup.SetupReport(
         items=(
-            doctor_setup.SetupItem("github_auth", "missing", False, "no GitHub token configured", doctor_setup.GITHUB_AUTH_FIX),
+            doctor_setup.SetupItem(
+                "github_auth", "missing", False, "no GitHub token configured", doctor_setup.GITHUB_AUTH_FIX
+            ),
         )
     )
     monkeypatch.setattr(doctor_setup, "collect_setup_report", lambda *_a, **_kw: still_missing)

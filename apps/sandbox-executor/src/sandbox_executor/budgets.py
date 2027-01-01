@@ -166,9 +166,17 @@ def _parse_seconds(text: str, *, allow_zero: bool, scale: float) -> tuple[float 
     return seconds, ""
 
 
-def load_budgets(env: Mapping[str, str]) -> Budgets:
+def has_explicit_stall_seconds(env: Mapping[str, str]) -> bool:
+    raw = env.get(ENV_TURN_STALL)
+    if raw is None or not str(raw).strip():
+        return False
+    seconds, _ = _parse_seconds(str(raw).strip(), allow_zero=True, scale=1.0)
+    return seconds is not None
+
+
+def load_budgets(env: Mapping[str, str], diff_paths: int = 0) -> Budgets:
     turn_seconds = _read_positive(env, ENV_TURN_TIMEOUT, DEFAULT_TURN_SECONDS, allow_unlimited=True)
-    default_stall = resolve_default_stall_seconds(env, turn_seconds, DEFAULT_STALL_SECONDS)
+    default_stall = resolve_default_stall_seconds(env, turn_seconds, DEFAULT_STALL_SECONDS, diff_paths=diff_paths)
     turn = TurnBudgets(
         turn_seconds=turn_seconds,
         stall_seconds=_read_positive(env, ENV_TURN_STALL, default_stall, allow_zero=True),

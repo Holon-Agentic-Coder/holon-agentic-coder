@@ -140,10 +140,13 @@ BUDGET_PROXY_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
     EnvironmentVariable(
         name="HOLON_TURN_STALL_SECONDS",
         area=Area.BUDGETS,
-        purpose="Silence after which a streaming agent turn counts as stalled.",
+        purpose=(
+            "Silence after which a streaming agent turn counts as stalled; a review of a large diff gets more time "
+            "when unset."
+        ),
         value_type="seconds, zero or positive, up to 7 days; `0` disables stall detection",
         default="`90` (`300` for long-thinking models/runners)",
-        when_unset="`90` (`300` for long-thinking models/runners)",
+        when_unset="`90` (`300` for long-thinking models/runners; a review of a large diff gets more)",
         when_invalid=STAGE_INVALID,
         read_side="both",
         since=BUDGETS_DOC,

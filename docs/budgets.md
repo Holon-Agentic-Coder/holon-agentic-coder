@@ -147,8 +147,18 @@ budgets are checked as follows:
   response (since the last artefact, tree, tool-call, or thinking boundary); otherwise it is
   `max(HOLON_TURN_STALL_SECONDS, HOLON_TURN_TIMEOUT_SECONDS)`, or `max(HOLON_TURN_STALL_SECONDS, 3600)` when the turn
   timeout is `unlimited`. When unset, `HOLON_TURN_STALL_SECONDS` defaults to `90` s (`300` s for long-thinking models,
-  runners, high effort, or active reasoning modes, capped by a finite `HOLON_TURN_TIMEOUT_SECONDS`). Stall
-  `BudgetBreach` messages name the stall budget and `HOLON_TURN_STALL_SECONDS`.
+  runners, high effort, or active reasoning modes, and `600` s for `claude-fable`, capped by a finite
+  `HOLON_TURN_TIMEOUT_SECONDS`). For reviewer turns started through `run_ensemble`, up to `10` changed paths in the diff
+  under review (counting both inlined sections and paths omitted by the diff size cap) keep the per-model default, and
+  each further path adds `20` s, capped by a finite `HOLON_TURN_TIMEOUT_SECONDS` or `3600` s when `unlimited`. An
+  explicit `HOLON_TURN_STALL_SECONDS` (including `0`) always wins. Once per pass, the flow log states the resolved stall
+  budget, the changed-path count, and whether `HOLON_TURN_STALL_SECONDS` set it. When a reviewer turn is cut by the
+  stall, turn, or stage budget, up to `64` KiB of its redacted unfinished report and the tail of its agent output are
+  saved into `holon-reviewer-results/iter-<n>/reviewer-<i>.json` in the worktree git directory and named in the log; the
+  reviewer stays `FAILED`, never counts as a verdict, and is dispatched again on resume. When every reviewer in a pass
+  stalls, `stall_guard` records the effective diff-sized budget and path count, and a `--checkpoint` resume on the same
+  head is refused only when the effective budget for the current diff would be unchanged. Stall `BudgetBreach` messages
+  name the stall budget and `HOLON_TURN_STALL_SECONDS`.
 - **Stage** fires when the stage ceiling is reached, however much progress the process is making.
 
 The stall window only means something for a runner that can signal liveness mid-response. The default runners

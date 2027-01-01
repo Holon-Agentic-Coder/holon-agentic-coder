@@ -148,12 +148,12 @@ def _apply_container_review_base(rt: Any, state: Any) -> None:
 
 def _host_pr_number(rt: Any, state: Any, pr_number_of: Callable[[FlowContext, int | None], str]) -> str:
     target = state.resolved_target
-    pr_number = (
-        (target.pr_number if target is not None else None)
-        or state.pr_res.get("pr_number")
-        or pr_number_of(rt.context, target.pr_number if target is not None else None)
-    )
-    return str(pr_number or "")
+    direct = (target.pr_number if target is not None else None) or state.pr_res.get("pr_number")
+    if direct:
+        return str(direct)
+    if _review_consensus(rt.context).get("status") == "base_changed" or os.path.exists(_handover_path(rt.repo_dir)):
+        return pr_number_of(rt.context, target.pr_number if target is not None else None)
+    return ""
 
 
 def _prepare_host_review_base(rt: Any, state: Any, callbacks: _ResumeCallbacks) -> None:

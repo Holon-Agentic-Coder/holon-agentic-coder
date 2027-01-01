@@ -144,7 +144,11 @@ def build_selected_images(
     print(f"The images are ready: {', '.join(selection.images)}")
 
 
-def read_image_statuses(run: CommandRunner | None = None, package_dir: Path = PACKAGE_DIR) -> list[ImageStatus]:
+def read_image_statuses(
+    run: CommandRunner | None = None,
+    package_dir: Path = PACKAGE_DIR,
+    selection: ImageSelection = EVERY_IMAGE,
+) -> list[ImageStatus]:
     require_docker_daemon(run)
     with _assembled_context(package_dir, run) as context:
-        return [_image_status(image, context, run) for image in EVERY_IMAGE.images]
+        return [_image_status(image, context, run) for image in selection.images]

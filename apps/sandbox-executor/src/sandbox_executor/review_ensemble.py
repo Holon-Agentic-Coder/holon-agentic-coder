@@ -6,12 +6,13 @@ import os
 import shutil
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor import review_isolation_failure as _iso
+from sandbox_executor import review_stall_budget as _stall_budget
 from sandbox_executor.agent_runner import AgentRunner, StandardAgentRunner, get_runner
 from sandbox_executor.budgets import Budgets, StageTimer, load_budgets
 from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE as DEFAULT_ENSEMBLE_SIZE
@@ -198,7 +199,8 @@ def _result_from_outcome(  # noqa: PLR0913
 ) -> ReviewerResult:
     failure = _turn_failure(outcome, request, report_rel)
     if failure is not None:
-        return ReviewerResult.failed(index, agent, model, report_rel, failure)
+        failed = ReviewerResult.failed(index, agent, model, report_rel, failure)
+        return _stall_budget.attach_partial_output(failed, outcome, os.path.join(request.repo_dir, report_rel))
     text = _read_report(os.path.join(request.repo_dir, report_rel))
     if text is None:
         reason = _turn_failure(outcome, request, report_rel, report_missing=True) or "the reviewer wrote no report"
@@ -238,6 +240,7 @@ class _ReviewerSlots:
     model: str
     seams: dict[str, Any]
     once: OnceSleeper
+    diff_paths: int = 0
     # why: concurrent reviewers share the single quota wait, so its once-gate check must be atomic across threads.
     retry_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -283,7 +286,15 @@ def _record_isolated_reviewer(slots: _ReviewerSlots, root: str, results: list[Re
         result = _logged(replace(failed, copy_seconds=next(iter(copy_timings), None)))
     if copy_timings and result.copy_seconds is None:
         result = replace(result, copy_seconds=copy_timings[-1])
-    _record(slots.request, results, result)
+    _record_with_paths(slots.request, results, result, slots.diff_paths)
+
+
+def _record_with_paths(
+    request: ReviewRequest, results: list[ReviewerResult], result: ReviewerResult, diff_paths: int
+) -> None:
+    tagged = replace(result, diff_paths=diff_paths) if result.diff_paths is None else result
+    _record(request, results, tagged)
+    _stall_budget.announce_saved_partial(request.repo_dir, request.iteration, tagged, _announce)
 
 
 def run_ensemble(
@@ -300,18 +311,19 @@ def run_ensemble(
     concurrency = validate_reviewer_concurrency(concurrency)
     # why: the sleep seam rides in **seams so the signature keeps its ruff argument budget for `concurrency`.
     sleep = seams.pop("sleep", time.sleep)
+    seams, diff_paths = _stall_budget.resolve_pass_budgets(request, model, seams, _announce)
     seams = _shared_seams(seams, functools.partial(load_review_template, request.repo_dir))
     iteration_rel = _iteration_dir_rel(request.iteration)
+    slots = _ReviewerSlots(request, agent, model, seams, OnceSleeper(sleep), diff_paths)
     if (clear_error := _clear_iteration(request.repo_dir, iteration_rel, _remove_scratch)) is not None:
-        return [_undispatched(request, index, agent, model, clear_error) for index in range(1, size + 1)]
+        return [_logged(_stall_budget.undispatched_result(slots, i, clear_error)) for i in range(1, size + 1)]
     pack_loose_objects_if_needed(request.repo_dir)
     kept = _kept_from_partial_pass(request, size, _announce)
     results: list[ReviewerResult] = []
-    slots = _ReviewerSlots(request, agent, model, seams, OnceSleeper(sleep))
     if concurrency > 1:
         # why: a resume reads only the latest pass, so the kept results are saved before any new one joins them.
         for index in kept:
-            _record(request, results, kept[index])
+            _record_with_paths(request, results, kept[index], diff_paths)
         waiting = [index for index in range(1, size + 1) if index not in kept]
         with concurrent_reviewer_session(request.repo_dir, seams, sleep) as (root, shared):
             dispatch = functools.partial(_record_isolated_reviewer, replace(slots, seams=shared), root, results)
@@ -319,32 +331,14 @@ def run_ensemble(
     else:
         for index in range(1, size + 1):
             if index in kept:
-                _record(request, results, kept[index])
+                _record_with_paths(request, results, kept[index], diff_paths)
                 continue
             isolation_error = isolate_earlier_reviewers(
                 request.repo_dir, results, _remove_scratch, consequence="stopping the ensemble", level=logging.ERROR
             )
             if isolation_error is not None:
-                results.append(_undispatched(request, index, agent, model, isolation_error))
+                results.append(_logged(_stall_budget.undispatched_result(slots, index, isolation_error)))
                 continue
-            _record(request, results, _dispatch_reviewer(slots, index))
-    _remove_leftovers(request.repo_dir, results, iteration_rel)
+            _record_with_paths(request, results, _dispatch_reviewer(slots, index), diff_paths)
+    _stall_budget.remove_leftovers(request.repo_dir, results, iteration_rel, _remove_scratch)
     return sorted(results, key=lambda result: result.index)
-
-
-def _undispatched(request: ReviewRequest, index: int, agent: str, model: str, reason: str) -> ReviewerResult:
-    report_rel = reviewer_report_rel(request.iteration, index)
-    return _logged(ReviewerResult.failed(index, agent, model, report_rel, reason))
-
-
-# why: a leftover that cannot be removed is logged and left in place; the results already stand.
-def _remove_leftovers(repo_dir: str, results: Sequence[ReviewerResult], iteration_rel: str) -> None:
-    try:
-        _remove_scratch(repo_dir, iteration_rel)
-    except (OSError, ValueError) as error:
-        logger.warning(
-            "Could not remove %s after the ensemble (%s); earlier reports may remain.",
-            iteration_rel,
-            type(error).__name__,
-        )
-    isolate_earlier_reviewers(repo_dir, results, _remove_scratch, consequence="it may remain", level=logging.WARNING)

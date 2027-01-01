@@ -8,6 +8,9 @@ _WHOLE_MINUTE_TOLERANCE = 1e-9
 
 LONG_THINKING_STALL_SECONDS = 300.0
 MODEL_STALL_SECONDS: tuple[tuple[str, float], ...] = (("claude-fable", 600.0),)
+DIFF_STALL_FREE_PATHS = 10
+DIFF_STALL_SECONDS_PER_PATH = 20.0
+MAX_DEFAULT_STALL_SECONDS = 3600.0
 _REASONING_OFF_VALUES = frozenset({"off", "false", "0", "no", "none", "disabled"})
 _LONG_THINKING_EFFORTS = frozenset({"high", "xhigh", "max"})
 _LONG_THINKING_MODEL_TOKENS = (
@@ -59,13 +62,21 @@ def _model_stall_seconds(env: Mapping[str, str]) -> float | None:
 
 
 def resolve_default_stall_seconds(
-    env: Mapping[str, str], turn_seconds: float | None, base_stall_seconds: float = 90.0
+    env: Mapping[str, str],
+    turn_seconds: float | None,
+    base_stall_seconds: float = 90.0,
+    diff_paths: int = 0,
 ) -> float:
     base = float(base_stall_seconds)
     model_seconds = _model_stall_seconds(env)
+    extra_paths = max(0, int(diff_paths) - DIFF_STALL_FREE_PATHS)
     if model_seconds is None and not is_long_thinking_env(env):
-        return base
-    candidate = max(base, LONG_THINKING_STALL_SECONDS if model_seconds is None else model_seconds)
+        if extra_paths == 0:
+            return base
+        model_default = base
+    else:
+        model_default = max(base, LONG_THINKING_STALL_SECONDS if model_seconds is None else model_seconds)
+    candidate = min(model_default + extra_paths * DIFF_STALL_SECONDS_PER_PATH, MAX_DEFAULT_STALL_SECONDS)
     if turn_seconds is not None:
         return min(candidate, float(turn_seconds))
     return candidate

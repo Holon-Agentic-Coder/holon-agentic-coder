@@ -180,7 +180,9 @@ def _make_orchestrator(
     flow_state_dir = tmp_path / "flow-state"
     intent = tmp_path / "intent.json"
     intent.write_text(json.dumps({"slug": "drafted"}), encoding="utf-8")
-    target = FlowTarget(rig.state_dir / "worktree", flow_state_dir, lambda raw: flow_state_dir / f"state-{raw['slug']}.json")
+    target = FlowTarget(
+        rig.state_dir / "worktree", flow_state_dir, lambda raw: flow_state_dir / f"state-{raw['slug']}.json"
+    )
     launcher = CardFlowLauncher(target, lambda entry: (str(intent), "cov.json"), "owner/repo", rig.state_dir, spawn)
     seams = OrchestratorSeams(
         launcher=launcher,
@@ -255,7 +257,9 @@ def test_detached_child_keeps_writing_after_launcher_releases_capture_handle(tmp
         children.append(proc)
         return proc
 
-    target = FlowTarget(state_dir / "worktree", flow_state_dir, lambda raw: flow_state_dir / f"state-{raw['slug']}.json")
+    target = FlowTarget(
+        state_dir / "worktree", flow_state_dir, lambda raw: flow_state_dir / f"state-{raw['slug']}.json"
+    )
     launcher = CardFlowLauncher(target, lambda entry: (str(intent), "cov.json"), "owner/repo", state_dir, spawn)
     row = SlotRow("slot-1", "a", "m", "local", (), True)
     entry = WorkEntry("42", "launch_ready")

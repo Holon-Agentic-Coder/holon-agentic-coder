@@ -7,7 +7,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.orchestration.slot_launch_captures import bound_launch_captures, newest_launch_capture
 from sandbox_executor.orchestration.slot_card_parking import (
     DEFAULT_CARD_MAX_ATTEMPTS,
     CardAttempt,
@@ -17,6 +16,7 @@ from sandbox_executor.orchestration.slot_card_parking import (
     card_input_fingerprint,
 )
 from sandbox_executor.orchestration.slot_exit_settlement import checkpoint_mtime_ns
+from sandbox_executor.orchestration.slot_launch_captures import bound_launch_captures, newest_launch_capture
 from sandbox_executor.orchestration.slot_lifecycle import REASON_LAUNCH_REFUSED
 from sandbox_executor.orchestration.slot_redraft import IntentReadiness
 from sandbox_executor.orchestration.slot_resume import SlotResumes

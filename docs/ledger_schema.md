@@ -947,6 +947,13 @@ Appended when a plan execution begins, completes, fails, decomposes into sub-int
   that could not run, summed over the check and the one re-check. It is `0` on a clean run; a value of `1` or more means
   the hit counts above are incomplete. It never changes `status`, and a superseding row repeats it like the other
   self-check keys. Old readers ignore it.
+- `criterion_proof_checked`, `criterion_proof_proven`, `criterion_proof_unproven`, `criterion_proof_not_measured`,
+  `criterion_proof_runs`, `criterion_proof_seconds`: _(Optional; only on the executor's own `success` summary row when
+  the intent has criteria requiring proof)_ Advisory results of the Stage 3 acceptance-criterion proof check, which
+  never change `status`: the number of checked and proven criteria, lists of `{criterion, reason}` objects for still
+  unproven criteria and (when non-empty) unmeasured target-branch checks, plus the count and total seconds of extra
+  proof test runs. Each extra proof run is also appended to `test_runs` with `source` set to `"criterion_proof_head"` or
+  `"criterion_proof_base"`. Omitted when an intent has no criteria needing proof. Old readers ignore these keys.
 - `sub_intents`: _(Historic `decomposed` rows only)_ The plan's sub-intent list as the executor once copied it, each
   `{slug, description, goal}`. New rows never carry it and the flow no longer reads it.
 - `created_at`: Creation timestamp.

@@ -1382,6 +1382,9 @@
   "sandbox_executor.flow.stage5_ledger": [
     "recorded_verdicts"
   ],
+  "sandbox_executor.flow.stage5_renames": [
+    "without_target_renames"
+  ],
   "sandbox_executor.flow.stage5_verdict": [
     "resolve_execution_verdict"
   ],

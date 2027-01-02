@@ -27,10 +27,11 @@ create.
 
 ### JSON Schema
 
-- **`branch`** (string, optional): The intent's base name (e.g., `I-1771890389-refactor-metrics`), without the `/_`
-  leaf; the intent branch itself is `{branch}/_`. If omitted, it will be automatically generated on the fly as
-  `I-{timestamp}-{slug}`.
-- **`slug`** (string, required if `branch` is omitted): A short URL-safe identifier for the task.
+- **`intent_id`** (string, optional): The intent's bare ID without `/_` (e.g., `I-1771890389-refactor-metrics`); the
+  intent branch itself is `{intent_id}/_`. `branch` is a deprecated alias of `intent_id`; when both are given,
+  `intent_id` wins. If neither is given, it will be automatically generated on the fly as `I-{timestamp}-{slug}`.
+- **`slug`** (string, required if neither `intent_id` nor its deprecated alias `branch` is given): A short URL-safe
+  identifier for the task.
 - **`description`** (string, optional): A high-level description of what changes are being made.
 - **`goal`** (string, optional): The target objective or test criteria.
 - **`target_branch`** (string, optional): The base branch to check out and fork the new branch from (e.g. `develop`). If
@@ -52,7 +53,7 @@ create.
 
 ```json
 {
-  "branch": "I-1771890389-refactor-metrics",
+  "intent_id": "I-1771890389-refactor-metrics",
   "slug": "refactor-metrics",
   "description": "Clean up metrics estimators and configuration structure",
   "goal": "Refactor local metrics calculations to reduce entropy",

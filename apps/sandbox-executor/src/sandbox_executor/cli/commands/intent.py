@@ -8,6 +8,7 @@ from typing import Any
 
 from sandbox_executor import cli
 from sandbox_executor.cli.commands._host_publish import prepare_worktree, push_checked_out_branch
+from sandbox_executor.cli.commands._installed_image_setup import ensure_installed_orchestrator_image
 from sandbox_executor.cli.options import (
     add_target_worktree_option,
     add_token_reduction_options,
@@ -48,6 +49,7 @@ def _flow_slug(payload: dict[str, Any]) -> str:
 
 
 def run(args: argparse.Namespace) -> int | None:
+    ensure_installed_orchestrator_image(getattr(args, "agent", None))
     payload = _payload(args.intent_file)
     try:
         worktree = prepare_worktree(

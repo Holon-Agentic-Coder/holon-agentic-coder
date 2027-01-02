@@ -11,7 +11,7 @@ _LOCAL_OR_DOCKER_PREFIXES = ("./", "docker://")
 
 VERIFIED_PINS = {
     "actions/checkout": ("3d3c42e5aac5ba805825da76410c181273ba90b1", "v7"),
-    "docker/setup-qemu-action": ("c7c53464625b32c7a7e944ae62b3e17d2b600130", "v3"),
+    "docker/setup-qemu-action": ("99012661954931238ded8c8b007157a8430204e1", "v4.4.0"),
     "docker/setup-buildx-action": ("f87e5991a6d7451dcb8d9637bfbc97413f497069", "v4"),
     "crazy-max/ghaction-github-runtime": ("878d8b7a6623bf7103d29f99dc61bf060c1253a5", "v4"),
     "astral-sh/setup-uv": ("d31148d669074a8d0a63714ba94f3201e7020bc3", "v8.3.0"),

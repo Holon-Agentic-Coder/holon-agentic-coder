@@ -15,13 +15,16 @@ from sandbox_executor.cli.commands._flow_issue_coverage import refuse_uncovered_
 from sandbox_executor.cli.main import build_parser
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.github.issues import GitHubIssues
+from sandbox_executor.flow.github.pr_hold_clear import HOLD_CLEARED_HEADING
 from sandbox_executor.git_repository import run_git
 from sandbox_executor.orchestration import issue_coverage
+from sandbox_executor.orchestration.card_moves import COLUMN_IN_REVIEW
 from sandbox_executor.orchestration.issue_coverage import FULL_SUITE_DECLARED_DEFERRED
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, FlowTarget
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
+from sandbox_executor.slot_acceptance_verify import READY_TO_MERGE_HEADING
 from sandbox_executor.slot_job_worker import SELF_EXPLAINING_SENTENCE, DraftTarget, WorkerResult, main, run_job
 
 _TRACKED_FILE = "pkg/target.py"
@@ -39,23 +42,100 @@ _CARD_ENTRY = WorkEntry(entry_id="4242", pick_class="launch_ready")
 _CARD_SLOT = SlotRow("slot-1", "agent-1", "model-1", "local", (), True)
 _FAILING_FULL_SUITE = {"base_sha": "abc1234", "exit_code": 1, "failed": 0, "passed": 12}
 _FAILING_FIELD_ERROR = "full_suite.exit_code must be 0, got 1"
+_HEAD_SHA = "deadbeef1234"
+_OLD_SHA = "000011112222"
+
+
+def _default_pr(head_sha: str = _HEAD_SHA) -> dict[str, Any]:
+    return {
+        "number": 77,
+        "state": "OPEN",
+        "isDraft": True,
+        "headRefOid": head_sha,
+        "statusCheckRollup": [
+            {"name": "ci/tests", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": head_sha}},
+            {"name": "calibration", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": head_sha}},
+        ],
+        "reviews": [{"author": {"login": "reviewer"}, "state": "APPROVED", "commit": {"oid": head_sha}}],
+        "reviewDecision": "APPROVED",
+        "comments": [],
+        "files": [{"path": _TRACKED_FILE}],
+    }
+
+
+def _default_pr_list() -> list[dict[str, Any]]:
+    return [
+        {
+            "number": 77,
+            "state": "OPEN",
+            "isDraft": True,
+            "headRefOid": _HEAD_SHA,
+            "title": "Fix #4242",
+            "body": "Closes #4242",
+            "closingIssuesReferences": [{"number": 4242}],
+        }
+    ]
+
+
+def _default_board() -> dict[str, Any]:
+    options = [
+        {"id": "opt-progress", "name": "In progress"},
+        {"id": "opt-review", "name": COLUMN_IN_REVIEW},
+        {"id": "opt-done", "name": "Done"},
+    ]
+    return {
+        "data": {
+            "repository": {
+                "issue": {"projectItems": {"nodes": [{"id": "item-1", "project": {"number": 2}}]}},
+                "owner": {"projectV2": {"id": "project-1", "field": {"id": "field-1", "options": options}}},
+            }
+        }
+    }
 
 
 @dataclass
 class FakeGh:
     issue: dict[str, Any] = field(default_factory=lambda: {"state": "OPEN", "title": _TITLE, "body": _BODY})
     blockers: list[dict[str, Any]] = field(default_factory=list)
+    pr_list: list[dict[str, Any]] = field(default_factory=_default_pr_list)
+    pr_view: dict[str, Any] = field(default_factory=_default_pr)
+    pr_diff: str = f"diff --git a/{_TRACKED_FILE} b/{_TRACKED_FILE}\n+VALUE = 2\n"
+    board: dict[str, Any] = field(default_factory=_default_board)
+    fail_ready: bool = False
+    fail_comment: bool = False
+    fail_card_move: bool = False
     unreachable: bool = False
     malformed_answer: str = ""
     calls: list[list[str]] = field(default_factory=list)
+
+    def _graphql_response(self, argv: list[str]) -> tuple[int, str, str]:
+        if any(arg.startswith("query=mutation") for arg in argv):
+            if self.fail_card_move:
+                return 1, "", "mutation failed"
+            return 0, json.dumps({"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": "item-1"}}}}), ""
+        return 0, json.dumps(self.board), ""
+
+    def _dispatch(self, argv: list[str]) -> tuple[int, str, str]:
+        cmd = tuple(argv[1:3])
+        if cmd == ("api", "graphql"):
+            return self._graphql_response(argv)
+        answers: dict[tuple[str, ...], tuple[int, str, str]] = {
+            ("issue", "view"): (0, self.malformed_answer or json.dumps(self.issue), ""),
+            ("pr", "list"): (0, json.dumps(self.pr_list), ""),
+            ("pr", "view"): (0, json.dumps(self.pr_view), ""),
+            ("pr", "diff"): (0, self.pr_diff, ""),
+            ("pr", "ready"): (1, "", "ready failed") if self.fail_ready else (0, "", ""),
+            ("pr", "comment"): (1, "", "comment failed") if self.fail_comment else (0, "", ""),
+            ("repo", "view"): (0, json.dumps({"owner": {"login": "owner"}, "name": "repo"}), ""),
+        }
+        return answers.get(cmd, (0, json.dumps(self.blockers), ""))
 
     def __call__(self, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
         if self.unreachable:
             return subprocess.CompletedProcess(argv, 1, "", "connection refused")
-        if argv[1:3] == ["issue", "view"]:
-            return subprocess.CompletedProcess(argv, 0, self.malformed_answer or json.dumps(self.issue), "")
-        return subprocess.CompletedProcess(argv, 0, json.dumps(self.blockers), "")
+        returncode, stdout, stderr = self._dispatch(argv)
+        return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 
 
 @pytest.fixture
@@ -249,11 +329,177 @@ def _issue(body: str, *comments: str) -> dict[str, Any]:
     return {"body": body, "comments": [{"body": comment} for comment in comments]}
 
 
-def test_ticked_criteria_in_body_and_comments_are_verified_with_one_issue_read(tmp_path: Path, worktree: Path) -> None:
-    gh = FakeGh(issue=_issue("- [x] first\n- plain bullet\n", "1. [X] second\n", "+ [x] third\n"))
+def _mutating_calls(gh: FakeGh) -> list[list[str]]:
+    return [
+        argv
+        for argv in gh.calls
+        if argv[1:3] in (["pr", "ready"], ["pr", "comment"])
+        or (argv[1:3] == ["api", "graphql"] and any(arg.startswith("query=mutation") for arg in argv))
+    ]
+
+
+def test_ticked_criteria_in_body_and_comments_are_verified_promoted_and_moved_in_review(
+    tmp_path: Path, worktree: Path
+) -> None:
+    gh = FakeGh(issue=_issue(f"- [x] update `{_TRACKED_FILE}`\n- plain bullet\n", "1. [X] second\n", "+ [x] third\n"))
     result = _run(_job(tmp_path, "verify_acceptance"), worktree, gh)
-    assert result == WorkerResult(True, "GitHub issue #4242 has no unticked acceptance criterion")
-    assert [argv[1:] for argv in gh.calls] == [["issue", "view", "4242", "--json", "body,comments"]]
+    assert result.ok
+    assert _HEAD_SHA in result.detail
+    assert COLUMN_IN_REVIEW in result.detail
+    assert [argv[1:] for argv in gh.calls if argv[1:3] == ["issue", "view"]] == [
+        ["issue", "view", "4242", "--json", "body,comments"]
+    ]
+    assert ["gh", "pr", "ready", "77"] in gh.calls
+    (comment_call,) = [argv for argv in gh.calls if argv[1:3] == ["pr", "comment"]]
+    comment_body = comment_call[comment_call.index("--body") + 1]
+    assert READY_TO_MERGE_HEADING in comment_body
+    assert _HEAD_SHA in comment_body
+    assert HOLD_CLEARED_HEADING in comment_body
+    assert "supersedes" in comment_body.lower()
+    (mutation_call,) = [
+        argv
+        for argv in gh.calls
+        if argv[1:3] == ["api", "graphql"] and any(a.startswith("query=mutation") for a in argv)
+    ]
+    assert "option=opt-review" in mutation_call
+
+
+def test_unmet_criterion_against_diff_is_refused_without_mutating_github(tmp_path: Path, worktree: Path) -> None:
+    gh = FakeGh(issue=_issue("- [x] add `pkg/missing.py` with `missing_helper`\n"))
+    result = _run(_job(tmp_path, "verify_acceptance"), worktree, gh)
+    assert not result.ok
+    assert "pkg/missing.py" in result.detail
+    assert "missing_helper" in result.detail
+    assert _mutating_calls(gh) == []
+
+
+def test_empty_diff_with_criteria_is_refused_without_mutating_github(tmp_path: Path, worktree: Path) -> None:
+    gh = FakeGh(issue=_issue(f"- [x] update `{_TRACKED_FILE}`\n"), pr_diff="")
+    result = _run(_job(tmp_path, "verify_acceptance"), worktree, gh)
+    assert not result.ok
+    assert "empty" in result.detail
+    assert _mutating_calls(gh) == []
+
+
+@pytest.mark.parametrize(
+    ("rollup", "expected"),
+    [
+        ([], "no CI checks"),
+        (
+            [{"name": "ci/tests", "status": "COMPLETED", "conclusion": "FAILURE", "commit": {"oid": _HEAD_SHA}}],
+            "not green",
+        ),
+        (
+            [{"name": "ci/tests", "status": "IN_PROGRESS", "conclusion": "", "commit": {"oid": _HEAD_SHA}}],
+            "not green",
+        ),
+        (
+            [{"name": "ci/tests", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": _OLD_SHA}}],
+            "stale commit",
+        ),
+    ],
+)
+def test_non_green_or_stale_ci_is_refused_without_mutating_github(
+    tmp_path: Path, worktree: Path, rollup: list[dict[str, Any]], expected: str
+) -> None:
+    pr = {**_default_pr(), "statusCheckRollup": rollup}
+    gh = FakeGh(issue=_issue(f"- [x] update `{_TRACKED_FILE}`\n"), pr_view=pr)
+    result = _run(_job(tmp_path, "verify_acceptance"), worktree, gh)
+    assert not result.ok
+    assert expected in result.detail
+    assert _mutating_calls(gh) == []
+
+
+@pytest.mark.parametrize(
+    ("reviews", "decision", "expected"),
+    [
+        ([], "REVIEW_REQUIRED", "lacks review approval"),
+        (
+            [{"author": {"login": "reviewer"}, "state": "CHANGES_REQUESTED", "commit": {"oid": _HEAD_SHA}}],
+            "CHANGES_REQUESTED",
+            "changes requested",
+        ),
+        (
+            [{"author": {"login": "reviewer"}, "state": "APPROVED", "commit": {"oid": _OLD_SHA}}],
+            "APPROVED",
+            "lacks review approval",
+        ),
+    ],
+)
+def test_missing_or_stale_review_approval_is_refused_without_mutating_github(
+    tmp_path: Path, worktree: Path, reviews: list[dict[str, Any]], decision: str, expected: str
+) -> None:
+    pr = {**_default_pr(), "reviews": reviews, "reviewDecision": decision}
+    gh = FakeGh(issue=_issue(f"- [x] update `{_TRACKED_FILE}`\n"), pr_view=pr)
+    result = _run(_job(tmp_path, "verify_acceptance"), worktree, gh)
+    assert not result.ok
+    assert expected in result.detail
+    assert _mutating_calls(gh) == []
+
+
+@pytest.mark.parametrize(
+    ("comments", "expected"),
+    [
+        ([], "lacks completed calibration"),
+        ([{"body": f"Calibration complete at `{_OLD_SHA}`"}], "lacks completed calibration"),
+        ([{"body": f"Calibration failed at `{_HEAD_SHA}`"}], "calibration failed"),
+    ],
+)
+def test_missing_stale_or_failed_calibration_is_refused_without_mutating_github(
+    tmp_path: Path, worktree: Path, comments: list[dict[str, Any]], expected: str
+) -> None:
+    pr = {
+        **_default_pr(),
+        "statusCheckRollup": [
+            {"name": "ci/tests", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": _HEAD_SHA}}
+        ],
+        "comments": comments,
+    }
+    gh = FakeGh(issue=_issue(f"- [x] update `{_TRACKED_FILE}`\n"), pr_view=pr)
+    result = _run(_job(tmp_path, "verify_acceptance"), worktree, gh)
+    assert not result.ok
+    assert expected in result.detail
+    assert _mutating_calls(gh) == []
+
+
+def test_calibration_comment_at_current_head_sha_satisfies_calibration_gate(tmp_path: Path, worktree: Path) -> None:
+    pr = {
+        **_default_pr(),
+        "statusCheckRollup": [
+            {"name": "ci/tests", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": _HEAD_SHA}}
+        ],
+        "comments": [{"body": f"Calibration complete at `{_HEAD_SHA}`"}],
+    }
+    gh = FakeGh(issue=_issue(f"- [x] update `{_TRACKED_FILE}`\n"), pr_view=pr)
+    result = _run(_job(tmp_path, "verify_acceptance"), worktree, gh)
+    assert result.ok
+
+
+@pytest.mark.parametrize(
+    ("flag", "expected"),
+    [
+        ("fail_ready", "ready for review"),
+        ("fail_comment", "Ready to merge comment"),
+        ("fail_card_move", "status update to In review"),
+    ],
+)
+def test_promotion_step_failures_record_explicit_refusal_reasons(
+    tmp_path: Path, worktree: Path, flag: str, expected: str
+) -> None:
+    gh = FakeGh(issue=_issue(f"- [x] update `{_TRACKED_FILE}`\n"), **{flag: True})
+    result = _run(_job(tmp_path, "verify_acceptance"), worktree, gh)
+    assert not result.ok
+    assert expected in result.detail
+
+
+def test_already_merged_pr_succeeds_without_mutating_github(tmp_path: Path, worktree: Path) -> None:
+    gh = FakeGh(issue=_issue("- [x] done\n"), pr_view={"number": 77, "state": "MERGED"})
+    job = _job(tmp_path, "verify_acceptance")
+    job["payload"]["pr_number"] = 77
+    result = _run(job, worktree, gh)
+    assert result.ok
+    assert "already merged" in result.detail
+    assert _mutating_calls(gh) == []
 
 
 def test_an_issue_without_checkboxes_is_verified(tmp_path: Path, worktree: Path) -> None:

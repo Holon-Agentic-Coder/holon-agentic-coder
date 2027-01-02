@@ -15,7 +15,6 @@ from sandbox_executor.cli.commands._flow_issue_coverage import refuse_uncovered_
 from sandbox_executor.cli.main import build_parser
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.github.issues import GitHubIssues
-from sandbox_executor.flow.github.pr_hold_clear import HOLD_CLEARED_HEADING
 from sandbox_executor.git_repository import run_git
 from sandbox_executor.orchestration import issue_coverage
 from sandbox_executor.orchestration.card_moves import COLUMN_IN_REVIEW
@@ -24,7 +23,7 @@ from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, 
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
-from sandbox_executor.slot_acceptance_verify import READY_TO_MERGE_HEADING
+from sandbox_executor.slot_acceptance_verify import HOLD_CLEARED_HEADING, READY_TO_MERGE_HEADING
 from sandbox_executor.slot_job_worker import SELF_EXPLAINING_SENTENCE, DraftTarget, WorkerResult, main, run_job
 
 from scripts.self_explaining_comments import find_comments_and_docstrings

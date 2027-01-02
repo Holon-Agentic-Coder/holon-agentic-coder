@@ -525,7 +525,6 @@
     "last_record_unmet_criteria"
   ],
   "sandbox_executor.flow.github.pr_hold_clear": [
-    "HOLD_CLEARED_HEADING",
     "clear_held_pr",
     "hold_cleared_marker"
   ],

@@ -6,12 +6,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sandbox_executor.flow.github.issues import GitHubIssues
-from sandbox_executor.flow.github.pr_hold_clear import HOLD_CLEARED_HEADING
 from sandbox_executor.orchestration.card_moves import COLUMN_IN_REVIEW
 from sandbox_executor.orchestration.slot_lifecycle import READY_TO_MERGE_HEADING
 
 PROJECT_NUMBER = 2
 STATUS_FIELD = "Status"
+HOLD_CLEARED_HEADING = "Hold cleared: flow finished, do not merge yet"
 _PR_VIEW_FIELDS = "number,state,isDraft,headRefOid,statusCheckRollup,reviews,reviewDecision,comments,files"
 _PR_LIST_FIELDS = "number,state,isDraft,headRefOid,title,body,closingIssuesReferences"
 _GREEN_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})

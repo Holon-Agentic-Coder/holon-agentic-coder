@@ -11,7 +11,7 @@ from sandbox_executor.redaction import redact_agent_secrets
 _ON_HOLD_MARKER_PREFIX = "<!-- holon-pr-on-hold:"
 _HOLD_CLEARED_MARKER_PREFIX = "<!-- holon-pr-hold-cleared:"
 _SUPERSEDED_MARKER_PREFIX = "<!-- holon-pr-superseded-by:"
-HOLD_CLEARED_HEADING = "Hold cleared: flow finished, do not merge yet"
+_HOLD_CLEARED_HEADING = "Hold cleared: flow finished, do not merge yet"
 
 
 @dataclass(frozen=True)
@@ -29,7 +29,7 @@ def hold_cleared_marker(on_hold_count: int) -> str:
 def _render_hold_cleared_comment(on_hold_count: int, head_sha: str) -> str:
     head = f"head `{head_sha}`" if head_sha else "a head that GitHub did not report"
     body = (
-        f"**{HOLD_CLEARED_HEADING}**\n\n"
+        f"**{_HOLD_CLEARED_HEADING}**\n\n"
         f"`holon flow` finished with approval at {head}. The independent acceptance check is still open, "
         "so this pull request must not be merged yet and is not to be taken out of draft before that check."
     )

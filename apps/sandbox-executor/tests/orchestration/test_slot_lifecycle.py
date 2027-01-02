@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sandbox_executor.orchestration.card_moves import COLUMN_IN_PROGRESS, COLUMN_IN_REVIEW
@@ -391,3 +391,31 @@ def test_promoted_pr_with_head_sha_comment_and_in_review_card_advances_through_p
     assert (post_record.stage, post_record.outcome) == (STAGE_POST_MERGE, OUTCOME_COMPLETE)
     assert done_state.completed == STAGE_ORDER
     assert "post_merge" in rig.actions.calls
+
+
+@pytest.mark.parametrize("stage", [STAGE_VERIFY, STAGE_POST_MERGE])
+def test_actions_without_promotion_state_method_fail_closed(stage: str) -> None:
+    class _LegacyActions:
+        def pick(self, row: SlotRow) -> WorkEntry | None:
+            return _DRAFTING
+
+        def intent_files(self, entry: WorkEntry) -> tuple[str, ...]:
+            return _INTENT_FILES
+
+        def readiness_refusal(self, entry: WorkEntry) -> str | None:
+            return None
+
+        def launch(self, row: SlotRow, entry: WorkEntry) -> bool:
+            return True
+
+        def flow_finished(self, entry: WorkEntry) -> bool:
+            return True
+
+        def post_merge(self, row: SlotRow, entry: WorkEntry) -> bool:
+            return True
+
+    lifecycle = SlotLifecycle(cast(Any, _LegacyActions()), ModelJobDispatcher(_Queue()))
+    state = LifecycleState(entry=_DRAFTING, completed=STAGE_ORDER[: STAGE_ORDER.index(stage)])
+    new_state, record = lifecycle.step(SLOT_A, state)
+    assert (record.stage, record.outcome, record.detail) == (stage, OUTCOME_STOPPED, REASON_PROMOTION_STATE_MISSING)
+    assert new_state.stopped_reason == REASON_PROMOTION_STATE_MISSING

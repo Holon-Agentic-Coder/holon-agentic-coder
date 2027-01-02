@@ -16,7 +16,12 @@ _PR_VIEW_FIELDS = "number,state,isDraft,headRefOid,statusCheckRollup,reviews,rev
 _PR_LIST_FIELDS = "number,state,isDraft,headRefOid,title,body,closingIssuesReferences"
 _GREEN_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 _GREEN_STATES = frozenset({"SUCCESS"})
-_FAILED_CALIBRATION_WORDS = ("failed", "failure", "error", "incomplete", "not green")
+_FAILED_CALIBRATION_WORDS = ("failed", "failure", "error", "incomplete", "not green", "not complete", "stale")
+_PENDING_CALIBRATION_WORDS = ("will be added", "pending", "not yet", "in progress", "waiting")
+_COMPLETED_CALIBRATION_RE = re.compile(
+    r"\bcalibrat(?:ion|ed)\b[^\n.!?]{0,40}\b(?:complete(?:d)?|passed|green|verified|refreshed|generated)\b"
+    r"|\b(?:complete(?:d)?|passed|green|verified)\b[^\n.!?]{0,20}\bcalibrat(?:ion|ed)\b"
+)
 _BACKTICK_TOKEN = re.compile(r"`([^`\n]+)`")
 _PATH_TOKEN = re.compile(r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+)")
 _SYMBOL_TOKEN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*(?:\(\))?$")
@@ -93,7 +98,7 @@ def _pr_ref_from_job(job: Mapping[str, Any]) -> str | None:
         return None
     for key in ("pr_number", "pr_ref", "pr_url"):
         value = payload.get(key)
-        if isinstance(value, int) and value > 0:
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             return str(value)
         if isinstance(value, str) and value.strip():
             return value.strip()
@@ -102,10 +107,12 @@ def _pr_ref_from_job(job: Mapping[str, Any]) -> str | None:
 
 def _matches_issue(pr: Mapping[str, Any], issue_number: int) -> bool:
     refs = pr.get("closingIssuesReferences")
-    if isinstance(refs, list) and any(isinstance(r, Mapping) and r.get("number") == issue_number for r in refs):
+    if isinstance(refs, list) and any(
+        isinstance(r, Mapping) and type(r.get("number")) is int and r.get("number") == issue_number for r in refs
+    ):
         return True
-    needle = f"#{issue_number}"
-    return needle in str(pr.get("body") or "") or needle in str(pr.get("title") or "")
+    pattern = re.compile(rf"(?<!\d)#{issue_number}(?!\d)")
+    return bool(pattern.search(str(pr.get("body") or "")) or pattern.search(str(pr.get("title") or "")))
 
 
 def _resolve_pr_ref(issues: GitHubIssues, issue_number: int, job: Mapping[str, Any]) -> str:
@@ -118,10 +125,9 @@ def _resolve_pr_ref(issues: GitHubIssues, issue_number: int, job: Mapping[str, A
     if not isinstance(prs, list):
         raise AcceptanceVerificationError(f"open PRs for issue #{issue_number} returned non-list")
     matched = [pr for pr in prs if isinstance(pr, Mapping) and _matches_issue(pr, issue_number)]
-    candidates = matched or [pr for pr in prs if isinstance(pr, Mapping)]
-    if len(candidates) != 1 or not candidates[0].get("number"):
+    if len(matched) != 1 or not matched[0].get("number"):
         raise AcceptanceVerificationError(f"no unique open pull request found for issue #{issue_number}")
-    return str(candidates[0]["number"])
+    return str(matched[0]["number"])
 
 
 def _load_pr(issues: GitHubIssues, issue_number: int, job: Mapping[str, Any]) -> dict[str, Any]:
@@ -133,11 +139,11 @@ def _load_pr(issues: GitHubIssues, issue_number: int, job: Mapping[str, Any]) ->
 
 
 def _criterion_targets(criterion: str) -> list[str]:
-    targets: list[str] = []
-    for raw in _BACKTICK_TOKEN.findall(criterion):
-        token = raw.strip()
-        if "/" in token or ("_" in token and _SYMBOL_TOKEN.fullmatch(token)):
-            targets.append(token.rstrip("()"))
+    targets = [
+        token.rstrip("()")
+        for raw in _BACKTICK_TOKEN.findall(criterion)
+        if "_" in (token := raw.strip()) and _SYMBOL_TOKEN.fullmatch(token)
+    ]
     for path in _PATH_TOKEN.findall(criterion):
         if path not in targets:
             targets.append(path)
@@ -230,12 +236,16 @@ def _verify_calibration(pr: Mapping[str, Any], checks: Sequence[Mapping[str, Any
     if any("calibrat" in str(check.get("name") or check.get("context") or "").lower() for check in checks):
         return
     comments = pr.get("comments")
-    for comment in comments if isinstance(comments, list) else []:
+    for comment in reversed(comments) if isinstance(comments, list) else ():
         body = _comment_body(comment)
         lowered = body.lower()
-        if "calibrat" in lowered and head_sha in body:
-            if any(word in lowered for word in _FAILED_CALIBRATION_WORDS):
-                raise AcceptanceVerificationError(f"PR #{pr['number']} calibration failed at head {head_sha}")
+        if "calibrat" not in lowered or head_sha not in body:
+            continue
+        if any(word in lowered for word in _FAILED_CALIBRATION_WORDS):
+            raise AcceptanceVerificationError(f"PR #{pr['number']} calibration failed at head {head_sha}")
+        if any(word in lowered for word in _PENDING_CALIBRATION_WORDS):
+            continue
+        if _COMPLETED_CALIBRATION_RE.search(lowered):
             return
     raise AcceptanceVerificationError(f"PR #{pr['number']} lacks completed calibration at head {head_sha}")
 
@@ -295,13 +305,8 @@ def _move_card_in_review(issues: GitHubIssues, issue_number: int) -> None:
     repo = _gh_json(issues, ["repo", "view", "--json", "owner,name"], "repository")
     owner = _required_str(repo, ("owner", "login"), "repository owner is missing")
     name = _required_str(repo, ("name",), "repository name is missing")
-    board_vars: dict[str, str | int] = {
-        "owner": owner,
-        "name": name,
-        "number": issue_number,
-        "project": PROJECT_NUMBER,
-        "status": STATUS_FIELD,
-    }
+    board_vars: dict[str, str | int] = {"owner": owner, "name": name, "number": issue_number}
+    board_vars.update({"project": PROJECT_NUMBER, "status": STATUS_FIELD})
     board = _gh_json(
         issues, _graphql_args(_BOARD_QUERY, board_vars), f"project {PROJECT_NUMBER} board for issue #{issue_number}"
     )

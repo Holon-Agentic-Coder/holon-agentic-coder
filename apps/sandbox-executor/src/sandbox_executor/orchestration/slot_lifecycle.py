@@ -96,6 +96,8 @@ class LifecycleActions(Protocol):
 
     def flow_finished(self, entry: WorkEntry) -> bool: ...
 
+    def promotion_state(self, entry: WorkEntry) -> PromotionState | None: ...
+
     def post_merge(self, row: SlotRow, entry: WorkEntry) -> bool: ...
 
 
@@ -192,7 +194,7 @@ class SlotLifecycle:
     def _promotion_refusal(self, entry: WorkEntry) -> str | None:
         reader = getattr(self.actions, "promotion_state", None)
         if reader is None:
-            return None
+            return REASON_PROMOTION_STATE_MISSING
         promotion = reader(entry)
         if promotion is None:
             return REASON_PROMOTION_STATE_MISSING

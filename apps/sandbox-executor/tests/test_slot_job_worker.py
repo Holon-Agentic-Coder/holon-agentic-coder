@@ -444,6 +444,18 @@ def test_missing_or_stale_review_approval_is_refused_without_mutating_github(
         ([], "lacks completed calibration"),
         ([{"body": f"Calibration complete at `{_OLD_SHA}`"}], "lacks completed calibration"),
         ([{"body": f"Calibration failed at `{_HEAD_SHA}`"}], "calibration failed"),
+        (
+            [{"body": f"Reviewed at `{_HEAD_SHA}`. Stage 5 calibration will be added to this PR before merge."}],
+            "lacks completed calibration",
+        ),
+        ([{"body": f"Calibration is stale at `{_HEAD_SHA}`"}], "calibration failed"),
+        (
+            [
+                {"body": f"Calibration complete at `{_HEAD_SHA}`"},
+                {"body": f"Calibration failed at `{_HEAD_SHA}`"},
+            ],
+            "calibration failed",
+        ),
     ],
 )
 def test_missing_stale_or_failed_calibration_is_refused_without_mutating_github(
@@ -501,6 +513,46 @@ def test_already_merged_pr_succeeds_without_mutating_github(tmp_path: Path, work
     assert result.ok
     assert "already merged" in result.detail
     assert _mutating_calls(gh) == []
+
+
+@pytest.mark.parametrize(
+    "pr_entry",
+    [
+        {"number": 99, "state": "OPEN", "title": "Unrelated PR", "body": "Closes #999", "closingIssuesReferences": []},
+        {
+            "number": 99,
+            "state": "OPEN",
+            "title": "Fix #42420",
+            "body": "Closes #42420",
+            "closingIssuesReferences": [],
+        },
+    ],
+)
+def test_unrelated_or_prefix_matched_open_pr_is_refused_without_mutating_github(
+    tmp_path: Path, worktree: Path, pr_entry: dict[str, Any]
+) -> None:
+    gh = FakeGh(issue=_issue(f"- [x] update `{_TRACKED_FILE}`\n"), pr_list=[pr_entry])
+    result = _run(_job(tmp_path, "verify_acceptance"), worktree, gh)
+    assert not result.ok
+    assert "no unique open pull request" in result.detail
+    assert _mutating_calls(gh) == []
+
+
+def test_backticked_command_with_path_verifies_extracted_path_not_verbatim_command(
+    tmp_path: Path, worktree: Path
+) -> None:
+    gh = FakeGh(issue=_issue(f"- [x] pass via `uv run pytest {_TRACKED_FILE}`\n"))
+    result = _run(_job(tmp_path, "verify_acceptance"), worktree, gh)
+    assert result.ok
+
+
+def test_bool_pr_number_in_job_payload_is_ignored_in_favor_of_pr_lookup(tmp_path: Path, worktree: Path) -> None:
+    gh = FakeGh(issue=_issue(f"- [x] update `{_TRACKED_FILE}`\n"))
+    job = _job(tmp_path, "verify_acceptance")
+    job["payload"]["pr_number"] = True
+    result = _run(job, worktree, gh)
+    assert result.ok
+    assert [argv[:4] for argv in gh.calls if argv[1:3] == ["pr", "view"]] == [["gh", "pr", "view", "77"]]
 
 
 def test_an_issue_without_checkboxes_is_verified(tmp_path: Path, worktree: Path) -> None:

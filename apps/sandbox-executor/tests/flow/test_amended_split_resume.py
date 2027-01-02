@@ -8,6 +8,10 @@ from typing import Any
 
 import pytest
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
+from sandbox_executor.cli.commands._flow_checkpoint_revision import (
+    CHECKPOINT_AMENDMENT_REVISION_KEY,
+    amendment_revision_token,
+)
 from sandbox_executor.entrypoint.review_loop_commit import _intent_row
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint
@@ -161,7 +165,8 @@ def _child_goal(context: FlowContext, index: int) -> str:
 
 def _assert_amended(text: str) -> None:
     assert _AMENDED_GOAL in text
-    assert all(entry in text for entry in [*AMENDED_CONSTRAINTS, *_AMENDED_CRITERIA])
+    assert all(entry in text for entry in _AMENDED_CRITERIA)
+    assert all(entry not in text for entry in AMENDED_CONSTRAINTS)
 
 
 def _stub_child_run(mp: pytest.MonkeyPatch) -> None:
@@ -189,6 +194,8 @@ def test_an_amended_split_flow_continues_on_its_existing_branches_with_no_fresh_
     assert read_merged_rows_at_ref(str(split.origin), _PLAN_BRANCH, "intents.jsonl") == plan_rows_before
     assert args.from_stage == KEPT_STAGE
     saved = load_checkpoint(str(split.checkpoint)).context
+    newest = read_merged_rows_at_ref(str(split.origin), _INTENT_BRANCH, "intents.jsonl")[-1]
+    assert saved.intent_data[CHECKPOINT_AMENDMENT_REVISION_KEY] == amendment_revision_token(newest)
     assert AMENDMENT_IN_PLACE_KEY not in saved.intent_data
     saved_payload = saved.stage_results[FlowStage.EXECUTE.value].payload
     assert saved_payload[PROGRESS_KEY] == _progress()
@@ -200,10 +207,13 @@ def test_the_halted_and_the_pending_child_run_with_the_amended_text_and_the_merg
     split: InPlaceRepos,
 ) -> None:
     context, _args = _amend(split)
-    ran_with: dict[str, str] = {}
+    ran_with: dict[str, tuple[str, list[str]]] = {}
 
     def run_child(child: FlowContext, _from_stage: FlowStage | None) -> dict[str, StageResult]:
-        ran_with[child.intent_data["slug"]] = child.intent_data["goal"]
+        ran_with[child.intent_data["slug"]] = (
+            child.intent_data["goal"],
+            list(child.intent_data.get("constraints", [])),
+        )
         return approved_child_results()
 
     with pytest.MonkeyPatch.context() as mp:
@@ -211,8 +221,9 @@ def test_the_halted_and_the_pending_child_run_with_the_amended_text_and_the_merg
         resume_children(context, context.stage_results[FlowStage.EXECUTE.value], run_child=run_child)
 
     assert sorted(ran_with) == ["halted-child", "pending-child"]
-    for goal in ran_with.values():
+    for goal, constraints in ran_with.values():
         _assert_amended(goal)
+        assert constraints == AMENDED_CONSTRAINTS
     merged = _build_child_intent(context, {"sub_intents": ITEMS, "plan_branch": _PLAN_BRANCH}, _progress()[0])
     assert _AMENDED_GOAL not in merged["goal"]
 
@@ -221,7 +232,10 @@ def test_a_halted_child_with_a_post_plan_checkpoint_keeps_its_plan_and_reads_the
     split: InPlaceRepos,
 ) -> None:
     _write_default_checkpoint(split, FlowStage.EXECUTE.value)
+    child_ckpt = _default_checkpoint(split, name=HALTED_CHILD)
+    child_goal_before = load_checkpoint(str(child_ckpt)).context.intent_data["goal"]
     context, _args = _amend(split)
+    assert load_checkpoint(str(child_ckpt)).context.intent_data["goal"] == child_goal_before
     resumed: dict[str, tuple[FlowStage | None, list[str], str]] = {}
 
     def run_child(child: FlowContext, from_stage: FlowStage | None) -> dict[str, StageResult]:
@@ -244,6 +258,7 @@ def test_a_halted_child_with_a_post_plan_checkpoint_keeps_its_plan_and_reads_the
     row = _intent_row(str(split.host), HALTED_CHILD.removesuffix("/_"))
     assert row["status"] == "amended"
     _assert_amended(row["goal"])
+    assert row["constraints"] == AMENDED_CONSTRAINTS
     assert row["sub_intent"]["slug"] == "halted-child"
 
 

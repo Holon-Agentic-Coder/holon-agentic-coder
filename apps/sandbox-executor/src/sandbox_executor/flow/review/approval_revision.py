@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import enum
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,6 +23,11 @@ from sandbox_executor.flow.review.approval_fingerprint import (
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.merged import plans_row_revision, read_merged_rows_at_ref
+from sandbox_executor.review_intent_section import (
+    INTENT_TEXT_REVISION_PREFIX,
+    intent_section_revision,
+    render_intent_section,
+)
 
 _SAME_HEAD = "same_head"
 _SAME_FINGERPRINT = "same_fingerprint"
@@ -34,6 +39,8 @@ _UNKNOWN_REVISION = "unknown_intent_revision"
 _REVIEWED_HEAD_KEY = "reviewed_head"
 _FINGERPRINT_KEY = "fingerprint"
 _BASE_BRANCH_KEY = "base_branch"
+_PASS_INTENT_REVISION_KEY = "pass_intent_revision"
+_REUSED_INTENT_REVISION_KEY = "reused_intent_revision"
 _FingerprintReader = Callable[[str, str | None, str | None], str | None]
 
 
@@ -57,10 +64,7 @@ def _is_inside_a_checkout(repo_dir: str) -> bool:
     return False
 
 
-def _newest_amendment_revision(context: FlowContext, repo_dir: str, head: str) -> str | _Ledger | None:
-    # why: a directory outside every checkout holds no ledger and no diff either, so only an equal head counts there
-    if not _is_inside_a_checkout(repo_dir):
-        return None
+def _read_ledger_rows_at_ref(repo_dir: str, head: str) -> list[dict[str, Any]] | _Ledger:
     unread: list[list[str]] = []
 
     def recording_git(args: list[str], **options: Any) -> Any:
@@ -83,6 +87,16 @@ def _newest_amendment_revision(context: FlowContext, repo_dir: str, head: str) -
     absent = [] if canonical in str(listing.stdout or "").splitlines() else [["show", f"{head}:{canonical}"]]
     if unread != absent:
         return _Ledger.UNREADABLE
+    return rows
+
+
+def _newest_amendment_revision(context: FlowContext, repo_dir: str, head: str) -> str | _Ledger | None:
+    # why: a directory outside every checkout holds no ledger and no diff either, so only an equal head counts there
+    if not _is_inside_a_checkout(repo_dir):
+        return None
+    rows = _read_ledger_rows_at_ref(repo_dir, head)
+    if rows is _Ledger.UNREADABLE:
+        return _Ledger.UNREADABLE
     branches = _own_amendment_branches(context)
     amended = [
         (plans_row_revision(row), index)
@@ -95,14 +109,58 @@ def _newest_amendment_revision(context: FlowContext, repo_dir: str, head: str) -
     return f"{newest.get('amended_at')}@{newest.get('ledger_revision')}"
 
 
+def _newest_own_intent_row(context: FlowContext, rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    branches = _own_amendment_branches(context)
+    own = [(plans_row_revision(row), index) for index, row in enumerate(rows) if _is_own_row(row, branches)]
+    return rows[max(own)[1]] if own else None
+
+
+def _head_intent_text_revision(context: FlowContext, repo_dir: str, head: str) -> str | _Ledger | None:
+    if not _is_inside_a_checkout(repo_dir):
+        return None
+    rows = _read_ledger_rows_at_ref(repo_dir, head)
+    if rows is _Ledger.UNREADABLE:
+        return _Ledger.UNREADABLE
+    own_row = _newest_own_intent_row(context, rows)
+    if own_row is None:
+        return None if _newest_amendment_revision(context, repo_dir, head) is None else _Ledger.UNREADABLE
+    return intent_section_revision(render_intent_section(own_row, repo_dir))
+
+
 def _seen_intent_revision(context: FlowContext, repo_dir: str, head: str) -> dict[str, str]:
     revision = _newest_amendment_revision(context, repo_dir, head) if head else None
     return {_INTENT_REVISION_KEY: revision} if isinstance(revision, str) else {}
 
 
+def _prompt_intent_revision(context: FlowContext, repo_dir: str, head: str, captured: str | None) -> dict[str, str]:
+    if not head or not isinstance(_newest_amendment_revision(context, repo_dir, head), str):
+        return {}
+    revision = captured or intent_section_revision(render_intent_section(context.intent_data, repo_dir))
+    return {_INTENT_REVISION_KEY: revision}
+
+
+def _text_revision_withdrawal(context: FlowContext, repo_dir: str, head: str, reviewed: str, stored: str) -> str | None:
+    current = _head_intent_text_revision(context, repo_dir, head)
+    if current is _Ledger.UNREADABLE:
+        return _UNKNOWN_REVISION
+    if current is None:
+        return None
+    if current != stored:
+        return _AMENDED
+    if reviewed and not _same_commit(reviewed, head):
+        added = _adds_amendment_row(repo_dir, reviewed, head, _own_amendment_branches(context))
+        if added is None:
+            return _UNKNOWN_REVISION
+        if added:
+            return _AMENDED
+    return None
+
+
 def _revision_withdrawal(context: FlowContext, repo_dir: str, head: str, record: Mapping[str, Any]) -> str | None:
     stored = record.get(_INTENT_REVISION_KEY)
     reviewed = str(record.get(_REVIEWED_HEAD_KEY) or "")
+    if isinstance(stored, str) and stored.startswith(INTENT_TEXT_REVISION_PREFIX):
+        return _text_revision_withdrawal(context, repo_dir, head, reviewed, stored)
     if stored:
         newest = _newest_amendment_revision(context, repo_dir, head)
         if newest == stored:

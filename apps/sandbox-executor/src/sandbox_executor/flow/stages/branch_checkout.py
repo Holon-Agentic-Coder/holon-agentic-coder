@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, cast
 
-from sandbox_executor.flow.calibrate_sync import record_starting_branch
+from sandbox_executor.flow.calibrate_sync import _normalize_starting_branch, record_starting_branch
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.ledger_duplicate_repair import _repair_duplicate_intent_rows
 from sandbox_executor.git import run_git
@@ -14,6 +14,7 @@ from sandbox_executor.worktree_head import ReattachStatus, reattach_branch
 
 def _checkout_execution_branch(context: FlowContext, *, run: Callable[..., Any] = run_git) -> str | None:
     record_starting_branch(context, run)
+    _normalize_starting_branch(context)
     repo_dir = context.target_worktree
     repair = repair_submodule_gitfiles(repo_dir, run=run)
     if repair.error is not None:

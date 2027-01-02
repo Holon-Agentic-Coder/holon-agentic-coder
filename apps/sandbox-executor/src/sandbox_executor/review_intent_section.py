@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from collections.abc import Mapping, Sequence
@@ -10,6 +11,7 @@ from sandbox_executor.ref_names import from_branch_ref
 from sandbox_executor.split_part import SplitPart, split_part_of
 
 INTENT_SECTION_HEADING = "### Effective Intent (Review and Resolve Against This Text)"
+INTENT_TEXT_REVISION_PREFIX = "text1:"
 INTENT_UNAVAILABLE = (
     "The intent text of this flow could not be read from the intent ledger at the head, so it is unavailable in this "
     "prompt; never guess the goal, the acceptance criteria, the constraints or the out-of-scope list."
@@ -81,6 +83,12 @@ def render_intent_section(intent: Mapping[str, Any] | None, repo_dir: str = "") 
 def intent_section_of(text: str) -> str:
     found = _SECTION.search(text or "")
     return found.group(0).strip("\n") if found else ""
+
+
+def intent_section_revision(section: str) -> str:
+    normalized = intent_section_of(section) or (section or "").strip()
+    digest = hashlib.sha256(normalized.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{INTENT_TEXT_REVISION_PREFIX}{digest}"
 
 
 # why: a text that holds no section and gets none stays byte-identical, so a saved pass of such a flow is still reused

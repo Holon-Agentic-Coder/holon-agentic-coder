@@ -9,7 +9,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "pytest==9.1.1",
+    "pytest==9.2.0",
     "pytest-xdist==3.9.0",
     "taskipy==1.14.1",
     "ruff==0.15.20",

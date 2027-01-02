@@ -128,3 +128,68 @@ def test_a_test_task_is_a_test_run(command: str) -> None:
 def test_read_only_segments_and_heredoc_bodies_do_not_act() -> None:
     command = "grep -n x a.py | head -3\ncat > notes.md <<'EOF'\nuv run pytest\nEOF\nbash -c 'env -u X pytest'"
     assert acting_segments(command) == [["bash", "-c", "env -u X pytest"], ["env", "-u", "X", "pytest"]]
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ('pytest -k "a\\"b"', [["pytest", "-k", 'a"b']]),
+        ('pytest -k "a\\\\b"', [["pytest", "-k", "a\\b"]]),
+        ('pytest -k "a\\$b"', [["pytest", "-k", "a$b"]]),
+        ('pytest -k "a\\`b"', [["pytest", "-k", "a`b"]]),
+        ('pytest -k "a\\\nb"', [["pytest", "-k", "ab"]]),
+    ],
+)
+def test_double_quotes_unescape_only_posix_special_characters(command: str, expected: list[list[str]]) -> None:
+    assert acting_segments(command) == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ('pytest -k "a\\.b"', [["pytest", "-k", "a\\.b"]]),
+        ('pytest -k "a\\nb"', [["pytest", "-k", "a\\nb"]]),
+        ('pytest -k "a\\tb"', [["pytest", "-k", "a\\tb"]]),
+    ],
+)
+def test_double_quotes_keep_non_special_backslashes(command: str, expected: list[list[str]]) -> None:
+    assert acting_segments(command) == expected
+
+
+def test_single_quoted_script_is_kept_verbatim_and_still_finds_its_test_run() -> None:
+    command = 'bash -lc \'echo "it\\"s" u; uv run task test\''
+    assert acting_segments(command) == [
+        ["bash", "-lc", 'echo "it\\"s" u; uv run task test'],
+        ["uv", "run", "task", "test"],
+    ]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'bash -lc "echo \'open; uv run task test"',
+        'bash -lc "uv run \'task test"',
+        'bash -lc "uv run task test; echo \'open"',
+        'sh -c "echo \'open; uv run pytest"',
+        'zsh -c "uv run \'pytest"',
+        'eval "uv run pytest; echo \'open"',
+    ],
+)
+def test_unreadable_inline_script_with_full_suite_command_emits_full_suite_segment(command: str) -> None:
+    assert any(map(runs_full_suite, acting_segments(command)))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'bash -lc "echo \'open; ls"',
+        'bash -lc "echo \'open; uv run pytest tests/test_a.py"',
+        'eval "echo \'open; uv run pytest -k smoke"',
+    ],
+)
+def test_unreadable_inline_script_without_full_suite_command_emits_no_full_suite_segment(command: str) -> None:
+    assert not any(map(runs_full_suite, acting_segments(command)))
+
+
+def test_top_level_unreadable_command_without_shell_or_eval_returns_no_segments() -> None:
+    assert acting_segments("echo 'open; uv run task test") == []

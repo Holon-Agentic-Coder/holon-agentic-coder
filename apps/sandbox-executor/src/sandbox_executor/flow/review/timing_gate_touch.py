@@ -4,7 +4,6 @@ import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import PurePosixPath
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
@@ -18,6 +17,16 @@ from sandbox_executor.flow.review.main_baseline_guard import (
     _steps,
     _target_head,
     _tracked_paths,
+)
+from sandbox_executor.flow.review.timing_gate_sources import (
+    _beside_or_above,
+    _conftests,
+    _dynamic_test_modules,
+    _holds_test_class,
+    _in_tests_folder,
+    _named_test_files,
+    _runs_pytest,
+    _support_files,
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.intent_prototype_imports import ModuleIndex, build_module_index, import_bindings, parse_source
@@ -48,8 +57,6 @@ _JOB_KEY = re.compile(r"( +)([A-Za-z_][\w-]*):\s*(?:#.*)?")
 _JOB_PROPERTY = re.compile(r"( +)([A-Za-z_][\w-]*):(?:\s+(.*))?")
 _EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
 _PLAIN_OR_QUOTED = re.compile(r"\"([^\"\\]+)\"|'([^']+)'|([^\s\"'|>&*!%@`#\[{][^#]*?)(?:\s+#.*)?")
-_PYTHON_PATH = re.compile(r"[\w./-]+\.py\b")
-_RUNS_PYTEST = re.compile(r"\bpytest\b")
 
 
 class _UnreadableError(Exception):
@@ -211,31 +218,6 @@ def _block_of_job(workflow: str, job_name: str) -> str | None:
     return matching[0].text if len(matching) == 1 else None
 
 
-def _in_tests_folder(path: str) -> bool:
-    return "tests" in path.split("/")[:-1]
-
-
-def _named_test_files(job_block: str, tracked: Iterable[str]) -> list[str]:
-    named = {token.removeprefix("./") for token in _PYTHON_PATH.findall(job_block)}
-    return sorted(path for path in named & set(tracked) if _in_tests_folder(path) or "/test_" in f"/{path}")
-
-
-def _conftests(paths: Iterable[str]) -> set[str]:
-    return {path for path in paths if PurePosixPath(path).name == "conftest.py"}
-
-
-def _beside_or_above(files: Iterable[str], name: str) -> set[str]:
-    return {str(folder / name) for file in files for folder in PurePosixPath(file).parents}
-
-
-def _holds_test_class(path: str, test_class: str) -> bool:
-    if not path.endswith(".py"):
-        return False
-    parts = path.removesuffix(".py").split("/")
-    roots = [0, *(index for index, part in enumerate(parts) if part == "tests")]
-    return any(f"{test_class}.".startswith(f"{'.'.join(parts[root:])}.") for root in roots)
-
-
 def _json_or_none(text: str | None) -> Any:
     try:
         return json.loads(text) if text else None
@@ -289,7 +271,11 @@ class _TouchCheck:
         if tree is None:
             return None
         bindings = import_bindings(tree, path, index)
-        modules = {*bindings.module_aliases.values(), *(item.module_path for item in bindings.symbol_imports)}
+        modules = {
+            *bindings.module_aliases.values(),
+            *(item.module_path for item in bindings.symbol_imports),
+            *_dynamic_test_modules(tree, path, index),
+        }
         return set(filter(_in_tests_folder, modules))
 
     def _loaded_test_modules(self, roots: Iterable[str]) -> set[str] | None:
@@ -310,20 +296,26 @@ class _TouchCheck:
         block = _block_of_job(workflow, job_name) if workflow else None
         if block is None:
             return None
+        support = _support_files(block, tracked)
         if named := _named_test_files(block, tracked):
             loaded = self._loaded_test_modules({*named, *(_beside_or_above(named, "conftest.py") & tracked)})
-            return None if loaded is None else {workflow_path, *loaded}
+            return None if loaded is None else {workflow_path, *support, *loaded}
         # why: a shard runs a generated list of test files, so the workflow does not say which conftest.py applies
-        return {workflow_path, *(_conftests(tracked) if _RUNS_PYTEST.search(block) else ())}
+        return {workflow_path, *support, *(_conftests(tracked) if _runs_pytest(block) else ())}
 
-    def _changes_one_of(self, job_files: Iterable[str], outputs: Iterable[_GateOutput]) -> bool:
+    def _changes_one_of(self, job_files: Iterable[str], outputs: Iterable[_GateOutput]) -> bool | None:
         changed = self.branch.changed
         if changed & set(job_files) or any(_GATE_OWN_PATH.fullmatch(path) for path in changed):
             return True
         named = {test_class for output in outputs for test_class in output.test_classes}
         known = self.branch.tracked | changed
         holding = {path for path in known if any(_holds_test_class(path, test_class) for test_class in named)}
-        return bool(changed & (holding | _beside_or_above(holding, "conftest.py")))
+        direct = holding | _beside_or_above(holding, "conftest.py")
+        if changed & direct:
+            return True
+        roots = direct & self.branch.tracked
+        loaded = self._loaded_test_modules(roots) if roots else set()
+        return None if loaded is None else bool(changed & loaded)
 
     def _timed_job(self, run: FailedRun, origin: tuple[str, int], job: Mapping[str, Any]) -> _TimedJob:
         (workflow_path, attempt), run_id, job_name = origin, str(run.run_id), str(job.get("name") or "")
@@ -331,12 +323,13 @@ class _TouchCheck:
             return _TimedJob(run.name, job_name, run_id, untouched=False)
         job_files = _read_twice(_JOB_WORKFLOW, lambda: self._job_files(workflow_path, job_name))
         newest = _read_twice(_GATE_OUTPUT, lambda: self._output_of(run_id, attempt, job))
-        if self._changes_one_of(job_files, [newest]):
+        if _read_twice(_JOB_WORKFLOW, lambda: self._changes_one_of(job_files, [newest])):
             return _TimedJob(run.name, job_name, run_id, untouched=False)
         if attempt == 1:
             return _TimedJob(run.name, job_name, run_id, untouched=True, newest=newest)
         earlier = self._earlier_output(run, attempt - 1, job_name)
-        return _TimedJob(run.name, job_name, run_id, not self._changes_one_of(job_files, [earlier]), newest, earlier)
+        touched = _read_twice(_JOB_WORKFLOW, lambda: self._changes_one_of(job_files, [earlier]))
+        return _TimedJob(run.name, job_name, run_id, not touched, newest, earlier)
 
     def timed_jobs(self, run: FailedRun) -> list[_TimedJob]:
         origin = _read_twice(_JOB_WORKFLOW, lambda: self._run_origin(str(run.run_id)))

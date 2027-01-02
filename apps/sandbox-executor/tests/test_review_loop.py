@@ -333,7 +333,7 @@ class TestCLIDispatchReviewLoop:
         with pytest.raises(SystemExit) as exc_info:
             cli_main()
 
-        assert exc_info.value.code == 0
+        assert exc_info.value.code == 1
         docker_spy.assert_called_once()
         role, image, container_args = docker_spy.call_args.args
         assert role == "review-loop"

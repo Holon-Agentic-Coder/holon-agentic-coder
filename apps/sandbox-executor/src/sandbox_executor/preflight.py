@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import sandbox_executor.agent_capabilities as agent_capabilities
-from sandbox_executor import claude_token_migration, local_llm, preflight_cooldown, preflight_image_commit
+from sandbox_executor import claude_token_migration, local_llm, preflight_cooldown, runner_image_check
 from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING, normalise_agent_id
 from sandbox_executor.claude_credential import resolve_claude_credential_with_lookup
 from sandbox_executor.config_env_keys import PREFLIGHT_DEFAULT_TIMEOUT_SECONDS as DEFAULT_TIMEOUT_SECONDS
@@ -22,7 +22,6 @@ from sandbox_executor.preflight_local_opt_in import missing_local_opt_in_hint, u
 from sandbox_executor.preflight_output import (
     _EXPECTED_REPLY_RE,
     HINTS,
-    STALE_IMAGE_HINT,
     _combine_streams,
     _should_retry_probe,
     answer_of_probe,
@@ -137,9 +136,10 @@ def _real_docker_blocker(agent: str, model: str, image: str) -> PreflightResult 
 
 
 def _stale_image_blocker(agent: str, model: str, image: str) -> PreflightResult | None:
-    check = preflight_image_commit.check_image_source_commit(image)
+    check = runner_image_check.check_runner_image(image)
     if check is not None and check.stale:
-        return _result(PreflightStatus.UNKNOWN, agent, model, image, output=check.describe(), hint=STALE_IMAGE_HINT)
+        hint = runner_image_check.stale_image_hint(check)
+        return _result(PreflightStatus.UNKNOWN, agent, model, image, output=check.describe(), hint=hint)
     return None
 
 

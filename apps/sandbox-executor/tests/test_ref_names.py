@@ -361,6 +361,12 @@ INTENT_ID_KEYS = ("intent_id", "branch")
         ({"intent_id": "I-1-wins", "branch": "I-2-loses"}, "I-1-wins"),
         ({"intent_id": "", "branch": "I-2-alias"}, "I-2-alias"),
         ({"intent_id": None, "branch": "I-2-alias/_"}, "I-2-alias"),
+        ({"intent_id": "   ", "branch": "I-2-alias"}, "I-2-alias"),
+        ({"intent_id": "   ", "branch": "I-2-alias/_"}, "I-2-alias"),
+        ({"intent_id": "/_", "branch": "I-2-alias"}, "I-2-alias"),
+        ({"intent_id": " /_/ ", "branch": "I-2-alias/_"}, "I-2-alias"),
+        ({"intent_id": "   ", "branch": "   "}, ""),
+        ({"intent_id": "/_", "branch": " /_/ "}, ""),
         ({}, ""),
         ({"slug": "only-a-slug"}, ""),
     ],
@@ -420,3 +426,26 @@ def test_the_checkpoint_slug_is_restored_from_intent_id_and_from_its_alias(key: 
 
 def test_the_intent_command_falls_back_when_no_id_and_no_slug_is_given():
     assert intent_command._flow_slug({}) == intent_command._FALLBACK_BRANCH_NAME
+
+
+@pytest.mark.parametrize(
+    ("intent_data", "expected_branch"),
+    [
+        ({"intent_id": "I-1-demo/_"}, "I-1-demo"),
+        ({"intent_id": "I-1-root/P-2-CLA-X--1-kid/_"}, "I-1-root/P-2-CLA-X--1-kid"),
+        ({"intent_id": "   ", "branch": "I-1-alias/_"}, "I-1-alias"),
+        ({"intent_id": "/_", "branch": "I-1-alias"}, "I-1-alias"),
+    ],
+)
+def test_resolve_root_intent_branch_writes_back_bare_intent_id_when_present(
+    intent_data: dict[str, str], expected_branch: str
+):
+    resolved = resolve_root_intent_branch(intent_data, "demo", SEQ, AGENT, MODEL)
+    assert resolved == expected_branch
+    assert intent_data["intent_id"] == expected_branch
+
+
+@pytest.mark.parametrize("intent_data", [{"branch": "I-1-legacy/_"}, {"slug": "no-id"}])
+def test_resolve_root_intent_branch_omits_intent_id_when_absent_from_input(intent_data: dict[str, str]):
+    resolve_root_intent_branch(intent_data, "no-id", SEQ, AGENT, MODEL)
+    assert "intent_id" not in intent_data

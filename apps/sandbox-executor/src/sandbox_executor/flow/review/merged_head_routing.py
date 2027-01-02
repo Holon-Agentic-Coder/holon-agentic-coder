@@ -74,14 +74,28 @@ from sandbox_executor.review_report import ci_failure_finding
 Decision = tuple[StageResult | None, dict[str, Any]]
 
 _HEAD_CHECKS = "the checks of the head"
+_PUSHED_KEY = "calibration_pushed"
+_NOTHING_PUSHED = "nothing was calibrated or pushed"
+_ALREADY_PUSHED = "the calibration commits are already pushed"
+_NOT_PUSHED = "no calibration commit was pushed to the execution branch"
+
+
+def _recorded_push(context: FlowContext, record: dict[str, Any]) -> bool | None:
+    earlier = context.stage_results.get(FlowStage.CALIBRATE.value)
+    payload = earlier.payload if earlier is not None else {}
+    pushed, head = payload.get(_PUSHED_KEY), (payload.get("merged_head_ci") or {}).get("head_sha")
+    return pushed if isinstance(pushed, bool) and head and head == record.get("head_sha") else None
 
 
 def refuse_calibration(context: FlowContext, start: str, record: dict[str, Any]) -> StageResult:
+    pushed = _recorded_push(context, record) is True
+    claim = _ALREADY_PUSHED if pushed else _NOTHING_PUSHED
     reason = (
         f"Calibrate stage refused: CI on merged head {record['head_sha']} is {record['state']} ({record['reason']}); "
-        "nothing was calibrated or pushed."
+        f"{claim}."
     )
-    return _stage_failure(context, FlowStage.CALIBRATE, start, reason, merged_head_ci=record)
+    extra = {_PUSHED_KEY: True} if pushed else {}
+    return _stage_failure(context, FlowStage.CALIBRATE, start, reason, merged_head_ci=record, **extra)
 
 
 def _withdraw(

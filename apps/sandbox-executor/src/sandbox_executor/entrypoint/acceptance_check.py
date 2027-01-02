@@ -19,6 +19,7 @@ from sandbox_executor.acceptance_contract import (
 from sandbox_executor.entrypoint import review_loop_prepare as _prepare
 from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError, run_budgeted_turn
 from sandbox_executor.quota_park import RENDERED_RESET_FORMAT, read_quota_stop
+from sandbox_executor.turn_identity import ACCEPTANCE_CHECKER, turn_identity
 from sandbox_executor.worktree_head import head_guard
 
 ACCEPTANCE_CHECK_ROLE = "Acceptance check"
@@ -137,7 +138,8 @@ def _judged_criteria(
     agent_name, model_name = agent_model
     try:
         prompt = acceptance_prompt(request, reply_path)
-        run_budgeted_turn(repo_dir, agent_name, model_name, prompt, ACCEPTANCE_CHECK_ROLE)
+        with turn_identity(ACCEPTANCE_CHECKER, "review"):
+            run_budgeted_turn(repo_dir, agent_name, model_name, prompt, ACCEPTANCE_CHECK_ROLE)
     except ResolverTurnError as exc:
         if exc.quota_stop is not None:
             return _QuotaTurnFailure(_quota_failure_cause(exc))

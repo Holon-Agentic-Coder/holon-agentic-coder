@@ -60,6 +60,8 @@ elif arguments[:2] == ["image", "inspect"]:
     if not labels_file(arguments[-1]).exists():
         sys.exit("Error response from daemon: No such image: " + arguments[-1])
     print(labels_file(arguments[-1]).read_text(encoding="utf-8"))
+elif arguments[:1] == ["run"]:
+    print("OK")
 """
 
 
@@ -90,6 +92,9 @@ class StandInDocker:
 
     def bake_calls(self) -> list[DockerCall]:
         return [call for call in self.calls() if call.arguments[:2] == ["buildx", "bake"]]
+
+    def run_calls(self) -> list[DockerCall]:
+        return [call for call in self.calls() if call.arguments[:1] == ["run"]]
 
     def baked_targets(self) -> list[str]:
         return [call.arguments[-1] for call in self.bake_calls()]
@@ -136,11 +141,21 @@ def default_group_targets() -> set[str]:
     return set(re.findall(r'"([^"]+)"', printed_group))
 
 
+def _configure_non_interactive_setup(monkeypatch: pytest.MonkeyPatch, runner: str = RUNNER) -> None:
+    spec = RUNNER_SPECS[runner]
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_test_token")
+    monkeypatch.setenv("HOLON_MODEL", spec.default_model)
+    cred_key = "HOLON_AGENT_KEY" if spec.accepts_generic_agent_key else "HOLON_AGENT_OAUTH_TOKEN"
+    monkeypatch.setenv(cred_key, "test-runner-credential")
+
+
 @pytest.mark.parametrize("source", ["flag", "environment", "harness"])
 @pytest.mark.parametrize("command", [["setup"], ["images", "build"]], ids=["setup", "images build"])
 def test_configured_runner_gets_its_three_images(
     docker: StandInDocker, monkeypatch: pytest.MonkeyPatch, system_temp: Path, command: list[str], source: str
 ) -> None:
+    if command == ["setup"]:
+        _configure_non_interactive_setup(monkeypatch)
     options: list[str] = []
     if source == "flag":
         options = ["--agent", RUNNER]
@@ -178,7 +193,10 @@ def test_all_together_with_a_runner_is_refused(docker: StandInDocker) -> None:
     assert docker.calls() == []
 
 
-def test_second_setup_builds_nothing(docker: StandInDocker, capsys: pytest.CaptureFixture[str]) -> None:
+def test_second_setup_builds_nothing(
+    docker: StandInDocker, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _configure_non_interactive_setup(monkeypatch)
     assert exit_code_of("setup", "--agent", RUNNER) == 0
     docker.call_log.unlink()
     capsys.readouterr()
@@ -188,14 +206,28 @@ def test_second_setup_builds_nothing(docker: StandInDocker, capsys: pytest.Captu
 
 
 def test_failed_runner_image_is_named_with_the_command_to_repeat(
-    docker: StandInDocker, capsys: pytest.CaptureFixture[str], system_temp: Path
+    docker: StandInDocker, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], system_temp: Path
 ) -> None:
+    _configure_non_interactive_setup(monkeypatch)
     (docker.state / f"fail-{RUNNER_TARGET}").touch()
     assert exit_code_of("setup", "--agent", RUNNER) != 0
     message = capsys.readouterr().err
     assert f"holon/{RUNNER_TARGET}" in message
     assert f"holon setup --agent {RUNNER}" in message
     assert list(system_temp.iterdir()) == []
+
+
+def test_non_tty_missing_setup_items_refuses_before_docker(
+    docker: StandInDocker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert exit_code_of("setup", "--agent", "codex") != 0
+    message = capsys.readouterr().err
+    assert "gh auth login -h github.com -s workflow" in message
+    assert "GITHUB_TOKEN" in message
+    assert "HOLON_MODEL" in message
+    assert "holon models --agent codex" in message
+    assert "HOLON_AGENT_KEY" in message
+    assert docker.calls() == []
 
 
 def test_status_lists_present_missing_and_stale(docker: StandInDocker, capsys: pytest.CaptureFixture[str]) -> None:
@@ -236,8 +268,9 @@ def test_status_without_docker_is_refused(
 
 
 def test_build_output_reaches_the_terminal_after_the_line_of_its_image(
-    docker: StandInDocker, capfd: pytest.CaptureFixture[str]
+    docker: StandInDocker, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
+    _configure_non_interactive_setup(monkeypatch)
     assert exit_code_of("setup", "--agent", RUNNER) == 0
     printed = capfd.readouterr().out
     positions = [

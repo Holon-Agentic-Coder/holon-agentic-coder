@@ -105,3 +105,29 @@ def test_missing_log_file_returns_empty_summary_with_zero_exit(
 ) -> None:
     missing = str(tmp_path / "missing.jsonl")
     assert json.loads(_timing_output(capsys, "--log", missing, "--json")) == summarise_flow_observability([])
+
+
+def test_schema_includes_turn_kind_and_keeps_version_one(capsys: pytest.CaptureFixture[str]) -> None:
+    schema = json.loads(_timing_output(capsys, "--schema"))
+    assert schema["version"] == 1
+    assert "turn_kind" in schema["fields"]
+
+
+def test_old_and_mixed_logs_produce_identical_stage_summaries(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old_log = _write_log(tmp_path)
+    mixed_rows = [
+        _SAMPLE_ROWS[0],
+        {**_SAMPLE_ROWS[1], "turn_kind": "executor"},
+    ]
+    mixed_path = tmp_path / "mixed.jsonl"
+    mixed_path.write_text("\n".join(json.dumps(row) for row in mixed_rows) + "\n", encoding="utf-8")
+
+    old_json = json.loads(_timing_output(capsys, "--log", old_log, "--json"))
+    mixed_json = json.loads(_timing_output(capsys, "--log", str(mixed_path), "--json"))
+    assert mixed_json == old_json
+
+    old_text = _timing_output(capsys, "--log", old_log)
+    mixed_text = _timing_output(capsys, "--log", str(mixed_path))
+    assert mixed_text == old_text

@@ -10,12 +10,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor import agy_tool_arguments as _agy_args
-from sandbox_executor.agy_event_shapes import collect_agy_event_shapes
+from sandbox_executor import agy_event_shapes as _agy
 from sandbox_executor.flow_observability_summary import NOT_MEASURED, TOKEN_FIELDS, _as_float, _as_int, _map
 from sandbox_executor.flow_observability_summary import summarise_flow_observability as summarise_flow_observability
+from sandbox_executor.recorded_command_text import recorded_command
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
-from sandbox_executor.turn_streams import TOOL_CALL_ROW, tool_call_fields, tool_fields
+from sandbox_executor.turn_identity import TURN_KINDS, resolve_turn_identity
 
 DEFAULT_LOG_RELPATH = Path(".holon") / "observability" / "turns.jsonl"
 TOOL_KINDS, TEST_SCOPES = ("read", "search", "edit", "shell", "test_run"), ("targeted", "full_suite")
@@ -35,7 +35,15 @@ _TARGETED_RE = re.compile(r"(?:\btest_[\w./-]+\.py\b|::|\btests/[\w./-]+\.py\b|\
 _WAIT_KEYS = ("model_wait_seconds", "model_duration_seconds", "duration_api_ms", "api_duration_ms", "model_wait_ms")
 _TOKEN_USAGE_ATTRIBUTES = ("input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens")
 _MODEL_USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
-_TOOL_ROW = {"kind": list(TOOL_KINDS), **TOOL_CALL_ROW}
+_EVENT_TYPES = frozenset({"tool", "tool_call", "tool_use", "function_call", "mcp_tool_use", "server_tool_use"})
+_TOOL_ROW = {
+    "kind": list(TOOL_KINDS),
+    "tool": "str",
+    "duration_seconds": "float|not_measured",
+    "command": "str",
+    "files": ["str"],
+    "argument_keys": ["str"],
+}
 _TEST_ROW = {"command": "str", "duration_seconds": "float|not_measured", "passed": "bool|not_measured"}
 TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
     "version": 1,
@@ -43,6 +51,7 @@ TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
     "fields": {
         "timestamp_utc": "ISO-8601 UTC timestamp",
         "stage": "Stage name",
+        "turn_kind": [*TURN_KINDS, NOT_MEASURED],
         "runner": "Runner or not_measured",
         "model": "Model or not_measured",
         "model_wait_seconds": "float|not_measured",
@@ -67,6 +76,11 @@ def classify_tool_kind(tool_name: str, command: str = "") -> str:
         if name in tools:
             return kind
     return "test_run" if (command and _TEST_CMD_RE.search(command)) or ("test" in name and "run" in name) else "shell"
+
+
+def _call_kind(tool_name: str, commands: Sequence[str]) -> str:
+    kinds = [classify_tool_kind(tool_name, command) for command in commands] or [classify_tool_kind(tool_name)]
+    return "test_run" if "test_run" in kinds else kinds[0]
 
 
 def classify_test_scope(command: str) -> str:
@@ -159,18 +173,39 @@ def _model_wait(events: Sequence[Mapping[str, Any]]) -> float | str:
     return round(sum(measured), 6) if measured else NOT_MEASURED
 
 
+# why: a nameless event is kept nameless, so the scoped check treats it as a command tool and never as harmless;
+# why: the name is read from the event itself, never from its arguments, which a caller controls.
+def _tool_call_fields(raw: Mapping[str, Any], commands: Sequence[str | list[str]]) -> dict[str, Any]:
+    tool_info, function = _map(raw.get("tool_info")), _map(raw.get("function"))
+    named = (
+        raw.get("tool_name")
+        or raw.get("name")
+        or tool_info.get("tool_name")
+        or tool_info.get("name")
+        or function.get("name")
+    )
+    event_type = raw.get("type")
+    tool = named or ("" if event_type in _EVENT_TYPES else event_type) or ""
+    # why: a line continuation alone is recorded as blank text, and as the first command it would hide the further ones.
+    first, *further = dict.fromkeys(filter(str.strip, recorded := list(map(recorded_command, commands)))) or ("",)
+    check = _agy.check_of_unmasked_words(commands, recorded)
+    optional = {"further_commands": further, _agy.UNMASKED_CHECK: check}
+    return {"tool": str(tool), "command": first, **{key: value for key, value in optional.items() if value}}
+
+
 def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    comb = tool_fields(raw, extra)
+    comb = _agy.merged_tool_fields(raw, extra)
     name = str(comb.get("tool_name") or comb.get("name") or comb.get("type") or "shell")
-    cmd, dur = _agy_args.extract_tool_command(raw, extra), _duration(comb)
+    fields, dur = _tool_call_fields(raw, _agy.extract_tool_commands(raw, extra)), _duration(comb)
     return {
-        "kind": classify_tool_kind(name, cmd),
+        "kind": _call_kind(name, _agy.call_commands(fields)),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
-        **tool_call_fields(raw, cmd),
-        "files": _agy_args.extract_tool_files(raw, extra),
-        "argument_keys": _agy_args.extract_argument_keys(raw),
+        **fields,
+        "files": _agy.extract_tool_files(raw, extra),
+        "argument_keys": sorted(set(map(recorded_command, _agy.extract_argument_keys(raw)))),
         "_lines": _lines_changed(comb),
         "_passed": _passed(comb),
+        "_carries_arguments": _agy.carries_arguments(raw),
     }
 
 
@@ -192,7 +227,9 @@ def _collect_claude(ev: Mapping[str, Any], calls: dict[str, dict[str, Any]], out
 
 
 def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    claude_calls, agy_calls, ordered = {}, {}, []
+    claude_calls: dict[str, dict[str, Any]] = {}
+    agy_calls: dict[str, list[dict[str, Any]]] = {}
+    ordered: list[dict[str, Any]] = []
     for ev in events:
         if ev.get("type") == "tool_call" or ev.get("event") == "tool_call":
             ordered.append(_normalize_tool(ev))
@@ -203,24 +240,37 @@ def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str,
         if ev.get("event") == "step_update":
             step = _map(ev.get("step_update"))
             if step.get("step_type") in _AGY_TOOLS or step.get("tool_name") or step.get("tool_info"):
-                key = _agy_args.agy_step_key(step, len(agy_calls))
-                agy_calls[key] = _agy_args.merge_step_tool_call(
-                    agy_calls.get(key), _normalize_tool(step), classify_tool_kind
-                )
+                key = _agy.agy_step_key(step, len(agy_calls))
+                _agy.add_step_tool_call(agy_calls.setdefault(key, []), _normalize_tool(step), _call_kind)
             continue
         _collect_claude(ev, claude_calls, ordered)
-    return [*ordered, *agy_calls.values()]
+    return [*ordered, *(call for calls in agy_calls.values() for call in calls)]
+
+
+def _test_run_rows(item: Mapping[str, Any]) -> list[dict[str, Any]]:
+    commands = _agy.call_commands(item)
+    # why: a tool named after its test run can report a command that names no test runner, or none at all.
+    tests = [c for c in commands if classify_tool_kind("", c) == "test_run"] or [str(item["command"])]
+    # why: the call was timed once, so only one row carries its duration and a sum over the rows stays right.
+    return [
+        {
+            "command": command,
+            "duration_seconds": NOT_MEASURED if position else item["duration_seconds"],
+            "passed": item["_passed"],
+            "scope": classify_test_scope(command),
+        }
+        for position, command in enumerate(tests)
+    ]
 
 
 def _split_tool_items(items: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], ...]:
     tool_calls, edits, test_runs = [], [], []
     for it in items:
-        tool_calls.append({k: it[k] for k in _TOOL_ROW})
+        tool_calls.append({k: it[k] for k in (*_TOOL_ROW, "further_commands", _agy.UNMASKED_CHECK) if k in it})
         if it["kind"] == "edit":
             edits.extend({"path": p, "lines_changed": it["_lines"]} for p in (it["files"] or [NOT_MEASURED]))
         elif it["kind"] == "test_run":
-            c, d, p = str(it["command"]), it["duration_seconds"], it["_passed"]
-            test_runs.append({"command": c, "duration_seconds": d, "passed": p, "scope": classify_test_scope(c)})
+            test_runs.extend(_test_run_rows(it))
     return tool_calls, edits, test_runs
 
 
@@ -251,9 +301,11 @@ def build_turn_record(
     wall, u = round(max(0.0, float(getattr(result, "elapsed_seconds", 0.0))), 6), getattr(result, "token_usage", None)
     ok = isinstance(model_wait, float) and all(isinstance(tc["duration_seconds"], float) for tc in tool_calls)
     tool_sum = sum(float(tc["duration_seconds"]) for tc in tool_calls) if ok else 0.0
+    stage, turn_kind = resolve_turn_identity(getattr(cfg, "stage", "turn"))
     return {
         "timestamp_utc": started_utc,
-        "stage": getattr(cfg, "stage", "turn") or "turn",
+        "stage": stage,
+        "turn_kind": turn_kind,
         "runner": runner,
         "model": model,
         "model_wait_seconds": model_wait,
@@ -264,7 +316,7 @@ def build_turn_record(
         "test_runs": test_runs,
         "idle_seconds": round(max(0.0, wall - float(model_wait) - tool_sum), 6) if ok else NOT_MEASURED,
         "wall_seconds": wall,
-        **({"event_shapes": shapes} if (shapes := collect_agy_event_shapes(events)) else {}),
+        **({"event_shapes": shapes} if (shapes := _agy.collect_agy_event_shapes(events)) else {}),
     }
 
 

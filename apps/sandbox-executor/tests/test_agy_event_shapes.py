@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import shlex
 import string
 from typing import Any
 
+import pytest
 from sandbox_executor.agy_event_shapes import (
     MASKED_KEY,
     MAX_EVENT_KINDS,
@@ -11,6 +13,8 @@ from sandbox_executor.agy_event_shapes import (
     MAX_SHAPE_DEPTH,
     collect_agy_event_shapes,
 )
+from sandbox_executor.recorded_command_text import recorded_command
+from sandbox_executor.redaction import REDACTION_MARKER
 
 from tests import seeded_secrets
 
@@ -158,6 +162,13 @@ def test_non_identifier_keys_including_file_paths_are_masked() -> None:
         assert leaked not in serialised
 
 
+def test_a_key_name_that_is_a_provider_token_is_masked() -> None:
+    token_key = f"ghp_{_secret('agy-event-shapes:key-name')}"
+    event = {"event": "init", "payload": {token_key: "x", "CommandLine": "ls", "api_key": "y"}}
+    (sample,) = collect_agy_event_shapes([event])
+    assert sample["shape"]["payload"] == {MASKED_KEY: "str", "CommandLine": "str", "api_key": "str"}
+
+
 def test_repeated_kinds_event_kind_limit_depth_limit_and_key_limit_are_bounded() -> None:
     repeated = [
         {
@@ -219,3 +230,37 @@ def test_tool_name_is_never_read_from_argument_containers() -> None:
     (sample,) = collect_agy_event_shapes([event])
     assert sample["tool_name"] == ""
     assert "spoofed_tool" not in json.dumps(sample)
+
+
+@pytest.mark.parametrize("before", [["--token=a", "x"], ["--token=a"], ["--token"], ["API_KEY="], ["password:"]])
+@pytest.mark.parametrize("prose", ["don't", "isn't it", "--msg=don't"])
+@pytest.mark.parametrize(
+    "later",
+    [
+        ["API_KEY='{value} {value}'"],
+        ["--password='{value} {value}'", "url"],
+        ["--password", "'{value} {value}'"],
+        ["--password", "'{value}", "{value}", "{value}'"],
+        ["bash", "-c", "curl --token '{value} {value}' url"],
+    ],
+)
+def test_an_apostrophe_after_a_key_leaves_no_later_quoted_value_readable(
+    before: list[str], prose: str, later: list[str]
+) -> None:
+    value = _secret("value after an apostrophe")
+    command = recorded_command(["curl", *before, prose, *(word.replace("{value}", value) for word in later)])
+    assert value not in command and REDACTION_MARKER in command
+
+
+@pytest.mark.parametrize("between", [[], ["x"], ["commit", "-m"]])
+def test_an_apostrophe_after_a_completed_flag_value_opens_no_value(between: list[str]) -> None:
+    value = _secret("completed flag value")
+    rest = [*between, "don't", "uv", "run", "task", "test", "it's me"]
+    masked = shlex.join(["curl", f"--token={REDACTION_MARKER}", *rest])
+    assert recorded_command(["curl", f"--token={value}", *rest]) == masked
+
+
+def test_a_key_behind_the_quoted_value_after_an_apostrophe_still_names_the_next_word() -> None:
+    value = _secret("value after a second key")
+    words = ["curl", "--token", "don't", "--password", f"'{value}' password:", value, "url"]
+    assert recorded_command(words) == shlex.join(["curl", "--token", *[REDACTION_MARKER] * 4, "url"])

@@ -34,6 +34,7 @@ from sandbox_executor.merge_commit_guard import (
 )
 from sandbox_executor.plan_paths import SYNC_MERGE_PREFIX
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.turn_identity import turn_identity as _turn_identity
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +83,8 @@ def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult, recor
     result = replace(result, conflicted_paths=tuple(conflicted), resolutions=resolutions)
     if not outcome.code_paths:
         return result
-    code = request.code_resolver(request.worktree, list(outcome.code_paths), probe)
+    with _turn_identity(stage=request.stage):
+        code = request.code_resolver(request.worktree, list(outcome.code_paths), probe)
     if code.resolved:
         # why: a resumed merge finds its conflicts again, but nothing else tells which other files the resolver edited
         _record_staged_merge(request.worktree, record, sorted(code.test_edits))

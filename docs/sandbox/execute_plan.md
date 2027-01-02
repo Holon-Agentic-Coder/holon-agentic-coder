@@ -155,6 +155,18 @@ The executor agent keeps its own notes incrementally instead of reporting everyt
   _complete_ when every section above is present. When they exist but are incomplete and the execute stage still has
   time left, exactly one follow-up turn asks the agent to append only the missing sections and explicitly not to modify
   code.
+- **Acceptance Criteria Proof.** When an intent carries acceptance criteria that require proof, `build_execution_prompt`
+  appends an `## Acceptance Criteria Proof` request to both template-rendered (including older templates) and built-in
+  prompts. The agent records one entry per criterion in `executions/{execution_id}.md` with `Criterion:`, `Tests:`
+  (`path/to/test_file.py::test_name`), `Entry point:`, and an optional `Unchanged quote:` when existing behaviour stays
+  unchanged. After `run_self_check` and before `seams.measure_run_tests` (on `success` runs only),
+  `WorkChecker.check_work` runs the named tests deterministically in at most one pytest process on the execution branch
+  and one on the target-branch merge-base snapshot with branch-changed test files overlaid. Any missing, refused, or
+  target-branch-passing criterion goes into at most one shared advisory repair turn (`run_agent_turn`), followed by one
+  re-check. Unproven and not-measured criteria are reported in the flow log and optional summary-row fields without ever
+  changing `status`, `failure_reason`, or `summary`. Criteria asking only for green CI or only for no
+  docstrings/comments are exempt; split-part intents prove only their own delivered criteria; intents without criteria
+  and codemod executions are not checked.
 - **Truncation tolerance.** When the notes are complete and the runner reported a structured `"stopReason": "length"`
   for its final message, the non-zero exit code is treated as informational and the execution counts as successful. A
   bare exit code of 1 (the agent CLIs' generic error exit) is a failure. Success is judged from the implementation turn;

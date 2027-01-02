@@ -763,7 +763,8 @@ SWITCH_OFF_CHECKPOINT_KEYS, SWITCH_OFF_CONTEXT_KEYS = (
         "completed_stages context current_stage intent_slug schema_version timestamp",
         "agent allow_overlap amendment_superseded_execution auto_calibrate background_test_measurement"
         " calibrated_branch carried_review_findings closing_issue dry_run execution_branch intent_branch intent_data"
-        " logs max_review_iterations mitm_web model plan_branch proxy_attach replan_attempts review_ensemble_size"
+        " logs max_review_iterations mitm_web model plan_branch proxy_attach replan_attempts"
+        " replan_carry_over_execution review_ensemble_size"
         " review_iterations_done review_scope_paths review_state schema_version skip_calibrate skip_push stage_results"
         " step_timings superseded_pull_requests target_worktree targeted_execute_tests targeted_review_tests"
         " token_reduce token_usage",

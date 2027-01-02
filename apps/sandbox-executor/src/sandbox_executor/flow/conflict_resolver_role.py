@@ -48,6 +48,7 @@ from sandbox_executor.plan_ledger_agent_edit import (
 )
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.turn_identity import active_turn_stage as _active_turn_stage
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +159,8 @@ class _ConflictCodeResolver:
         }
         if self.targeted_tests:
             payload["targeted_tests"] = True
+        if stage := _active_turn_stage():
+            payload["stage"] = stage
         path = _transport_file(payload)
         args = [_CONTAINER_TRANSPORT, self.context.agent, attempt.tier, f"--result-file={_CONTAINER_TRANSPORT}"]
         try:

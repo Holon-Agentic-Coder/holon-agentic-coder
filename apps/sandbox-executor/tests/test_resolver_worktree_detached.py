@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from sandbox_executor import worktree_head
 from sandbox_executor.entrypoint.review_loop_prepare import ReviewPreparationError, _validate_mounted_workspace, run_cmd
 from sandbox_executor.flow.review.streaming_consolidation import (
     _consolidate_with_verification,
@@ -135,6 +136,9 @@ def test_consolidation_moves_branch_and_flow_worktree_stays_clean(
 def test_two_concurrent_resolvers_resetting_to_their_own_start_keep_both_commits(flow: Path, tmp_path: Path) -> None:
     base = checked_git(flow, "rev-parse", BRANCH)
     first, second = _resolver(flow, tmp_path / "first"), _resolver(flow, tmp_path / "second")
+    _validate_mounted_workspace(str(first), TARGET, _container_run_cmd)
+    _validate_mounted_workspace(str(second), TARGET, _container_run_cmd)
+    assert _is_detached(first) and _is_detached(second)
     _commit(first, "app.py", "print('first fix')\n")
     _commit(second, "lib.py", "VALUE = 2\n")
     patches = [
@@ -152,6 +156,25 @@ def test_two_concurrent_resolvers_resetting_to_their_own_start_keep_both_commits
     assert checked_git(flow, "status", "--porcelain") == ""
     assert (flow / "app.py").read_text(encoding="utf-8") == "print('first fix')\n"
     assert (flow / "lib.py").read_text(encoding="utf-8") == "VALUE = 2\n"
+
+
+def test_without_the_held_branch_rule_concurrent_resolvers_move_the_branch(
+    flow: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(worktree_head, "worktree_holding_branch", lambda *_args, **_kwargs: None)
+    base = checked_git(flow, "rev-parse", BRANCH)
+    first, second = _resolver(flow, tmp_path / "first"), _resolver(flow, tmp_path / "second")
+    _validate_mounted_workspace(str(first), TARGET, _container_run_cmd)
+    _validate_mounted_workspace(str(second), TARGET, _container_run_cmd)
+    assert not _is_detached(first) and not _is_detached(second)
+
+    first_commit = _commit(first, "app.py", "print('first fix')\n")
+    assert checked_git(flow, "rev-parse", BRANCH) == first_commit != base
+    second_commit = _commit(second, "lib.py", "VALUE = 2\n")
+    assert checked_git(flow, "rev-parse", BRANCH) == second_commit != first_commit
+
+    checked_git(first, "reset", "-q", "--hard", base)
+    assert checked_git(flow, "rev-parse", BRANCH) == base
 
 
 def test_consolidation_refuses_to_move_a_branch_whose_holder_is_not_reachable(

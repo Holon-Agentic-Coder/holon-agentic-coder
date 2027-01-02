@@ -282,10 +282,10 @@ def test_every_shard_count_of_the_workflow_is_the_ubuntu_shard_count() -> None:
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        pytest.param("        shard: [1, 2, 3]\n", "        shard: [1, 2]\n", id="matrix list"),
-        pytest.param("            shards: 3\n", "            shards: 4\n", id="matrix count"),
-        pytest.param("of ${{ matrix.shards }})\n", "of 4)\n", id="job name"),
-        pytest.param('--shards "${{ matrix.shards }}"', "--shards 4", id="split argument"),
+        pytest.param("        shard: [1, 2, 3, 4]\n", "        shard: [1, 2]\n", id="matrix list"),
+        pytest.param("            shards: 4\n", "            shards: 5\n", id="matrix count"),
+        pytest.param("of ${{ matrix.shards }})\n", "of 5)\n", id="job name"),
+        pytest.param('--shards "${{ matrix.shards }}"', "--shards 5", id="split argument"),
         pytest.param(
             "ci_shard_rollup.py verify ", "ci_shard_rollup.py verify --expected-shards 2 ", id="roll-up count"
         ),

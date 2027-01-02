@@ -129,18 +129,30 @@ def test_out_of_set_diff_returns_to_stage_2_once_then_succeeds(flow_repos, tmp_p
 
 def test_persistent_violation_fails_clearly_after_the_replans(flow_repos, tmp_path, fake_gh):
     host, origin = flow_repos
-    agents = TouchSetRoleAgents(tmp_path, origin, [["src/app.py"]], ("lib/extra.py",))
+
+    class _FreshViolationAgents(TouchSetRoleAgents):
+        def __init__(self) -> None:
+            super().__init__(tmp_path, origin, [["src/app.py"]])
+            self.exec_calls = 0
+
+        def _execute(self, work: Path, args: list[str], kwargs: dict[str, Any]) -> int:
+            self.exec_calls += 1
+            self.extra_files = (f"lib/extra_{self.exec_calls}.py",)
+            return super()._execute(work, args, kwargs)
+
+    agents = _FreshViolationAgents()
     ctx = _dispatch_context(host, agents)
     results = PipelineEngine(ctx).run()
 
+    last_file = f"lib/extra_{1 + MAX_REPLAN_ATTEMPTS}.py"
     execute = results["execute"]
     assert execute.status == StageStatus.FAILED
     assert agents.roles().count("executor") == 1 + MAX_REPLAN_ATTEMPTS
     assert execute.error == (
-        "Execute stage failed: the execution changed files outside the plan's touch set (lib/extra.py) after "
+        f"Execute stage failed: the execution changed files outside the plan's touch set ({last_file}) after "
         f"{MAX_REPLAN_ATTEMPTS} re-plan attempts."
     )
-    assert execute.payload["touch_set_violation"] == ["lib/extra.py"] and execute.payload["replan_requested"] is True
+    assert execute.payload["touch_set_violation"] == [last_file] and execute.payload["replan_requested"] is True
     rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
     assert rows[-1]["failure_reason"] == "touch_set_violation" and rows[-1]["status"] == "failed"
     assert rows[-1]["ledger_revision"] == 2

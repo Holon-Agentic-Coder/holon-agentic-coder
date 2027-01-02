@@ -108,7 +108,7 @@ def _run_container_review_command(monkeypatch: pytest.MonkeyPatch, agent: str, m
     monkeypatch.setattr(review, "default_branch_worktree_allowed", lambda *_args: True)
     with pytest.raises(SystemExit) as exit_info:
         cli.main()
-    assert exit_info.value.code == 0
+    assert exit_info.value.code == 1
 
 
 def test_role_model_replaces_the_host_model_without_mutating_the_input() -> None:

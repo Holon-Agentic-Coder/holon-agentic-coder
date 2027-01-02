@@ -4,7 +4,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-UBUNTU_SHARDS = 3
+UBUNTU_SHARDS = 4
 
 
 def junit_counts(path: str | Path) -> tuple[int, int, int, int]:

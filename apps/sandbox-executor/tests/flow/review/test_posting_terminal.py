@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor import workspace_mount
 from sandbox_executor.flow import run_review_loop
 from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.flow.review.posting import PostFacts, decide_post
@@ -221,3 +222,19 @@ def test_dry_run_and_skip_post_count_a_suppressed_record():
     assert decide_post(_facts(dry_run=True)).count_suppressed is True
     assert decide_post(_facts(skip_post=True)).count_suppressed is True
     assert decide_post(_facts(failed=True)).count_suppressed is False
+
+
+@pytest.mark.parametrize(
+    ("mounted", "overrides", "post", "reason"),
+    [
+        (True, {"consensus_reached": True, "iteration": 1}, False, "acceptance check"),
+        (False, {"consensus_reached": True, "iteration": 1}, True, ""),
+        (True, {"consensus_reached": False, "iteration": 3, "last_label": 3}, True, ""),
+    ],
+)
+def test_decide_post_withholds_only_mounted_container_approvals(monkeypatch, mounted, overrides, post, reason):
+    monkeypatch.setattr(workspace_mount, "workspace_mounted", lambda *_a, **_k: mounted)
+    decision = decide_post(_facts(**overrides))
+
+    assert decision.post is post
+    assert reason in decision.reason

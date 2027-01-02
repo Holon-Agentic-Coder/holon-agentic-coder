@@ -6,6 +6,7 @@ import os
 import subprocess
 from datetime import UTC, datetime
 
+from sandbox_executor.failure_mode_leftovers import is_untracked_failure_mode_leftover
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.git import run_git
@@ -44,9 +45,12 @@ def _git_or_raise(args: list[str], repo: str, env: dict[str, str] | None = None)
     return res.stdout or ""
 
 
-def _uncommitted_resolver_paths(repo: str) -> list[str]:
+def _uncommitted_resolver_paths(repo: str, *, skip_failure_mode_leftovers: bool = False) -> list[str]:
     status = _git_or_raise(["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"], repo)
-    paths = [record[3:] for record in status.split("\0") if len(record) >= 4]
+    records = [record for record in status.split("\0") if len(record) >= 4]
+    if skip_failure_mode_leftovers:
+        records = [record for record in records if not is_untracked_failure_mode_leftover(record)]
+    paths = [record[3:] for record in records]
     ledger_paths = select_ledger_commit_paths(paths)
     return [path for path in paths if path not in ledger_paths]
 
@@ -164,7 +168,7 @@ def _preserve_partial_resolver_edits(context: FlowContext, iteration: int, outco
         return outcome
     repo = context.repo_dir
     try:
-        paths = _uncommitted_resolver_paths(repo)
+        paths = _uncommitted_resolver_paths(repo, skip_failure_mode_leftovers=True)
         saved = _save_partial_edits(repo, iteration, paths) if paths else None
     except (_PartialEditsError, OSError, UnicodeError) as exc:
         context.log(f"[Review Loop] Could not save partial resolver edits: {exc}; worktree left as it was.")

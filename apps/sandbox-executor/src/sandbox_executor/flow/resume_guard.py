@@ -16,6 +16,7 @@ from sandbox_executor.flow.stale_worktree import _recover_stale_worktree
 from sandbox_executor.flow.target_sync_merge import merge_in_progress
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest
 from sandbox_executor.flow.target_sync_resume import adopt_merge_in_progress
+from sandbox_executor.flow.worktree_edit_backup import _BACKUP_FAILED_ATTR
 from sandbox_executor.git import run_git
 
 REQUIRED_BRANCH: dict[FlowStage, str] = {
@@ -77,8 +78,14 @@ def _resume_context_error(
         or resume_merge_error(context, start_stage)
     )
     if error is None:
-        # why: a stale index left by a branch moved under the flow worktree would halt the target sync
-        _recover_stale_worktree(context.target_worktree, context.dry_run, context.log)
+        if getattr(context, _BACKUP_FAILED_ATTR, False) is True:
+            context.log(
+                f"Resume: skipped stale-worktree recovery for {context.target_worktree} because no copy of the "
+                "uncommitted edits exists; left untouched."
+            )
+        else:
+            # why: a stale index left by a branch moved under the flow worktree would halt the target sync
+            _recover_stale_worktree(context.target_worktree, context.dry_run, context.log)
     return error
 
 

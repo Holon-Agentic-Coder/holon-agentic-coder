@@ -7,10 +7,12 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import run_review_loop
+from sandbox_executor.flow.criterion_evidence import AskedIssueState, _cache_issue_view, read_asked_issue_state
 from sandbox_executor.flow.github.pr_links import pull_request_links
 from sandbox_executor.flow.github.pr_metadata import generate_semantic_pr_metadata
 from sandbox_executor.flow.review import acceptance_check, pr_closing_guard, pr_closing_keyword
 from sandbox_executor.flow.review.pr_closing_guard import refusal_message
+from sandbox_executor.split_part import SplitPart
 
 from tests.review_fakes import install_fake_reviewers
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs, _pr_opens
@@ -26,6 +28,8 @@ class _IssueResponder:
         self.calls: list[list[str]] = []
 
     def __call__(self, args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["pr", "view"]:
+            return subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps({"baseRefName": ""}), stderr="")
         if args[:2] != ["issue", "view"]:
             raise AssertionError(f"unexpected gh call: {args}")
         self.calls.append(list(args))
@@ -419,3 +423,104 @@ def test_disallowed_pr_never_calls_github(tmp_path: Path, monkeypatch: pytest.Mo
     assert responder.calls == []
     assert not any("Could not read linked issue" in line for line in ctx.logs)
     assert _pr_opens(stubs.github) == []
+
+
+def test_split_part_plan_branch_pr_skips_partial_intent_refs_and_github_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_reviewers(monkeypatch)
+    _pin_origin(monkeypatch)
+    part = SplitPart(plan_branch="plan/demo", slug="part-1", description="Deliver part 1", earlier=(), later=())
+    monkeypatch.setattr(pr_closing_keyword, "_split_part_of", lambda *_a: part)
+    responder = _IssueResponder({})
+    stubs = _LoopStubs()
+    stubs.github.cli = responder
+    ctx = _intent_context(tmp_path, {"acceptance_criteria": [_CRITERION_A], "target_branch": "origin/plan/demo"})
+
+    with stubs:
+        res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1)
+
+    assert res["consensus"]["approved"] is True
+    assert responder.calls == []
+    body = _pr_opens(stubs.github)[0][3]
+    assert body == _expected_generated_body(ctx, _ORIGIN)
+    assert "Closes #1958" in body
+
+
+def test_same_repo_issue_view_payload_is_cached_once_for_read_asked_issue_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_reviewers(monkeypatch)
+    _pin_origin(monkeypatch)
+    responder = _IssueResponder({(None, "1958"): _ok_issue(f"- [ ] {_CRITERION_A}\n- [ ] {_CRITERION_B}\n")})
+    stubs = _LoopStubs()
+    stubs.github.cli = responder
+    ctx = _intent_context(tmp_path, {"acceptance_criteria": [_CRITERION_A]})
+
+    with stubs:
+        res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1)
+
+    assert res["consensus"]["approved"] is True
+    assert responder.calls == [["issue", "view", "1958", "--json", "body,comments"]]
+
+    first_state = read_asked_issue_state(ctx, stubs.github, "1")
+    assert isinstance(first_state, AskedIssueState)
+    assert first_state.criteria == [_CRITERION_A]
+    assert len(responder.calls) == 1
+
+    second_state = read_asked_issue_state(ctx, stubs.github, "1")
+    assert isinstance(second_state, AskedIssueState)
+    assert second_state.criteria == [_CRITERION_A]
+    assert len(responder.calls) == 2
+
+
+def test_cross_repo_view_does_not_cache_same_repo_and_failed_view_clears_stale_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_reviewers(monkeypatch)
+    _pin_origin(monkeypatch)
+    cross_responder = _IssueResponder(
+        {
+            ("other-owner/other-repo", "88"): _ok_issue(f"- [ ] {_CRITERION_A}\n- [ ] {_CRITERION_B}\n"),
+            (None, "88"): _ok_issue(f"- [ ] {_CRITERION_A}\n"),
+        }
+    )
+    cross_stubs = _LoopStubs()
+    cross_stubs.github.cli = cross_responder
+    cross_ctx = _intent_context(
+        tmp_path / "cross",
+        {"work_item": 88, "acceptance_criteria": [_CRITERION_A]},
+        closing_issue="other-owner/other-repo#88",
+    )
+
+    with cross_stubs:
+        cross_res = run_review_loop(cross_ctx, target=EXEC_TARGET, max_iterations=1)
+
+    assert cross_res["consensus"]["approved"] is True
+    assert cross_responder.calls == [
+        ["issue", "view", "88", "--repo", "other-owner/other-repo", "--json", "body,comments"]
+    ]
+    same_repo_state = read_asked_issue_state(cross_ctx, cross_stubs.github, "1")
+    assert isinstance(same_repo_state, AskedIssueState)
+    assert cross_responder.calls == [
+        ["issue", "view", "88", "--repo", "other-owner/other-repo", "--json", "body,comments"],
+        ["issue", "view", "88", "--json", "body,comments"],
+    ]
+
+    fail_responder = _IssueResponder(
+        {(None, "1958"): subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="HTTP 503")}
+    )
+    fail_stubs = _LoopStubs()
+    fail_stubs.github.cli = fail_responder
+    fail_ctx = _intent_context(tmp_path / "fail", {"acceptance_criteria": [_CRITERION_A]})
+    _cache_issue_view(fail_ctx, fail_stubs.github, 1958, {"body": f"- [ ] {_CRITERION_A}\n", "comments": []})
+
+    with fail_stubs:
+        fail_res = run_review_loop(fail_ctx, target=EXEC_TARGET, max_iterations=1)
+
+    assert fail_res["consensus"]["approved"] is True
+    assert len(fail_responder.calls) == 1
+    after_failure = read_asked_issue_state(fail_ctx, fail_stubs.github, "1")
+    assert isinstance(after_failure, str)
+    assert "could not be read" in after_failure
+    assert len(fail_responder.calls) == 2

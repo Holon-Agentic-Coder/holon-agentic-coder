@@ -364,10 +364,11 @@ def test_card_seams_wires_live_promotion_state_reader_onto_stage_runner(
 def test_card_seams_promotion_state_reader_fails_closed_when_gh_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def gh(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(list(args), 1, stdout="", stderr="boom")
-
-    monkeypatch.setattr(watch_slots_cards, "worktree_runner", lambda tool, worktree: gh)
+    monkeypatch.setattr(
+        watch_slots_cards,
+        "worktree_runner",
+        lambda tool, worktree: lambda args: subprocess.CompletedProcess(list(args), 1, stdout="", stderr="boom"),
+    )
     args = _parse(tmp_path, *_CARD_OPTIONS, staged=True)
     seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
     assert seams is not None and seams.stage_runner is not None

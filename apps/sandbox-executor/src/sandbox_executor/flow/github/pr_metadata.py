@@ -28,6 +28,7 @@ CONVENTIONAL_PREFIXES: dict[str, str] = {
 }
 
 _SCOPE_UNSAFE = re.compile(r"[^a-zA-Z0-9_-]+")
+_SLOT_SLUG = re.compile(r"^.+-c\d+$", re.IGNORECASE)
 _EXISTING_PREFIX = re.compile(r"^(feat|fix|refactor|docs|chore|test|build|ci|perf)(\([^)]+\))?:\s*", re.IGNORECASE)
 _NUMBERED_BULLET = re.compile(r"^\d+[\.\)]")
 _NUMBERED_BULLET_MARKER = re.compile(r"^\d+[\.\)]\s*")
@@ -48,6 +49,17 @@ def _conventional_prefix(intent_data: dict[str, Any]) -> str:
     return CONVENTIONAL_PREFIXES.get(raw_cat, "feat")
 
 
+def _is_slot_slug(slug: Any) -> bool:
+    return bool(_SLOT_SLUG.fullmatch(str(slug or "").strip()))
+
+
+def _first_non_blank_line(value: Any) -> str:
+    if value is None:
+        return ""
+    stripped = str(value).strip()
+    return stripped.splitlines()[0].strip() if stripped else ""
+
+
 def _scope(intent_data: dict[str, Any]) -> str:
     scope = ""
     labels = intent_data.get("labels")
@@ -56,16 +68,20 @@ def _scope(intent_data: dict[str, Any]) -> str:
     elif isinstance(labels, str) and labels.strip():
         scope = labels.split(",")[0].strip().lower()
     if not scope:
-        scope = str(intent_data.get("slug") or "").strip().split("-")[0].strip().lower()
+        slug = intent_data.get("slug")
+        if not _is_slot_slug(slug):
+            scope = str(slug or "").strip().split("-")[0].strip().lower()
     return _SCOPE_UNSAFE.sub("", scope or "core") or "core"
 
 
 def _raw_title(intent_data: dict[str, Any]) -> str:
-    raw_title = str(
-        intent_data.get("title") or intent_data.get("description") or intent_data.get("goal") or "Update components"
-    ).strip()
-    raw_title = raw_title.splitlines()[0].strip()
-    return _EXISTING_PREFIX.sub("", raw_title).strip()
+    for field in ("title", "description", "goal"):
+        line = _first_non_blank_line(intent_data.get(field))
+        if line:
+            cleaned = _EXISTING_PREFIX.sub("", line).strip()
+            if cleaned:
+                return cleaned
+    return "Update components"
 
 
 def _slug_subject(intent_data: dict[str, Any], scope: str) -> str:
@@ -76,7 +92,7 @@ def _slug_subject(intent_data: dict[str, Any], scope: str) -> str:
 
 
 def _title_subject(intent_data: dict[str, Any], scope: str) -> str:
-    if intent_data.get("title"):
+    if _first_non_blank_line(intent_data.get("title")) or _is_slot_slug(intent_data.get("slug")):
         return _raw_title(intent_data)
     return _slug_subject(intent_data, scope) or _raw_title(intent_data)
 

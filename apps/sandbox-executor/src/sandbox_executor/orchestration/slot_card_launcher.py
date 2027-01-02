@@ -115,6 +115,16 @@ def _read_intent(path: str) -> dict[str, Any] | None:
     return intent if isinstance(intent, dict) else None
 
 
+def _launch_copy_title(intent: Mapping[str, Any]) -> str | None:
+    raw_title = intent.get("title")
+    if isinstance(raw_title, str) and raw_title.strip():
+        return raw_title
+    raw_description = intent.get("description")
+    if isinstance(raw_description, str) and raw_description.strip():
+        return raw_description.strip().splitlines()[0].strip()
+    return None
+
+
 class CardFlowLauncher(SubprocessLauncher):
     def __init__(
         self,
@@ -187,6 +197,11 @@ class CardFlowLauncher(SubprocessLauncher):
         # why: the engine records this target branch for an intent that names none, and it refuses a resume whose
         # why: intent file lacks a field its checkpoint records
         launched_intent = {"target_branch": _ENGINE_DEFAULT_TARGET_BRANCH, **intent, "slug": slug}
+        title = _launch_copy_title(intent)
+        if title is not None:
+            launched_intent["title"] = title
+        else:
+            launched_intent.pop("title", None)
         launch_copy = self._write_launch_copy(launched_intent)
         record_launching(self._target.flow_state_dir, row.slot_id, self._target.state_path_of(launched_intent))
         return self.flow_argv(row, entry, launch_copy, coverage_path)

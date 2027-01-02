@@ -485,3 +485,22 @@ def test_base_collection_error_ignores_stdlib_init_and_other_dir_conftest(tmp_pa
 
     root_classified = proof_runs._classify_base_run(("tests/test_unrelated.py::test_three",), root_rerun)
     assert root_classified.results["tests/test_unrelated.py::test_three"].status == BASE_STATUS_NOT_PASSING
+
+
+def test_head_runner_handles_child_pyproject_root_mismatch(tmp_path: Path) -> None:
+    pkg = tmp_path / "apps" / "pkg"
+    (pkg / "src").mkdir(parents=True)
+    (pkg / "tests").mkdir(parents=True)
+    (pkg / "pyproject.toml").write_text('[tool.pytest.ini_options]\npythonpath = ["src"]\n', encoding="utf-8")
+    (pkg / "src" / "calc.py").write_text("def double(x):\n    return x * 2\n", encoding="utf-8")
+    (pkg / "tests" / "test_calc.py").write_text(
+        "from calc import double\n\ndef test_double():\n    assert double(2) == 4\n",
+        encoding="utf-8",
+    )
+    checked_git(tmp_path, "init", "-q", "-b", "main")
+    checked_git(tmp_path, "add", "-A")
+    checked_git(tmp_path, "commit", "-q", "-m", "base commit")
+
+    head = run_head_proof_tests(str(tmp_path), ("apps/pkg/tests/test_calc.py::test_double",))
+
+    assert head.results["apps/pkg/tests/test_calc.py::test_double"].passed is True

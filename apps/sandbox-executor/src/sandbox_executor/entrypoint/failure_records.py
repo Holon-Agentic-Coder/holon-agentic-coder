@@ -14,16 +14,7 @@ from pathlib import Path
 
 from sandbox_executor.review_test_selection import ADDOPTS
 
-RECORD_RERUN_COMMAND = (
-    "uv",
-    "run",
-    "--no-sync",
-    "python",
-    "-m",
-    "pytest",
-    "-p",
-    "no:cacheprovider",
-)
+RECORD_RERUN_COMMAND = ("uv", "run", "--no-sync", "python", "-m", "pytest", "-p", "no:cacheprovider")
 RECORD_OPTIONS = ("-o", "junit_family=xunit2", "-o", "junit_logging=all")
 FULL_TEXT_OPTIONS = ("-vvv", "--tb=long")
 _RECORD_PLUGIN = "holon_session_record"
@@ -50,6 +41,11 @@ from pathlib import Path
 import pytest
 from _pytest.junitxml import xml_key
 
+try:
+    from _pytest.nodeid import NodeId as _NodeId
+except ImportError:
+    _NodeId = None
+
 SETTINGS = json.loads(Path(__file__).with_name("settings.json").read_text(encoding="utf-8"))
 
 
@@ -63,7 +59,9 @@ class NodeIds:
             report.when = "call"
         reporter = self.xml.node_reporter(report)
         if not reporter.properties:
-            reporter.add_property("holon_node_id", self.config.cwd_relative_nodeid(report.nodeid))
+            raw = report.nodeid
+            parsed = _NodeId.parse(raw) if _NodeId and isinstance(raw, str) else raw
+            reporter.add_property("holon_node_id", str(self.config.cwd_relative_nodeid(parsed)))
 
     def pytest_keyboard_interrupt(self):
         self.xml.add_global_property("holon_ended_early", "interrupt")
@@ -90,7 +88,8 @@ def pytest_collection_modifyitems(config, items):
     only, left_out = set(SETTINGS["only"]), set(SETTINGS["left_out"])
     kept, dropped = [], []
     for item in items:
-        node_id = config.cwd_relative_nodeid(item.nodeid)
+        raw = item.nodeid
+        node_id = str(config.cwd_relative_nodeid(_NodeId.parse(raw) if (_NodeId and isinstance(raw, str)) else raw))
         (dropped if node_id in left_out or (only and node_id not in only) else kept).append(item)
     if dropped:
         config.hook.pytest_deselected(items=dropped)

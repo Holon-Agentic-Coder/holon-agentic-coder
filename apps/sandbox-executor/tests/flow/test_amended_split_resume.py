@@ -204,7 +204,10 @@ def test_the_halted_and_the_pending_child_run_with_the_amended_text_and_the_merg
     ran_with: dict[str, tuple[str, list[str]]] = {}
 
     def run_child(child: FlowContext, _from_stage: FlowStage | None) -> dict[str, StageResult]:
-        ran_with[child.intent_data["slug"]] = (child.intent_data["goal"], list(child.intent_data.get("constraints", [])))
+        ran_with[child.intent_data["slug"]] = (
+            child.intent_data["goal"],
+            list(child.intent_data.get("constraints", [])),
+        )
         return approved_child_results()
 
     with pytest.MonkeyPatch.context() as mp:

@@ -115,6 +115,26 @@ def _read_intent(path: str) -> dict[str, Any] | None:
     return intent if isinstance(intent, dict) else None
 
 
+def _launch_copy_title(intent: Mapping[str, Any]) -> str | None:
+    raw_title = intent.get("title")
+    if isinstance(raw_title, str) and raw_title.strip():
+        return raw_title
+    raw_description = intent.get("description")
+    if isinstance(raw_description, str) and raw_description.strip():
+        return raw_description.strip().splitlines()[0].strip()
+    return None
+
+
+def _with_launch_copy_title(intent: Mapping[str, Any]) -> dict[str, Any]:
+    normalized = dict(intent)
+    title = _launch_copy_title(normalized)
+    if title is not None:
+        normalized["title"] = title
+    else:
+        normalized.pop("title", None)
+    return normalized
+
+
 class CardFlowLauncher(SubprocessLauncher):
     def __init__(
         self,
@@ -186,7 +206,9 @@ class CardFlowLauncher(SubprocessLauncher):
             return None
         # why: the engine records this target branch for an intent that names none, and it refuses a resume whose
         # why: intent file lacks a field its checkpoint records
-        launched_intent = {"target_branch": _ENGINE_DEFAULT_TARGET_BRANCH, **intent, "slug": slug}
+        launched_intent = _with_launch_copy_title(
+            {"target_branch": _ENGINE_DEFAULT_TARGET_BRANCH, **intent, "slug": slug}
+        )
         launch_copy = self._write_launch_copy(launched_intent)
         record_launching(self._target.flow_state_dir, row.slot_id, self._target.state_path_of(launched_intent))
         return self.flow_argv(row, entry, launch_copy, coverage_path)
@@ -200,7 +222,9 @@ class CardFlowLauncher(SubprocessLauncher):
             launch_stderr.write(f"{checkpoint}\n".encode())
             return None
         checkpoint_data = read_checkpoint_data(checkpoint)
-        drafted_intent = _read_intent(self._intent_files(entry)[0])
+        raw_drafted_intent = _read_intent(self._intent_files(entry)[0])
+        # why: matching the launch copy's title avoids dropping synthesised titles or spuriously amending blank ones
+        drafted_intent = _with_launch_copy_title(raw_drafted_intent) if raw_drafted_intent is not None else None
         refusal = launch_copy_with_target_branch(
             launch_copy, checkpoint_data, _ENGINE_DEFAULT_TARGET_BRANCH, checkpoint
         )

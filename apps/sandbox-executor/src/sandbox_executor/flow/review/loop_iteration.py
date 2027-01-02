@@ -33,6 +33,7 @@ from sandbox_executor.flow.review.loop_iteration_events import _mergeability_pro
 from sandbox_executor.flow.review.loop_resolver_step import _carried_pass_after_redecision, _run_resolver_step
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
 from sandbox_executor.flow.review.pr_closing_guard import guard_closing_issue
+from sandbox_executor.flow.review.pr_closing_keyword import _apply_partial_intent_refs
 from sandbox_executor.flow.review.published_answers import landed_answers
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.review_head import _follow_ledger_commit
@@ -107,7 +108,7 @@ def _prepare_target_and_pr(rt: _LoopRuntime, state: loop_state._ReviewLoopState)
             rt.context.log(f"[Review Loop] {state.infra_error}.")
             state.pr_allowed, state.pr_res = False, {"success": False, "skipped": True, "reason": "review_refused"}
     rt.ci_seams = dataclasses.replace(rt.ci_seams, pr_allowed=state.pr_allowed)
-    rt.pr_text = ensemble._semantic_pr_text(rt.context)
+    rt.pr_text = _apply_partial_intent_refs(rt, ensemble._semantic_pr_text(rt.context))
     if state.pr_allowed and rt.auto_pr and not rt.effective_dry_run and rt.github.available:
         attempt = functools.partial(_attempt_pr_create, rt)
         state.pr_res, state.infra_error = open_review_pr(attempt, rt.context.log, rt.review_target)
@@ -229,7 +230,6 @@ def _inspect_ci_and_record_gates(
     head_sha = state.resolved_target.head_sha if state.resolved_target else None
     if not rt.effective_dry_run and state.infra_error is None and head_sha:
         gate_base = state.effective_base_branch
-        fingerprint_of = functools.partial(approval_fingerprint_of, rt.repo_dir, base_branch=gate_base)
         scoped = delta_review.current_decision(rt.context).scoped or bool(rt.context.review_scope_paths)
         facts = IterationGates(
             head_sha,
@@ -241,7 +241,7 @@ def _inspect_ci_and_record_gates(
             ci.ci_green,
             state.last_ci_status,
             gate_base,
-            fingerprint_of=fingerprint_of,
+            fingerprint_of=functools.partial(approval_fingerprint_of, rt.repo_dir, base_branch=gate_base),
             mode="scoped" if scoped else "full",
         )
         record_iteration_gates(rt.context, facts, state.ensemble_verdict)

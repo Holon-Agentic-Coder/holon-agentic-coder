@@ -34,6 +34,11 @@ from sandbox_executor.flow.review.approval_gates import (
     record_pipeline_gate,
     reusable_approved_reviewers,
 )
+from sandbox_executor.flow.review.approval_revision import (
+    _PASS_INTENT_REVISION_KEY,
+    _REUSED_INTENT_REVISION_KEY,
+    _ApprovalStanding,
+)
 from sandbox_executor.flow.review.background_stage_lifetime import STAGE_MEASUREMENT_ATTR
 from sandbox_executor.flow.review.background_test_measurement import BackgroundTestMeasurement
 from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
@@ -637,3 +642,30 @@ def test_a_red_recorded_run_plays_no_part_without_acceptance_criteria(tmp_path, 
 
     assert diff_gate_of(ctx).approved is True
     assert not any(GATE_PREFIX in line for line in ctx.logs)
+
+
+@pytest.mark.parametrize(
+    "stored_revision",
+    [None, "2026-01-01T00:00:00Z@2", "text1:0123456789abcdef"],
+    ids=["absent", "legacy", "text-digest"],
+)
+def test_reused_approval_preserves_intent_revision_verbatim_across_checkpoint_round_trip(
+    tmp_path, monkeypatch, stored_revision
+):
+    monkeypatch.setattr(approval_gates, "_approval_counts", lambda *_a: _ApprovalStanding(True, "same_head"))
+    ctx = unreduced_agent_context(repo_dir=str(tmp_path))
+    reviewers = _three_clean()
+    record_diff_gate(ctx, DiffGate(True, HEAD, "pf2:f", "main", 1, "full", ("APPROVED",) * 3, stored_revision))
+    ctx.review_state[APPROVED_REVIEWERS] = [records._reviewer_summary(r) for r in reviewers]
+
+    restored = FlowContext.from_dict(json.loads(json.dumps(ctx.to_dict())))
+    reused = reusable_approved_reviewers(restored, REPO, HEAD, 3)
+    assert reused is not None
+    assert restored.review_state[_REUSED_INTENT_REVISION_KEY] == {"stored": stored_revision}
+    restored.review_state[_PASS_INTENT_REVISION_KEY] = "text1:ffffffffffffffff"
+
+    _record_gates(restored, reused, ConsensusVerdict.APPROVED)
+
+    assert diff_gate_of(restored).intent_revision == stored_revision
+    assert _REUSED_INTENT_REVISION_KEY not in restored.review_state
+    assert _PASS_INTENT_REVISION_KEY not in restored.review_state

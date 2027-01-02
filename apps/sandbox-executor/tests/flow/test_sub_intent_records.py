@@ -143,10 +143,45 @@ def test_a_child_not_merged_receives_the_amended_parent_section_after_its_own_go
     item = sub_intent_item(_payload(FIRST), {"index": 3, "status": PENDING})
 
     assert item["goal"] == (
-        "Wire the CLI\n\nAmended parent intent:\nGoal: First amended goal\nConstraints:\n- First constraint\n"
-        "Acceptance criteria:\n- First check"
+        "Wire the CLI\n\nAmended parent intent:\nGoal: First amended goal\nAcceptance criteria:\n- First check"
     )
+    assert "Constraints:" not in item["goal"]
     assert item["description"] == "Wire the CLI"
+
+
+def test_a_constraints_only_amendment_adds_no_empty_amended_parent_heading():
+    item = sub_intent_item(_payload({"constraints": ["Only a constraint"]}), {"index": 3, "status": PENDING})
+
+    assert item["goal"] == "Wire the CLI"
+    assert "Amended parent intent:" not in item["goal"]
+
+
+def test_pre_change_sub_intent_branch_with_constraints_under_goal_still_matches():
+    pre_change = (
+        "two\n\nAmended parent intent:\nGoal: First amended goal\n"
+        "Constraints:\n- First constraint\nAcceptance criteria:\n- First check"
+    )
+    current = "two\n\nAmended parent intent:\nGoal: First amended goal\nAcceptance criteria:\n- First check"
+    records = [_SubIntentRecord("a/_", "same", "one"), _SubIntentRecord("b/_", "same", pre_change)]
+    items = [{"slug": "same", "goal": "one"}, {"slug": "same", "goal": current}]
+
+    matched = _match_records_to_items(items, records)
+
+    assert {index: record.branch for index, record in matched.items()} == {1: "a/_", 2: "b/_"}
+
+
+def test_second_amendment_replaces_inherited_constraints_on_child_and_grandchild():
+    root = FlowContext(intent_data={"slug": "root", "constraints": ["Second constraint"]})
+    child_entry = {"index": 2, "slug": "halted-child", "intent_branch": CHILD, "status": PENDING}
+    child = _build_child_intent(root, {**_payload(SECOND), "plan_branch": PLAN}, child_entry)
+    grand_entry = {"index": 3, "slug": "pending-child", "intent_branch": child_branch(CHILD, 1), "status": PENDING}
+    grandchild = _build_child_intent(FlowContext(intent_data=child), {**_payload(), "plan_branch": CHILD}, grand_entry)
+
+    for built in (child, grandchild):
+        assert built["constraints"] == ["Second constraint"]
+        assert "First constraint" not in built["goal"]
+        assert "Second constraint" not in built["goal"]
+        assert "Constraints:" not in built["goal"]
 
 
 def test_a_merged_child_and_a_payload_without_amendment_keep_the_recorded_item():

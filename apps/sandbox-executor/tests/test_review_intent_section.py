@@ -9,16 +9,20 @@ import pytest
 from sandbox_executor.entrypoint import review_loop_resolver
 from sandbox_executor.entrypoint.review_loop_prompt import _build_resolver_prompt
 from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.child_progress import _PARENT_AMENDMENT_KEY, PENDING
 from sandbox_executor.flow.review.adjudication_turn import _begin_pass
 from sandbox_executor.flow.review.delta_review import current_decision, decide_review_mode, delta_state_of, set_current
 from sandbox_executor.flow.review.delta_review_request import build_delta_request
+from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.review_ensemble_prompt import build_reviewer_prompt
 from sandbox_executor.review_ensemble_support import build_review_request
 from sandbox_executor.review_intent_section import (
     INTENT_SECTION_HEADING,
+    INTENT_TEXT_REVISION_PREFIX,
     INTENT_UNAVAILABLE,
     intent_section_at_head,
     intent_section_of,
+    intent_section_revision,
     place_intent_section,
     render_intent_section,
 )
@@ -306,3 +310,114 @@ def test_a_row_with_none_of_the_four_fields_and_a_missing_directory_add_no_secti
     assert intent_section_at_head(str(repo / "missing"), HEAD_BRANCH) == ""
     assert INTENT_SECTION_HEADING not in _build_resolver_prompt(str(repo), HEAD_BRANCH, *RESOLVER_TURN)
     assert INTENT_SECTION_HEADING not in _build_resolver_prompt("/workspace", HEAD_BRANCH, *RESOLVER_TURN)
+
+
+def test_intent_section_revision_is_deterministic_across_prompt_and_section() -> None:
+    section = render_intent_section(AMENDED)
+    prompt = place_intent_section("Some PR body.", section)
+
+    assert intent_section_revision(section).startswith(INTENT_TEXT_REVISION_PREFIX)
+    assert intent_section_revision(prompt) == intent_section_revision(section)
+    assert intent_section_revision("") != intent_section_revision(section)
+    assert intent_section_revision("").startswith(INTENT_TEXT_REVISION_PREFIX)
+
+
+def _assert_constraint_only_under_constraints(prompt: str, constraint: str, *, absent: tuple[str, ...] = ()) -> None:
+    section = intent_section_of(prompt)
+    assert section.count(constraint) == 1
+    goal_part, _, rest = section.partition("**Constraints**")
+    assert constraint not in goal_part
+    assert f"- {constraint}" in rest
+    assert not any(old in section for old in absent)
+
+
+def test_sub_intent_and_grandchild_prompts_hold_each_amended_constraint_once(repo: Path, recorder: Any) -> None:
+    plan_branch = f"{INTENT}/P-1700000002-CLA-CO5.5/_"
+    child_branch = f"{INTENT}/P-1700000002-CLA-CO5.5/P-1700000004-CLA-CO5.5/_"
+    grandchild_branch = f"{child_branch[:-2]}/P-1700000007-CLA-CO5.5/_"
+    child_exec = f"{child_branch[:-2]}/E-1700000006-CLA-CO5.5/_"
+    grandchild_exec = f"{grandchild_branch[:-2]}/E-1700000008-CLA-CO5.5/_"
+
+    first_amend = {
+        "goal": "First amended parent goal.",
+        "constraints": ["First amended constraint."],
+        "acceptance_criteria": ["First amended criterion."],
+    }
+    second_amend = {
+        "goal": "Second amended parent goal.",
+        "constraints": ["Second amended constraint."],
+        "acceptance_criteria": ["Second amended criterion."],
+    }
+
+    def build_pair(amend: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        root_ctx = FlowContext(intent_data={"branch": INTENT, "constraints": list(amend["constraints"])})
+        child_payload = {
+            "plan_branch": plan_branch,
+            "sub_intents": [{"slug": "child", "goal": "Build the child."}],
+            _PARENT_AMENDMENT_KEY: amend,
+        }
+        child_entry = {"index": 1, "slug": "child", "intent_branch": child_branch, "status": PENDING}
+        child_data = _build_child_intent(root_ctx, child_payload, child_entry)
+        child_ctx = FlowContext(intent_data=child_data)
+        grand_payload = {
+            "plan_branch": child_branch,
+            "sub_intents": [{"slug": "grand", "goal": "Build the grandchild."}],
+        }
+        grand_entry = {"index": 1, "slug": "grand", "intent_branch": grandchild_branch, "status": PENDING}
+        grand_data = _build_child_intent(child_ctx, grand_payload, grand_entry)
+        return child_data, grand_data
+
+    base = _git(repo, "rev-parse", "HEAD")
+    head = _commit(repo, {APP: "updated\n"}, "work")
+    target = ReviewTarget(raw="main", head_branch="main", head_sha=head)
+    # why: the recording executable reads the prompt from its file or stdin, the route of a prompt over the argv limit
+    large_finding = replace(FINDING, recommendation="Fix line 1. " * 12_000)
+
+    child_first, grand_first = build_pair(first_amend)
+    _commit_ledger(
+        repo,
+        _row(INTENT, first_amend, status="amended"),
+        _row(child_first["branch"], child_first),
+        _row(grand_first["branch"], grand_first),
+    )
+
+    for data, exec_branch in ((child_first, child_exec), (grand_first, grandchild_exec)):
+        req = build_review_request(
+            target, base, 1, "Title", place_intent_section("Body", render_intent_section(data, str(repo))), str(repo)
+        )
+        reviewer_prompt = build_reviewer_prompt(TEMPLATE, req, "R/report.md")
+        dispositions = str(recorder.directory / "dispositions.json")
+        resolver_prompt = _build_resolver_prompt(str(repo), exec_branch, 1, [large_finding], dispositions)
+        review_loop_resolver._run_resolver_agent(str(repo), "claude", "model", resolver_prompt, dispositions)
+        received = recorder.received_prompts()[-1]
+        for prompt in (reviewer_prompt, received):
+            _assert_constraint_only_under_constraints(prompt, "First amended constraint.")
+            assert "First amended parent goal." in prompt
+            assert "First amended criterion." in prompt
+
+    child_second, grand_second = build_pair(second_amend)
+    _commit_ledger(
+        repo,
+        _row(INTENT, first_amend, status="amended"),
+        _row(child_first["branch"], child_first),
+        _row(grand_first["branch"], grand_first),
+        _row(INTENT, second_amend, status="amended"),
+        _row(child_second["branch"], child_second, status="amended"),
+        _row(grand_second["branch"], grand_second, status="amended"),
+    )
+
+    for data, exec_branch in ((child_second, child_exec), (grand_second, grandchild_exec)):
+        req = build_review_request(
+            target, base, 2, "Title", place_intent_section("Body", render_intent_section(data, str(repo))), str(repo)
+        )
+        reviewer_prompt = build_reviewer_prompt(TEMPLATE, req, "R/report.md")
+        dispositions = str(recorder.directory / "dispositions.json")
+        resolver_prompt = _build_resolver_prompt(str(repo), exec_branch, 2, [large_finding], dispositions)
+        review_loop_resolver._run_resolver_agent(str(repo), "claude", "model", resolver_prompt, dispositions)
+        received = recorder.received_prompts()[-1]
+        for prompt in (reviewer_prompt, received):
+            _assert_constraint_only_under_constraints(
+                prompt, "Second amended constraint.", absent=("First amended constraint.",)
+            )
+            assert "Second amended parent goal." in prompt
+            assert "Second amended criterion." in prompt

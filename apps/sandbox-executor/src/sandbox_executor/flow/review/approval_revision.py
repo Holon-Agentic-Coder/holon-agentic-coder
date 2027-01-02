@@ -109,9 +109,7 @@ def _newest_amendment_revision(context: FlowContext, repo_dir: str, head: str) -
     return f"{newest.get('amended_at')}@{newest.get('ledger_revision')}"
 
 
-def _newest_own_intent_row(
-    context: FlowContext, rows: Sequence[Mapping[str, Any]]
-) -> Mapping[str, Any] | None:
+def _newest_own_intent_row(context: FlowContext, rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     branches = _own_amendment_branches(context)
     own = [(plans_row_revision(row), index) for index, row in enumerate(rows) if _is_own_row(row, branches)]
     return rows[max(own)[1]] if own else None
@@ -134,20 +132,14 @@ def _seen_intent_revision(context: FlowContext, repo_dir: str, head: str) -> dic
     return {_INTENT_REVISION_KEY: revision} if isinstance(revision, str) else {}
 
 
-def _prompt_intent_revision(
-    context: FlowContext, repo_dir: str, head: str, captured: str | None
-) -> dict[str, str]:
-    if not head:
-        return {}
-    if _newest_amendment_revision(context, repo_dir, head) is None:
+def _prompt_intent_revision(context: FlowContext, repo_dir: str, head: str, captured: str | None) -> dict[str, str]:
+    if not head or not isinstance(_newest_amendment_revision(context, repo_dir, head), str):
         return {}
     revision = captured or intent_section_revision(render_intent_section(context.intent_data, repo_dir))
     return {_INTENT_REVISION_KEY: revision}
 
 
-def _text_revision_withdrawal(
-    context: FlowContext, repo_dir: str, head: str, reviewed: str, stored: str
-) -> str | None:
+def _text_revision_withdrawal(context: FlowContext, repo_dir: str, head: str, reviewed: str, stored: str) -> str | None:
     current = _head_intent_text_revision(context, repo_dir, head)
     if current is _Ledger.UNREADABLE:
         return _UNKNOWN_REVISION

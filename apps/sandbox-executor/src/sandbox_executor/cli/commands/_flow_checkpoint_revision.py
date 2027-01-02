@@ -165,7 +165,7 @@ def _read_strict_intent_rows(
                 return None, _format_git_failure(init_proc, "git init failed for isolated origin inspection")
             source = _resolve_origin_source(repo_dir, origin_url)
             fetch_proc = run_git(
-                ["fetch", "-q", "--no-tags", source, f"{LOCAL_HEAD_REF_PREFIX}{intent_branch}"],
+                ["fetch", "-q", "--no-tags", "--depth=1", source, f"{LOCAL_HEAD_REF_PREFIX}{intent_branch}"],
                 cwd=temp_dir,
                 check=False,
                 timeout=GIT_REMOTE_TIMEOUT_SECONDS,

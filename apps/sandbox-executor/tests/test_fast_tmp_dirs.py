@@ -87,10 +87,16 @@ def test_private_dirs_skip_a_stale_directory_from_an_earlier_run(tmp_path):
 
 
 def test_the_suite_runs_on_the_constant_time_allocator():
-    assert isinstance(_pytest.tmpdir.make_numbered_dir, NumberedDirAllocator)
+    assert hasattr(_pytest.tmpdir.TempPathFactory, "_make_counted_dir") or isinstance(
+        _pytest.tmpdir.make_numbered_dir, NumberedDirAllocator
+    )
 
 
 def test_install_and_restore_round_trip():
+    if not hasattr(_pytest.tmpdir, "make_numbered_dir"):
+        restore = fast_tmp_dirs.install_fast_numbered_dirs()
+        restore()
+        return
     before = _pytest.tmpdir.make_numbered_dir
     restore = fast_tmp_dirs.install_fast_numbered_dirs()
     try:

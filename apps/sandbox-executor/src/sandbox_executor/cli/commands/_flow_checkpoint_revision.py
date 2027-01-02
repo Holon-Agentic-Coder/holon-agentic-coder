@@ -120,11 +120,10 @@ def _read_ref_rows(git_dir: str, ref: str, path: str) -> tuple[list[dict[str, An
     if proc.returncode != 0:
         return None, _format_git_failure(proc, f"git show {path} exited with status {proc.returncode}")
     bad_lines: list[str] = []
-
-    def record_bad_line(line_no: int, exc: Exception) -> None:
-        bad_lines.append(f"{path}:{line_no}: {exc}")
-
-    rows = parse_jsonl_rows(str(proc.stdout or ""), on_bad_line=record_bad_line)
+    rows = parse_jsonl_rows(
+        str(proc.stdout or ""),
+        on_bad_line=lambda line_no, exc: bad_lines.append(f"{path}:{line_no}: {exc}"),
+    )
     if bad_lines:
         return None, f"corrupt JSONL in {bad_lines[0]}"
     return rows, None

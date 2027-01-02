@@ -17,7 +17,7 @@ VERIFIED_PINS = {
     "astral-sh/setup-uv": ("d31148d669074a8d0a63714ba94f3201e7020bc3", "v8.3.0"),
     "actions/upload-artifact": ("ea165f8d65b6e75b540449e92b4886f43607fa02", "v4"),
     "actions/setup-python": ("a26af69be951a213d495a4c3e4e4022e16d87065", "v5"),
-    "actions/setup-node": ("49933ea5288caeca8642d1e84afbd3f7d6820020", "v4"),
+    "actions/setup-node": ("8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", "v7.2.0"),
 }
 
 _CHECKOUT_SHA, _ = VERIFIED_PINS["actions/checkout"]

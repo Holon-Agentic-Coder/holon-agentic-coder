@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 from sandbox_executor.failure_classification import UNDIAGNOSED_CLASSIFICATION
 from sandbox_executor.knowledge.index import DEFAULT_PROJECT_DB_PATH, ActionIndexDatabase
@@ -233,13 +233,20 @@ def _append_unseen_items(
             promoted_items.append(item)
 
 
+# why: keeps promote_failure_modes typed and optional without exceeding the PLR0913 parameter-count gate
+class _PromoteOptions(TypedDict, total=False):
+    promote_failure_modes: bool
+
+
 def promote_pending_candidates(
     index_db: ActionIndexDatabase | None = None,
     kb_dir: str = DEFAULT_KB_DIR,
     wb_dir: str = DEFAULT_WB_DIR,
     min_trials: int = 2,
     dry_run: bool = False,
+    **options: Unpack[_PromoteOptions],
 ) -> list[dict[str, Any]]:
+    promote_failure_modes = options.get("promote_failure_modes", True)
     db = index_db or ActionIndexDatabase(DEFAULT_PROJECT_DB_PATH)
     conn = db.get_connection()
 
@@ -265,8 +272,9 @@ def promote_pending_candidates(
             eval_res = evaluate_action_promotion(sig["signature_hash"], index_db=db)
             records = _fetch_sample_context_records(cur, sig["context_fingerprint"])
 
-            chatter = is_review_chatter_context(cur, sig, eval_res.failure_ladder_state)
-            failure_item = None if chatter else _promote_failure_candidate(eval_res, records, kb_dir, dry_run)
+            failure_item = None
+            if promote_failure_modes and not is_review_chatter_context(cur, sig, eval_res.failure_ladder_state):
+                failure_item = _promote_failure_candidate(eval_res, records, kb_dir, dry_run)
             if failure_item and failure_item["kb_id"] in seen_promoted_ids:
                 failure_item = None
             if failure_item:
@@ -279,9 +287,11 @@ def promote_pending_candidates(
                     promoted_items,
                 )
 
-        executions_ledger = os.path.join(os.path.dirname(os.path.normpath(kb_dir)), "ledger", EXECUTIONS_LEDGER_NAME)
-        signature_items = promote_repeated_failure_signatures(executions_ledger, kb_dir, dry_run)
-        promoted_items.extend(item for item in signature_items if item["kb_id"] not in seen_promoted_ids)
+        if promote_failure_modes:
+            ledger_dir = os.path.join(os.path.dirname(os.path.normpath(kb_dir)), "ledger")
+            executions_ledger = os.path.join(ledger_dir, EXECUTIONS_LEDGER_NAME)
+            signature_items = promote_repeated_failure_signatures(executions_ledger, kb_dir, dry_run)
+            promoted_items.extend(item for item in signature_items if item["kb_id"] not in seen_promoted_ids)
         return promoted_items
     finally:
         conn.close()

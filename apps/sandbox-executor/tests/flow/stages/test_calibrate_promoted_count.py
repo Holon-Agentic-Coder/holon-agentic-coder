@@ -88,7 +88,9 @@ def _promoted_commit_files(repo: Path) -> list[str]:
     return checked_git(repo, "show", "--name-only", "--format=", CALIBRATED_BRANCH, strip=False).split()
 
 
-def test_stage5_logs_only_the_candidates_this_run_promoted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stage5_skips_failure_mode_candidates_and_keeps_only_committed_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _setup_repo(tmp_path)
     _seed_index(tmp_path, OLD_FINGERPRINTS + NEW_FINGERPRINTS)
     _commit_failure_modes(tmp_path, OLD_FINGERPRINTS)
@@ -96,16 +98,20 @@ def test_stage5_logs_only_the_candidates_this_run_promoted(tmp_path: Path, monke
     ctx, res = _run_stage(monkeypatch, tmp_path)
 
     assert res.status == StageStatus.SUCCESS
-    m, total = len(NEW_FINGERPRINTS), len(OLD_FINGERPRINTS) + len(NEW_FINGERPRINTS)
-    assert any(msg.endswith(f"] Stage 5 promoted {m} new knowledge/wisdom candidate(s) this run.") for msg in ctx.logs)
-    assert not any(f"promoted {total}" in msg for msg in ctx.logs)
-    assert len(res.payload["promoted_candidates"]) == m
+    assert any(msg.endswith("] Stage 5 promoted no new knowledge/wisdom candidates this run.") for msg in ctx.logs)
+    assert res.payload["promoted_candidates"] == []
     assert checked_git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH, strip=False).count(PROMOTED_COMMIT) == 0
     committed_failure_modes = checked_git(
         tmp_path, "ls-tree", "-r", "--name-only", CALIBRATED_BRANCH, "holon-knowledge/kb/failure_modes", strip=False
     ).splitlines()
     assert sorted(committed_failure_modes) == sorted(
         f"holon-knowledge/kb/failure_modes/KB-failure-{fp[:8]}.json" for fp in OLD_FINGERPRINTS
+    )
+    assert (
+        checked_git(
+            tmp_path, "status", "--porcelain", "--untracked-files=all", "--", "holon-knowledge/kb/failure_modes"
+        )
+        == ""
     )
 
 

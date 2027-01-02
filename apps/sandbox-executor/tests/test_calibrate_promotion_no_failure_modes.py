@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
+from sandbox_executor.flow import stage5
 from sandbox_executor.flow.calibrate_promotion import _commit_stage5_promoted_artifacts
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.knowledge.index import ActionIndexDatabase
+from sandbox_executor.knowledge.wisdom import promote_pending_candidates
 
 from scripts.check_no_flow_failure_modes import check_no_added_failure_modes, main
 from tests.process_helpers import checked_git
@@ -143,3 +147,96 @@ def test_check_no_flow_failure_modes_exits_2_on_invalid_git_ref(
 
     assert exit_code == 2
     assert captured.err != ""
+
+
+def test_commit_stage5_removes_untracked_leftovers_even_when_promoted_count_is_zero(tmp_path: Path) -> None:
+    base_sha = _init_repo(tmp_path)
+    _write_rel(tmp_path, FAILURE_MODE_REL, '{"kb_id": "KB-failure-34da5cc5f2b1c0b9"}\n')
+    non_leftover = "holon-knowledge/kb/failure_modes/notes.txt"
+    _write_rel(tmp_path, non_leftover, "keep me\n")
+    symlink_target = tmp_path / "outside.json"
+    symlink_target.write_text("{}\n", encoding="utf-8")
+    symlink_path = tmp_path / "holon-knowledge/kb/failure_modes/KB-failure-symlink.json"
+    symlink_path.symlink_to(symlink_target)
+
+    _commit_stage5_promoted_artifacts(_stage5_context(tmp_path), str(tmp_path), promoted_count=0)
+
+    assert checked_git(tmp_path, "rev-parse", "HEAD") == base_sha
+    assert not (tmp_path / FAILURE_MODE_REL).exists()
+    assert (tmp_path / non_leftover).exists()
+    assert symlink_path.is_symlink() and symlink_target.exists()
+
+
+def test_promote_pending_candidates_skips_failure_modes_when_disabled(tmp_path: Path) -> None:
+    db_path = tmp_path / "holon-knowledge" / ".index" / "action_index.db"
+    kb_dir = tmp_path / "holon-knowledge" / "kb"
+    wb_dir = tmp_path / "holon-knowledge" / "wisdom"
+    ledger_dir = tmp_path / "holon-knowledge" / "ledger"
+    ledger_dir.mkdir(parents=True)
+    db = ActionIndexDatabase(db_path=str(db_path))
+    conn = db.get_connection()
+    with conn:
+        conn.execute(
+            "INSERT INTO action_signatures "
+            "(signature_hash, context_fingerprint, action_origin, success_count, failure_count, last_seen_ts) "
+            "VALUES ('sig-1', 'fp1234567890', 'execute', 0, 3, '2026-01-01T00:00:00Z');"
+        )
+        conn.execute(
+            "INSERT INTO action_records "
+            "(record_id, action, target, category, error_context, context_fingerprint, outcome, created_at) "
+            "VALUES ('ACT-1', 'run_cmd', 'src/a.py', 'test', 'boom', "
+            "'fp1234567890', 'failure', '2026-01-01T00:00:00Z');"
+        )
+    conn.close()
+    (ledger_dir / "executions.jsonl").write_text(
+        "\n".join(
+            [
+                '{"action":"test_failure","failure_signature":"deadbeef","run_id":"r1","error_context":"fail"}',
+                '{"action":"test_failure","failure_signature":"deadbeef","run_id":"r2","error_context":"fail"}',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert promote_pending_candidates(db, str(kb_dir), str(wb_dir), min_trials=2, promote_failure_modes=False) == []
+    assert not (kb_dir / "failure_modes").exists()
+
+    promoted = promote_pending_candidates(db, str(kb_dir), str(wb_dir), min_trials=2, promote_failure_modes=True)
+    assert {item["kb_id"] for item in promoted} == {"KB-failure-fp123456", "KB-failure-deadbeef"}
+
+
+def test_stage5_promote_candidates_passes_promote_failure_modes_false_when_supported(tmp_path: Path) -> None:
+    db_path = tmp_path / stage5.ACTION_INDEX_REL
+    db_path.parent.mkdir(parents=True)
+    db_path.write_text("", encoding="utf-8")
+    seen_kwargs: list[dict[str, Any]] = []
+
+    def promote_with_flag(**kwargs: Any) -> list[dict[str, Any]]:
+        seen_kwargs.append(kwargs)
+        return []
+
+    def legacy_promote(index_db: Any, kb_dir: str, wb_dir: str, min_trials: int = 2, dry_run: bool = False) -> list:
+        return [{"kb_id": "KB-legacy"}]
+
+    ctx = FlowContext(repo_dir=str(tmp_path), dry_run=True, skip_push=True)
+    steps_new = stage5.Stage5Steps(
+        calibrate=lambda **_kw: None,
+        reconcile=lambda **_kw: {},
+        promote=promote_with_flag,
+        commit_reconciliation=lambda *_a: None,
+        commit_promoted=lambda *_a: None,
+        warn_ledger_failure=lambda *_a: None,
+    )
+    steps_legacy = stage5.Stage5Steps(
+        calibrate=lambda **_kw: None,
+        reconcile=lambda **_kw: {},
+        promote=legacy_promote,
+        commit_reconciliation=lambda *_a: None,
+        commit_promoted=lambda *_a: None,
+        warn_ledger_failure=lambda *_a: None,
+    )
+
+    assert stage5._promote_candidates(ctx, steps_new) == []
+    assert seen_kwargs[0]["promote_failure_modes"] is False
+    assert stage5._promote_candidates(ctx, steps_legacy) == [{"kb_id": "KB-legacy"}]

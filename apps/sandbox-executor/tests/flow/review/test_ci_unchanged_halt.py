@@ -135,8 +135,30 @@ def test_a_new_head_resets_the_count(tmp_path, monkeypatch):
     _assert_rearmed_halt_at_iteration_5(replay, res)
 
 
+def _reject_reviewer_findings_resolver(target, iteration, findings, action_ids, rejected_findings):
+    dispositions = [
+        {
+            "id": finding.id,
+            "severity": finding.severity,
+            "path": finding.path,
+            "line": finding.line,
+            "summary": finding.summary,
+            "disposition": "rejected",
+            "rejection_reason": "inaccurate",
+            "evidence": f"{finding.path}:{finding.line or 1} does not show this defect",
+        }
+        for finding in findings
+        if not finding.id.startswith("FIND-CI-")
+    ]
+    return {"dispositions": dispositions, "head_sha": target.head_sha, "pushed": False}
+
+
 def test_a_reviewer_finding_resets_the_count(tmp_path, monkeypatch):
-    replay = _Replay(lambda _: _failing_checks("lint", "unit-tests"), reviewers_for_iteration=_finding_on_iteration_2)
+    replay = _Replay(
+        lambda _: _failing_checks("lint", "unit-tests"),
+        resolver=_reject_reviewer_findings_resolver,
+        reviewers_for_iteration=_finding_on_iteration_2,
+    )
     res = replay.run(monkeypatch, tmp_path)
     _assert_rearmed_halt_at_iteration_5(replay, res)
 

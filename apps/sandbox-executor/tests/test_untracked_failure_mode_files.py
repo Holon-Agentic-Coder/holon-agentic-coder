@@ -402,3 +402,61 @@ def test_mixed_uncommitted_applied_and_open_on_one_file_commits_nothing_and_repo
     assert all(item.disposition == "open" and item.commit_sha is None for item in updated)
     applied_downgraded = next(item for item in updated if item.id == "FIND-APPLIED")
     assert "src/app.py" in (applied_downgraded.evidence or "")
+
+
+def test_the_resolver_commit_unstages_pre_staged_added_failure_mode_leftovers(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    checked_git(repo, "add", _LEFTOVER)
+    _write(repo, "src/app.py", "fixed\n")
+
+    assert _resolver_commit(repo).splitlines() == ["src/app.py"]
+    _assert_kept_untracked(repo, _LEFTOVER)
+
+
+def test_commit_resolution_after_soft_reset_excludes_agent_committed_leftovers(repo: Path) -> None:
+    base_head = checked_git(repo, "rev-parse", "HEAD")
+    _write(repo, _LEFTOVER)
+    _write(repo, "src/app.py", "fixed\n")
+    checked_git(repo, "add", _LEFTOVER, "src/app.py")
+    checked_git(repo, "commit", "-q", "-m", "agent committed code and leftover")
+
+    applied = FindingDisposition(
+        id="F1", severity="important", path="src/app.py", line=1, summary="fix", disposition="applied"
+    )
+    _, new_head, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        _EXEC_BRANCH,
+        1,
+        (applied,),
+        CommitOptions(pre_resolver_head=base_head, touch_set=("src/app.py",)),
+        callbacks=_resolver_callbacks(),
+    )
+
+    assert err is None and lint_ok is True and tests_ok is True
+    assert new_head != base_head
+    assert checked_git(repo, "show", "--name-only", "--format=", new_head).splitlines() == ["src/app.py"]
+    _assert_kept_untracked(repo, _LEFTOVER)
+
+
+def test_commit_resolution_after_soft_reset_commits_nothing_for_only_leftovers(repo: Path) -> None:
+    base_head = checked_git(repo, "rev-parse", "HEAD")
+    _write(repo, _LEFTOVER)
+    checked_git(repo, "add", _LEFTOVER)
+    checked_git(repo, "commit", "-q", "-m", "agent committed only leftover")
+
+    applied = FindingDisposition(
+        id="F1", severity="important", path="src/app.py", line=1, summary="fix", disposition="applied"
+    )
+    _, new_head, _lint_ok, _tests_ok, err = _commit_resolution(
+        str(repo),
+        _EXEC_BRANCH,
+        1,
+        (applied,),
+        CommitOptions(pre_resolver_head=base_head),
+        callbacks=_resolver_callbacks(),
+    )
+
+    assert err is None
+    assert new_head == base_head
+    assert checked_git(repo, "rev-parse", "HEAD") == base_head
+    _assert_kept_untracked(repo, _LEFTOVER)

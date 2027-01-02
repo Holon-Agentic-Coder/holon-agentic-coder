@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -256,18 +257,31 @@ def _reconcile_execution(context: FlowContext, steps: Stage5Steps, verdict: str 
     return _reconciliation("recorded", verdict, rows)
 
 
+def _promote_accepts_failure_modes(promote_fn: Callable[..., Any]) -> bool:
+    try:
+        params = inspect.signature(promote_fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "promote_failure_modes" in params or any(
+        param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+
+
 def _promote_candidates(context: FlowContext, steps: Stage5Steps) -> list[dict[str, Any]]:
     repo_dir = context.target_worktree
     db_path = os.path.join(repo_dir, ACTION_INDEX_REL)
     if not os.path.exists(db_path):
         return []
-    promoted = steps.promote(
-        index_db=ActionIndexDatabase(db_path=db_path),
-        kb_dir=os.path.join(repo_dir, "holon-knowledge/kb"),
-        wb_dir=os.path.join(repo_dir, "holon-knowledge/wisdom"),
-        min_trials=2,
-        dry_run=context.dry_run,
-    )
+    promote_kwargs: dict[str, Any] = {
+        "index_db": ActionIndexDatabase(db_path=db_path),
+        "kb_dir": os.path.join(repo_dir, "holon-knowledge/kb"),
+        "wb_dir": os.path.join(repo_dir, "holon-knowledge/wisdom"),
+        "min_trials": 2,
+        "dry_run": context.dry_run,
+    }
+    if _promote_accepts_failure_modes(steps.promote):
+        promote_kwargs["promote_failure_modes"] = False
+    promoted = steps.promote(**promote_kwargs)
     new_count = len(promoted)
     context.log(
         f"Stage 5 promoted {new_count} new knowledge/wisdom candidate(s) this run."

@@ -4,6 +4,7 @@ import logging
 import os
 
 from sandbox_executor.calibration import calibration_commit_env
+from sandbox_executor.failure_mode_leftovers import FAILURE_MODES_DIR, remove_untracked_failure_mode_leftovers
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
@@ -49,6 +50,21 @@ def _run_promoted_commit(context: FlowContext, repo_dir: str, commit_pathspecs: 
         context.log(msg)
 
 
+def _remove_stage5_untracked_failure_modes(context: FlowContext, repo_dir: str) -> None:
+    if not os.path.isdir(os.path.join(repo_dir, FAILURE_MODES_DIR)):
+        return
+    status_res = run_git(
+        ["status", "--porcelain", "--untracked-files=all", "--", FAILURE_MODES_DIR],
+        cwd=repo_dir,
+        check=False,
+    )
+    if status_res.returncode != 0:
+        return
+    removed = remove_untracked_failure_mode_leftovers(repo_dir, status_res.stdout)
+    if removed:
+        context.log(f"Stage 5 removed {len(removed)} untracked failure-mode leftover file(s) from worktree.")
+
+
 def _commit_stage5_promoted_artifacts(context: FlowContext, repo_dir: str, promoted_count: int = 0) -> None:
     branch = context.calibrated_branch
     if not branch:
@@ -61,6 +77,7 @@ def _commit_stage5_promoted_artifacts(context: FlowContext, repo_dir: str, promo
                 f"HEAD is not the calibrated branch '{branch}'."
             )
             return
+        _remove_stage5_untracked_failure_modes(context, repo_dir)
         existing_paths = [p for p in _CANDIDATE_DIRS if os.path.exists(os.path.join(repo_dir, p))]
         if not existing_paths:
             return

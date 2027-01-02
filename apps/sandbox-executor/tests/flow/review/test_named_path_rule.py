@@ -461,6 +461,53 @@ def test_a_listed_name_only_mentioned_or_in_the_diff_stays_met(
     assert _judged((repo_dir, head), name, name, changed=changed, criterion=criterion) == MET_VERDICT
 
 
+def test_asked_wording_failure_cases_at_verdict_boundary(rule_repo: tuple[str, str, str]) -> None:
+    repo_dir, _without_rules, head = rule_repo
+
+    assert _judged(
+        (repo_dir, head),
+        "tasks.toml",
+        "tasks.toml",
+        criterion=f"Update `{CHANGED}` and `tasks.toml`",
+    ) == (False, "open for a person: tasks.toml")
+    assert _judged(
+        (repo_dir, head),
+        "scripts/release.sh",
+        "scripts/release.sh",
+        criterion="The gate reads `scripts/release.sh`. Update `scripts/release.sh`.",
+    ) == (False, "open for a person: scripts/release.sh")
+    assert (
+        _judged(
+            (repo_dir, head),
+            "tasks.toml",
+            "tasks.toml",
+            criterion=f"Update `{CHANGED}`. The gate reads `tasks.toml`.",
+        )
+        == MET_VERDICT
+    )
+
+
+@pytest.mark.parametrize(
+    ("criterion", "name"),
+    [
+        ("Each time `scripts/release.sh` is changed, the gate runs", "scripts/release.sh"),
+        ("`scripts/release.sh` is updated by a command", "scripts/release.sh"),
+        ("A new file `.holon/settings.json` is created by a run", ".holon/settings.json"),
+        ("`scripts/release.sh` is updated at run time", "scripts/release.sh"),
+        ("`scripts/release.sh` is not changed", "scripts/release.sh"),
+        ("No new file `.holon/settings.json` is added", ".holon/settings.json"),
+        ("The greeting has the format that `tasks.toml` reads", "tasks.toml"),
+        ("The gate handles `tasks.toml` as before", "tasks.toml"),
+    ],
+)
+def test_non_asking_wording_categories_keep_listed_name_met(
+    rule_repo: tuple[str, str, str], criterion: str, name: str
+) -> None:
+    repo_dir, _without_rules, head = rule_repo
+
+    assert _judged((repo_dir, head), name, name, criterion=criterion) == MET_VERDICT
+
+
 @pytest.mark.parametrize(
     "criterion",
     [

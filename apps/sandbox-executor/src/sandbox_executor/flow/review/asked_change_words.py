@@ -139,18 +139,24 @@ def _is_passive_predicate_token(tok: str, negated: bool) -> bool:
     return tok in _AUXILIARY_STARTERS or (negated and tok in (_PAST_VERBS | _INTERVENING_FINITE_VERBS))
 
 
+def _advance_passive_state(
+    tok: str, has_prior_comma: bool, negated: bool, saw_predicate: bool
+) -> tuple[bool, bool, bool]:
+    if tok == ",":
+        return True, negated, saw_predicate
+    if tok in _CLAUSE_BREAK_CONJUNCTIONS or (tok == "and" and saw_predicate):
+        return has_prior_comma, False, False
+    if _is_negation(tok):
+        return has_prior_comma, True, saw_predicate or tok in _CONTRACTED_NEGATIONS
+    if _is_passive_predicate_token(tok, negated):
+        return has_prior_comma, negated, True
+    return has_prior_comma, negated, saw_predicate
+
+
 def _matches_passive(tokens: list[str]) -> bool:
     has_prior_comma = negated = saw_predicate = False
     for idx, tok in enumerate(tokens):
-        if tok == ",":
-            has_prior_comma = True
-        elif tok in _CLAUSE_BREAK_CONJUNCTIONS or (tok == "and" and saw_predicate):
-            negated = saw_predicate = False
-        elif _is_negation(tok):
-            negated = True
-            saw_predicate = saw_predicate or tok in _CONTRACTED_NEGATIONS
-        elif _is_passive_predicate_token(tok, negated):
-            saw_predicate = True
+        has_prior_comma, negated, saw_predicate = _advance_passive_state(tok, has_prior_comma, negated, saw_predicate)
         if tok == _SENTINEL and not negated and _matches_passive_after(tokens, idx, has_prior_comma):
             return True
     return False

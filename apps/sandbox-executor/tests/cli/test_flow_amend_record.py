@@ -11,6 +11,10 @@ import pytest
 from sandbox_executor.cli.commands import _flow_amend_record as amend_record
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
 from sandbox_executor.cli.commands._flow_amend_record import amendment_row, amendment_scope_widening
+from sandbox_executor.cli.commands._flow_checkpoint_revision import (
+    CHECKPOINT_AMENDMENT_REVISION_KEY,
+    amendment_revision_token,
+)
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPlaceAmendment
@@ -135,6 +139,7 @@ def test_amendment_row_is_committed_and_pushed_on_both_branches(repos: AmendRepo
     assert args.from_stage is None
     saved = json.loads(repos.checkpoint.read_text(encoding="utf-8"))["context"]
     assert saved["intent_data"]["scope"] == ["src/app.py", "./src/extra.py (new)"]
+    assert saved["intent_data"][CHECKPOINT_AMENDMENT_REVISION_KEY] == amendment_revision_token(intent_row)
     assert saved["intent_branch"] == _INTENT_BRANCH
     assert saved["intent_data"]["branch"] == _INTENT_PREFIX
 
@@ -147,8 +152,10 @@ def test_row_of_a_plan_revised_in_place_is_also_pushed_on_that_plan_branch(repos
     amended_fields = {**_user_fields(), "goal": "A changed goal", AMENDMENT_IN_PLACE_KEY: in_place}
     row = amendment_row(_INTENT_BRANCH, _checkpoint_intent(), amended_fields, "2026-12-18T00:00:00Z")
 
-    amend_record.record_amendment_row(context, row)
+    recorded = amend_record.record_amendment_row(context, row)
 
+    assert recorded is not None
+    assert recorded["ledger_revision"] == 2
     plan_rows = read_merged_rows_at_ref(str(repos.origin), f"refs/heads/{plan_branch}", "intents.jsonl")
     assert [plan_row["status"] for plan_row in plan_rows] == ["created", "amended"]
     assert plan_rows[-1]["branch"] == _INTENT_PREFIX
@@ -596,6 +603,8 @@ def test_a_refused_amendment_leaves_the_amendment_flag_unset(tmp_path: Path) -> 
 def test_checkpoint_without_an_intent_branch_records_no_row(tmp_path: Path) -> None:
     context = FlowContext(target_worktree=str(tmp_path / "absent"), intent_data={})
 
-    amend_record.record_amendment_row(context, {"branch": _INTENT_PREFIX, "status": "amended"})
+    recorded = amend_record.record_amendment_row(context, {"branch": _INTENT_PREFIX, "status": "amended"})
 
+    assert recorded is None
+    assert CHECKPOINT_AMENDMENT_REVISION_KEY not in context.intent_data
     assert not (tmp_path / "absent").exists()

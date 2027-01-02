@@ -105,6 +105,49 @@ def test_a_slug_holding_only_the_scope_falls_back_to_the_description():
     assert generate_semantic_pr_metadata({"slug": "ci", "labels": [], "description": "Fix it"})[0] == "feat(ci): Fix it"
 
 
+@pytest.mark.parametrize("slug", ["agy-4-c2356", "slot-1-c42", "live1763-c1906"])
+def test_slot_shaped_slug_derives_title_from_description_with_core_scope(slug):
+    title, _ = generate_semantic_pr_metadata({"slug": slug, "description": "Derive PR titles from intent"})
+    assert title == "feat(core): Derive PR titles from intent"
+    assert "c2356" not in title and "c42" not in title and "c1906" not in title
+
+
+def test_slot_shaped_slug_with_labels_uses_label_scope_and_description_subject():
+    title, _ = generate_semantic_pr_metadata(
+        {"slug": "agy-4-c2356", "labels": ["orchestration"], "description": "Skip slot slug in PR title"}
+    )
+    assert title == "feat(orchestration): Skip slot slug in PR title"
+
+
+def test_slot_shaped_slug_preserves_explicit_title_unchanged():
+    title, _ = generate_semantic_pr_metadata(
+        {
+            "slug": "agy-4-c2356",
+            "title": "Keep Explicit Title",
+            "description": "Ignored when title is present",
+        }
+    )
+    assert title == "feat(core): Keep Explicit Title"
+
+
+@pytest.mark.parametrize(
+    ("intent", "expected"),
+    [
+        ({"slug": "agy-4-c2356", "description": "", "goal": "Fallback to goal"}, "feat(core): Fallback to goal"),
+        (
+            {"slug": "agy-4-c2356", "title": "   \n\t ", "description": "   \n\t ", "goal": "Fallback to goal"},
+            "feat(core): Fallback to goal",
+        ),
+        ({"slug": "slot-1-c42", "description": ""}, "feat(core): Update components"),
+        ({"slug": "slot-1-c42", "title": "  ", "description": "   \n\t "}, "feat(core): Update components"),
+        ({"slug": "live1763-c1906"}, "feat(core): Update components"),
+        ({"slug": "live1763-c1906", "description": "   ", "goal": "  \t "}, "feat(core): Update components"),
+    ],
+)
+def test_slot_shaped_slug_with_blank_description_falls_back_safely(intent, expected):
+    assert generate_semantic_pr_metadata(intent)[0] == expected
+
+
 def test_the_body_subject_ignores_the_slug():
     assert (
         "## Key Changes\n- Implement Update components\n\n"

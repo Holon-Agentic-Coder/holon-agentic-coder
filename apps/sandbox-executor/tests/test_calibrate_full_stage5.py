@@ -272,15 +272,17 @@ def test_json_output_is_one_document_with_the_stage5_outcome(cli_calibrated: Sim
     assert doc["stage5"] == {
         "mode": "full",
         "reconciliation": {"status": "recorded", "verdict": "success", "rows_appended": 1},
-        "newly_promoted_count": 1,
+        "newly_promoted_count": 0,
     }
+    assert not (cli_calibrated.host / "holon-knowledge/kb/failure_modes").exists()
 
 
 def test_text_output_reports_the_stage5_outcome(repo: SimpleNamespace, capsys) -> None:
     out = run_cli(repo, capsys=capsys)
 
     assert "Stage 5 reconciliation: recorded (verdict: success)" in out
-    assert "Promoted 1 new knowledge/wisdom candidate(s)." in out
+    assert "Promoted 0 new knowledge/wisdom candidate(s)." in out
+    assert not (repo.host / "holon-knowledge/kb/failure_modes").exists()
 
 
 def test_missing_summary_row_skips_reconciliation_without_guessing(

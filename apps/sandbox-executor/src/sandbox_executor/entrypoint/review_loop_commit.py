@@ -254,6 +254,7 @@ def _prepare_worktree_for_commit(
     budget_refusal = cb.restore_budget_config(repo_dir, intent_data)
     if budget_refusal and budget_refusal.startswith("Resolver "):
         return False, budget_refusal
+    unstage_added_failure_mode_leftovers(repo_dir, cb.run_cmd)
     # why: the flow wrote its execution notes itself, so a hygiene failure on them is repaired here instead of looping
     own_notes_formatted = format_own_execution_notes(repo_dir, head_branch)
     repair_targets = _own_markdown_repair_targets(head_branch, dispositions)
@@ -293,7 +294,6 @@ def _commit_resolution(
     initial_head = _reset_to_pre_resolver_head(repo_dir, pre_resolver_head, callbacks=cb)
     if opts.dry_run:
         return dispositions, initial_head, False, False, None
-    unstage_added_failure_mode_leftovers(repo_dir, cb.run_cmd)
 
     should_commit, preflight_err = _prepare_worktree_for_commit(
         repo_dir, head_branch, dispositions, opts.intent_data, cb

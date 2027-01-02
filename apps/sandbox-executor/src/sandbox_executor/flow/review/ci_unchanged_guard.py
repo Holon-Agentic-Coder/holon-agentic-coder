@@ -29,6 +29,9 @@ def _halt_on_unchanged_ci(rt: _LoopRuntime, state: loop_state._ReviewLoopState) 
     if rt.effective_dry_run or state.infra_error:
         return False
     failing = sorted(_extract_failed_ci_check_names(state.last_ci_status, state.tests_failed))
+    if not failing or not _approved_without_findings(state):
+        setattr(rt.context, _STREAK_ATTRIBUTE, None)
+        return False
     previous = getattr(rt.context, _STREAK_ATTRIBUTE, None)
     head = state.reviewed_head_sha or ""
     code_key = (
@@ -36,7 +39,7 @@ def _halt_on_unchanged_ci(rt: _LoopRuntime, state: loop_state._ReviewLoopState) 
         if head and not rt.effective_dry_run
         else head
     )
-    streak = next_ci_unchanged_streak(previous, failing, code_key, _approved_without_findings(state))
+    streak = next_ci_unchanged_streak(previous, failing, code_key, True)
     setattr(rt.context, _STREAK_ATTRIBUTE, streak)
     if streak is None or not ci_unchanged_halted(streak):
         return False

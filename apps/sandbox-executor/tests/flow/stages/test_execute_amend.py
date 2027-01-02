@@ -532,8 +532,6 @@ def test_unchanged_amended_run_preserves_deliberate_halt_status(executed: Amende
     branch = _amended_and_replanned(executed, "goal")
     exec_id = execution_id_of(branch)
     executed.agents.executor_mode = "empty"
-    notes_dir = executed.host / "executions"
-    notes_dir.mkdir(exist_ok=True)
     record = (
         f"# Execution Record: {exec_id}\n\n"
         "## Actual Metrics\n\n| metric | value |\n| --- | --- |\n| success_actual | 0.0 |\n\n"
@@ -574,6 +572,8 @@ def _record_prior_evidence(flow: AmendedFlow, branch: str, head: str, kind: str)
         )
     elif kind == "delta_last_reviewed_head":
         ctx.review_state["delta"] = {"last_reviewed_head": head}
+    elif kind == "unmeasured_full_review_heads":
+        ctx.review_state["unmeasured_full_review_heads"] = [head]
     elif kind == "pr_review_ledger_row":
         action = {
             "entry_type": "action",
@@ -595,6 +595,7 @@ def _record_prior_evidence(flow: AmendedFlow, branch: str, head: str, kind: str)
         "diff_gate_withdrawn",
         "consensus_target_commit",
         "delta_last_reviewed_head",
+        "unmeasured_full_review_heads",
         "pr_review_ledger_row",
     ],
 )

@@ -1,0 +1,21 @@
+{
+  "kb_id": "KB-failure-98a24e17",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "general",
+    "veto"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Failure mode in I-1798059615-hac-slot-resume-halted-card/P-1798059667-CLA-CF5.2/_",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "Review Loop halted without consensus after 0 iteration(s): PR create failed for 'I-1798059615-hac-slot-resume-halted-card/P-1798059667-CLA-CF5.2/E-1798061346-CLA-CF5.2/_': GraphQL: API rate limit already exceeded for user ID 363466.; final verdicts: no reviewer returned a verdict",
+    "symptoms": []
+  }
+}

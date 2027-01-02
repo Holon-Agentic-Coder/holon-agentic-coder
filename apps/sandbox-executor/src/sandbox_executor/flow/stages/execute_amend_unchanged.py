@@ -121,7 +121,7 @@ def _stage4_reviewed_heads(context: FlowContext) -> list[str]:
     if isinstance(delta, Mapping):
         _append_head(heads, delta.get("last_reviewed_head"))
         _append_head(heads, delta.get("anchor_head"))
-    full_heads = context.review_state.get("full_review_heads")
+    full_heads = context.review_state.get("unmeasured_full_review_heads")
     if isinstance(full_heads, list):
         for item in full_heads:
             _append_head(heads, item)

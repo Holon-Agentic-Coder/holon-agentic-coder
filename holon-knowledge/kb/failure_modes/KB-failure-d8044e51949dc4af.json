@@ -1,0 +1,33 @@
+{
+  "kb_id": "KB-failure-d8044e51949dc4af",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "failure_signature",
+    "pre-existing"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Repeated test failure d8044e51949dc4af",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "failure_signature": "d8044e51949dc4af",
+    "failing_test_ids": [
+      "apps/sandbox-executor/tests/flow/review/test_host_acceptance_after_container.py::test_host_loop_runs_acceptance_check_after_approved_container_result_when_met",
+      "apps/sandbox-executor/tests/flow/review/test_host_acceptance_after_container.py::test_host_resume_path_still_runs_standalone_acceptance_check_without_record"
+    ],
+    "classification": "pre-existing",
+    "stages": [
+      "stage_4"
+    ],
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/flow/review/test_host_acceptance_after_container.py::test_host_loop_runs_acceptance_check_after_approved_container_result_when_met"
+    ]
+  }
+}

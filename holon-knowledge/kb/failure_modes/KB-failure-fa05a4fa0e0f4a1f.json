@@ -1,0 +1,33 @@
+{
+  "kb_id": "KB-failure-fa05a4fa0e0f4a1f",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "failure_signature",
+    "pre-existing"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Repeated test failure fa05a4fa0e0f4a1f",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "failure_signature": "fa05a4fa0e0f4a1f",
+    "failing_test_ids": [
+      "apps/sandbox-executor/tests/test_review_scoped_guard.py::test_a_scoped_turn_without_the_installed_plugin_runs_without_the_guard"
+    ],
+    "classification": "pre-existing",
+    "stages": [
+      "stage_3",
+      "stage_4"
+    ],
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/test_review_scoped_guard.py::test_a_scoped_turn_without_the_installed_plugin_runs_without_the_guard\n____ test_a_scoped_turn_without_the_installed_plugin_runs_without_the_guard ____\n[gw2] linux -- Python 3.13.18 /home/holon/.cache/holon-venv/bin/python\ntmp_path = PosixPath('/tmp/pytest-of-holon/pytest-30/popen-gw2/test_a_scoped_turn_without_the0')\n    def test_a_scoped_turn_without_the_installed_plugin_runs_without_the_guard(tmp_path: Path) -> None:\n        turns = RecordingTurns(TARGETED)\n        _run(tmp_path, turns)\n>       assert turns.envs == [None]\nE    "
+    ]
+  }
+}

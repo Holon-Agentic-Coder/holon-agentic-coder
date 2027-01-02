@@ -586,6 +586,50 @@ def test_an_intent_the_engine_checkpoint_already_records_resumes_without_the_ame
     assert "--amend-intent" not in _resumed_argv(launcher)
 
 
+def test_a_resume_with_a_synthesised_title_keeps_the_title_without_amending(tmp_path: Path) -> None:
+    _write_intent(tmp_path, description="Fix the widget\nExtra detail")
+    launcher, launch_copy, checkpoint = _launched_with_a_checkpoint(tmp_path)
+    assert json.loads(launch_copy.read_text(encoding="utf-8"))["title"] == "Fix the widget"
+    argv = _resumed_argv(launcher)
+    assert "--amend-intent" not in argv
+    assert json.loads(launch_copy.read_text(encoding="utf-8"))["title"] == "Fix the widget"
+    resume = build_parser().parse_args([*argv[1:], "--dry-run"])
+    apply_intent_amendment(resume, load_checkpoint(checkpoint).context, checkpoint)
+
+
+def test_a_resume_amending_an_intent_with_a_synthesised_title_preserves_the_title(tmp_path: Path) -> None:
+    _write_intent(tmp_path, description="Fix the widget")
+    launcher, launch_copy, checkpoint = _launched_with_a_checkpoint(tmp_path)
+    _write_intent(tmp_path, description="Fix the widget", goal="Do the amended work")
+    argv = _resumed_argv(launcher)
+    assert argv[-1] == "--amend-intent"
+    assert json.loads(launch_copy.read_text(encoding="utf-8"))["title"] == "Fix the widget"
+    resume = build_parser().parse_args([*argv[1:], "--dry-run"])
+    context = load_checkpoint(checkpoint).context
+    apply_intent_amendment(resume, context, checkpoint)
+    assert context.intent_data["title"] == "Fix the widget"
+    assert context.intent_data["goal"] == "Do the amended work"
+
+
+@pytest.mark.parametrize(
+    ("named", "expected_title"),
+    [
+        ({"title": "   \t\n "}, None),
+        ({"title": "", "description": "  From description  "}, "From description"),
+    ],
+)
+def test_a_resume_with_a_blank_title_does_not_spuriously_amend(
+    tmp_path: Path, named: dict[str, str], expected_title: str | None
+) -> None:
+    _write_intent(tmp_path, **named)
+    launcher, launch_copy, checkpoint = _launched_with_a_checkpoint(tmp_path)
+    argv = _resumed_argv(launcher)
+    assert "--amend-intent" not in argv
+    assert json.loads(launch_copy.read_text(encoding="utf-8")).get("title") == expected_title
+    resume = build_parser().parse_args([*argv[1:], "--dry-run"])
+    apply_intent_amendment(resume, load_checkpoint(checkpoint).context, checkpoint)
+
+
 def test_a_launch_copy_that_cannot_take_the_amended_intent_refuses_the_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

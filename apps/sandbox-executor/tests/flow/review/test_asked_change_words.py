@@ -336,6 +336,35 @@ def test_two_asked_names_across_clauses_and_punctuation_are_both_seen(criterion:
     assert _criterion_asks_to_change(criterion, second) is True
 
 
+@pytest.mark.parametrize(
+    ("criterion", "name"),
+    [
+        ("Add _scripts/measure.sh_.", "scripts/measure.sh"),
+        ("A new file _scripts/measure.sh_.", "scripts/measure.sh"),
+        ("Update _a.py_. The gate reads _b.py_.", "a.py"),
+        ("_scripts/measure.sh_ is _updated_.", "scripts/measure.sh"),
+    ],
+)
+def test_underscore_emphasis_before_sentence_punctuation_matches(criterion: str, name: str) -> None:
+    assert _criterion_asks_to_change(criterion, name) is True
+    assert _criterion_asks_to_change("Update _a.py_. The gate reads _b.py_.", "b.py") is False
+
+
+@pytest.mark.parametrize(
+    ("criterion", "name"),
+    [
+        ("Ensure no new file `a.py` is created.", "a.py"),
+        ("Verify that no `a.py` is deleted.", "a.py"),
+        ("The gate ensures neither `a.py` nor `b.py` is changed.", "a.py"),
+        ("The gate ensures neither `a.py` nor `b.py` is changed.", "b.py"),
+        ("`a.py` is not changed, but `b.py` is updated.", "a.py"),
+    ],
+)
+def test_embedded_clause_negation_does_not_ask_for_a_change(criterion: str, name: str) -> None:
+    assert _criterion_asks_to_change(criterion, name) is False
+    assert _criterion_asks_to_change("`a.py` is not changed, but `b.py` is updated.", "b.py") is True
+
+
 def test_linear_time_on_long_non_matching_and_near_matching_lines() -> None:
     no_match = "word " * 20_000
     near_match = ("when scripts/measure.sh is not changed; " * 2_600) + "a" * 1_200

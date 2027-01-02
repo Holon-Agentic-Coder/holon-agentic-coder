@@ -80,7 +80,7 @@ def _replace_target(criterion: str, plain: str) -> str:
     unquoted = criterion.replace("`", "")
     pattern = re.compile(
         rf"(?<![A-Za-z0-9./-])(?<![A-Za-z0-9./-]_)(\./)?{re.escape(plain)}"
-        rf"(?![A-Za-z0-9/-]|\.[A-Za-z0-9_/-]|_[A-Za-z0-9./-])"
+        rf"(?![A-Za-z0-9/-]|\.[A-Za-z0-9_/-]|_(?:[A-Za-z0-9/-]|\.[A-Za-z0-9_/-]))"
     )
     marked = pattern.sub(_SENTINEL, unquoted)
     if _SENTINEL not in marked:
@@ -283,13 +283,15 @@ def _matches_passive_after(tokens: list[str], target_index: int, has_prior_comma
 
 def _matches_passive(clause: str) -> bool:
     tokens = _tokenize(clause, _PASSIVE_TOKEN_RE)
-    if not tokens or tokens[0] in _NEGATION_WORDS:
-        return False
-    has_prior_comma = False
+    has_prior_comma = negated = False
     for idx, tok in enumerate(tokens):
         if tok == ",":
             has_prior_comma = True
-        elif tok == _SENTINEL and _matches_passive_after(tokens, idx, has_prior_comma):
+        elif tok in _CLAUSE_BREAK_CONJUNCTIONS:
+            negated = False
+        elif _is_negation(tok):
+            negated = True
+        elif tok == _SENTINEL and not negated and _matches_passive_after(tokens, idx, has_prior_comma):
             return True
     return False
 

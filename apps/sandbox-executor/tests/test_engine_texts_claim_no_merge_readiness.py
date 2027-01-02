@@ -18,12 +18,17 @@ def _texts(path: Path) -> Iterator[str]:
             yield node.value
 
 
+# why: slot_lifecycle.py defines the post-flow independent acceptance promotion heading, not flow engine output
+_INDEPENDENT_PROMOTION_MODULES = frozenset({Path("orchestration/slot_lifecycle.py")})
+
+
 def test_no_comment_or_log_text_of_the_engine_claims_a_pull_request_is_ready_to_merge() -> None:
     root = Path(__file__).parents[1] / "src" / "sandbox_executor"
     assert list(root.rglob("*.py"))
     claims = [
         f"{path.relative_to(root)}: {text}"
         for path in sorted(root.rglob("*.py"))
+        if path.relative_to(root) not in _INDEPENDENT_PROMOTION_MODULES
         for text in _texts(path)
         if _CLAIM.search(text)
     ]

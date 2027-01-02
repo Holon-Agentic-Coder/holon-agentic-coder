@@ -7,14 +7,21 @@ from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.launch_ledger import CardMoveRecord, LaunchLedger
 
 COLUMN_IN_PROGRESS = "In progress"
+COLUMN_IN_REVIEW = "In review"
 COLUMN_READY = "Ready"
 COLUMN_DONE = "Done"
 EVENT_LAUNCH = "launch"
 EVENT_PARK = "park"
+EVENT_VERIFY = "verify"
 EVENT_POST_MERGE = "post_merge"
 CAUSE_MOVE_FAILED = "card_move_failed"
 
-COLUMN_BY_EVENT = {EVENT_LAUNCH: COLUMN_IN_PROGRESS, EVENT_PARK: COLUMN_READY, EVENT_POST_MERGE: COLUMN_DONE}
+COLUMN_BY_EVENT = {
+    EVENT_LAUNCH: COLUMN_IN_PROGRESS,
+    EVENT_PARK: COLUMN_READY,
+    EVENT_VERIFY: COLUMN_IN_REVIEW,
+    EVENT_POST_MERGE: COLUMN_DONE,
+}
 
 
 class CardMoveError(RuntimeError):

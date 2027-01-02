@@ -787,7 +787,11 @@ def _install_cli_fakes(monkeypatch: pytest.MonkeyPatch, repos: InPlaceRepos, tmp
         tool.chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
     monkeypatch.setenv("HOLON_IN_SANDBOX", "1")
+    monkeypatch.setattr("sandbox_executor.git_flow.SANDBOX_CONTAINER_UID", os.getuid())
+    monkeypatch.setattr("sandbox_executor.git_flow.SANDBOX_CONTAINER_GID", os.getgid())
     monkeypatch.setattr("sandbox_executor.flow.review.local_tests.run_git", run_git)
+    # why: Linux CI runners do not run as uid 1000, so the bind-mount ownership check would refuse tmp_path
+    monkeypatch.setattr("sandbox_executor.git_flow.SANDBOX_CONTAINER_UID", os.getuid())
     # why: matches tests/cli/conftest.py so the test verifies Stages 2-5 without GitHub terminal-gate API stubs
     monkeypatch.setattr("sandbox_executor.cli.commands.flow.apply_terminal_gate", lambda _c, code, _r: code)
     return records

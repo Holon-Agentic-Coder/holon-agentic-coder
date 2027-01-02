@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from collections import namedtuple
 from contextlib import chdir
@@ -70,6 +71,53 @@ view = dict(number=number, state="OPEN", mergeable="MERGEABLE", mergeStateStatus
 view["isDraft"] = f"gh pr ready {{number}}" not in calls.read_text()
 check = dict(bucket="pass", name="test", state="SUCCESS", link="https://github.com/o/r/actions/runs/1/job/1")
 print(json.dumps([check] if args[1] == "checks" else view) if "--json" in args else "https://github.com/o/r/pull/7")
+"""
+REAL_GH_SOURCE = """#!{python}
+import json, subprocess, sys
+from pathlib import Path
+records, args = Path({records!r}), sys.argv[1:]
+calls = records / "calls"
+seen = calls.read_text(encoding="utf-8") if calls.exists() else ""
+with calls.open("a", encoding="utf-8") as log:
+    log.write("gh " + " ".join(args[:4]) + "\\n")
+pending_file = records / "pending_ledger_row.json"
+if pending_file.exists() and "gh pr review" in seen and args[:2] == ["pr", "view"]:
+    ledger = Path.cwd() / "holon-knowledge/ledger/executions.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.write(pending_file.read_text(encoding="utf-8"))
+    pending_file.unlink()
+head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+if args[:1] == ["api"]:
+    print("[]")
+    raise SystemExit(0)
+if args[:2] == ["repo", "view"]:
+    print(json.dumps({{"nameWithOwner": "o/r"}}))
+    raise SystemExit(0)
+if args[:2] == ["pr", "list"]:
+    print(json.dumps([{{"number": 7, "headRefOid": head, "state": "OPEN", "url": "https://github.com/o/r/pull/7"}}]))
+    raise SystemExit(0)
+number = int(args[2]) if len(args) > 2 and args[2].isdigit() else 7
+view = dict(
+    number=number,
+    state="OPEN",
+    mergeable="MERGEABLE",
+    mergeStateStatus="CLEAN",
+    comments=[],
+    headRefOid=head,
+    url=f"https://github.com/o/r/pull/{{number}}",
+)
+view["isDraft"] = f"gh pr ready {{number}}" not in calls.read_text(encoding="utf-8")
+check = dict(bucket="pass", name="test", state="SUCCESS", link="https://github.com/o/r/actions/runs/1/job/1")
+print(json.dumps([check] if len(args) > 1 and args[1] == "checks" else view) if "--json" in args else view["url"])
+"""
+NPX_SOURCE = """#!{python}
+import os, sys
+args = sys.argv[1:]
+for idx, arg in enumerate(args):
+    if arg.startswith("prettier"):
+        os.execv({prettier!r}, [{prettier!r}, *args[idx + 1 :]])
+raise SystemExit(1)
 """
 MERGE, RUN = "merged a sub-intent\n", "agent tmp/review/"
 REFS = ("for-each-ref", "--format=%(refname)")
@@ -359,6 +407,88 @@ def test_every_refusal_precedes_the_first_write(
     assert named in capsys.readouterr().err
     changed = in_place.every_file(split.host, split.origin, split.checkpoint).items() ^ files_before.items()
     assert {Path(path).name for path, _ in changed} <= (set() if dry_run else {"FETCH_HEAD"})
+
+
+@pytest.fixture
+def real_stage_tools(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stubbed_credentials: None) -> Path:
+    records = tmp_path / "real-records"
+    prettier = shutil.which("prettier") or "/usr/local/bin/prettier"
+    tools = (
+        ("real-records/calls", ""),
+        ("real-bin/claude", AGENT_SOURCE),
+        ("real-bin/gh", REAL_GH_SOURCE),
+        ("real-bin/npx", NPX_SOURCE),
+    )
+    for name, source in tools:
+        tool = tmp_path / name
+        tool.parent.mkdir(exist_ok=True)
+        tool.write_text(
+            source.format(python=sys.executable, records=str(records), recorder=RECORDER_SOURCE, prettier=prettier)
+        )
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "real-bin"), prepend=os.pathsep)
+    monkeypatch.setenv("HOLON_IN_SANDBOX", "1")
+    monkeypatch.setattr("sandbox_executor.flow.review.local_tests.run_git", run_git)
+    return records
+
+
+def _prepare_sub_intent_exec_branch(split: InPlaceRepos) -> tuple[str, str]:
+    sub_exec = f"{HALTED_CHILD[:-2]}/E-1797599000-CLA-X/_"
+    checked_git(split.host, "checkout", "-qb", sub_exec, HALTED_CHILD)
+    ledger = split.host / in_place._LEDGER_DIR / "executions.jsonl"
+    sub_row = json.dumps({"entry_type": "action", "execution_id": "E-1797599000-CLA-X", "action": "ACT-SUB"})
+    ledger.write_text(ledger.read_text(encoding="utf-8") + f"{sub_row}\n", encoding="utf-8")
+    in_place._commit_all(split.host, "sub-intent execution ledger row")
+    checked_git(split.host, "push", "-q", "origin", sub_exec)
+    return sub_exec, checked_git(split.host, "rev-parse", sub_exec)
+
+
+def test_amended_split_resume_on_sub_intent_branch_runs_real_review_and_calibrate(
+    split: InPlaceRepos, real_stage_tools: Path, caplog: Any
+) -> None:
+    checkpoint = _shape(split, SHAPES["completed-parent-all-merged"])
+    sub_exec, sub_exec_before = _prepare_sub_intent_exec_branch(split)
+    pending_row = json.dumps(
+        {"entry_type": "action", "execution_id": in_place._EXECUTION_ID, "action": "ACT-UNCOMMITTED"}
+    )
+    (real_stage_tools / "pending_ledger_row.json").write_text(f"{pending_row}\n", encoding="utf-8")
+    user_file = split.host / "user-scratch.txt"
+    user_file.write_text("keep my user file\n", encoding="utf-8")
+
+    assert checked_git(split.host, "symbolic-ref", "--short", "HEAD") == sub_exec
+    assert _flow(split, "--checkpoint", str(checkpoint)) == 0, caplog.text
+
+    saved = load_checkpoint(str(checkpoint)).context
+    assert saved.stage_results["review"].status == StageStatus.APPROVED
+    assert saved.stage_results["calibrate"].status == StageStatus.SUCCESS
+    assert checked_git(split.host, "symbolic-ref", "--short", "HEAD") == in_place._EXECUTION_BRANCH
+    assert checked_git(split.host, "rev-parse", sub_exec) == sub_exec_before
+    ledger_rel = f"{in_place._LEDGER_DIR}/executions.jsonl"
+    assert pending_row in checked_git(split.host, "show", f"{in_place._EXECUTION_BRANCH}:{ledger_rel}")
+    assert pending_row in checked_git(split.origin, "show", f"refs/heads/{in_place._EXECUTION_BRANCH}:{ledger_rel}")
+    assert pending_row not in checked_git(split.host, "show", f"{sub_exec}:{ledger_rel}")
+    assert user_file.read_text(encoding="utf-8") == "keep my user file\n"
+
+
+def test_amended_split_resume_on_outside_branch_restores_outside_branch_after_real_calibrate(
+    split: InPlaceRepos, real_stage_tools: Path, caplog: Any
+) -> None:
+    checkpoint = _shape(split, SHAPES["completed-parent-all-merged"])
+    checked_git(split.host, "checkout", "-qb", "operator-work", "main")
+    pending_row = json.dumps({"entry_type": "action", "execution_id": in_place._EXECUTION_ID, "action": "ACT-OUTSIDE"})
+    (real_stage_tools / "pending_ledger_row.json").write_text(f"{pending_row}\n", encoding="utf-8")
+    user_file = split.host / "user-scratch.txt"
+    user_file.write_text("keep outside user file\n", encoding="utf-8")
+
+    assert _flow(split, "--checkpoint", str(checkpoint)) == 0, caplog.text
+
+    saved = load_checkpoint(str(checkpoint)).context
+    assert saved.stage_results["review"].status == StageStatus.APPROVED
+    assert saved.stage_results["calibrate"].status == StageStatus.SUCCESS
+    assert checked_git(split.host, "symbolic-ref", "--short", "HEAD") == "operator-work"
+    ledger_rel = f"{in_place._LEDGER_DIR}/executions.jsonl"
+    assert pending_row in checked_git(split.origin, "show", f"refs/heads/{in_place._EXECUTION_BRANCH}:{ledger_rel}")
+    assert user_file.read_text(encoding="utf-8") == "keep outside user file\n"
 
 
 def test_split_child_amendment_row_derives_lineage_when_older_checkpoint_lacks_it(

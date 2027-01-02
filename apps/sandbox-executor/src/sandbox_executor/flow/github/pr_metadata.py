@@ -49,8 +49,11 @@ def _conventional_prefix(intent_data: dict[str, Any]) -> str:
     return CONVENTIONAL_PREFIXES.get(raw_cat, "feat")
 
 
-def _is_slot_slug(slug: Any) -> bool:
-    return bool(_SLOT_SLUG.fullmatch(str(slug or "").strip()))
+def _semantic_slug(intent_data: dict[str, Any]) -> str:
+    slug = str(intent_data.get("slug") or "").strip()
+    if not slug or _SLOT_SLUG.fullmatch(slug):
+        return ""
+    return slug
 
 
 def _first_non_blank_line(value: Any) -> str:
@@ -68,9 +71,7 @@ def _scope(intent_data: dict[str, Any]) -> str:
     elif isinstance(labels, str) and labels.strip():
         scope = labels.split(",")[0].strip().lower()
     if not scope:
-        slug = intent_data.get("slug")
-        if not _is_slot_slug(slug):
-            scope = str(slug or "").strip().split("-")[0].strip().lower()
+        scope = _semantic_slug(intent_data).split("-")[0].strip().lower()
     return _SCOPE_UNSAFE.sub("", scope or "core") or "core"
 
 
@@ -85,14 +86,14 @@ def _raw_title(intent_data: dict[str, Any]) -> str:
 
 
 def _slug_subject(intent_data: dict[str, Any], scope: str) -> str:
-    words = [word for word in str(intent_data.get("slug") or "").strip().split("-") if word]
+    words = [word for word in _semantic_slug(intent_data).split("-") if word]
     if words and words[0].lower() == scope:
         words = words[1:]
     return _EXISTING_PREFIX.sub("", " ".join(words)).strip()
 
 
 def _title_subject(intent_data: dict[str, Any], scope: str) -> str:
-    if _first_non_blank_line(intent_data.get("title")) or _is_slot_slug(intent_data.get("slug")):
+    if _first_non_blank_line(intent_data.get("title")):
         return _raw_title(intent_data)
     return _slug_subject(intent_data, scope) or _raw_title(intent_data)
 

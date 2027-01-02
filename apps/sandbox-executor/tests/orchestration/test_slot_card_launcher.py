@@ -136,6 +136,51 @@ def test_the_launch_copy_replaces_the_slug_and_names_the_target_branch_inside_th
     assert launch_copy == {**intent, "slug": "slot-1-c42", "target_branch": "main"}
 
 
+def test_the_launch_copy_preserves_an_explicit_title_unchanged(tmp_path: Path) -> None:
+    _write_intent(tmp_path, title="  Keep Explicit Title  ", description="Fallback description")
+    spawn = _Spawn()
+    _launcher(tmp_path, spawn).launch_card(_SLOT, _ENTRY, {})
+    launch_copy = json.loads(Path(spawn.calls[0][0][2]).read_text(encoding="utf-8"))
+    assert launch_copy["title"] == "  Keep Explicit Title  "
+
+
+@pytest.mark.parametrize(
+    ("named", "expected_title"),
+    [
+        ({"description": "First line\nSecond line"}, "First line"),
+        ({"title": "", "description": "\n  Padded summary  \nMore details"}, "Padded summary"),
+        ({"title": "   \t\n ", "description": "  From description  "}, "From description"),
+    ],
+)
+def test_the_launch_copy_falls_back_to_the_first_non_empty_description_line(
+    tmp_path: Path, named: dict[str, str], expected_title: str
+) -> None:
+    _write_intent(tmp_path, **named)
+    spawn = _Spawn()
+    _launcher(tmp_path, spawn).launch_card(_SLOT, _ENTRY, {})
+    launch_copy = json.loads(Path(spawn.calls[0][0][2]).read_text(encoding="utf-8"))
+    assert launch_copy["title"] == expected_title
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        {},
+        {"title": "", "description": ""},
+        {"title": "   \n\t ", "description": "  \n  "},
+        {"description": "   "},
+    ],
+)
+def test_the_launch_copy_omits_title_when_title_and_description_are_blank(
+    tmp_path: Path, named: dict[str, str]
+) -> None:
+    _write_intent(tmp_path, **named)
+    spawn = _Spawn()
+    _launcher(tmp_path, spawn).launch_card(_SLOT, _ENTRY, {})
+    launch_copy = json.loads(Path(spawn.calls[0][0][2]).read_text(encoding="utf-8"))
+    assert "title" not in launch_copy
+
+
 @pytest.mark.parametrize("named", [{}, {"target_branch": "release"}], ids=["no_target_branch", "target_branch"])
 def test_the_engine_accepts_a_launch_copy_on_a_resume_from_its_own_checkpoint(
     tmp_path: Path, named: dict[str, str]

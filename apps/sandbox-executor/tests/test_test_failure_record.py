@@ -1,10 +1,13 @@
 import dataclasses
 import json
+import os
 import string
 import subprocess
+import sys
 from collections.abc import Callable
+from pathlib import Path
 
-from sandbox_executor.entrypoint.failure_records import extract_failing_ids
+from sandbox_executor.entrypoint.failure_records import RecordRequest, extract_failing_ids
 from sandbox_executor.entrypoint.test_failure_classify import run_failing_ids
 from sandbox_executor.entrypoint.test_failure_record import (
     EXCERPT_CHARS_PER_TEST,
@@ -18,6 +21,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
     record_test_failure,
     recorded_failures,
 )
+from sandbox_executor.entrypoint.test_measurement import run_in_process_group
 from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
 
 from tests import seeded_secrets
@@ -213,3 +217,26 @@ def test_append_failure_returns_none() -> None:
         raise OSError("disk full")
 
     assert record_test_failure("unused", _evidence(), branch=BRANCH, execution_id="E-2", append=broken_append) is None
+
+
+def test_run_failing_ids_handles_child_pyproject_root_mismatch(tmp_path: Path) -> None:
+    sub = tmp_path / "sub"
+    tests_dir = sub / "tests"
+    tests_dir.mkdir(parents=True)
+    (sub / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n', encoding="utf-8")
+    (tests_dir / "test_sample.py").write_text(
+        "def test_pass():\n    assert True\n\ndef test_fail():\n    assert False\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "UV_PROJECT_ENVIRONMENT": sys.prefix, "UV_NO_SYNC": "1"}
+
+    rerun = run_failing_ids(
+        ("sub/tests/test_sample.py",),
+        env,
+        str(tmp_path),
+        run_in_process_group,
+        records=RecordRequest(),
+    )
+
+    assert rerun.exit_code == 1, rerun.output
+    assert rerun.failing_ids == ("sub/tests/test_sample.py::test_fail",)

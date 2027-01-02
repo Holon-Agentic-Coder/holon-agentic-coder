@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
+from sandbox_executor.orchestration.card_moves import COLUMN_IN_REVIEW
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
 from sandbox_executor.orchestration.slot_model_jobs import (
     JOB_DIAGNOSE_HALT,
@@ -35,6 +37,41 @@ _RUN_HALTS = frozenset({OUTCOME_WAITING, OUTCOME_IDLE, OUTCOME_STOPPED, OUTCOME_
 
 REASON_LAUNCH_REFUSED = "launch refused"
 REASON_POST_MERGE_FAILED = "post-merge failed"
+READY_TO_MERGE_HEADING = "Ready to merge"
+_READY_TO_MERGE_LINE_RE = re.compile(
+    rf"^[ \t]*(?:#{{1,6}}[ \t]+)?(?P<em_start>\*\*|__|\*|_)?{re.escape(READY_TO_MERGE_HEADING)}"
+    r":?(?(em_start)(?P=em_start):?)[ \t]*$"
+)
+REASON_PR_IS_DRAFT = "pull request is still a draft"
+REASON_MISSING_READY_COMMENT = f"pull request lacks a {READY_TO_MERGE_HEADING} comment naming the current head SHA"
+REASON_CARD_NOT_IN_REVIEW = f"Project #2 card is not in {COLUMN_IN_REVIEW}"
+REASON_PROMOTION_STATE_MISSING = "pull request promotion state is unavailable"
+
+
+@dataclass(frozen=True)
+class PromotionState:
+    is_draft: bool
+    head_sha: str
+    comments: tuple[str, ...] = ()
+    card_column: str = ""
+
+
+def has_ready_to_merge_comment(comments: Sequence[str], head_sha: str) -> bool:
+    if not head_sha:
+        return False
+    return any(
+        head_sha in body and any(_READY_TO_MERGE_LINE_RE.match(line) for line in body.splitlines()) for body in comments
+    )
+
+
+def post_merge_gate_refusal(state: PromotionState) -> str | None:
+    if state.is_draft:
+        return REASON_PR_IS_DRAFT
+    if not has_ready_to_merge_comment(state.comments, state.head_sha):
+        return REASON_MISSING_READY_COMMENT
+    if state.card_column != COLUMN_IN_REVIEW:
+        return f"{REASON_CARD_NOT_IN_REVIEW} (current: {state.card_column or 'unknown'})"
+    return None
 
 
 @dataclass(frozen=True)
@@ -65,6 +102,8 @@ class LifecycleActions(Protocol):
     def launch(self, row: SlotRow, entry: WorkEntry) -> bool: ...
 
     def flow_finished(self, entry: WorkEntry) -> bool: ...
+
+    def promotion_state(self, entry: WorkEntry) -> PromotionState | None: ...
 
     def post_merge(self, row: SlotRow, entry: WorkEntry) -> bool: ...
 
@@ -152,9 +191,21 @@ class SlotLifecycle:
         _, record = self._draft(row, LifecycleState(entry=entry, completed=(STAGE_PICK,)))
         return record
 
-    def verify_acceptance(self, row: SlotRow, card_id: str) -> StageRecord:
-        result = self.jobs.dispatch(row, JOB_VERIFY_ACCEPTANCE, card_id, {"card_id": card_id})
+    def verify_acceptance(self, row: SlotRow, card_id: str, *, pr_number: int | str | None = None) -> StageRecord:
+        payload: dict[str, object] = {"card_id": card_id}
+        if pr_number is not None:
+            payload["pr_number"] = pr_number
+        result = self.jobs.dispatch(row, JOB_VERIFY_ACCEPTANCE, card_id, payload)
         return _job_record(row, card_id, STAGE_VERIFY, result)
+
+    def _promotion_refusal(self, entry: WorkEntry) -> str | None:
+        reader = getattr(self.actions, "promotion_state", None)
+        if reader is None:
+            return REASON_PROMOTION_STATE_MISSING
+        promotion = reader(entry)
+        if promotion is None:
+            return REASON_PROMOTION_STATE_MISSING
+        return post_merge_gate_refusal(promotion)
 
     def _pick(self, row: SlotRow, state: LifecycleState) -> StageOutcome:
         entry = self.actions.pick(row)
@@ -194,9 +245,16 @@ class SlotLifecycle:
         record = self.verify_acceptance(row, entry.entry_id)
         if record.outcome == OUTCOME_STOPPED:
             return replace(state, stopped_reason=record.detail), record
+        refusal = self._promotion_refusal(entry)
+        if refusal is not None:
+            return _stop(row, state, STAGE_VERIFY, refusal)
         return replace(state, completed=(*state.completed, STAGE_VERIFY)), record
 
     def _post_merge(self, row: SlotRow, state: LifecycleState) -> StageOutcome:
-        if not self.actions.post_merge(row, _entry(state)):
+        entry = _entry(state)
+        refusal = self._promotion_refusal(entry)
+        if refusal is not None:
+            return _stop(row, state, STAGE_POST_MERGE, refusal)
+        if not self.actions.post_merge(row, entry):
             return _stop(row, state, STAGE_POST_MERGE, REASON_POST_MERGE_FAILED)
         return _advance(row, state, STAGE_POST_MERGE, OUTCOME_COMPLETE)

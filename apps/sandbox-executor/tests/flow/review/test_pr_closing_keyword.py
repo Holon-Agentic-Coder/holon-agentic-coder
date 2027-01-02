@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import ast
+import io
 import json
 import subprocess
+import tokenize
 from pathlib import Path
 from typing import Any
 
@@ -524,3 +527,20 @@ def test_cross_repo_view_does_not_cache_same_repo_and_failed_view_clears_stale_c
     assert isinstance(after_failure, str)
     assert "could not be read" in after_failure
     assert len(fail_responder.calls) == 2
+
+
+def test_partial_intent_files_have_no_docstrings_or_explanatory_comments() -> None:
+    paths = (
+        Path(pr_closing_keyword.__file__),
+        Path(__file__).resolve(),
+        Path(__file__).resolve().parents[2] / "cli" / "test_flow_partial_intent_closing.py",
+    )
+    for source_path in paths:
+        source = source_path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(source_path))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                assert ast.get_docstring(node) is None, f"docstring found in {source_path}"
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type == tokenize.COMMENT:
+                assert tok.string.lstrip().startswith("# why:"), f"non-why comment in {source_path}:{tok.start[0]}"

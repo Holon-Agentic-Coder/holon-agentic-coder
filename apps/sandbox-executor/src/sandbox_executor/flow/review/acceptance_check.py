@@ -33,7 +33,7 @@ from sandbox_executor.flow.criterion_evidence import (
 )
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.github.forge import GitForge
-from sandbox_executor.flow.review import asked_criteria_note, loop_state
+from sandbox_executor.flow.review import asked_criteria_note, loop_state, pull_request_base_change
 from sandbox_executor.flow.review.acceptance_gate_rules import PullRequestEvidence, evaluate_boxes
 from sandbox_executor.flow.review.acceptance_verdict import judged_result
 from sandbox_executor.flow.review.approval_fingerprint import (
@@ -74,6 +74,7 @@ class AcceptanceOutcome:
     record: dict[str, Any] | None = None
     unmet: tuple[tuple[str, str], ...] = ()
     failure: str | None = None
+    halt_kind: str | None = None
 
     def __post_init__(self) -> None:
         if self.status not in ACCEPTANCE_STATUSES:
@@ -98,13 +99,14 @@ def with_pull_request_base(
         return target
     base = read_pull_request_base(github, pr_number)
     if base is None:
-        return AcceptanceOutcome(FAILED, failure=f"the base branch of pull request #{pr_number} could not be read")
+        failure = f"the base branch of pull request #{pr_number} could not be read"
+        return AcceptanceOutcome(FAILED, failure=failure, halt_kind="resourcing")
     try:
         ref, problem = (base, "") if base in ("", target_branch) else _fetched_branch_ref(repo_dir, base, "base branch")
     except OSError as exc:
-        ref, problem = None, redact_agent_secrets(str(exc))
+        ref, problem = None, f"base branch '{base}' could not be fetched: {redact_agent_secrets(str(exc))}"
     if ref is None:
-        return AcceptanceOutcome(FAILED, failure=problem)
+        return AcceptanceOutcome(FAILED, failure=problem, halt_kind="resourcing")
     return replace(target, base_branch=base or None)
 
 
@@ -291,7 +293,9 @@ def acceptance_consensus_fields(state: loop_state._ReviewLoopState) -> dict[str,
     if failure:
         fields[ACCEPTANCE_FAILURE_KEY] = failure
     if not state.consensus_reached and (getattr(state, "acceptance_unmet", ()) or failure):
-        fields["halt_kind"] = "resourcing" if read_quota_stop(failure) is not None else "code_defect"
+        fields["halt_kind"] = pull_request_base_change._halt_kind_of(
+            failure, pull_request_base_change._recorded_halt_kind(state)
+        )
     return fields
 
 
@@ -307,10 +311,11 @@ def _withdraw_consensus_for_unmet(
 
 
 def _halt_on_failed_check(
-    rt: _LoopRuntime, state: loop_state._ReviewLoopState, failure: str
+    rt: _LoopRuntime, state: loop_state._ReviewLoopState, failure: str, halt_kind: str | None = None
 ) -> loop_state._IterationExit:
     state.consensus_reached, state.ensemble_verdict = False, ConsensusVerdict.FAILED
     state.acceptance_failure = failure
+    pull_request_base_change._record_halt_kind(state, halt_kind)
     state.infra_error = f"acceptance check failed: {failure}"
     if read_quota_stop(failure) is not None:
         number, agent, model = len(state.reviewers) + 1, container_agent(rt.context), rt.context.model
@@ -332,7 +337,7 @@ def evaluate_exit_with_acceptance(
         return exit_decision
     outcome = check_approved_head(rt, state)
     if outcome.status == FAILED:
-        return _halt_on_failed_check(rt, state, outcome.failure or "no cause was reported")
+        return _halt_on_failed_check(rt, state, outcome.failure or "no cause was reported", outcome.halt_kind)
     if outcome.status == UNMET:
         withdrawn = _withdraw_consensus_for_unmet(rt, state, outcome)
         return loop_state._budget_breach_exit(state, iteration_timer) if iteration_breached else withdrawn

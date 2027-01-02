@@ -20,6 +20,7 @@ from sandbox_executor.flow.stage5_base import (
     _without_recorded_resolver_edits,
 )
 from sandbox_executor.flow.stage5_ledger import recorded_verdicts
+from sandbox_executor.flow.stage5_renames import without_target_renames
 from sandbox_executor.flow.stages.calibrate_fastpath import _stage5_fastpath_eligibility
 from sandbox_executor.flow.stages.touch_set_guard import (
     TOUCH_SET_VIOLATION,
@@ -163,10 +164,10 @@ def _changed_files(context: FlowContext, comparison: _Comparison, head_ref: str)
     return _differing_from_target(context, changed, base_ref, comparison.merge_bases, head_ref)
 
 
-def _stage5_diff_files(context: FlowContext) -> tuple[list[str], str | None, str | None]:
+def _stage5_diff_state(context: FlowContext) -> tuple[list[str], str | None, str | None, str | None]:
     repo_dir = context.target_worktree
     if not repo_dir or not os.path.exists(os.path.join(repo_dir, ".git")):
-        return [], None, None
+        return [], None, None, None
     exec_ref = _resolve_head_ref(repo_dir, context.execution_branch)
     plan_branch = (
         str(context.plan_branch)
@@ -174,15 +175,21 @@ def _stage5_diff_files(context: FlowContext) -> tuple[list[str], str | None, str
         else _execution_parent_plan_branch(str(context.execution_branch or ""))
     )
     if not exec_ref:
-        return [], None, "could not resolve exec_ref to inspect the PR diff"
+        return [], None, None, "could not resolve exec_ref to inspect the PR diff"
     try:
         comparison = _comparison_of(context, plan_branch, exec_ref)
         if not comparison.plan_base and not comparison.merge_bases:
-            return [], exec_ref, "could not resolve base_ref to inspect the PR diff"
+            return [], exec_ref, None, "could not resolve base_ref to inspect the PR diff"
         changed = _changed_files(context, comparison, exec_ref)
-        return _without_recorded_resolver_edits(context, comparison, changed, exec_ref), exec_ref, None
+        filtered = _without_recorded_resolver_edits(context, comparison, changed, exec_ref)
+        return filtered, exec_ref, comparison.own_commits_after, None
     except (HostRemoteError, _HostRecordError) as exc:
-        return [], exec_ref, str(exc)
+        return [], exec_ref, None, str(exc)
+
+
+def _stage5_diff_files(context: FlowContext) -> tuple[list[str], str | None, str | None]:
+    files, head, _target_tip, error = _stage5_diff_state(context)
+    return files, head, error
 
 
 def _check_stage5_readiness(
@@ -193,15 +200,19 @@ def _check_stage5_readiness(
 ) -> _Stage5Readiness:
     diff_error: str | None = None
     if pr_diff_files is None:
-        diff_files, resolved_head, diff_error = _stage5_diff_files(context)
+        diff_files, resolved_head, target_tip, diff_error = _stage5_diff_state(context)
     else:
-        diff_files, resolved_head = list(pr_diff_files), None
+        diff_files, resolved_head, target_tip = list(pr_diff_files), None, None
     effective_head = head_ref or resolved_head
     if diff_error:
         if _resolve_effective_touch_set(context, head_ref=effective_head) is not None:
             return _Stage5Readiness(ready=False, reason=TOUCH_SET_VIOLATION, detail=diff_error)
         return _Stage5Readiness(ready=True)
     out_of_scope = touch_set_violation(context, diff_files, head_ref=effective_head)
+    if out_of_scope and target_tip and effective_head:
+        declared = _resolve_effective_touch_set(context, head_ref=effective_head)
+        if declared is not None:
+            out_of_scope = without_target_renames(context, out_of_scope, effective_head, target_tip, declared)
     if out_of_scope:
         return _Stage5Readiness(ready=False, out_of_scope_files=tuple(out_of_scope), reason=TOUCH_SET_VIOLATION)
     return _Stage5Readiness(ready=True)

@@ -114,9 +114,26 @@ def _matches(worktree: str, candidate: _CandidateChanges, staged: tuple[str, ...
     return _tree_entries(worktree, candidate.commit, staged) == _index_entries(worktree, staged)
 
 
+def _parent_prefixes(path: str) -> tuple[str, ...]:
+    parts = path.split("/")
+    return tuple("/".join(parts[:index]) for index in range(1, len(parts)))
+
+
+def _blocking_path(worktree: str, path: str, index: dict[str, tuple[str, str]]) -> str | None:
+    for parent in _parent_prefixes(path):
+        full = os.path.join(worktree, parent)
+        if not os.path.lexists(full):
+            return None
+        if os.path.islink(full) or not os.path.isdir(full):
+            return None if parent in index else parent
+    return path if path not in index and os.path.lexists(os.path.join(worktree, path)) else None
+
+
 def _paths_in_the_way(worktree: str, staged: tuple[str, ...]) -> tuple[str, ...]:
-    index = _index_entries(worktree, staged)
-    return tuple(p for p in staged if p not in index and os.path.lexists(os.path.join(worktree, p)))
+    candidates = tuple(dict.fromkeys(p for path in staged for p in (*_parent_prefixes(path), path)))
+    index = _index_entries(worktree, candidates)
+    blocked = (_blocking_path(worktree, path, index) for path in staged)
+    return tuple(dict.fromkeys(path for path in blocked if path is not None))
 
 
 def _inspect_stale_worktree(worktree: str, max_depth: int = _MAX_DEPTH) -> _StaleWorktreeVerdict | None:

@@ -33,6 +33,8 @@ from sandbox_executor.orchestration.slot_lifecycle import (
     PromotionState,
     SlotLifecycle,
     StageRecord,
+    has_ready_to_merge_comment,
+    post_merge_gate_refusal,
 )
 from sandbox_executor.orchestration.slot_model_jobs import (
     JOB_DIAGNOSE_HALT,
@@ -419,3 +421,30 @@ def test_actions_without_promotion_state_method_fail_closed(stage: str) -> None:
     new_state, record = lifecycle.step(SLOT_A, state)
     assert (record.stage, record.outcome, record.detail) == (stage, OUTCOME_STOPPED, REASON_PROMOTION_STATE_MISSING)
     assert new_state.stopped_reason == REASON_PROMOTION_STATE_MISSING
+
+
+@pytest.mark.parametrize(
+    ("comment", "expected"),
+    [
+        (f"**{READY_TO_MERGE_HEADING}**\n\nVerified at head `{_HEAD_SHA}`.", True),
+        (f"## {READY_TO_MERGE_HEADING}\n\nVerified at `{_HEAD_SHA}`.", True),
+        (f"{READY_TO_MERGE_HEADING}\n\n{_HEAD_SHA}", True),
+        (f"### **{READY_TO_MERGE_HEADING}:**\n\nhead `{_HEAD_SHA}`", True),
+        (f"not {READY_TO_MERGE_HEADING} at {_HEAD_SHA}", False),
+        (f"This PR is not {READY_TO_MERGE_HEADING} at {_HEAD_SHA}", False),
+        (f"This PR is {READY_TO_MERGE_HEADING} at {_HEAD_SHA}", False),
+        (f"{READY_TO_MERGE_HEADING}? No, {_HEAD_SHA}", False),
+        (f"**{READY_TO_MERGE_HEADING}**\n\nNo sha here", False),
+        (f"**{READY_TO_MERGE_HEADING}**\n\nhead `old9999`", False),
+    ],
+)
+def test_ready_to_merge_comment_requires_exact_standalone_heading_and_head_sha(comment: str, expected: bool) -> None:
+    assert has_ready_to_merge_comment((comment,), _HEAD_SHA) is expected
+    refusal = post_merge_gate_refusal(PromotionState(False, _HEAD_SHA, (comment,), COLUMN_IN_REVIEW))
+    assert (refusal is None) is expected
+    if not expected:
+        assert refusal == REASON_MISSING_READY_COMMENT
+
+
+def test_ready_to_merge_comment_rejects_empty_head_sha() -> None:
+    assert not has_ready_to_merge_comment((f"**{READY_TO_MERGE_HEADING}**\n\n{_HEAD_SHA}",), "")

@@ -32,6 +32,8 @@ TEST_RUN_ENTRY_SOURCES = frozenset(
         "parent_sync_targeted",
         "parent_sync_full",
         "self_check_base_test",
+        "criterion_proof_head",
+        "criterion_proof_base",
     }
 )
 

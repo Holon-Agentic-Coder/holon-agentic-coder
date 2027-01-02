@@ -300,6 +300,42 @@ def test_negated_and_comparison_parentheticals_after_new_artifact_are_excluded(
     assert _criterion_asks_to_change(criterion, excluded) is False
 
 
+@pytest.mark.parametrize(
+    ("criterion", "asked", "mentioned"),
+    [
+        ("A new file `a.py` reads `b.py`", "a.py", "b.py"),
+        ("A new script `a.py` starts `b.py`", "a.py", "b.py"),
+        ("A new module `a.py` adds a row to `b.py`", "a.py", "b.py"),
+        ("A new file `a.py` is created and `b.py` is read", "a.py", "b.py"),
+        ("A new file `a.py` that reads `b.py`", "a.py", "b.py"),
+        ("Update `a.py`, then `b.py` is read", "a.py", "b.py"),
+        ("Update `a.py`, but `b.py` stays unchanged", "a.py", "b.py"),
+        ("Update `a.py`, yet `b.py` remains untouched", "a.py", "b.py"),
+    ],
+)
+def test_new_artifact_and_imperative_do_not_bleed_into_other_subject_or_clause(
+    criterion: str, asked: str, mentioned: str
+) -> None:
+    assert _criterion_asks_to_change(criterion, asked) is True
+    assert _criterion_asks_to_change(criterion, mentioned) is False
+
+
+@pytest.mark.parametrize(
+    ("criterion", "first", "second"),
+    [
+        ("`a.py` is added; `b.py` is updated.", "a.py", "b.py"),
+        ("`a.py` is added and `b.py` is updated.", "a.py", "b.py"),
+        ("`a.py` is added, and `b.py` is updated.", "a.py", "b.py"),
+        ("Add `a.py` and update `b.py`.", "a.py", "b.py"),
+        ("**Update** `a.py`; _remove_ `b.py`.", "a.py", "b.py"),
+        ("A new file `a.py` and a new script `b.py` are created.", "a.py", "b.py"),
+    ],
+)
+def test_two_asked_names_across_clauses_and_punctuation_are_both_seen(criterion: str, first: str, second: str) -> None:
+    assert _criterion_asks_to_change(criterion, first) is True
+    assert _criterion_asks_to_change(criterion, second) is True
+
+
 def test_linear_time_on_long_non_matching_and_near_matching_lines() -> None:
     no_match = "word " * 20_000
     near_match = ("when scripts/measure.sh is not changed; " * 2_600) + "a" * 1_200

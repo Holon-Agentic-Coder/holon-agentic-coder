@@ -15,18 +15,13 @@ _ARTIFACT_NOUNS = frozenset({"file", "files", "module", "script", "test", "workf
 _CONDITION_WORDS = frozenset({"when", "whenever", "if", "unless", "once", "after", "before", "while", "until"})
 _NEGATION_WORDS = frozenset({"not", "no", "never", "without", "neither", "nor", "cannot"})
 _CONTRACTED_NEGATIONS = frozenset(
-    re.findall(
-        r"\S+",
-        "don't doesn't didn't won't can't isn't aren't wasn't weren't mustn't shouldn't hasn't",
-    )
+    re.findall(r"\S+", "don't doesn't didn't won't can't isn't aren't wasn't weren't mustn't shouldn't hasn't")
 )
 _SINGULAR_AUXILIARIES = frozenset({"is", "was", "has"})
 _CLAUSE_BREAK_CONJUNCTIONS = frozenset(
     {"but", "so", "then", "yet", "while", "whereas", "because", "although", "though"}
 )
-_IMPERATIVE_BOUNDARY_WORDS = frozenset(
-    {"so", "that", "which", "who", "whose", "where", "because", "although", "though", "whereas"}
-)
+_IMPERATIVE_BOUNDARY_WORDS = _CLAUSE_BREAK_CONJUNCTIONS | {"that", "which", "who", "whose", "where"}
 _COMPARISON_WORDS = frozenset({"like", "unlike", "versus", "vs", "instead", "rather"})
 _PREPOSITION_OBJECT_STARTERS = frozenset(
     {"the", "a", "an", "this", "these", "those", "my", "our", "its", "their", "every", "each", "all", "any"}
@@ -145,10 +140,8 @@ def _split_comma_and_clauses(text: str) -> list[str]:
 
 def _split_imperatives(text: str) -> list[str]:
     parts: list[str] = []
-    start = 0
-    scanned_end = 0
-    first_token = ""
-    last_token = ""
+    start = scanned_end = 0
+    first_token = last_token = ""
     has_negation = False
     for match in _IMPERATIVE_SPLIT_RE.finditer(text):
         for tok in _tokenize(text[scanned_end : match.start()]):
@@ -163,10 +156,8 @@ def _split_imperatives(text: str) -> list[str]:
         piece = text[start : match.start()].strip()
         if piece:
             parts.append(piece)
-        start = match.end()
-        scanned_end = start
-        first_token = ""
-        last_token = ""
+        start = scanned_end = match.end()
+        first_token = last_token = ""
         has_negation = False
     tail = text[start:].strip()
     if tail:
@@ -222,21 +213,25 @@ def _is_intervening_verb(tokens: list[str], index: int) -> bool:
     return tokens[index] in _INTERVENING_FINITE_VERBS and tokens[index - 1] not in _PREPOSITION_OBJECT_STARTERS
 
 
+def _is_clause_boundary(tokens: list[str], index: int) -> bool:
+    tok = tokens[index]
+    return (
+        tok in _IMPERATIVE_BOUNDARY_WORDS
+        or tok in _COMPARISON_WORDS
+        or _is_intervening_verb(tokens, index)
+        or _is_infinitive_purpose(tokens, index)
+    )
+
+
 def _matches_imperative(tokens: list[str]) -> bool:
     if len(tokens) > 1 and tokens[0] == "then":
         tokens = tokens[1:]
     if not tokens or tokens[0] not in _IMPERATIVE_VERBS:
         return False
     for idx in range(1, len(tokens)):
-        tok = tokens[idx]
-        if tok == _SENTINEL:
+        if tokens[idx] == _SENTINEL:
             return not _has_negation_before(tokens, idx)
-        if (
-            tok in _IMPERATIVE_BOUNDARY_WORDS
-            or tok in _COMPARISON_WORDS
-            or _is_intervening_verb(tokens, idx)
-            or _is_infinitive_purpose(tokens, idx)
-        ):
+        if _is_clause_boundary(tokens, idx):
             return False
     return False
 
@@ -299,24 +294,29 @@ def _matches_passive(clause: str) -> bool:
     return False
 
 
-def _is_negated_after_target(tokens: list[str], target_index: int) -> bool:
-    tail = tokens[target_index + 1 : target_index + 4]
-    return any(_is_negation(tok) for tok in tail)
+def _matches_new_target(tokens: list[str], start: int) -> bool:
+    for target_idx in range(start, min(len(tokens), start + _NEW_WINDOW)):
+        candidate = tokens[target_idx]
+        if _is_negation(candidate) or _is_clause_boundary(tokens, target_idx):
+            return False
+        if target_idx > start and _auxiliary_end(tokens, target_idx) is not None:
+            return False
+        if candidate == _SENTINEL and not any(_is_negation(t) for t in tokens[target_idx + 1 : target_idx + 4]):
+            return True
+    return False
 
 
 def _matches_new_artifact(tokens: list[str]) -> bool:
     for idx, tok in enumerate(tokens):
         if _is_negation(tok) or (tok == "of" and idx > 0 and tokens[idx - 1] == "instead"):
             return False
-        if tok != "new" or idx + 1 >= len(tokens) or tokens[idx + 1] not in _ARTIFACT_NOUNS:
-            continue
-        limit = min(len(tokens), idx + _NEW_WINDOW + 2)
-        for target_idx in range(idx + 2, limit):
-            candidate = tokens[target_idx]
-            if _is_negation(candidate) or candidate in _COMPARISON_WORDS:
-                break
-            if candidate == _SENTINEL and not _is_negated_after_target(tokens, target_idx):
-                return True
+        if (
+            tok == "new"
+            and idx + 1 < len(tokens)
+            and tokens[idx + 1] in _ARTIFACT_NOUNS
+            and _matches_new_target(tokens, idx + 2)
+        ):
+            return True
     return False
 
 
@@ -336,14 +336,12 @@ def _clause_asks_to_change(clause: str) -> bool:
 
 def _criterion_asks_to_change(criterion: str, name: str) -> bool:
     plain = name.replace("`", "").removeprefix("./")
-    if not plain:
-        return False
-    prepared = _replace_target(criterion, plain)
+    prepared = _replace_target(criterion, plain) if plain else ""
     if not prepared:
         return False
-    for sentence in _SENTENCE_SPLIT_RE.split(prepared):
-        if _SENTINEL not in sentence:
-            continue
-        if any(_clause_asks_to_change(clause) for clause in _split_clauses(sentence)):
-            return True
-    return False
+    return any(
+        _clause_asks_to_change(clause)
+        for sentence in _SENTENCE_SPLIT_RE.split(prepared)
+        if _SENTINEL in sentence
+        for clause in _split_clauses(sentence)
+    )

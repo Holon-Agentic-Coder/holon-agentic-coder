@@ -231,17 +231,85 @@ def test_empty_name_returns_false() -> None:
     assert _criterion_asks_to_change("Add scripts/measure.sh", "") is False
 
 
+@pytest.mark.parametrize(
+    ("criterion", "name"),
+    [
+        ("`scripts/release.sh` is updated.", "scripts/release.sh"),
+        ("`jobs/nightly.py` is added.", "jobs/nightly.py"),
+        ("`jobs/*.py` is added.", "jobs/*.py"),
+        ("`.holon/settings.json` is created.", ".holon/settings.json"),
+        ("`scripts/release.sh` must be changed.", "scripts/release.sh"),
+        ("`a.py` is **added**.", "a.py"),
+        ("`a.py` is _added_.", "a.py"),
+        ("`a.py` is updated!", "a.py"),
+        ("`a.py` is updated?", "a.py"),
+    ],
+)
+def test_passive_voice_matches_with_trailing_punctuation_and_emphasis(criterion: str, name: str) -> None:
+    assert _criterion_asks_to_change(criterion, name) is True
+
+
+def test_negation_does_not_swallow_following_comma_imperative_or_semicolon_then() -> None:
+    assert _criterion_asks_to_change("Do not change `a.py`, update `b.py`", "a.py") is False
+    assert _criterion_asks_to_change("Do not change `a.py`, update `b.py`", "b.py") is True
+    assert _criterion_asks_to_change("`a.py` is not modified, update `b.py`", "a.py") is False
+    assert _criterion_asks_to_change("`a.py` is not modified, update `b.py`", "b.py") is True
+    assert _criterion_asks_to_change("`a.py` is read first; then update `a.py`", "a.py") is True
+
+
+@pytest.mark.parametrize(
+    ("criterion", "asked", "mentioned"),
+    [
+        (
+            "Add `a.py`, and each turn adds a row to `.holon/observability/turns.jsonl`",
+            "a.py",
+            ".holon/observability/turns.jsonl",
+        ),
+        ("Update `a.py`, and the gate reads `turns.jsonl`", "a.py", "turns.jsonl"),
+        (
+            "Update `src/app.py`, and `.holon/observability/turns.jsonl` logs each turn.",
+            "src/app.py",
+            ".holon/observability/turns.jsonl",
+        ),
+        ("Add `a.py` and read `b.py`", "a.py", "b.py"),
+        ("Update `a.py` and start `b.py`", "a.py", "b.py"),
+    ],
+)
+def test_imperative_does_not_leak_across_and_into_non_imperative_clauses(
+    criterion: str, asked: str, mentioned: str
+) -> None:
+    assert _criterion_asks_to_change(criterion, asked) is True
+    assert _criterion_asks_to_change(criterion, mentioned) is False
+
+
+@pytest.mark.parametrize(
+    ("criterion", "asked", "excluded"),
+    [
+        ("A new file `a.py` is created (not `b.py`)", "a.py", "b.py"),
+        ("Add a new file `a.py` (like `b.py`)", "a.py", "b.py"),
+        ("A new file `a.py` (not `b.py`)", "a.py", "b.py"),
+    ],
+)
+def test_negated_and_comparison_parentheticals_after_new_artifact_are_excluded(
+    criterion: str, asked: str, excluded: str
+) -> None:
+    assert _criterion_asks_to_change(criterion, asked) is True
+    assert _criterion_asks_to_change(criterion, excluded) is False
+
+
 def test_linear_time_on_long_non_matching_and_near_matching_lines() -> None:
     no_match = "word " * 20_000
     near_match = ("when scripts/measure.sh is not changed; " * 2_600) + "a" * 1_200
     whitespace_run = f"Update {OTHER} " + (" " * 100_000) + f"and {TARGET}"
     unsplit_conjunctions = "The gate reads " + ("and update " * 9_100) + TARGET
     repeated_new_artifact = ("new file word " * 7_200) + ("word " * 10) + TARGET
+    unclosed_parens = ("(not " * 20_000) + TARGET
     assert len(no_match) >= 100_000
     assert len(near_match) >= 100_000
     assert len(whitespace_run) >= 100_000
     assert len(unsplit_conjunctions) >= 100_000
     assert len(repeated_new_artifact) >= 100_000
+    assert len(unclosed_parens) >= 100_000
 
     started = time.monotonic()
     assert _criterion_asks_to_change(no_match, TARGET) is False
@@ -249,5 +317,6 @@ def test_linear_time_on_long_non_matching_and_near_matching_lines() -> None:
     assert _criterion_asks_to_change(whitespace_run, TARGET) is True
     assert _criterion_asks_to_change(unsplit_conjunctions, TARGET) is False
     assert _criterion_asks_to_change(repeated_new_artifact, TARGET) is False
+    assert _criterion_asks_to_change(unclosed_parens, TARGET) is False
     elapsed = time.monotonic() - started
     assert elapsed < 2.0

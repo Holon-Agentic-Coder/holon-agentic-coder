@@ -7,19 +7,7 @@ _IMPERATIVE_VERBS = frozenset(
     {"add", "create", "change", "update", "modify", "extend", "edit", "rename", "replace", "remove", "delete"}
 )
 _PAST_VERBS = frozenset(
-    {
-        "added",
-        "created",
-        "changed",
-        "updated",
-        "modified",
-        "extended",
-        "edited",
-        "renamed",
-        "replaced",
-        "removed",
-        "deleted",
-    }
+    re.findall(r"\S+", "added created changed updated modified extended edited renamed replaced removed deleted")
 )
 _SINGLE_AUXILIARIES = frozenset({"is", "are", "was", "were"})
 _PAIRED_AUXILIARIES = frozenset({("must", "be"), ("should", "be"), ("has", "been")})
@@ -27,20 +15,10 @@ _ARTIFACT_NOUNS = frozenset({"file", "files", "module", "script", "test", "workf
 _CONDITION_WORDS = frozenset({"when", "whenever", "if", "unless", "once", "after", "before", "while", "until"})
 _NEGATION_WORDS = frozenset({"not", "no", "never", "without", "neither", "nor", "cannot"})
 _CONTRACTED_NEGATIONS = frozenset(
-    {
-        "don't",
-        "doesn't",
-        "didn't",
-        "won't",
-        "can't",
-        "isn't",
-        "aren't",
-        "wasn't",
-        "weren't",
-        "mustn't",
-        "shouldn't",
-        "hasn't",
-    }
+    re.findall(
+        r"\S+",
+        "don't doesn't didn't won't can't isn't aren't wasn't weren't mustn't shouldn't hasn't",
+    )
 )
 _SINGULAR_AUXILIARIES = frozenset({"is", "was", "has"})
 _CLAUSE_BREAK_CONJUNCTIONS = frozenset(
@@ -49,15 +27,18 @@ _CLAUSE_BREAK_CONJUNCTIONS = frozenset(
 _IMPERATIVE_BOUNDARY_WORDS = frozenset(
     {"so", "that", "which", "who", "whose", "where", "because", "although", "though", "whereas"}
 )
+_COMPARISON_WORDS = frozenset({"like", "unlike", "versus", "vs", "instead", "rather"})
 _PREPOSITION_OBJECT_STARTERS = frozenset(
     {"the", "a", "an", "this", "these", "those", "my", "our", "its", "their", "every", "each", "all", "any"}
 )
 _INTERVENING_FINITE_VERBS = frozenset(
     re.findall(
         r"\S+",
-        "reads read runs ran starts calls handles writes prints expects holds checks uses loads parses sends returns "
-        "passes fails stays remains keeps adds creates changes updates modifies extends edits renames replaces removes "
-        "deletes does do did have",
+        "reads read runs run ran starts start calls call handles handle writes write prints print expects expect "
+        "holds hold checks check uses use loads load parses parse sends send returns return passes pass fails fail "
+        "stays stay remains remain keeps keep logs log verify leave show open close stop skip ignore ensure confirm "
+        "assert validate inspect watch trigger emit record adds creates changes updates modifies extends edits "
+        "renames replaces removes deletes does do did have",
     )
 )
 
@@ -72,8 +53,14 @@ _IMPERATIVE_SPLIT_RE = re.compile(
     rf"(?:,(?:[ \t]+(?:and|but|then|so))?[ \t]+|(?<=\s)(?:and|but|then|so)[ \t]+)(?=(?:{_IMPERATIVE_ALT})\b)",
     re.IGNORECASE,
 )
+_COMMA_AND_RE = re.compile(r",[ \t]+and[ \t]+", re.IGNORECASE)
+_EXCLUDED_PAREN_RE = re.compile(
+    r"\(\s*(?:not|no|never|without|instead\s+of|rather\s+than|like|unlike|similar\s+to|such\s+as|as\s+in"
+    r"|e\.g\.?|for\s+example)\b[^()]*\)",
+    re.IGNORECASE,
+)
 _OPEN_UNDERSCORE_RE = re.compile(r"(?<![A-Za-z0-9./-])_+")
-_CLOSE_UNDERSCORE_RE = re.compile(r"_+(?![A-Za-z0-9./-])")
+_CLOSE_UNDERSCORE_RE = re.compile(r"_+(?![A-Za-z0-9/-]|\.[A-Za-z0-9_/-])")
 _TOKEN_RE = re.compile(r"\x01target\x01|[A-Za-z0-9_./'-]+")
 _PASSIVE_TOKEN_RE = re.compile(r"\x01target\x01|,|[A-Za-z0-9_./'-]+")
 _RUNTIME_PHRASE_RE = re.compile(
@@ -88,6 +75,10 @@ _RUNTIME_ACTOR_RE = re.compile(
 )
 _PASSIVE_WINDOW = 6
 _NEW_WINDOW = 6
+
+
+def _tokenize(text: str, pattern: re.Pattern[str] = _TOKEN_RE) -> list[str]:
+    return [tok for raw in pattern.findall(text) if (tok := raw if raw == _SENTINEL else raw.lower().rstrip(".!?"))]
 
 
 def _replace_target(criterion: str, plain: str) -> str:
@@ -125,11 +116,31 @@ def _should_split_imperative(first_token: str, last_token: str, has_negation: bo
     if not first_token:
         return True
     has_comma = "," in separator
-    sep_words = _TOKEN_RE.findall(separator.lower())
+    sep_words = _tokenize(separator)
     conj = sep_words[0] if sep_words else ""
     if not has_comma and conj == "and" and first_token not in _IMPERATIVE_VERBS:
         return False
-    return not (has_negation and conj != "but" and (not conj or last_token in _IMPERATIVE_VERBS))
+    return not (has_negation and conj != "but" and last_token in _IMPERATIVE_VERBS)
+
+
+def _split_comma_and_clauses(text: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    for match in _COMMA_AND_RE.finditer(text):
+        segment = text[start : match.start()]
+        if "," in segment:
+            continue
+        tokens_before = _tokenize(segment)
+        if tokens_before and tokens_before[-1] in _IMPERATIVE_VERBS:
+            continue
+        piece = segment.strip()
+        if piece:
+            parts.append(piece)
+        start = match.end()
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
 
 
 def _split_imperatives(text: str) -> list[str]:
@@ -140,8 +151,7 @@ def _split_imperatives(text: str) -> list[str]:
     last_token = ""
     has_negation = False
     for match in _IMPERATIVE_SPLIT_RE.finditer(text):
-        for raw_tok in _TOKEN_RE.findall(text[scanned_end : match.start()]):
-            tok = raw_tok.lower()
+        for tok in _tokenize(text[scanned_end : match.start()]):
             if not first_token:
                 first_token = tok
             last_token = tok
@@ -171,14 +181,16 @@ def _split_clauses(sentence: str) -> list[str]:
             stripped = piece.strip()
             if not stripped:
                 continue
-            tokens = [tok.lower() for tok in _TOKEN_RE.findall(stripped)]
+            tokens = _tokenize(stripped)
             if _starts_condition_clause(tokens):
                 head, *tail = _split_condition_head(stripped)
                 clauses.append(head)
                 for remainder in tail:
-                    clauses.extend(_split_imperatives(remainder))
+                    for sub in _split_comma_and_clauses(remainder):
+                        clauses.extend(_split_imperatives(sub))
             else:
-                clauses.extend(_split_imperatives(stripped))
+                for sub in _split_comma_and_clauses(stripped):
+                    clauses.extend(_split_imperatives(sub))
     return clauses
 
 
@@ -205,14 +217,25 @@ def _is_infinitive_purpose(tokens: list[str], index: int) -> bool:
     return nxt != _SENTINEL and nxt.isalpha() and nxt not in _PREPOSITION_OBJECT_STARTERS and nxt not in _ARTIFACT_NOUNS
 
 
+def _is_intervening_verb(tokens: list[str], index: int) -> bool:
+    return tokens[index] in _INTERVENING_FINITE_VERBS and tokens[index - 1] not in _PREPOSITION_OBJECT_STARTERS
+
+
 def _matches_imperative(tokens: list[str]) -> bool:
+    if len(tokens) > 1 and tokens[0] == "then":
+        tokens = tokens[1:]
     if not tokens or tokens[0] not in _IMPERATIVE_VERBS:
         return False
     for idx in range(1, len(tokens)):
         tok = tokens[idx]
         if tok == _SENTINEL:
             return not _has_negation_before(tokens, idx)
-        if tok in _IMPERATIVE_BOUNDARY_WORDS or _is_infinitive_purpose(tokens, idx):
+        if (
+            tok in _IMPERATIVE_BOUNDARY_WORDS
+            or tok in _COMPARISON_WORDS
+            or _is_intervening_verb(tokens, idx)
+            or _is_infinitive_purpose(tokens, idx)
+        ):
             return False
     return False
 
@@ -263,7 +286,7 @@ def _matches_passive_after(tokens: list[str], target_index: int, has_prior_comma
 
 
 def _matches_passive(clause: str) -> bool:
-    tokens = [tok.lower() for tok in _PASSIVE_TOKEN_RE.findall(clause)]
+    tokens = _tokenize(clause, _PASSIVE_TOKEN_RE)
     if not tokens or tokens[0] in _NEGATION_WORDS:
         return False
     has_prior_comma = False
@@ -288,15 +311,19 @@ def _matches_new_artifact(tokens: list[str]) -> bool:
             continue
         limit = min(len(tokens), idx + _NEW_WINDOW + 2)
         for target_idx in range(idx + 2, limit):
-            if tokens[target_idx] == _SENTINEL and not _is_negated_after_target(tokens, target_idx):
+            candidate = tokens[target_idx]
+            if _is_negation(candidate) or candidate in _COMPARISON_WORDS:
+                break
+            if candidate == _SENTINEL and not _is_negated_after_target(tokens, target_idx):
                 return True
     return False
 
 
 def _clause_asks_to_change(clause: str) -> bool:
+    clause = _EXCLUDED_PAREN_RE.sub(" ", clause)
     if _SENTINEL not in clause:
         return False
-    tokens = [tok.lower() for tok in _TOKEN_RE.findall(clause)]
+    tokens = _tokenize(clause)
     if _starts_condition_clause(tokens):
         return False
     if _matches_imperative(tokens):

@@ -201,7 +201,7 @@ def test_stage_exit_hooks_forwards_pr_number_into_verify_acceptance_when_present
     queue = _Queue(JobResult(ok=True), JobResult(ok=True))
     runner = SlotStageRunner(ModelJobDispatcher(queue), lambda entry: _INTENT_FILES)
     hooks = StageExitHooks(runner, StageLog(tmp_path / STAGE_LOG_FILE), lambda: 12.0)
-    classification = FlowExitClassification(flow_class="ready", action=ACCEPTANCE_ACTION)
+    classification = FlowExitClassification(flow_class="ready", action=ACCEPTANCE_ACTION, status="ready", exit_code=0)
     hooks.flow_exited(_ROW, classification, WorkEntry("4242", "ready"), {"status": "ready", "pr_number": 77})
     hooks.flow_exited(_ROW, classification, WorkEntry("4242", "ready"), {"status": "ready"})
     assert [job.payload for job in queue.jobs] == [{"card_id": "4242", "pr_number": 77}, {"card_id": "4242"}]

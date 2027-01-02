@@ -16,6 +16,7 @@ from sandbox_executor.issue_scope import infer_scope, scope_fields, tracked_path
 from sandbox_executor.issue_test_scope import scoped_test_files
 from sandbox_executor.orchestration.issue_coverage import _FENCE_RE, _LIST_ITEM_RE, _closes_fence
 from sandbox_executor.orchestration.slot_model_jobs import JOB_DRAFT_INTENT, JOB_VERIFY_ACCEPTANCE
+from sandbox_executor.slot_acceptance_verify import AcceptanceVerificationError, verify_and_promote_acceptance
 from sandbox_executor.slot_coverage_record import coverage_record
 
 SELF_EXPLAINING_SENTENCE = (
@@ -253,18 +254,34 @@ def unticked_criteria(markdown: str) -> list[str]:
     ]
 
 
+def _ticked_criteria(markdown: str) -> list[str]:
+    lines = [_OUTER_MARKERS.sub("", line) for line in _lines_outside_fences(markdown)]
+    items = [_LIST_ITEM_RE.match(line) or _PLUS_ITEM.match(line) or _BARE_BOX.match(line) for line in lines]
+    return [
+        item.group("text").strip() or _UNNAMED_CRITERION
+        for item in items
+        if item is not None and item.group("mark") != _UNTICKED_MARK
+    ]
+
+
 def verify_acceptance(job: Mapping[str, Any], target: DraftTarget) -> WorkerResult:
     card_id = str(job.get("card_id", ""))
     # why: acceptance:<slot> and resume:<slot> end in digits that name a slot, not an issue
     if _CARD_ISSUE_NUMBER.fullmatch(card_id) is None:
         raise JobRefusal(f"card id {card_id!r} names no issue")
-    texts = target.issues.body_and_comments(int(card_id))
+    issue_number = int(card_id)
+    texts = target.issues.body_and_comments(issue_number)
     if texts is None:
         raise JobRefusal(f"GitHub issue #{card_id} could not be read")
     unticked = [criterion for text in texts for criterion in unticked_criteria(text)]
     if unticked:
         raise JobRefusal(f"GitHub issue #{card_id} has unticked acceptance criteria: {'; '.join(unticked)}")
-    return WorkerResult(True, f"GitHub issue #{card_id} has no unticked acceptance criterion")
+    criteria = [criterion for text in texts for criterion in _ticked_criteria(text)]
+    try:
+        detail = verify_and_promote_acceptance(issue_number, criteria, job, target.issues)
+    except AcceptanceVerificationError as exc:
+        raise JobRefusal(str(exc)) from None
+    return WorkerResult(True, detail)
 
 
 _JOB_HANDLERS: Mapping[str, Callable[[Mapping[str, Any], DraftTarget], WorkerResult]] = {

@@ -13,7 +13,6 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 PYPROJECT = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 TY_SETTINGS = PYPROJECT["tool"]["ty"]
 TASKIPY_TASKS = PYPROJECT["tool"]["taskipy"]["tasks"]
-TY_PIN = "ty==1.4.0"
 INSTALL_STEP = "Install dependencies"
 TY_STEP = "Type check with ty"
 RUFF_STEP = "Lint with Ruff"
@@ -47,7 +46,7 @@ def test_mypy_is_absent_from_the_hygiene_workflow() -> None:
 
 def test_ty_is_pinned_exactly_once_in_the_dev_group() -> None:
     pins = [spec for spec in PYPROJECT["dependency-groups"]["dev"] if re.match(r"ty\b", spec)]
-    assert pins == [TY_PIN]
+    assert len(pins) == 1 and re.fullmatch(r"ty==\d+(?:\.\d+)*", pins[0])
 
 
 def test_ty_checks_the_sandbox_executor_package_on_every_python_platform() -> None:

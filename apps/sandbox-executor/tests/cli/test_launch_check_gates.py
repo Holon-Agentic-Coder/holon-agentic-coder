@@ -55,7 +55,7 @@ INSTALLED_STALE_IMAGE = InstalledImageCheck(
 
 
 def _probes(
-    overlap: str | None | BaseException = None,
+    overlap: str | BaseException | None = None,
     base_ci: BaseCiVerdict | BaseException = GREEN_VERDICT,
     image: RunnerImageCheck | None = FRESH_IMAGE,
 ) -> GateProbes:
@@ -100,7 +100,7 @@ def test_gate_serialises_name_status_and_detail() -> None:
         (subprocess.TimeoutExpired(["git", "fetch"], 10), UNKNOWN, "timed out"),
     ],
 )
-def test_overlap_gate_status(overlap: str | None | BaseException, status: str, detail: str) -> None:
+def test_overlap_gate_status(overlap: str | BaseException | None, status: str, detail: str) -> None:
     gate = _gates(_probes(overlap=overlap))["overlap"]
     assert gate.status == status
     assert detail in gate.detail

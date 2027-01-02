@@ -3,7 +3,7 @@ ARG UV_VERSION=0.13.7
 
 FROM ghcr.io/astral-sh/uv:${UV_VERSION}@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv-bin
 
-FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS holon-base
+FROM python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS holon-base
 RUN apt-get update && \
     apt-get install -y --no-install-recommends git curl jq build-essential ca-certificates vim shellcheck gpg && \
     mkdir -p -m 0755 /etc/apt/keyrings && \

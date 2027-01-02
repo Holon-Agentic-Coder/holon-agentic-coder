@@ -3,6 +3,8 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
+from sandbox_executor.ref_names import from_branch_ref
+
 
 class StageStatus(StrEnum):
     PENDING = "pending"
@@ -52,15 +54,17 @@ def _branch_leaf_id(branch: str | None) -> str | None:
 
 def _stage_payload_id(payload: dict[str, Any], key: str) -> str | None:
     value = payload.get(key)
-    if isinstance(value, str) and value.strip():
-        return value.strip()
+    if isinstance(value, str):
+        return from_branch_ref(value) or None
     return None
 
 
 def _context_intent_id(context: Any) -> str | None:
     recorded = context.intent_data.get("intent_id") if context.intent_data else None
-    if isinstance(recorded, str) and recorded.strip():
-        return recorded.strip()
+    if isinstance(recorded, str):
+        bare = from_branch_ref(recorded)
+        if bare:
+            return bare
     if not context.intent_branch:
         return None
     return _branch_leaf_id(context.intent_branch) or context.intent_branch

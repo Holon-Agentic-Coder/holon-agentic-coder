@@ -489,6 +489,7 @@ class TestEntropyBudgetHandoffInFlow:
             execution_branch="I-1-parent/P-2-agent-model/E-3-agent-model/_",
             calibrated_branch="I-1-parent/P-2-agent-model/E-3-agent-model/calibrated",
             amendment_superseded_execution="I-1-parent/P-2-agent-model/E-3-agent-model/_",
+            replan_carry_over_execution="I-1-parent/P-2-agent-model/E-3-agent-model/_",
             stage_results={"intent": StageResult(stage=FlowStage.INTENT, status=StageStatus.SUCCESS)},
             logs=["parent log line"],
             # why: FlowContext.from_dict accepts a non-current version such as -1 from a malformed checkpoint.
@@ -512,6 +513,7 @@ class TestEntropyBudgetHandoffInFlow:
             "execution_branch": None,
             "calibrated_branch": None,
             "amendment_superseded_execution": None,  # why: the parent's amendment fence is the parent's.
+            "replan_carry_over_execution": None,  # why: a child intent carries no parent refused execution.
             "starting_branch": None,
             "starting_detached": False,
             "stage_results": {},

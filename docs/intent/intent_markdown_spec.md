@@ -44,7 +44,7 @@ Every intent Markdown file (or PR description) must comply with the following fo
 ---
 slug: refactor-metrics
 description: Clean up metrics estimators and configuration structure
-branch: I-1771890389-refactor-metrics # (optional)
+intent_id: I-1771890389-refactor-metrics # (optional)
 ---
 
 # Goal
@@ -67,7 +67,7 @@ Here is the exact nested structure we want:
 ```markdown
 - **Slug**: refactor-metrics
 - **Description**: Clean up metrics estimators and configuration structure
-- **Branch**: I-1771890389-refactor-metrics # (optional)
+- **Intent ID**: I-1771890389-refactor-metrics # (optional)
 
 ## Goal
 Refactor local metrics calculations to reduce entropy.
@@ -77,10 +77,12 @@ Refactor local metrics calculations to reduce entropy.
 
 1. **YAML Frontmatter (Option A)**:
    - Checked against a JSON Schema enforcing:
-     - `slug`: Required if `branch` is omitted. Must be alphanumeric and hyphenated (`^[a-z0-9-]+$`).
+     - `slug`: Required if neither `intent_id` nor its deprecated alias `branch` is given. Must be alphanumeric and
+       hyphenated (`^[a-z0-9-]+$`).
      - `description`: Optional string.
-     - `branch`: Optional string: the intent's base name (`I-{timestamp}-{slug}`, as in the examples above), without the
-       `/_` leaf. The intent branch itself is `{branch}/_`.
+     - `intent_id`: Optional string: the intent's bare ID without `/_` (`I-{timestamp}-{slug}`, as in the examples
+       above); the intent branch itself is `{intent_id}/_`. `branch` is a deprecated alias of `intent_id`; when both are
+       given, `intent_id` wins.
 2. **Markdown Body (Goal)**:
    - The text under the `# Goal` or `## Goal` header is extracted as the intent's `goal` field.
    - Must contain at least one non-empty line of content.
@@ -106,10 +108,11 @@ layered priority:
 When a PR description is updated, the orchestrator triggers again. Since the intent branch may already exist, the
 synchronisation logic behaves as follows:
 
-- **Checking Existing Branch**: The orchestrator checks if a remote branch matches the target `{branch}/_` or
-  `I-{timestamp}-{slug}/_`.
+- **Checking Existing Branch**: The orchestrator checks if a remote branch matches the target `{intent_id}/_` (or its
+  deprecated alias `{branch}/_`) or `I-{timestamp}-{slug}/_`.
 - **Ledger Overwrite (Not Append)**: If the branch already exists, the orchestrator updates/replaces the existing JSON
-  entry matching `branch` in `holon-knowledge/ledger/intents.jsonl` rather than appending a duplicate entry.
+  entry matching `intent_id` (or its deprecated alias `branch`) in `holon-knowledge/ledger/intents.jsonl` rather than
+  appending a duplicate entry.
 - **Commit/Push**: The orchestrator commits the updated ledger on the target branch and performs a standard push.
 
 ---

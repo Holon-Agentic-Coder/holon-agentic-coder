@@ -31,8 +31,13 @@ def to_branch_ref(entity_id: str) -> str:
 
 
 def recorded_intent_id(intent_data: Mapping[str, Any]) -> str:
-    recorded = intent_data.get("intent_id") or intent_data.get("branch")
-    return from_branch_ref(str(recorded)) if recorded else ""
+    for key in ("intent_id", "branch"):
+        recorded = intent_data.get(key)
+        if recorded:
+            bare = from_branch_ref(str(recorded))
+            if bare:
+                return bare
+    return ""
 
 
 def lineage_root(branch: str) -> str:
@@ -189,6 +194,8 @@ def resolve_root_intent_branch(intent_data: dict[str, Any], slug: str, seq: int,
         if "slug" in fitted.originals:
             intent_data["original_slug"] = fitted.originals["slug"]
     ensure_chain_fits(branch, str(agent or ""), str(model or ""))
+    if "intent_id" in intent_data:
+        intent_data["intent_id"] = branch
     return branch
 
 

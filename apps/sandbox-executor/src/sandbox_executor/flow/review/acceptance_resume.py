@@ -16,6 +16,7 @@ from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.ci import probe_ci_checks
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.issue_criteria import resolve_issue_number
+from sandbox_executor.flow.review import pull_request_base_change as _base_change
 from sandbox_executor.flow.review.acceptance_check import (
     ACCEPTANCE_FAILURE_KEY,
     FAILED,
@@ -199,7 +200,7 @@ def _standalone_halted_result(
         "max_review_iterations": max_iterations,
         "status": "failed",
         **_approval_at_base(context, params, target),
-        "halt_kind": "resourcing" if quota_halted else "code_defect",
+        "halt_kind": _base_change._halt_kind_of(outcome.failure, outcome.halt_kind),
     }
     if outcome.record is not None:
         consensus[ACCEPTANCE_RECORD_KEY] = outcome.record
@@ -303,26 +304,24 @@ def _run_standalone(context: FlowContext, params: _StandaloneResumeTarget) -> di
     if isinstance(issue_state, AcceptanceOutcome):
         return _outcome_to_result(context, params, target, issue_state)
     based = with_pull_request_base(target, params.github, pr_number, params.repo_dir, params.target_branch)
-    if isinstance(based, AcceptanceOutcome):
-        return _outcome_to_result(context, params, target, based)
+    if isinstance(based, AcceptanceOutcome) or _base_change._withdraw_if_base_changed(
+        context, params.target_branch, based.base_branch
+    ):
+        return _outcome_to_result(context, params, target, based) if isinstance(based, AcceptanceOutcome) else None
     outcome = _evaluate_standalone_criteria(context, params, based, asked_on(context, issue_state, based.base_branch))
     if outcome.status in (MET, UNMET):
         context.log(_result_line(outcome.record, outcome.unmet, based.head_sha))
     return _outcome_to_result(context, params, based, outcome)
 
 
-def resume_from_runtime(rt: Any) -> dict[str, Any] | None:
-    return _run_standalone(
-        rt.context,
-        _StandaloneResumeTarget(
-            repo_dir=rt.repo_dir,
-            review_target=rt.review_target,
-            target_branch=rt.target_branch,
-            github=rt.github,
-            run_acceptance_check_fn=rt.run_acceptance_check_fn,
-            dry_run=rt.effective_dry_run,
-        ),
+def resume_from_runtime(rt: Any, state: Any = None, in_container: bool = False) -> dict[str, Any] | None:
+    params = _StandaloneResumeTarget(
+        rt.repo_dir, rt.review_target, rt.target_branch, rt.github, rt.run_acceptance_check_fn, rt.effective_dry_run
     )
+    callbacks = _base_change._ResumeCallbacks(
+        lambda: _run_standalone(rt.context, params), _approved_pr_number, with_pull_request_base
+    )
+    return _base_change._resume_for_runtime(rt, state, in_container, callbacks)
 
 
 def resume_engine_loop(

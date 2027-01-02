@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import sys
 from collections import namedtuple
 from contextlib import chdir
@@ -112,12 +111,18 @@ check = dict(bucket="pass", name="test", state="SUCCESS", link="https://github.c
 print(json.dumps([check] if len(args) > 1 and args[1] == "checks" else view) if "--json" in args else view["url"])
 """
 NPX_SOURCE = """#!{python}
-import os, sys
+import sys
+from pathlib import Path
 args = sys.argv[1:]
-for idx, arg in enumerate(args):
-    if arg.startswith("prettier"):
-        os.execv({prettier!r}, [{prettier!r}, *args[idx + 1 :]])
-raise SystemExit(1)
+if not any(arg.startswith("prettier") for arg in args):
+    raise SystemExit(1)
+target = Path(args[-1])
+text = target.read_text(encoding="utf-8")
+clean = "\\n".join(line.rstrip() for line in text.split("\\n"))
+if "--write" in args:
+    target.write_text(clean, encoding="utf-8")
+    raise SystemExit(0)
+raise SystemExit(0 if clean == text else 1)
 """
 MERGE, RUN = "merged a sub-intent\n", "agent tmp/review/"
 REFS = ("for-each-ref", "--format=%(refname)")
@@ -412,7 +417,6 @@ def test_every_refusal_precedes_the_first_write(
 @pytest.fixture
 def real_stage_tools(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stubbed_credentials: None) -> Path:
     records = tmp_path / "real-records"
-    prettier = shutil.which("prettier") or "/usr/local/bin/prettier"
     tools = (
         ("real-records/calls", ""),
         ("real-bin/claude", AGENT_SOURCE),
@@ -422,9 +426,7 @@ def real_stage_tools(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stubbed_cr
     for name, source in tools:
         tool = tmp_path / name
         tool.parent.mkdir(exist_ok=True)
-        tool.write_text(
-            source.format(python=sys.executable, records=str(records), recorder=RECORDER_SOURCE, prettier=prettier)
-        )
+        tool.write_text(source.format(python=sys.executable, records=str(records), recorder=RECORDER_SOURCE))
         tool.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path / "real-bin"), prepend=os.pathsep)
     monkeypatch.setenv("HOLON_IN_SANDBOX", "1")

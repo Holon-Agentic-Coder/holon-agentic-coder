@@ -27,6 +27,8 @@ from sandbox_executor.orchestration.work_queue import WorkEntry
 from sandbox_executor.slot_acceptance_verify import READY_TO_MERGE_HEADING
 from sandbox_executor.slot_job_worker import SELF_EXPLAINING_SENTENCE, DraftTarget, WorkerResult, main, run_job
 
+from scripts.self_explaining_comments import find_comments_and_docstrings
+
 _TRACKED_FILE = "pkg/target.py"
 _TITLE = "Builtin worker card for idle slots"
 _SHORT_CRITERION = "the worker drafts the intent"
@@ -689,3 +691,23 @@ def test_main_always_writes_a_well_formed_result(tmp_path: Path, job_text: str, 
     assert result["ok"] is False
     assert cause in result["detail"]
     assert result["written_paths"] == []
+
+
+def test_modified_acceptance_promotion_modules_follow_self_explaining_invariant() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    modified_modules = (
+        "apps/sandbox-executor/src/sandbox_executor/slot_acceptance_verify.py",
+        "apps/sandbox-executor/src/sandbox_executor/slot_job_worker.py",
+        "apps/sandbox-executor/src/sandbox_executor/orchestration/slot_lifecycle.py",
+        "apps/sandbox-executor/src/sandbox_executor/orchestration/slot_stage_runner.py",
+        "apps/sandbox-executor/src/sandbox_executor/orchestration/card_moves.py",
+        "apps/sandbox-executor/src/sandbox_executor/flow/github/pr_hold_clear.py",
+        "apps/sandbox-executor/tests/test_slot_job_worker.py",
+        "apps/sandbox-executor/tests/orchestration/test_slot_lifecycle.py",
+        "apps/sandbox-executor/tests/orchestration/test_slot_stage_runner.py",
+    )
+    for rel_path in modified_modules:
+        target = repo_root / rel_path
+        assert target.is_file(), f"missing modified module: {rel_path}"
+        findings = find_comments_and_docstrings(rel_path, target.read_text(encoding="utf-8"))
+        assert findings == [], f"{rel_path} violates self-explaining invariant: {findings}"

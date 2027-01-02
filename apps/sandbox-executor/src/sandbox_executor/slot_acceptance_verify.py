@@ -8,8 +8,8 @@ from typing import Any
 from sandbox_executor.flow.github.issues import GitHubIssues
 from sandbox_executor.flow.github.pr_hold_clear import HOLD_CLEARED_HEADING
 from sandbox_executor.orchestration.card_moves import COLUMN_IN_REVIEW
+from sandbox_executor.orchestration.slot_lifecycle import READY_TO_MERGE_HEADING
 
-READY_TO_MERGE_HEADING = "Ready to merge"
 PROJECT_NUMBER = 2
 STATUS_FIELD = "Status"
 _PR_VIEW_FIELDS = "number,state,isDraft,headRefOid,statusCheckRollup,reviews,reviewDecision,comments,files"
@@ -257,7 +257,9 @@ def _post_ready_comment(issues: GitHubIssues, pr: Mapping[str, Any], head_sha: s
     result = issues._spawn(["pr", "comment", str(pr["number"]), "--body", body])
     if not result.ok:
         detail = result.output or f"exit {result.returncode}"
-        raise AcceptanceVerificationError(f"failed to post Ready to merge comment on PR #{pr['number']}: {detail}")
+        raise AcceptanceVerificationError(
+            f"failed to post {READY_TO_MERGE_HEADING} comment on PR #{pr['number']}: {detail}"
+        )
 
 
 def _project_item_id(board: Any) -> str:

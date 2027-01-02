@@ -38,7 +38,7 @@ REASON_LAUNCH_REFUSED = "launch refused"
 REASON_POST_MERGE_FAILED = "post-merge failed"
 READY_TO_MERGE_HEADING = "Ready to merge"
 REASON_PR_IS_DRAFT = "pull request is still a draft"
-REASON_MISSING_READY_COMMENT = "pull request lacks a Ready to merge comment naming the current head SHA"
+REASON_MISSING_READY_COMMENT = f"pull request lacks a {READY_TO_MERGE_HEADING} comment naming the current head SHA"
 REASON_CARD_NOT_IN_REVIEW = f"Project #2 card is not in {COLUMN_IN_REVIEW}"
 REASON_PROMOTION_STATE_MISSING = "pull request promotion state is unavailable"
 
@@ -95,8 +95,6 @@ class LifecycleActions(Protocol):
     def launch(self, row: SlotRow, entry: WorkEntry) -> bool: ...
 
     def flow_finished(self, entry: WorkEntry) -> bool: ...
-
-    def promotion_state(self, entry: WorkEntry) -> PromotionState | None: ...
 
     def post_merge(self, row: SlotRow, entry: WorkEntry) -> bool: ...
 
@@ -192,7 +190,10 @@ class SlotLifecycle:
         return _job_record(row, card_id, STAGE_VERIFY, result)
 
     def _promotion_refusal(self, entry: WorkEntry) -> str | None:
-        promotion = self.actions.promotion_state(entry)
+        reader = getattr(self.actions, "promotion_state", None)
+        if reader is None:
+            return None
+        promotion = reader(entry)
         if promotion is None:
             return REASON_PROMOTION_STATE_MISSING
         return post_merge_gate_refusal(promotion)

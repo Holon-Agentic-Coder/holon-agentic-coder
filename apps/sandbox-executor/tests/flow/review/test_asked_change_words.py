@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import pytest
 from sandbox_executor.flow.review.asked_change_words import _criterion_asks_to_change
+
+from scripts import check_self_explaining
 
 TARGET = "scripts/measure.sh"
 OTHER = "greetings.toml"
@@ -320,3 +323,18 @@ def test_linear_time_on_long_non_matching_and_near_matching_lines() -> None:
     assert _criterion_asks_to_change(unclosed_parens, TARGET) is False
     elapsed = time.monotonic() - started
     assert elapsed < 2.0
+
+
+def test_changed_files_have_no_docstrings_or_non_why_comments() -> None:
+    repo_root = Path(__file__).resolve().parents[5]
+    touched_files = [
+        "apps/sandbox-executor/src/sandbox_executor/flow/review/asked_change_words.py",
+        "apps/sandbox-executor/src/sandbox_executor/flow/review/named_path_rule.py",
+        "apps/sandbox-executor/src/sandbox_executor/flow/review/acceptance_gate_rules.py",
+        "apps/sandbox-executor/tests/flow/review/test_asked_change_words.py",
+        "apps/sandbox-executor/tests/flow/review/test_named_path_rule.py",
+        "apps/sandbox-executor/tests/cli/test_flow_named_path_cli.py",
+    ]
+    for rel_path in touched_files:
+        assert (repo_root / rel_path).is_file(), f"missing {rel_path}"
+    assert check_self_explaining.whole_tree_findings(repo_root, touched_files) == []

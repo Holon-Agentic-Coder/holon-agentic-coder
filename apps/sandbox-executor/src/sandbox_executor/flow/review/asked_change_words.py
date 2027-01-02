@@ -181,16 +181,17 @@ def _split_clauses(sentence: str) -> list[str]:
             stripped = piece.strip()
             if not stripped:
                 continue
-            tokens = _tokenize(stripped)
-            if _starts_condition_clause(tokens):
-                head, *tail = _split_condition_head(stripped)
+            if _starts_condition_clause(_tokenize(stripped)):
+                head, *segments = _split_condition_head(stripped)
                 clauses.append(head)
-                for remainder in tail:
-                    for sub in _split_comma_and_clauses(remainder):
-                        clauses.extend(_split_imperatives(sub))
             else:
-                for sub in _split_comma_and_clauses(stripped):
-                    clauses.extend(_split_imperatives(sub))
+                segments = [stripped]
+            clauses.extend(
+                clause
+                for remainder in segments
+                for sub in _split_comma_and_clauses(remainder)
+                for clause in _split_imperatives(sub)
+            )
     return clauses
 
 

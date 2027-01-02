@@ -88,6 +88,7 @@ def test_steps_run_in_the_documented_order(ctx):
         "admit_and_refresh_plan",
         "resume_point",
         "continue_amended_execution",
+        "carry_over_replan",
         "salvage_partial",
         "dispatch_executor",
         "adopt_execution_branch",

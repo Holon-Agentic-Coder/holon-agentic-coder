@@ -73,8 +73,11 @@ UNRECORDED_COMMANDS = frozenset(
 COMMAND_TEXT = re.compile(r"(?:uv run )?(?:task test|pytest)\b")
 
 SELF_CHECK = "compares the cases of the change with the plan tip; its result is advice for the agent and halts no flow"
+CRITERION_PROOF = "verifies execution-note acceptance-criterion proofs; its result is advisory and halts no flow"
 BUILDS_NO_RUN = "only chooses or describes the command; the function that starts it is recorded"
 UNRECORDED_SITES = {
+    "entrypoint/executor/criterion_proof_runs.py::run_head_proof_tests": CRITERION_PROOF,
+    "entrypoint/executor/criterion_proof_runs.py::run_base_proof_tests": CRITERION_PROOF,
     "entrypoint/executor/self_check_base_tests.py::_BaseTestRun.head_failures": SELF_CHECK,
     "entrypoint/executor/self_check_plan_tip.py::PlanTipComparison.still_failing_on_head": SELF_CHECK,
     "entrypoint/executor/self_check_plan_tip.py::PlanTipComparison.collected_ids": "collects tests and runs none",

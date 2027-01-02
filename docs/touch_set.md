@@ -234,11 +234,48 @@ nothing.
 
 ### Stage 3
 
-When no excluded entry matches a file of a touch-set violation, the superseding summary row and the Stage 3 payload
-carry a `scope_widening` list with one `{path, reason, stage: "execute"}` entry per file, and the engine adds the same
-entries to `scope_expansion` of the checkpointed intent. The stage still fails with `touch_set_violation` and
-`replan_requested: true`. The re-plan feedback tells the planner that the engine added the files to the intent's scope
-expansion, that the new plan lists them in `## Touch Set`, and that they need no entry under `## Scope Expansion`.
+When a passing execution (`test_pass_rate == 1.0`) changes files outside its touch set and none of them are excluded or
+change `holon-config/hygiene/module_budgets.json`, Stage 3 can widen the touch set in place and keep the execution
+branch and plan without a new plan when the out-of-set files are bounded companions (at most 5) or repository-rule
+files:
+
+- `env_registry.py` and `env_registry_*.py` directly in a source package whose `env_registry.py` exists on the target
+  branch;
+- `docs/environment_variables.md` when the target branch has such a registry;
+- a `test_*.py` file under a `tests` directory that already exists on the target branch and whose target-branch text
+  (never the execution branch or working tree) names the file name of a workflow file under `.github/workflows/` in the
+  plan's touch set.
+
+Repository-rule files do not count towards the 5-companion limit, while `out_of_scope`, `reserved`, module budget
+refusal, and Stage 3 overlap re-admission still apply to every widened file.
+
+When in-place widening does not apply and no excluded entry matches a file of a touch-set violation, the superseding
+summary row and the Stage 3 payload carry a `scope_widening` list with one `{path, reason, stage: "execute"}` entry per
+file, and the engine adds the same entries to `scope_expansion` of the checkpointed intent. The stage still fails with
+`touch_set_violation` and `replan_requested: true`. The re-plan feedback tells the planner that the engine added the
+files to the intent's scope expansion, that the new plan lists them in `## Touch Set`, and that they need no entry under
+`## Scope Expansion`.
+
+Before Stage 3 admits a replanned non-decomposed plan (including after a checkpoint resume), the engine checks the
+intent's engine-recorded `scope_expansion` entries (`stage: "execute"`) and appends a superseding `plans.jsonl` row on
+the plan branch for any missing non-excluded files so the next execution is never refused again for the same files.
+Files on `out_of_scope` or `reserved` are never added, already-covered files are never duplicated, a plan with a
+sub-intent list is left untouched, and a write failure stops Stage 3 before admission and before any executor starts,
+naming the missing files.
+
+When a refused execution had a recorded `test_pass_rate == 1.0`, changed no excluded or reserved file, and returns to
+Stage 2 for a `touch_set_violation`, the engine checkpoints its execution branch in `replan_carry_over_execution` before
+Stage 2 runs (keeping the note across an intervening `over_budget` replan). In Stage 3 of the new plan, the engine
+merges the new plan into the kept execution's last commit inside an isolated temporary worktree guarded by
+`merge_commit_guard`, resolves ledger-only conflicts without dropping rows from either side, publishes the result as a
+partial execution branch of the new plan with a standard `failure` summary row carrying `partial_head`, clears the
+checkpointed note once published on `origin`, and passes the partial branch to the executor (also for a sub-intent
+replan that keeps its plan branch). Resuming from a checkpoint reuses an already-published carried branch instead of
+creating a second one, and an amended plan continuing its execution branch skips carry-over. Nothing is carried when the
+refused execution's tests failed or were unmeasured, when it changed an excluded or reserved file, when the new plan has
+a sub-intent list, or when the commits conflict with the new plan outside `holon-knowledge/ledger/`; for the last two
+the flow log names the kept execution branch and the reason (and for a conflict, the conflicting files), the old
+execution branch is never moved or deleted, and the worktree has no unfinished merge afterwards.
 
 ### Stage 2
 

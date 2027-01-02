@@ -13,6 +13,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _append_ledger_row, _has_origin_remote
 from sandbox_executor.flow.stages.excluded_retry_support import _context_excluded_refusals
 from sandbox_executor.flow.stages.recorded_touch_sets import _record_host_widening, _without_amendment_only_paths
+from sandbox_executor.flow.stages.repository_rule_files import _partition_repository_rule_files
 from sandbox_executor.flow.stages.root_scope_widening import decide_root_scope_admission
 from sandbox_executor.flow.stages.widened_plan_row_write import (
     _latest_plan_row,
@@ -282,6 +283,10 @@ def try_preserve_passing_widening(
         return False, None, None
     if budget_config_changes(list(files)) or _context_excluded_refusals(context, files):
         return False, None, None
-    if not (are_bounded_companions(declared, files) or explicit_expansion_requested(source, files)):
+    _rule_files, remaining = _partition_repository_rule_files(context, declared, files)
+    eligible = (
+        not remaining or are_bounded_companions(declared, remaining) or explicit_expansion_requested(source, files)
+    )
+    if not eligible:
         return _try_root_scope_preservation(context, declared, files, source, execution_branch)
     return _preserve_widened_touch_set(context, declared, files, source, execution_branch)

@@ -31,7 +31,7 @@ from sandbox_executor.flow.host_remote import (
     remote_error,
 )
 from sandbox_executor.flow.stages.empty_diff_outcome import empty_diff_failure
-from sandbox_executor.flow.stages.execute_amend_unchanged import decide_unchanged_amended_run
+from sandbox_executor.flow.stages.execute_amend_unchanged import _decide_unchanged_amended_run
 from sandbox_executor.flow.stages.plan_amend import (
     execution_summary_rows,
     is_amendable_in_place,
@@ -199,7 +199,7 @@ class _AmendedExecutionMixin:
             )
         if changed:
             return None
-        decision = decide_unchanged_amended_run(context, state)
+        decision = _decide_unchanged_amended_run(context, state)
         if decision.failure is not None:
             return decision.failure
         if decision.allow:

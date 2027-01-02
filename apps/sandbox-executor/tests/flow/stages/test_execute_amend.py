@@ -719,21 +719,6 @@ if cont:
 raise SystemExit(1)
 """
 
-_CLI_NPX_SOURCE = """#!{python}
-import sys
-from pathlib import Path
-args = sys.argv[1:]
-if not any(arg.startswith("prettier") for arg in args):
-    raise SystemExit(1)
-target = Path(args[-1])
-text = target.read_text(encoding="utf-8")
-clean = "\\n".join(line.rstrip() for line in text.split("\\n"))
-if "--write" in args:
-    target.write_text(clean, encoding="utf-8")
-    raise SystemExit(0)
-raise SystemExit(0 if clean == text else 1)
-"""
-
 _CLI_CLAUDE_SOURCE = """#!{python}
 import fcntl, json, re, sys
 sys.argv[1:1] = [{records!r}, "0", "[]"]
@@ -746,68 +731,15 @@ report = Path(report_match.group(1).decode())
 with (record_dir / "calls").open("a", encoding="utf-8") as calls:
     calls.write(f"claude {{report}}\\n")
 report.parent.mkdir(parents=True, exist_ok=True)
-mode = (record_dir / "review_mode").read_text(encoding="utf-8").strip()
-if mode == "approve":
+if (record_dir / "review_mode").read_text(encoding="utf-8").strip() == "approve":
     verdict = {{"verdict": "APPROVED", "critical": 0, "important": 0, "nit": 0, "findings": []}}
     body = "All amended requirements are already satisfied."
 else:
-    verdict = {{
-        "verdict": "CHANGES_REQUESTED",
-        "critical": 1,
-        "important": 0,
-        "nit": 0,
-        "findings": [
-            {{
-                "severity": "critical",
-                "file": "src/app.py",
-                "line": 1,
-                "summary": "Required work from the amended intent is missing",
-            }}
-        ],
-    }}
+    finding = {{"severity": "critical", "file": "src/app.py", "line": 1, "summary": "Amended work is missing"}}
+    verdict = {{"verdict": "CHANGES_REQUESTED", "critical": 1, "important": 0, "nit": 0, "findings": [finding]}}
     body = "Critical: required work from the amended intent is missing."
-report.write_text(
-    f"{{body}}\\n<!-- holon-review-trailer -->\\n{{json.dumps(verdict)}}\\n<!-- /holon-review-trailer -->\\n",
-    encoding="utf-8",
-)
-"""
-
-_CLI_GH_SOURCE = """#!{python}
-import json, subprocess, sys
-from pathlib import Path
-
-records, args = Path({records!r}), sys.argv[1:]
-calls = records / "calls"
-with calls.open("a", encoding="utf-8") as log:
-    log.write("gh " + " ".join(args) + "\\n")
-head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-diff_out = subprocess.run(["git", "diff", "--name-only", "main..HEAD"], capture_output=True, text=True).stdout
-pr_files = [{{"path": line}} for line in diff_out.splitlines() if line.strip()]
-if args[:1] == ["api"]:
-    print("[]")
-    raise SystemExit(0)
-if args[:2] == ["repo", "view"]:
-    print(json.dumps({{"nameWithOwner": "o/r"}}))
-    raise SystemExit(0)
-if args[:2] == ["pr", "list"]:
-    print(json.dumps([{{"number": 7, "headRefOid": head, "state": "OPEN", "url": "https://github.com/o/r/pull/7"}}]))
-    raise SystemExit(0)
-number = int(args[2]) if len(args) > 2 and args[2].isdigit() else 7
-check = {{"bucket": "pass", "name": "test", "state": "SUCCESS", "link": "https://github.com/o/r/actions/runs/1/job/1"}}
-rollup = [{{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": check["link"]}}]
-view = {{
-    "number": number,
-    "state": "OPEN",
-    "mergeable": "MERGEABLE",
-    "mergeStateStatus": "CLEAN",
-    "comments": [],
-    "files": pr_files,
-    "statusCheckRollup": rollup,
-    "headRefOid": head,
-    "url": f"https://github.com/o/r/pull/{{number}}",
-    "isDraft": f"gh pr ready {{number}}" not in calls.read_text(encoding="utf-8"),
-}}
-print(json.dumps([check] if len(args) > 1 and args[1] == "checks" else view) if "--json" in args else view["url"])
+trailer = f"<!-- holon-review-trailer -->\\n{{json.dumps(verdict)}}\\n<!-- /holon-review-trailer -->\\n"
+report.write_text(f"{{body}}\\n{{trailer}}", encoding="utf-8")
 """
 
 
@@ -826,6 +758,8 @@ def gh_write_guard() -> list[str]:
 
 
 def _install_cli_fakes(monkeypatch: pytest.MonkeyPatch, repos: InPlaceRepos, tmp_path: Path, review_mode: str) -> Path:
+    from tests.cli.test_flow_amend_split_cli import NPX_SOURCE, REAL_GH_SOURCE
+
     records = tmp_path / "cli-records"
     records.mkdir()
     (records / "calls").write_text("", encoding="utf-8")
@@ -835,8 +769,8 @@ def _install_cli_fakes(monkeypatch: pytest.MonkeyPatch, repos: InPlaceRepos, tmp
     tools = (
         ("docker", _CLI_DOCKER_SOURCE),
         ("claude", _CLI_CLAUDE_SOURCE),
-        ("gh", _CLI_GH_SOURCE),
-        ("npx", _CLI_NPX_SOURCE),
+        ("gh", REAL_GH_SOURCE),
+        ("npx", NPX_SOURCE),
     )
     for name, source in tools:
         tool = bin_dir / name

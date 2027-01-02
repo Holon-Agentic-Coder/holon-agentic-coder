@@ -11,7 +11,7 @@ from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.github.ci_reverify import _same_commit
 from sandbox_executor.flow.review.approval_gates import GREEN, RED, diff_gate_of, pipeline_gate_of
 from sandbox_executor.flow.stages.empty_diff_outcome import _deliberate_halt
-from sandbox_executor.flow.test_evidence import recorded_test_pass_rate
+from sandbox_executor.flow.test_evidence import _int, recorded_test_pass_rate
 from sandbox_executor.git import changed_paths, net_changed_paths
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.plan_paths import is_row_of_execution
@@ -27,20 +27,16 @@ _TEST_COUNT_KEYS = ("tests_passed", "tests_failed", "tests_errored")
 
 
 @dataclass(frozen=True)
-class UnchangedAmendedDecision:
+class _UnchangedAmendedDecision:
     allow: bool
     reason: str
     failure: StageResult | None = None
 
 
-def _is_non_negative_int(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, int) and value >= 0
-
-
 def _has_measured_tests(record: Mapping[str, Any]) -> bool:
     if recorded_test_pass_rate(record.get("test_pass_rate")) is not None:
         return True
-    if any(_is_non_negative_int(record.get(key)) for key in _TEST_COUNT_KEYS):
+    if any(_int(record.get(key), 0) is not None for key in _TEST_COUNT_KEYS):
         return True
     seconds = record.get("test_seconds")
     has_seconds = (
@@ -85,7 +81,7 @@ def _ci_checks_measured(ci_checks: Any) -> bool:
         return False
     if ci_checks.get("all_passed") is not None or bool(ci_checks.get("checks")):
         return True
-    return any(_is_non_negative_int(ci_checks.get(key)) and ci_checks[key] > 0 for key in ("passed", "failed", "total"))
+    return any(_int(ci_checks.get(key), 1) is not None for key in ("passed", "failed", "total"))
 
 
 def _stage4_verified_heads(context: FlowContext) -> list[str]:
@@ -176,7 +172,7 @@ def _ledger_recorded_reason(state: ExecuteState) -> str | None:
     return None
 
 
-def _plan_diff_decision(context: FlowContext, state: ExecuteState) -> UnchangedAmendedDecision | None:
+def _plan_diff_decision(context: FlowContext, state: ExecuteState) -> _UnchangedAmendedDecision | None:
     plan_ref = _resolve_branch_ref(state.repo_dir, str(context.plan_branch))
     try:
         if not plan_ref:
@@ -191,9 +187,9 @@ def _plan_diff_decision(context: FlowContext, state: ExecuteState) -> UnchangedA
             f"{redact_agent_secrets(str(exc))}",
             **state.base_payload,
         )
-        return UnchangedAmendedDecision(False, "could not verify the diff against the plan branch", failure)
+        return _UnchangedAmendedDecision(False, "could not verify the diff against the plan branch", failure)
     if not plan_changed:
-        return UnchangedAmendedDecision(False, f"'{state.exec_branch}' holds no code beyond '{context.plan_branch}'")
+        return _UnchangedAmendedDecision(False, f"'{state.exec_branch}' holds no code beyond '{context.plan_branch}'")
     return None
 
 
@@ -221,14 +217,14 @@ def _run_eligibility_reason(context: FlowContext, state: ExecuteState) -> str | 
     return None
 
 
-def decide_unchanged_amended_run(context: FlowContext, state: ExecuteState) -> UnchangedAmendedDecision:
+def _decide_unchanged_amended_run(context: FlowContext, state: ExecuteState) -> _UnchangedAmendedDecision:
     if (ineligible := _run_eligibility_reason(context, state)) is not None:
-        return UnchangedAmendedDecision(False, ineligible)
+        return _UnchangedAmendedDecision(False, ineligible)
     if (plan_decision := _plan_diff_decision(context, state)) is not None:
         return plan_decision
     if (recorded_reason := _prior_host_record_reason(context, state)) is not None:
-        return UnchangedAmendedDecision(False, recorded_reason)
-    return UnchangedAmendedDecision(
+        return _UnchangedAmendedDecision(False, recorded_reason)
+    return _UnchangedAmendedDecision(
         True,
         f"'{state.exec_branch}' holds code beyond '{context.plan_branch}' and no host record shows "
         f"{state.continued_from[:12]} was verified or reviewed",

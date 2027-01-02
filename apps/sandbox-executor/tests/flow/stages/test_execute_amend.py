@@ -1,25 +1,41 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from sandbox_executor.cli import main
 from sandbox_executor.decomposition_rule import DECISION_DECOMPOSED, DecompositionDecision
-from sandbox_executor.flow import StageStatus, run_execute_stage, run_plan_stage
+from sandbox_executor.flow import FlowStage, StageResult, StageStatus, run_execute_stage, run_plan_stage
+from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.host_remote import HostRemoteError
+from sandbox_executor.flow.review.approval_gates import DiffGate, PipelineGate, record_diff_gate, record_pipeline_gate
 from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.flow.stages.execute_amend import CONTINUE_EXECUTION_TOKEN, in_place_execution
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, execution_summary_rows
 from sandbox_executor.flow.target_probe import merge_tree_conflicts
+from sandbox_executor.git import run_git
+from sandbox_executor.ref_names import execution_id_of
 
-from tests.flow.helpers import _append_jsonl, _git
+from tests.cli import test_flow_amend_in_place as in_place
+from tests.cli.test_flow_amend_in_place import InPlaceRepos, repos
+from tests.flow.decomposition_fakes import AGENT, MODEL
+from tests.flow.helpers import _append_jsonl, _git, guarded_flow_run
 from tests.flow.stage_templates import StageStart
 from tests.flow.stages.test_execute import SUB_INTENT
 from tests.flow.stages.test_plan_amend import LATER_SECOND, LEDGER_DIR, AmendedFlow, amended_flow_from
+from tests.test_resolver_prompt_delivery import RECORDER_SOURCE, stubbed_credentials
+
+__all__ = ["repos", "stubbed_credentials"]
 
 EXECUTE_AMEND = "sandbox_executor.flow.stages.execute_amend"
+EXECUTE_AMEND_UNCHANGED = "sandbox_executor.flow.stages.execute_amend_unchanged"
 NO_NEW_ROW_ERROR = "recorded no new executions.jsonl summary row"
 
 
@@ -51,8 +67,8 @@ def _all_heads(flow: AmendedFlow) -> tuple[dict[str, str], dict[str, str]]:
     return flow.heads(flow.origin), flow.heads(flow.host)
 
 
-def _push_foreign_commit(flow: AmendedFlow, branch: str, ledger: str, row: dict[str, str]) -> str:
-    clone = flow.host.parent / "foreign"
+def _push_foreign_commit(flow: AmendedFlow, branch: str, ledger: str, row: dict[str, Any], tag: str = "foreign") -> str:
+    clone = flow.host.parent / tag
     _git(flow.host.parent, "clone", "-q", "--branch", branch, str(flow.origin), str(clone))
     _append_jsonl(clone / LEDGER_DIR / ledger, row)
     _git(clone, "add", "-A")
@@ -186,6 +202,8 @@ def test_amended_run_that_changes_nothing_is_an_empty_diff_whatever_the_earlier_
     executed: AmendedFlow,
 ) -> None:
     branch = _amended_and_replanned(executed, "goal")
+    kept_head = _git(executed.origin, "rev-parse", branch)
+    record_diff_gate(executed.context, DiffGate(approved=True, reviewed_head=kept_head))
     executed.agents.executor_mode = "empty"
 
     result = run_execute_stage(executed.context)
@@ -201,6 +219,22 @@ def test_amended_run_that_changes_nothing_is_an_empty_diff_whatever_the_earlier_
 
     assert resumed.status == StageStatus.SUCCESS, resumed.error
     assert [args[-1] for args in executed.executor_dispatches()] == [_continue_token(branch)] * 2
+
+
+def test_unchanged_amended_run_proceeds_when_kept_head_is_unverified_and_unreviewed(
+    executed: AmendedFlow,
+) -> None:
+    branch = _amended_and_replanned(executed, "goal")
+    executed.agents.executor_mode = "empty"
+
+    result = run_execute_stage(executed.context)
+
+    assert result.status == StageStatus.SUCCESS, result.error
+    assert result.payload["execution_branch"] == branch
+    assert result.payload["changed_files"] > 0
+    assert "proceeding to verification and review" in executed.stage_3_log
+    statuses = [row["status"] for row in execution_summary_rows(str(executed.origin), branch, "refs/heads/")]
+    assert statuses == ["success", "success"]
 
 
 def _refuse_push(_repo_dir: str, _source: str, branch: str, remote: str, _log: object) -> None:
@@ -452,3 +486,379 @@ def test_dry_run_without_recorded_amendment_names_a_new_execution_branch(
     assert result.payload["execution_branch"] != earlier_branch
     assert f"/E-{LATER_SECOND}-" in result.payload["execution_branch"]
     assert f"execution branch would be '{result.payload['execution_branch']}'" in executed.stage_3_log
+
+
+def test_unchanged_amended_run_fails_when_branch_holds_no_code_beyond_plan_branch(executed: AmendedFlow) -> None:
+    branch = str(executed.context.execution_branch)
+    plan_app = _git(executed.origin, "show", f"{executed.plan_branch}:src/app.py")
+    clone = executed.host.parent / "revert-code"
+    _git(executed.host.parent, "clone", "-q", "--branch", branch, str(executed.origin), str(clone))
+    (clone / "src" / "app.py").write_text(f"{plan_app}\n", encoding="utf-8")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-q", "-m", "revert code back to plan branch")
+    _git(clone, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+    assert _amended_and_replanned(executed, "goal") == branch
+    executed.agents.executor_mode = "empty"
+
+    result = run_execute_stage(executed.context)
+
+    assert result.status == StageStatus.FAILED
+    assert result.payload["failure_reason"] == "empty_diff"
+    assert f"the amended run changed nothing on '{branch}'" in executed.stage_3_log
+
+
+@pytest.mark.parametrize("record_mode", ["failed", "missing"])
+def test_unchanged_amended_run_fails_when_record_is_failed_or_missing(executed: AmendedFlow, record_mode: str) -> None:
+    branch = _amended_and_replanned(executed, "goal")
+    executed.agents.executor_mode = "empty"
+    if record_mode == "failed":
+        executed.agents.amended_run_status = "failure"
+    else:
+        executed.agents.executor_records_run = False
+        # why: an excluded notes file lets the fake executor commit without changing code or writing a summary row
+        (executed.host / "plans" / "unchanged_notes.md").write_text("notes\n", encoding="utf-8")
+
+    result = run_execute_stage(executed.context)
+
+    assert result.status == StageStatus.FAILED
+    if record_mode == "failed":
+        assert result.payload["failure_reason"] == "empty_diff"
+        assert f"the amended run changed nothing on '{branch}'" in executed.stage_3_log
+    else:
+        assert NO_NEW_ROW_ERROR in str(result.error)
+
+
+def test_unchanged_amended_run_preserves_deliberate_halt_status(executed: AmendedFlow) -> None:
+    branch = _amended_and_replanned(executed, "goal")
+    exec_id = execution_id_of(branch)
+    executed.agents.executor_mode = "empty"
+    record = (
+        f"# Execution Record: {exec_id}\n\n"
+        "## Actual Metrics\n\n| metric | value |\n| --- | --- |\n| success_actual | 0.0 |\n\n"
+        "## Halt Reason\n\nDiscard criterion triggered.\n"
+    )
+    clone = executed.host.parent / "halt-notes"
+    _git(executed.host.parent, "clone", "-q", "--branch", branch, str(executed.origin), str(clone))
+    (clone / "executions").mkdir(exist_ok=True)
+    (clone / "executions" / f"{exec_id}.md").write_text(record, encoding="utf-8")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-q", "-m", "record deliberate halt notes")
+    _git(clone, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+
+    result = run_execute_stage(executed.context)
+
+    assert result.status == StageStatus.HALTED_NEEDS_RECUT
+    assert result.payload["failure_reason"] == "discard_halt"
+
+
+def _record_prior_evidence(flow: AmendedFlow, branch: str, head: str, kind: str) -> None:
+    ctx = flow.context
+    if kind == "stage3_measured_tests":
+        ctx.stage_results[FlowStage.EXECUTE.value] = StageResult(
+            FlowStage.EXECUTE, StageStatus.SUCCESS, payload={"head_sha": head, "test_pass_rate": 1.0}
+        )
+    elif kind == "ledger_measured_tests":
+        first = execution_summary_rows(str(flow.origin), branch, "refs/heads/")[-1]
+        _push_foreign_commit(flow, branch, "executions.jsonl", {**first, "test_pass_rate": 1.0}, tag="evidence")
+    elif kind == "pipeline_gate_green":
+        record_pipeline_gate(ctx, PipelineGate(head, "green"))
+    elif kind == "pipeline_gate_red":
+        record_pipeline_gate(ctx, PipelineGate(head, "red"))
+    elif kind == "diff_gate_withdrawn":
+        record_diff_gate(ctx, DiffGate(approved=False, reviewed_head=head))
+    elif kind == "consensus_target_commit":
+        ctx.stage_results[FlowStage.REVIEW.value] = StageResult(
+            FlowStage.REVIEW, StageStatus.FAILED, payload={"consensus": {"approved": False, "target_commit": head}}
+        )
+    elif kind == "delta_last_reviewed_head":
+        ctx.review_state["delta"] = {"last_reviewed_head": head}
+    elif kind == "unmeasured_full_review_heads":
+        ctx.review_state["unmeasured_full_review_heads"] = [head]
+    elif kind == "pr_review_ledger_row":
+        action = {
+            "entry_type": "action",
+            "action_origin": "pr_review",
+            "target": branch,
+            "action": "Review Loop iteration 1 evaluation",
+            "outcome": "failure",
+        }
+        _push_foreign_commit(flow, branch, "executions.jsonl", action, tag="evidence")
+
+
+@pytest.mark.parametrize(
+    "evidence_kind",
+    [
+        "stage3_measured_tests",
+        "ledger_measured_tests",
+        "pipeline_gate_green",
+        "pipeline_gate_red",
+        "diff_gate_withdrawn",
+        "consensus_target_commit",
+        "delta_last_reviewed_head",
+        "unmeasured_full_review_heads",
+        "pr_review_ledger_row",
+    ],
+)
+def test_unchanged_amended_run_fails_when_kept_head_was_already_verified_or_reviewed(
+    executed: AmendedFlow, evidence_kind: str
+) -> None:
+    branch = str(executed.context.execution_branch)
+    verified_head = _git(executed.origin, "rev-parse", branch)
+    after_replan = evidence_kind in ("stage3_measured_tests", "consensus_target_commit")
+    if not after_replan:
+        _record_prior_evidence(executed, branch, verified_head, evidence_kind)
+    # why: simulates the ledger-only amendment commit advancing origin/<exec_branch> past verified_head
+    _push_foreign_commit(executed, branch, "intents.jsonl", {"status": "amended", "goal": "Amended goal"}, tag="amend")
+    _git(executed.host, "fetch", "-q", "origin")
+    assert _git(executed.origin, "rev-parse", branch) != verified_head
+    assert _amended_and_replanned(executed, "goal") == branch
+    if after_replan:
+        # why: Stage 2 clears downstream stage_results; this covers resuming Stage 3 directly with them populated
+        _record_prior_evidence(executed, branch, verified_head, evidence_kind)
+    executed.agents.executor_mode = "empty"
+
+    result = run_execute_stage(executed.context)
+
+    assert result.status == StageStatus.FAILED
+    assert result.payload["failure_reason"] == "empty_diff"
+    assert f"the amended run changed nothing on '{branch}'" in executed.stage_3_log
+
+
+@pytest.mark.parametrize(
+    ("target_module", "exc_cls"),
+    [
+        (EXECUTE_AMEND, RuntimeError),
+        (EXECUTE_AMEND_UNCHANGED, TimeoutError),
+    ],
+)
+def test_unchanged_amended_run_fails_closed_when_diff_cannot_be_read(
+    executed: AmendedFlow, monkeypatch: pytest.MonkeyPatch, target_module: str, exc_cls: type[Exception]
+) -> None:
+    _amended_and_replanned(executed, "goal")
+    executed.agents.executor_mode = "empty"
+
+    def raise_unreadable(*_args: Any, **_kwargs: Any) -> list[str]:
+        raise exc_cls("git diff unreadable")
+
+    monkeypatch.setattr(f"{target_module}.changed_paths", raise_unreadable)
+
+    result = run_execute_stage(executed.context)
+
+    assert result.status == StageStatus.FAILED
+    assert "could not verify" in str(result.error)
+    assert "git diff unreadable" in str(result.error)
+
+
+_CLI_DOCKER_SOURCE = """#!{python}
+import json, subprocess, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+if args[:1] == ["info"]:
+    print(32 * 1024**3)
+    raise SystemExit(0)
+if args[:1] == ["ps"]:
+    raise SystemExit(0)
+if args[:2] == ["image", "inspect"]:
+    raise SystemExit(0)
+if args[:1] != ["run"]:
+    raise SystemExit(0)
+host = Path({host!r})
+records = Path({records!r})
+with (records / "calls").open("a", encoding="utf-8") as log:
+    log.write("docker " + " ".join(args) + "\\n")
+image_idx = next((idx for idx, tok in enumerate(args) if tok.startswith("holon/agent-")), len(args))
+cargs = args[image_idx + 1:]
+
+def git(*cmd: str) -> str:
+    return subprocess.run(["git", *cmd], cwd=host, check=True, capture_output=True, text=True).stdout.strip()
+
+revise = [arg.removeprefix("--revise-plan=") for arg in cargs if arg.startswith("--revise-plan=")]
+cont = [arg.removeprefix("--continue-execution=") for arg in cargs if arg.startswith("--continue-execution=")]
+if revise:
+    branch = revise[0]
+    git("checkout", "-q", branch)
+    ledger = host / "holon-knowledge/ledger/plans.jsonl"
+    rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
+    latest = rows[-1]
+    rev = int(latest.get("ledger_revision") or 1) + 1
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({{**latest, "ledger_revision": rev, "touch_set": ["src/app.py"]}}) + "\\n")
+    plan_file = host / str(latest["plan_file"])
+    plan_file.write_text(
+        plan_file.read_text(encoding="utf-8") + f"\\n## Touch Set\\n\\n- src/app.py\\n<!-- revision {{rev}} -->\\n",
+        encoding="utf-8",
+    )
+    git("add", "-A")
+    git("commit", "-q", "-m", f"plan: revision {{rev}}")
+    raise SystemExit(0)
+if cont:
+    branch = cont[0]
+    plan_branch = cargs[0]
+    git("checkout", "-q", branch)
+    git("merge", "-q", "--ff-only", f"refs/remotes/origin/{{branch}}")
+    merge = subprocess.run(
+        ["git", "merge", "-q", "--no-edit", f"refs/remotes/origin/{{plan_branch}}"], cwd=host, check=False
+    )
+    if merge.returncode != 0:
+        conflicted = git("diff", "--name-only", "--diff-filter=U").splitlines()
+        for rel in conflicted:
+            ours = git("show", f":2:{{rel}}").splitlines()
+            theirs = git("show", f":3:{{rel}}").splitlines()
+            (host / rel).write_text("".join(f"{{row}}\\n" for row in dict.fromkeys([*ours, *theirs])), encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "--no-edit")
+    ledger = host / "holon-knowledge/ledger/executions.jsonl"
+    rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
+    first = rows[0]
+    row = {{**first, "ledger_revision": 1, "created_at": "2100-01-01T00:00:02Z", "status": "success"}}
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row) + "\\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "execute: amended run unchanged")
+    raise SystemExit(0)
+raise SystemExit(1)
+"""
+
+_CLI_CLAUDE_SOURCE = """#!{python}
+import fcntl, json, re, sys
+sys.argv[1:1] = [{records!r}, "0", "[]"]
+fcntl.flock(lock := open({records!r} + "/lock", "w"), fcntl.LOCK_EX)
+{recorder}
+report_match = re.search(rb"`(tmp/review/[^`]*report.md)`", prompt)
+if report_match is None:
+    raise SystemExit(1)
+report = Path(report_match.group(1).decode())
+with (record_dir / "calls").open("a", encoding="utf-8") as calls:
+    calls.write(f"claude {{report}}\\n")
+report.parent.mkdir(parents=True, exist_ok=True)
+if (record_dir / "review_mode").read_text(encoding="utf-8").strip() == "approve":
+    verdict = {{"verdict": "APPROVED", "critical": 0, "important": 0, "nit": 0, "findings": []}}
+    body = "All amended requirements are already satisfied."
+else:
+    finding = {{"severity": "critical", "file": "src/app.py", "line": 1, "summary": "Amended work is missing"}}
+    verdict = {{"verdict": "CHANGES_REQUESTED", "critical": 1, "important": 0, "nit": 0, "findings": [finding]}}
+    body = "Critical: required work from the amended intent is missing."
+trailer = f"<!-- holon-review-trailer -->\\n{{json.dumps(verdict)}}\\n<!-- /holon-review-trailer -->\\n"
+report.write_text(f"{{body}}\\n{{trailer}}", encoding="utf-8")
+"""
+
+
+@pytest.fixture(autouse=True)
+def _isolated_flow_reviews(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if request.node.name.startswith("test_cli_"):
+        # why: the real-CLI tests run the real review ensemble and real subprocesses with only fake binaries on PATH
+        return
+    monkeypatch.setattr(subprocess, "run", guarded_flow_run())
+
+
+@pytest.fixture
+def gh_write_guard() -> list[str]:
+    # why: the fake gh binary on PATH intercepts every gh call in the real-git CLI tests below
+    return []
+
+
+def _install_cli_fakes(monkeypatch: pytest.MonkeyPatch, repos: InPlaceRepos, tmp_path: Path, review_mode: str) -> Path:
+    from tests.cli.test_flow_amend_split_cli import NPX_SOURCE, REAL_GH_SOURCE
+
+    records = tmp_path / "cli-records"
+    records.mkdir()
+    (records / "calls").write_text("", encoding="utf-8")
+    (records / "review_mode").write_text(review_mode, encoding="utf-8")
+    bin_dir = tmp_path / "cli-bin"
+    bin_dir.mkdir()
+    tools = (
+        ("docker", _CLI_DOCKER_SOURCE),
+        ("claude", _CLI_CLAUDE_SOURCE),
+        ("gh", REAL_GH_SOURCE),
+        ("npx", NPX_SOURCE),
+    )
+    for name, source in tools:
+        tool = bin_dir / name
+        tool.write_text(
+            source.format(
+                python=sys.executable,
+                host=str(repos.host),
+                records=str(records),
+                recorder=RECORDER_SOURCE,
+            ),
+            encoding="utf-8",
+        )
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+    monkeypatch.setenv("HOLON_IN_SANDBOX", "1")
+    # why: Linux CI runners do not run as uid 1000, so the bind-mount ownership check would refuse tmp_path
+    monkeypatch.setattr("sandbox_executor.git_flow.SANDBOX_CONTAINER_UID", os.getuid())
+    monkeypatch.setattr("sandbox_executor.git_flow.SANDBOX_CONTAINER_GID", os.getgid())
+    monkeypatch.setattr("sandbox_executor.flow.review.local_tests.run_git", run_git)
+    # why: matches tests/cli/conftest.py so the test verifies Stages 2-5 without GitHub terminal-gate API stubs
+    monkeypatch.setattr("sandbox_executor.cli.commands.flow.apply_terminal_gate", lambda _c, code, _r: code)
+    return records
+
+
+def _run_amended_cli(
+    repos: InPlaceRepos,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    review_mode: str,
+) -> tuple[int, Path]:
+    records = _install_cli_fakes(monkeypatch, repos, tmp_path, review_mode)
+    context = repos.checkpoint_context()
+    context.agent, context.model = AGENT, MODEL
+    repos.write_checkpoint(context)
+    repos.intent_file.write_text(
+        json.dumps(in_place._amended(goal=in_place._AMENDED_GOAL, acceptance_criteria=in_place._AMENDED_CRITERIA)),
+        encoding="utf-8",
+    )
+    log_dir = str(tmp_path / "flow-logs")
+    argv = [
+        "--flow-log-dir",
+        log_dir,
+        "flow",
+        str(repos.intent_file),
+        "--checkpoint",
+        str(repos.checkpoint),
+        "--amend-intent",
+        "--target-worktree",
+        str(repos.host),
+        "--max-review-iterations",
+        "1",
+    ]
+    with pytest.raises(SystemExit) as exited:
+        main(argv)
+    return int(exited.value.code), records
+
+
+def test_cli_unchanged_amended_run_proceeds_to_review_and_approves(
+    repos: InPlaceRepos,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stubbed_credentials: None,
+) -> None:
+    code, records = _run_amended_cli(repos, monkeypatch, tmp_path, "approve")
+
+    assert code == 0
+    saved = load_checkpoint(str(repos.checkpoint)).context
+    assert saved.stage_results[FlowStage.EXECUTE.value].status == StageStatus.SUCCESS
+    assert saved.stage_results[FlowStage.REVIEW.value].status == StageStatus.APPROVED
+    prompts = [path.read_text(encoding="utf-8") for path in sorted(records.glob("prompt-*"))]
+    assert prompts and any(in_place._AMENDED_GOAL in text for text in prompts)
+    assert all("the amended run changed nothing" not in line or "proceeding" in line for line in saved.logs)
+
+
+def test_cli_unchanged_amended_run_fails_when_reviewer_finds_amended_work_missing(
+    repos: InPlaceRepos,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stubbed_credentials: None,
+) -> None:
+    code, records = _run_amended_cli(repos, monkeypatch, tmp_path, "reject")
+
+    assert code != 0
+    saved = load_checkpoint(str(repos.checkpoint)).context
+    assert saved.stage_results[FlowStage.EXECUTE.value].status == StageStatus.SUCCESS
+    assert saved.stage_results[FlowStage.REVIEW.value].status != StageStatus.APPROVED
+    prompts = [path.read_text(encoding="utf-8") for path in sorted(records.glob("prompt-*"))]
+    assert prompts and any(in_place._AMENDED_GOAL in text for text in prompts)
+    calls = (records / "calls").read_text(encoding="utf-8")
+    assert "--approve" not in calls

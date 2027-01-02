@@ -45,6 +45,11 @@ _FAILING_FULL_SUITE = {"base_sha": "abc1234", "exit_code": 1, "failed": 0, "pass
 _FAILING_FIELD_ERROR = "full_suite.exit_code must be 0, got 1"
 _HEAD_SHA = "deadbeef1234"
 _OLD_SHA = "000011112222"
+_CAL_PATH = "plans/I-1/P-1_calibration.md"
+_DEFAULT_DIFF = (
+    f"diff --git a/{_TRACKED_FILE} b/{_TRACKED_FILE}\n+VALUE = 2\n"
+    f"diff --git a/{_CAL_PATH} b/{_CAL_PATH}\n+- **Evaluated Commit SHA:** `{_HEAD_SHA}`\n"
+)
 
 
 def _default_pr(head_sha: str = _HEAD_SHA) -> dict[str, Any]:
@@ -55,12 +60,11 @@ def _default_pr(head_sha: str = _HEAD_SHA) -> dict[str, Any]:
         "headRefOid": head_sha,
         "statusCheckRollup": [
             {"name": "ci/tests", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": head_sha}},
-            {"name": "calibration", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": head_sha}},
         ],
         "reviews": [{"author": {"login": "reviewer"}, "state": "APPROVED", "commit": {"oid": head_sha}}],
         "reviewDecision": "APPROVED",
         "comments": [],
-        "files": [{"path": _TRACKED_FILE}],
+        "files": [{"path": _TRACKED_FILE}, {"path": _CAL_PATH}],
     }
 
 
@@ -87,7 +91,13 @@ def _default_board() -> dict[str, Any]:
     return {
         "data": {
             "repository": {
-                "issue": {"projectItems": {"nodes": [{"id": "item-1", "project": {"number": 2}}]}},
+                "issue": {
+                    "projectItems": {
+                        "nodes": [
+                            {"id": "item-1", "project": {"number": 2}, "fieldValueByName": {"name": "In progress"}}
+                        ]
+                    }
+                },
                 "owner": {"projectV2": {"id": "project-1", "field": {"id": "field-1", "options": options}}},
             }
         }
@@ -100,7 +110,7 @@ class FakeGh:
     blockers: list[dict[str, Any]] = field(default_factory=list)
     pr_list: list[dict[str, Any]] = field(default_factory=_default_pr_list)
     pr_view: dict[str, Any] = field(default_factory=_default_pr)
-    pr_diff: str = f"diff --git a/{_TRACKED_FILE} b/{_TRACKED_FILE}\n+VALUE = 2\n"
+    pr_diff: str = _DEFAULT_DIFF
     board: dict[str, Any] = field(default_factory=_default_board)
     fail_ready: bool = False
     fail_comment: bool = False
@@ -120,6 +130,8 @@ class FakeGh:
         cmd = tuple(argv[1:3])
         if cmd == ("api", "graphql"):
             return self._graphql_response(argv)
+        if argv[1] == "api" and "/compare/" in argv[2]:
+            return 0, json.dumps({"status": "ahead", "files": [{"filename": _TRACKED_FILE}]}), ""
         answers: dict[tuple[str, ...], tuple[int, str, str]] = {
             ("issue", "view"): (0, self.malformed_answer or json.dumps(self.issue), ""),
             ("pr", "list"): (0, json.dumps(self.pr_list), ""),
@@ -423,7 +435,7 @@ def test_non_green_or_stale_ci_is_refused_without_mutating_github(
         (
             [{"author": {"login": "reviewer"}, "state": "APPROVED", "commit": {"oid": _OLD_SHA}}],
             "APPROVED",
-            "lacks review approval",
+            "non-bookkeeping code commits",
         ),
     ],
 )
@@ -439,53 +451,35 @@ def test_missing_or_stale_review_approval_is_refused_without_mutating_github(
 
 
 @pytest.mark.parametrize(
-    ("comments", "expected"),
+    ("files", "pr_diff", "expected"),
     [
-        ([], "lacks completed calibration"),
-        ([{"body": f"Calibration complete at `{_OLD_SHA}`"}], "lacks completed calibration"),
-        ([{"body": f"Calibration failed at `{_HEAD_SHA}`"}], "calibration failed"),
         (
-            [{"body": f"Reviewed at `{_HEAD_SHA}`. Stage 5 calibration will be added to this PR before merge."}],
-            "lacks completed calibration",
+            [{"path": _TRACKED_FILE}],
+            f"diff --git a/{_TRACKED_FILE} b/{_TRACKED_FILE}\n+VALUE = 2\n",
+            "lacks committed plans",
         ),
-        ([{"body": f"Calibration is stale at `{_HEAD_SHA}`"}], "calibration failed"),
         (
-            [
-                {"body": f"Calibration complete at `{_HEAD_SHA}`"},
-                {"body": f"Calibration failed at `{_HEAD_SHA}`"},
-            ],
-            "calibration failed",
+            [{"path": _TRACKED_FILE}, {"path": _CAL_PATH}],
+            f"diff --git a/{_TRACKED_FILE} b/{_TRACKED_FILE}\n+VALUE = 2\ndiff --git a/{_CAL_PATH} b/{_CAL_PATH}\n+# no sha\n",
+            "lacks Evaluated Commit SHA",
+        ),
+        (
+            [{"path": _TRACKED_FILE}, {"path": _CAL_PATH}],
+            f"diff --git a/{_TRACKED_FILE} b/{_TRACKED_FILE}\n+VALUE = 2\n"
+            f"diff --git a/{_CAL_PATH} b/{_CAL_PATH}\n+- **Evaluated Commit SHA:** `{_OLD_SHA}`\n",
+            "non-bookkeeping code commits",
         ),
     ],
 )
-def test_missing_stale_or_failed_calibration_is_refused_without_mutating_github(
-    tmp_path: Path, worktree: Path, comments: list[dict[str, Any]], expected: str
+def test_missing_or_stale_calibration_markdown_is_refused_without_mutating_github(
+    tmp_path: Path, worktree: Path, files: list[dict[str, str]], pr_diff: str, expected: str
 ) -> None:
-    pr = {
-        **_default_pr(),
-        "statusCheckRollup": [
-            {"name": "ci/tests", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": _HEAD_SHA}}
-        ],
-        "comments": comments,
-    }
-    gh = FakeGh(issue=_issue(f"- [x] update `{_TRACKED_FILE}`\n"), pr_view=pr)
+    pr = {**_default_pr(), "files": files, "comments": [{"body": f"Calibration complete at `{_HEAD_SHA}`"}]}
+    gh = FakeGh(issue=_issue(f"- [x] update `{_TRACKED_FILE}`\n"), pr_view=pr, pr_diff=pr_diff)
     result = _run(_job(tmp_path, "verify_acceptance"), worktree, gh)
     assert not result.ok
     assert expected in result.detail
     assert _mutating_calls(gh) == []
-
-
-def test_calibration_comment_at_current_head_sha_satisfies_calibration_gate(tmp_path: Path, worktree: Path) -> None:
-    pr = {
-        **_default_pr(),
-        "statusCheckRollup": [
-            {"name": "ci/tests", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": _HEAD_SHA}}
-        ],
-        "comments": [{"body": f"Calibration complete at `{_HEAD_SHA}`"}],
-    }
-    gh = FakeGh(issue=_issue(f"- [x] update `{_TRACKED_FILE}`\n"), pr_view=pr)
-    result = _run(_job(tmp_path, "verify_acceptance"), worktree, gh)
-    assert result.ok
 
 
 @pytest.mark.parametrize(
@@ -748,14 +742,18 @@ def test_modified_acceptance_promotion_modules_follow_self_explaining_invariant(
     repo_root = Path(__file__).resolve().parents[3]
     modified_modules = (
         "apps/sandbox-executor/src/sandbox_executor/slot_acceptance_verify.py",
+        "apps/sandbox-executor/src/sandbox_executor/slot_acceptance_signals.py",
         "apps/sandbox-executor/src/sandbox_executor/slot_job_worker.py",
         "apps/sandbox-executor/src/sandbox_executor/orchestration/slot_lifecycle.py",
         "apps/sandbox-executor/src/sandbox_executor/orchestration/slot_stage_runner.py",
         "apps/sandbox-executor/src/sandbox_executor/orchestration/card_moves.py",
+        "apps/sandbox-executor/src/sandbox_executor/cli/commands/watch_slots_cards.py",
         "apps/sandbox-executor/src/sandbox_executor/flow/github/pr_hold_clear.py",
+        "apps/sandbox-executor/tests/test_slot_acceptance_verify.py",
         "apps/sandbox-executor/tests/test_slot_job_worker.py",
         "apps/sandbox-executor/tests/orchestration/test_slot_lifecycle.py",
         "apps/sandbox-executor/tests/orchestration/test_slot_stage_runner.py",
+        "apps/sandbox-executor/tests/orchestration/test_watch_slots_cards.py",
     )
     for rel_path in modified_modules:
         target = repo_root / rel_path

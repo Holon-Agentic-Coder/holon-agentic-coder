@@ -21,6 +21,7 @@ from sandbox_executor.cli.commands.watch_slots_stages import stage_seams
 from sandbox_executor.git_flow_worktrees import derive_worktree_layout
 from sandbox_executor.orchestration.github_budget import BACKOFF_CAUSE, DEFAULT_RESERVE_CALLS
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher
+from sandbox_executor.orchestration.slot_lifecycle import PromotionState
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
 from sandbox_executor.orchestration.slot_resume import resume_argv
@@ -296,3 +297,75 @@ def test_the_flow_state_dir_option_holds_the_launched_state_file_for_every_targe
     monkeypatch.chdir(tmp_path)
     args = _parse(tmp_path, "--target-worktree", str(default_branch_checkout), "--flow-state-dir", "flow")
     assert launched_state_path(args, _LAUNCHED_INTENT) == tmp_path.resolve() / "flow" / "state-slot-1-c42.json"
+
+
+def test_card_seams_wires_live_promotion_state_reader_onto_stage_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+
+    def gh(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        recorded = list(args)
+        calls.append(recorded)
+        if recorded[:2] == ["pr", "list"]:
+            payload: object = [
+                {
+                    "number": 77,
+                    "state": "OPEN",
+                    "isDraft": False,
+                    "headRefOid": "abc1234",
+                    "title": "Fix #42",
+                    "body": "Closes #42",
+                    "closingIssuesReferences": [{"number": 42}],
+                }
+            ]
+        elif recorded[:2] == ["pr", "view"]:
+            payload = {
+                "isDraft": False,
+                "headRefOid": "abc1234",
+                "comments": [{"body": "**Ready to merge**\n\nhead `abc1234`"}],
+            }
+        elif recorded[:2] == ["api", "graphql"]:
+            payload = {
+                "data": {
+                    "repository": {
+                        "issue": {
+                            "projectItems": {
+                                "nodes": [
+                                    {"project": {"number": 2}, "fieldValueByName": {"name": "In review"}},
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        else:
+            return subprocess.CompletedProcess(recorded, 1, stdout="", stderr="unexpected")
+        return subprocess.CompletedProcess(recorded, 0, stdout=json.dumps(payload), stderr="")
+
+    monkeypatch.setattr(watch_slots_cards, "worktree_runner", lambda tool, worktree: gh)
+    args = _parse(tmp_path, *_CARD_OPTIONS, staged=True)
+    seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
+    assert seams is not None and seams.stage_runner is not None
+    state = seams.stage_runner.lifecycle.actions.promotion_state(WorkEntry("42", "ready"))
+    assert state == PromotionState(
+        is_draft=False,
+        head_sha="abc1234",
+        comments=("**Ready to merge**\n\nhead `abc1234`",),
+        card_column="In review",
+    )
+    (pr_list_call,) = [argv for argv in calls if argv[:2] == ["pr", "list"]]
+    assert "--limit" in pr_list_call
+
+
+def test_card_seams_promotion_state_reader_fails_closed_when_gh_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gh(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(list(args), 1, stdout="", stderr="boom")
+
+    monkeypatch.setattr(watch_slots_cards, "worktree_runner", lambda tool, worktree: gh)
+    args = _parse(tmp_path, *_CARD_OPTIONS, staged=True)
+    seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
+    assert seams is not None and seams.stage_runner is not None
+    assert seams.stage_runner.lifecycle.actions.promotion_state(WorkEntry("42", "ready")) is None

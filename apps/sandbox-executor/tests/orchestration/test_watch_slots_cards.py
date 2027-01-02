@@ -356,6 +356,9 @@ def test_card_seams_wires_live_promotion_state_reader_onto_stage_runner(
     )
     (pr_list_call,) = [argv for argv in calls if argv[:2] == ["pr", "list"]]
     assert "--limit" in pr_list_call
+    (gql_call,) = [argv for argv in calls if argv[:2] == ["api", "graphql"]]
+    assert "number=42" in gql_call
+    assert gql_call[gql_call.index("number=42") - 1] == "-F"
 
 
 def test_card_seams_promotion_state_reader_fails_closed_when_gh_fails(

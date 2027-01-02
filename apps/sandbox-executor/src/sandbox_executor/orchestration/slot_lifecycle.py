@@ -39,7 +39,8 @@ REASON_LAUNCH_REFUSED = "launch refused"
 REASON_POST_MERGE_FAILED = "post-merge failed"
 READY_TO_MERGE_HEADING = "Ready to merge"
 _READY_TO_MERGE_LINE_RE = re.compile(
-    rf"^[ \t]*(?:#{{1,6}}[ \t]+)?(?P<em_start>\*\*|__|\*|_)?{re.escape(READY_TO_MERGE_HEADING)}:?(?(em_start)(?P=em_start):?)[ \t]*$"
+    rf"^[ \t]*(?:#{{1,6}}[ \t]+)?(?P<em_start>\*\*|__|\*|_)?{re.escape(READY_TO_MERGE_HEADING)}"
+    r":?(?(em_start)(?P=em_start):?)[ \t]*$"
 )
 REASON_PR_IS_DRAFT = "pull request is still a draft"
 REASON_MISSING_READY_COMMENT = f"pull request lacks a {READY_TO_MERGE_HEADING} comment naming the current head SHA"
@@ -59,8 +60,7 @@ def has_ready_to_merge_comment(comments: Sequence[str], head_sha: str) -> bool:
     if not head_sha:
         return False
     return any(
-        head_sha in body and any(_READY_TO_MERGE_LINE_RE.match(line) for line in body.splitlines())
-        for body in comments
+        head_sha in body and any(_READY_TO_MERGE_LINE_RE.match(line) for line in body.splitlines()) for body in comments
     )
 
 

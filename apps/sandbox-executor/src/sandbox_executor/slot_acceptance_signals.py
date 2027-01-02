@@ -109,7 +109,10 @@ def commit_sha(entry: Mapping[str, Any]) -> str:
 
 
 def is_bookkeeping_path(path: str) -> bool:
-    return re.sub(r"^(?:/|\./)+", "", path).startswith(_BOOKKEEPING_PREFIXES)
+    normalized = path.lstrip("/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized.startswith(_BOOKKEEPING_PREFIXES)
 
 
 def _repo_slug(issues: GitHubIssues, repo_slug: str | None) -> str:
@@ -327,8 +330,11 @@ def build_promotion_state_reader(
     _, project_number = project
 
     def _read(entry: WorkEntry) -> PromotionState | None:
-        issue_number = card_id_for_entry(entry.entry_id)
-        if issue_number is None or (pr_number := _find_open_pr_number(gh, repo, issue_number)) is None:
+        card_id = card_id_for_entry(entry.entry_id)
+        if card_id is None or not card_id.isdigit():
+            return None
+        issue_number = int(card_id)
+        if (pr_number := _find_open_pr_number(gh, repo, issue_number)) is None:
             return None
         pr = _run_gh_json(gh, ["pr", "view", pr_number, "--repo", repo, "--json", "isDraft,headRefOid,comments"])
         if not isinstance(pr, Mapping) or not (head_sha := str(pr.get("headRefOid") or "").strip()):

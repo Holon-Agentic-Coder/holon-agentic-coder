@@ -460,7 +460,8 @@ def test_missing_or_stale_review_approval_is_refused_without_mutating_github(
         ),
         (
             [{"path": _TRACKED_FILE}, {"path": _CAL_PATH}],
-            f"diff --git a/{_TRACKED_FILE} b/{_TRACKED_FILE}\n+VALUE = 2\ndiff --git a/{_CAL_PATH} b/{_CAL_PATH}\n+# no sha\n",
+            f"diff --git a/{_TRACKED_FILE} b/{_TRACKED_FILE}\n+VALUE = 2\n"
+            f"diff --git a/{_CAL_PATH} b/{_CAL_PATH}\n+# no sha\n",
             "lacks Evaluated Commit SHA",
         ),
         (

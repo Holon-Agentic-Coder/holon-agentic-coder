@@ -31,26 +31,17 @@ def _real_pr_diff(evaluated_sha: str | None = _PRE_CAL_SHA) -> str:
     return f"diff --git a/{_CODE_PATH} b/{_CODE_PATH}\n+VALUE = 1\n{cal_lines}"
 
 
-def _real_pr(
-    *,
-    head_sha: str = _HEAD_SHA,
-    reviews: list[dict[str, Any]] | None = None,
-    review_decision: str = "",
-    comments: list[dict[str, Any]] | None = None,
-    files: list[dict[str, str]] | None = None,
-    checks: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    return {
+def _real_pr(**overrides: Any) -> dict[str, Any]:
+    head_sha = str(overrides.get("headRefOid") or _HEAD_SHA)
+    base: dict[str, Any] = {
         "number": 2434,
         "state": "OPEN",
         "isDraft": True,
         "headRefOid": head_sha,
-        "statusCheckRollup": checks
-        if checks is not None
-        else [{"name": "ci/tests", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": head_sha}}],
-        "reviews": reviews
-        if reviews is not None
-        else [
+        "statusCheckRollup": [
+            {"name": "ci/tests", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": head_sha}}
+        ],
+        "reviews": [
             {
                 "author": {"login": "holon-bot"},
                 "state": "COMMENTED",
@@ -59,10 +50,11 @@ def _real_pr(
                 "submittedAt": "2027-01-01T10:00:00Z",
             }
         ],
-        "reviewDecision": review_decision,
-        "comments": comments if comments is not None else [],
-        "files": files if files is not None else [{"path": _CODE_PATH}, {"path": _CAL_PATH}],
+        "reviewDecision": "",
+        "comments": [],
+        "files": [{"path": _CODE_PATH}, {"path": _CAL_PATH}],
     }
+    return {**base, **overrides}
 
 
 def _board(column: str | None = COLUMN_IN_PROGRESS) -> dict[str, Any]:
@@ -190,7 +182,10 @@ def test_real_finished_holon_pr_shape_verifies_promotes_and_moves_in_review(tmp_
                 {
                     "author": {"login": "holon-bot"},
                     "state": "COMMENTED",
-                    "body": "## Ensemble Consensus Review \u2014 CHANGES REQUESTED\n- **Ensemble Consensus Verdict**: `CHANGES_REQUESTED`",
+                    "body": (
+                        "## Ensemble Consensus Review \u2014 CHANGES REQUESTED\n"
+                        "- **Ensemble Consensus Verdict**: `CHANGES_REQUESTED`"
+                    ),
                     "commit": {"oid": _PRE_CAL_SHA},
                 }
             ],
@@ -224,7 +219,9 @@ def test_real_finished_holon_pr_shape_verifies_promotes_and_moves_in_review(tmp_
             "",
             [
                 {
-                    "body": "## \u26a0\ufe0f Ensemble Consensus Approval withdrawn\n<!-- holon-consensus-withdrawn:abc -->",
+                    "body": (
+                        "## \u26a0\ufe0f Ensemble Consensus Approval withdrawn\n<!-- holon-consensus-withdrawn:abc -->"
+                    ),
                     "createdAt": "2027-01-01T10:05:00Z",
                 }
             ],
@@ -243,7 +240,10 @@ def test_real_finished_holon_pr_shape_verifies_promotes_and_moves_in_review(tmp_
             "",
             [
                 {
-                    "body": "## \u26a0\ufe0f Ensemble Consensus Approval no longer stands\n<!-- holon-approval-invalidated:1 -->",
+                    "body": (
+                        "## \u26a0\ufe0f Ensemble Consensus Approval no longer stands\n"
+                        "<!-- holon-approval-invalidated:1 -->"
+                    ),
                     "createdAt": "2027-01-01T10:05:00Z",
                 }
             ],
@@ -267,7 +267,7 @@ def test_consensus_review_refusal_cases_fail_closed_without_mutating_github(
     comments: list[dict[str, Any]],
     expected: str,
 ) -> None:
-    gh = _StubGh(pr_view=_real_pr(reviews=reviews, review_decision=decision, comments=comments))
+    gh = _StubGh(pr_view=_real_pr(reviews=reviews, reviewDecision=decision, comments=comments))
     with pytest.raises(AcceptanceVerificationError, match=expected):
         _verify(tmp_path, gh)
     assert _mutating_calls(gh) == []
@@ -290,7 +290,7 @@ def test_unreadable_compare_after_review_fails_closed(tmp_path: Path) -> None:
 def test_missing_calibration_markdown_is_refused_even_with_legacy_check_and_comment(tmp_path: Path) -> None:
     pr = _real_pr(
         files=[{"path": _CODE_PATH}],
-        checks=[
+        statusCheckRollup=[
             {"name": "ci/tests", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": _HEAD_SHA}},
             {"name": "calibration", "status": "COMPLETED", "conclusion": "SUCCESS", "commit": {"oid": _HEAD_SHA}},
         ],
@@ -312,7 +312,7 @@ def test_calibration_markdown_missing_evaluated_sha_is_refused(tmp_path: Path) -
 def test_non_bookkeeping_code_commit_after_calibration_is_refused(tmp_path: Path) -> None:
     pr = _real_pr(
         reviews=[{"author": {"login": "rev"}, "state": "APPROVED", "commit": {"oid": _HEAD_SHA}}],
-        review_decision="APPROVED",
+        reviewDecision="APPROVED",
     )
     gh = _StubGh(pr_view=pr, compare_files=[{"filename": "apps/sandbox-executor/src/sandbox_executor/bar.py"}])
     with pytest.raises(AcceptanceVerificationError, match="non-bookkeeping code commits"):
@@ -323,7 +323,7 @@ def test_non_bookkeeping_code_commit_after_calibration_is_refused(tmp_path: Path
 def test_unreadable_compare_after_calibration_fails_closed(tmp_path: Path) -> None:
     pr = _real_pr(
         reviews=[{"author": {"login": "rev"}, "state": "APPROVED", "commit": {"oid": _HEAD_SHA}}],
-        review_decision="APPROVED",
+        reviewDecision="APPROVED",
     )
     gh = _StubGh(pr_view=pr, fail_compare=True)
     with pytest.raises(AcceptanceVerificationError, match="could not read compare"):

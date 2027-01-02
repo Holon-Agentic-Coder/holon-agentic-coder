@@ -6,6 +6,8 @@ updates:
       interval: "daily"
     ignore:
       - dependency-name: "ty"
+      - dependency-name: "holon"
+      - dependency-name: "holon-agentic-coder"
   - package-ecosystem: "uv"
     directory: "/apps/sandbox-executor"
     schedule:

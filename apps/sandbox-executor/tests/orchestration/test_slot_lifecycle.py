@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from sandbox_executor.orchestration.card_moves import COLUMN_IN_PROGRESS, COLUMN_IN_REVIEW
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
 from sandbox_executor.orchestration.slot_lifecycle import (
     OUTCOME_ADVANCED,
@@ -13,8 +14,13 @@ from sandbox_executor.orchestration.slot_lifecycle import (
     OUTCOME_SKIPPED,
     OUTCOME_STOPPED,
     OUTCOME_WAITING,
+    READY_TO_MERGE_HEADING,
+    REASON_CARD_NOT_IN_REVIEW,
     REASON_LAUNCH_REFUSED,
+    REASON_MISSING_READY_COMMENT,
     REASON_POST_MERGE_FAILED,
+    REASON_PR_IS_DRAFT,
+    REASON_PROMOTION_STATE_MISSING,
     STAGE_DIAGNOSE,
     STAGE_DRAFT,
     STAGE_LAUNCH,
@@ -24,6 +30,7 @@ from sandbox_executor.orchestration.slot_lifecycle import (
     STAGE_READINESS,
     STAGE_VERIFY,
     LifecycleState,
+    PromotionState,
     SlotLifecycle,
     StageRecord,
 )
@@ -44,24 +51,25 @@ _INTENT_FILES = ("intents/x.md", "intents/x.coverage.md")
 _DRAFTING = WorkEntry("card-1", DRAFTING_PICK_CLASS)
 _READY = WorkEntry("card-1", "ready")
 _Paths = tuple[str, ...]
+_HEAD_SHA = "abc1234"
+_READY_PROMOTION = PromotionState(
+    is_draft=False,
+    head_sha=_HEAD_SHA,
+    comments=(f"**{READY_TO_MERGE_HEADING}**\n\nVerified at head `{_HEAD_SHA}`.",),
+    card_column=COLUMN_IN_REVIEW,
+)
 
 
+@dataclass
 class _Actions:
-    def __init__(
-        self,
-        entry: WorkEntry | None = None,
-        refusal: str | None = None,
-        launches: bool = True,
-        finished: bool = True,
-        merges: bool = True,
-    ) -> None:
-        self.entry = entry
-        self.refusal = refusal
-        self.launches = launches
-        self.finished = finished
-        self.merges = merges
-        self.allowed = _INTENT_FILES
-        self.calls: list[str] = []
+    entry: WorkEntry | None = None
+    refusal: str | None = None
+    launches: bool = True
+    finished: bool = True
+    merges: bool = True
+    promotion: PromotionState | None = _READY_PROMOTION
+    allowed: _Paths = _INTENT_FILES
+    calls: list[str] = field(default_factory=list)
 
     def pick(self, row: SlotRow) -> WorkEntry | None:
         self.calls.append("pick")
@@ -82,6 +90,10 @@ class _Actions:
     def flow_finished(self, entry: WorkEntry) -> bool:
         self.calls.append("flow_finished")
         return self.finished
+
+    def promotion_state(self, entry: WorkEntry) -> PromotionState | None:
+        self.calls.append("promotion_state")
+        return self.promotion
 
     def post_merge(self, row: SlotRow, entry: WorkEntry) -> bool:
         self.calls.append("post_merge")
@@ -340,3 +352,70 @@ def test_draft_resolves_against_root(tmp_path: Path, monkeypatch: pytest.MonkeyP
     ok = _draft(tuple(str(repo_root / p) for p in _INTENT_FILES), root=root)
     bad = _draft((bad_path := str(tmp_path / _INTENT_FILES[0]),), root=root)
     assert (ok.outcome, bad.outcome, bad_path in bad.detail) == (OUTCOME_ADVANCED, OUTCOME_STOPPED, True)
+
+
+@pytest.mark.parametrize("stage", [STAGE_VERIFY, STAGE_POST_MERGE])
+@pytest.mark.parametrize(
+    ("promotion", "expected_reason"),
+    [
+        (PromotionState(True, _HEAD_SHA, _READY_PROMOTION.comments, COLUMN_IN_REVIEW), REASON_PR_IS_DRAFT),
+        (PromotionState(False, _HEAD_SHA, (), COLUMN_IN_REVIEW), REASON_MISSING_READY_COMMENT),
+        (
+            PromotionState(False, _HEAD_SHA, (f"**{READY_TO_MERGE_HEADING}**\n\nhead `old9999`",), COLUMN_IN_REVIEW),
+            REASON_MISSING_READY_COMMENT,
+        ),
+        (
+            PromotionState(False, _HEAD_SHA, _READY_PROMOTION.comments, COLUMN_IN_PROGRESS),
+            REASON_CARD_NOT_IN_REVIEW,
+        ),
+        (None, REASON_PROMOTION_STATE_MISSING),
+    ],
+)
+def test_verify_and_post_merge_fail_closed_when_pr_is_not_promoted_and_in_review(
+    stage: str, promotion: PromotionState | None, expected_reason: str
+) -> None:
+    rig = _LifecycleRig(promotion=promotion)
+    state, record = rig.step_at(stage)
+    assert (record.stage, record.outcome) == (stage, OUTCOME_STOPPED)
+    assert expected_reason in record.detail
+    assert state.stopped_reason == record.detail
+    assert "post_merge" not in rig.actions.calls
+    assert STAGE_POST_MERGE not in state.completed
+
+
+def test_promoted_pr_with_head_sha_comment_and_in_review_card_advances_through_post_merge() -> None:
+    rig = _LifecycleRig(promotion=_READY_PROMOTION)
+    verified_state, verify_record = rig.step_at(STAGE_VERIFY)
+    assert (verify_record.stage, verify_record.outcome) == (STAGE_VERIFY, OUTCOME_ADVANCED)
+    done_state, post_record = rig.lifecycle.step(SLOT_A, verified_state)
+    assert (post_record.stage, post_record.outcome) == (STAGE_POST_MERGE, OUTCOME_COMPLETE)
+    assert done_state.completed == STAGE_ORDER
+    assert "post_merge" in rig.actions.calls
+
+
+@pytest.mark.parametrize("stage", [STAGE_VERIFY, STAGE_POST_MERGE])
+def test_actions_without_promotion_state_method_fail_closed(stage: str) -> None:
+    class _LegacyActions:
+        def pick(self, row: SlotRow) -> WorkEntry | None:
+            return _DRAFTING
+
+        def intent_files(self, entry: WorkEntry) -> tuple[str, ...]:
+            return _INTENT_FILES
+
+        def readiness_refusal(self, entry: WorkEntry) -> str | None:
+            return None
+
+        def launch(self, row: SlotRow, entry: WorkEntry) -> bool:
+            return True
+
+        def flow_finished(self, entry: WorkEntry) -> bool:
+            return True
+
+        def post_merge(self, row: SlotRow, entry: WorkEntry) -> bool:
+            return True
+
+    lifecycle = SlotLifecycle(cast(Any, _LegacyActions()), ModelJobDispatcher(_Queue()))
+    state = LifecycleState(entry=_DRAFTING, completed=STAGE_ORDER[: STAGE_ORDER.index(stage)])
+    new_state, record = lifecycle.step(SLOT_A, state)
+    assert (record.stage, record.outcome, record.detail) == (stage, OUTCOME_STOPPED, REASON_PROMOTION_STATE_MISSING)
+    assert new_state.stopped_reason == REASON_PROMOTION_STATE_MISSING

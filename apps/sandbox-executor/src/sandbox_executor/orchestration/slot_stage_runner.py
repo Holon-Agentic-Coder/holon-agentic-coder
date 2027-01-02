@@ -24,6 +24,7 @@ from sandbox_executor.orchestration.slot_lifecycle import (
     STAGE_LAUNCH,
     STAGE_READINESS,
     STAGE_VERIFY,
+    PromotionState,
     SlotLifecycle,
     StageRecord,
 )
@@ -53,6 +54,9 @@ class _ModelJobStagesOnly:
 
     def flow_finished(self, entry: WorkEntry) -> bool:
         return True
+
+    def promotion_state(self, entry: WorkEntry) -> PromotionState | None:
+        return None
 
     def post_merge(self, row: SlotRow, entry: WorkEntry) -> bool:
         return False
@@ -88,8 +92,8 @@ class StageExitHooks:
     log: StageLog
     now: Callable[[], float]
 
-    def acceptance_requested(self, row: SlotRow, card_id: str) -> StageRecord:
-        record = self.runner.lifecycle.verify_acceptance(row, card_id)
+    def acceptance_requested(self, row: SlotRow, card_id: str, *, pr_number: int | str | None = None) -> StageRecord:
+        record = self.runner.lifecycle.verify_acceptance(row, card_id, pr_number=pr_number)
         self.log.append(record, self.now())
         return record
 
@@ -102,7 +106,11 @@ class StageExitHooks:
         self, row: SlotRow, classification: FlowExitClassification, entry: WorkEntry | None, state: dict[str, Any]
     ) -> StageRecord | None:
         if classification.action == ACCEPTANCE_ACTION:
-            return self.acceptance_requested(row, entry.entry_id if entry else f"acceptance:{row.slot_id}")
+            raw_pr = state.get("pr_number")
+            pr_number = raw_pr if isinstance(raw_pr, (int, str)) and not isinstance(raw_pr, bool) and raw_pr else None
+            return self.acceptance_requested(
+                row, entry.entry_id if entry else f"acceptance:{row.slot_id}", pr_number=pr_number
+            )
         if classification.flow_class == _UNRECOGNISED_FLOW_CLASS:
             halt_text = json.dumps(state, sort_keys=True)
             return self.halt_unrecognised(row, entry.entry_id if entry else f"park:{row.slot_id}", halt_text)

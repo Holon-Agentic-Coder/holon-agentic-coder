@@ -13,7 +13,7 @@ dev = [
     "pytest-xdist==3.9.0",
     "taskipy==1.14.1",
     "ruff==0.15.20",
-    "hypothesis==6.170.17",
+    "hypothesis==6.179.0",
     "ty==1.4.0",
     "hatchling==1.33.0",
     "editables==0.5",

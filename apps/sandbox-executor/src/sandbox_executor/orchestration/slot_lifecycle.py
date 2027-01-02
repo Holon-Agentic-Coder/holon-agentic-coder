@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -37,6 +38,9 @@ _RUN_HALTS = frozenset({OUTCOME_WAITING, OUTCOME_IDLE, OUTCOME_STOPPED, OUTCOME_
 REASON_LAUNCH_REFUSED = "launch refused"
 REASON_POST_MERGE_FAILED = "post-merge failed"
 READY_TO_MERGE_HEADING = "Ready to merge"
+_READY_TO_MERGE_LINE_RE = re.compile(
+    rf"^[ \t]*(?:#{{1,6}}[ \t]+)?(?P<em_start>\*\*|__|\*|_)?{re.escape(READY_TO_MERGE_HEADING)}:?(?(em_start)(?P=em_start):?)[ \t]*$"
+)
 REASON_PR_IS_DRAFT = "pull request is still a draft"
 REASON_MISSING_READY_COMMENT = f"pull request lacks a {READY_TO_MERGE_HEADING} comment naming the current head SHA"
 REASON_CARD_NOT_IN_REVIEW = f"Project #2 card is not in {COLUMN_IN_REVIEW}"
@@ -54,7 +58,10 @@ class PromotionState:
 def has_ready_to_merge_comment(comments: Sequence[str], head_sha: str) -> bool:
     if not head_sha:
         return False
-    return any(READY_TO_MERGE_HEADING in body and head_sha in body for body in comments)
+    return any(
+        head_sha in body and any(_READY_TO_MERGE_LINE_RE.match(line) for line in body.splitlines())
+        for body in comments
+    )
 
 
 def post_merge_gate_refusal(state: PromotionState) -> str | None:

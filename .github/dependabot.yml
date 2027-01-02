@@ -5,15 +5,12 @@ updates:
     schedule:
       interval: "daily"
     ignore:
-      - dependency-name: "ty"
       - dependency-name: "holon"
       - dependency-name: "holon-agentic-coder"
   - package-ecosystem: "uv"
     directory: "/apps/sandbox-executor"
     schedule:
       interval: "daily"
-    ignore:
-      - dependency-name: "ty"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -22,3 +19,8 @@ updates:
     directory: "/apps/sandbox-executor"
     schedule:
       interval: "daily"
+    ignore:
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"

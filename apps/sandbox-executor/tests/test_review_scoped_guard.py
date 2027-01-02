@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
+import sys
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -16,6 +19,7 @@ from sandbox_executor.review_ensemble_serialization import deserialize_reviewer_
 from sandbox_executor.review_full_suite_command import FULL_SUITE
 from sandbox_executor.review_scoped_guard import (
     BEYOND_LIMIT,
+    DEFAULT_TARGETED_COMMAND,
     GUARD_NOT_ACTIVE,
     GUARD_PLUGIN,
     GUARD_VARIABLE,
@@ -23,11 +27,14 @@ from sandbox_executor.review_scoped_guard import (
     REFUSED_WIDE_RUN,
     REMOVED_GUARD,
     SCOPED_TEST_FILE_LIMIT,
+    TARGETED_MODE,
     GuardJudgement,
+    default_targeted_turn_env,
     guard_record_path,
     judge_scoped_turn,
     read_guard_record,
     scoped_turn_env,
+    targeted_turn_env,
 )
 from sandbox_executor.review_turn_trace import full_suite_refusal
 from sandbox_executor.turns import TurnResult
@@ -36,6 +43,16 @@ from tests.test_review_ensemble import FakeRunner, FakeRunnerFactory, make_reque
 from tests.test_review_scoped_hand_back import SCOPED_INPUTS
 
 PLUGIN_SOURCE = Path(__file__).resolve().parents[1] / "entrypoint" / "pytest_guard"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+GUARD_TEST_FILE = "apps/sandbox-executor/tests/test_review_scoped_guard.py"
+GUARD_ENV_TEST_IDS = (
+    f"{GUARD_TEST_FILE}::test_the_stage_3_test_run_environment_carries_no_guard",
+    f"{GUARD_TEST_FILE}::test_the_engine_environment_carries_no_guard",
+)
+CHILD_PYTEST_TIMEOUT_SECONDS = 60
+CLEAN_PLUGINS = "other.plugin"
+CLEAN_PYTHONPATH = "/clean/engine/src"
+_PYTEST_SUMMARY_COUNT = re.compile(r"\b(\d+)\s+(passed|failed|error|errors|skipped|deselected|xfailed|xpassed)\b")
 TARGETED = "uv run pytest tests/test_app.py"
 STARTED = {"event": "start", "argv": ["pytest"]}
 NARROW_RUN = {"event": "allowed", "files": ["tests/test_app.py"]}
@@ -322,13 +339,219 @@ def test_guard_flags_are_saved_and_a_saved_result_without_them_still_loads() -> 
         deserialize_reviewer_result({**saved, "guard_flags": "x"})
 
 
-def test_the_stage_3_test_run_environment_carries_no_guard(tmp_path: Path) -> None:
-    env = frozen_env(cwd=str(tmp_path))
+def _set_clean_engine_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(GUARD_VARIABLE, raising=False)
+    monkeypatch.setenv("PYTEST_PLUGINS", CLEAN_PLUGINS)
+    monkeypatch.setenv("PYTHONPATH", CLEAN_PYTHONPATH)
+
+
+def _assert_engine_env_carries_no_guard(env: Mapping[str, str], plugin_dir: str) -> None:
     assert GUARD_VARIABLE not in env
-    assert GUARD_PLUGIN not in env.get("PYTEST_PLUGINS", "")
+    plugins = [name.strip() for name in env.get("PYTEST_PLUGINS", "").split(",") if name.strip()]
+    assert GUARD_PLUGIN not in plugins
+    pythonpath_entries = [entry for entry in env.get("PYTHONPATH", "").split(os.pathsep) if entry]
     assert GUARD_PLUGIN not in env.get("PYTHONPATH", "")
+    assert plugin_dir not in pythonpath_entries
 
 
-def test_the_engine_environment_carries_no_guard() -> None:
-    assert GUARD_VARIABLE not in os.environ
-    assert GUARD_PLUGIN not in os.environ.get("PYTEST_PLUGINS", "")
+def _run_guarded_turn(tmp_path: Path, installed_plugin: str) -> dict[str, str]:
+    turns = RecordingTurns(TARGETED, records=(STARTED, NARROW_RUN))
+    result = _run(tmp_path, turns)
+    assert result.status is ReviewerStatus.COMPLETED
+    (turn_env,) = turns.envs
+    assert turn_env is not None
+    assert GUARD_VARIABLE in turn_env
+    assert GUARD_PLUGIN in turn_env["PYTEST_PLUGINS"].split(",")
+    assert turn_env["PYTHONPATH"].split(os.pathsep)[0] == installed_plugin
+    return turn_env
+
+
+def _assert_env_restored(before: Mapping[str, str], after: Mapping[str, str]) -> None:
+    assert dict(after) == dict(before)
+
+
+class LeakingTurns(RecordingTurns):
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, leak: Mapping[str, str]) -> None:
+        super().__init__(TARGETED, records=(STARTED, NARROW_RUN))
+        self.monkeypatch = monkeypatch
+        self.leak = dict(leak)
+
+    def __call__(self, cmd: list[str], **kwargs: Any) -> TurnResult:
+        for key, value in self.leak.items():
+            self.monkeypatch.setenv(key, value)
+        return super().__call__(cmd, **kwargs)
+
+
+def test_the_stage_3_test_run_environment_carries_no_guard(
+    tmp_path: Path, installed_plugin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_clean_engine_env(monkeypatch)
+    _run_guarded_turn(tmp_path, installed_plugin)
+    _assert_engine_env_carries_no_guard(frozen_env(cwd=str(tmp_path)), installed_plugin)
+
+
+def test_the_engine_environment_carries_no_guard(
+    tmp_path: Path, installed_plugin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_clean_engine_env(monkeypatch)
+    _run_guarded_turn(tmp_path, installed_plugin)
+    _assert_engine_env_carries_no_guard(os.environ, installed_plugin)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        pytest.param(GUARD_VARIABLE, '{"limit": 20}', id="guard-variable"),
+        pytest.param("PYTEST_PLUGINS", f"{CLEAN_PLUGINS},{GUARD_PLUGIN}", id="guard-plugin-in-pytest-plugins"),
+        pytest.param(
+            "PYTHONPATH", f"/tmp/{GUARD_PLUGIN}{os.pathsep}{CLEAN_PYTHONPATH}", id="guard-plugin-in-pythonpath"
+        ),
+        pytest.param("PYTHONPATH", f"{PLUGIN_SOURCE}{os.pathsep}{CLEAN_PYTHONPATH}", id="plugin-dir-in-pythonpath"),
+    ],
+)
+def test_the_guard_env_check_fails_when_a_turn_leaks_the_guard_into_the_engine_env(
+    tmp_path: Path, installed_plugin: str, monkeypatch: pytest.MonkeyPatch, key: str, value: str
+) -> None:
+    _set_clean_engine_env(monkeypatch)
+    turns = LeakingTurns(monkeypatch, {key: value})
+    result = _run(tmp_path, turns)
+    assert result.status is ReviewerStatus.COMPLETED
+    with pytest.raises(AssertionError):
+        _assert_engine_env_carries_no_guard(frozen_env(cwd=str(tmp_path)), installed_plugin)
+    with pytest.raises(AssertionError):
+        _assert_engine_env_carries_no_guard(os.environ, installed_plugin)
+
+
+@pytest.mark.parametrize(
+    "test_fn",
+    [
+        test_the_stage_3_test_run_environment_carries_no_guard,
+        test_the_engine_environment_carries_no_guard,
+    ],
+)
+def test_the_two_guard_env_tests_restore_the_process_environment(
+    tmp_path: Path, installed_plugin: str, test_fn: Any
+) -> None:
+    with pytest.MonkeyPatch.context() as outer:
+        outer.setenv(GUARD_VARIABLE, '{"limit": 20}')
+        outer.setenv("PYTEST_PLUGINS", f"existing.plugin,{GUARD_PLUGIN}")
+        outer.setenv("PYTHONPATH", f"/existing/path{os.pathsep}{installed_plugin}")
+        before = dict(os.environ)
+        with pytest.MonkeyPatch.context() as inner:
+            test_fn(tmp_path, installed_plugin, inner)
+        _assert_env_restored(before, os.environ)
+
+
+def test_the_env_restoration_check_fails_when_a_test_value_remains() -> None:
+    before = {"PYTEST_PLUGINS": f"existing.plugin,{GUARD_PLUGIN}", "PYTHONPATH": "/existing/path"}
+    leaked = {**before, "PYTEST_PLUGINS": CLEAN_PLUGINS}
+    with pytest.raises(AssertionError):
+        _assert_env_restored(before, leaked)
+
+
+def test_targeted_turn_env_sets_targeted_mode_and_command(tmp_path: Path) -> None:
+    assert targeted_turn_env(str(tmp_path), base={}, plugin_dir=str(tmp_path)) is None
+    env = targeted_turn_env(
+        "/repo", base={"HOME": "/h"}, targeted_command="uv run pytest t.py", plugin_dir=str(PLUGIN_SOURCE)
+    )
+    assert env is not None
+    assert json.loads(env[GUARD_VARIABLE]) == {"mode": TARGETED_MODE, "tree": "/repo", "command": "uv run pytest t.py"}
+    default_env = targeted_turn_env("/repo", base={}, plugin_dir=str(PLUGIN_SOURCE))
+    assert default_env is not None
+    assert json.loads(default_env[GUARD_VARIABLE])["command"] == DEFAULT_TARGETED_COMMAND
+
+
+def _unguarded_base_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env.pop(GUARD_VARIABLE, None)
+    env.pop("PYTEST_ADDOPTS", None)
+    plugins = [
+        name.strip()
+        for name in env.get("PYTEST_PLUGINS", "").split(",")
+        if name.strip() and name.strip() != GUARD_PLUGIN
+    ]
+    if plugins:
+        env["PYTEST_PLUGINS"] = ",".join(plugins)
+    else:
+        env.pop("PYTEST_PLUGINS", None)
+    guard_dirs = {str(PLUGIN_SOURCE), review_scoped_guard.GUARD_PLUGIN_DIR}
+    pythonpath = [
+        entry
+        for entry in env.get("PYTHONPATH", "").split(os.pathsep)
+        if entry and entry not in guard_dirs and GUARD_PLUGIN not in entry
+    ]
+    if pythonpath:
+        env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+    else:
+        env.pop("PYTHONPATH", None)
+    return env
+
+
+def _run_guard_env_tests_in_child(env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-o", "addopts=--strict-markers", "-n", "0", *GUARD_ENV_TEST_IDS],
+        cwd=str(REPO_ROOT),
+        env=dict(env),
+        capture_output=True,
+        text=True,
+        timeout=CHILD_PYTEST_TIMEOUT_SECONDS,
+        check=False,
+    )
+
+
+def _assert_child_pytest_passed_exact_count(result: subprocess.CompletedProcess[str], expected: int) -> None:
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, output
+    counts: dict[str, int] = {}
+    for line in reversed(output.splitlines()):
+        matches = _PYTEST_SUMMARY_COUNT.findall(line)
+        if matches:
+            counts = {kind: int(number) for number, kind in matches}
+            break
+    assert counts == {"passed": expected}, output
+
+
+@pytest.mark.parametrize("mode", ["scoped", "targeted", "unguarded"])
+def test_the_two_guard_env_tests_pass_in_scoped_targeted_and_unguarded_child_runs(tmp_path: Path, mode: str) -> None:
+    base = _unguarded_base_env()
+    if mode == "scoped":
+        env = scoped_turn_env(str(REPO_ROOT), str(tmp_path / "record.jsonl"), base=base, plugin_dir=str(PLUGIN_SOURCE))
+    elif mode == "targeted":
+        env = targeted_turn_env(str(REPO_ROOT), base=base, plugin_dir=str(PLUGIN_SOURCE))
+    else:
+        env = base
+    assert env is not None
+    result = _run_guard_env_tests_in_child(env)
+    _assert_child_pytest_passed_exact_count(result, expected=2)
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout"),
+    [
+        pytest.param(0, "=== 2 skipped in 0.01s ===", id="all-skipped"),
+        pytest.param(0, "=== 1 passed, 1 skipped in 0.01s ===", id="one-skipped"),
+        pytest.param(0, "=== no tests ran in 0.01s ===", id="zero-collected-exit-0"),
+        pytest.param(5, "=== no tests ran in 0.01s ===", id="zero-collected-exit-5"),
+        pytest.param(0, "=== 2 deselected in 0.01s ===", id="all-deselected"),
+    ],
+)
+def test_the_child_pytest_output_check_rejects_skipped_and_uncollected_runs(returncode: int, stdout: str) -> None:
+    result = subprocess.CompletedProcess(["pytest"], returncode, stdout=stdout, stderr="")
+    with pytest.raises(AssertionError):
+        _assert_child_pytest_passed_exact_count(result, expected=2)
+
+
+def test_default_targeted_turn_env_activates_for_execute_or_review_flag_in_argv() -> None:
+    assert default_targeted_turn_env("/repo", base={}, argv=["review_loop.py"], plugin_dir=str(PLUGIN_SOURCE)) is None
+    assert (
+        default_targeted_turn_env(None, base={}, argv=["--targeted-review-tests"], plugin_dir=str(PLUGIN_SOURCE))
+        is None
+    )
+    for flag in ("--targeted-review-tests", "--targeted-execute-tests"):
+        env = default_targeted_turn_env("/repo", base={}, argv=["entry.py", flag], plugin_dir=str(PLUGIN_SOURCE))
+        assert env is not None
+        assert json.loads(env[GUARD_VARIABLE]) == {
+            "mode": TARGETED_MODE,
+            "tree": "/repo",
+            "command": DEFAULT_TARGETED_COMMAND,
+        }

@@ -440,9 +440,13 @@ def test_run_cmd_lasting_failure_prints_the_note_and_exits(
     with pytest.raises(SystemExit) as exc_info:
         intent_creator.run_cmd(["git", "show", "HEAD:intent.json"])
     assert exc_info.value.code == 128
-    assert len(calls) == 4
+    assert len(calls) == git_object_retry.MAX_ATTEMPTS
     stderr_block = capsys.readouterr().out.split("Stderr:\n", 1)[1]
-    assert stderr_block.startswith(f"git could not read object {_UNREADABLE_OBJECT} after 4 attempts")
+    assert stderr_block.startswith(
+        git_object_retry.lasting_failure_note(
+            _UNREADABLE_OBJECT, git_object_retry.MAX_ATTEMPTS, sum(git_object_retry.RETRY_WAITS_SECONDS)
+        )
+    )
     assert "resumable" in stderr_block.splitlines()[0]
 
 

@@ -6,18 +6,12 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from typing import Any
 
 from sandbox_executor.agent_api_error import detect_api_error
-from sandbox_executor.artefacts import (
-    PLAN_REQUIRED_METRICS,
-    PLAN_SPEC,
-    ArtefactReport,
-    plan_write_protocol,
-    validate_artefact,
-)
+from sandbox_executor.artefacts import PLAN_REQUIRED_METRICS, PLAN_SPEC, ArtefactReport, validate_artefact
 from sandbox_executor.budgets import BudgetBreach, StageTimer, format_stage_summary, load_budgets, read_replan_feedback
+from sandbox_executor.criterion_owners import intent_acceptance_criteria, resolve_sub_intent_delivers
+from sandbox_executor.decomposition_rule import DECISION_DECOMPOSED
 from sandbox_executor.entrypoint.planner_helpers import (
     PLANNER_GIT_IDENTITY,
     PlanContext,
@@ -30,6 +24,11 @@ from sandbox_executor.entrypoint.planner_helpers import (
     format_agent_cmd_for_display,
     run_cmd,
     split_replan_feedback,
+)
+from sandbox_executor.entrypoint.planner_prompt_files import (
+    PlannerHooks,
+    ReplanNotice,
+    write_prompt_and_intent_files,
 )
 from sandbox_executor.entrypoint.planner_stall_detail import record_stall_detail
 from sandbox_executor.formatting import PlanFormatError, format_plan_markdown
@@ -45,23 +44,6 @@ from sandbox_executor.plan_ev_sync import (
 from sandbox_executor.proportional_metric import proportional_plan_impact
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.turns import AuthoringOutcome, record_budget_failure, supervise_authoring_turn
-
-
-@dataclass(frozen=True)
-class PlannerHooks:
-    run_cmd: Callable[..., subprocess.CompletedProcess[str]]
-    run_turn: Callable[..., Any]
-    get_runner: Callable[[str], Any]
-    unique_temp_file: Callable[[str, str], str]
-    get_file_structure: Callable[[str], str]
-    build_replan_paragraph: Callable[[str, float], str]
-    check_plan_ev: Callable[[str, str, str, str], None]
-
-
-@dataclass(frozen=True)
-class ReplanNotice:
-    replan_feedback: str
-    merge_notice: str
 
 
 def load_intent_data(repo_dir: str, intent_branch_prefix: str) -> dict:
@@ -108,50 +90,10 @@ def _record_plan_budget_failure(
     run_cmd_fn([*PLANNER_GIT_IDENTITY, "commit", "-m", commit_msg], cwd=ctx.repo_dir, check=False)
 
 
-def _write_prompt_and_intent_files(
-    ctx: PlanContext,
-    template: str,
-    intent_data: Mapping[str, object],
-    feedback: ReplanNotice,
-    hooks: PlannerHooks,
-) -> tuple[str, str, str, str]:
-    # why: unique names so concurrent plans never clobber each other; cleaned up if any write step raises
-    prompt_file: str | None = None
-    intent_file: str | None = None
-    try:
-        prompt_file = hooks.unique_temp_file(f"plan_prompt-{ctx.plan_seq}-", ".md")
-        intent_file = hooks.unique_temp_file(f"intent-{ctx.plan_seq}-", ".json")
-        prompt_parts = [template, "\n\nRepository file structure:\n", hooks.get_file_structure(ctx.repo_dir)]
-        if feedback.replan_feedback:
-            prompt_parts.append(hooks.build_replan_paragraph(feedback.replan_feedback, ctx.entropy_budget))
-        if feedback.merge_notice:
-            prompt_parts.append(f"\n\n{feedback.merge_notice}\n")
-        prompt_content = "".join(prompt_parts)
-        intent_payload = (
-            {**intent_data, "replan_feedback": feedback.replan_feedback} if feedback.replan_feedback else intent_data
-        )
-        intent_content = json.dumps(intent_payload)
-        with open(intent_file, "w") as f:
-            f.write(intent_content)
-
-        os.makedirs(os.path.dirname(ctx.plan_md_path), exist_ok=True)
-        # why: some agents do not support file-based parameters
-        context = f"{prompt_content}\n\nIntent metadata:\n{intent_content}"
-        full_prompt = f"{context}\n\n{plan_write_protocol(ctx.plan_md_rel)}"
-        with open(prompt_file, "w") as f:
-            f.write(full_prompt)
-    except BaseException:
-        for temp_f in (prompt_file, intent_file):
-            if temp_f is not None and os.path.exists(temp_f):
-                os.remove(temp_f)
-        raise
-    return prompt_file, intent_file, full_prompt, context
-
-
 def run_authoring_stage(
     ctx: PlanContext, template: str, intent_data: Mapping[str, object], feedback: ReplanNotice, hooks: PlannerHooks
 ) -> tuple[AuthoringOutcome | None, str, StageTimer, str]:
-    prompt_file, intent_file, full_prompt, context = _write_prompt_and_intent_files(
+    prompt_file, intent_file, full_prompt, context = write_prompt_and_intent_files(
         ctx, template, intent_data, feedback, hooks
     )
     try:
@@ -324,7 +266,13 @@ def commit_plan_and_ledger(
             _fail_plan_attempt(ctx.repo_dir, ctx.plan_md_rel, str(e))
         warning = f"Warning: {redact_agent_secrets(str(e))}; plan kept as written for the flow markdown repair."
         print(warning, file=sys.stderr)
-    plan_entry.update(_plan_decision_fields(plan_entry, ctx.plan_md_path, intent_data))
+    decision = _plan_decision_fields(plan_entry, ctx.plan_md_path, intent_data)
+    criteria = intent_acceptance_criteria(intent_data)
+    if criteria and decision.get("decomposition_decision") == DECISION_DECOMPOSED:
+        decision["sub_intents"], owner_warnings = resolve_sub_intent_delivers(decision["sub_intents"], criteria)
+        for owner_warning in owner_warnings:
+            print(f"Warning: {redact_agent_secrets(owner_warning)}", file=sys.stderr)
+    plan_entry.update(decision)
     # why: the row is written after the re-plan notice left the call chain, so the feedback is read as main reads it
     replan_feedback, _merge_notice = split_replan_feedback(read_replan_feedback(os.environ))
     try:

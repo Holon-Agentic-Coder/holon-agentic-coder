@@ -69,7 +69,7 @@ def test_reset_time_forms(text: str, minutes: float) -> None:
 
 def test_reset_time_absent_or_unknown_zone() -> None:
     assert parse_reset_time("no time here", NOW) is None
-    assert parse_reset_time("resets at 5pm (Nowhere/Land)", NOW) == NOW + timedelta(hours=7)
+    assert parse_reset_time("resets at 5pm (Nowhere/Land)", NOW) is None
 
 
 DEC_NOW = datetime(2026, 12, 6, 21, 0, tzinfo=UTC)

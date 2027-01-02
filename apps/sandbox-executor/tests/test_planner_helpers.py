@@ -397,6 +397,28 @@ def test_planner_run_cmd_lasting_failure_prints_the_note_and_exits(
     with pytest.raises(SystemExit) as exc_info:
         planner_helpers.run_cmd(["git", "log", "-1"])
     assert exc_info.value.code == 128
-    assert len(calls) == 4
+    assert len(calls) == git_object_retry.MAX_ATTEMPTS
     stderr_block = capsys.readouterr().out.split("Stderr:\n", 1)[1]
-    assert stderr_block.startswith(f"git could not read object {_UNREADABLE_OBJECT} after 4 attempts")
+    assert stderr_block.startswith(
+        git_object_retry.lasting_failure_note(
+            _UNREADABLE_OBJECT, git_object_retry.MAX_ATTEMPTS, sum(git_object_retry.RETRY_WAITS_SECONDS)
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("intent_data", "expected_intent_id"),
+    [
+        ({"intent_id": "I-123-demo/_"}, "I-123-demo"),
+        ({"intent_id": "I-123-root/P-2-CLA-X--1-kid/_"}, "I-123-root/P-2-CLA-X--1-kid"),
+        ({"intent_id": "   ", "branch": "I-123-alias/_"}, "I-123-alias"),
+        ({"intent_id": "/_", "branch": "I-123-alias"}, "I-123-alias"),
+        ({"intent_id": "   ", "branch": "/_"}, "I-123-demo"),
+        ({}, "I-123-demo"),
+    ],
+)
+def test_build_template_values_normalises_intent_id_and_falls_through_blanks(
+    tmp_path: Path, intent_data: dict[str, str], expected_intent_id: str
+) -> None:
+    values = build_template_values(_make_ctx(tmp_path), "2.1.0", intent_data)
+    assert values["intent_id"] == expected_intent_id

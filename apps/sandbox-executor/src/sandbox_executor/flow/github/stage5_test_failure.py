@@ -5,13 +5,12 @@ import re
 from typing import Any
 
 from sandbox_executor.calibration.run import calibration_commit_env
-from sandbox_executor.entrypoint.test_failure_record import (
-    LEDGER_RELPATH,
-    STAGE_5,
-    TestFailureEvidence,
-    excerpts_by_test,
-    record_test_failure,
-    recorded_failures,
+from sandbox_executor.entrypoint import (
+    review_failure_detail,
+    targeted_test_mode,
+    test_failure_classify,
+    test_failure_record,
+    whole_tree_tests,
 )
 from sandbox_executor.failure_classification import UNDIAGNOSED_CLASSIFICATION
 from sandbox_executor.flow.context import FlowContext
@@ -20,23 +19,47 @@ from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.redaction import redact_agent_secrets
 
+_MAX_RECORDED_IDS = test_failure_record.MAX_RECORDED_IDS
+_RERUN_COMMAND = test_failure_classify.RERUN_COMMAND
+_UNIT_TEST_MARKER_SELECTION = targeted_test_mode.UNIT_TEST_MARKER_SELECTION
+_select_targeted_tests = targeted_test_mode.select_targeted_tests
+_run_targeted_selection = targeted_test_mode.run_targeted_selection
+_failed_test_ids_from_output = review_failure_detail.failed_test_ids
+_whole_tree_tests = whole_tree_tests
+
 UNKNOWN_EXECUTION_ID = "E-unknown"
 _LOG_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*Z ?")
 _GH_LOG_PREFIX_COLUMNS = 2
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_NESTED_PYTEST_PREFIX = re.compile(r"^E\s+(?=(?:\[gw\d+\]\s*)?(?:FAILED|ERROR)\s+\S)")
+
+
+def _nested_failure_lines(text: str) -> str:
+    unwrapped: list[str] = []
+    for raw_line in text.splitlines():
+        line = _ANSI.sub("", raw_line).strip()
+        if _NESTED_PYTEST_PREFIX.match(line):
+            unwrapped.append(_NESTED_PYTEST_PREFIX.sub("", line, count=1))
+    return "\n".join(unwrapped)
 
 
 def check_log_failures(output: str) -> tuple[tuple[str, ...], str]:
     text = "\n".join(
         _LOG_TIMESTAMP.sub("", line.split("\t", _GH_LOG_PREFIX_COLUMNS)[-1]) for line in output.splitlines()
     )
-    ids, _excerpts = recorded_failures(text)
-    return ids, text
+    ids, _excerpts = test_failure_record.recorded_failures(text)
+    nested = _nested_failure_lines(text)
+    if not nested:
+        return ids, text
+    nested_ids, _nested_excerpts = test_failure_record.recorded_failures(nested)
+    combined = tuple(sorted({*ids, *nested_ids})[:_MAX_RECORDED_IDS])
+    return combined, text
 
 
 def _commit_and_push_ledger(context: FlowContext, branch: str) -> str | None:
     repo_dir = context.target_worktree
     head = run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir, check=False)
-    ledger_paths = ledger_commit_paths(repo_dir, LEDGER_RELPATH[-1])
+    ledger_paths = ledger_commit_paths(repo_dir, test_failure_record.LEDGER_RELPATH[-1])
     if head.returncode != 0 or head.stdout.strip() != branch or not ledger_paths:
         context.log(f"Stage 5 test-failure row left uncommitted: HEAD is not '{branch}' or no ledger path exists.")
         return None
@@ -62,16 +85,16 @@ def record_stage5_test_failure(context: FlowContext, final_head: str, output: st
         return None
     branch = context.execution_branch or context.intent_branch or ""
     execution_id = next((part for part in branch.split("/") if part.startswith("E-")), UNKNOWN_EXECUTION_ID)
-    evidence = TestFailureEvidence(
+    evidence = test_failure_record.TestFailureEvidence(
         run_id=f"{execution_id}:{final_head}",
-        stage=STAGE_5,
+        stage=test_failure_record.STAGE_5,
         head_sha=final_head,
         failing_ids=ids,
-        excerpts=excerpts_by_test(text, ids),
+        excerpts=test_failure_record.excerpts_by_test(text, ids),
         classification=UNDIAGNOSED_CLASSIFICATION,
     )
-    ledger_path = os.path.join(context.target_worktree, *LEDGER_RELPATH)
-    row = record_test_failure(ledger_path, evidence, branch=branch, execution_id=execution_id)
+    ledger_path = os.path.join(context.target_worktree, *test_failure_record.LEDGER_RELPATH)
+    row = test_failure_record.record_test_failure(ledger_path, evidence, branch=branch, execution_id=execution_id)
     if row is None or context.dry_run:
         return row
     try:

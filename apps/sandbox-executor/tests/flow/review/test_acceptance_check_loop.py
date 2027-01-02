@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY
+from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY, unmet_in_record
 
 from tests.flow.review.test_acceptance_check import (
     CRITERIA,
@@ -13,6 +15,7 @@ from tests.flow.review.test_acceptance_check import (
     RecordingResolver,
     ScriptedCheck,
     _issue_body,
+    _issue_cli,
     failed_reply,
     raising_reply,
     run_loop,
@@ -79,6 +82,36 @@ def test_unmet_at_the_iteration_cap_names_each_criterion_in_the_halt_reasons(tmp
     assert f"Acceptance criterion unmet: {CRITERIA[0]}" in summary
     assert f"Acceptance criterion unmet: {CRITERIA[2]}" in summary
     assert CRITERIA[1] not in summary
+
+
+@pytest.mark.parametrize(
+    ("ci", "approved"),
+    [
+        ({"all_passed": True, "total": 1, "passed": 1, "source": "github_cli"}, True),
+        ({"all_passed": True, "source": "local_tests"}, False),
+    ],
+    ids=["green_ci_of_the_head", "no_ci_result_for_the_head"],
+)
+def test_the_loop_decides_a_ci_only_criterion_from_a_measured_ci_result(tmp_path, ci, approved):
+    check = ScriptedCheck(verdicts_reply())
+    setup = LoopSetup(body="## Acceptance\n- [ ] CI checks pass\n", max_iterations=1, stubs=_LoopStubs(ci=ci))
+
+    res, _ctx = run_loop(tmp_path, check, setup)
+
+    assert res["consensus"]["approved"] is approved
+    assert ("acceptance_failure" in res["consensus"]) is False
+
+
+def test_green_ci_overrules_a_raw_unmet_verdict_on_a_ci_only_criterion_in_the_stored_unmet_list(tmp_path):
+    green = {"all_passed": True, "total": 1, "passed": 1, "source": "github_cli"}
+    setup = LoopSetup(body="## Acceptance\n- [ ] CI checks pass\n", max_iterations=1, stubs=_LoopStubs(ci=green))
+
+    res, _ctx = run_loop(tmp_path, ScriptedCheck(verdicts_reply("CI checks pass")), setup)
+
+    record = res["consensus"][ACCEPTANCE_RECORD_KEY]
+    assert res["consensus"]["approved"] is True
+    assert [entry["verdict"] for entry in record["verdicts"]] == ["unmet"]
+    assert unmet_in_record(record) == []
 
 
 @pytest.mark.parametrize(
@@ -238,7 +271,9 @@ def test_a_checkpoint_without_the_record_runs_the_check(tmp_path, monkeypatch):
 
 
 def test_a_ledger_only_commit_reuses_the_record_and_a_code_commit_checks_again(tmp_path, monkeypatch):
-    _real_git(tmp_path, "init", "-q", "-b", "feature-x")
+    _real_git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "README.md", "base\n")
+    _real_git(tmp_path, "checkout", "-q", "-b", "feature-x")
     checked = _commit(tmp_path, "src/app.py", "print('meets the criteria')\n")
     ledger_only = _commit(tmp_path, "executions/E-1.md", "# Execution\n")
     code_change = _commit(tmp_path, "src/app.py", "print('changed after the check')\n")
@@ -273,6 +308,121 @@ def test_a_mechanical_target_merge_keeps_the_fingerprint_and_reuses_the_record(t
 
     assert check.calls == []
     assert reused["consensus"][ACCEPTANCE_RECORD_KEY]["covers_head_sha"] == merged
+
+
+def test_a_merge_of_main_checks_again_when_the_pull_request_base_is_release(tmp_path, monkeypatch):
+    repo, checked = _release_based_execution_branch(tmp_path)
+    _real_git(repo, "checkout", "-q", "main")
+    _commit(repo, "src/landed.py", "print('landed on main')\n")
+    _real_git(repo, "checkout", "-q", EXEC_TARGET)
+    _real_git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "--no-edit", "main")
+    _real_git(repo, "push", "-q", "origin", "--all")
+    merged = _real_git(repo, "rev-parse", "HEAD")
+    criteria = ["Update `src/app.py`"]
+    verdicts = verdicts_reply()(checked, criteria)["verdicts"]
+    record = {"head_sha": checked, "criteria": criteria, "verdicts": verdicts}
+
+    res, check, _resolver = run_loop_with_the_real_branch_resolution(
+        repo, monkeypatch, criteria, RELEASE_BASE_VIEW, {ACCEPTANCE_RECORD_KEY: record, "base_branch": "main"}
+    )
+
+    assert [call["head_sha"] for call in check.calls] == [merged]
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"]["base_branch"] == "release"
+    assert res["consensus"][ACCEPTANCE_RECORD_KEY]["head_sha"] == merged
+
+
+def _release_based_execution_branch(tmp_path: Path) -> tuple[Path, str]:
+    repo, origin = tmp_path / "repo", tmp_path / "origin.git"
+    repo.mkdir()
+    _real_git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _real_git(repo, "init", "-q", "-b", "main")
+    _real_git(repo, "remote", "add", "origin", str(origin))
+    _commit(repo, "README.md", "base\n")
+    _real_git(repo, "checkout", "-q", "-b", "release")
+    _commit(repo, "src/released.py", "print('already on the release branch')\n")
+    _real_git(repo, "checkout", "-q", "-b", EXEC_TARGET)
+    head = _commit(repo, "src/app.py", "print('the change')\n")
+    _real_git(repo, "push", "-q", "origin", "--all")
+    return repo, head
+
+
+def _pull_request_base_cli(criteria: Sequence[str], view: subprocess.CompletedProcess[str]) -> Any:
+    issue_cli = _issue_cli(_issue_body(criteria))
+
+    def run(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
+        return view if args == ["pr", "view", "1", "--json", "baseRefName"] else issue_cli(args, cwd)
+
+    return run
+
+
+def run_loop_with_the_real_branch_resolution(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    criteria: Sequence[str],
+    view: subprocess.CompletedProcess[str],
+    checkpoint: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], ScriptedCheck, RecordingResolver]:
+    from sandbox_executor.flow.review import ensemble, loop_iteration
+
+    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", ensemble._resolve_reviewed_target)
+    check, resolver = ScriptedCheck(verdicts_reply()), RecordingResolver()
+    cli = _pull_request_base_cli(criteria, view)
+    setup = LoopSetup(cli=cli, resolver=resolver, max_iterations=1, auto_pr=True, checkpoint=checkpoint)
+    res, _ctx = run_loop(repo, check, setup)
+    return res, check, resolver
+
+
+RELEASE_BASE_VIEW = subprocess.CompletedProcess([], 0, json.dumps({"baseRefName": "release"}), "")
+
+
+def test_a_path_only_the_pull_request_base_holds_is_left_open_in_the_loop(tmp_path, monkeypatch):
+    repo, _head = _release_based_execution_branch(tmp_path)
+    criteria = ["Update `src/app.py`", "Update `src/released.py`"]
+
+    res, check, resolver = run_loop_with_the_real_branch_resolution(repo, monkeypatch, criteria, RELEASE_BASE_VIEW)
+
+    assert res["consensus"]["approved"] is True and resolver.findings == []
+    assert [call["base_branch"] for call in check.calls] == ["release"]
+    left_open = [(criteria[1], "open for a person: src/released.py")]
+    assert unmet_in_record(res["consensus"][ACCEPTANCE_RECORD_KEY]) == left_open
+
+
+def test_the_consensus_records_the_base_of_the_pull_request(tmp_path, monkeypatch):
+    from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
+
+    repo, head = _release_based_execution_branch(tmp_path)
+
+    res, _check, _resolver = run_loop_with_the_real_branch_resolution(
+        repo, monkeypatch, ["Update `src/app.py`"], RELEASE_BASE_VIEW
+    )
+
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"]["base_branch"] == "release"
+    against_main = approval_fingerprint_of(str(repo), head, "main")
+    against_release = approval_fingerprint_of(str(repo), head, "release")
+    assert res["consensus"]["approval_fingerprint"] == against_release != against_main
+
+
+@pytest.mark.parametrize(
+    ("view", "cause"),
+    [
+        (subprocess.CompletedProcess([], 1, "", "HTTP 502"), "the base branch of pull request #1 could not be read"),
+        (
+            subprocess.CompletedProcess([], 0, json.dumps({"baseRefName": "gone"}), ""),
+            "base branch 'gone' could not be fetched from origin",
+        ),
+    ],
+    ids=["unreadable_pull_request", "missing_branch"],
+)
+def test_a_pull_request_base_that_cannot_be_used_fails_the_check(tmp_path, monkeypatch, view, cause):
+    repo, _head = _release_based_execution_branch(tmp_path)
+
+    res, check, _resolver = run_loop_with_the_real_branch_resolution(repo, monkeypatch, ["Update `src/app.py`"], view)
+
+    assert check.calls == []
+    assert res["consensus"]["approved"] is False
+    assert cause in res["consensus"]["acceptance_failure"]
 
 
 def _attesting_issue_cli(merged_state: str | None) -> Any:
@@ -318,3 +468,67 @@ def test_stale_unmet_acceptance_findings_are_dropped_when_a_new_head_is_pushed(t
     assert not any(row.id.startswith("ACC-") for row in resolver.findings[1])
     assert [call["head_sha"] for call in check.calls][1] == "fixed-head-2"
     assert res["consensus"]["approved"] is True
+
+
+@pytest.mark.parametrize("evidence", [(), ("tests/test_nothing.py::test_nothing",)], ids=["empty", "absent_test"])
+def test_loop_routes_gate_rule_violations_to_resolver_and_records_no_consensus(tmp_path, evidence):
+    resolver = RecordingResolver()
+    body_lines = ["Feature works"]
+    check = ScriptedCheck(verdicts_reply(evidence=evidence))
+
+    res, _ctx = run_loop(
+        tmp_path,
+        check,
+        LoopSetup(body=_issue_body(body_lines), resolver=resolver, max_iterations=1),
+    )
+
+    assert res["consensus"]["approved"] is False
+    assert res["approved"] is False
+    assert resolver.findings
+    summaries = [row.summary for row in resolver.findings[0] if row.id.startswith("ACC-")]
+    assert summaries == [f"Acceptance criterion unmet: {line}" for line in body_lines]
+    assert [criterion for criterion, _ in unmet_in_record(res["consensus"][ACCEPTANCE_RECORD_KEY])] == body_lines
+
+
+def test_loop_leaves_a_met_criterion_naming_an_absent_file_open_without_a_resolver_pass(tmp_path):
+    resolver = RecordingResolver()
+    criterion = "Add `src/missing.py` with the parser"
+    setup = LoopSetup(body=_issue_body([criterion]), resolver=resolver, max_iterations=1)
+
+    res, _ctx = run_loop(tmp_path, ScriptedCheck(verdicts_reply()), setup)
+
+    assert res["consensus"]["approved"] is True and resolver.findings == []
+    left_open = [(criterion, "open for a person: src/missing.py")]
+    assert unmet_in_record(res["consensus"][ACCEPTANCE_RECORD_KEY]) == left_open
+
+
+@pytest.mark.parametrize("reporting_pr", ["77", "40"], ids=["own_report", "report_of_another_pull_request"])
+def test_loop_enforces_untick_hold_from_issue_comments(tmp_path, monkeypatch, reporting_pr):
+    from sandbox_executor.flow.criterion_evidence import resolution_marker
+    from sandbox_executor.flow.review import loop_iteration
+    from sandbox_executor.review_target import ReviewTarget
+
+    marker = resolution_marker(reporting_pr)
+    comments = [{"body": f"- met: Feature works (evidence: src/app.py)\n\n{marker}"}]
+
+    def cli(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
+        assert args[:2] == ["issue", "view"]
+        return subprocess.CompletedProcess(
+            args, 0, json.dumps({"body": _issue_body(["Feature works"]), "comments": comments}), ""
+        )
+
+    reviewed = ReviewTarget(
+        raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="head-77", pr_number=77, base_branch="main"
+    )
+    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_a, **_k: (reviewed, None))
+    resolver = RecordingResolver()
+    check = ScriptedCheck(verdicts_reply())
+
+    res, _ctx = run_loop(tmp_path, check, LoopSetup(cli=cli, resolver=resolver, max_iterations=1))
+
+    assert res["consensus"]["approved"] is False
+    assert any(
+        "unticked after an earlier met report" in row.recommendation
+        for row in resolver.findings[0]
+        if row.id.startswith("ACC-")
+    )

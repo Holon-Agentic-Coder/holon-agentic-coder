@@ -9,8 +9,12 @@ from typing import Any
 
 from sandbox_executor.orchestration.slot_launch_env import state_mtime_ns
 
+AWAITING_INDEPENDENT_CHECK_STATUS = "awaiting_independent_check"
+FINISHED_FLOW_CLASSES = frozenset({"ready", AWAITING_INDEPENDENT_CHECK_STATUS})
+
 _EXIT_ACTIONS = {
     "ready": "request_acceptance_check",
+    AWAITING_INDEPENDENT_CHECK_STATUS: "request_acceptance_check",
     "not_ready": "requeue_resume",
     "halted": "requeue_resume",
     "parked": "park_and_notify_once",

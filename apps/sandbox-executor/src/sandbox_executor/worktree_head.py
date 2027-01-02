@@ -7,6 +7,7 @@ import os
 import subprocess
 from collections.abc import Callable, Generator
 
+from sandbox_executor.configuration_read_retry import CONFIGURATION_READ_ERROR
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -143,6 +144,20 @@ def _held_elsewhere(repo_dir: str, state: HeadState, git: GitRunner) -> Reattach
     return ReattachOutcome(ReattachStatus.REFUSED, message, held_by=holder)
 
 
+def stale_resolver_worktree(repo_dir: str, branch: str, run: GitRunner | None = None) -> str | None:
+    git = run or run_git
+    state = read_head_state(repo_dir, branch, git)
+    if not state.detached_elsewhere or not state.branch_tip or not worktree_holding_branch(repo_dir, branch, git):
+        return None
+    own = _stdout(git(["rev-parse", "--absolute-git-dir"], cwd=repo_dir, check=False))
+    return (
+        f"the mounted resolver worktree '{_linked_worktree_path(own)}' is detached at "
+        f"{state.sha[:_SHORT_SHA_LENGTH]}, not at the tip {state.branch_tip[:_SHORT_SHA_LENGTH]} of '{branch}'; "
+        "refusing to start on an older tree. Only this resolver worktree is out of date: it has to be made again at "
+        "the tip, and no other worktree needs a repair."
+    )
+
+
 def reattach_branch(repo_dir: str, branch: str, run: GitRunner | None = None) -> ReattachOutcome:
     git = run or run_git
     state = read_head_state(repo_dir, branch, git)
@@ -171,7 +186,12 @@ def reattach_branch(repo_dir: str, branch: str, run: GitRunner | None = None) ->
 def _repair(
     repo_dir: str, branch: str, step_label: str, log: Callable[[str], None], git: GitRunner
 ) -> ReattachOutcome | None:
-    if (_stdout(git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)) or None) == branch:
+    head = git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)
+    if _stdout(head) == branch:
+        return None
+    if head.returncode != 0 and isinstance(head.stderr, str) and CONFIGURATION_READ_ERROR in head.stderr:
+        # why: git already tried again for this read, and each further read of HEAD would only wait as long
+        log(f"Warning: could not check the worktree HEAD after {step_label}: {redact_agent_secrets(head.stderr)}")
         return None
     state = read_head_state(repo_dir, branch, git)
     if not state.sha:

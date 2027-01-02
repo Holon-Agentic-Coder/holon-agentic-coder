@@ -1,6 +1,8 @@
+import os
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,10 +19,21 @@ from sandbox_executor.entrypoint.executor_impacted_tests import ImpactedTestSele
 from sandbox_executor.entrypoint.executor_targeted_run import TargetedSelectionInputs, measure_targeted_executor_tests
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests
 from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
-from sandbox_executor.entrypoint.test_failure_classify import run_failing_ids
+from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner, run_failing_ids
 from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailureLoop
 from sandbox_executor.entrypoint.test_failure_record import STAGE_3
 from sandbox_executor.entrypoint.test_measurement import TEST_TIMEOUT_ENV, TestMeasurement, run_test_task
+from sandbox_executor.last_test_run import (
+    KIND_LOCAL,
+    KIND_STAGE_3,
+    FailedTests,
+    SuiteRun,
+    declared_suite_run_kind,
+    forget_test_runs,
+    last_failed_tests,
+    ran_tests,
+    record_suite_run,
+)
 
 from tests.process_helpers import ProcessResult
 
@@ -51,6 +64,13 @@ class _ScriptedSession:
 def scripted_suite(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(executor_test_run, "peak_memory_fraction", lambda: None)
     monkeypatch.delenv(TEST_TIMEOUT_ENV, raising=False)
+
+
+@pytest.fixture
+def no_earlier_test_run() -> Iterator[None]:
+    forget_test_runs()
+    yield
+    forget_test_runs()
 
 
 def _full_suite(monkeypatch: pytest.MonkeyPatch, stdout: str, *clock: float) -> None:
@@ -223,3 +243,97 @@ def test_a_rerun_that_could_not_start_is_an_entry_with_the_seconds_of_its_attemp
         ("rerun_scrubbed_env", 0.5),
         ("rerun_base_snapshot", 0.5),
     ]
+
+
+BETA = "tests/test_b.py::test_beta"
+FAILED_AND_ERRORED_OUTPUT = (
+    f"FAILED {ALPHA} - assert 1 == 2\nERROR {BETA} - OSError: no disk\n1 failed, 1 error in 0.1s"
+)
+STAGE_3_RUN = partial(SuiteRun, KIND_STAGE_3, "no commit", "no commit")
+
+
+@pytest.mark.usefixtures("no_earlier_test_run")
+def test_a_failing_precheck_names_its_failed_tests_on_the_row_and_in_the_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _precheck(monkeypatch, FAILED_AND_ERRORED_OUTPUT)
+    monkeypatch.setattr(executor_seams, "measure_executor_tests", lambda *_a, **_kw: pytest.fail("full suite ran"))
+
+    fields = executor_seams.measure_executor_tests_with_precheck(
+        str(tmp_path), CLEAN_REPO, "success", fixer=None, touched_paths=["src/app.py"]
+    )
+
+    assert fields["test_failed_names"] == {"names": [ALPHA, BETA], "omitted": 0}
+    assert last_failed_tests() == FailedTests((ALPHA, BETA))
+    record_suite_run(STAGE_3_RUN(True, selected_tests=("tests/test_a.py", "tests/test_b.py")))
+    assert last_failed_tests() is None
+
+
+@pytest.mark.usefixtures("no_earlier_test_run")
+def test_a_passing_precheck_names_nothing_and_keeps_a_failure_it_did_not_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _precheck(monkeypatch, PASSING_OUTPUT)
+    record_suite_run(STAGE_3_RUN(False, (BETA,)))
+
+    measurement = executor_seams.run_impacted_precheck(str(tmp_path), ["src/app.py"])
+
+    assert measurement.failed_names is None
+    assert last_failed_tests() == FailedTests((BETA,))
+
+
+def _targeted_run(monkeypatch: pytest.MonkeyPatch, output: str, returncode: int) -> list[str | None]:
+    declared: list[str | None] = []
+
+    def session(argv: list[str], *_args: object) -> subprocess.CompletedProcess[str]:
+        declared.append(declared_suite_run_kind())
+        return subprocess.CompletedProcess(argv, returncode, output, "")
+
+    monkeypatch.setattr(executor_targeted_run, "changed_paths_since_merge_base", lambda *_a: frozenset())
+    monkeypatch.setattr(executor_targeted_run, "plan_named_tests", lambda *_a: [])
+    monkeypatch.setattr(executor_targeted_run, "select_targeted_tests", lambda *_a: ["tests/test_a.py"])
+    monkeypatch.setattr(executor_targeted_run, "ShortSummaryRunner", partial(ShortSummaryRunner, session))
+    monkeypatch.setattr(executor_targeted_run, "default_failure_loop", lambda *_a, **_kw: None)
+    return declared
+
+
+@pytest.mark.usefixtures("no_earlier_test_run")
+def test_a_targeted_run_with_a_failed_and_an_errored_test_names_both(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    declared = _targeted_run(monkeypatch, FAILED_AND_ERRORED_OUTPUT, 1)
+
+    fields = measure_targeted_executor_tests(str(tmp_path), CLEAN_REPO, "success", inputs=TargetedSelectionInputs())
+
+    assert fields["test_failed_names"] == {"names": [ALPHA, BETA], "omitted": 0}
+    assert (last_failed_tests(), declared) == (FailedTests((ALPHA, BETA)), [KIND_STAGE_3])
+
+
+@pytest.mark.usefixtures("no_earlier_test_run")
+def test_a_targeted_selection_without_a_test_is_neither_a_named_failure_nor_a_recorded_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _targeted_run(monkeypatch, "no tests ran in 0.1s", 5)
+
+    fields = measure_targeted_executor_tests(str(tmp_path), CLEAN_REPO, "success", inputs=TargetedSelectionInputs())
+
+    assert "test_failed_names" not in fields
+    assert not ran_tests()
+
+
+@pytest.mark.usefixtures("no_earlier_test_run")
+def test_a_rerun_of_the_default_failure_loop_is_recorded_with_its_own_selection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    session = _ScriptedSession(FAILING_OUTPUT, PASSING_OUTPUT, PASSING_OUTPUT)
+    monkeypatch.setattr(test_failure_classify, "run_in_process_group", session)
+    rerun_ids = executor_test_run.default_failure_loop(str(tmp_path), CLEAN_REPO).ports.rerun_ids
+
+    assert rerun_ids((ALPHA,), os.environ).failing_ids == (ALPHA,)
+    assert last_failed_tests() == FailedTests((ALPHA,))
+    assert rerun_ids((ALPHA,), os.environ).passed
+    assert last_failed_tests() is None
+
+    record_suite_run(SuiteRun(KIND_LOCAL, "no commit", "no commit", False, (ALPHA, BETA)))
+    assert rerun_ids((ALPHA,), os.environ).passed
+    assert last_failed_tests() == FailedTests((ALPHA, BETA))

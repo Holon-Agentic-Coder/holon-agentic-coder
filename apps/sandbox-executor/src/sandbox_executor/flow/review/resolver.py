@@ -21,6 +21,7 @@ from sandbox_executor.flow.review.adjudication import (
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _ENGINE_PASSES_PER_DISPATCH
 from sandbox_executor.flow.review.records import _bounded_error_context, record_review_action
+from sandbox_executor.flow.review.resolver_failure_report import _report_resolver_test_failures
 from sandbox_executor.flow.review.resolver_ledger_refusal import _resolver_commit_refusal
 from sandbox_executor.flow.review.resolver_normalize import PushHook as PushHook
 from sandbox_executor.flow.review.resolver_normalize import (
@@ -32,6 +33,7 @@ from sandbox_executor.flow.review.resolver_normalize import (
 from sandbox_executor.flow.review.resolver_normalize import (
     _build_action_id_lookup,
     _normalize_resolver_result,
+    landed_dispositions,
 )
 from sandbox_executor.flow.review.resolver_step_down import _adopt_container_step_downs
 from sandbox_executor.flow.review.resolver_timing import _log_resolver_pass_timing
@@ -48,6 +50,7 @@ from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import budget_push_refusal
 from sandbox_executor.resolver_evidence import OPEN, REJECTED, require_rejection_reason
 from sandbox_executor.resolver_result import read_container_resolver_result
+from sandbox_executor.review_finding_outcomes import renewed_answers
 from sandbox_executor.review_report import (
     FindingDisposition,
     deserialize_finding_dispositions,
@@ -56,6 +59,7 @@ from sandbox_executor.review_report import (
     serialize_finding_for_resolver,
 )
 from sandbox_executor.review_target import ReviewTarget
+from sandbox_executor.saved_fix_handover import remove_handover_after_pass
 
 # why: refused_head_rollback reads this name, so a plans ledger edit is rolled back like a historical plans edit
 _resolver_historical_plan_refusal = _resolver_commit_refusal
@@ -195,6 +199,8 @@ def _dispatch_review_resolver(
         # why: fail closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
         parsed = read_container_resolver_result(data, exit_code, target.head_sha)
         _note_reported_test_runs(context, _SOURCE_RESOLVER_PRE_PUSH, parsed.test_run, iteration)
+        tested_target = dataclasses.replace(target, head_sha=parsed.head_sha or target.head_sha)
+        _report_resolver_test_failures(context, tested_target, iteration, parsed.test_run)
         pushed, push_error = _push_resolver_head(context, target, parsed.head_sha, parsed.error, hook)
         _log_resolver_pass_timing(context, iteration, started, dispatched)
         err = parsed.error or push_error
@@ -276,6 +282,7 @@ class DispositionRecorder:
         for disp in dispositions:
             sig = finding_signature(disp.severity, disp.path, disp.line, disp.summary)
             if sig in self.recorded_keys or not _has_ledger_reason(self.context, disp):
+                self.all_dispositions[:] = renewed_answers(self.all_dispositions, disp)
                 continue
             self.recorded_keys.add(sig)
             intro_id = (
@@ -316,7 +323,8 @@ def _run_resolver_pass(
     lookup = _build_action_id_lookup(resolver_input.findings, resolver_input.action_ids)
     resolved_input = dataclasses.replace(resolver_input, action_ids=lookup)
     if run_resolver_fn is None:
-        return _dispatch_review_resolver(context, target, iteration, resolved_input)
+        outcome = _dispatch_review_resolver(context, target, iteration, resolved_input)
+        return dataclasses.replace(outcome, dispositions=landed_dispositions(outcome))
     try:
         raw = run_resolver_fn(
             target=target,
@@ -337,4 +345,6 @@ def _invoke_resolver_pass(
     context: FlowContext, target: ReviewTarget, iteration: int, resolver_input: ResolverInput, run_resolver_fn: Any
 ) -> ResolverOutcome:
     outcome = _run_resolver_pass(context, target, iteration, resolver_input, run_resolver_fn)
+    remove_handover_after_pass(context.repo_dir, outcome.error, context.dry_run)
+    outcome = dataclasses.replace(outcome, dispositions=landed_dispositions(outcome))
     return finalize_resolver_turn(context, target, iteration, outcome)

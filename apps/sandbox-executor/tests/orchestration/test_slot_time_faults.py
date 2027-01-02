@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor import cli
+from sandbox_executor.cli.commands import slot_metrics
 from sandbox_executor.orchestration import slot_idle_time, slot_running_time
 from sandbox_executor.orchestration.slot_idle_causes import AWAITING_NEXT_PASS
 from sandbox_executor.orchestration.slot_idle_time import OBSERVATION_FILE
@@ -29,17 +30,23 @@ from tests.orchestration.slot_time_rigs import ThreeClockLoop
 from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
 
 
-def _slot_metrics_json(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> dict[str, Any]:
+def _slot_metrics_json(
+    capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str, now: float | None = None
+) -> dict[str, Any]:
     capsys.readouterr()
     args = cli.build_parser().parse_args(["slot-metrics", "--log", str(log_path), "--json", *extra])
-    assert args._run(args) == 0
+    clock = None if now is None else (lambda: now)
+    assert slot_metrics.run(args, now=clock) == 0
     return json.loads(capsys.readouterr().out)
 
 
-def _slot_metrics_text(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> str:
+def _slot_metrics_text(
+    capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str, now: float | None = None
+) -> str:
     capsys.readouterr()
     args = cli.build_parser().parse_args(["slot-metrics", "--log", str(log_path), *extra])
-    assert args._run(args) == 0
+    clock = None if now is None else (lambda: now)
+    assert slot_metrics.run(args, now=clock) == 0
     return capsys.readouterr().out
 
 
@@ -91,7 +98,7 @@ def test_b1_failed_first_interval_write_reports_missing_without_since_or_until(
     monkeypatch.setattr(StageMetricsLog, "record", flaky_record)
     loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
     loop.run(3)
-    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE, now=loop.now)
     slot = payload["slot_time"]["per_slot"]["slot-1"]
     assert payload["slot_time"]["incomplete"] is True
     assert payload["slot_time"]["window_seconds"] == pytest.approx(120.0)
@@ -165,7 +172,7 @@ def test_b2_restart_3600s_after_interrupted_write_books_downtime_as_no_orchestra
     restarted.now = loop.now + 3600.0
     restarted.monotonic = loop.monotonic + 3600.0
     restarted.run(2)
-    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE, now=restarted.now)
     slot = payload["slot_time"]["per_slot"]["slot-1"]
     assert payload["slot_time"]["incomplete"] is True
     assert slot["no_orchestrator_seconds"] == pytest.approx(3600.0, abs=LOOP_POLL_SECONDS)
@@ -183,11 +190,13 @@ def test_d1_truncated_last_line_keeps_later_appends_and_marks_incomplete(
     log_read = StageMetricsLog(log_path).read_log()
     assert log_read.malformed_lines == 1
     assert len(log_read.rows) == 2
-    payload = _slot_metrics_json(capsys, log_path)
+    payload = _slot_metrics_json(capsys, log_path, now=loop.now)
     assert payload["slot_time"]["incomplete"] is True
     assert payload["slot_time"]["malformed_lines"] == 1
     assert payload["slot_time"]["per_slot"]["slot-1"]["idle_seconds"] == pytest.approx(120.0)
-    assert "incomplete log: missing seconds 0.0, malformed lines 1" in _slot_metrics_text(capsys, log_path)
+    assert "incomplete log: missing seconds 0.0, malformed lines 1" in _slot_metrics_text(
+        capsys, log_path, now=loop.now
+    )
 
 
 @pytest.mark.parametrize("restart", [False, True], ids=["single_process", "across_restart"])
@@ -203,10 +212,12 @@ def test_d2_backward_wall_clock_step_of_30s_over_240s_reports_240s(
         restarted.now = loop.now
         restarted.monotonic = loop.monotonic
         restarted.run(3)
+        end_now = restarted.now
     else:
         loop.between_passes = [lambda: None, lambda: loop.step_wall_clock(-30.0)]
         loop.run(5)
-    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+        end_now = loop.now
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE, now=end_now)
     slot = payload["slot_time"]["per_slot"]["slot-1"]
     assert payload["slot_time"]["incomplete"] is False
     assert slot["idle_seconds"] == pytest.approx(240.0)
@@ -245,7 +256,7 @@ def test_d4_rotated_log_with_since_before_first_row_is_incomplete_and_without_si
     assert with_since["slot_time"]["incomplete"] is True
     assert with_since["slot_time"]["per_slot"]["slot-1"]["missing_seconds"] == pytest.approx(100.0)
     assert with_since["slot_time"]["per_slot"]["slot-1"]["idle_seconds"] == pytest.approx(120.0)
-    without_since = _slot_metrics_json(capsys, log_path)
+    without_since = _slot_metrics_json(capsys, log_path, now=1120.0)
     assert without_since["slot_time"]["incomplete"] is False
     assert without_since["slot_time"]["window_seconds"] == pytest.approx(120.0)
     assert without_since["slot_time"]["per_slot"]["slot-1"]["missing_seconds"] == pytest.approx(0.0)
@@ -261,7 +272,7 @@ def test_f6_reboot_without_boot_id_and_larger_uptime_reports_true_36000s_outage(
     restarted.now = loop.now + 36_000.0
     restarted.monotonic = loop.monotonic + 500.0
     restarted.run(2)
-    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE, now=restarted.now)
     slot = payload["slot_time"]["per_slot"]["slot-1"]
     outage = slot["no_orchestrator_seconds"] + slot["missing_seconds"]
     assert outage == pytest.approx(36_000.0, abs=LOOP_POLL_SECONDS)
@@ -342,7 +353,7 @@ def test_forward_wall_clock_step_mid_pass_does_not_invent_elapsed_time(
     monkeypatch.setattr(slot_running_time, "current_boot_id", lambda: "boot-1")
     monkeypatch.setattr("sandbox_executor.cli.commands.watch_slots.card_seams", stepping_seams)
     loop.run(3)
-    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE, now=loop.now)
     slot = payload["slot_time"]["per_slot"]["slot-1"]
     assert payload["slot_time"]["incomplete"] is False
     assert slot["idle_seconds"] == pytest.approx(120.0)
@@ -414,7 +425,7 @@ def test_metrics_write_failure_recovers_using_monotonic_elapsed_across_wall_cloc
     saved = json.loads((loop.state_dir / OBSERVATION_FILE).read_text(encoding="utf-8"))
     assert saved["failed_intervals_from"] is None
     assert saved["failed_intervals_mono"] is None
-    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE, now=loop.now)
     slot = payload["slot_time"]["per_slot"]["slot-1"]
     assert payload["slot_time"]["incomplete"] is True
     assert slot["missing_seconds"] == pytest.approx(60.0)

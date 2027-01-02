@@ -153,6 +153,11 @@ def count_carry_over(context: Any, approved_head: str, merged_head: str) -> None
         count_accounting(context, NON_DEFECT_CHURN, "target_merge")
 
 
+def count_ci_noise_churn(context: Any, head: str, detail: str = "") -> None:
+    event = f"noise:{head}:{detail}" if detail else f"noise:{head}"
+    count_accounting(context, NON_DEFECT_CHURN, "ci_noise", event=event)
+
+
 def count_review_pass(context: Any, scoped: bool, head: str, iteration: int) -> None:
     # why: iterations restart at zero after an amendment, so the generation keeps a repeated head and iteration distinct
     generation = int_or_zero(_accounting_state(context).get(GENERATION))

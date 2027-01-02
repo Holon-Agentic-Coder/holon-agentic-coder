@@ -131,6 +131,7 @@ class FlowContext:
     execution_branch: str | None = None
     calibrated_branch: str | None = None
     amendment_superseded_execution: str | None = None
+    replan_carry_over_execution: str | None = None
     # why: Stage 4 or 5 moves HEAD, so the branch or detached SHA it was on is recorded to return to.
     starting_branch: str | None = None
     starting_detached: bool = False
@@ -195,9 +196,11 @@ class FlowContext:
         return str(self.intent_data.get("slug") or "").strip() or "default"
 
     def targeted_tests_for(self, stage: FlowStage | str) -> bool:
-        return (stage == FlowStage.EXECUTE and self.targeted_execute_tests) or (
-            stage == FlowStage.REVIEW and self.targeted_review_tests
-        )
+        if stage == FlowStage.EXECUTE:
+            return self.targeted_execute_tests
+        if stage == FlowStage.REVIEW:
+            return self.targeted_review_tests
+        return self.targeted_execute_tests or self.targeted_review_tests
 
     def background_measurement_active(self) -> bool:
         targeted = self.targeted_execute_tests or self.targeted_review_tests
@@ -230,6 +233,7 @@ class FlowContext:
             "execution_branch": self.execution_branch,
             "calibrated_branch": self.calibrated_branch,
             "amendment_superseded_execution": self.amendment_superseded_execution,
+            "replan_carry_over_execution": self.replan_carry_over_execution,
             "agent": self.agent,
             "model": self.model,
             "dry_run": self.dry_run,
@@ -281,6 +285,7 @@ class FlowContext:
             execution_branch=data.get("execution_branch"),
             calibrated_branch=data.get("calibrated_branch"),
             amendment_superseded_execution=_checkpoint_text_field(data, "amendment_superseded_execution"),
+            replan_carry_over_execution=_checkpoint_text_field(data, "replan_carry_over_execution"),
             agent=data.get("agent", LEGACY_DEFAULT_AGENT),
             model=data.get("model", LEGACY_DEFAULT_MODEL),
             dry_run=data.get("dry_run", False),

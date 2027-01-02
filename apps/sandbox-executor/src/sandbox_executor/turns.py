@@ -14,6 +14,7 @@ from sandbox_executor.artefacts import ArtefactReport, ArtefactSpec, build_repro
 from sandbox_executor.budgets import BudgetBreach, Clock, Sleeper, StageTimer, TurnBudgets
 from sandbox_executor.flow_observability import record_turn_observability
 from sandbox_executor.ledger import ActionRecord, append_action_record, generate_action_id
+from sandbox_executor.review_scoped_guard import default_targeted_turn_env
 from sandbox_executor.runner_dispatch_tables import WRAPPED_AGENT_PROCESS_NAMES
 from sandbox_executor.turn_telemetry import (
     TokenUsage,
@@ -160,17 +161,22 @@ def run_turn(
 ) -> TurnResult:
     request = _resolve_turn_request(cmd, config, kwargs)
     cfg = request.config
+    if cfg.env is None and (guard_env := default_targeted_turn_env(cfg.cwd)) is not None:
+        cfg = replace(cfg, env=guard_env)
+        request = TurnRequest(cmd=request.cmd, config=cfg)
     start = cfg.clock()
     started_utc = datetime.now(UTC).isoformat()
     try:
         proc = turn_supervision._spawn_turn_process(request)
     except OSError as exc:
-        return TurnResult(
+        result = TurnResult(
             returncode=127,
             stderr=f"Failed to start agent: {exc}",
             elapsed_seconds=max(0.0, cfg.clock() - start),
             start_error=exc.strerror or str(exc),
         )
+        record_turn_observability(cfg, result, "", started_utc, cmd=request.cmd)
+        return result
 
     readers = turn_streams._start_stream_readers(proc)
     state = turn_supervision._init_supervision_state(cfg, start)

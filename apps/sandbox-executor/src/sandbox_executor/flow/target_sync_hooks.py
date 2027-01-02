@@ -9,7 +9,13 @@ from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _track_local_branch
+from sandbox_executor.flow.host_remote import HostRemoteError
 from sandbox_executor.flow.parent_branch_refresh import take_in_remote_plan_branch
+from sandbox_executor.flow.plan_branch_publication import (
+    _leave_out_unpublished_code,
+    _publish_unpublished_plan_merge,
+    _unpublished_plan_target_merge_head,
+)
 from sandbox_executor.flow.target_probe import TargetProbe, TargetProbeError, probe_target
 from sandbox_executor.flow.target_sync import _preflight_sync, sync_with_target
 from sandbox_executor.flow.target_sync_branch import (
@@ -171,7 +177,39 @@ def _reprobed_after_local_commits(
     return probe
 
 
+def _early_plan_sync_blocked_or_skip(
+    context: FlowContext, stage: FlowStage, boundary: SyncBoundary, branch: str, probe: TargetProbe
+) -> tuple[bool, StageResult | None]:
+    if branch != context.plan_branch:
+        return True, None
+    try:
+        head = _unpublished_plan_target_merge_head(context, branch)
+    except HostRemoteError as exc:
+        blocked = SyncResult("blocked", "", "", probe.target_sha, probe=probe, error=str(exc))
+        return True, _blocked_stage_failure(context, stage, boundary, branch, blocked)
+    return head is None, None
+
+
+def _early_result_after_salvage(context: FlowContext, req: SyncRequest, reprobed: TargetProbe) -> SyncResult | None:
+    unchanged = not reprobed.moved
+    deferred = req.boundary is SyncBoundary.TURN and not reprobed.conflicted_paths
+    if not unchanged and not deferred:
+        return None
+    if (
+        req.branch == context.plan_branch
+        and (error := _publish_unpublished_plan_merge(context, req.branch)) is not None
+    ):
+        return SyncResult(
+            "blocked", reprobed.head_sha, reprobed.head_sha, reprobed.target_sha, probe=reprobed, error=error
+        )
+    # why: a leftover merge record or prior refused push can leave the branch with the target already merged
+    status = "unchanged" if unchanged else "deferred"
+    return SyncResult(status, reprobed.head_sha, reprobed.head_sha, reprobed.target_sha, probe=reprobed)
+
+
 def _sync_after_salvage(context: FlowContext, stage: FlowStage, req: SyncRequest, probe: TargetProbe) -> SyncResult:
+    if req.branch == context.plan_branch and (error := _leave_out_unpublished_code(context, req.branch)) is not None:
+        return SyncResult("blocked", "", "", "", error=error)
     _committed_engine_ledger_rows(context, req)
     if stage is FlowStage.REVIEW and req.boundary is SyncBoundary.FLOW_START:
         # why: container entrypoints import this module and must not load the host stage package the salvage needs
@@ -181,6 +219,8 @@ def _sync_after_salvage(context: FlowContext, stage: FlowStage, req: SyncRequest
     reprobed = _reprobed_after_local_commits(context, req, probe)
     if isinstance(reprobed, SyncResult):
         return reprobed
+    if (early := _early_result_after_salvage(context, req, reprobed)) is not None:
+        return early
     return sync_with_target(req, probe=reprobed)
 
 
@@ -242,7 +282,9 @@ def at_stage_boundary(context: FlowContext, stage: FlowStage, boundary: SyncBoun
         return _blocked_stage_failure(context, stage, boundary, branch, blocked)
     setattr(context, _PROBE_ATTR, probe)
     if early is not None:
-        return None
+        skip, early_failure = _early_plan_sync_blocked_or_skip(context, stage, boundary, branch, probe)
+        if skip:
+            return early_failure
     prev, detached, checkout_err = _checkout_after_salvage(context, stage, boundary, branch, branch_ref)
     if checkout_err is not None:
         blocked = SyncResult("blocked", "", "", "", error=checkout_err)

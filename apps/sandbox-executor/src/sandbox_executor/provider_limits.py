@@ -1,80 +1,78 @@
 from __future__ import annotations
 
+import ast
 import enum
+import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, tzinfo
-from zoneinfo import ZoneInfo
+from datetime import datetime
 
-CLAUDE_MODEL_FAMILIES = ("fable", "opus", "sonnet", "haiku")
+from sandbox_executor.provider_limit_mentions import CLAUDE_MODEL_FAMILIES as CLAUDE_MODEL_FAMILIES
+from sandbox_executor.provider_limit_mentions import (
+    has_words_of_a_mention,
+    introduces_printed_data,
+    is_copied_line,
+    only_mentions_a_limit,
+    opens_like_a_provider_message,
+)
+from sandbox_executor.provider_limit_mentions import strip_quoted_spans as strip_quoted_spans
+from sandbox_executor.provider_reset_time import ResetTime as ResetTime
+from sandbox_executor.provider_reset_time import parse_reset_time as parse_reset_time
+from sandbox_executor.provider_reset_time import parse_reset_time_detail as parse_reset_time_detail
+
 JUDGED_TAIL_LINES = 8
 
 _ESTABLISHED_WORDING = (
     re.compile(
-        r"(?:HTTP|status|code|error)[\s:=]*429\b|\b429\b\W*(?:too\s+many|quota|rate|resource)|RESOURCE_EXHAUSTED"
+        r"(?i)(?:HTTP|status|code|error)[\s:=]*429\b|\b429\b[^\w#]*(?:too\s+many|quota|rate(?:[\s_-]?limit(?:ed)?)?|resource(?:[\s_-]exhausted)?)|RESOURCE_EXHAUSTED"
+        r"|\b429\sinsufficient_quota\b"
         r"|quota\s+(?:exceeded|exhausted)|exceeded\s+(?:your|the)\s+(?:current\s+)?quota"
-        r"|rate[\s_-]?limit(?:ed)?|too\s+many\s+requests|usage\s+limit"
-        r"|spend(?:ing)?\s+limit|billing\s+(?:hard\s+)?limit|credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits",
-        re.IGNORECASE,
+        r"|rate[\s_-]?limit(?:ed)?|too\s+many\s+requests|usage\s+limit|temporarily\s+limiting\s+requests"
+        r"|spend(?:ing)?\s+limit|billing\s+(?:hard\s+)?limit|credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits"
     ),
 )
 _WINDOW_LIMIT_RE = re.compile(r"\b(?:session|daily|weekly)[\s-]limit", re.IGNORECASE)
+_FAMILIES_PATTERN = "|".join(CLAUDE_MODEL_FAMILIES)
+_VERSION_PATTERN = r"\d+(?:\.\d+)*"
 _MODEL_FAMILY_LIMIT_RE = re.compile(
-    rf"\b(?:hit|reached)\s+your\s+(?:{'|'.join(CLAUDE_MODEL_FAMILIES)})\s+limit", re.IGNORECASE
+    rf"(?i)\b(?:(?:hit|reached)\s+your\s+(?:{_FAMILIES_PATTERN})(?:\s+{_VERSION_PATTERN})?"
+    rf"|(?:{_FAMILIES_PATTERN})\s+{_VERSION_PATTERN})\s+limit\b"
 )
-_ADDED_WORDING = (_WINDOW_LIMIT_RE, _MODEL_FAMILY_LIMIT_RE, re.compile(r"\busage-limit", re.IGNORECASE))
-_ALL_WORDING = (*_ESTABLISHED_WORDING, *_ADDED_WORDING)
+_ALL_WORDING = (*_ESTABLISHED_WORDING, _WINDOW_LIMIT_RE, _MODEL_FAMILY_LIMIT_RE, re.compile(r"(?i)\busage-limit"))
 
 _EXPLICIT_MODEL_LIMIT_RE = re.compile(
-    r"for\s+this\s+model"
-    r"|\bmodel(?:'s)?\s+(?:spend|spending|rate|usage|token)\s+limit"
-    r"|per-model\s+limit",
-    re.IGNORECASE,
+    r"(?i)for\s+this\s+model|\bmodel(?:'s)?\s+(?:spend|spending|rate|usage|token)\s+limit|per-model\s+limit"
 )
 _SWITCH_MODEL_HINT_RE = re.compile(r"switch\s+to\s+(?:another|a\s+different)\s+model", re.IGNORECASE)
 _ACCOUNT_WORDING = (
     re.compile(
-        r"(?:\borg\b|\borg's|organi[sz]ation|\baccount\b|\bworkspace\b|\bbilling\b)[^\n]{0,40}?"
-        r"(?:limit|quota|spend|spending|budget)",
-        re.IGNORECASE,
+        r"(?i)(?:\borg\b|\borg's|organi[sz]ation|\baccount\b|\bworkspace\b|\bbilling\b)[^\n]{0,40}?"
+        r"(?:limit|quota|spend|spending|budget)|credit\s+balance\s+is\s+too\s+low|individual\s+quota\s+reached"
     ),
-    re.compile(r"credit\s+balance\s+is\s+too\s+low|individual\s+quota\s+reached", re.IGNORECASE),
     _WINDOW_LIMIT_RE,
 )
 
-_HOURS, _MINUTES, _SECONDS = r"h|hours?|hrs?", r"m|mins?|minutes?", r"s|secs?|seconds?"
-_UNIT_SECONDS = {"h": 3600, "m": 60, "s": 1}
-_AMOUNT = r"\d{1,6}(?:\.\d+)?"
-# why: a number that runs on into a date or a clock time is a stamp for the other readers, not a count of seconds.
-_RETRY_AFTER_RE = re.compile(
-    rf"retry[-_\s]?after\W+({_AMOUNT})(?![-:.]?\d)\s*(?P<unit>{_HOURS}|{_MINUTES}|{_SECONDS})?\b", re.IGNORECASE
+_STANDALONE_RESET_LINE_RE = re.compile(
+    r"(?i)^\s*(?:please\s+|(?:your\s+|the\s+)?(?:limit|quota|usage)\s+(?:will\s+)?)?"
+    r"(?:resets?|retry[-_\s]?after|try\s+again|available)\b"
 )
-# why: a duration counts only after reset wording, so an elapsed time such as "failed after 30s" is never a reset.
-_RELATIVE_RE = re.compile(
-    r"\b(?:(?:retry|resets?|try\s+again|available|wait|cooldown)[^\n]{0,40}?\bin"
-    r"|(?:resets?|try\s+again|available(?:\s+again)?)\s+after)\s+"
-    rf"(?={_AMOUNT}\s*[hms])(?:({_AMOUNT})\s*(?:{_HOURS}))?\s*(?:({_AMOUNT})\s*(?:{_MINUTES}))?\s*"
-    rf"(?:({_AMOUNT})\s*(?:{_SECONDS}))?\b",
-    re.IGNORECASE,
+_AGY_ERROR_PREFIX = "AGY_ERROR:"
+_INDIVIDUAL_QUOTA_PREFIX = "error: individual quota reached"
+_JSON_ERROR_KEYS = ("short_error", "error", "message", "status", "detail", "reason", "type", "code", "error_code")
+_PAYLOAD_TOKEN_RE = re.compile(
+    r"[{}\[\]()\\]"
+    r"|\"{3}(?:[^\"\\]|\\.|\"(?!\"\"))*+(?:\"{3}|\\?\Z)|'{3}(?:[^'\\]|\\.|'(?!''))*+(?:'{3}|\\?\Z)"
+    r"|\"(?:[^\"\\]|\\.)*+(?:\"|\\?\Z)|'(?:[^'\\]|\\.)*+(?:'|\\?\Z)",
+    re.DOTALL,
 )
-_ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?")
-_MONTH_NUMBERS = {
-    name: number
-    for number, name in enumerate(
-        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1
-    )
-}
-_MONTH_NAMES_PATTERN = (
-    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
-    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+_TEXT_BETWEEN_PAYLOAD_TOKENS_RE = re.compile(
+    r"(?:[\s,:.+-]|\d[\w.]*|(?:true|false|none|set|null|nan|infinity)\b|[bru]{1,2}\Z)*+", re.IGNORECASE
 )
-# why: the hour may not run on into more digits, so the year of an ISO stamp after "resets at" is never read as a clock.
-_CLOCK_RE = re.compile(
-    rf"resets?\s+(?:(?:on\s+)?(?P<month>{_MONTH_NAMES_PATTERN})\.?\s+(?P<day>\d{{1,2}})(?:,\s*|\s+))?"
-    r"(?:at\s+)?(?P<hour>\d{1,2})(?!\d)(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?"
-    r"(?:\s*\((?P<zone>[A-Za-z][A-Za-z0-9_/+-]*)\))?",
-    re.IGNORECASE,
-)
+_EMPTY_PAYLOAD_RE = re.compile(r"\{\s*\}")
+_BRACKET_STEPS = {"[": 1, "(": 1, "]": -1, ")": -1}
+# why: Python reads no literal with more open brackets than this, so only its less deep part can be a payload.
+_PYTHON_BRACKET_LIMIT = 200
+_EXCEPTION_MODULE_RE = re.compile(r"(?<![\w/.\\-])(?:[A-Za-z_]\w*\.)+(?=[A-Z]\w*(?:Error|Exception|Exhausted)\b)")
 
 
 class LimitScope(enum.StrEnum):
@@ -87,6 +85,7 @@ class LimitScope(enum.StrEnum):
 class LimitVerdict:
     scope: LimitScope
     reset_at: datetime | None = None
+    unknown_zone: str | None = None
 
     @property
     def account_wide(self) -> bool:
@@ -101,48 +100,240 @@ def limit_scope(text: str) -> LimitScope:
     # why: an org or account limit outranks a "switch model" hint because no other model on the provider can succeed.
     if any(pattern.search(judged) for pattern in _ACCOUNT_WORDING):
         return LimitScope.ACCOUNT
-    if _SWITCH_MODEL_HINT_RE.search(judged):
-        return LimitScope.MODEL
-    return LimitScope.UNNAMED
+    return LimitScope.MODEL if _SWITCH_MODEL_HINT_RE.search(judged) else LimitScope.UNNAMED
 
 
 def limit_scope_in_text(text: str, *, established_only: bool = False) -> LimitScope | None:
-    judged = text or ""
     wording = _ESTABLISHED_WORDING if established_only else _ALL_WORDING
-    if not any(pattern.search(judged) for pattern in wording):
-        return None
-    return limit_scope(judged)
+    return limit_scope(text or "") if any(pattern.search(text or "") for pattern in wording) else None
 
 
 def named_limit(text: str, now: datetime) -> LimitVerdict:
-    scope = limit_scope(text)
-    return LimitVerdict(scope, parse_reset_time(text or "", now))
+    reset = parse_reset_time_detail(text or "", now)
+    return LimitVerdict(limit_scope(text), reset.reset_at, reset.unknown_zone)
 
 
-def limit_stop_in_error_text(text: str, now: datetime) -> LimitVerdict | None:
-    scope = limit_scope_in_text(text)
-    return LimitVerdict(scope, parse_reset_time(text or "", now)) if scope is not None else None
+def _json_error_field(key: str, value: object) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return ""
+    stated = str(value).strip()
+    if key in ("code", "error_code"):
+        return f"code {stated}" if stated else ""
+    if key == "status" and stated.isdigit():
+        return f"status {stated}"
+    return _opening_statement(strip_quoted_spans(stated)) if isinstance(value, str) else ""
 
 
-def limit_stop_of_turn(exit_code: int | None, error_text: str, reply_text: str, now: datetime) -> LimitVerdict | None:
-    if exit_code == 0:
+def _json_error_fields(payload: dict[str, object]) -> list[str]:
+    fields: list[str] = []
+    unread: list[tuple[str, object]] = [("", payload)]
+    while unread:
+        key, value = unread.pop()
+        if isinstance(value, dict):
+            unread.extend((inner_key, value.get(inner_key)) for inner_key in reversed(_JSON_ERROR_KEYS))
+        else:
+            fields.append(_json_error_field(key, value))
+    return [stated for stated in fields if stated]
+
+
+def _decoded(text: str, *, as_json: bool) -> object | None:
+    try:
+        return json.loads(text) if as_json else ast.literal_eval(text)
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
         return None
-    error_tail, reply_line = last_lines(error_text), _last_non_empty_line(reply_text)
-    # why: the reply is model-authored and may quote a limit sentence, so only long-established wording counts there.
-    for judged, established_only in ((error_tail, False), (reply_line, True)):
-        scope = limit_scope_in_text(judged, established_only=established_only)
-        if scope is not None:
-            return LimitVerdict(scope, parse_reset_time(judged, now))
+
+
+@dataclass(frozen=True)
+class _Rest:
+    end: int
+    colons: int
+    separating_commas: int
+    open_brackets: int = 0
+    has_brackets: bool = False
+
+
+@dataclass(frozen=True)
+class _JudgedGroup:
+    end: int
+    is_json: bool
+    is_python: bool
+    bracket_depth: int
+
+
+def _rest_from(line: str, start: int, token: re.Match[str], rests: dict[int, _Rest | None]) -> _Rest | None:
+    mark, own_text = line[token.start()], line[start : token.start()]
+    if mark == "\\" or not _TEXT_BETWEEN_PAYLOAD_TOKENS_RE.fullmatch(own_text):
+        return None
+    colons, commas = own_text.count(":"), own_text.count(",")
+    if mark == "}":
+        return _Rest(token.end(), colons, commas - own_text.rstrip().endswith(","))
+    rest = rests[token.end()]
+    rest = rests[rest.end] if rest and mark == "{" else rest
+    if rest is None:
+        return None
+    step = _BRACKET_STEPS.get(mark, 0)
+    colons, commas = rest.colons + colons, rest.separating_commas + commas
+    return _Rest(rest.end, colons, commas, rest.open_brackets + step, rest.has_brackets or step != 0)
+
+
+# why: readings that start at different braces meet at the same tokens, so what follows a token is judged once for all.
+def _end_of_possible_dict(line: str, brace: int, rests: dict[int, _Rest | None]) -> int | None:
+    tokens: list[tuple[int, re.Match[str]]] = []
+    position = brace + 1
+    while position not in rests:
+        rests[position] = None
+        if token := _PAYLOAD_TOKEN_RE.search(line, position):
+            tokens.append((position, token))
+            position = token.end()
+            if token.group() == "\\":
+                break
+    for start, token in reversed(tokens):
+        rests[start] = _rest_from(line, start, token, rests)
+    rest = rests[brace + 1]
+    if rest is None or rest.open_brackets or rest.colons > rest.separating_commas + 1:
+        return None
+    has_a_colon_in_each_item = rest.colons > (0 if rest.has_brackets else rest.separating_commas)
+    return rest.end if has_a_colon_in_each_item or _EMPTY_PAYLOAD_RE.match(line, brace) else None
+
+
+def _judged_group(line: str, start: int, judged: dict[int, _JudgedGroup]) -> _JudgedGroup:
+    own_text: list[str] = []
+    read_until, position = start, start + 1
+    is_json = is_python = True
+    open_brackets = bracket_depth = 1
+    while (token := _PAYLOAD_TOKEN_RE.search(line, position)) and line[token.start()] != "}":
+        position = token.end()
+        inner = judged.get(token.start())
+        if inner:
+            own_text += (line[read_until : token.start()], "{}")
+            read_until = position = inner.end
+            is_json, is_python = is_json and inner.is_json, is_python and inner.is_python
+        open_brackets += _BRACKET_STEPS.get(line[token.start()], 0)
+        bracket_depth = max(bracket_depth, open_brackets + (inner.bracket_depth if inner else 0))
+    end = token.end() if token else len(line)
+    text = "".join((*own_text, line[read_until:end]))
+    is_json = is_json and _decoded(text, as_json=True) is not None
+    may_be_python = is_python and bracket_depth <= _PYTHON_BRACKET_LIMIT
+    return _JudgedGroup(end, is_json, may_be_python and _decoded(text, as_json=False) is not None, bracket_depth)
+
+
+# why: each group is judged once by its own text with the groups inside it cut out, so a deep nest is read once.
+def _judge_groups(line: str, brace: int, end: int, judged: dict[int, _JudgedGroup]) -> None:
+    unjudged = [] if brace in judged else [brace]
+    position = brace + 1
+    while unjudged and (token := _PAYLOAD_TOKEN_RE.search(line, position, end)):
+        position = token.end()
+        if token.start() in judged:
+            position = judged[token.start()].end
+        elif token.group() == "{":
+            unjudged.append(token.start())
+    for start in reversed(unjudged):
+        judged[start] = _judged_group(line, start, judged)
+
+
+def _unquoted_json_payload(line: str) -> tuple[dict[str, object], int, int] | None:
+    rests: dict[int, _Rest | None] = {}
+    judged: dict[int, _JudgedGroup] = {}
+    searched_until = 0
+    unquoted = strip_quoted_spans(line, keep_length=True)[: line.rfind("}") + 1]
+    for brace in (match.start() for match in re.finditer(r"\{", unquoted)):
+        end = _end_of_possible_dict(line, brace, rests) if brace >= searched_until else None
+        if end is None:
+            continue
+        _judge_groups(line, brace, end, judged)
+        if judged[brace].is_json or judged[brace].is_python:
+            searched_until = end
+            payload = _decoded(line[brace:end], as_json=judged[brace].is_json)
+            if isinstance(payload, dict):
+                return payload, brace, end
     return None
 
 
-def limit_scope_of_probe(exit_code: int | None, output: str) -> LimitScope | None:
-    # why: wording the probe always recognised keeps its reach over the whole output, so a 429 line above a stack trace
-    # why: still answers quota; a probe that exited 0 printed a model reply, so the added wording needs a failed probe.
-    established_scope = limit_scope_in_text(output, established_only=True)
-    if established_scope is not None or exit_code == 0:
-        return established_scope
-    return limit_scope_in_text(last_lines(output))
+def _opening_statement(text: str) -> str:
+    lines = [line for line in text.splitlines() if line.strip()]
+    follows = len(lines) > 1 and _STANDALONE_RESET_LINE_RE.match(lines[1]) and not has_words_of_a_mention(lines[1])
+    return "\n".join(lines[: 2 if follows else 1])
+
+
+def _line_statements(line: str) -> list[str]:
+    decoded = _unquoted_json_payload(line)
+    if decoded is None:
+        return [strip_quoted_spans(line)]
+    payload, payload_start, payload_end = decoded
+    label = strip_quoted_spans(line[:payload_start])
+    fields = [] if introduces_printed_data(label) else _json_error_fields(payload)
+    return [stated for stated in (label, *fields, strip_quoted_spans(line[payload_end:])) if stated.strip()]
+
+
+def _first_wording(statement: str, wording: tuple[re.Pattern[str], ...]) -> re.Match[str] | None:
+    found = filter(None, (pattern.search(statement) for pattern in wording))
+    return min(found, key=re.Match.start, default=None)
+
+
+def _leads_with_wording(stated: str, wording: tuple[re.Pattern[str], ...]) -> bool:
+    first = _first_wording(_EXCEPTION_MODULE_RE.sub("", stated), wording)
+    return first is not None and not is_copied_line(stated) and not only_mentions_a_limit(first)
+
+
+# why: a runner error line whose payload was cut short cannot be decoded, and it is still the runner's own line.
+def _is_cut_runner_payload(line: str) -> bool:
+    is_runner_line = line.lstrip().startswith(_AGY_ERROR_PREFIX)
+    return is_runner_line and "{" in line and _unquoted_json_payload(line) is None
+
+
+def _stated_limit(text: str, wording: tuple[re.Pattern[str], ...]) -> list[str]:
+    stating: list[str] = []
+    beside: list[str] = []
+    for line in (line for line in (text or "").splitlines() if line.strip()):
+        is_cut = _is_cut_runner_payload(line)
+        for statement in [line] if is_cut else _line_statements(line):
+            found = _first_wording(statement, wording)
+            if found and (is_cut or _leads_with_wording(statement, wording)):
+                stating.append(statement)
+            # why: text beside the limit may name its account or its reset, but a mention of another limit may not.
+            elif _first_wording(statement, _ALL_WORDING) is None and not has_words_of_a_mention(statement):
+                beside.append(statement)
+    return [*stating, *beside] if stating else []
+
+
+def _reply_limit(reply_text: str) -> list[str]:
+    line = next((line for line in reversed((reply_text or "").splitlines()) if line.strip()), "")
+    label = _EXCEPTION_MODULE_RE.sub("", strip_quoted_spans(line)).split("{")[0]
+    first = _first_wording(label, _ESTABLISHED_WORDING)
+    lead_in = label[: first.start()] if first else label
+    return _stated_limit(line, _ESTABLISHED_WORDING) if opens_like_a_provider_message(lead_in) else []
+
+
+def limit_stop_of_turn(
+    exit_code: int | None, error_text: str, reply_text: str, now: datetime, *, runner_error: str | None = None
+) -> LimitVerdict | None:
+    if exit_code == 0:
+        return None
+    if runner_error and runner_error.strip():
+        # why: an error field is the runner's whole answer, and a limit sentence behind its opening line is quoted text.
+        stated = _stated_limit(_opening_statement(runner_error), _ALL_WORDING)
+    else:
+        stated = _stated_limit(_final_error_block(error_text), _ALL_WORDING) or _reply_limit(reply_text)
+    # why: a line break keeps the next field of a payload from being read as the zone of the reset before it.
+    return named_limit("\n".join(stated), now) if stated else None
+
+
+def limit_text_of_probe(exit_code: int | None, *streams: str, runner_error: str | None = None) -> str | None:
+    if runner_error and runner_error.strip():
+        answers = [_stated_limit(_opening_statement(runner_error), _ALL_WORDING)]
+    else:
+        # why: a probe that exited 0 printed a model reply, so the added wording needs a failed probe.
+        wording = _ESTABLISHED_WORDING if exit_code == 0 else _ALL_WORDING
+        answers = [_stated_limit(_final_error_block(stream), wording) for stream in streams]
+    # why: one line that opens with the limit is judged the same way again when it is read back from a cooldown.
+    texts = ["; ".join(" ".join(statement.split()) for statement in answer) for answer in answers if answer]
+    named = (text for text in texts if limit_scope(text) is not LimitScope.UNNAMED)
+    return next(named, texts[0] if texts else None)
+
+
+def limit_scope_of_probe(exit_code: int | None, *streams: str, runner_error: str | None = None) -> LimitScope | None:
+    limit_text = limit_text_of_probe(exit_code, *streams, runner_error=runner_error)
+    return limit_scope(limit_text) if limit_text else None
 
 
 def last_lines(text: str) -> str:
@@ -150,85 +341,9 @@ def last_lines(text: str) -> str:
     return "\n".join(tail)
 
 
-def _last_non_empty_line(text: str) -> str:
-    written_lines = [line for line in (text or "").splitlines() if line.strip()]
-    return written_lines[-1] if written_lines else ""
-
-
-def parse_reset_time(text: str, now: datetime) -> datetime | None:
-    for candidate_reset in (_relative_reset(text, now), _iso_reset(text, now), _clock_reset(text, now)):
-        # why: a retry-after of zero names a reset that is already due, which is not the same as naming none.
-        if candidate_reset is not None and candidate_reset >= now:
-            return candidate_reset
-    return None
-
-
-def _relative_reset(text: str, now: datetime) -> datetime | None:
-    retry_after_match = _RETRY_AFTER_RE.search(text)
-    if retry_after_match:
-        unit_seconds = _UNIT_SECONDS[(retry_after_match.group("unit") or "s")[0].lower()]
-        return now + timedelta(seconds=float(retry_after_match.group(1)) * unit_seconds)
-    for candidate in _RELATIVE_RE.finditer(text):
-        hours, minutes, seconds = (float(part or 0) for part in candidate.groups())
-        if hours or minutes or seconds:
-            return now + timedelta(hours=hours, minutes=minutes, seconds=seconds)
-    return None
-
-
-def _iso_reset(text: str, now: datetime) -> datetime | None:
-    for match in _ISO_RE.finditer(text):
-        try:
-            parsed = datetime.fromisoformat(match.group(0).replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        parsed = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
-        if parsed > now:
-            return parsed
-    return None
-
-
-def _zone_or_utc(zone: str | None) -> tzinfo:
-    if not zone:
-        return UTC
-    try:
-        return ZoneInfo(zone)
-    except (KeyError, ValueError, OSError):
-        return UTC
-
-
-def _dated_clock_target(local_now: datetime, month_name: str, day_text: str, hour: int, minute: int) -> datetime | None:
-    month = _MONTH_NUMBERS.get(month_name[:3].lower())
-    if month is None:
-        return None
-    day = int(day_text)
-    try:
-        candidate = datetime(local_now.year, month, day, hour, minute, tzinfo=local_now.tzinfo)
-    except ValueError:
-        return None
-    if candidate > local_now:
-        return candidate
-    try:
-        return datetime(local_now.year + 1, month, day, hour, minute, tzinfo=local_now.tzinfo)
-    except ValueError:
-        return None
-
-
-def _clock_reset(text: str, now: datetime) -> datetime | None:
-    match = _CLOCK_RE.search(text)
-    if not match:
-        return None
-    hour = int(match.group("hour"))
-    minute = int(match.group("minute") or 0)
-    meridiem = match.group("meridiem")
-    if meridiem:
-        hour = hour % 12 + (12 if meridiem.lower() == "pm" else 0)
-    if hour > 23 or minute > 59:
-        return None
-    local_now = now.astimezone(_zone_or_utc(match.group("zone")))
-    month_name, day_text = match.group("month"), match.group("day")
-    if month_name and day_text:
-        dated_reset = _dated_clock_target(local_now, month_name, day_text, hour, minute)
-        return dated_reset.astimezone(UTC) if dated_reset is not None else None
-    same_day_reset = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    next_reset = same_day_reset if same_day_reset > local_now else same_day_reset + timedelta(days=1)
-    return next_reset.astimezone(UTC)
+def _final_error_block(text: str) -> str:
+    *before, last = [line for line in (text or "").splitlines() if line.strip()] or [""]
+    if before and _STANDALONE_RESET_LINE_RE.match(last) and before[-1].lstrip().startswith(_AGY_ERROR_PREFIX):
+        names_the_quota = len(before) >= 2 and before[-2].lstrip().lower().startswith(_INDIVIDUAL_QUOTA_PREFIX)
+        return "\n".join([*before[-2 if names_the_quota else -1 :], last])
+    return last

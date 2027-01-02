@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
+from sandbox_executor.ledger.order import utc_now_z
+
 ADMISSION_BLOCKED = "blocked"
 ADMISSION_ADMITTED = "admitted"
 BLOCKED_BY_PULL_REQUEST = "pull_request"
@@ -59,6 +61,7 @@ class AdmissionRecord:
     override: bool = False
     override_conflicts: tuple[dict[str, Any], ...] = ()
     waited_since: str | None = None
+    waited_until: str | None = None
     refreshed_to: str | None = None
     refreshed_branch: str | None = None
 
@@ -87,6 +90,7 @@ class AdmissionRecord:
     def _refresh_fields(self) -> dict[str, str | None]:
         return {
             "waited_since": self.waited_since,
+            "waited_until": self.waited_until,
             "refreshed_to": self.refreshed_to,
             "refreshed_branch": self.refreshed_branch,
         }
@@ -107,6 +111,7 @@ class AdmissionRecord:
             if isinstance(conflicts, list)
             else (),
             waited_since=_str_or_none(data.get("waited_since")),
+            waited_until=_str_or_none(data.get("waited_until")),
             refreshed_to=_str_or_none(data.get("refreshed_to")),
             refreshed_branch=_str_or_none(data.get("refreshed_branch")),
         )
@@ -118,13 +123,22 @@ def blocked_record(previous: AdmissionRecord | None, blocked_by: tuple[BlockedBy
 
 
 def admitted_record(
-    override_conflicts: list[dict[str, Any]] | None = None, previous: AdmissionRecord | None = None
+    override_conflicts: list[dict[str, Any]] | None = None,
+    previous: AdmissionRecord | None = None,
+    now: str | None = None,
 ) -> AdmissionRecord:
-    waited = previous.blocked_since if previous is not None and previous.blocked else None
+    ended_wait = previous is not None and previous.blocked and bool(previous.blocked_since)
     admitted = previous if previous is not None and not previous.blocked else None
+    if ended_wait and previous is not None:
+        waited_since: str | None = previous.blocked_since
+        waited_until: str | None = now if now is not None else utc_now_z()
+    else:
+        waited_since = admitted.waited_since if admitted else None
+        waited_until = admitted.waited_until if admitted else None
     record = AdmissionRecord(
         ADMISSION_ADMITTED,
-        waited_since=waited or (admitted.waited_since if admitted else None),
+        waited_since=waited_since,
+        waited_until=waited_until,
         refreshed_to=admitted.refreshed_to if admitted else None,
         refreshed_branch=admitted.refreshed_branch if admitted else None,
     )

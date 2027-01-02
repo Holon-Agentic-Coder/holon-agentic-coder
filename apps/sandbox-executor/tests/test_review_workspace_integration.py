@@ -1,15 +1,19 @@
+import contextlib
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from sandbox_executor import git_flow
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.git_flow import sandbox_worktree_mounts
+from sandbox_executor.launcher.launch_leftovers import remove_container_git_dir
 
 from tests.hermetic_fixtures import DEFAULT_FIXTURE_IMAGE, IMAGE_UID
 
@@ -35,6 +39,23 @@ _PREPARE_THEN_CRASH_SNIPPET = (
     "except OSError:\n"
     "    print('HOOK refused', flush=True)\n"
     "os._exit(137)\n"
+)
+
+_READ_ROUNDS = 100
+_READER_TIMEOUT_SECONDS = 120
+_READY_LINE = "READY"
+_REPEATED_READS_SNIPPET = (
+    "import os, signal, subprocess\n"
+    f"signal.alarm({_READER_TIMEOUT_SECONDS})\n"
+    "ws = os.environ['HOLON_TARGET_WORKTREE']\n"
+    f"print('{_READY_LINE}', flush=True)\n"
+    f"for attempt in range({_READ_ROUNDS}):\n"
+    "    for read in (['rev-parse', 'HEAD'], ['status', '--porcelain']):\n"
+    "        git = ['git', '-c', 'safe.directory=*', *read]\n"
+    "        res = subprocess.run(git, cwd=ws, capture_output=True, text=True)\n"
+    "        if res.returncode != 0:\n"
+    "            print('FAILED', attempt, read, res.returncode, res.stderr.strip(), flush=True)\n"
+    f"print('ROUNDS {_READ_ROUNDS}', flush=True)\n"
 )
 
 
@@ -92,6 +113,53 @@ def _remove_tree_once_mounts_release(root: Path) -> None:
     shutil.rmtree(root)
 
 
+def _repository_with_worktree(root: Path) -> tuple[Path, Path]:
+    main, worktree = root / "repo", root / "flow-demo"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "main")
+    _git(main, "config", "user.email", "test@holon.com")
+    _git(main, "config", "user.name", "Holon Test")
+    (main / "README.md").write_text("seed\n", encoding="utf-8")
+    _git(main, "add", "-A")
+    _git(main, "commit", "-qm", "seed")
+    _git(main, "worktree", "add", "-q", "-b", "feature", str(worktree))
+    return main, worktree
+
+
+def _mounts_checked_as_the_host_user(worktree: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    # why: the host user owns the files when the mounts are built, so the write preflight must not expect the image uid
+    with monkeypatch.context() as mp:
+        mp.setattr(git_flow, "SANDBOX_CONTAINER_UID", os.getuid())
+        mp.setattr(git_flow, "SANDBOX_CONTAINER_GID", os.getgid())
+        return sandbox_worktree_mounts(str(worktree), SANDBOX_WORKSPACE_MOUNT)
+
+
+@contextlib.contextmanager
+def _container_that_reads_repeatedly(mounts: list[str]) -> Iterator[subprocess.Popen[str]]:
+    name = f"holon-it-reads-{uuid.uuid4().hex}"
+    command = ["docker", "run", "--pull=never", "--rm", "--name", name, "--network", "none"]
+    command += ["-e", f"HOLON_TARGET_WORKTREE={SANDBOX_WORKSPACE_MOUNT}", *mounts, "--entrypoint", "python3"]
+    command += [DEFAULT_FIXTURE_IMAGE, "-c", _REPEATED_READS_SNIPPET]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as reader:
+        try:
+            yield reader
+        finally:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60, check=False)
+            reader.kill()
+
+
+def _rewrite_configuration_while_running(main: Path, reader: subprocess.Popen[str]) -> int:
+    rewrites = 0
+    deadline = time.monotonic() + _READER_TIMEOUT_SECONDS
+    while reader.poll() is None and time.monotonic() < deadline:
+        _git(main, "config", "demo.key", f"value-{rewrites}")
+        _git(main, "branch", "-q", "--track", "doomed", "main")
+        _git(main, "branch", "-q", "-D", "doomed")
+        if reader.poll() is None:
+            rewrites += 1
+    return rewrites
+
+
 @pytest.mark.integration_test
 def test_container_works_in_place_and_its_edits_survive_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
     if not _is_docker_available():
@@ -100,24 +168,11 @@ def test_container_works_in_place_and_its_edits_survive_a_crash(monkeypatch: pyt
     # why: Docker can bind-mount paths under the system temp root on every platform
     root = Path(tempfile.mkdtemp(prefix="holon-it-worktree-"))
     try:
-        main = root / "repo"
-        main.mkdir()
-        _git(main, "init", "-q", "-b", "main")
-        _git(main, "config", "user.email", "test@holon.com")
-        _git(main, "config", "user.name", "Holon Test")
-        (main / "README.md").write_text("seed\n", encoding="utf-8")
-        _git(main, "add", "-A")
-        _git(main, "commit", "-qm", "seed")
-        worktree = root / "flow-demo"
-        _git(main, "worktree", "add", "-q", "-b", "feature", str(worktree))
+        main, worktree = _repository_with_worktree(root)
         head = _git(worktree, "rev-parse", "HEAD")
 
         hand_over = sys.platform.startswith("linux") and f"{os.getuid()}:{os.getgid()}" != IMAGE_UID
-        # why: host builds mounts before chown to image uid, so let write preflight check as the host user
-        with monkeypatch.context() as mp:
-            mp.setattr(git_flow, "SANDBOX_CONTAINER_UID", os.getuid())
-            mp.setattr(git_flow, "SANDBOX_CONTAINER_GID", os.getgid())
-            mounts = sandbox_worktree_mounts(str(worktree), SANDBOX_WORKSPACE_MOUNT)
+        mounts = _mounts_checked_as_the_host_user(worktree, monkeypatch)
         chowned = False
         try:
             if hand_over:
@@ -161,5 +216,34 @@ def test_container_works_in_place_and_its_edits_survive_a_crash(monkeypatch: pyt
         finally:
             if chowned:
                 _chown(root, f"{os.getuid()}:{os.getgid()}", "repo", "flow-demo")
+            remove_container_git_dir(mounts)
     finally:
+        _remove_tree_once_mounts_release(root)
+
+
+@pytest.mark.integration_test
+def test_no_git_read_of_a_container_fails_while_the_host_rewrites_the_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not _is_docker_available():
+        pytest.skip("Docker daemon is not available in test environment.")
+
+    root = Path(tempfile.mkdtemp(prefix="holon-it-config-writes-"))
+    mounts: list[str] = []
+    try:
+        main, worktree = _repository_with_worktree(root)
+        mounts = _mounts_checked_as_the_host_user(worktree, monkeypatch)
+        with _container_that_reads_repeatedly(mounts) as reader:
+            assert reader.stdout is not None
+            first_line = reader.stdout.readline()
+            assert first_line.strip() == _READY_LINE, first_line + reader.stdout.read()
+            rewrites = _rewrite_configuration_while_running(main, reader)
+            output = reader.stdout.read()
+
+        assert "FAILED" not in output, output
+        assert f"ROUNDS {_READ_ROUNDS}" in output, output
+        assert reader.returncode == 0, output
+        assert rewrites > 0
+    finally:
+        remove_container_git_dir(mounts)
         _remove_tree_once_mounts_release(root)

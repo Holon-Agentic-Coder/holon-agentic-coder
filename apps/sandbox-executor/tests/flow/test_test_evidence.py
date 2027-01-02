@@ -36,7 +36,7 @@ def _marked_failing_payload() -> dict[str, Any]:
 def test_the_measurement_keys_name_the_classification_and_the_pre_existing_failures() -> None:
     assert "test_failure_classification" in TEST_MEASUREMENT_KEYS
     assert "test_pre_existing_failures" in TEST_MEASUREMENT_KEYS
-    assert set(_recorded_test_fields({})) == set(TEST_MEASUREMENT_KEYS)
+    assert set(_recorded_test_fields({})) | {"test_failed_names"} == set(TEST_MEASUREMENT_KEYS)
 
 
 def test_recorded_fields_carry_a_valid_marker_from_the_summary_row() -> None:
@@ -123,3 +123,40 @@ def test_a_marked_failing_payload_keeps_its_real_exit_code_and_pass_rate() -> No
 
     assert _effective_exit_code(payload) == 1
     assert recorded_test_pass_rate(payload["test_pass_rate"]) == 0.75
+
+
+FAILED_NAMES = {"names": ["tests/test_a.py::test_x"], "omitted": 2}
+
+
+def test_a_failing_row_carries_its_failed_test_names_into_the_payload_and_the_review_package() -> None:
+    payload = {"exit_code": 0, **_recorded_test_fields(_failing_summary_row(test_failed_names=FAILED_NAMES))}
+
+    assert payload["test_failed_names"] == FAILED_NAMES
+    assert _test_results_package(payload, 0.75, 1)["failed_names"] == FAILED_NAMES
+
+
+def test_a_row_written_before_failed_test_names_existed_yields_the_fields_and_package_it_always_did() -> None:
+    payload = {"exit_code": 0, **_recorded_test_fields(_failing_summary_row())}
+
+    assert "test_failed_names" not in payload
+    assert "failed_names" not in _test_results_package(payload, 0.75, 1)
+
+
+@pytest.mark.parametrize(
+    "failed_names",
+    [
+        ["tests/test_a.py::test_x"],
+        {"names": "tests/test_a.py::test_x", "omitted": 0},
+        {"names": [""], "omitted": 0},
+        {"names": ["tests/test_a.py::test_x"], "omitted": -1},
+        {"names": [], "omitted": True},
+    ],
+)
+def test_a_malformed_failed_test_names_value_is_dropped(failed_names: Any) -> None:
+    assert "test_failed_names" not in _recorded_test_fields(_failing_summary_row(test_failed_names=failed_names))
+
+
+def test_failed_test_names_of_a_run_naming_no_test_say_so() -> None:
+    carried = _recorded_test_fields(_failing_summary_row(test_failed_names={"names": [], "omitted": 0}))
+
+    assert carried["test_failed_names"] == {"names": [], "omitted": 0, "no_test_name_found": True}

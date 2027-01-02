@@ -22,6 +22,7 @@ from sandbox_executor.flow.child_progress import (
     reconcile_with_origin,
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.sub_intent_records import _SubIntentLookupError
 
 from tests.flow.decomposition_fakes import AGENT, MODEL, child_branch, publish_child
@@ -197,6 +198,29 @@ def test_reconcile_fills_in_the_execution_branch_and_pr_from_origin(origin_with_
     assert progress[0]["pr_number"] == number
     assert progress[0]["pr_url"].endswith(f"/pull/{number}")
     assert next_child_action(progress[0]) == "resume"
+
+
+def test_a_draft_child_pull_request_is_taken_out_of_draft_and_merged_into_its_plan_branch(origin_with_child, tmp_path):
+    origin, host, execution, _intent = origin_with_child
+    gh = FakeGitHub(origin, tmp_path)
+    number = gh.open_pr(execution, PLAN)
+
+    result = merge_child_pr(str(host), number, PLAN, runner=gh)
+
+    assert result.merged, result.reason
+    assert [call for call in gh.calls if call[:2] == ["pr", "ready"]] == [["pr", "ready", str(number)]]
+
+
+def test_a_draft_pull_request_based_on_main_is_neither_taken_out_of_draft_nor_merged(origin_with_child, tmp_path):
+    origin, host, execution, _intent = origin_with_child
+    gh = FakeGitHub(origin, tmp_path)
+    number = gh.open_pr(execution, "main")
+
+    result = merge_child_pr(str(host), number, PLAN, runner=gh)
+
+    assert not result.merged
+    assert gh.prs[number]["draft"] is True
+    assert not [call for call in gh.calls if call[:2] in (["pr", "ready"], ["pr", "merge"])]
 
 
 def test_reconcile_promotes_a_merged_pr_and_origin_overrides_a_stale_checkpoint(origin_with_child, tmp_path):

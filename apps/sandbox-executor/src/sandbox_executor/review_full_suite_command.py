@@ -22,10 +22,15 @@ READ_ONLY_PREFIXES = (("env", "-i"), ("xargs", "-0"), ("env",), ("xargs",))
 _TOKEN_RE = re.compile(
     r"[ \t\r]+|\\\n|#[^\n]*|(?P<redirect>\d*(?:<<<|<<-?|&>>?|>>|>\||>&|<&|<>|[<>]))"
     r"|(?P<operator>&&|\|\||;;|[;&|()\n])"
-    r"""|(?P<word>(?:[^\s;&|()<>'"\\`$]|\\.|'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`|\$\([^)]*\)|\$)+)"""
+    r"""|(?P<word>(?:[^\s;&|()<>'"\\`$]|\\.|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`[^`]*`|\$\([^)]*\)|\$)+)"""
 )
 _QUOTED_RE = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)""", re.S)
-_QUOTED_CONTENT = r"\1\2\3"
+_DOUBLE_QUOTE_ESCAPE_RE = re.compile(r'\\(["\\$`\n])')
+_UNREADABLE_TOKEN_RE = re.compile(
+    r"[ \t\r]+|\\\n|#[^\n]*|(?P<operator>&&|\|\||;;|[;&|()\n])"
+    r"""|(?P<word>(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\.|[^\s;&|()\n'"\\]+|['"\\])+)"""
+)
+_STRIP_QUOTES = str.maketrans("", "", "'\"`")
 _HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
 _PYTEST_MODULE_RE = re.compile(r"-m\s*(?:pytest|py\.test)")
 _SHELLS = frozenset({"sh", "bash", "zsh"})
@@ -50,16 +55,41 @@ def kind_of_test_run(words: Sequence[str]) -> str | None:
 # why: a read-only command only mentions what it names, so only the other segments act; -c and eval scripts act too.
 def acting_segments(command: str) -> list[list[str]]:
     segments = _segments(_without_heredoc_bodies(command))
-    if segments is None:
-        return []
+    return [] if segments is None else _acting_from_segments(segments)
+
+
+def _acting_from_segments(segments: list[_Segment]) -> list[list[str]]:
     acting: list[list[str]] = []
     for segment, read_only in zip(segments, _read_only_flags(segments), strict=True):
         if read_only or not segment.words:
             continue
         acting.append(segment.words)
         script = _inline_script(segment.words)
-        acting.extend(acting_segments(script) if script else [])
+        if script:
+            acting.extend(_inline_acting_segments(script))
     return acting
+
+
+def _inline_acting_segments(script: str) -> list[list[str]]:
+    segments = _segments(_without_heredoc_bodies(script))
+    return _unreadable_script_segments(script) if segments is None else _acting_from_segments(segments)
+
+
+def _unreadable_script_segments(script: str) -> list[list[str]]:
+    parts: list[list[str]] = [[]]
+    for token in _UNREADABLE_TOKEN_RE.finditer(_without_heredoc_bodies(script)):
+        if token.lastgroup == "operator":
+            parts.append([])
+        elif token.lastgroup == "word":
+            word = _QUOTED_RE.sub(_unquote_token, token[0]).translate(_STRIP_QUOTES)
+            if word:
+                parts[-1].append(word)
+    found: list[list[str]] = []
+    for words in parts:
+        match = next((words[at:] for at in range(len(words)) if runs_full_suite(words[at:])), None)
+        if match is not None:
+            found.append(match)
+    return found
 
 
 def pytest_arguments(words: Sequence[str]) -> list[str] | None:
@@ -114,6 +144,18 @@ def _without_heredoc_bodies(command: str) -> str:
     return "\n".join(kept)
 
 
+def _unquote_double(match: re.Match[str]) -> str:
+    return "" if match[1] == "\n" else match[1]
+
+
+def _unquote_token(match: re.Match[str]) -> str:
+    if match[1] is not None:
+        return match[1]
+    if match[2] is not None:
+        return _DOUBLE_QUOTE_ESCAPE_RE.sub(_unquote_double, match[2])
+    return match[3]
+
+
 def _segments(script: str) -> list[_Segment] | None:
     matches = list(_TOKEN_RE.finditer(script))
     if sum(len(match[0]) for match in matches) != len(script):
@@ -126,7 +168,7 @@ def _segments(script: str) -> list[_Segment] | None:
             segments.append(_Segment())
         elif kind == "word":
             segments[-1].raw.append(text)
-            segments[-1].words.append(_QUOTED_RE.sub(_QUOTED_CONTENT, text))
+            segments[-1].words.append(_QUOTED_RE.sub(_unquote_token, text))
         else:
             next(tokens, None)
     return segments

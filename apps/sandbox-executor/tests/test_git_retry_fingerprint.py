@@ -16,7 +16,13 @@ from sandbox_executor.flow.review.approval_fingerprint import (
     pr_change_fingerprint,
     reviewable_pathspecs,
 )
-from sandbox_executor.git_object_retry import WaitBudget, run_completed_with_object_retry
+from sandbox_executor.git_object_retry import (
+    MAX_ATTEMPTS,
+    RETRY_WAITS_SECONDS,
+    WaitBudget,
+    lasting_failure_note,
+    run_completed_with_object_retry,
+)
 from sandbox_executor.git_retry_state import subprocess_probe
 
 from tests.flow.helpers import _git
@@ -197,11 +203,11 @@ def test_bytes_retry_keeps_empty_bytes_stdin_and_annotates_bytes_stderr(monkeypa
         return subprocess.CompletedProcess(["git", "cat-file", "--batch-check"], 128, b"", denied)
 
     res = run_completed_with_object_retry(["git", "cat-file", "--batch-check"], attempt, stdin_text=b"")
-    assert seen_inputs == [b"", b"", b"", b""]
-    assert waits == [0.5, 1.0, 2.0]
+    assert seen_inputs == [b""] * MAX_ATTEMPTS
+    assert waits == list(RETRY_WAITS_SECONDS)
     assert res.returncode == 128
     assert isinstance(res.stderr, bytes)
-    assert f"git could not read object {OBJECT_ID} after 4 attempts".encode() in res.stderr
+    assert lasting_failure_note(OBJECT_ID, MAX_ATTEMPTS, sum(RETRY_WAITS_SECONDS)).encode() in res.stderr
 
 
 def test_git_bytes_does_not_retry_non_denied_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor import cli
+from sandbox_executor.cli.commands import slot_metrics
 from sandbox_executor.orchestration.flow_exit import slot_state_path
 from sandbox_executor.orchestration.slot_idle_causes import ALL_CARDS_PARKED, OVERLAP_OPEN_PR
 from sandbox_executor.orchestration.slot_running_time import sleep_counting_clock
@@ -25,17 +26,23 @@ from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
 LAUNCH_READY_CARD: dict[str, object] = {"entry_id": "42", "files": ["pkg/a.py"], "launch_ready": True}
 
 
-def _slot_metrics_json(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> dict[str, Any]:
+def _slot_metrics_json(
+    capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str, now: float | None = None
+) -> dict[str, Any]:
     capsys.readouterr()
     args = cli.build_parser().parse_args(["slot-metrics", "--log", str(log_path), "--json", *extra])
-    assert args._run(args) == 0
+    clock = None if now is None else (lambda: now)
+    assert slot_metrics.run(args, now=clock) == 0
     return json.loads(capsys.readouterr().out)
 
 
-def _slot_metrics_text(capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str) -> str:
+def _slot_metrics_text(
+    capsys: pytest.CaptureFixture[str], log_path: Path, *extra: str, now: float | None = None
+) -> str:
     capsys.readouterr()
     args = cli.build_parser().parse_args(["slot-metrics", "--log", str(log_path), *extra])
-    assert args._run(args) == 0
+    clock = None if now is None else (lambda: now)
+    assert slot_metrics.run(args, now=clock) == 0
     return capsys.readouterr().out
 
 
@@ -270,7 +277,7 @@ def test_f2_two_hour_host_sleep_with_no_bounds_reports_full_elapsed_wall_window(
     loop.run(2)
     loop.now += 7200.0
     loop.run(2)
-    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE)
+    payload = _slot_metrics_json(capsys, loop.state_dir / METRICS_FILE, now=loop.now)
     slot = payload["slot_time"]["per_slot"]["slot-1"]
     assert payload["slot_time"]["incomplete"] is False
     assert payload["slot_time"]["window_seconds"] == pytest.approx(7320.0)
@@ -327,14 +334,18 @@ def test_f4_disabled_late_enabled_and_draining_slot_report_complete_and_running(
     payload = _slot_metrics_json(
         capsys, loop.state_dir / METRICS_FILE, "--since", str(LOOP_START), "--until", str(loop.now)
     )
-    assert payload["slot_time"]["incomplete"] is False
+    assert payload["slot_time"]["incomplete"] is True
     per_slot = payload["slot_time"]["per_slot"]
     assert per_slot["slot-1"]["running_seconds"] == pytest.approx(300.0)
     assert per_slot["slot-1"]["missing_seconds"] == pytest.approx(0.0)
     assert per_slot["slot-2"]["idle_seconds"] == pytest.approx(120.0)
     assert per_slot["slot-2"]["missing_seconds"] == pytest.approx(0.0)
     assert per_slot["slot-3"]["idle_seconds"] == pytest.approx(120.0)
-    assert per_slot["slot-3"]["missing_seconds"] == pytest.approx(0.0)
+    assert per_slot["slot-3"]["missing_seconds"] == pytest.approx(180.0)
+    late_entries = [e for e in payload["slot_time"]["unaccounted"] if e["kind"] == "slot_recorded_late"]
+    assert len(late_entries) == 1
+    assert late_entries[0]["slot_id"] == "slot-3"
+    assert late_entries[0]["recorded_from"] == pytest.approx(LOOP_START + 180.0)
 
 
 def test_f5_pass_with_no_flow_exit_does_not_read_metrics_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

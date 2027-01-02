@@ -9,6 +9,7 @@ import pytest
 from sandbox_executor.cli.commands import _flow_terminal as terminal
 from sandbox_executor.cli.commands import flow as flow_command
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
+from sandbox_executor.cli.commands._flow_terminal_closing import ready_comment_body
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY
@@ -136,10 +137,33 @@ def test_a_ready_run_exits_zero_writes_the_state_file_and_posts_the_ready_commen
     assert len(lines) == 1
     assert lines[0].endswith("ready")
     body = _comment_body(gh)
-    assert "Ready to merge" in body
+    assert "Flow finished" in body
+    assert "independent acceptance check is still open: do not merge yet" in body
     assert _HEAD_SHA in body
     assert "supersedes" in body
     assert f"<!-- holon-pr-ready:{_HEAD_SHA} -->" in body
+
+
+def test_a_finished_flow_held_in_draft_exits_with_the_waiting_code_and_prints_the_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gh = FakeGh(view=(0, _view_payload(isDraft=True)))
+    code = _run(monkeypatch, _parse(), _gate_context(tmp_path), gh, _pipeline_filling())
+    assert code == 4
+    state = _state(tmp_path)
+    assert state["status"] == "awaiting_independent_check"
+    assert state["cause"] == "the pull request is a draft"
+    assert "do not merge" in state["next_action"]
+    [line] = _gate_lines(capsys)
+    assert line.endswith("finished, waits for the independent check: the pull request is a draft")
+    assert not [call for call in gh.calls if call[1:3] == ["pr", "comment"]]
+
+
+def test_a_failed_check_on_a_draft_pull_request_still_exits_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    failed = json.dumps([{"name": "tests", "bucket": "fail", "state": "FAILURE"}])
+    gh = FakeGh(view=(0, _view_payload(isDraft=True)), checks=(1, failed))
+    assert _run(monkeypatch, _parse(), _gate_context(tmp_path), gh, _pipeline_filling()) == 1
+    assert _state(tmp_path)["status"] == "not_ready"
 
 
 def test_a_conflicting_pull_request_exits_one_with_one_cause_line_and_posts_nothing(
@@ -179,7 +203,7 @@ def test_json_output_names_the_state_file(
 def test_the_ready_comment_is_not_posted_again_for_the_same_head_sha(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    already = {"body": f"posted\n\n<!-- holon-pr-ready:{_HEAD_SHA} -->"}
+    already = {"body": ready_comment_body(_HEAD_SHA)}
     gh = FakeGh(view=(0, _view_payload(comments=[already])))
     assert _run(monkeypatch, _parse(), _gate_context(tmp_path), gh) == 0
     assert not [call for call in gh.calls if call[1:3] == ["pr", "comment"]]
@@ -248,7 +272,7 @@ def test_a_failed_ready_comment_warns_and_records_the_error_in_the_state_file(
     state = _state(tmp_path)
     assert state["status"] == "ready"
     assert "failed" in state["comment_error"]
-    warnings = [line for line in capsys.readouterr().err.splitlines() if "Ready to merge comment" in line]
+    warnings = [line for line in capsys.readouterr().err.splitlines() if "terminal gate comment" in line]
     assert len(warnings) == 1
 
 

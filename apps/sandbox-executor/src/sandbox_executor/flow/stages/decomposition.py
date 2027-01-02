@@ -8,8 +8,10 @@ from sandbox_executor.budgets import MAX_SUB_INTENT_DEPTH
 from sandbox_executor.flow.child_progress import PROGRESS_KEY, _sub_intent_depth, initial_progress
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
+from sandbox_executor.flow.host_flow_records import _HostRecordError, _split_record
 from sandbox_executor.flow.stages.children import run_children
 from sandbox_executor.flow.stages.decomposition_summary import format_decomposition_summary
+from sandbox_executor.flow.stages.part_merge_record import _mark_part_merges_recorded
 from sandbox_executor.flow.sub_intent_records import _SubIntentLookupError
 from sandbox_executor.naming import MissingTickerError, StageIdCollisionError
 from sandbox_executor.ref_names import RefTooLongError
@@ -60,6 +62,19 @@ class PlanDecomposition:
         payload["entropy_budget"] = summary_row.get("entropy_budget")
         payload[PROGRESS_KEY] = initial_progress(self.items, self.plan_branch, self.context, int(time.time()))
 
+    def split_record_error(self, payload: dict[str, Any]) -> str | None:
+        if self.context.dry_run:
+            return None
+        parts = [str(part["intent_branch"]) for part in payload[PROGRESS_KEY]]
+        try:
+            _split_record(self.context.target_worktree, self.plan_branch).write(parts)
+            _mark_part_merges_recorded(self.context.target_worktree, self.plan_branch)
+        except _HostRecordError as exc:
+            # why: a resume that finds the progress of the parts runs them without ever writing the record
+            del payload[PROGRESS_KEY]
+            return f"Execute stage failed: {exc}"
+        return None
+
 
 def _run_decomposed_plan(
     context: FlowContext, start_time: str, summary_row: dict[str, Any], base_payload: dict[str, Any]
@@ -70,6 +85,7 @@ def _run_decomposed_plan(
     if error is None:
         try:
             decomposition.start_payload(payload, summary_row)
+            error = decomposition.split_record_error(payload)
         except _CHILD_NAMING_FAILURES as e:
             error = f"Execute stage failed: {e}"
     if error is not None:

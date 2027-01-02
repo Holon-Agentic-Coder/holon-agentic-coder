@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import stat
 import subprocess
 import sys
 import time
@@ -185,6 +186,8 @@ def start_relay(image: str, host_socket: Path) -> EventHubRelay | None:
     relay = EventHubRelay("", volume)
     ready = False
     try:
+        if not _is_real_host_socket(host_socket):
+            return None
         identity_args = run_tracking.container_identity_args(RELAY_ROLE)
         result = _docker(relay_run_args(image, volume, host_socket, identity_args))
         if result is not None and result.returncode == 0 and result.stdout.strip():
@@ -216,11 +219,31 @@ class EventHubAccess:
             relay.stop()
 
 
-def _socket_present(path: Path) -> bool:
+def _lstat_entry(path: Path) -> os.stat_result | None:
     try:
-        return path.is_socket()
+        return os.lstat(path)
     except OSError:
+        return None
+
+
+# why: a host process cannot rule out a filesystem swap between lstat and the container engine mounting the path,
+# why: so checking immediately before building mount or relay arguments narrows the remaining window.
+def _is_real_host_socket(path: Path) -> bool:
+    parent_stat = _lstat_entry(path.parent)
+    if parent_stat is None:
         return False
+    if stat.S_ISLNK(parent_stat.st_mode):
+        logger.warning("Event hub directory %s is a symbolic link; the role runs without the event hub.", path.parent)
+        return False
+    if not stat.S_ISDIR(parent_stat.st_mode):
+        return False
+    socket_stat = _lstat_entry(path)
+    if socket_stat is None:
+        return False
+    if stat.S_ISLNK(socket_stat.st_mode):
+        logger.warning("Event hub socket %s is a symbolic link; the role runs without the event hub.", path)
+        return False
+    return stat.S_ISSOCK(socket_stat.st_mode)
 
 
 def _linux_access(path: Path) -> EventHubAccess:
@@ -232,7 +255,7 @@ def _linux_access(path: Path) -> EventHubAccess:
 
 def open_event_hub_access(image: str) -> EventHubAccess:
     path = Path(HOST_HUB_SOCKET).expanduser()
-    if not _socket_present(path):
+    if not _is_real_host_socket(path):
         return EventHubAccess()
     if sys.platform != "darwin":
         return _linux_access(path)

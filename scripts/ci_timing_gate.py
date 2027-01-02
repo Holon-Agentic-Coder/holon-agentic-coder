@@ -137,7 +137,7 @@ def fetch_baseline(
 ) -> list[TimingRecord]:
     url = f"{API_ROOT}/repos/{repo}/actions/artifacts?name={name}&per_page=100"
     listing = json.loads(opener(build_request(url, token)))
-    candidates = [item for item in listing.get("artifacts", []) if is_main_artefact(item)]
+    candidates = [item for item in listing.get("artifacts", []) if is_main_artefact(item) and item.get("name") == name]
     candidates.sort(key=lambda item: item.get("created_at", ""), reverse=True)
     return [read_record_zip(opener(build_request(item["archive_download_url"], token))) for item in candidates[:runs]]
 

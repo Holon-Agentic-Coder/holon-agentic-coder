@@ -44,11 +44,12 @@ PLANNER_ROLE = "planner"
 REVIEW_LOOP_ROLE = "review-loop"
 EXECUTOR_ROLE = "executor"
 CONFLICT_RESOLVER_ROLE = "conflict-resolver"
+SAVED_FIX_CHECK_ROLE = "saved-fix-check"
 
 # why: the host fetches the base before and pushes after, so role containers never touch the remote; the conflict
 # why: resolver needs the host's in-progress merge (MERGE_HEAD and the unmerged index) in place.
 HOST_WORKTREE_ROLES: frozenset[str] = frozenset(
-    {INTENT_CREATOR_ROLE, PLANNER_ROLE, REVIEW_LOOP_ROLE, EXECUTOR_ROLE, CONFLICT_RESOLVER_ROLE}
+    {INTENT_CREATOR_ROLE, PLANNER_ROLE, REVIEW_LOOP_ROLE, EXECUTOR_ROLE, CONFLICT_RESOLVER_ROLE, SAVED_FIX_CHECK_ROLE}
 )
 
 # why: earlier releases forwarded these; a stale value is dropped silently rather than forwarded or treated as an error.

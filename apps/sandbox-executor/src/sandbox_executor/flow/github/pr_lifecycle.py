@@ -6,7 +6,7 @@ from typing import Any
 from sandbox_executor.flow.github.adapter import PR_TIMEOUT_SECONDS, GitHubAdapter, parse_gh_json
 from sandbox_executor.redaction import redact_agent_secrets
 
-PR_LIFECYCLE_FIELDS = "number,state,isDraft,comments"
+PR_LIFECYCLE_FIELDS = "number,state,isDraft,headRefOid,comments"
 
 
 def _inspection_failure(target: str, log: Callable[[str], None], action: str, err: str) -> dict[str, Any]:

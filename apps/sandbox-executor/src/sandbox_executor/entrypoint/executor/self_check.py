@@ -38,6 +38,7 @@ from sandbox_executor.entrypoint.executor_impacted_tests import _is_test_module
 from sandbox_executor.entrypoint.test_run_entries import printed_test_runs
 from sandbox_executor.git import GitRunner, changed_paths
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.turn_identity import EXECUTOR_SELF_CHECK_REPAIR, turn_identity
 
 HITS_FOUND_FIELD = "self_check_hits_found"
 HITS_REMAINING_FIELD = "self_check_hits_remaining"
@@ -297,7 +298,8 @@ def _run_one_repair_turn(run: Any, hits: tuple[SelfCheckHit, ...]) -> None:
     prompt = REPAIR_PROMPT.format(hits="\n".join(hit.as_line() for hit in hits))
     try:
         branch = git(list(_HEAD_BRANCH)).strip()
-        verdict = run_agent_turn(run.repo_dir, run.args.agent_name, run.args.model_name, prompt)
+        with turn_identity(EXECUTOR_SELF_CHECK_REPAIR, "execute"):
+            verdict = run_agent_turn(run.repo_dir, run.args.agent_name, run.args.model_name, prompt)
         if verdict is not None:
             reason = redact_agent_secrets(str(verdict.reason or verdict.verdict))
             print(f"Warning: the self-check repair turn failed: {reason}; continuing.", file=sys.stderr)

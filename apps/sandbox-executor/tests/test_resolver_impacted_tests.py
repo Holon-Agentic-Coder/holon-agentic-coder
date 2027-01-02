@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import subprocess
@@ -10,8 +11,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import resolver_test_failure, review_loop, review_loop_verify
+from sandbox_executor.entrypoint import resolver_doc_only, resolver_test_failure, review_loop, review_loop_verify
+from sandbox_executor.entrypoint.failure_records import RecordRequest
+from sandbox_executor.entrypoint.rejected_attempt import load_rejected_attempt
 from sandbox_executor.entrypoint.resolver_test_failure import ResolverTestVerdict
+from sandbox_executor.entrypoint.review_failure_detail import MESSAGE_MAX_CHARS
 from sandbox_executor.entrypoint.review_loop_prompt import FindingRow, _build_resolver_prompt
 from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
 from sandbox_executor.entrypoint.targeted_test_mode import (
@@ -22,19 +26,34 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     TEST_MODE_TARGETED,
     ReviewTestRun,
 )
-from sandbox_executor.entrypoint.test_failure_classify import FailureClass, RerunResult
+from sandbox_executor.entrypoint.test_failure_classify import FailureClass
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
-from sandbox_executor.resolver_result import RESOLVER_TEST_RUN_KEYS, TEST_RUNS_KEY, read_container_resolver_result
+from sandbox_executor.last_test_run import (
+    MAX_NAMED_FAILURES,
+    FailedTests,
+    forget_test_runs,
+    last_failed_tests,
+    ran_tests,
+)
+from sandbox_executor.resolver_result import (
+    RAN_FULL_SUITE_KEY,
+    RAN_TEST_FILES_KEY,
+    RESOLVER_TEST_RUN_KEYS,
+    TEST_RUNS_KEY,
+    read_container_resolver_result,
+)
 from sandbox_executor.test_slots import SLOT_DIR_NAME
 
 
 @pytest.fixture(autouse=True)
 def _no_leaked_pre_push_runs() -> Iterator[None]:
     RESOLVER_PRE_PUSH_RUNS.clear()
+    forget_test_runs()
     yield
     RESOLVER_PRE_PUSH_RUNS.clear()
+    forget_test_runs()
 
 
 CHANGED_STATUS = " M pkg/widget.py\0"
@@ -179,7 +198,7 @@ def test_targeted_failure_routes_through_resolver_test_verdict(tmp_path: Path, m
     monkeypatch.setattr(
         review_loop_verify,
         "resolver_test_verdict",
-        lambda _repo, _result: ResolverTestVerdict(False, "failure is pre-existing on the base"),
+        lambda _repo, _result, _first_run: ResolverTestVerdict(False, "failure is pre-existing on the base"),
     )
     _, tests_ok, message = review_loop_verify._verify_tests(
         str(repo), 1, callbacks=_callbacks(runner), remote_ci_enabled=True
@@ -435,45 +454,41 @@ def test_failing_targeted_verification_reruns_the_same_targeted_selection(
 
 
 @pytest.mark.parametrize(
-    ("classification", "pre_existing", "serial_reruns"),
+    ("status", "classification", "refusal"),
     [
-        (FailureClass.PRE_EXISTING.value, True, []),
-        (FailureClass.FLAKY.value, False, [(WIDGET_TEST_ID,)]),
+        ("blocked", FailureClass.PRE_EXISTING.value, None),
+        ("flaky_passed", FailureClass.FLAKY.value, "unused"),
     ],
 )
 def test_cleared_failure_reports_the_failure_loop_selection_reruns_outside_the_pre_push_seconds(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    status: str,
     classification: str,
-    pre_existing: bool,
-    serial_reruns: list[tuple[str, ...]],
+    refusal: str | None,
 ) -> None:
     repo = _repo_with_impacted_test(tmp_path)
     runner = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=FAILING_OUTPUT)
     rerun_seconds = 40.0
     measurement = TestMeasurement(0.0, 0, 1, 0, 1, None, "", mode=TEST_MODE_TARGETED, seconds=rerun_seconds)
     selection_rerun = {"source": "selection_rerun", "test_mode": TEST_MODE_TARGETED, "test_seconds": rerun_seconds}
-    blocked = LoopOutcome(
-        "blocked", measurement, classification, failing_ids=(WIDGET_TEST_ID,), test_runs=[selection_rerun]
+    outcome_obj = LoopOutcome(
+        status, measurement, classification, failing_ids=(WIDGET_TEST_ID,), test_runs=[selection_rerun]
     )
-    loop = SimpleNamespace(ports=SimpleNamespace(base_rerun=None), run=lambda _first, _output: blocked)
-    serial_calls: list[tuple[str, ...]] = []
+    loop = SimpleNamespace(ports=SimpleNamespace(base_rerun=None), run=lambda _first, _output, _ids: outcome_obj)
     monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", lambda _repo_dir, **_selection: loop)
-    monkeypatch.setattr(resolver_test_failure, "pre_existing_untouched", lambda *_args: pre_existing)
-    monkeypatch.setattr(
-        resolver_test_failure,
-        "resolver_serial_rerun",
-        lambda _repo_dir, ids: serial_calls.append(ids) or RerunResult(passed=True, seconds=3.0),
-    )
+    monkeypatch.setattr(resolver_test_failure, "pre_existing_refusal_reason", lambda *_args: refusal)
+    monkeypatch.setattr(resolver_test_failure, "_first_session_refusal", lambda *_args: (None, ()))
     tests = _targeted_run()
 
     outcome = review_loop_verify._verify_tests(str(repo), 1, callbacks=_callbacks(runner), test_run=tests)
 
     assert outcome == (True, True, None)
-    assert serial_calls == serial_reruns
     assert tests.outcome_fields()["test_seconds"] < rerun_seconds
-    serial_entries = [{"source": "serial_rerun", "test_mode": TEST_MODE_TARGETED, "test_seconds": 3.0}]
-    assert drained(RESOLVER_PRE_PUSH_RUNS) == [selection_rerun, *(serial_entries if serial_reruns else [])]
+    assert drained(RESOLVER_PRE_PUSH_RUNS) == [
+        {**selection_rerun, "cleared_failures": [WIDGET_TEST_ID]},
+        {RAN_TEST_FILES_KEY: ["tests/test_widget.py"]},
+    ]
 
 
 def test_full_mode_failure_diagnosis_keeps_its_single_argument_call(
@@ -589,3 +604,229 @@ def test_resolver_outcome_keys_cross_to_the_host_through_an_allow_list() -> None
     assert (*container_fields, TEST_RUNS_KEY) == RESOLVER_TEST_RUN_KEYS
     assert parsed.test_run == container_fields
     assert read_container_resolver_result({"resolver": True, "dispositions": []}, 0, "sha").test_run == {}
+
+
+SCAN_TEST = resolver_doc_only._REPO_WIDE_SCAN_TESTS[0]
+SCAN_ID = f"{SCAN_TEST}::test_scan"
+WIDGET_ID = "tests/test_widget.py::test_widget"
+
+
+def _failing_output(*test_ids: str, noise: str = "") -> str:
+    failed = "".join(f"FAILED {test_id} - assert 1 == 2\n" for test_id in test_ids)
+    return f"{noise}{failed}{len(test_ids)} failed in 0.1s\n"
+
+
+@pytest.mark.parametrize("path", ["targeted", "impacted", "full"])
+def test_a_failing_pre_push_run_records_its_tests_and_a_pass_of_the_same_run_clears_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    monkeypatch.setattr(
+        review_loop_verify, "resolver_test_verdict", lambda *_, **_selection: ResolverTestVerdict(False, "")
+    )
+    runner = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=_failing_output(WIDGET_ID))
+
+    verify = functools.partial(
+        review_loop_verify._verify_tests,
+        str(repo),
+        1,
+        callbacks=_callbacks(runner),
+        remote_ci_enabled=path != "full",
+    )
+
+    assert verify(test_run=_targeted_run() if path == "targeted" else None)[1] is False
+    assert last_failed_tests() == FailedTests((WIDGET_ID,))
+
+    runner.test_returncode, runner.test_output = 0, "1 passed in 0.1s\n"
+    assert verify(test_run=_targeted_run() if path == "targeted" else None) == (True, True, None)
+    assert last_failed_tests() is None
+    assert runner.uv_runs() == [FULL_SUITE if path == "full" else IMPACTED_RUN] * 2
+
+
+def test_a_pass_of_the_impacted_tests_keeps_the_name_of_another_failed_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    monkeypatch.setattr(
+        review_loop_verify, "resolver_test_verdict", lambda *_, **_selection: ResolverTestVerdict(False, "")
+    )
+    full = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=_failing_output(SCAN_ID))
+    review_loop_verify._verify_tests(str(repo), 1, callbacks=_callbacks(full), remote_ci_enabled=False, test_run=None)
+
+    assert review_loop_verify._verify_tests(
+        str(repo),
+        1,
+        callbacks=_callbacks(_RecordingRunCmd(status_output=CHANGED_STATUS)),
+        remote_ci_enabled=True,
+        test_run=None,
+    ) == (True, True, None)
+
+    assert last_failed_tests() == FailedTests((SCAN_ID,))
+
+
+def test_a_targeted_pre_push_run_without_a_test_is_not_recorded(tmp_path: Path) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    no_test_collected = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=PYTEST_NO_TESTS_COLLECTED_EXIT)
+
+    assert review_loop_verify._verify_tests(
+        str(repo), 1, callbacks=_callbacks(no_test_collected), remote_ci_enabled=True, test_run=_targeted_run()
+    ) == (True, True, None)
+    assert review_loop_verify._verify_tests(
+        str(repo),
+        1,
+        callbacks=_callbacks(_RecordingRunCmd(status_output="")),
+        remote_ci_enabled=True,
+        test_run=_targeted_run(),
+    ) == (True, True, None)
+
+    assert not ran_tests()
+
+
+def test_a_cleared_pre_push_failure_leaves_no_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    monkeypatch.setattr(
+        review_loop_verify,
+        "resolver_test_verdict",
+        lambda _repo, _result, _first_run: ResolverTestVerdict(True, "pre-existing on the base"),
+    )
+    runner = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=_failing_output(WIDGET_ID))
+
+    assert review_loop_verify._verify_tests(
+        str(repo), 1, callbacks=_callbacks(runner), remote_ci_enabled=True, test_run=None
+    ) == (True, True, None)
+
+    assert ran_tests() and last_failed_tests() is None
+
+
+def test_a_repeat_that_leaves_the_failed_tests_out_does_not_clear_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    runner = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=_failing_output(WIDGET_ID))
+
+    def repeats_without_the_failure(_repo: str, _result: Any, first_run: Any) -> ResolverTestVerdict:
+        runner.test_returncode, runner.test_output = 0, "3 passed in 0.1s\n"
+        assert first_run.repeat(RecordRequest(left_out=(WIDGET_ID,))).passed
+        return ResolverTestVerdict(False, "")
+
+    monkeypatch.setattr(review_loop_verify, "resolver_test_verdict", repeats_without_the_failure)
+
+    assert (
+        review_loop_verify._verify_tests(
+            str(repo), 1, callbacks=_callbacks(runner), remote_ci_enabled=True, test_run=None
+        )[1]
+        is False
+    )
+
+    assert last_failed_tests() == FailedTests((WIDGET_ID,))
+
+
+def test_a_failing_documentation_scan_keeps_its_names_when_the_output_is_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    (repo / SCAN_TEST).parent.mkdir(parents=True)
+    (repo / SCAN_TEST).write_text("def test_scan():\n    assert True\n", encoding="utf-8")
+    monkeypatch.setattr(
+        review_loop_verify, "resolver_test_verdict", lambda *_, **_selection: ResolverTestVerdict(False, "")
+    )
+    many_ids = [f"{SCAN_ID}[page-{number}]" for number in range(MAX_NAMED_FAILURES + 5)]
+    output = _failing_output(*many_ids, noise="E   a very long line\n" * 5000)
+    runner = _RecordingRunCmd(status_output=" M NOTES.md\0", test_returncode=1, test_output=output)
+
+    lint_ok, tests_ok, message = review_loop_verify._verify_tests(
+        str(repo), 1, callbacks=_callbacks(runner), remote_ci_enabled=True, test_run=None
+    )
+
+    assert (lint_ok, tests_ok) == (True, False) and message is not None
+    assert runner.uv_runs() == [["uv", "run", "pytest", "-q", SCAN_TEST]]
+    assert len(message) <= MESSAGE_MAX_CHARS < len(output)
+    recorded = last_failed_tests()
+    assert recorded is not None and recorded.omitted == len(many_ids) - len(recorded.names)
+    assert all(name in message for name in recorded.names)
+    rejected = load_rejected_attempt(str(repo), 1)
+    assert rejected is not None and rejected.failed_tests == tuple(many_ids)
+
+
+def _passed_verification(repo: Path, status_output: str = CHANGED_STATUS, **verification: Any) -> list[dict[str, Any]]:
+    runner = _RecordingRunCmd(status_output=status_output, test_output="1 passed in 0.1s\n")
+
+    assert review_loop_verify._verify_tests(str(repo), 2, callbacks=_callbacks(runner), **verification) == (
+        True,
+        True,
+        None,
+    )
+    return drained(RESOLVER_PRE_PUSH_RUNS)
+
+
+def test_a_targeted_pass_reports_exactly_the_test_files_its_command_named(tmp_path: Path) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    (repo / NAMED_TEST).write_text("def test_named():\n    assert True\n", encoding="utf-8")
+
+    reported = _passed_verification(repo, test_run=_targeted_run(NAMED_TEST, "-ptests.plugin"))
+
+    assert reported == [{RAN_TEST_FILES_KEY: [NAMED_TEST, "tests/test_widget.py"]}]
+    assert reported[0][RAN_TEST_FILES_KEY] == NAMED_RUN[-2:]
+
+
+@pytest.mark.parametrize(
+    ("remote_ci_enabled", "expected"),
+    [(False, {RAN_FULL_SUITE_KEY: True}), (True, {RAN_TEST_FILES_KEY: ["tests/test_widget.py"]})],
+    ids=["complete_suite", "impacted_files"],
+)
+def test_a_full_mode_pass_reports_the_complete_suite_or_the_impacted_files_it_ran(
+    tmp_path: Path, remote_ci_enabled: bool, expected: dict[str, Any]
+) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+
+    assert _passed_verification(repo, remote_ci_enabled=remote_ci_enabled) == [expected]
+
+
+def test_a_passing_documentation_scan_reports_the_scan_files(tmp_path: Path) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    (repo / SCAN_TEST).parent.mkdir(parents=True)
+    (repo / SCAN_TEST).write_text("def test_scan():\n    assert True\n", encoding="utf-8")
+
+    assert _passed_verification(repo, " M NOTES.md\0") == [{RAN_TEST_FILES_KEY: [SCAN_TEST]}]
+
+
+@pytest.mark.parametrize(
+    ("status_output", "test_returncode", "targeted"),
+    [
+        ("", 0, True),
+        (CHANGED_STATUS, PYTEST_NO_TESTS_COLLECTED_EXIT, True),
+        (" M NOTES.md\0", 0, False),
+    ],
+    ids=["empty_targeted_selection", "targeted_selection_collects_no_test", "documentation_without_scan_tests"],
+)
+def test_a_verification_that_ran_no_test_reports_no_entry(
+    tmp_path: Path, status_output: str, test_returncode: int, targeted: bool
+) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    runner = _RecordingRunCmd(status_output=status_output, test_returncode=test_returncode)
+
+    assert review_loop_verify._verify_tests(
+        str(repo), 2, callbacks=_callbacks(runner), test_run=_targeted_run() if targeted else None
+    ) == (True, True, None)
+
+    assert drained(RESOLVER_PRE_PUSH_RUNS) == []
+
+
+@pytest.mark.parametrize("path", ["targeted", "impacted", "full"])
+def test_a_failing_verification_reports_no_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    monkeypatch.setattr(
+        review_loop_verify, "resolver_test_verdict", lambda *_, **_selection: ResolverTestVerdict(False, "")
+    )
+    runner = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=_failing_output(WIDGET_ID))
+
+    _, tests_ok, _ = review_loop_verify._verify_tests(
+        str(repo),
+        2,
+        callbacks=_callbacks(runner),
+        remote_ci_enabled=path != "full",
+        test_run=_targeted_run() if path == "targeted" else None,
+    )
+
+    assert tests_ok is False
+    assert drained(RESOLVER_PRE_PUSH_RUNS) == []

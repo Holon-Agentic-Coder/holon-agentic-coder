@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
@@ -129,10 +130,17 @@ def build_ledger_stage_repos(tmp_path: Path, path: str, base: bytes, ours: bytes
     return work
 
 
+LedgerStageRepos = Callable[[Path, str, bytes, bytes, bytes], Path]
+
+
+def ledger_stage_repos_name(path: str, base: bytes, ours: bytes, theirs: bytes) -> str:
+    digests = "".join(hashlib.sha256(part).hexdigest() for part in (path.encode(), base, ours, theirs))
+    return f"ledger-stages-{hashlib.sha256(digests.encode()).hexdigest()}"
+
+
 def ledger_tip_state(work: Path, path: str) -> dict[str, object]:
     refs = ("HEAD", FLOW_BRANCH, "origin/main")
     return {
         "checked_out": _git(work, "rev-parse", "--abbrev-ref", "HEAD"),
-        "commits": {ref: _git(work, "rev-parse", ref) for ref in refs},
-        "ledger_bytes": {ref: blob_bytes(work, f"{ref}:{path}") for ref in refs},
+        "commits_and_ledger_blobs": _git(work, "rev-parse", *refs, *(f"{ref}:{path}" for ref in refs)),
     }

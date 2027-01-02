@@ -375,5 +375,6 @@ def test_direct_entry_points_run_on_another_branch(main_repo: dict[str, Path], a
 
     code, stderr, callees = _run_direct([*argv, "--target-worktree", str(feature)])
 
-    assert code == 0, stderr
+    expected_code = 1 if argv[0] == "pr-review-loop" else 0
+    assert code == expected_code, stderr
     assert sum(len(calls) for calls in callees) == 1

@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.flow.github.stage5_test_failure import _MAX_RECORDED_IDS, _failed_test_ids_from_output
 from sandbox_executor.flow.review.background_code_state import same_code_state
 from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, measurement_output
 from sandbox_executor.flow.review.background_suite_process import (
@@ -24,11 +25,13 @@ from sandbox_executor.flow.review.background_suite_process import (
     suite_record_path,
 )
 from sandbox_executor.git import run_git
+from sandbox_executor.last_test_run import KIND_BACKGROUND, SuiteRun, record_suite_run
 from sandbox_executor.test_slots import SlotSettings
 
 logger = logging.getLogger(__name__)
 
 _KILL_GRACE_SECONDS = 10.0
+_RESULT_GRACE_SECONDS = 10.0
 _UNMEASURED_EXIT_CODE = 1
 _NO_MEASUREMENT_REASON = "the background suite run ended without a measurement"
 _NO_RECORD_REASON = "the background suite record could not be written"
@@ -37,6 +40,16 @@ _NO_RECORD_REASON = "the background suite record could not be written"
 def suite_wait_bound(timeout_seconds: float) -> float:
     # why: the suite may first wait for a host full-suite slot, and its own timeout starts only once it holds one.
     return timeout_seconds + SlotSettings.from_environment().wait_seconds + _KILL_GRACE_SECONDS
+
+
+def _left_out_count(result: BackgroundResult) -> int:
+    named, measurement = len(result.failing_ids), result.measurement
+    if full_output := getattr(measurement, "full_output", ""):
+        return max(0, len(_failed_test_ids_from_output(full_output)) - named)
+    # why: a stored result keeps the capped ids and the counts only, and a test that fails and errors counts twice.
+    if result.blocks or named < _MAX_RECORDED_IDS:
+        return 0
+    return max(0, measurement.failed + measurement.errored - named)
 
 
 @dataclass(frozen=True)
@@ -147,6 +160,12 @@ class BackgroundTestMeasurement:
         self._result = result
         if self._on_result is not None and self._on_result(result) is False:
             self._result = self._unsaved_result(result)
+        self._record_tests(self._result)
+
+    def _record_tests(self, result: BackgroundResult) -> None:
+        failing_ids = () if result.passed else result.failing_ids
+        run = SuiteRun(KIND_BACKGROUND, self.commit, self.commit, result.passed, failing_ids, full_suite=True)
+        record_suite_run(dataclasses.replace(run, omitted=0 if result.passed else _left_out_count(result)))
 
     def flaky_ids_for(self, head: str) -> tuple[str, ...]:
         return self._result.flaky_ids if self._result is not None and self.measures(head) else ()
@@ -161,6 +180,11 @@ class BackgroundTestMeasurement:
         return self._code_states[head]
 
     def result_for(self, head: str) -> BackgroundResult | None:
+        if (result := self._consulted_result(head)) is not None:
+            self._record_tests(result)
+        return result
+
+    def _consulted_result(self, head: str) -> BackgroundResult | None:
         if not self.measures(head):
             self.close()
             return None
@@ -180,8 +204,13 @@ class BackgroundTestMeasurement:
         return self._settle(self._measurement, self._suite.clock() - waiting_since)
 
     def finished_result(self) -> BackgroundResult | None:
-        if self._result is None and self._thread is not None and not self._thread.is_alive():
-            return self._settle(self._measurement, 0.0)
+        if self._result is None and self._thread is not None:
+            if self._process.ended():
+                # why: the thread still reads the output and frees its slot after the suite ended, and a result lost
+                # why: here blocks the resume, which finds a started run without a recorded one
+                self._thread.join(_RESULT_GRACE_SECONDS)
+            if not self._thread.is_alive():
+                return self._settle(self._measurement, 0.0)
         return self._result
 
     def _settle(self, measurement: Any, waited_seconds: float) -> BackgroundResult:

@@ -100,14 +100,14 @@ def test_the_calibration_follow_up_pr_is_created_ready() -> None:
     assert "--draft" not in creates[0]
 
 
-def test_the_draft_flow_pr_is_marked_ready_after_stage_5_succeeds() -> None:
-    run = RecordingGhRun(_open_draft_pr_view(51), SUCCEEDED, SUCCEEDED)
+def test_the_draft_flow_pr_stays_a_draft_after_stage_5_succeeds() -> None:
+    run = RecordingGhRun(_open_draft_pr_view(51), SUCCEEDED)
     context = _approved_flow_context(StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS))
 
     outcome = hold_halted_pr(context, github=gh_adapter(run=run))
 
-    assert ["gh", "pr", "ready", "51"] in run.calls
-    assert outcome["marked_ready"] is True
+    assert run.verbs() == [["gh", "pr", "view"], ["gh", "pr", "comment"]]
+    assert outcome["commented"] is True
 
 
 def test_a_stage_5_failure_keeps_the_flow_pr_in_draft() -> None:

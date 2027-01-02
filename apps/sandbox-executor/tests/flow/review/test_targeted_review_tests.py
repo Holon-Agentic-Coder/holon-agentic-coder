@@ -4,13 +4,13 @@ import dataclasses
 import functools
 import json
 import subprocess
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import review_loop_verify
-from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED, ReviewTestRun
+from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowStage, StageResult, StageStatus, conflict_resolver_role, target_sync_hooks
 from sandbox_executor.flow.conflict_resolver_attempt import MergeSnapshot
@@ -19,7 +19,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import (
     consolidated_verification,
     local_tests,
-    loop_runtime,
+    streaming_buildup,
     streaming_dispatch,
     sync_points,
     targeted_local_tests,
@@ -30,26 +30,39 @@ from sandbox_executor.flow.review.consolidated_verification import (
     _verify_consolidated_tree,
     _verify_targeted_tree,
 )
-from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverInput, _dispatch_review_resolver
 from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncResult
+from sandbox_executor.git import run_git
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
 
-from tests.flow.review.test_consolidated_tree_verification import _ci_inputs
+from tests.flow.review.test_consolidated_tree_verification import UNIT, _check, _ci_inputs
+from tests.flow.review.test_streaming_rules import _BRANCH, _commit_resolver, _findings_for, _init_repo
 
 HEAD = "review-head"
 CHANGED = frozenset({"src/pkg/b.py", "src/pkg/a.py"})
 SORTED_CHANGED = ["src/pkg/a.py", "src/pkg/b.py"]
 LINT, FULL_SUITE = ("uv", "run", "task", "lint"), ("uv", "run", "task", "test")
+UNTESTED_CODE_FIX = "no test was selected for a fix that changes code, so tests were not measured"
+UNMEASURED_TARGETED_RUN = {"test_mode": "targeted", "test_seconds": 0.0, "test_run_error": "tests not measured"}
+CI_FINDING = "FIND-CI-001-RUN"
+SEED = {
+    "pkg_a.py": "A = 1\n",
+    "pkg_b.py": "B = 1\n",
+    "shared.py": "SHARED = 1\n",
+    "tests/test_pkg_a.py": "import pkg_a\n",
+    "tests/test_pkg_b.py": "import pkg_b\n",
+}
+OVER_LIMIT_TESTS = {f"tests/wide/test_wide_{number:03}.py": "import shared\n" for number in range(101)}
+BREAK_A, EDIT_B, LONELY = ("pkg_a.py", "A = BROKEN\n"), ("pkg_b.py", "B = 2\n"), ("lonely.py", "changed\n")
+TEST_A, TEST_B = "tests/test_pkg_a.py", "tests/test_pkg_b.py"
 NOT_MEASURED_LOG = (
     "[Review Loop] Consolidated tree: no targeted tests selected, so tests were not measured; "
     "merge-request CI runs every test."
 )
-
 
 _finding = functools.partial(
     FindingRow, "R1-F1", "important", line=1, reviewers=(1,), summary="Fix edge case", recommendation="Update"
@@ -144,6 +157,26 @@ def test_flag_on_gate_with_no_selected_test_is_not_measured_and_never_a_pass(tmp
     assert probe["test_run_error"] == NO_TARGETED_TESTS_REASON
     assert seams.measure.calls == [((str(tmp_path),), {"targeted": (SORTED_CHANGED, [])})]
     assert seams.failure_loop.calls == []
+
+
+def test_flag_on_gate_passing_targeted_local_tests_without_ci_is_not_measured(tmp_path, seams):
+    seams.measure.result = _measured(1.0, mode="targeted", seconds=1.2)
+    gate, probe = _gate(_context(tmp_path, targeted=True), str(tmp_path)), _local_probe()
+
+    rate, failed = gate.evidence(probe)
+    blocked = apply_local_test_evidence(probe, failed, rate, False, True)
+
+    assert (rate, failed, blocked) == (1.0, False, True)
+    assert (probe["measured"], probe["all_passed"]) == (False, False)
+    assert probe["checks"] == [{"name": "local_tests", "bucket": "skipping", "state": "NOT_MEASURED"}]
+
+
+def test_review_test_request_returns_empty_targeted_selection_when_changed_paths_lookup_fails(tmp_path):
+    context = _context(tmp_path, targeted=True)
+
+    request = targeted_local_tests._review_test_request(context, str(tmp_path), changed_paths_since=lambda *_: None)
+
+    assert request == {"targeted": ([], [])}
 
 
 def test_flag_on_gate_failing_targeted_run_is_a_failed_result(tmp_path, seams):
@@ -242,60 +275,6 @@ def test_failure_loop_reruns_the_same_selection(tmp_path, seams, targeted, reque
 
 
 @pytest.mark.parametrize(
-    ("ci_status", "fields"),
-    [
-        ({"test_mode": "targeted", "test_seconds": 4.5}, {"test_mode": "targeted", "test_seconds": 4.5}),
-        ({"test_mode": "targeted"}, {"test_mode": "targeted", "test_seconds": 0.0}),
-        ({"test_mode": "targeted", "test_seconds": True}, {"test_mode": "targeted", "test_seconds": 0.0}),
-        ({"test_mode": "targeted", "test_seconds": -1.0}, {"test_mode": "targeted", "test_seconds": 0.0}),
-        ({"test_mode": "full", "test_seconds": 4.5}, {"test_mode": "full", "test_seconds": 4.5}),
-        ({"test_mode": "full", "test_seconds": 0.0}, {}),
-        ({"test_mode": "full"}, {}),
-        ({"test_mode": "TARGETED", "test_seconds": 4.5}, {}),
-        ({"test_mode": ["targeted"]}, {}),
-        ({}, {}),
-    ],
-)
-def test_iteration_row_carries_a_targeted_run_always_and_a_full_run_only_when_it_cost_seconds(ci_status, fields):
-    state = _ReviewLoopState(first_label=1, last_label=2, budget=2, iteration=1)
-    historical = loop_runtime._build_iteration_action_record(state, "feat/a", "", "ACT-REV-1", "REV-1")
-    state.last_ci_status = ci_status
-
-    record = loop_runtime._build_iteration_action_record(state, "feat/a", "", "ACT-REV-1", "REV-1")
-
-    assert targeted_local_tests._iteration_test_run(ci_status) == fields
-    assert {key: record[key] for key in fields} == fields
-    position = list(historical).index("review_convergence") + 1
-    assert list(record) == [*list(historical)[:position], *fields, *list(historical)[position:]]
-
-
-@pytest.mark.parametrize(
-    ("test_run", "kept", "logged"),
-    [
-        ({"test_mode": "targeted", "test_seconds": 3.26}, True, None),
-        ({"test_mode": "targeted", "test_seconds": 0.0}, True, None),
-        ({"test_mode": "targeted"}, True, None),
-        ({"test_mode": "targeted", "test_seconds": "3.26"}, True, None),
-        (
-            {"test_mode": "targeted", "test_seconds": 0.0, "test_run_error": NO_TARGETED_TESTS_REASON},
-            False,
-            f"iteration 4 tests not measured: {NO_TARGETED_TESTS_REASON}.",
-        ),
-        ({"test_mode": "full", "test_seconds": 90.0, "test_run_error": "ignored for a full run"}, True, None),
-        ({"test_mode": "everything", "test_run_error": "not an allowed mode"}, True, None),
-        ({}, True, None),
-    ],
-)
-def test_host_drops_the_resolver_test_summary_only_for_an_unmeasured_targeted_run(test_run, kept, logged):
-    context = FlowContext()
-
-    summary = targeted_local_tests._resolver_test_summary(context, 4, test_run, "12 passed")
-
-    assert summary == ("12 passed" if kept else None)
-    assert [line.split("Resolver ", 1)[1] for line in context.logs] == ([logged] if logged else [])
-
-
-@pytest.mark.parametrize(
     ("test_run", "summary"),
     [
         ({"test_mode": "targeted", "test_seconds": 0.0, "test_run_error": NO_TARGETED_TESTS_REASON}, None),
@@ -362,14 +341,61 @@ def test_targeted_tree_verification_fails_on_a_failing_or_unrunnable_selection(t
     assert [args for args, _cwd in seams.lint] == [LINT]
 
 
-def test_targeted_tree_verification_with_no_selected_test_consolidates_as_not_measured(tmp_path, seams):
-    seams.measure.result = NOT_MEASURED
+def _commit_fix(repo: Path, rel: str) -> str:
+    resolve = _commit_resolver({"R1": (rel, "changed\n")})
+    return resolve(findings=_findings_for([("R1", rel)]), worktree=str(repo)).head_sha
 
-    verdict = _verify_targeted_tree(seams.measure, str(tmp_path))
+
+@pytest.mark.parametrize("fixed_file", ["docs/guide.md", "NOTES.markdown", "README", "docs/logs/session.raw"])
+def test_targeted_tree_verification_with_no_selected_test_consolidates_as_not_measured(tmp_path, seams, fixed_file):
+    seams.measure.result = NOT_MEASURED
+    repo, _seed = _init_repo(tmp_path, SEED)
+    _commit_fix(repo, fixed_file)
+
+    verdict = _verify_targeted_tree(seams.measure, str(repo))
 
     assert verdict == _ConsolidatedTreeVerdict(True, True, tests_measured=False)
+    assert verdict.reported_test_run() == UNMEASURED_TARGETED_RUN
     assert [args for args, _cwd in seams.lint] == [LINT]
     assert consolidated_verification.full_suite_slot.calls == []
+
+
+@pytest.mark.parametrize(
+    "fixed_file",
+    [
+        "docs/conf.py",
+        "docs/site.yaml",
+        "docs/.env",
+        "apps/docs/index.ts",
+        "settings.json",
+        "setup.cfg",
+        "holon-config/rules.md",
+    ],
+)
+def test_targeted_tree_verification_refuses_an_unmeasured_fix_that_changes_code(tmp_path, seams, fixed_file):
+    seams.measure.result = NOT_MEASURED
+    repo, _seed = _init_repo(tmp_path, SEED)
+    _commit_fix(repo, "docs/guide.md")
+    _commit_fix(repo, fixed_file)
+
+    verdict = _verify_targeted_tree(seams.measure, str(repo))
+
+    assert verdict == _ConsolidatedTreeVerdict(False, False, "targeted tests", UNTESTED_CODE_FIX, False)
+    assert verdict.reported_test_run() == UNMEASURED_TARGETED_RUN
+    assert consolidated_verification.full_suite_slot.calls == []
+
+
+@pytest.mark.parametrize("is_repository", [True, False])
+def test_targeted_tree_verification_refuses_an_unmeasured_fix_whose_files_cannot_be_read(
+    tmp_path, seams, is_repository
+):
+    seams.measure.result = NOT_MEASURED
+    tree = _init_repo(tmp_path, SEED)[0] if is_repository else tmp_path
+
+    verdict = _verify_targeted_tree(seams.measure, str(tree))
+
+    assert (verdict.tests_passed, verdict.step, verdict.tests_measured) == (False, "targeted tests", False)
+    assert verdict.output_tail == "the files of the fix could not be read, so tests were not measured"
 
 
 def test_flag_off_keeps_the_full_suite_tree_verifier(tmp_path, seams):
@@ -493,7 +519,8 @@ def test_a_targeted_conflict_verdict_that_ran_no_test_is_recorded_as_not_measure
         ({"targeted_review_tests": True}, FlowStage.EXECUTE, False),
         ({"targeted_review_tests": True}, FlowStage.REVIEW, True),
         ({"targeted_execute_tests": True}, FlowStage.REVIEW, False),
-        ({"targeted_execute_tests": True, "targeted_review_tests": True}, FlowStage.PLAN, False),
+        ({"targeted_execute_tests": True, "targeted_review_tests": True}, FlowStage.PLAN, True),
+        ({}, FlowStage.PLAN, False),
         ({}, FlowStage.EXECUTE, False),
     ],
 )
@@ -520,7 +547,8 @@ def test_stage_boundary_sync_builds_the_conflict_resolver_with_the_flag_of_its_s
     [
         ({"targeted_review_tests": True}, SyncBoundary.TURN, True),
         ({"targeted_execute_tests": True}, SyncBoundary.TURN, False),
-        ({"targeted_execute_tests": True, "targeted_review_tests": True}, SyncBoundary.CALIBRATE, False),
+        ({"targeted_execute_tests": True, "targeted_review_tests": True}, SyncBoundary.CALIBRATE, True),
+        ({}, SyncBoundary.CALIBRATE, False),
         ({}, SyncBoundary.PUSH, False),
     ],
 )
@@ -543,21 +571,309 @@ def test_review_sync_builds_the_conflict_resolver_with_the_review_flag(
     assert request.code_resolver == _ConflictCodeResolver(context, targeted)
 
 
-@pytest.mark.parametrize("scan_exit", [0, 1])
-def test_documentation_only_scan_run_records_the_targeted_mode_and_its_seconds(tmp_path, monkeypatch, scan_exit):
-    readings = [10.0, 12.5]
-    monkeypatch.setattr(review_loop_verify, "time", SimpleNamespace(monotonic=lambda: readings.pop(0)))
-    monkeypatch.setattr(review_loop_verify, "_documentation_only_change", lambda *_args: ["docs/guide.md"])
-    monkeypatch.setattr(review_loop_verify, "_repo_wide_scan_tests", lambda _repo: ["tests/test_scan.py"])
-    monkeypatch.setattr(review_loop_verify, "_register_untracked", lambda *_args: None)
-    monkeypatch.setattr(review_loop_verify, "frozen_env", lambda cwd: {})
-    scan = subprocess.CompletedProcess(["pytest"], scan_exit, stdout="scan output", stderr="")
-    callbacks = review_loop_verify.VerifyCallbacks(
-        lambda *_a, **_k: scan, lambda *_a, **_k: None, lambda *_a, **_k: None
+@pytest.mark.parametrize(
+    ("selected", "requested"),
+    [
+        ([TEST_A], ["named.py", "pkg_a.py", *SORTED_CHANGED]),
+        ([], ["named.py", "pkg_a.py"]),
+    ],
+)
+def test_streamed_request_asks_the_union_first_and_falls_back_to_the_fix_files_and_finding_paths(
+    tmp_path, selected, requested
+):
+    repo, _seed = _init_repo(tmp_path, SEED)
+    _commit_fix(repo, "docs/guide.md")
+    _commit_fix(repo, "pkg_a.py")
+    select = _Recorder(selected)
+
+    request = targeted_local_tests._review_test_request(
+        _context(tmp_path, targeted=True),
+        str(repo),
+        ["named.py"],
+        changed_paths_since=lambda *_: CHANGED,
+        select=select,
     )
-    tests = ReviewTestRun()
 
-    verified = review_loop_verify._verify_tests(str(tmp_path), None, callbacks=callbacks, test_run=tests)
+    assert request == {"targeted": (requested, [])}
+    assert select.calls == [((str(repo), ["named.py", "pkg_a.py", *SORTED_CHANGED], []), {})]
 
-    assert verified[:2] == (True, scan_exit == 0)
-    assert tests.outcome_fields() == {"test_mode": "targeted", "test_seconds": 2.5}
+
+def test_review_gate_request_holds_the_branch_paths_and_no_file_of_the_last_commit(tmp_path):
+    repo, _seed = _init_repo(tmp_path, SEED)
+    _commit_fix(repo, "pkg_a.py")
+    select = _Recorder([TEST_A])
+    streamed = functools.partial(
+        targeted_local_tests._review_test_request, changed_paths_since=lambda *_: CHANGED, select=select
+    )
+
+    request = targeted_local_tests._gate_test_request(
+        streamed, _context(tmp_path, targeted=True), str(repo), deferred_shortcut=True
+    )
+
+    assert request == {"targeted": (SORTED_CHANGED, [])}
+    assert select.calls == []
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda context, repo_dir: _gate(context, repo_dir).evidence(_local_probe()),
+        lambda context, repo_dir: local_tests._default_review_failure_loop(repo_dir, context).ports.run_selection(),
+    ],
+    ids=["gate", "failure-loop"],
+)
+def test_review_gate_with_a_deferred_suite_asks_the_empty_selection_and_reads_no_changed_path(
+    tmp_path, seams, monkeypatch, ask
+):
+    seams.measure.result = NOT_MEASURED
+    monkeypatch.setattr(targeted_local_tests, "background_suite_deferred", lambda _context: True)
+
+    ask(_context(tmp_path, targeted=True), str(tmp_path))
+
+    assert seams.measure.calls == [((str(tmp_path),), {"targeted": ([], [])})]
+    assert seams.reader.calls == []
+
+
+def test_streamed_caller_with_a_deferred_suite_still_reads_the_changed_paths(tmp_path, seams, monkeypatch):
+    seams.measure.result = _measured(1.0, mode="targeted", seconds=1.0)
+    monkeypatch.setattr(targeted_local_tests, "background_suite_deferred", lambda _context: True)
+    context, tree = _context(tmp_path, targeted=True), str(tmp_path / "consolidated")
+
+    verdict = streaming_dispatch._consolidated_tree_verifier(context, [_finding("src/pkg/a.py")])(tree)
+    unswitched = targeted_local_tests._gate_test_request(
+        local_tests._targeted_request, context, tree, deferred_shortcut=False
+    )
+
+    assert verdict == _ConsolidatedTreeVerdict(True, True)
+    assert seams.measure.calls == [((tree,), {"targeted": (SORTED_CHANGED, ["src/pkg/a.py"])})]
+    assert unswitched == {"targeted": (SORTED_CHANGED, [])}
+    assert seams.reader.calls == [((tree, "release"), {})] * 2
+
+
+def _breaks(tree: Path, test_file: str) -> bool:
+    covered = tree / Path(test_file).name.removeprefix("test_")
+    return covered.is_file() and "BROKEN" in covered.read_text(encoding="utf-8")
+
+
+class _StubPytest:
+    def __init__(self) -> None:
+        self.selections: list[list[str]] = []
+
+    def __call__(
+        self, argv: Sequence[str], cwd: str, _timeout: float, _env: Any = None
+    ) -> subprocess.CompletedProcess[str]:
+        named = sorted({argument.split("::", 1)[0] for argument in argv})
+        files = [name for name in named if name.endswith(".py") and (Path(cwd) / name).is_file()]
+        if "--collect-only" in argv:
+            return subprocess.CompletedProcess(argv, 0, "".join(f"{file}::test_unit\n" for file in files), "")
+        self.selections.append(files)
+        failed = [file for file in files if _breaks(Path(cwd), file)]
+        counts = [f"{len(failed)} failed"] * bool(failed) + [f"{len(files) - len(failed)} passed"] * (failed != files)
+        report = [*(f"FAILED {file}::test_unit - AssertionError" for file in failed), f"{', '.join(counts)} in 0.01s"]
+        return subprocess.CompletedProcess(argv, 1 if failed else 0, "\n".join(report), "")
+
+
+@dataclasses.dataclass(frozen=True)
+class _FixRound:
+    named: dict[str, str]
+    edits: dict[str, tuple[str, str]]
+    target_known: bool = True
+    over_limit: bool = False
+    suite_deferred: bool = False
+
+
+def _round_repo(tmp_path: Path, fix: _FixRound) -> tuple[Path, str]:
+    repo, head = _init_repo(tmp_path, {**SEED, **(OVER_LIMIT_TESTS if fix.over_limit else {})})
+    if not fix.target_known:
+        return repo, head
+    run_git(["branch", "main"], cwd=str(repo))
+    return repo, _commit_fix(repo, "shared.py")
+
+
+@pytest.fixture
+def streamed_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[_FixRound], SimpleNamespace]:
+    session = _StubPytest()
+    summary_runner = functools.partial(local_tests.ShortSummaryRunner, session)
+    monkeypatch.setattr("sandbox_executor.entrypoint.test_failure_loop.ShortSummaryRunner", summary_runner)
+    monkeypatch.setattr(local_tests, "ShortSummaryRunner", summary_runner)
+    monkeypatch.setattr(local_tests, "run_measurement", local_tests._measure_with_short_summary)
+    monkeypatch.setattr(local_tests, "run_in_process_group", session)
+    monkeypatch.setattr(local_tests, "run_failing_ids", functools.partial(local_tests.run_failing_ids, session=session))
+    monkeypatch.setattr(
+        consolidated_verification,
+        "_runner",
+        lambda args, cwd, **_kw: subprocess.CompletedProcess(args, int((Path(cwd) / "unlinted.py").exists()), "", ""),
+    )
+
+    def run(fix: _FixRound) -> SimpleNamespace:
+        monkeypatch.setattr(targeted_local_tests, "background_suite_deferred", lambda _context: fix.suite_deferred)
+        repo, head = _round_repo(tmp_path, fix)
+        context = FlowContext(
+            repo_dir=str(repo), target_worktree=str(repo), execution_branch=_BRANCH, targeted_review_tests=True
+        )
+        findings = _findings_for(list(fix.named.items()))
+        status = {"source": "github_cli", "checks": [_check(UNIT)] if CI_FINDING in fix.edits else []}
+        push = _Recorder((True, None))
+        config = _StreamingConfig(
+            context=context,
+            target=ReviewTarget(raw=_BRANCH, head_branch=_BRANCH, head_sha=head, base_branch="main"),
+            iteration=1,
+            ci_inputs=_ci_inputs(lambda: status),
+            run_resolver_fn=_commit_resolver(fix.edits),
+            push_fn=push,
+            verify_fn=streaming_dispatch._consolidated_tree_verifier(context, findings),
+        )
+        coordinator = _StreamingCoordinator(config)
+        outcome, *_rest = coordinator.run(status, findings)
+        dispositions = {row.id: row.disposition for row in outcome.dispositions}
+        dropped = [finding_id for drop in coordinator.dropped_patches for finding_id in drop.finding_ids]
+        logs = [line.split("] ", 1)[1] for line in context.logs]
+        return SimpleNamespace(
+            outcome=outcome,
+            repo=repo,
+            pushes=push.calls,
+            dispositions=dispositions,
+            dropped=dropped,
+            logs=logs,
+            selections=session.selections,
+        )
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("fix", "first_selection", "dispositions"),
+    [
+        pytest.param(
+            _FixRound({"R1": "pkg_a.py"}, {"R1": BREAK_A}, suite_deferred=True), [TEST_A], {"R1": "open"}, id="deferred"
+        ),
+        pytest.param(
+            _FixRound({"R1": ""}, {"R1": BREAK_A}, target_known=False), [TEST_A], {"R1": "open"}, id="unreadable-branch"
+        ),
+        pytest.param(
+            _FixRound({}, {CI_FINDING: BREAK_A}, suite_deferred=True),
+            [TEST_A],
+            {CI_FINDING: "open"},
+            id="deferred-failed-check-only",
+        ),
+        pytest.param(
+            _FixRound({"R1": "pkg_b.py"}, {"R1": ("pkg_b.py", "B = 2\n"), CI_FINDING: BREAK_A}, target_known=False),
+            [TEST_A, TEST_B],
+            {"R1": "applied", CI_FINDING: "open"},
+            id="unreadable-branch-finding-names-another-file",
+        ),
+        pytest.param(
+            _FixRound({"R1": "pkg_a.py"}, {"R1": BREAK_A}, over_limit=True), [TEST_A], {"R1": "open"}, id="over-limit"
+        ),
+        pytest.param(
+            _FixRound({"R1": TEST_B}, {"R1": BREAK_A}, over_limit=True),
+            [TEST_A, TEST_B],
+            {"R1": "open"},
+            id="over-limit-finding-names-a-test-file",
+        ),
+    ],
+)
+def test_a_fix_that_breaks_a_test_its_own_path_selects_is_never_pushed(
+    streamed_round, fix, first_selection, dispositions
+):
+    result = streamed_round(fix)
+
+    landed = [finding_id for finding_id, disposition in dispositions.items() if disposition == "applied"]
+    assert result.selections[0] == first_selection
+    assert result.dispositions == dispositions
+    assert result.dropped == [finding_id for finding_id in dispositions if finding_id not in landed]
+    assert (result.repo / "pkg_a.py").read_text(encoding="utf-8") == "A = 1\n"
+    assert (result.outcome.pushed, len(result.pushes)) == (bool(landed), len(landed))
+    assert landed or f"FAILED {TEST_A}::test_unit" in result.outcome.error
+
+
+@pytest.mark.parametrize(
+    "fixed_files",
+    [
+        ["lonely.py"],
+        ["holon-config/rules.md"],
+        ["settings.yaml"],
+        ["settings.json"],
+        ["prompts/review.template.md"],
+        ["docs/conf.py"],
+        ["docs/guide.md", "lonely.py"],
+    ],
+)
+def test_a_code_fix_with_no_selectable_test_is_not_pushed_and_its_finding_stays_open(streamed_round, fixed_files):
+    findings = {f"R{number}": path for number, path in enumerate(fixed_files, 1)}
+    result = streamed_round(_FixRound(findings, {key: (path, "changed\n") for key, path in findings.items()}))
+
+    assert (result.outcome.pushed, result.pushes, result.selections) == (False, [], [])
+    assert result.dispositions == dict.fromkeys(findings, "open")
+    assert result.dropped == list(findings)
+    assert result.outcome.error == f"targeted tests failed on the consolidated tree: {UNTESTED_CODE_FIX}"
+    assert NOT_MEASURED_LOG in result.logs
+    assert not any((result.repo / path).exists() for path in fixed_files)
+
+
+@pytest.mark.parametrize("fixed_files", [["docs/guide.md"], ["NOTES.md"], ["docs/guide.md", "NOTES.md"]])
+def test_a_documentation_only_fix_lands_as_not_measured(streamed_round, fixed_files):
+    findings = {f"R{number}": path for number, path in enumerate(fixed_files, 1)}
+    result = streamed_round(_FixRound(findings, {key: (path, "changed\n") for key, path in findings.items()}))
+
+    assert (result.outcome.pushed, len(result.pushes), result.selections) == (True, 1, [])
+    assert result.dispositions == dict.fromkeys(findings, "applied")
+    assert result.dropped == []
+    assert NOT_MEASURED_LOG in result.logs
+    assert all((result.repo / path).read_text(encoding="utf-8") == "changed\n" for path in fixed_files)
+
+
+@pytest.mark.parametrize(
+    ("edits", "named", "first", "landed"),
+    [
+        ({"R2": LONELY}, {}, "targeted tests", []),
+        ({"R2": ("docs/guide.md", "changed\n")}, {}, "", ["R2"]),
+        ({"R2": EDIT_B}, {"R2": "pkg_b.py"}, "", ["R2"]),
+        ({"R2": EDIT_B, "R3": LONELY, "R4": ("unlinted.py", "")}, {"R3": "shared.py"}, "uv run task lint", []),
+    ],
+)
+def test_a_code_fix_beside_a_breaking_fix_lands_only_with_a_measured_test(streamed_round, edits, named, first, landed):
+    fixes = {"R1": BREAK_A, **edits}
+    result = streamed_round(_FixRound({k: v[0] for k, v in fixes.items()} | named, fixes, over_limit=bool(named)))
+    files = {key: (result.repo / path, text) for key, (path, text) in fixes.items()}
+    assert [key for key, (file, text) in files.items() if file.is_file() and file.read_text() == text] == landed
+    assert result.dispositions == {key: "applied" if key in landed else "open" for key in fixes}
+    assert (result.outcome.pushed, len(result.pushes)) == (bool(landed), int(bool(landed)))
+    if not landed:
+        assert result.outcome.error.startswith(f"{UNTESTED_CODE_FIX}: {first} failed on the consolidated tree: ")
+        assert any(line.endswith(f"failed verification (targeted tests): {UNTESTED_CODE_FIX}.") for line in result.logs)
+
+
+@pytest.mark.parametrize("branch", [{"over_limit": True}, {"target_known": False}], ids=["over-limit", "unreadable"])
+def test_a_breaking_fix_whose_finding_names_another_test_is_not_pushed_beside_a_lint_failure(streamed_round, branch):
+    fixes = {"R1": BREAK_A, "R2": ("unlinted.py", "")}
+    result = streamed_round(_FixRound({"R1": TEST_B, "R2": "unlinted.py"}, fixes, **branch))
+
+    assert (result.outcome.pushed, result.pushes) == (False, [])
+    assert result.dispositions == dict.fromkeys(fixes, "open")
+    assert sorted(result.dropped) == sorted(fixes)
+    assert (result.repo / "pkg_a.py").read_text(encoding="utf-8") == "A = 1\n"
+    assert [TEST_A, TEST_B] in result.selections and [TEST_B] not in result.selections
+
+
+def test_a_good_fix_whose_finding_names_another_test_lands_beside_a_lint_failure_over_the_limit(streamed_round):
+    fixes = {"R1": ("pkg_a.py", "A = 2\n"), "R2": ("unlinted.py", "")}
+    result = streamed_round(_FixRound({"R1": TEST_B, "R2": "unlinted.py"}, fixes, over_limit=True))
+
+    assert (result.outcome.pushed, len(result.pushes)) == (True, 1)
+    assert result.dispositions == {"R1": "applied", "R2": "open"}
+    assert (result.repo / "pkg_a.py").read_text(encoding="utf-8") == "A = 2\n"
+    assert not (result.repo / "unlinted.py").exists()
+
+
+@pytest.mark.parametrize(
+    ("fixed_path", "named", "selected"),
+    [("pkg_a.py", [TEST_B], (TEST_A, TEST_B)), ("pkg_a.py", [], (TEST_A,)), ("shared.py", [TEST_B], ())],
+)
+def test_the_fixed_selection_of_a_round_over_the_limit_keeps_the_tests_of_the_fix(
+    tmp_path, fixed_path, named, selected
+):
+    repo, _head = _round_repo(tmp_path, _FixRound({}, {}, over_limit=True))
+    patch = f"diff --git a/{fixed_path} b/{fixed_path}\n"
+
+    assert streaming_buildup._fixed_round_selection(str(repo), (("R1", patch),), named, "main") == selected

@@ -100,6 +100,7 @@ def _get_dispatcher(context: FlowContext) -> Callable[..., int]:
 
 # why: each flag goes only to the role whose parser accepts it; the container side holds its own literals.
 _TARGETED_TEST_FLAGS = {
+    "planner": ("--targeted-execute-tests", "targeted_execute_tests"),
     "executor": ("--targeted-execute-tests", "targeted_execute_tests"),
     "review-loop": ("--targeted-review-tests", "targeted_review_tests"),
 }

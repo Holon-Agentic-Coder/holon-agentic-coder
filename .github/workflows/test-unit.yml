@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   unit:
-    # why: without an explicit name GitHub appends the shard to every leg and renames the unit (ubuntu-latest) check.
+    # why: without an explicit name GitHub joins the bare matrix values and renames the required macOS checks.
     name: unit (${{ matrix.os }}${{ matrix.shards > 1 && format(', {0}', matrix.gate-leg) || '' }})
     needs: gate
     # why: a failed gate job leaves its output empty, so every leg still runs in full on its own runner.
@@ -37,18 +37,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [macos-latest]
         shard: [1, 2]
-        exclude:
-          - os: ubuntu-latest
-            shard: 2
         include:
           # why: macOS runners showed a 135.2 s same-code swing, so the 150 s minimum delta keeps pure variance below the gate while a real slowdown still exceeds it; ubuntu has no comparable swing and keeps the 120 s default.
-          - os: ubuntu-latest
-            timing-min-delta: 120
-            shards: 1
-            timing-job: unit
-            gate-leg: ubuntu-latest
           - os: macos-latest
             timing-min-delta: 150
             shards: 2
@@ -96,13 +88,9 @@ jobs:
         if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
         run: |
           uv sync --locked
-          if [ "${{ matrix.shards }}" -gt 1 ]; then
-            uv run pytest --collect-only -q -m "not integration_test and not stress" > unit-collection.txt
-            python3 scripts/unit_test_shard.py --shard "${{ matrix.shard }}" --shards "${{ matrix.shards }}" < unit-collection.txt > unit-shard-files.txt
-            uv run pytest -n auto --dist worksteal -v -l --tb=short -m "not integration_test and not stress" --junitxml=unit-report.xml @unit-shard-files.txt
-          else
-            uv run pytest -n auto --dist worksteal -v -l --tb=short -m "not integration_test and not stress" --junitxml=unit-report.xml
-          fi
+          uv run pytest --collect-only -q -m "not integration_test and not stress" > unit-collection.txt
+          python3 scripts/unit_test_shard.py --shard "${{ matrix.shard }}" --shards "${{ matrix.shards }}" < unit-collection.txt > unit-shard-files.txt
+          uv run pytest -n auto --dist worksteal -v -l --tb=short -m "not integration_test and not stress" --junitxml=unit-report.xml @unit-shard-files.txt
 
       - name: CI Timing Gate (compare with main)
         if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
@@ -131,22 +119,165 @@ jobs:
             ${{ steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true' && 'error' ||
             'ignore' }}
 
-      - name: Run serial random-order unit tests (schedule)
+      - name: Full run completed
         if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
+        run: echo "Every step of the full run passed."
+
+  unit-shard:
+    # why: the prefix "unit (ubuntu" belongs to the required roll-up check alone, so no shard name may start with it.
+    name: unit-shard (${{ matrix.os }}, shard ${{ matrix.shard }} of ${{ matrix.shards }})
+    needs: gate
+    # why: a failed gate job leaves its output empty, so every shard still runs in full.
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        shard: [1, 2, 3, 4]
+        include:
+          - os: ubuntu-latest
+            timing-min-delta: 120
+            shards: 4
+
+    steps:
+      - name: Record job start time
+        run: echo "CI_TIMING_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
+        with:
+          submodules: true
+
+      # why: a shard that asked the gate itself could see a base run finish between two shard starts and skip alone.
+      - name: Bookkeeping gate decision
+        id: bookkeeping
+        env:
+          SHARDS_SKIPPED: ${{ needs.gate.outputs.ubuntu-skip == 'true' }}
+        run: echo "skip=${SHARDS_SKIPPED}" >> "$GITHUB_OUTPUT"
+
+      - name: Install uv
+        if: steps.bookkeeping.outputs.skip != 'true'
+        uses: astral-sh/setup-uv@d31148d669074a8d0a63714ba94f3201e7020bc3 # why: v8.3.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Run unit tests
+        if: steps.bookkeeping.outputs.skip != 'true'
+        run: |
+          uv sync --locked
+          uv run pytest --collect-only -q -m "not integration_test and not stress" > unit-collection.txt
+          python3 scripts/unit_test_shard.py --shard "${{ matrix.shard }}" --shards "${{ matrix.shards }}" --timings scripts/unit_test_timings.json < unit-collection.txt > unit-shard-files.txt
+          uv run pytest -n auto --dist worksteal -v -l --tb=short -m "not integration_test and not stress" --junitxml=unit-report.xml @unit-shard-files.txt
+
+      - name: Write shard roll-up summary
+        if: always()
+        env:
+          BOOKKEEPING_SKIP: ${{ steps.bookkeeping.outputs.skip }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
+        run: |
+          if [ "$BOOKKEEPING_SKIP" = "true" ]; then
+            evidence=(--skipped)
+          else
+            evidence=(--collection unit-collection.txt --files unit-shard-files.txt --junit unit-report.xml)
+          fi
+          python3 scripts/ci_shard_rollup.py write-summary --shard "$SHARD" --shards "$SHARDS" \
+            --output unit-shard-summary/summary.json "${evidence[@]}"
+
+      - name: Upload shard roll-up summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # why: v4
+        with:
+          name: unit-shard-summary-${{ matrix.shard }}
+          path: unit-shard-summary/summary.json
+          # why: a re-run of one shard uploads the same name again, and the roll-up must read the newest summary.
+          overwrite: true
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: CI Timing Gate (compare with main)
+        if: steps.bookkeeping.outputs.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TIMING_MODE: ${{ github.event_name == 'pull_request' && 'compare' || 'record' }}
+          TIMING_OVERRIDE: ${{ contains(github.event.pull_request.labels.*.name, 'timing-regression-accepted') }}
+        run: |
+          python3 scripts/ci_timing_gate.py "$TIMING_MODE" \
+            --workflow test-unit --job "unit-ubuntu-shard-${{ matrix.shard }}" --os "${{ matrix.os }}" --start "$CI_TIMING_START" \
+            --runs 5 --tolerance 0.5 --min-delta "${{ matrix.timing-min-delta }}" --ceiling 900 \
+            --ceiling-advisory false \
+            --junit unit-report.xml --repo "$GITHUB_REPOSITORY" --output ci-timing/record.json \
+            --override-label-present "$TIMING_OVERRIDE"
+
+      - name: Upload timing record
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'schedule'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # why: v4
+        with:
+          name: ci-timing-test-unit-unit-ubuntu-shard-${{ matrix.shard }}-${{ matrix.os }}
+          path: ci-timing/record.json
+          retention-days: 30
+          if-no-files-found: ${{ steps.bookkeeping.outputs.skip != 'true' && 'error' || 'ignore' }}
+
+      - name: Run serial random-order unit tests (schedule)
+        if: steps.bookkeeping.outputs.skip != 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
-          RUNNER_OS_LABEL: ${{ matrix.os }}
+          SHARD: ${{ matrix.shard }}
           RANDOM_SEED: ${{ github.run_id }}
         run: |
-          # why: test_ci_bookkeeping_wiring.py requires the exact gate guard on if:, so the schedule and ubuntu-latest filter runs in the shell.
-          if [ "$EVENT_NAME" = "schedule" ] && [ "$RUNNER_OS_LABEL" = "ubuntu-latest" ]; then
+          # why: test_ci_bookkeeping_wiring.py requires the exact gate guard on if:, so the schedule and shard filter runs in the shell.
+          if [ "$EVENT_NAME" = "schedule" ] && [ "$SHARD" = "1" ]; then
             echo "Running serial random-order unit tests with HOLON_PYTEST_RANDOM_SEED=$RANDOM_SEED"
             HOLON_PYTEST_RANDOM_SEED="$RANDOM_SEED" uv run pytest -v -l --tb=short -m "not integration_test and not stress"
           fi
 
       - name: Full run completed
-        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
+        if: steps.bookkeeping.outputs.skip != 'true'
         run: echo "Every step of the full run passed."
+
+  unit-ubuntu:
+    name: unit (ubuntu-latest)
+    needs: unit-shard
+    # why: a skipped required check counts as passed, so this job always runs and fails unless every shard is proven.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
+
+      - name: Verify shard roll-up
+        id: rollup
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHARDS_RESULT: ${{ needs.unit-shard.result }}
+        run: |
+          mkdir "$RUNNER_TEMP/unit-shard-summaries"
+          if [ "$SHARDS_RESULT" = "success" ]; then
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern "unit-shard-summary-*" --dir "$RUNNER_TEMP/unit-shard-summaries" \
+              || echo "::warning::The shard summaries could not be downloaded; the next step fails."
+          fi
+          python3 scripts/ci_shard_rollup.py skip-decision --shards-result "$SHARDS_RESULT" \
+            --summary-dir "$RUNNER_TEMP/unit-shard-summaries" >> "$GITHUB_OUTPUT"
+
+      # why: a skipped step of this name in a green job tells readers of the check that no unit test ran on this commit.
+      - name: Run unit tests
+        if: ${{ always() && steps.rollup.outputs.skip != 'true' }}
+        env:
+          SHARDS_RESULT: ${{ needs.unit-shard.result }}
+        run: |
+          python3 scripts/ci_shard_rollup.py verify --require-executed --shards-result "$SHARDS_RESULT" \
+            --summary-dir "$RUNNER_TEMP/unit-shard-summaries"
 
   # why: deciding the macOS legs on ubuntu-latest means a skipped leg never waits in the macos-latest runner queue.
   gate:
@@ -158,12 +289,21 @@ jobs:
       pull-requests: read
     outputs:
       skip: ${{ steps.legs_skipped.outcome == 'success' }}
+      ubuntu-skip: ${{ steps.bookkeeping_ubuntu.outputs.skip }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
         with:
           submodules: true
+
+      # why: the gate judges all shards of the earlier run for any one label, so one answer serves every ubuntu shard.
+      - name: Bookkeeping gate (ubuntu shards)
+        id: bookkeeping_ubuntu
+        uses: ./.github/actions/bookkeeping-gate
+        with:
+          job-name: unit-shard
+          os: shard 1 of 4
 
       - name: Bookkeeping gate (shard 1 of 2)
         id: bookkeeping_shard_1

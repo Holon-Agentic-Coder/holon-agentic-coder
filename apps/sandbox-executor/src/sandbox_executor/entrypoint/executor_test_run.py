@@ -12,6 +12,7 @@ from typing import Any
 
 from sandbox_executor.budgets import StageTimer, load_budgets
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
+from sandbox_executor.entrypoint.failed_test_names import failed_tests_of, run_failing_ids
 from sandbox_executor.entrypoint.suite_budget import (
     PEAK_MEMORY_BUDGET_FRACTION,
     SUITE_DURATION_BUDGET_FRACTION,
@@ -25,7 +26,6 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     ShortSummaryRunner,
     pre_existing_untouched,
-    run_failing_ids,
 )
 from sandbox_executor.entrypoint.test_failure_loop import (
     FixRequest,
@@ -41,14 +41,18 @@ from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAG
 from sandbox_executor.entrypoint.test_measurement import (
     TestMeasurement,
     TimedRun,
+    checkout_identity,
     configured_timeout,
     measure_from_result,
+    record_measurement,
     run_in_process_group,
     run_test_task,
 )
 from sandbox_executor.entrypoint.test_run_entries import mode_and_seconds, printed_test_runs, run_entry
 from sandbox_executor.env_resolve import env_value
+from sandbox_executor.last_test_run import KIND_STAGE_3, bounded_failed_tests, suite_run_kind
 from sandbox_executor.model_tiers import start_tier, tier_ladder
+from sandbox_executor.turn_identity import EXECUTOR_TEST_FAILURE_FIX, turn_identity
 
 TEST_SOURCE_STAGE_3 = "stage_3"
 _MAX_LOGGED_STRAY_PATHS = 5
@@ -71,6 +75,8 @@ def measurement_fields(measurement: TestMeasurement) -> dict[str, Any]:
         fields["test_run_error"] = measurement.run_error
     if measurement.seconds is not None:
         fields["test_seconds"] = round(measurement.seconds, 3)
+    if measurement.failed_names is not None:
+        fields["test_failed_names"] = measurement.failed_names.record()
     return fields
 
 
@@ -113,7 +119,8 @@ def _fix_turn(workspace: str, repo: Any, fixer: FixRunner, branch: str, clock: _
     def fix(request: FixRequest) -> object:
         started = time.monotonic()
         try:
-            verdict = run_agent_turn(workspace, fixer.runner, request.tier or fixer.model, fix_prompt(request))
+            with turn_identity(EXECUTOR_TEST_FAILURE_FIX, "execute"):
+                verdict = run_agent_turn(workspace, fixer.runner, request.tier or fixer.model, fix_prompt(request))
         finally:
             clock.longest_fix = max(clock.longest_fix, time.monotonic() - started)
         if verdict is not None:
@@ -156,6 +163,7 @@ def default_failure_loop(
     return TestFailureLoop(ports)
 
 
+@suite_run_kind(KIND_STAGE_3)
 def run_impacted_precheck(
     workspace: str,
     touched_paths: Sequence[str],
@@ -171,6 +179,7 @@ def run_impacted_precheck(
         return None
     limit = timeout if timeout is not None else configured_timeout()
     timed = TimedRun(session)
+    checkout = checkout_identity(workspace)
     try:
         result = timed(list(selection.command), workspace, limit)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -182,7 +191,9 @@ def run_impacted_precheck(
         if precheck_runs is not None:
             precheck_runs.append(run_entry("impacted_precheck", TEST_MODE_TARGETED, timed.seconds))
         return None
-    measurement = replace(measure_from_result(result), mode=TEST_MODE_TARGETED, seconds=timed.seconds)
+    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    measured = replace(measure_from_result(result), mode=TEST_MODE_TARGETED, seconds=timed.seconds)
+    measurement = record_measurement(checkout, measured, output, selection.files)
     print(f"Impacted-test pre-check: {mode_and_seconds(measurement)}; exit code {measurement.exit_code}")
     return measurement
 
@@ -261,6 +272,25 @@ def _run_failure_loop(
     return outcome, marked
 
 
+def failed_names_fields(
+    measurement: TestMeasurement, first: tuple[TestMeasurement, str], outcome: LoopOutcome | None
+) -> dict[str, Any]:
+    output = first[1]
+    # why: once the loop ends on a later run, the first run's names are stale even when that run named no test.
+    if outcome is not None and outcome.measurement is not first[0]:
+        output = outcome.selection_output or ""
+    if (printed := failed_tests_of(measurement, output)) is None:
+        return {}
+    failed = printed
+    if outcome is not None and outcome.failing_ids:
+        # why: the loop caps its ids, so the output of the run it ended on tells how many tests failed.
+        named = bounded_failed_tests(outcome.failing_ids)
+        left_out = len(printed.names) + printed.omitted - len(named.names)
+        failed = replace(named, omitted=max(named.omitted, left_out))
+    return {"test_failed_names": failed.record()}
+
+
+@suite_run_kind(KIND_STAGE_3)
 def measure_executor_tests(
     workspace: str,
     repo: Any,
@@ -289,4 +319,5 @@ def measure_executor_tests(
         logged_paths = "; ".join(stray[:_MAX_LOGGED_STRAY_PATHS])
         print(f"Warning: the test run changed {len(stray)} path(s) in the worktree: {logged_paths}")
     extra = {**loop_fields(outcome, marked), **printed_test_runs(outcome.test_runs)} if outcome is not None else {}
-    return {**measurement_fields(measurement), **extra, **budget}
+    failed_names = failed_names_fields(measurement, first, outcome)
+    return {**measurement_fields(measurement), **extra, **failed_names, **budget}

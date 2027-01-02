@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 from sandbox_executor.redaction import redact_agent_secrets
@@ -74,6 +74,10 @@ class ReviewerResult:
     retry_after_seconds: float | None = None
     elapsed_seconds: float | None = None
     guard_flags: tuple[str, ...] = ()
+    # why: copy_seconds is copy telemetry present only in isolated runs, not part of review-outcome identity.
+    copy_seconds: float | None = field(default=None, compare=False)
+    # why: diff_paths is pass metadata used by the stall guard, not part of review-outcome identity.
+    diff_paths: int | None = field(default=None, compare=False)
 
     @property
     def reason(self) -> str | None:

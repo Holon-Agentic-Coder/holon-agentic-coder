@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,7 @@ from sandbox_executor.flow.child_progress import next_child_action
 from sandbox_executor.flow.review.decomposed_parent_scope import classify_parent_review_scope
 from sandbox_executor.flow.stages import child_parent_sync
 from sandbox_executor.flow.stages.child_parent_sync import _only_tested_head, _sync_and_retest_child
+from sandbox_executor.last_test_run import SuiteRun, record_suite_run
 from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.decomposition_fakes import ChildReviews, decomposed_flow, push_commit
@@ -57,7 +58,7 @@ def ready(flow_repos, tmp_path) -> Iterator[_ReadyChild]:
             "slug": "add-the-parser",
             "status": "review_done",
             "execution_branch": CHILD,
-            "pr_number": reviews.gh.open_pr(CHILD, PLAN),
+            "pr_number": reviews.gh.open_pr(CHILD, PLAN, draft=False),
         }
         context = FlowContext(target_worktree=str(host), token_reduce=False, intent_data={"slug": "parent"})
         yield _ReadyChild(host, origin, reviews, context, entry, child_tip, parent_tip)
@@ -108,39 +109,183 @@ def test_the_selection_follows_the_parent_context_and_names_the_paths_that_diffe
     assert ready.entry["parent_sync"]["mode"] == mode
 
 
-def test_a_targeted_selection_that_names_no_test_is_decided_by_the_full_suite_on_the_same_head(ready):
+def _change_the_child(ready: _ReadyChild, files: dict[str, str], deleted: tuple[str, ...] = ()) -> None:
+    work = ready.origin.parent / "pushed-commits"
+    _git(work, "fetch", "-q", "origin")
+    _git(work, "checkout", "-q", "-B", CHILD, f"origin/{PLAN}")
+    for path, text in files.items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text(text, encoding="utf-8")
+    for path in deleted:
+        (work / path).unlink()
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "change the child")
+    _git(work, "push", "-q", "--force", "origin", f"HEAD:refs/heads/{CHILD}")
+
+
+def _retest_that_selects_no_test(ready: _ReadyChild) -> child_parent_sync._ParentSyncGate:
     ready.context.targeted_review_tests = True
     ready.reviews.synced_tests.outcomes.append(NOT_MEASURED)
+    return _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
 
-    gate = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
-    resumed = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
 
+def _assert_halted_as_not_measured(ready: _ReadyChild, gate: child_parent_sync._ParentSyncGate, reason: str) -> None:
     synced = ready.reviews.gh.tips()[CHILD]
-    targeted_run, full_run = ready.reviews.synced_tests.calls
-    assert (gate.error, resumed.error) == (None, None)
-    assert (targeted_run["request"], full_run["request"]) == ({"targeted": (["src/child.py"], [])}, {})
-    assert (targeted_run["head"], full_run["head"]) == (synced, synced)
-    assert targeted_run["directory"] == full_run["directory"]
-    assert not full_run["directory"].exists()
-    assert ready.entry["parent_sync"] == {"head": synced, "parent_tip": ready.parent_tip, "mode": "full"}
-    assert "merge_error" not in ready.entry
-    assert resumed.gh(_merge_command(synced), str(ready.host)).returncode == 0
-
-
-def test_a_full_suite_that_fails_after_a_targeted_selection_that_names_no_test_blocks_the_child(ready):
-    ready.context.targeted_review_tests = True
-    ready.reviews.synced_tests.outcomes += [NOT_MEASURED, TestMeasurement(0.5, 1, 1, 0, 1, None, "")]
-
-    gate = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
-
-    synced = ready.reviews.gh.tips()[CHILD]
-    reason = f"the tests failed on the synced head {synced[:12]} (exit code 1, pass rate 0.5)"
-    assert gate.error == REFUSED_TO_SYNC + reason
-    assert ready.entry["merge_error"] == reason
-    assert "parent_sync" not in ready.entry
-    assert [call["request"] for call in ready.reviews.synced_tests.calls] == [{"targeted": (["src/child.py"], [])}, {}]
-    assert ready.reviews.synced_tests.heads() == [synced, synced]
+    note = f"not measured on the synced head {synced[:12]}: {reason}"
+    assert gate.error == f"{REFUSED_TO_SYNC}the tests were {note}"
+    assert ready.entry["merge_error"] == f"the tests were {note}"
+    assert ready.entry["parent_sync_not_measured"] == note
+    assert "parent_sync" not in ready.entry and "failed_tests" not in ready.entry
+    assert any(line.endswith(f"Stage 3: sub-intent 'add-the-parser' {note}.") for line in ready.context.logs)
     assert gate.gh(_merge_command(synced), str(ready.host)).returncode == 1
+    assert ready.reviews.gh.merge_calls() == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/without_a_test.py",
+        "tests/data/cases.json",
+        "README.md",
+        "docs/guide.md",
+        "tests/conftest.py",
+        "pyproject.toml",
+        "plans/I-1-parent/P-3-agent-model.md",
+    ],
+    ids=["source", "test-data", "readme", "docs-page", "conftest", "pyproject", "plan-of-another-plan"],
+)
+def test_a_selection_without_a_test_halts_the_child_and_names_the_changed_file(ready, path):
+    _change_the_child(ready, {path: "changed\n", "NOTES.md": "notes\n"})
+
+    gate = _retest_that_selects_no_test(ready)
+
+    assert [call["request"] for call in ready.reviews.synced_tests.calls] == [{"targeted": (["NOTES.md", path], [])}]
+    _assert_halted_as_not_measured(ready, gate, f"no test was selected for the changed files {path}")
+
+
+NO_SUMMARY = "no pytest summary line found in the test output"
+
+
+@pytest.mark.parametrize(
+    ("measurement", "reason"),
+    [
+        (replace(NOT_MEASURED, seconds=1.5), "none of them ran"),
+        (TestMeasurement(None, None, None, None, 0, NO_SUMMARY, "", seconds=1.5), NO_SUMMARY),
+    ],
+    ids=["every-test-skipped", "no-summary"],
+)
+def test_a_selection_that_ran_without_a_result_halts_and_does_not_say_that_no_test_was_selected(
+    ready, measurement, reason
+):
+    ready.context.targeted_review_tests = True
+    ready.reviews.synced_tests.outcomes.append(measurement)
+
+    gate = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
+
+    assert len(ready.reviews.synced_tests.calls) == 1
+    _assert_halted_as_not_measured(ready, gate, f"the selected tests gave no result: {reason}")
+
+
+def test_a_child_that_only_deletes_a_test_file_halts_and_names_it(ready):
+    deleted = "tests/test_old.py"
+    push_commit(ready.origin, PLAN, {deleted: "def test_old(): ...\n"})
+    _change_the_child(ready, {}, (deleted,))
+
+    gate = _retest_that_selects_no_test(ready)
+
+    assert len(ready.reviews.synced_tests.calls) == 1
+    _assert_halted_as_not_measured(ready, gate, f"no test was selected for the changed files {deleted}")
+
+
+def test_the_named_files_without_a_test_are_bounded_and_redacted(ready):
+    files = {f"src/{SECRET}_{number:02}.py": "x = 1\n" for number in range(12)}
+    _change_the_child(ready, files)
+
+    gate = _retest_that_selects_no_test(ready)
+
+    assert gate.error is not None and gate.error.endswith("(+2 more)")
+    assert SECRET not in f"{gate.error}{ready.entry}" + "".join(ready.context.logs)
+
+
+def test_a_diff_that_cannot_be_read_halts_as_not_measured_without_starting_a_test(ready, monkeypatch):
+    ready.context.targeted_review_tests = True
+    unreadable = subprocess.CompletedProcess(["git"], 128, "", "bad object")
+    monkeypatch.setattr(child_parent_sync, "run_git", lambda *_args, **_kwargs: unreadable)
+
+    gate = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
+
+    assert ready.reviews.synced_tests.calls == []
+    _assert_halted_as_not_measured(ready, gate, "no changed file between the parent tip and this head could be read")
+    (line,) = _retest_lines(ready)
+    assert line.startswith(
+        "source parent_sync_targeted, test_mode=targeted, test_seconds=0.000, error tests not measured"
+    )
+
+
+def test_a_child_that_changes_no_file_halts_as_not_measured_and_says_so(ready):
+    push_commit(ready.origin, PLAN, {"src/child.py": "CHILD = 1\n"})
+
+    gate = _retest_that_selects_no_test(ready)
+
+    assert [call["request"] for call in ready.reviews.synced_tests.calls] == [{"targeted": ([], [])}]
+    _assert_halted_as_not_measured(ready, gate, "no file changed between the parent tip and this head")
+
+
+RECORD_FILES = {"NOTES.md": "notes\n", "executions/E-4.md": "# run\n", "holon-knowledge/ledger/plans.jsonl": "{}\n"}
+
+
+def test_a_child_of_documentation_and_records_goes_on_unmeasured_and_merges_only_the_classified_head(ready):
+    _change_the_child(ready, RECORD_FILES)
+    ready.entry["merge_error"], ready.entry["failed_tests"] = "stale", {"names": ["tests/test_a.py::test_a"]}
+
+    gate = _retest_that_selects_no_test(ready)
+
+    synced = ready.reviews.gh.tips()[CHILD]
+    note = f"not measured on the synced head {synced[:12]}: only documentation or record files changed"
+    assert gate.error is None
+    assert ready.entry["parent_sync_not_measured"] == note
+    assert not {"parent_sync", "failed_tests", "merge_error"} & ready.entry.keys()
+    assert any(line.endswith(f"Stage 3: sub-intent 'add-the-parser' {note}.") for line in ready.context.logs)
+    assert _retest_lines(ready) == [
+        f"source parent_sync_targeted, test_mode=targeted, test_seconds=0.000, error {NO_TARGETED_TESTS_REASON}."
+    ]
+    later = push_commit(ready.origin, CHILD, {"src/late.py": "LATE = 1\n"})
+    refused = gate.gh(_merge_command(later), str(ready.host))
+    assert (refused.returncode, ready.reviews.gh.merge_calls()) == (1, [])
+    assert refused.stderr.endswith(f"the re-test after the parent sync found nothing to measure on '{synced}'")
+    gate.gh(_merge_command(synced), str(ready.host))
+    assert ready.reviews.gh.merge_calls() == [_merge_command(synced)]
+
+
+def test_an_unmeasured_child_is_measured_again_and_a_pass_replaces_the_note(ready):
+    _change_the_child(ready, RECORD_FILES)
+    _retest_that_selects_no_test(ready)
+
+    gate = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
+
+    synced = ready.reviews.gh.tips()[CHILD]
+    assert gate.error is None
+    assert ready.reviews.synced_tests.heads() == [synced, synced]
+    assert ready.entry["parent_sync"] == {"head": synced, "parent_tip": ready.parent_tip, "mode": "targeted"}
+    assert "parent_sync_not_measured" not in ready.entry
+
+
+def test_a_later_child_that_fails_records_only_its_own_failed_tests(ready):
+    earlier = ready.entry
+    _retest_that_selects_no_test(ready)
+    later = {**ready.entry, "index": 2, "slug": "later"}
+
+    def record_a_failing_run() -> None:
+        run = SuiteRun("parent sync", "head", "head", False, ("tests/test_b.py::test_b",))
+        record_suite_run(run)
+
+    ready.reviews.synced_tests.while_running = record_a_failing_run
+    ready.reviews.synced_tests.outcomes.append(TestMeasurement(0.5, 1, 1, 0, 1, None, ""))
+    _sync_and_retest_child(ready.context, PAYLOAD, later)
+
+    assert later["failed_tests"] == {"names": ["tests/test_b.py::test_b"], "omitted": 0}
+    assert "parent_sync_not_measured" not in later
+    assert "failed_tests" not in earlier and "parent_sync_not_measured" in earlier
 
 
 @pytest.mark.parametrize(
@@ -201,6 +346,7 @@ def test_a_failing_or_unrunnable_run_blocks_the_child_and_records_no_pass(ready,
     assert gate.error == REFUSED_TO_SYNC + reason
     assert ready.entry["merge_error"] == reason
     assert "parent_sync" not in ready.entry
+    assert ("failed_tests" in ready.entry) is isinstance(outcome, TestMeasurement)
     assert ready.entry["status"] == "review_done"
     assert ready.reviews.gh.tips()[PLAN] == ready.parent_tip
     assert gate.gh(_merge_command(ready.reviews.gh.tips()[CHILD]), str(ready.host)).returncode == 1
@@ -500,6 +646,7 @@ def test_a_pull_request_that_is_already_merged_is_recorded_without_a_sync_or_a_t
 
     def merge_by_hand(child: FlowContext, number: int) -> None:
         merged_by_hand.append(reviews.gh.tips()[child.execution_branch])
+        assert reviews.gh(["pr", "ready", str(number)], str(host)).returncode == 0
         done = reviews.gh(_merge_command(merged_by_hand[0], number), str(host))
         assert done.returncode == 0, done.stderr
 
@@ -569,18 +716,6 @@ def test_c1_c3_a_passing_retest_logs_one_line_with_its_mode_and_seconds(ready, t
     )
 
 
-def test_c2_an_empty_targeted_attempt_and_the_widened_full_run_are_logged_apart(ready):
-    ready.context.targeted_review_tests = True
-    ready.reviews.synced_tests.outcomes += [NOT_MEASURED, TestMeasurement(1.0, 3, 0, 0, 0, None, "", seconds=9.0)]
-
-    _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
-
-    assert _retest_lines(ready) == [
-        f"source parent_sync_targeted, test_mode=targeted, test_seconds=0.000, error {NO_TARGETED_TESTS_REASON}.",
-        "source parent_sync_full, test_mode=full, test_seconds=9.000.",
-    ]
-
-
 @pytest.mark.parametrize(
     ("outcome", "logged"),
     [
@@ -628,23 +763,28 @@ def _retest_rows(ready: _ReadyChild) -> list[dict[str, Any]]:
     return [row for row in rows if row.get("action") == "parent_sync_retest"]
 
 
-def test_c2_a_widened_retest_commits_one_row_naming_the_full_run_and_the_empty_targeted_attempt(ready):
+def test_c2_an_unmeasured_halt_commits_a_blocked_row_and_an_unmeasured_merge_commits_none(ready):
     _push_parent_execution(ready)
     host_status = _git(ready.host, "status", "--porcelain")
     ready.context.targeted_review_tests = True
-    ready.reviews.synced_tests.outcomes += [NOT_MEASURED, TestMeasurement(1.0, 3, 0, 0, 0, None, "", seconds=9.0)]
+    ready.reviews.synced_tests.outcomes += [NOT_MEASURED, NOT_MEASURED]
 
-    gate = _sync_and_retest_child(ready.context, ROW_PAYLOAD, ready.entry)
+    halted = _sync_and_retest_child(ready.context, ROW_PAYLOAD, ready.entry)
 
     (row,) = _retest_rows(ready)
-    assert gate.error is None
+    assert halted.error is not None
     assert (row["outcome"], row["parent_execution_id"], row["synced_head"]) == (
-        "success",
+        "blocked",
         "E-9-agent-model",
         ready.reviews.gh.tips()[CHILD],
     )
-    assert (row["test_run_source"], row["test_mode"], row["test_seconds"]) == ("parent_sync_full", "full", 9.0)
-    assert row["test_runs"] == [{"source": "parent_sync_targeted", "test_mode": "targeted", "test_seconds": 0.0}]
+    assert (row["test_run_source"], row["test_mode"], row["test_seconds"]) == ("parent_sync_targeted", "targeted", 0.0)
+    assert row["test_runs"] == [] and "not measured" in row["error_context"]
+
+    _change_the_child(ready, RECORD_FILES)
+    assert _sync_and_retest_child(ready.context, ROW_PAYLOAD, ready.entry).error is None
+
+    assert _retest_rows(ready) == [row]
     assert _git(ready.host, "status", "--porcelain") == host_status
 
 
@@ -681,3 +821,25 @@ def test_a_cleanup_that_raises_after_a_passing_targeted_run_adds_no_attempt_of_i
 
     assert gate.error is not None and "OSError: busy" in gate.error
     assert _retest_lines(ready) == ["source parent_sync_targeted, test_mode=targeted, test_seconds=2.500."]
+
+
+def test_a_resume_after_an_unmeasured_halt_measures_the_child_again_and_merges_it(flow_repos, tmp_path):
+    host, origin = flow_repos
+    ctx, agents = _decomposed_context(host, origin, tmp_path)
+    ctx.targeted_review_tests = True
+
+    with decomposed_flow(origin, tmp_path) as reviews:
+        reviews.synced_tests.outcomes += [reviews.synced_tests.PASSED, NOT_MEASURED]
+        halted = PipelineEngine(ctx).run()["execute"]
+        second = dict(halted.payload["children_progress"][1])
+        resumed = _resume_execute_stage(host, agents)
+
+    head = reviews.gh.tips()[second["execution_branch"]]
+    assert halted.status == StageStatus.FAILED and "failed_tests" not in halted.payload
+    assert "no test was selected for the changed files" in second["merge_error"]
+    assert "parent_sync_not_measured" in second and "parent_sync" not in second
+    assert resumed.status == StageStatus.SUCCESS, resumed.error
+    assert reviews.synced_tests.heads()[1:] == [head, head]
+    merged = resumed.payload["children_progress"][1]
+    assert (merged["status"], merged["parent_sync"]["head"]) == ("merged", head)
+    assert "parent_sync_not_measured" not in merged

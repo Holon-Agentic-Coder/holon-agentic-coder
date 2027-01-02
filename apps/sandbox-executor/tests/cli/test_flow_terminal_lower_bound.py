@@ -9,10 +9,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.acceptance_contract import acceptance_record
+from sandbox_executor.acceptance_contract import MET, CriterionVerdict, acceptance_record
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
-    NAMED_FILE_NOT_IN_DIFF_REASON,
     RECORDED_MET_REASON,
     PullRequestEvidence,
     _extract_path_tokens,
@@ -20,9 +19,13 @@ from sandbox_executor.cli.commands._flow_terminal_evidence import (
     criterion_verdict,
 )
 from sandbox_executor.cli.commands._flow_terminal_record import recorded_verdicts
+from sandbox_executor.flow.context import FlowStage
+from sandbox_executor.flow.review.acceptance_verdict import OPEN_FOR_PERSON_REASON
 
 from tests.cli.acceptance_record_support import JudgedCriteria, judged, with_review_record
 from tests.cli.test_flow_terminal_acceptance import RecordingGh, _make_context, _wire_gate
+from tests.cli.test_flow_terminal_card_move import CALIBRATION_PATH
+from tests.cli.test_flow_terminal_record import HeadFakeGh, _gate, _recorded_context
 
 TARGET_BRANCH_URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 TARGET_BRANCH_BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
@@ -31,7 +34,9 @@ TARGET_BRANCH_BACKTICK_PATH_RE = re.compile(
 )
 TARGET_BRANCH_FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
 CHANGED_PATHS = ("src/other.py", "tests/test_other.py")
-EVIDENCE = PullRequestEvidence(changed_paths=CHANGED_PATHS, ci_green=True, recorded=JudgedCriteria())
+EVIDENCE = PullRequestEvidence(
+    changed_paths=CHANGED_PATHS, ci_green=True, recorded=JudgedCriteria(evidence=CHANGED_PATHS)
+)
 LOWER_BOUND_CASES = [
     "src/missing.py:12",
     "src/missing.py-based",
@@ -68,7 +73,8 @@ def target_branch_path_tokens(text: str) -> list[str]:
 def test_the_gate_names_every_path_the_target_branch_patterns_find(case: str) -> None:
     named = _extract_path_tokens(f"Update {case}")
 
-    assert set(target_branch_path_tokens(f"Update {case}")) <= set(named.paths)
+    assert set(target_branch_path_tokens(f"Update {case}")) <= set(named.paths).union(*named.pattern_tails.values())
+    assert named.pattern_tails == ({case: ("missing.py",)} if case == "src/*/missing.py" else {})
 
 
 @pytest.mark.parametrize("case", LOWER_BOUND_CASES)
@@ -76,7 +82,7 @@ def test_a_criterion_naming_a_path_missing_from_the_diff_is_unmet(case: str) -> 
     met, reason = criterion_verdict(f"Update {case}", False, EVIDENCE)
 
     assert met is False
-    assert reason.startswith(f"{NAMED_FILE_NOT_IN_DIFF_REASON}:")
+    assert reason.startswith(f"{OPEN_FOR_PERSON_REASON}: ")
 
 
 @pytest.mark.parametrize("case", [*LOWER_BOUND_CASES, "x.py/" + "a/" * 5000, "a//b.py", "/.py x/..py é.py a.pyé"])
@@ -97,7 +103,11 @@ def test_a_bracketed_segment_is_part_of_the_path_name() -> None:
     criterion = "Update src/[id]/page.py"
 
     assert "src/[id]/page.py" in _extract_path_tokens(criterion).paths
-    assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/[id]/page.py",))) == (
+    assert criterion_verdict(
+        criterion,
+        False,
+        replace(EVIDENCE, changed_paths=("src/[id]/page.py",), recorded=JudgedCriteria(evidence=("src/[id]/page.py",))),
+    ) == (
         True,
         RECORDED_MET_REASON,
     )
@@ -112,13 +122,16 @@ def test_a_bracketed_segment_is_part_of_the_path_name() -> None:
         ("src/*/missing.py", False),
         ("*.json", False),
         ("config/?.yaml", False),
+        ("./src/*.py", True),
+        ("../src/*.py", True),
+        (".src/*.py", False),
     ],
 )
 def test_a_glob_is_proven_only_when_a_changed_path_matches_it(glob: str, met: bool) -> None:
     met_actual, reason = criterion_verdict(f"Files matching {glob} stay sorted", False, EVIDENCE)
 
     assert met_actual is met
-    assert met or reason.startswith(f"{NAMED_FILE_NOT_IN_DIFF_REASON}:")
+    assert met or reason.startswith(f"{OPEN_FOR_PERSON_REASON}: ")
     assert glob in _extract_path_tokens(f"Files matching {glob}").globs
 
 
@@ -126,7 +139,11 @@ def test_brackets_inside_a_glob_match_only_a_literal_segment() -> None:
     criterion = "Files matching src/[ab]*.py stay sorted"
 
     assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/a.py",)))[0] is False
-    assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/[ab]x.py",))) == (
+    assert criterion_verdict(
+        criterion,
+        False,
+        replace(EVIDENCE, changed_paths=("src/[ab]x.py",), recorded=JudgedCriteria(evidence=("src/[ab]x.py",))),
+    ) == (
         True,
         RECORDED_MET_REASON,
     )
@@ -171,6 +188,30 @@ def test_a_record_carries_over_a_mechanical_target_merge_but_not_a_code_change(t
 
     assert carried.missing_cause is None and list(carried.by_criterion) == ["Update src/feature.py"]
     assert stale.missing_cause is not None and not stale.by_criterion
+
+
+def test_the_gate_finds_a_deleted_test_on_the_reviewed_pull_request_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "release-repo"
+    _git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    _commit_file(repo, "README.txt", "base\n")
+    _git(repo, "checkout", "-q", "-b", "release")
+    _commit_file(repo, "tests/test_old.py", "def test_old():\n    assert True\n")
+    _git(repo, "checkout", "-q", "-b", "feature-x")
+    _git(repo, "rm", "-q", "tests/test_old.py")
+    head = _commit_file(repo, "src/feature.py", "x = 1\n")
+    criterion = "The old check is gone"
+    verdict = CriterionVerdict(criterion, MET, "deleted", evidence=("tests/test_old.py::test_old",))
+    gh = HeadFakeGh(head, issue_body=f"- [ ] {criterion}\n")
+    gh.changed_paths = [CALIBRATION_PATH, "src/feature.py", "tests/test_old.py"]
+    context = _recorded_context(tmp_path, head, [verdict])
+    context.stage_results[FlowStage.REVIEW.value].payload["consensus"]["base_branch"] = "release"
+
+    _exit_code, state = _gate(monkeypatch, repo, gh, context)
+
+    boxes = state["acceptance_verification"]["boxes"]
+    assert [(box["met"], box["reason"]) for box in boxes] == [(True, RECORDED_MET_REASON)]
 
 
 @pytest.mark.usefixtures("asked_criteria_recorded_met")

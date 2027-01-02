@@ -20,7 +20,8 @@ A card moves to `In review` when its flow reports the pull request ready, even w
 met, provided every acceptance criterion has been verified against the pull request diff (each met one ticked with a
 comment citing the pull request and head SHA), every unmet one is named with why this pull request cannot meet it and
 where it will be delivered, and deliberate slices live on child cards (the parent keeps the full `## Acceptance`).
-`Done` still requires every acceptance criterion ticked and verified, the change merged to `main` and CI green.
+`Done` still requires every acceptance criterion ticked and verified, the change merged to `main` and CI green. The
+coordinator, not the engine, moves the card to `In review`.
 
 ### Unmet-acceptance cards
 

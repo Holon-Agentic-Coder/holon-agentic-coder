@@ -15,6 +15,7 @@ from sandbox_executor.quota_park import (
     ExhaustedRunner,
     QuotaStop,
     read_quota_stop,
+    resume_wording,
 )
 
 PAYLOAD_KEY = "model_step_downs"
@@ -36,8 +37,7 @@ def step_down_for_quota(
     if not is_same_runner(exhausted.agent, context.agent):
         return None
     if stop.account_wide:
-        resume_after = _resume_after(stop)
-        resume = f"resume after {resume_after}" if resume_after else "no reset time was named"
+        resume = resume_wording(_resume_after(stop), stop.unknown_zone)
         context.log(
             f"Account limit: {exhausted.agent} / {exhausted.model} is stopped by a limit that covers the whole "
             f"account ({resume}); no other model is tried."
@@ -62,7 +62,7 @@ def continue_on_next_rung(
         return None
     record = _step_down_record(exhausted, stop, replacement, moment)
     context.model = replacement
-    resume = f"resume after {record['resume_after']}" if record["resume_after"] else "no reset time was named"
+    resume = resume_wording(record["resume_after"], stop.unknown_zone)
     context.log(
         f"Quota step-down: {exhausted.agent} / {exhausted.model} is out of quota ({resume}); "
         f"continuing on {replacement}."
@@ -140,7 +140,11 @@ def _out_of_cooldown(context: StepDownTarget, moment: datetime) -> Callable[[str
 
 def _record_exhausted_model(exhausted: ExhaustedRunner, stop: QuotaStop, moment: datetime) -> None:
     seconds_to_reset = (stop.reset_at - moment).total_seconds() if stop.reset_at is not None else 0.0
-    cause = f"quota (resets {stop.reset_at.strftime(RENDERED_RESET_FORMAT)})" if stop.reset_at else "quota"
+    cause = "quota"
+    if stop.reset_at is not None:
+        cause = f"quota (resets {stop.reset_at.strftime(RENDERED_RESET_FORMAT)})"
+    elif stop.unknown_zone is not None:
+        cause = f"quota (unknown timezone: {stop.unknown_zone})"
     record_model_cooldown(
         exhausted.agent,
         exhausted.model,

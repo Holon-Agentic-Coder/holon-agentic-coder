@@ -67,6 +67,15 @@ def test_ready_flow_sends_one_notice_with_slug_and_pr_number(monkeypatch: pytest
     assert isinstance(sender.calls[0][1], int)
 
 
+def test_a_flow_waiting_for_the_independent_check_still_sends_its_calibration_notice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sender = _record_notices(monkeypatch)
+    gh = FakeGh(view=(0, _view_payload(number=77, isDraft=True)))
+    assert _run(monkeypatch, _parse(), _gate_context(tmp_path), gh, _pipeline_filling(review=_approved_review(77))) == 4
+    assert sender.calls == [("gate-cli", 77)]
+
+
 def test_not_ready_verdict_sends_none(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sender = _record_notices(monkeypatch)
     gh = FakeGh(view=(0, _view_payload(mergeable="CONFLICTING", mergeStateStatus="DIRTY")))

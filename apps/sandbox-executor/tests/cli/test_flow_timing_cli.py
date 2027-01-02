@@ -83,10 +83,18 @@ def test_text_output_prints_stage_breakdown_largest_bucket_not_measured_and_cycl
     log_path = _write_log(tmp_path)
     output = _timing_output(capsys, "--log", log_path)
     assert "stage plan: turns 1, wall 4.0s, tokens in 120 out 40, largest bucket model_wait" in output
+    assert (
+        "  model claude-sonnet-4-6: turns 1, tokens_in 120, tokens_out 40, "
+        "tokens_cached_read not_measured, tokens_cache_write not_measured\n  buckets: "
+    ) in output
     assert "model_wait 3.0s (75.0%)" in output
     assert (
         "stage execute: turns 1, wall 6.0s, tokens in not_measured out not_measured, largest bucket test_run" in output
     )
+    assert (
+        "  model gpt-5: turns 1, tokens_in not_measured, tokens_out not_measured, "
+        "tokens_cached_read not_measured, tokens_cache_write not_measured\n  buckets: "
+    ) in output
     assert "model_wait not_measured" in output
     assert "test_run 3.0s (50.0%)" in output
     assert "cycles: count 1, median 10.0s, time to first green 10.0s" in output
@@ -97,3 +105,29 @@ def test_missing_log_file_returns_empty_summary_with_zero_exit(
 ) -> None:
     missing = str(tmp_path / "missing.jsonl")
     assert json.loads(_timing_output(capsys, "--log", missing, "--json")) == summarise_flow_observability([])
+
+
+def test_schema_includes_turn_kind_and_keeps_version_one(capsys: pytest.CaptureFixture[str]) -> None:
+    schema = json.loads(_timing_output(capsys, "--schema"))
+    assert schema["version"] == 1
+    assert "turn_kind" in schema["fields"]
+
+
+def test_old_and_mixed_logs_produce_identical_stage_summaries(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old_log = _write_log(tmp_path)
+    mixed_rows = [
+        _SAMPLE_ROWS[0],
+        {**_SAMPLE_ROWS[1], "turn_kind": "executor"},
+    ]
+    mixed_path = tmp_path / "mixed.jsonl"
+    mixed_path.write_text("\n".join(json.dumps(row) for row in mixed_rows) + "\n", encoding="utf-8")
+
+    old_json = json.loads(_timing_output(capsys, "--log", old_log, "--json"))
+    mixed_json = json.loads(_timing_output(capsys, "--log", str(mixed_path), "--json"))
+    assert mixed_json == old_json
+
+    old_text = _timing_output(capsys, "--log", old_log)
+    mixed_text = _timing_output(capsys, "--log", str(mixed_path))
+    assert mixed_text == old_text

@@ -72,6 +72,7 @@ from sandbox_executor.entrypoint.planner_run import (
 from sandbox_executor.entrypoint.planner_run import (
     _record_plan_budget_failure as _record_plan_budget_failure,
 )
+from sandbox_executor.entrypoint.planner_test_mode import apply_planner_test_mode, split_targeted_tests_flag
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import _sanitize_string
 from sandbox_executor.ledger.plan_revisions import next_plan_revision
@@ -166,7 +167,8 @@ def _earlier_plan_set_aside(ctx: PlanContext) -> Generator[None]:
 
 
 def main() -> None:
-    argv, revised_branch = _split_revise_token(sys.argv)
+    argv, targeted_tests = split_targeted_tests_flag(sys.argv)
+    argv, revised_branch = _split_revise_token(argv)
     if len(argv) < 4:
         print("Usage: planner.py <intent_branch> <agent_name> <model_name>")
         sys.exit(1)
@@ -230,6 +232,7 @@ def main() -> None:
         plan_md_path=os.path.join(repo_dir, plan_md_rel),
         # why: the host can add a revision of its own when it backfills a plan decision, so the rows are not counted
         ledger_revision=next_plan_revision(repo_dir, plan_branch),
+        targeted_tests=targeted_tests,
     )
     if revised_branch is not None:
         notice = _amendment_notice(ctx, amended_intent_fields(repo_dir, intent_branch))
@@ -245,7 +248,7 @@ def main() -> None:
     )
 
     template = render_placeholders(
-        load_planner_template(repo_dir),
+        apply_planner_test_mode(load_planner_template(repo_dir), targeted_tests=ctx.targeted_tests),
         build_template_values(ctx, runner.get_version(), intent_data),
     )
     with _earlier_plan_set_aside(ctx):

@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping, Sequence
 
 import pytest
 
-from tests.test_ci_bookkeeping_wiring import WORKFLOWS
+from tests.test_ci_bookkeeping_wiring import WORKFLOWS, steps_of
 from tests.test_workflow_triggers import parse_triggers
 
 # why: read from ruleset 29140381 (main, required status checks) on 2026-12-10T12:37Z; changing it needs the maintainer.
@@ -237,14 +237,46 @@ def test_the_derived_unit_and_build_names_match_the_required_ones() -> None:
         "unit (ubuntu-latest)",
         "unit (macos-latest, shard 1 of 2)",
         "unit (macos-latest, shard 2 of 2)",
+        "unit-shard (ubuntu-latest, shard 1 of 4)",
+        "unit-shard (ubuntu-latest, shard 2 of 4)",
+        "unit-shard (ubuntu-latest, shard 3 of 4)",
+        "unit-shard (ubuntu-latest, shard 4 of 4)",
         MACOS_GATE,
     }
     assert names["make.yml"] == {"build (ubuntu-latest)", "build (macos-latest)", MACOS_GATE}
     assert names["docker-build.yml"] == {"build"}
     assert names["test-stress.yml"] == {
         "Workspace survival (ubuntu-latest)",
+        "Workspace survival shard (ubuntu-latest, shard 1 of 4)",
+        "Workspace survival shard (ubuntu-latest, shard 2 of 4)",
+        "Workspace survival shard (ubuntu-latest, shard 3 of 4)",
+        "Workspace survival shard (ubuntu-latest, shard 4 of 4)",
         "Hermetic canary guard (ubuntu-latest)",
     }
+
+
+# why: the review reads a skipped step "Run unit tests" in the green check "unit (ubuntu-latest)" as "no test ran here".
+def test_the_ubuntu_unit_check_shows_a_skipped_unit_test_step_only_when_every_shard_was_skipped() -> None:
+    jobs = jobs_of((WORKFLOWS / "test-unit.yml").read_text(encoding="utf-8"))
+    roll_up_steps = [step for step in steps_of("test-unit.yml", "unit-ubuntu") if step.name == "Run unit tests"]
+
+    assert [key for key, job in jobs.items() if "unit (ubuntu-latest)" in check_names(key, job)] == ["unit-ubuntu"]
+    assert [line for line in jobs["unit-ubuntu"] if line.startswith("    if:")] == ["    if: ${{ always() }}"]
+    assert [step.condition for step in roll_up_steps] == ["${{ always() && steps.rollup.outputs.skip != 'true' }}"]
+    assert [name for name in check_names("unit-shard", jobs["unit-shard"]) if name.startswith("unit (ubuntu")] == []
+
+
+def test_the_required_survival_check_is_the_roll_up_job_that_always_runs() -> None:
+    jobs = jobs_of((WORKFLOWS / "test-stress.yml").read_text(encoding="utf-8"))
+    named_like_the_check = [
+        key
+        for key, job in jobs.items()
+        if any(name.startswith("Workspace survival (") for name in check_names(key, job))
+    ]
+
+    assert named_like_the_check == ["workspace-survival"]
+    assert check_names("workspace-survival", jobs["workspace-survival"]) == ["Workspace survival (ubuntu-latest)"]
+    assert [line for line in jobs["workspace-survival"] if line.startswith("    if:")] == ["    if: ${{ always() }}"]
 
 
 def test_each_required_context_comes_from_exactly_one_gating_workflow() -> None:

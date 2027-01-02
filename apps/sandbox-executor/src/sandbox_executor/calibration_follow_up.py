@@ -64,7 +64,12 @@ class MergedPr:
 
 def run_standalone_stage5(execution_branch: str, target_worktree: str, merged_head: str) -> Stage5Outcome:
     context = FlowContext(
-        target_worktree=target_worktree, execution_branch=execution_branch, dry_run=False, token_reduce=False
+        target_worktree=target_worktree,
+        execution_branch=execution_branch,
+        dry_run=False,
+        token_reduce=False,
+        targeted_execute_tests=True,
+        targeted_review_tests=True,
     )
     verdict = resolve_execution_verdict(target_worktree, execution_branch)
     # why: stdout carries only the follow-up summary, so everything Stage 5 prints goes to stderr

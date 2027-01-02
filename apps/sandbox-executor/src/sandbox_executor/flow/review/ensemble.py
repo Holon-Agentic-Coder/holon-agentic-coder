@@ -23,7 +23,9 @@ from sandbox_executor.flow.review.pre_resolver_scope_filter import render_touch_
 from sandbox_executor.flow.review.records import _attach_transported_detail
 from sandbox_executor.flow.review.reviewer_concurrency import resolve_reviewer_concurrency
 from sandbox_executor.flow.review.selective_rereview import SelectiveRereviewPlan, merge_selective_results
+from sandbox_executor.flow.review.unmeasured_round import _full_review_must_follow
 from sandbox_executor.flow.review.verdict import render_all_reviewer_verdicts
+from sandbox_executor.flow.telemetry import record_step_timing
 from sandbox_executor.intent_scope_bound import intent_scope_bound
 from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.redaction import redact_agent_secrets
@@ -147,6 +149,22 @@ def _log_reviewer_verdicts(context: FlowContext, reviewers: Sequence[ReviewerRes
         context.log(f"[Review Loop] {line}")
 
 
+def _record_reviewer_copy_timing(context: FlowContext, iteration: int, reviewers: Sequence[ReviewerResult]) -> None:
+    per_reviewer = {str(r.index): r.copy_seconds for r in reviewers if r.copy_seconds is not None}
+    if not per_reviewer:
+        return
+    total_seconds = round(sum(per_reviewer.values()), 3)
+    details = ", ".join(f"R{idx}={secs:.3f}s" for idx, secs in per_reviewer.items())
+    context.log(f"[Review Loop] Reviewer copy times (iter {iteration}, total {total_seconds:.3f}s): {details}")
+    record_step_timing(
+        context,
+        "review_copy_worktree",
+        total_seconds,
+        stage="review",
+        metadata={"iteration": iteration, "per_reviewer_seconds": per_reviewer},
+    )
+
+
 def _ensemble_iteration(  # noqa: PLR0913
     context: FlowContext,
     target: ReviewTarget,
@@ -156,6 +174,21 @@ def _ensemble_iteration(  # noqa: PLR0913
     ensemble_fn: Callable[..., list[ReviewerResult]],
     ensemble_size: int,
 ) -> tuple[list[ReviewerResult], str | None]:
+    def one_pass() -> tuple[list[ReviewerResult], str | None]:
+        request, error = _build_pass_request(context, target, target_branch, iteration, pr_text)
+        if error is not None:
+            return [], error
+        return _run_ensemble_pass(context, request, iteration, ensemble_fn, ensemble_size)
+
+    results, error = one_pass()
+    if error is None and _full_review_must_follow(context, target.head_sha, iteration, results):
+        return one_pass()
+    return results, error
+
+
+def _build_pass_request(
+    context: FlowContext, target: ReviewTarget, target_branch: str, iteration: int, pr_text: tuple[str, str]
+) -> tuple[ReviewRequest | None, str | None]:
     request = scoped_review_request(context, target, iteration, pr_text)
     base_ref = _review_base_ref(context.target_worktree, target, target_branch)
     kwargs = {"review_paths": context.review_scope_paths} if context.review_scope_paths else {}
@@ -164,8 +197,17 @@ def _ensemble_iteration(  # noqa: PLR0913
             target, base_ref, iteration, pr_text[0], pr_text[1], context.target_worktree, **kwargs
         )
     except (RuntimeError, OSError) as exc:
-        return [], f"Could not build the review diff for '{target.head_branch}': {redact_agent_secrets(str(exc))}"
-    request = _with_touch_set_boundary(request, context)
+        return None, f"Could not build the review diff for '{target.head_branch}': {redact_agent_secrets(str(exc))}"
+    return _with_touch_set_boundary(request, context), None
+
+
+def _run_ensemble_pass(
+    context: FlowContext,
+    request: ReviewRequest | None,
+    iteration: int,
+    ensemble_fn: Callable[..., list[ReviewerResult]],
+    ensemble_size: int,
+) -> tuple[list[ReviewerResult], str | None]:
     plan = _selective_plan_for_pass(context, iteration)
     rerun_size = len(plan.rerun_indices) if plan is not None else ensemble_size
     if plan is not None:
@@ -175,6 +217,7 @@ def _ensemble_iteration(  # noqa: PLR0913
         results = merge_selective_results(plan.kept_reviewers, results, ensemble_size)
     if error is not None:
         return [], error
+    _record_reviewer_copy_timing(context, iteration, results)
     _log_reviewer_verdicts(context, results)
     return list(results), None
 
@@ -226,7 +269,7 @@ def _build_review_container_args(
     return container_args
 
 
-def _dispatch_review_ensemble(
+def _dispatch_container_pass(
     context: FlowContext,
     target: ReviewTarget,
     iteration: int,
@@ -260,6 +303,7 @@ def _dispatch_review_ensemble(
             err = outcome_err or f"Reviewer ensemble container dispatch exited with code {exit_code}"
             return [], None, err
 
+        _record_reviewer_copy_timing(context, iteration, reviewers)
         _log_reviewer_verdicts(context, reviewers)
 
         return reviewers, verdict, outcome_err
@@ -274,3 +318,16 @@ def _dispatch_review_ensemble(
         discard_forwarded_decision(context)
         with contextlib.suppress(OSError):
             os.remove(result_file)
+
+
+def _dispatch_review_ensemble(
+    context: FlowContext,
+    target: ReviewTarget,
+    iteration: int,
+    ensemble_size: int,
+) -> tuple[list[ReviewerResult], ConsensusVerdict | None, str | None]:
+    outcome = _dispatch_container_pass(context, target, iteration, ensemble_size)
+    reviewers, _verdict, error = outcome
+    if error is None and _full_review_must_follow(context, target.head_sha, iteration, reviewers):
+        return _dispatch_container_pass(context, target, iteration, ensemble_size)
+    return outcome

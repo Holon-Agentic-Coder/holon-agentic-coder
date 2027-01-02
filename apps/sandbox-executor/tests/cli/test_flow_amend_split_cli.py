@@ -20,7 +20,7 @@ from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.child_progress import FAILED, MERGED, PENDING, PROGRESS_KEY, REVIEW_DONE
 from sandbox_executor.flow.github.merge import MergeResult
 from sandbox_executor.flow.pipeline import PipelineEngine
-from sandbox_executor.flow.stages.split_amendment import _decomposition_payload
+from sandbox_executor.flow.stages.split_amendment import _child_checkpoint_path, _decomposition_payload
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.merged import read_merged_rows_at_ref
 from sandbox_executor.review_intent_section import INTENT_SECTION_HEADING, intent_section_of
@@ -211,6 +211,40 @@ def _amended_rows(flow: InPlaceRepos, branch: str) -> list[dict[str, Any]]:
     return [row for row in rows if row.get("status") == "amended"]
 
 
+def _assert_amendment_row_names(row: dict[str, Any]) -> None:
+    intent_id = row["intent_id"]
+    assert not intent_id.endswith("/_")
+    assert row["intent_branch"] == f"{intent_id}/_"
+    assert row["branch"] == intent_id
+
+
+def _assert_split_amendment_rows(split: InPlaceRepos, shape: Shape) -> None:
+    for branch in (in_place._INTENT_BRANCH, in_place._EXECUTION_BRANCH):
+        rows = _amended_rows(split, branch)
+        assert [("amended_split_flow" in row) for row in rows] == [True]
+        _assert_amendment_row_names(rows[0])
+    child_rows = _amended_rows(split, HALTED_CHILD)
+    assert len(child_rows) == (1 if shape.child else 0)
+    if shape.child:
+        _assert_amendment_row_names(child_rows[0])
+        assert child_rows[0]["parent_intent_id"] == in_place._INTENT_PREFIX
+        assert child_rows[0]["parent_intent_branch"] == in_place._INTENT_BRANCH
+        assert child_rows[0]["deciding_branch"] == in_place._PLAN_BRANCH
+        assert child_rows[0]["parent_plan_id"] == in_place._PLAN_ID
+        assert "parent_execution_id" not in child_rows[0]
+    if shape.child == "split-reviewed":
+        grandchild_rows = _amended_rows(split, GRANDCHILD)
+        assert len(grandchild_rows) == 1
+        _assert_amendment_row_names(grandchild_rows[0])
+        halted_bare = HALTED_CHILD.removesuffix("/_")
+        assert grandchild_rows[0]["parent_intent_id"] == halted_bare
+        assert grandchild_rows[0]["parent_intent_branch"] == HALTED_CHILD
+        assert grandchild_rows[0]["deciding_branch"] == HALTED_CHILD
+        assert grandchild_rows[0]["parent_plan_id"] == halted_bare.rpartition("/")[2]
+        assert "parent_execution_id" not in grandchild_rows[0]
+    assert _amended_rows(split, in_place._PLAN_BRANCH) == []
+
+
 def _reviewed_in_full(review: str) -> bool:
     before, _, after = review.rpartition(RUN)
     return review.count(RUN) == REVIEWERS and "--approve" in after and not {"--approve", "ready"} & set(before.split())
@@ -231,7 +265,7 @@ def test_an_amended_completed_parent_is_reviewed_in_full(split: InPlaceRepos, ag
     reviews, prompts = agents.log.split("gh pr edit")[1:], agents.prompts()
     assert [review.count(RUN) for review in reviews] == [REVIEWERS, REVIEWERS, 0, REVIEWERS]
     assert all(_reviewed_in_full(review) for review in (reviews[0], reviews[1], reviews[3]))
-    assert "gh pr ready" in reviews[0] and "--approve" in reviews[2]
+    assert "gh pr ready" not in agents.log and "--approve" in reviews[2]
     earlier, first, second = (prompts[start : start + REVIEWERS] for start in range(0, 3 * REVIEWERS, REVIEWERS))
     assert not any(goal in prompt for prompt in earlier for goal in (EARLIER_GOAL, in_place._AMENDED_GOAL))
     assert all(_holds_the_amended_section_once(prompt, EARLIER_GOAL) for prompt in first)
@@ -280,10 +314,7 @@ def test_an_amended_split_flow_continues_through_the_command_line(
         assert agents.stages_of("halted-child")[0] == "children" and REREVIEWED_GRANDCHILD in caplog.text
     created = set(checked_git(split.origin, *REFS).split()) - branches_before
     assert all(f"{in_place._PLAN_BRANCH[:-2]}/P-" in branch for branch in created)
-    for branch in (in_place._INTENT_BRANCH, in_place._EXECUTION_BRANCH):
-        assert [("amended_split_flow" in row) for row in _amended_rows(split, branch)] == [True]
-    assert len(_amended_rows(split, HALTED_CHILD)) == (1 if shape.child else 0)
-    assert _amended_rows(split, in_place._PLAN_BRANCH) == []
+    _assert_split_amendment_rows(split, shape)
     logs = "\n".join(load_checkpoint(str(checkpoint)).context.logs)
     assert (approved_before, MERGED in shape.statuses) == (REREVIEWED in logs, FINAL_CORRECTION in logs)
 
@@ -328,3 +359,32 @@ def test_every_refusal_precedes_the_first_write(
     assert named in capsys.readouterr().err
     changed = in_place.every_file(split.host, split.origin, split.checkpoint).items() ^ files_before.items()
     assert {Path(path).name for path, _ in changed} <= (set() if dry_run else {"FETCH_HEAD"})
+
+
+def test_split_child_amendment_row_derives_lineage_when_older_checkpoint_lacks_it(
+    split: InPlaceRepos, agents: RoleAgents, caplog: Any
+) -> None:
+    shape = SHAPES["child-halted-in-stage-3"]
+    checkpoint = _shape(split, shape)
+    parent_context = load_checkpoint(str(checkpoint)).context
+    halted_entry = next(
+        entry
+        for entry in parent_context.stage_results[EXECUTE.value].payload[PROGRESS_KEY]
+        if entry["intent_branch"] == HALTED_CHILD
+    )
+    child_path = Path(_child_checkpoint_path(parent_context, halted_entry))
+    child_checkpoint = json.loads(child_path.read_text(encoding="utf-8"))
+    for key in ("parent_intent_branch", "deciding_branch", "parent_plan_id"):
+        child_checkpoint["context"]["intent_data"].pop(key, None)
+    child_path.write_text(json.dumps(child_checkpoint), encoding="utf-8")
+
+    assert _flow(split, "--checkpoint", str(checkpoint), *shape.flags) == 0, caplog.text
+
+    child_rows = _amended_rows(split, HALTED_CHILD)
+    assert len(child_rows) == 1
+    _assert_amendment_row_names(child_rows[0])
+    assert child_rows[0]["parent_intent_id"] == in_place._INTENT_PREFIX
+    assert child_rows[0]["parent_intent_branch"] == in_place._INTENT_BRANCH
+    assert child_rows[0]["deciding_branch"] == in_place._PLAN_BRANCH
+    assert child_rows[0]["parent_plan_id"] == in_place._PLAN_ID
+    assert "parent_execution_id" not in child_rows[0]

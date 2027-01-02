@@ -37,10 +37,12 @@ from sandbox_executor.flow.github.ci_reverify import RED, blocked_error, reverif
 from sandbox_executor.flow.ledger_warning import _warn_ledger_failure
 from sandbox_executor.flow.review.conflict_gate import _stage5_conflict_gate
 from sandbox_executor.flow.review.ledger_commit import _push_deferred_ledger_commits
+from sandbox_executor.flow.review.merged_head_routing import _judge_red_timing_gate
 from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.flow.review_restart import _settle_deferred_head, stage5_merged_head_gate
 from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
 from sandbox_executor.flow.stage5_ci_budget import _EXCLUDED_TOTAL_KEY, _outside_stage_budget
+from sandbox_executor.flow.stages import calibrate_limit_wait, stage5_waiting_ledger
 from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.flow.stages.calibrate_fastpath import _fastpath_stage_payload, _log_calibration_complete
 from sandbox_executor.flow.stages.calibrate_step_down import _step_down_calibration_model, _step_down_payload
@@ -106,14 +108,16 @@ def stage5_steps() -> Stage5Steps:
 
 
 def run_calibrate_stage(context: FlowContext) -> StageResult:
+    result: StageResult | None = None
     try:
-        refused = _stage5_conflict_gate(context)
-        if refused is not None:
-            return refused
-        stopped, merged_head_ci = stage5_merged_head_gate(context, defer_ci_wait=True, starts_stage_run=True)
-        return stopped or _calibrate_execution_branch(context, merged_head_ci)
+        if (result := _stage5_conflict_gate(context)) is not None:
+            return result
+        gated = stage5_merged_head_gate(context, defer_ci_wait=True, starts_stage_run=True)
+        judge = partial(_judge_red_timing_gate, context, gated)
+        stopped, merged_head_ci = _outside_stage_budget(context, "merged head", judge, starts_total=True)
+        return (result := stopped or _calibrate_execution_branch(context, merged_head_ci))
     finally:
-        if getattr(context, _MERGED_FOLLOW_UP_ATTR, None) is None:
+        if stage5_waiting_ledger._waiting_ledger_goes_out(context, result):
             _push_deferred_ledger_commits(context)
         restore_starting_branch(context, commit_ledger_rows=False)
 
@@ -152,6 +156,8 @@ def _fail_calibration(context: FlowContext, start_time: str, calibrated_created:
 
 
 def _prepare_execution_branch(context: FlowContext, start_time: str) -> tuple[StageResult | None, str | None, bool]:
+    if context.dry_run:
+        return None, None, False
     repair = repair_submodule_gitfiles(context.target_worktree, run=run_git)
     if repair.error is not None:
         failure = f"Calibrate stage failed: {redact_agent_secrets(repair.error)}"
@@ -248,16 +254,14 @@ def _finish_calibration(
     start_sha: str | None,
     merged_head_ci: dict[str, Any] | None,
 ) -> StageResult:
-    report_dict = outcome.report_dict
-    promoted_candidates = outcome.promoted_candidates
-    pushed, stale_warning = False, None
+    report_dict, pushed, stale_warning = outcome.report_dict, False, None
     # why: run_stage5 raises on every calibration failure, so reaching here means the report was generated.
     publish_attempted = not context.dry_run and bool(context.calibrated_branch)
     if publish_attempted:
         pushed, stale_warning = _publish_and_supersede(context, report_dict, start_sha)
     follow_up = getattr(context, _MERGED_FOLLOW_UP_ATTR, None)
     settle = partial(_settle_deferred_head, context, pushed=pushed and not follow_up)
-    stopped, settled = _outside_stage_budget(context, "deferred head", settle, starts_total=True)
+    stopped, settled = _outside_stage_budget(context, "deferred head", settle)
     if stopped is not None:
         return stopped
 
@@ -270,18 +274,17 @@ def _finish_calibration(
     _log_calibration_complete(context, calibrated_head)
     # why: deliberate: a pending or unmeasured verdict stays SUCCESS and is logged in ci_verdict
     blocked = reverified["verdict"] == RED
-    end_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     result = StageResult(
         stage=FlowStage.CALIBRATE,
         status=StageStatus.FAILED if blocked else StageStatus.SUCCESS,
         start_time=start_time,
-        end_time=end_time,
+        end_time=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         error=blocked_error(reverified) if blocked else None,
         payload={
             "calibrated_branch": context.calibrated_branch,
             "calibrated_head": calibrated_head,
             "calibration_report": report_dict,
-            "promoted_candidates": promoted_candidates,
+            "promoted_candidates": outcome.promoted_candidates,
             "stage5_reconciliation": outcome.reconciliation,
             "merged_head_ci": settled if settled is not None else merged_head_ci,
             "final_head_ci": final_head_ci,
@@ -298,25 +301,21 @@ def _finish_calibration(
     return result
 
 
+def _execution_verdict(context: FlowContext) -> str:
+    exec_status = context.stage_results.get("execute")
+    return "success" if exec_status and exec_status.status == StageStatus.SUCCESS else "failure"
+
+
 def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, Any] | None = None) -> StageResult:
     start_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     context.log("Starting Stage 5: Post-Execution Calibration")
-
     if not context.execution_branch:
         err = "Cannot run Calibrate stage without an active execution_branch in FlowContext."
         context.log(err)
-        return StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.FAILED, start_time=start_time, error=err)
-
-    calibrated_created = False
-    start_sha: str | None = None
-    if not context.dry_run:
-        failure, start_sha, calibrated_created = _prepare_execution_branch(context, start_time)
-        if failure is not None:
-            return failure
-
-    exec_status = context.stage_results.get("execute")
-    verdict = "success" if exec_status and exec_status.status == StageStatus.SUCCESS else "failure"
-
+        return StageResult(FlowStage.CALIBRATE, StageStatus.FAILED, start_time=start_time, error=err)
+    failure, start_sha, calibrated_created = _prepare_execution_branch(context, start_time)
+    if failure is not None:
+        return failure
     steps, retry_tip = stage5_steps(), [""]
 
     def _on_head_updated(new_sha: str) -> None:
@@ -330,17 +329,22 @@ def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, 
         before_retry=make_calibrate_retry_sync(context, on_head_updated=_on_head_updated),
         on_quota_exhausted=partial(_step_down_calibration_model, context),
     )
+    retry = calibrate_limit_wait._wrap_account_limit(context, start_time, retry, retry_tip, _on_head_updated)
     steps = dataclasses.replace(steps, calibrate=retry)
     try:
-        outcome = run_stage5(context, steps, verdict)
+        outcome = run_stage5(context, steps, _execution_verdict(context))
     except LedgerRewriteError:
         raise
     except _CalibrateRestartRequired as e:
         discard_empty_calibrated_branch(context, calibrated_created)
-        return e.result
+        result = e.result
+    except calibrate_limit_wait._CalibrateAccountLimitHalt as e:
+        result = calibrate_limit_wait._halt_calibration_on_account_limit(context, start_time, calibrated_created, e)
     except (CalibrationFormatError, CalibrationSelfCheckError) as e:
-        return _fail_closed(context, start_time, calibrated_created, e)
+        result = _fail_closed(context, start_time, calibrated_created, e)
     except Exception as e:
         logger.warning("%s failed (%s)", "stage 5 calibration", type(e).__name__)
-        return _fail_calibration(context, start_time, calibrated_created, e)
-    return _finish_calibration(context, start_time, outcome, start_sha, merged_head_ci)
+        result = _fail_calibration(context, start_time, calibrated_created, e)
+    else:
+        return _finish_calibration(context, start_time, outcome, start_sha, merged_head_ci)
+    return result

@@ -24,7 +24,7 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 GhRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
 
-PR_VIEW_FIELDS = "number,title,state,baseRefName,headRefName,headRefOid,mergeable,mergeCommit,url"
+PR_VIEW_FIELDS = "number,title,state,baseRefName,headRefName,headRefOid,mergeable,mergeCommit,url,isDraft"
 # why: GitHub recomputes mergeability and CI asynchronously after the head moves, so a merge waits this long for both
 MERGE_SETTLE_SECONDS = 900.0
 MERGE_POLL_SECONDS = 15.0
@@ -248,6 +248,9 @@ def _verified_head(
     reason, default = _guard(repo_dir, pr, plan_branch, expected_head, gh)
     if reason:
         return None, reason
+    if pr.get("isDraft"):
+        # why: GitHub refuses to merge a draft, and the guard above has proved the base is the plan branch, never main
+        gh(["pr", "ready", str(number)], repo_dir)
     head_branch, message = _bare_branch(pr.get("headRefName")), f"merge: bring {plan_branch} in"
     head_sha, merge_error = merge_into_branch(repo_dir, _bare_branch(plan_branch), head_branch, message, default)
     if head_sha is None:

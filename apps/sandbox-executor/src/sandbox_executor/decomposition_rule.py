@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from sandbox_executor.budgets import DEFAULT_ENTROPY_BUDGET, resolve_entropy_budget
+from sandbox_executor.criterion_owners import DELIVERS_KEY
 from sandbox_executor.ref_names import MAX_SLUG_LENGTH, truncate_derived_slug
 
 DECISION_EXECUTE = "execute"
@@ -50,8 +51,16 @@ def _as_float(value: Any, default: float = 0.0) -> float:
         return default
 
 
+# why: a damaged owner list is kept as written, so the reader of the owners sees it and trusts no part of the row
+def _recorded_owners(item: dict[str, Any]) -> dict[str, Any]:
+    if DELIVERS_KEY not in item:
+        return {}
+    delivers = item[DELIVERS_KEY]
+    return {DELIVERS_KEY: list(delivers) if isinstance(delivers, list) else delivers}
+
+
 def _copy_sub_intent_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{key: item[key] for key in _SUB_INTENT_KEYS} for item in items]
+    return [{**{key: item[key] for key in _SUB_INTENT_KEYS}, **_recorded_owners(item)} for item in items]
 
 
 def _recorded_sub_intents(decision: str, row: dict[str, Any]) -> list[dict[str, Any]]:

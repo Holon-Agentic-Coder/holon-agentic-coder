@@ -1,19 +1,28 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement, measure_command
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.stages import codemod_executor
 from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPlaceAmendment
+from sandbox_executor.last_test_run import (
+    KIND_CODEMOD,
+    FailedTests,
+    declared_suite_run_kind,
+    forget_test_runs,
+    last_failed_tests,
+)
 
 from tests.process_helpers import checked_git
 
@@ -259,6 +268,27 @@ class TestExecutionArtifacts:
         assert checked_git(repo_dir, "status", "--porcelain") == ""
         assert "E-" not in checked_git(repo_dir, "branch", "--list")
         assert any("verification gate 'uv run task test' failed" in line for line in context.logs)
+
+    def test_a_failing_test_gate_records_the_failed_tests_as_a_codemod_run(self, repo_dir, monkeypatch):
+        kinds: list[str | None] = []
+
+        def session(argv: list[str], *_args: object) -> subprocess.CompletedProcess[str]:
+            kinds.append(declared_suite_run_kind())
+            output = (
+                "FAILED tests/test_a.py::test_x - assert 0\nERROR tests/test_b.py::test_y\n1 failed, 1 error in 0.1s"
+            )
+            return subprocess.CompletedProcess(argv, 1, output, "")
+
+        measured = functools.partial(measure_command, ["uv", "run", "pytest"], limit=1.0, run=session)
+        monkeypatch.setattr(local_tests, "run_measurement", measured)
+        codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
+        forget_test_runs()
+        try:
+            assert codemod_executor.run_codemod_execution(context_for(repo_dir, codemods), codemods, ok_gate) == 1
+            assert last_failed_tests() == FailedTests(("tests/test_a.py::test_x", "tests/test_b.py::test_y"))
+        finally:
+            forget_test_runs()
+        assert kinds == [KIND_CODEMOD]
 
     def test_a_failing_second_codemod_restores_every_earlier_edit(self, repo_dir):
         codemods = [

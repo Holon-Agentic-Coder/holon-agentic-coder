@@ -34,6 +34,7 @@ from sandbox_executor.flow.stages.targeted_codemod import (
 )
 from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
 from sandbox_executor.git import GitCommandError, run_git
+from sandbox_executor.last_test_run import KIND_CODEMOD, suite_run_kind
 from sandbox_executor.ledger import atomic_ledger_append, build_execution_id
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
@@ -179,7 +180,8 @@ def _verification_measurement(
     if gate_runner(repo_dir, VERIFICATION_GATES[0]) != 0:
         return f"verification gate '{' '.join(VERIFICATION_GATES[0])}' failed", None
     # why: the local_tests seam runs the test gate once so the ledger row carries a real pass rate downstream
-    measurement = local_tests.run_measurement(repo_dir, **(targeted or {}))
+    with suite_run_kind(KIND_CODEMOD):
+        measurement = local_tests.run_measurement(repo_dir, **(targeted or {}))
     if measurement.exit_code != 0:
         return f"verification gate '{' '.join(VERIFICATION_GATES[1])}' failed", measurement
     return None, measurement

@@ -199,6 +199,7 @@ def test_concurrent_reviewer_children_run_in_their_own_tree_venv_and_agent_state
     assert list(shared_state.iterdir()) == []
     turn_rows = read_observability_rows(Path(request_on_git.repo_dir) / DEFAULT_LOG_RELPATH)
     assert [row["stage"] for row in turn_rows] == ["review"] * REVIEWERS
+    assert all({"tokens_cached_read", "tokens_cache_write"} <= row.keys() for row in turn_rows)
 
 
 @pytest.mark.parametrize(
@@ -346,6 +347,7 @@ def test_concurrent_records_equal_the_serial_ones(request_on_git: ReviewRequest)
 
 def test_a_reviewer_that_cannot_be_isolated_fails_closed(request_on_git: ReviewRequest) -> None:
     dispatched: list[list[str]] = []
+    waits: list[float] = []
 
     results = run_ensemble(
         replace(request_on_git, head_sha="f" * 40),
@@ -355,9 +357,11 @@ def test_a_reviewer_that_cannot_be_isolated_fails_closed(request_on_git: ReviewR
         concurrency=REVIEWERS,
         turn_runner=lambda cmd, **_: dispatched.append(cmd),
         runner_factory=_FakeRunner,
+        sleep=waits.append,
     )
 
     assert dispatched == []
+    assert sorted(waits) == [5.0] * REVIEWERS + [15.0] * REVIEWERS
     assert [result.status for result in results] == [ReviewerStatus.FAILED] * REVIEWERS
     assert all("isolation from concurrent reviewers" in str(result.failure_reason) for result in results)
     assert decide_consensus(results, REVIEWERS, True, True) is ConsensusVerdict.FAILED

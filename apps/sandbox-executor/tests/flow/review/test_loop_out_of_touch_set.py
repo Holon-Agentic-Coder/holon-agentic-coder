@@ -8,13 +8,19 @@ from typing import Any
 
 import pytest
 from sandbox_executor.cli.commands._flow_amend_record import amendment_row, record_amendment_row
-from sandbox_executor.flow import FlowContext, run_review_loop
+from sandbox_executor.flow import FlowContext, in_flight, run_review_loop
+from sandbox_executor.flow.in_flight import InFlightFlow
 from sandbox_executor.flow.review import loop_resolver_step
 from sandbox_executor.flow.review.out_of_touch_set_rounds import _MAX_WIDENINGS_PER_ITERATION
 from sandbox_executor.flow.review.scope_gate import scope_gate_blockers
 from sandbox_executor.flow.stages.touch_set_guard import _advisory_touch_set, _resolve_effective_touch_set
 from sandbox_executor.flow.trusted_widenings import _read_plan_record
-from sandbox_executor.out_of_touch_set_evidence import CORRECTION_RECORDED_BY
+from sandbox_executor.out_of_touch_set_evidence import (
+    CONTRADICTING_TEST_PROOF_FILE,
+    CONTRADICTING_TEST_PROOF_VERSION,
+    CONTRADICTING_TEST_REASON,
+    CORRECTION_RECORDED_BY,
+)
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _REAL_RESOLVE_REVIEWED_TARGET, _git
@@ -44,7 +50,13 @@ class _PushThenAsk:
     evidence: str
 
 
-ScriptedPass = str | _PushThenAsk | None
+@dataclass(frozen=True)
+class _ProveThenAsk:
+    evidence: str
+    files: tuple[str, ...]
+
+
+ScriptedPass = str | _PushThenAsk | _ProveThenAsk | None
 
 
 def _seed_plan_rows(work: Path, rows: list[dict[str, Any]]) -> None:
@@ -83,6 +95,12 @@ class _ScriptedResolver:
         self.pushed_heads.append(_git(self.work, "rev-parse", "HEAD"))
         return self.pushed_heads[-1]
 
+    def _write_proof(self, iteration: int, head_sha: str, files: tuple[str, ...]) -> None:
+        proof = {"version": CONTRADICTING_TEST_PROOF_VERSION, "iteration": iteration, "head_sha": head_sha}
+        target = self.work / CONTRADICTING_TEST_PROOF_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({**proof, "files": list(files)}), encoding="utf-8")
+
     def __call__(self, target, iteration, findings, action_ids, rejected_findings) -> dict[str, Any]:
         touch_set = _advisory_touch_set(self.ctx_box[0], head_ref=target.head_sha)
         paths = [entry.path for entry in touch_set.entries] if touch_set else []
@@ -90,6 +108,9 @@ class _ScriptedResolver:
         heads = {"local_head": _git(self.work, "rev-parse", "HEAD"), "origin_head": origin_head}
         self.calls.append({"iteration": iteration, "ids": [f.id for f in findings], "touch_set": paths, **heads})
         evidence = self.evidences[min(len(self.calls), len(self.evidences)) - 1]
+        if isinstance(evidence, _ProveThenAsk):
+            self._write_proof(iteration, target.head_sha, evidence.files)
+            evidence = evidence.evidence
         if isinstance(evidence, str):
             return {"dispositions": [_disposition(f, "open", evidence) for f in findings], "pushed": False}
         head = self._push_test_file_commit()
@@ -342,6 +363,47 @@ def test_a_refused_second_request_halts_with_the_refusal_reason_at_the_current_h
     assert blocked["kind"] == "out-of-touch-set" and blocked["paths"] == [GUIDE]
     assert blocked["finding_ids"] == resolver.calls[1]["ids"]
     assert blocked["head_sha"] == resolver.calls[1]["origin_head"]
+
+
+PROVEN_TEST_FILE = _ProveThenAsk(NEEDS_TEST_FILE, ("tests/test_app.py",))
+ROOT_SCOPE = {"root_scope": ["src/app.py"]}
+
+
+@pytest.mark.parametrize("intent", [{"scope": ["src/app.py"]}, ROOT_SCOPE], ids=["root-intent", "sub-intent"])
+def test_a_requested_test_that_the_engine_proved_is_added_with_its_own_reason(
+    intent: dict[str, Any], work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(in_flight, "discover_in_flight_flows", lambda *_args: [])
+
+    res, _ctx, resolver = _run_loop(work, monkeypatch, [PROVEN_TEST_FILE, None], intent, max_iterations=1)
+
+    assert not res.get("blocked_on")
+    assert resolver.calls[1]["touch_set"] == ["src/app.py", "tests/test_app.py"]
+    widening = plan_rows_on_origin(work)[-1]["scope_widening"]
+    assert widening[0]["reason"] == f"finding {resolver.calls[0]['ids'][0]}: {CONTRADICTING_TEST_REASON}"
+
+
+def test_a_requested_test_that_the_engine_proved_and_another_flow_holds_halts_naming_the_holder(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    holder = InFlightFlow("pull request #7 (branch other)", "other", changed_files=("tests/test_app.py",), number=7)
+    monkeypatch.setattr(in_flight, "discover_in_flight_flows", lambda *_args: [holder])
+
+    res, ctx, resolver = _run_loop(work, monkeypatch, [PROVEN_TEST_FILE], {"scope": IN_SCOPE})
+
+    _assert_resolver_iterations(ctx, resolver, [1], started=1)
+    assert f"tests/test_app.py: it is held by {holder.label}" in res["blocked_on"]["reason"]
+    assert plan_rows_on_origin(work) == [PLAN_ROW]
+
+
+def test_a_requested_test_without_a_proof_keeps_the_root_scope_limit(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    res, ctx, resolver = _run_loop(work, monkeypatch, [_ProveThenAsk(NEEDS_TEST_FILE, ())], ROOT_SCOPE)
+
+    _assert_resolver_iterations(ctx, resolver, [1], started=1)
+    assert "outside the root scope" in res["blocked_on"]["reason"]
+    assert plan_rows_on_origin(work) == [PLAN_ROW]
 
 
 def test_a_request_after_the_last_allowed_widening_halts_naming_the_limit(

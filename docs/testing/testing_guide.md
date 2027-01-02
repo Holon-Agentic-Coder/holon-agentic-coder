@@ -83,6 +83,43 @@ You can filter tests by their pytest markers (such as `integration_test` or `str
   uv run pytest apps/sandbox-executor/tests/test_planner.py
   ```
 
+### Default Targeted Test Mode in `holon flow`
+
+By default, `holon flow` runs targeted tests in both the execute and review stages—only the tests named by the plan or
+review findings plus the tests that import the changed modules—and never starts the full suite on the host.
+Merge-request CI runs the complete suite before merge; without PR CI or with an empty targeted selection, review ends as
+`NOT_MEASURED` and halts before approval. Pass `--full-execute-tests` and/or `--full-review-tests` to opt into full host
+suite runs, and pass both when using `--background-test-measurement`.
+
+Without pull request CI, pass both full-suite switches (`--full-execute-tests --full-review-tests`). As long as either
+stage is targeted, the unit step rule applies: the review inspection, the final head check and the terminal gate take a
+head as tested by CI only when the `Run unit tests` step of the `unit (ubuntu-latest)` job ran and passed on that head,
+or on an earlier head that differs from it only in ledger, plan, calibration or execution-notes paths. A child flow into
+a plan branch is the one exemption; see the [sandbox executor README](../../apps/sandbox-executor/README.md#holon-flow).
+
+In a targeted turn the scoped pytest guard refuses full-suite commands. A run that collects 85 percent or more of the
+test files passes only when every positional argument is a test file and either a single file is collected, every
+collected file is named in the recommended targeted command of the turn or, in a turn with no recommended command, at
+most 100 files are collected. So a turn with no recommended command can run up to 100 test files named one by one, which
+in a small repository is the whole suite. A run without paths, `task test`, a test root, a directory and `-k` or `-m`
+without file names stay refused. Run a test file that a plan adds in a `uv run pytest <path>` command of its own. The
+guard also fails every test marked `stress`, even when its file is named on its own, because such a test starts the
+whole suite itself; add `-m "not stress"` to deselect them.
+
+#### Whole-Tree Scanning Tests in Targeted Mode
+
+Tests that scan the whole source or test tree (and can therefore break from any module change even when not selected by
+import-graph impact) are listed in `holon-config/hygiene/whole_tree_tests.json`. With targeted test mode enabled, the
+execute stage, the review resolver, and the combined/consolidated review tree each run the listed files in a parallel
+`pytest` run of their own (`-n auto --dist worksteal -m "not integration_test and not stress"`) alongside the affected
+tests before pushing. Any failure that matches an identical failure on `main` is cleared and logged; new failures in the
+execute stage or review resolver return to the agent of the same stage run with the failing test name and message.
+
+When adding a new test that scans the repository, package, or test tree, add its repository-relative POSIX path to
+`holon-config/hygiene/whole_tree_tests.json` and verify the registry with
+`uv run pytest apps/sandbox-executor/tests/test_whole_tree_tests_registry.py`. The registry test statically enforces
+completeness, existence, uniqueness, unit-selection membership, and the 4-core timing budget (`<= 90` seconds).
+
 ---
 
 ## 2. Running Linting and Format Checks

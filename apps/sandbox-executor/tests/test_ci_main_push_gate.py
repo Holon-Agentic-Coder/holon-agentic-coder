@@ -7,10 +7,11 @@ from collections.abc import Callable
 from dataclasses import replace
 from email.message import Message
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
-from scripts import ci_main_push_gate
+from scripts import ci_bookkeeping_chain, ci_main_push_gate
 from scripts.ci_bookkeeping_api import GateContext
 from scripts.ci_bookkeeping_chain import Decision
 from scripts.ci_bookkeeping_gate import (
@@ -31,6 +32,7 @@ from scripts.ci_main_push_gate import (
     is_main_push,
 )
 from scripts.ci_merge_push_gate import GateRules
+from scripts.ci_timing_shards import UBUNTU_SHARDS
 from tests.ci_bookkeeping_fakes import (
     API,
     FULL_RUN_DONE,
@@ -553,7 +555,124 @@ def test_main_runs_in_full_when_the_token_may_not_read_pull_requests(
     assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=false\n"
 
 
-def test_the_module_keeps_python_39_syntax() -> None:
-    source = Path(ci_main_push_gate.__file__).read_text(encoding="utf-8")
+def unit_shards(*overrides: dict[str, object]) -> list[dict[str, object]]:
+    return [
+        job(f"unit-shard (ubuntu-latest, shard {index} of {UBUNTU_SHARDS})", **{"marker": FULL_RUN_DONE, **changed})
+        for index, changed in enumerate(overrides, start=1)
+    ]
 
-    ast.parse(source, filename=ci_main_push_gate.__file__, feature_version=(3, 9))
+
+@pytest.mark.parametrize(
+    ("shards", "rule"),
+    [
+        pytest.param([{"marker": FULL_RUN_SKIPPED}] * UBUNTU_SHARDS, "main-push-head-skip-unproven", id="all skipped"),
+        pytest.param(
+            [*([{}] * (UBUNTU_SHARDS - 1)), {"marker": FULL_RUN_SKIPPED}],
+            "main-push-head-skip-unproven",
+            id="one skipped",
+        ),
+        pytest.param([{}] * (UBUNTU_SHARDS - 1), "main-push-head-job-missing", id="one missing"),
+        pytest.param(
+            [*([{}] * (UBUNTU_SHARDS - 1)), {"conclusion": "failure"}],
+            "main-push-head-job-not-successful",
+            id="one failed",
+        ),
+        pytest.param(
+            [*([{}] * (UBUNTU_SHARDS - 1)), {"conclusion": "cancelled"}],
+            "main-push-head-job-not-successful",
+            id="one cancelled",
+        ),
+    ],
+)
+def test_a_green_roll_up_never_hides_a_shard_without_a_real_success(shards: list[dict[str, object]], rule: str) -> None:
+    fake = merged_scene(job(marker=FULL_RUN_DONE), *unit_shards(*shards))
+
+    decision = safe_decide(push_context(), fake.client)
+
+    assert (decision.skip, decision.rule) == (False, rule)
+
+
+def test_a_green_roll_up_over_three_real_shard_successes_skips() -> None:
+    fake = merged_scene(job(), *unit_shards(*([{}] * UBUNTU_SHARDS)))
+
+    assert safe_decide(push_context(), fake.client).rule == "main-push-tested-tree"
+
+
+SHARD_QUERY = {"job_name": "unit-shard", "os_name": f"shard 1 of {UBUNTU_SHARDS}"}
+
+
+def test_a_shard_skips_on_main_after_three_green_shards_and_a_green_roll_up() -> None:
+    fake = merged_scene(job(), *unit_shards(*([{}] * UBUNTU_SHARDS)))
+
+    assert safe_decide(push_context(**SHARD_QUERY), fake.client).rule == "main-push-tested-tree"
+
+
+@pytest.mark.parametrize("queried", [SHARD_QUERY, {}], ids=["shard", "roll-up"])
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "skipped"])
+def test_green_shards_never_hide_a_roll_up_without_success(conclusion: str, queried: dict[str, object]) -> None:
+    fake = merged_scene(job(conclusion=conclusion), *unit_shards(*([{}] * UBUNTU_SHARDS)))
+
+    decision = safe_decide(push_context(**queried), fake.client)
+
+    assert decision == Decision(False, "main-push-head-job-not-successful", f"{conclusion} roll-up in run {HEAD_RUN}")
+
+
+def test_a_shard_runs_on_main_when_the_head_has_no_roll_up() -> None:
+    fake = merged_scene(*unit_shards(*([{}] * UBUNTU_SHARDS)))
+
+    decision = safe_decide(push_context(**SHARD_QUERY), fake.client)
+
+    assert (decision.skip, decision.rule) == (False, "main-push-head-job-missing")
+
+
+def test_a_shard_on_main_waits_for_the_roll_up_of_the_head() -> None:
+    fake = merged_scene(job(status="in_progress", conclusion=None), *unit_shards(*([{}] * UBUNTU_SHARDS)))
+    settler = HeadJobSettler(fake, 1, job(), *unit_shards(*([{}] * UBUNTU_SHARDS)))
+
+    decision = decide_main_push(push_context(**SHARD_QUERY), fake.client, GATE_RULES, sleep=settler)
+
+    assert (decision.skip, settler.slept) == (True, [30])
+
+
+def test_a_shard_runs_on_main_when_the_roll_up_never_finishes() -> None:
+    fake = merged_scene(job(status="in_progress", conclusion=None), *unit_shards(*([{}] * UBUNTU_SHARDS)))
+
+    decision = decide_main_push(push_context(**SHARD_QUERY), fake.client, GATE_RULES, sleep=HeadJobSettler(fake))
+
+    assert decision == Decision(
+        False, "main-push-head-job-not-finished", f"in_progress roll-up in run {HEAD_RUN} after 900 s"
+    )
+
+
+@pytest.mark.parametrize("queried", [SHARD_QUERY, {}], ids=["shard", "roll-up"])
+@pytest.mark.parametrize("last_shard", [{}, {"conclusion": "failure"}], ids=["tested head", "failed head"])
+def test_a_superseded_push_skips_for_a_shard_as_for_the_unsplit_job(
+    last_shard: dict[str, object], queried: dict[str, object]
+) -> None:
+    fake = merged_scene(job(), *unit_shards(*([{}] * (UBUNTU_SHARDS - 1)), last_shard)).set_tip(MAIN_TIP)
+    fake.add_comparison(MERGE, MAIN_TIP, "scripts/next_merge.py")
+
+    decision = safe_decide(push_context(**queried), fake.client)
+
+    assert (decision.skip, decision.rule) == (True, "main-push-superseded")
+
+
+def strict_zip_lines(source: str) -> list[int]:
+    tree = ast.parse(source, feature_version=(3, 9))
+    return [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "zip"
+        and any(keyword.arg == "strict" for keyword in node.keywords)
+    ]
+
+
+@pytest.mark.parametrize("module", [ci_main_push_gate, ci_bookkeeping_chain], ids=lambda module: module.__name__)
+def test_the_module_keeps_python_39_syntax_and_calls(module: ModuleType) -> None:
+    assert strict_zip_lines(Path(str(module.__file__)).read_text(encoding="utf-8")) == []
+
+
+def test_the_python_39_check_finds_a_strict_zip() -> None:
+    assert strict_zip_lines("pairs = zip((1,), (2,))\nstrict = list(zip((1,), (2,), strict=True))\n") == [2]

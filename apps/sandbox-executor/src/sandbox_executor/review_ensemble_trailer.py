@@ -112,17 +112,24 @@ def _parse_findings(raw: Any) -> tuple[ReviewFinding, ...]:
     return tuple(_parse_finding(item) for item in raw)
 
 
+def _parse_severity(value: Any) -> str:
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in SEVERITIES:
+            return normalized
+    raise TrailerError(f"unknown finding severity {value!r}")
+
+
 def _parse_finding(item: Any) -> ReviewFinding:
     if not isinstance(item, dict) or set(item) != _FINDING_KEYS:
         raise TrailerError(f"each finding must be an object with exactly the keys {sorted(_FINDING_KEYS)}")
-    if item["severity"] not in SEVERITIES:
-        raise TrailerError(f"unknown finding severity {item['severity']!r}")
+    severity = _parse_severity(item["severity"])
     if not all(isinstance(item[key], str) and item[key].strip() for key in ("file", "summary")):
         raise TrailerError("a finding needs a non-empty file and summary")
     line = item["line"]
     if line is not None and not (isinstance(line, int) and not isinstance(line, bool) and line >= 0):
         raise TrailerError(f"finding line must be a non-negative integer or null, got {line!r}")
-    return ReviewFinding(severity=item["severity"], path=item["file"], line=item["line"], summary=item["summary"])
+    return ReviewFinding(severity=severity, path=item["file"], line=item["line"], summary=item["summary"])
 
 
 def _check_consistency(verdict: ReviewerVerdict, counts: ReviewCounts, findings: tuple[ReviewFinding, ...]) -> None:

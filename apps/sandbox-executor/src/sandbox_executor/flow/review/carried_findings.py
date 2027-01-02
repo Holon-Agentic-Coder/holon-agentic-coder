@@ -9,8 +9,10 @@ from typing import Any, NamedTuple
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_policy import _is_passed, _is_pending
 from sandbox_executor.flow.review import delta_review
+from sandbox_executor.flow.review.blocked_on_record import _BLOCKED_ON_KEY, _active_blocked_on, _set_blocked_on
 from sandbox_executor.flow.review.carried_settlement import await_green_ci, forget_awaiting_green_ci, settle_on_green_ci
 from sandbox_executor.flow.review.carried_settlement import ci_status_is_green as _ci_status_is_green
+from sandbox_executor.flow.review.handed_on_patch import _forget_handed_on_patch, _take_back_handed_on_patch
 from sandbox_executor.flow.review.resolver import (
     DispositionRecorder,
     ResolverInput,
@@ -19,6 +21,7 @@ from sandbox_executor.flow.review.resolver import (
 )
 from sandbox_executor.flow.review.resolver_partial_edits import _preserve_partial_resolver_edits
 from sandbox_executor.resolver_evidence import REJECTED
+from sandbox_executor.review_finding_outcomes import with_own_ids
 from sandbox_executor.review_report import (
     FindingDisposition,
     FindingRow,
@@ -30,7 +33,6 @@ from sandbox_executor.review_target import ReviewTarget
 logger = logging.getLogger(__name__)
 
 _DECIDED = frozenset({"applied", REJECTED})
-_BLOCKED_ON_KEY = "blocked_on"
 _CLEAN_TREE_REASON = "pre-iteration carried-finding resolver produced no code diff (nothing to commit)"
 _CARRIED_CI_RUN_ID = re.compile(r"FIND-CI-.+-RUN\Z")
 _FLAKY_NOTE = "as a non-blocking flaky observation (the resolver could not reproduce)"
@@ -74,14 +76,14 @@ def deserialize_carried(raw: Any) -> tuple[list[FindingRow], dict[str, str]]:
         if intro := str(entry.get("introduced_by_action_id") or "").strip():
             action_ids[row.id] = intro
             action_ids.setdefault(str(finding_signature(row.severity, row.path, row.line, row.summary)), intro)
-    return rows, action_ids
+    return with_own_ids(rows), action_ids
 
 
 def merge_findings(fresh: Sequence[FindingRow], carried: Sequence[FindingRow]) -> list[FindingRow]:
     merged: dict[tuple[str, str, int | None, str], FindingRow] = {}
     for row in (*carried, *fresh):
         merged.setdefault(finding_signature(row.severity, row.path, row.line, row.summary), row)
-    return list(merged.values())
+    return with_own_ids(merged.values())
 
 
 def undisposed(carried: Sequence[FindingRow], dispositions: Iterable[FindingDisposition]) -> list[FindingRow]:
@@ -92,10 +94,8 @@ def undisposed(carried: Sequence[FindingRow], dispositions: Iterable[FindingDisp
 
 
 def carried_blocker(carried: Sequence[FindingRow]) -> str:
-    if not carried:
-        return ""
     names = ", ".join(f"{row.id} ({row.path}{'' if row.line is None else f':{row.line}'})" for row in carried)
-    return f"{len(carried)} finding(s) from an earlier iteration have no disposition: {names}"
+    return f"{len(carried)} finding(s) from an earlier iteration have no disposition: {names}" if carried else ""
 
 
 @dataclass(frozen=True)
@@ -105,6 +105,7 @@ class CarriedPass:
     iteration: int
     run_resolver_fn: Callable[..., Any] | None
     recorder: DispositionRecorder
+    advance_after_failure: Callable[[ResolverOutcome], tuple[ReviewTarget | None, str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -163,20 +164,6 @@ def _carried_ci_flake_cleared_on_newer_head(
     )
 
 
-def _active_blocked_on(context: FlowContext, head_sha: str) -> dict[str, Any] | None:
-    record = context.review_state.get(_BLOCKED_ON_KEY)
-    if isinstance(record, Mapping) and record.get("head_sha") == head_sha:
-        return dict(record)
-    context.review_state.pop(_BLOCKED_ON_KEY, None)
-    return None
-
-
-def _set_blocked_on(context: FlowContext, head_sha: str, carried: Sequence[FindingRow], reason: str) -> dict[str, Any]:
-    record = {"head_sha": head_sha, "finding_ids": [row.id for row in carried], "reason": reason}
-    context.review_state[_BLOCKED_ON_KEY] = record
-    return dict(record)
-
-
 def _clear_stale_ci_finding(
     run: CarriedPass, carried: Sequence[FindingRow], deps: _CarriedPrePassDeps
 ) -> tuple[bool, str, bool, bool]:
@@ -203,6 +190,7 @@ def _handle_clean_tree_outcome(
         return _clear_stale_ci_result(
             run, carried, _ClearNote("after clean-tree resolver pass", updated_head_sha, flake), outcome
         )
+    _take_back_handed_on_patch(run.context)
     record = _set_blocked_on(run.context, updated_head_sha, carried, _CLEAN_TREE_REASON)
     ids = ", ".join(record["finding_ids"])
     run.context.log(f"[Review Loop] Halting once on blocked_on ({ids}): {_CLEAN_TREE_REASON}.")
@@ -220,10 +208,6 @@ def resolve_carried_first(
     if outcome.error and not run.context.dry_run:
         outcome = _preserve_partial_resolver_edits(run.context, run.iteration, outcome)
     if outcome.error:
-        if "nothing to commit" not in outcome.error.lower():
-            run.context.log(
-                f"[Review Loop] Carried-finding resolver pass failed, no review iteration starts: {outcome.error}"
-            )
         return outcome, list(carried), ()
     decided = [d for d in outcome.dispositions if d.disposition in (_DECIDED if outcome.pushed else {REJECTED})]
     # why: the loop records an unpushed fix later, as it does for its own, so it does not block approval
@@ -319,12 +303,20 @@ def _run_pre_iteration_carried_pass(
     forget_awaiting_green_ci(run.context)
     outcome, remaining, pending = resolve_carried_first(carried, action_ids, run)
     if outcome.error is None:
+        if outcome.pushed:
+            _forget_handed_on_patch(run.context)
         return _finish_clean_carried_pass(run, outcome, remaining, pending, deps)
     if outcome.error and "nothing to commit" in outcome.error.lower():
         return _handle_clean_tree_outcome(carried, run, outcome, deps)
     if deps.record_rejected is not None:
         deps.record_rejected(run.iteration, outcome)
-    return _CarriedPrePassResult(outcome, remaining, (), run.target.head_sha, False, outcome.error, None)
+    advanced, error = run.advance_after_failure(outcome) if run.advance_after_failure else (None, outcome.error)
+    if advanced is not None:
+        result = _run_pre_iteration_carried_pass(carried, action_ids, replace(run, target=advanced), deps)
+        # why: the correction row moved the head, so the round starts on it even if the second pass pushed nothing.
+        return replace(result, head_changed=True)
+    run.context.log(f"[Review Loop] Carried-finding resolver pass failed, no review iteration starts: {error}")
+    return _CarriedPrePassResult(outcome, remaining, (), run.target.head_sha, False, error, None)
 
 
 def _clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) -> bool:

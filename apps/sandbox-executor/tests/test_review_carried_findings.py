@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 from sandbox_executor.flow import (
     carried_blocker,
     deserialize_carried,
+    in_flight,
     load_checkpoint,
     local_tests_ci_status,
     merge_findings,
@@ -16,6 +18,7 @@ from sandbox_executor.flow import (
     serialize_open,
     undisposed,
 )
+from sandbox_executor.flow.in_flight import InFlightFlow
 from sandbox_executor.flow.review.carried_findings import (
     CarriedPass,
     _CarriedPrePassDeps,
@@ -24,6 +27,7 @@ from sandbox_executor.flow.review.carried_findings import (
 from sandbox_executor.flow.review.loop import _run_engine_review_loop
 from sandbox_executor.flow.review.resolver import DispositionRecorder, ResolverOutcome
 from sandbox_executor.ledger import read_merged_rows
+from sandbox_executor.out_of_touch_set_evidence import CONTRADICTING_TEST_REASON
 from sandbox_executor.review_ensemble import (
     ConsensusVerdict,
     ParsedTrailer,
@@ -36,7 +40,19 @@ from sandbox_executor.review_ensemble import (
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
 
-from tests.review_loop_stubs import _CallSpy
+from tests.flow.helpers import _git
+from tests.flow.review.test_contradicting_test_widening import (
+    CONTRADICTING,
+    CONTRADICTING_REPAIRED,
+    LEAVES_THE_TEST,
+    REPAIRS_THE_TEST,
+    REVIEWED,
+    _branch_worktree,
+    _merge_main_with_contradicting_test,
+    _run_loop,
+)
+from tests.review_flow_repo import plan_rows_on_origin
+from tests.review_loop_stubs import EXEC_TARGET, _CallSpy
 from tests.test_review_dispatch import _host_loop_patches, _make_context
 
 NIT_A = FindingRow("R1-F1", "nit", "flow/calibrate_rerun.py", 40, (1,), "approval_pr_number runs outside try", "Move.")
@@ -219,7 +235,7 @@ def test_a_carried_finding_left_open_on_an_unchanged_head_halts_as_no_convergenc
 
     assert res["no_convergence"] is True
     assert log.count("ensemble") == 3
-    assert ctx.carried_review_findings == []
+    assert [f["id"] for f in ctx.carried_review_findings] == ["R1-F1"]
     rows = {r["review_finding_ids"][0]: r for r in _res_rows(tmp_path) if r["review_disposition"]}
     assert (rows["R1-F1"]["review_disposition"], rows["R1-F1"]["rejection_reason"]) == ("rejected", "no-convergence")
     assert rows["R1-F2"]["rejection_reason"] == "inaccurate"
@@ -262,7 +278,7 @@ def test_resume_with_an_unpushed_applied_fix_records_it_and_blocks_approval(
     assert res["no_convergence"] is True
     rows = {r["review_finding_ids"][0]: r.get("rejection_reason") for r in _res_rows(tmp_path)}
     assert rows == {"R1-F1": "no-convergence", "R1-F2": "inaccurate"}
-    assert ctx.carried_review_findings == []
+    assert [f["id"] for f in ctx.carried_review_findings] == ["R1-F1"]
 
 
 def test_a_failed_carried_pass_records_its_rejected_attempt(
@@ -414,3 +430,77 @@ def test_pre_pass_does_not_auto_clear_on_non_green_ci_or_mixed_findings(
     assert calls == [1]
     assert [row.id for row in pre.carried_rows] == [row.id for row in carried]
     assert pre.resolver_error is None
+
+
+CARRIED = tuple(
+    FindingRow(f"R1-F{number}", "important", path, 1, (1,), f"the handler in {path} is wrong", "Correct it.")
+    for number, path in enumerate(REVIEWED, 1)
+)
+
+
+@pytest.fixture
+def work(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    worktree = _branch_worktree(tmp_path, tmp_path_factory, monkeypatch)
+    _merge_main_with_contradicting_test(worktree)
+    return worktree
+
+
+def test_a_carried_pass_adds_the_contradicting_test_and_the_review_starts_on_the_repaired_head(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+):
+    res, ctx, resolver = _run_loop(work, monkeypatch, [LEAVES_THE_TEST, REPAIRS_THE_TEST], carried=CARRIED)
+
+    assert resolver.touch_sets() == [REVIEWED, [*REVIEWED, CONTRADICTING]]
+    assert CONTRADICTING_TEST_REASON in plan_rows_on_origin(work)[-1]["scope_widening"][0]["reason"]
+    assert res["resolver_error"] is None and res["open_findings"] == []
+    assert sum("Starting review iteration" in line for line in ctx.logs) == 1
+    assert not any("no review iteration starts" in line for line in ctx.logs)
+    assert _git(work, "show", f"refs/remotes/origin/{EXEC_TARGET}:{CONTRADICTING}") == CONTRADICTING_REPAIRED.strip()
+    assert "Saved fix of the stopped resolver" in resolver.prompts[1][0]
+    assert "saved_resolver_fix" not in ctx.review_state
+    remote_head = _git(work, "rev-parse", f"refs/remotes/origin/{EXEC_TARGET}")
+    assert res["consensus"]["gates"]["diff"]["reviewed_head"] == remote_head
+
+
+def test_a_carried_pass_halts_naming_the_held_test_and_its_holder(work: Path, monkeypatch: pytest.MonkeyPatch):
+    holder = InFlightFlow("pull request #7 (branch other)", "other", changed_files=(CONTRADICTING,), number=7)
+    monkeypatch.setattr(in_flight, "discover_in_flight_flows", lambda *_args, **_options: [holder])
+
+    res, ctx, resolver = _run_loop(work, monkeypatch, [LEAVES_THE_TEST], carried=CARRIED)
+
+    halted = [line for line in ctx.logs if "no review iteration starts" in line]
+    assert len(halted) == 1 and len(resolver.payloads) == len(plan_rows_on_origin(work)) == 1
+    for text in (halted[0], res["resolver_error"]):
+        assert CONTRADICTING in text and f"it is held by {holder.label}" in text
+    assert sum("Starting review iteration" in line for line in ctx.logs) == 0
+    assert Path(ctx.review_state["saved_resolver_fix"]).is_file()
+
+
+@pytest.mark.parametrize("second_error", [None, "tests failed again"])
+def test_a_failed_carried_pass_runs_again_only_on_an_advanced_head(second_error: str | None, tmp_path: Path):
+    heads: list[str] = []
+
+    def run_resolver(target: ReviewTarget, *_args: object, **_kwargs: object) -> ResolverOutcome:
+        heads.append(target.head_sha)
+        return ResolverOutcome(error="tests failed" if len(heads) == 1 else second_error)
+
+    run = _carried_pass(tmp_path, run_resolver)
+    advanced = replace(run.target, head_sha="b" * 40)
+    answers = iter([(advanced, ""), (None, "the test is held; tests failed again")])
+    run = replace(run, advance_after_failure=lambda _outcome: next(answers))
+
+    result = _run_pre_iteration_carried_pass([NIT_A], {}, run, _CarriedPrePassDeps())
+
+    assert heads == ["a" * 40, "b" * 40]
+    assert (result.head_sha, result.head_changed) == ("b" * 40, True)
+    assert result.resolver_error == (second_error and "the test is held; tests failed again")
+
+
+def test_a_failed_carried_pass_without_a_callback_halts_as_before(tmp_path: Path):
+    run = _carried_pass(tmp_path, lambda *_args, **_kwargs: ResolverOutcome(error="tests failed"))
+
+    result = _run_pre_iteration_carried_pass([NIT_A], {}, run, _CarriedPrePassDeps())
+
+    assert (result.resolver_error, result.head_sha, result.head_changed) == ("tests failed", "a" * 40, False)
+    assert result.carried_rows == [NIT_A]
+    assert any("no review iteration starts: tests failed" in line for line in run.context.logs)

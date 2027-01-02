@@ -30,6 +30,7 @@ class CiWaitPolicy:
     queued_allowance_seconds: float = 0.0
     on_transition: Callable[[list[dict[str, Any]]], None] | None = None
     event_waiter: Callable[[float], bool] | None = None
+    stop_when: Callable[[], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -182,7 +183,7 @@ def wait_for_pending_ci(
     start = policy.clock()
     deadline = start + max(0.0, policy.budget_seconds)
     interval = _initial_poll_interval(policy)
-    exhausted = False
+    exhausted = stopped = False
     finished: list[dict[str, Any]] = []
     queued_credit = 0.0
     tracking = ci_status.get("pending", 0) > 0
@@ -199,6 +200,9 @@ def wait_for_pending_ci(
         waited_step = _wait_for_next_probe(policy, interval, remaining)
         queued_credit = _credit_queued(queued_credit, waited_step, ci_status, policy.queued_allowance_seconds)
         interval = min(interval * 2, policy.ceiling)
+        if policy.stop_when is not None and policy.stop_when():
+            stopped = True
+            break
         previous, ci_status = ci_status, probe()
         _log_transitions(context, previous, ci_status)
         transitions = _finished_checks(previous, ci_status)
@@ -206,7 +210,7 @@ def wait_for_pending_ci(
         _notify_transitions(policy.on_transition, transitions)
     waited = max(0.0, policy.clock() - start)
     result = CiWaitResult(exhausted, waited, policy.budget_seconds, tuple(pending_checks_by_name(ci_status)))
-    if tracking:
+    if tracking and not stopped:
         suffix = "" if exhausted else _slowest_suffix(finished, policy.check_timing)
         _log_queued_credit(context, queued_credit, policy)
         _log_summary(context, ci_status, result, suffix)

@@ -49,6 +49,7 @@ def test_the_empty_rows_give_empty_groups_and_zero_orchestrator_tokens() -> None
             "window_seconds": 0.0,
             "no_orchestrator_seconds": 0.0,
             "per_slot": {},
+            "unaccounted": [],
         },
     }
 
@@ -91,15 +92,16 @@ def test_groups_are_ordered_by_key() -> None:
     assert list(payload["per_card"].keys()) == ["card-a", "card-b", "card-x"]
 
 
-def test_clean_finish_rate_counts_only_ok_and_ready_exits() -> None:
+def test_clean_finish_rate_counts_only_ok_and_finished_exits() -> None:
     rows = [
         _row(exit_class="ok"),
         _row(stage="review", exit_class="ready"),
         _row(stage="recut", exit_class="halted"),
+        _row(stage="review", exit_class="awaiting_independent_check"),
     ]
     totals = summarise(rows)["per_slot"]["slot-1"]
     assert isinstance(totals, dict)
-    assert totals["clean_finish_rate"] == round(2 / 3, 4)
+    assert totals["clean_finish_rate"] == round(3 / 4, 4)
 
 
 def test_review_iterations_count_rows_whose_stage_is_review() -> None:

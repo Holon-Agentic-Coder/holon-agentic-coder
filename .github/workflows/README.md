@@ -24,14 +24,19 @@ This directory contains the CI/CD workflows for the `holon-agentic-coder` projec
 - `test-unit.yml`: Runs on pushes to `main` and on pull requests into any base branch across both `ubuntu-latest` and
   `macos-latest`. It executes unit tests
   (`uv run pytest -m "not integration_test and not stress" --junitxml=unit-report.xml`) using cached `uv` dependencies.
-  The ubuntu leg runs the whole suite in one job; the macOS leg runs as two parallel shards, each running the test files
-  that `scripts/unit_test_shard.py` assigns to it by a stable sha256 hash of the file path, so every file runs exactly
-  once. On pull requests and pushes to `main` the macOS shards skip their expensive steps and run in full in the merge
-  queue, on the daily schedule and on a manual run; see "macOS Relevance Gate" below. The `macOS gate` job decides both
-  shards on `ubuntu-latest`; see "The macOS gate job" below.
+  On ubuntu the suite is split over three parallel `unit-shard` jobs, and the required check `unit (ubuntu-latest)` is
+  the roll-up job behind them; see "Ubuntu Shards" below. The macOS leg runs as two parallel shards, each running the
+  test files that `scripts/unit_test_shard.py` assigns to it by a stable sha256 hash of the file path, so every file
+  runs exactly once. On pull requests and pushes to `main` the macOS shards skip their expensive steps and run in full
+  in the merge queue, on the daily schedule and on a manual run; see "macOS Relevance Gate" below. The `macOS gate` job
+  decides both shards on `ubuntu-latest`; see "The macOS gate job" below.
 - `test-stress.yml`: Runs on pushes to `main` and on pull requests into any base branch on `ubuntu-latest`. It runs the
-  stress suite (`uv run pytest -m stress`) -- the workspace-survival test and the hermetic canary guard, both of which
-  re-run the unit suite in a child process -- measuring the execution time explicitly in its own workflow.
+  two stress tests, which re-run the unit suite in a child process, and measures their execution time in its own
+  workflow:
+  - Three parallel `Workspace survival shard` jobs run the workspace-survival test, each on its part of the unit suite.
+    Every shard makes all survival checks and runs all negative controls. The required check
+    `Workspace survival (ubuntu-latest)` is the roll-up job behind them; see "Ubuntu Shards" below.
+  - `Hermetic canary guard` runs the complete unit suite against the canary workspace in one job, without shards.
 - `test-integration.yml`: Runs on pushes to `main` and on pull requests into any base branch on `ubuntu-latest`. It
   builds all sandbox Docker images via `./apps/sandbox-executor/build_all_images.sh --output-log` and executes
   integration tests that require Docker services. For why containerized tests run exclusively on Linux, see
@@ -66,13 +71,64 @@ intent branch is checked once, by its pull request, and a push to `main` once, b
 pull request still compares against the `main` baselines. `apps/sandbox-executor/tests/test_workflow_triggers.py` fails
 if a base-branch filter returns to any `pull_request` trigger or if `push` widens beyond `main`.
 
-Every job of every workflow except `test-ledger-invariants.yml` ends with the CI timing regression gate described below.
-The six pull-request workflows also trigger on the `labeled` and `unlabeled` activity types, so every label event starts
-them. The bookkeeping-only push gate described below then decides what the jobs do: adding or removing a label that a
-workflow reads (the override label `timing-regression-accepted`, `module-budget-change` or `ci-macos`) runs every job in
-full, and any other label skips the expensive steps when the same job already passed on the same commit. All six grant
-their job `actions: read`: the timing gate reads the baseline artefacts with it, and the bookkeeping gate reads the
-earlier runs and their jobs.
+Every job ends with the CI timing regression gate described below, except the macOS gate jobs, the roll-up jobs and the
+jobs of `main-capacity-rerun.yml`, `test-commit-trailers.yml`, `test-ledger-invariants.yml`,
+`test-no-harness-references.yml` and `test-self-doc-behavior.yml`. The six pull-request workflows also trigger on the
+`labeled` and `unlabeled` activity types, so every label event starts them. The bookkeeping-only push gate described
+below then decides what the jobs do: adding or removing a label that a workflow reads (the override label
+`timing-regression-accepted`, `module-budget-change` or `ci-macos`) runs every job in full, and any other label skips
+the expensive steps when the same job already passed on the same commit. All six grant their job `actions: read`: the
+timing gate reads the baseline artefacts with it, and the bookkeeping gate reads the earlier runs and their jobs.
+
+## Ubuntu Shards
+
+The ubuntu unit suite (`test-unit.yml`) and the workspace-survival suite (`test-stress.yml`) each run in three parallel
+jobs with `fail-fast: false`. `UBUNTU_SHARDS` in `scripts/ci_timing_shards.py` is the one place for the count: the
+roll-up reads it, and the tests fail when a number in a workflow differs from it.
+
+| suite              | shard jobs                                               | required roll-up check               |
+| ------------------ | -------------------------------------------------------- | ------------------------------------ |
+| unit               | `unit-shard (ubuntu-latest, shard N of 3)`               | `unit (ubuntu-latest)`               |
+| workspace survival | `Workspace survival shard (ubuntu-latest, shard N of 3)` | `Workspace survival (ubuntu-latest)` |
+
+### How the files are split
+
+Every shard collects the whole unit selection and gives the output to `scripts/unit_test_shard.py` with
+`--timings scripts/unit_test_timings.json`. The script takes the files from the slowest to the fastest and puts each one
+into the shard with the smallest total so far. A file without a recorded time goes to the shard that the sha256 hash of
+its path names, so a new test file always runs, exactly once, and moves no other file. The macOS shards pass no timings
+and are split by that hash alone.
+
+`scripts/unit_test_timings.json` holds the seconds per test file. Take the numbers only from recorded CI durations, that
+is from the `ci-timing-test-unit-unit-ubuntu-latest` record of a successful `main` run, never from a local run. The
+committed numbers date from before the split; since then the unit records of the three shards of one run take its place
+together. Old numbers cost only balance, never coverage.
+
+A unit shard runs its files directly. A survival shard runs the workspace-survival test, which clones the repository
+into a simulated executor workspace and runs the files of the shard from inside it, plus every negative control. The
+step "Assert the stress suite really ran" fails when the survival test or one of the controls is missing, skipped or
+failed.
+
+### The roll-up
+
+Each shard uploads a summary (`unit-shard-summary-N` or `survival-shard-summary-N`, kept for 1 day) with its file list,
+the number of collected tests and the number of tests that ran. The roll-up job runs under `always()`, because GitHub
+counts a skipped required check as passed. It passes only when the result of the whole matrix is `success` and
+`scripts/ci_shard_rollup.py` finds one valid summary per shard, with no file in two shards, no empty file list, no
+collection error, no failed test, and as many tests run as were collected. It also passes when the bookkeeping gate
+skipped every shard. A failed, cancelled, timed-out or skipped shard fails the roll-up.
+
+- "Re-run failed jobs" is right when one shard failed: the new summary of that shard replaces the old one.
+- "Re-run all jobs" is needed when the roll-up reports `Mixed skipped and executed shards`: some shards were skipped by
+  the bookkeeping gate and others ran. A second attempt always runs every shard in full.
+
+A roll-up job asks no bookkeeping gate, has no `Full run completed` step and has no timing gate. The flow counts a red
+shard and its red roll-up as one failing check, so one cause is handed over once.
+
+The timing gates are in the shard jobs, one each. For the automatic timing rerun of Stage 5 (see `docs/git_flow.md`), a
+red roll-up counts as a timing-gate failure only when every shard of its matrix is reported, and each shard ended
+successfully or failed only in its timing gate. A shard that is missing, still running, cancelled or failed in any other
+step means no rerun.
 
 ## Bookkeeping-Only Push Gate
 
@@ -144,17 +200,21 @@ Otherwise it says "skip" (`main-push-tested-tree`) only when all of the followin
   ancestor). The detail of the decision line says which of the two it was. While that job is still queued or in
   progress, the gate polls it every 30 s for up to 900 s (the head job's own runtime) and decides on its settled result;
   the detail then names the seconds waited. A missing head run never waits. The bound applies to each decision: the
-  macOS gate job decides its two shards in sequence, so together they can wait up to 1800 s.
+  macOS gate job of `test-unit.yml` makes three decisions in sequence, one for the ubuntu shards and one for each macOS
+  shard, so together they can wait up to 2700 s. The ubuntu unit shards start only after the whole gate job.
+- For an ubuntu shard this evidence is the whole matrix of the head's run: all three shards are real successes and their
+  roll-up job is green, or all three were skipped and the next rule decides. A missing or red shard, a mixed matrix or a
+  red roll-up runs the shard in full.
 - When that step was skipped and the head commit is a merge commit, the walk through the skipped runs on the head branch
   reaches a real success, and every path changed between that commit and the head is bookkeeping. A merge-push skip
   (`merge-push-clean-main-merge`) is never enough: it proves both parents, but no job ran the merged tree.
 
 Every missing piece of evidence runs the full job under a rule of its own, and every API error or unexpected answer is
 `api-error`, so the job runs in full. A re-run of a main push always runs in full. Reading the pull requests of a commit
-needs `pull-requests: read`, which both jobs hold beside `contents: read` and `actions: read`; no job holds a write
-permission. Both workflows also run once a day on a `schedule` trigger: the gate never skips a scheduled run
-(`event-not-pull-request`), so `main` is tested in full at least once a day whatever the pushes decided. A push to
-`main` in any other workflow keeps `event-not-pull-request` and runs in full.
+needs `pull-requests: read`, which every job that asks the gate in these two workflows holds beside `contents: read` and
+`actions: read`; no job holds a write permission. Both workflows also run once a day on a `schedule` trigger: the gate
+never skips a scheduled run (`event-not-pull-request`), so `main` is tested in full at least once a day whatever the
+pushes decided. A push to `main` in any other workflow keeps `event-not-pull-request` and runs in full.
 
 These rules belong to `scripts/ci_main_push_gate.py` (`main-push-superseded` to `scripts/ci_main_push_superseded.py`):
 
@@ -248,9 +308,16 @@ every leg runs in full. Its `runs-on` sends a macOS leg to `ubuntu-latest` when 
 redirected leg therefore runs no test, never claims a full run, and still reports `success` under its usual required
 check name, such as `unit (macos-latest, shard 1 of 2)`; the chain counts it as skipped by the gate, as before.
 
-The ubuntu legs, and the jobs of `test-integration.yml`, `test-stress.yml`, `test-hygiene.yml` and `docker-build.yml`,
-keep the in-job gate and need no gate job: they request no macOS runner. A job-level skip would also drop the matrix
-part of a required check name, and the hygiene job must still run Prettier and jq on a skipped push.
+The ubuntu unit shards share one answer of this job: the step `Bookkeeping gate (ubuntu shards)` asks once, the output
+`ubuntu-skip` carries the answer, and it needs real evidence of all three shards and of their roll-up. Three questions
+at different times could give three answers.
+
+The ubuntu leg of `make.yml`, and the jobs of `test-integration.yml`, `test-stress.yml`, `test-hygiene.yml` and
+`docker-build.yml`, keep the in-job gate and need no gate job: they request no macOS runner. Each
+`Workspace survival shard` therefore asks for itself, with the same rule about the evidence of all shards. In the rare
+case that one shard runs while another skips, the roll-up fails and asks for "Re-run all jobs". A job-level skip would
+also drop the matrix part of a required check name, and the hygiene job must still run Prettier and jq on a skipped
+push.
 
 A macOS leg that GitHub reports as skipped at job level has no steps, so it cannot carry `Full run completed`.
 `scripts/ci_bookkeeping_gate_job.py` counts such a job as skipped by the gate only when the same run holds a successful
@@ -389,10 +456,10 @@ macOS legs to the merge queue: they run in full only in the merge queue (`merge_
 expensive steps on pull requests and pushes to `main`. The gate runs once for all macOS legs of a workflow, in the
 `macOS gate` job on `ubuntu-latest` (see "The macOS gate job" above), so the legs skip or run together. Each skipped leg
 still starts, on `ubuntu-latest`, keeps its check name and ends green, so the required status checks are satisfied. The
-ubuntu legs, the bookkeeping gate and the Workspace survival job are unchanged. The decision rules and log lines live in
-`scripts/macos_relevance_judgement.py`; the per-file rules used by the replay live in `scripts/macos_relevance_rules.py`
-(its content patterns in `scripts/macos_relevance_patterns.py`) and the git reads in `scripts/macos_relevance_git.py`.
-All of them use the standard library only and run on the runner's own `python3`.
+ubuntu legs, the bookkeeping gate and the Workspace survival jobs are unchanged. The decision rules and log lines live
+in `scripts/macos_relevance_judgement.py`; the per-file rules used by the replay live in
+`scripts/macos_relevance_rules.py` (its content patterns in `scripts/macos_relevance_patterns.py`) and the git reads in
+`scripts/macos_relevance_git.py`. All of them use the standard library only and run on the runner's own `python3`.
 
 ### When the legs run
 
@@ -623,6 +690,11 @@ standard library only and runs on the runner's own `python3`.
   `--job unit-shard-2`, so their records and baselines are kept per shard
   (`ci-timing-test-unit-unit-shard-1-macos-latest` and `ci-timing-test-unit-unit-shard-2-macos-latest`) and start cold
   for their first 5 `main` pushes. Records are never committed and are never a ledger.
+- Each ubuntu shard has a record and a baseline of its own too, for example
+  `ci-timing-test-unit-unit-ubuntu-shard-1-ubuntu-latest` and
+  `ci-timing-test-stress-workspace-survival-shard-1-ubuntu-latest`. The first runs find no baseline, say so and check
+  only the ceiling. The records of the time before the split (`ci-timing-test-unit-unit-ubuntu-latest` and
+  `ci-timing-test-stress-workspace-survival-ubuntu-latest`) are no longer compared with any job.
 - On a pull request the gate runs in `compare` mode: it reads the last 5 records for the same artefact name from
   successful `main` runs with the job's `GITHUB_TOKEN` (`actions: read`) and compares against their median.
 
@@ -630,14 +702,15 @@ standard library only and runs on the runner's own `python3`.
 
 The thresholds are flags spelt out in every workflow command, so changing one is a committed edit to the workflow file:
 `--runs 5 --tolerance 0.5 --min-delta 120 --ceiling 600`. The image build runs with `--ceiling 600`; the unit jobs and
-the Workspace survival job run with `--ceiling 900`.
+the Workspace survival shards run with `--ceiling 900`.
 
 - A job fails the relative check only when its duration exceeds the baseline median by more than 50 % AND by more than
   120 s, that is `duration > median * 1.5` and `duration - median > 120`.
 - Every job also fails above its absolute ceiling, whatever the baseline — with one exception: the unit macOS legs, the
-  Workspace survival job and the image build pass `--ceiling-advisory true`, so their ceiling breach prints the advisory
-  warning and exits 0 while the relative check still fails. The hard ceiling stays the gate's default for every other
-  caller, because the flag defaults to `false`.
+  Workspace survival shards and the image build pass `--ceiling-advisory true`, so their ceiling breach prints the
+  advisory warning and exits 0 while the relative check still fails. The ubuntu unit shards pass
+  `--ceiling-advisory false`. The hard ceiling stays the gate's default for every other caller, because the flag
+  defaults to `false`.
 - While fewer than 5 records exist (cold start, a new job, or records older than 30 days) the relative check is skipped
   and only the ceiling applies.
 
@@ -655,7 +728,7 @@ today's `main` (the largest of the last six runs of any job is 278 s) and would 
 - `Timing gate passed: ...`: the duration, the baseline median and the thresholds, all within limits.
 - `::error::Timing regression ...` or `::error::Job took ... above the 600 s ceiling`: the job failed the gate.
 - `::warning::Job took N s, above the N s ceiling. The ceiling is advisory for this job, so the gate does not fail.`:
-  the unit macOS legs, the Workspace survival job and the image build make their ceiling advisory, so a breach prints
+  the unit macOS legs, the Workspace survival shards and the image build make their ceiling advisory, so a breach prints
   this warning and exits 0; the relative check still fails those jobs. Every other caller keeps the hard ceiling.
 - `::warning::Timing regression accepted by the 'timing-regression-accepted' label ...`: a relative failure was
   overridden (see below).
@@ -677,7 +750,7 @@ the relative-check failure becomes a printed warning that names the label, so ev
 request. The label still only overrides the relative check. The ceiling cannot be overridden by label: it changes only
 through a committed edit to the `--ceiling` flag in the workflow file. That is also how to raise the ceiling for
 `build-images.yml` if its multi-architecture build ever exceeds 600 s. The ceiling flag itself is advisory for the unit
-macOS legs, the Workspace survival job and the image build through their committed `--ceiling-advisory true` edit;
+macOS legs, the Workspace survival shards and the image build through their committed `--ceiling-advisory true` edit;
 turning the advisory off is again a committed edit to the workflow file, never a label.
 
 ## CI Duration Report
@@ -811,6 +884,8 @@ Repository maintainers configuring branch protection rulesets on `main` should r
 The two macOS unit shards replaced the former `Test - Unit / unit (macos-latest)` check; maintainers must update the
 ruleset when the sharded workflow merges, or the old check stays "Expected" and blocks merges. The `macOS gate` jobs
 (`Test - Unit / macOS gate` and `Run Make / macOS gate`) need not be required: a failed gate job runs every leg in full.
+The ubuntu shard jobs (`unit-shard (...)` and `Workspace survival shard (...)`) need not be required either: the roll-up
+jobs carry the names of the checks and fail when a shard does.
 
 ## Composite Actions
 
@@ -828,10 +903,10 @@ ruleset when the sharded workflow merges, or the old check stays "Expected" and 
   prints a warning and the full job runs.
   - **Inputs:**
     - `job-name`: (required) The job's base name as the jobs API shows it, without the matrix part, for example `unit`
-      or `Workspace survival`.
+      or `Workspace survival shard`.
     - `os`: (optional, default: empty) The value that tells the matrix leg apart among the values of its job name: the
-      runner label, for example `ubuntu-latest`, or `shard N of M` for a unit shard. A `macOS gate` job passes the value
-      of the macOS leg it decides, such as `shard 1 of 2` or `macos-latest`.
+      runner label, for example `ubuntu-latest`, or `shard N of M` for a unit shard or a survival shard. A `macOS gate`
+      job passes the value of the macOS leg it decides, such as `shard 1 of 2` or `macos-latest`.
   - **Outputs:**
     - `skip`: `true` when the job may skip its expensive steps, `false` in every other case.
   - **Prerequisites & Requirements:**

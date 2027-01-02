@@ -1,8 +1,10 @@
 import os
 import shutil
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -15,6 +17,8 @@ from tests.hermetic_fixtures import (
     knowledge_index_snapshot,
 )
 from tests.stress_support import (
+    SURVIVAL_CHILD_JUNIT_VAR,
+    SURVIVAL_SHARD_FILES_VAR,
     ChildContext,
     ChildRun,
     canary_violations,
@@ -23,6 +27,7 @@ from tests.stress_support import (
     child_suite_command,
     run_child,
     seed_canary_workspace,
+    survival_suite_command,
     survival_violations,
 )
 
@@ -47,6 +52,14 @@ SURVIVAL_HAZARDS = {
     "head-moved": (
         f"subprocess.run(['git', 'commit', '-q', '--allow-empty', '-m', 'moved'], cwd={_WORKSPACE}, check=True)",
         "The workspace commit history changed",
+    ),
+    "canary-changed": (
+        f"({_WORKSPACE} / 'canary-executor-workspace.txt').write_text('overwritten')",
+        "A file inside the workspace changed",
+    ),
+    "canary-removed": (
+        f"({_WORKSPACE} / 'canary-executor-workspace.txt').unlink()",
+        "A file inside the workspace was deleted",
     ),
 }
 
@@ -137,6 +150,59 @@ def test_survival_check_is_clean_for_a_hermetic_child(tmp_path: Path) -> None:
     assert _survival_check(HERMETIC_BODY, tmp_path) == []
 
 
+def test_child_finds_stored_bytecode_and_writes_none_itself(tmp_path: Path) -> None:
+    prefix = tmp_path / "bytecode"
+    with child_context("canary") as context:
+        run_generated_child(context, HERMETIC_BODY, tmp_path, {"PYTHONPYCACHEPREFIX": str(prefix)})
+    stored = {path.relative_to(prefix).as_posix() for path in prefix.rglob("*.pyc")}
+    assert any("/hypothesis/core.cpython-" in path and "-pytest-" in path for path in stored), sorted(stored)
+    assert any("/sandbox_executor/cli/" in path for path in stored), sorted(stored)
+    assert not any("test_generated_child" in path for path in stored), sorted(stored)
+
+
+def test_child_still_runs_and_the_reason_is_printed_when_no_bytecode_can_be_stored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prefix = tmp_path / "bytecode"
+    prefix.write_text("a file where the bytecode directory belongs")
+    with child_context("canary") as context:
+        run_generated_child(context, HERMETIC_BODY, tmp_path, {"PYTHONPYCACHEPREFIX": str(prefix)})
+    assert "stress-child bytecode not stored, compileall exited 1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason"),
+    [
+        (subprocess.CompletedProcess([], 4, "", "unrecognized arguments: -n"), "exited 4: unrecognized arguments: -n"),
+        (subprocess.TimeoutExpired([], 300), "timed out after 300 seconds"),
+    ],
+    ids=["error-on-stderr", "timeout"],
+)
+def test_child_still_runs_when_storing_bytecode_fails(
+    outcome: subprocess.CompletedProcess | subprocess.TimeoutExpired,
+    reason: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    real_run = subprocess.run
+
+    def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        if cmd[1] != "-m":
+            return real_run(cmd, **kwargs)
+        if isinstance(outcome, subprocess.TimeoutExpired):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(subprocess, "run", run)
+    env = os.environ | {"PYTHONPYCACHEPREFIX": str(tmp_path / "bytecode")}
+    child = run_child([sys.executable, "-c", "print('ran')"], label="plain", cwd=str(tmp_path), env=env, timeout=60)
+    assert child.completed.stdout == "ran\n"
+    printed = capsys.readouterr().out
+    for module in ("compileall", "pytest"):
+        assert f"stress-child bytecode not stored, {module} {reason}" in printed
+
+
 def _paths(context: ChildContext) -> list[str]:
     return [context.root, context.home, context.workspace, context.tmpdir, context.basetemp]
 
@@ -205,3 +271,44 @@ def test_child_suite_command_targets_replace_the_suite_directory() -> None:
     assert TESTS_DIR not in narrowed
     assert {"a/test_x.py", "a/test_y.py"} <= set(narrowed)
     assert narrowed[narrowed.index("-m") + 1] == whole[whole.index("-m") + 1]
+
+
+def test_survival_command_without_shard_variables_runs_the_whole_suite() -> None:
+    with child_context("survival") as context:
+        assert survival_suite_command(context, {}) == child_suite_command(context)
+
+
+def test_survival_command_runs_exactly_the_listed_files_and_writes_the_report(tmp_path: Path) -> None:
+    listed = ["a/test_x.py", "a/test_y.py"]
+    shard_files = tmp_path / "shard-files.txt"
+    shard_files.write_text("a/test_x.py\n\n  a/test_y.py  \n", encoding="utf-8")
+    report = tmp_path / "child-report.xml"
+    with child_context("survival") as context:
+        whole = child_suite_command(context)
+        narrowed = survival_suite_command(context, {SURVIVAL_SHARD_FILES_VAR: str(shard_files)})
+        reported = survival_suite_command(context, {SURVIVAL_CHILD_JUNIT_VAR: str(report)})
+    at = whole.index(TESTS_DIR)
+    assert narrowed == [*whole[:at], *listed, *whole[at + 1 :]]
+    assert reported == [*whole, f"--junitxml={report}"]
+
+
+@pytest.mark.parametrize("content", [None, "", "\n  \n"], ids=["missing", "empty", "blank-lines"])
+def test_survival_command_refuses_a_shard_list_without_files(content: str | None, tmp_path: Path) -> None:
+    shard_files = tmp_path / "shard-files.txt"
+    if content is not None:
+        shard_files.write_text(content, encoding="utf-8")
+    with child_context("survival") as context, pytest.raises(ValueError, match=SURVIVAL_SHARD_FILES_VAR):
+        survival_suite_command(context, {SURVIVAL_SHARD_FILES_VAR: str(shard_files)})
+
+
+def test_survival_command_refuses_an_empty_shard_list_variable() -> None:
+    with child_context("survival") as context, pytest.raises(ValueError, match=SURVIVAL_SHARD_FILES_VAR):
+        survival_suite_command(context, {SURVIVAL_SHARD_FILES_VAR: ""})
+
+
+def test_generated_child_sees_no_survival_shard_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    names = [SURVIVAL_SHARD_FILES_VAR, SURVIVAL_CHILD_JUNIT_VAR]
+    for name in names:
+        monkeypatch.setenv(name, str(tmp_path / name))
+    with child_context("survival") as context:
+        run_generated_child(context, f"assert not set({names!r}) & set(os.environ)", tmp_path)

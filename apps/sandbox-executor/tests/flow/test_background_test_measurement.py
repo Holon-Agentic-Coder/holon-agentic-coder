@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 from sandbox_executor.calibration_outcome import latest_summary_row
 from sandbox_executor.calibration_rows import is_execution_row
+from sandbox_executor.entrypoint.base_snapshot import RerunResult
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs
 from sandbox_executor.entrypoint.executor import seams as executor_seams
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
@@ -20,8 +22,10 @@ from sandbox_executor.entrypoint.test_failure_record import recorded_failures
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_in_process_group
 from sandbox_executor.flow import dispatch as flow_dispatch
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.pipeline_failed_tests import _attach_failed_tests
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.background_code_state import same_code_state
+from sandbox_executor.flow.review.background_flaky_rerun import _CleanCheckoutReruns, judged_flaky_pass
 from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, record_background_result
 from sandbox_executor.flow.review.background_stage_lifetime import (
     STAGE_MEASUREMENT_ATTR,
@@ -35,10 +39,12 @@ from sandbox_executor.flow.review.background_suite_process import (
     stop_left_behind,
     suite_record_path,
 )
+from sandbox_executor.flow.review.background_suite_run import _measure_background_suite, _SuiteRunHooks
 from sandbox_executor.flow.review.background_test_measurement import BackgroundSuite, BackgroundTestMeasurement
 from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
 from sandbox_executor.flow.test_evidence import _effective_exit_code
 from sandbox_executor.git import run_git
+from sandbox_executor.last_test_run import KIND_TRIAL, declared_suite_run_kind, forget_test_runs
 from sandbox_executor.ledger.merged import read_merged_rows
 
 from scripts.check_stage3_unmeasured_streak import trailing_unmeasured_streak
@@ -55,6 +61,10 @@ SUITE = functools.partial(
     session=run_in_process_group,
     recorded_failures=recorded_failures,
 )
+FAILED = local_tests._MeasurementWithOutput(
+    **vars(TestMeasurement(0.9, 9, 1, 0, 1, None, "", seconds=5.0)), full_output=f"FAILED {FAILING_ID}"
+)
+UNNAMED = {"names": [], "omitted": 0, "no_test_name_found": True}
 GREEN_CI = {"source": "github_cli", "total": 1, "passed": 1, "failed": 0, "pending": 0, "all_passed": True}
 
 
@@ -119,6 +129,13 @@ def _started(context: FlowContext, suite: BackgroundSuite) -> BackgroundTestMeas
     return measurement
 
 
+# why: a result read while the thread still runs is missing, and a busy host can start that thread late.
+def _wait_for_the_end(measurement: BackgroundTestMeasurement) -> None:
+    assert measurement._thread is not None
+    measurement._thread.join(30)
+    assert not measurement._thread.is_alive()
+
+
 def _in_stage(context: FlowContext, review: Any, suite: Any) -> Any:
     try:
         ensure_stage_measurement(context, context.target_worktree, suite)
@@ -143,6 +160,7 @@ class _HangingProcess:
     pid = 4242
 
     def __init__(self) -> None:
+        self.spawned = threading.Event()
         self.killed = threading.Event()
         self.returncode: int | None = None
 
@@ -162,6 +180,7 @@ def _hanging_suite(process: _HangingProcess, kills: list[tuple[int, int]], wait_
 
     def session(argv: list[str], *_args: Any, on_spawn: Any) -> subprocess.CompletedProcess[str]:
         on_spawn(process)
+        process.spawned.set()
         process.communicate()
         return subprocess.CompletedProcess(argv, process.returncode or 0, "", "")
 
@@ -274,7 +293,7 @@ def test_background_suite_runs_child_in_temporary_checkout(repo):
 def test_a_passing_run_approves_over_green_ci_and_records_a_later_summary_row(repo):
     context = _context(repo)
     clock = iter([0.0, 100.0, 130.0]).__next__
-    _started(context, SUITE(_measured(PASSED), clock=clock))
+    _wait_for_the_end(_started(context, SUITE(_measured(PASSED), clock=clock)))
 
     rate, failed = _gate_evidence(context, dict(GREEN_CI))
 
@@ -319,6 +338,7 @@ def test_a_timed_out_run_withholds_approval_over_green_ci_and_leaves_nothing_beh
     context = _context(repo)
     process, kills = _HangingProcess(), []
     _started(context, _hanging_suite(process, kills, wait_seconds=0.0))
+    assert process.spawned.wait(30)
     probe = dict(GREEN_CI)
 
     rate, failed = _gate_evidence(context, probe)
@@ -419,6 +439,7 @@ def test_stage_4_leaves_no_suite_process_and_no_checkout_on_any_path(repo, endin
 
     def review() -> str:
         assert stage_measurement(context) is not None
+        assert process.spawned.wait(30)
         if ending == "error":
             raise RuntimeError("review crashed")
         return ending
@@ -597,3 +618,130 @@ def test_a_closed_suite_process_refuses_to_spawn_and_cancels_a_slot_wait():
     assert process.cancelled.is_set()
     with pytest.raises(OSError, match="closed before the suite started"):
         process(["pytest"], "/w", 1.0)
+
+
+@pytest.fixture
+def no_earlier_runs() -> Iterator[None]:
+    forget_test_runs()
+    yield
+    forget_test_runs()
+
+
+def _names_of_a_halt(context: FlowContext) -> dict[str, Any] | None:
+    halted = StageResult(FlowStage.REVIEW, StageStatus.HALTED_FOR_HUMAN, payload={})
+    _attach_failed_tests(context, FlowStage.REVIEW, halted)
+    return halted.payload.get("failed_tests")
+
+
+@pytest.mark.usefixtures("no_earlier_runs")
+@pytest.mark.parametrize("reruns_pass", [True, False])
+def test_a_failing_background_run_names_its_tests_at_the_halt_unless_the_reruns_pass(repo, reruns_pass):
+    context = _context(repo)
+    measurement = _started(context, SUITE(_measured(FAILED)))
+    named = {"names": [FAILING_ID], "omitted": 0}
+
+    result = measurement.result_for(measurement.commit)
+    after_the_run = _names_of_a_halt(context)
+    if reruns_pass:
+        measurement.judged_flaky(judged_flaky_pass(result.measurement))
+    else:
+        measurement.rerun_failed((FAILING_ID,))
+    after_the_reruns = _names_of_a_halt(context)
+    close_stage_measurement(context)
+
+    assert (after_the_run, after_the_reruns) == (named, None if reruns_pass else named)
+    assert any(line.endswith(f"halted: failed tests: {FAILING_ID}") for line in context.logs)
+
+
+@pytest.mark.usefixtures("no_earlier_runs")
+def test_a_background_run_that_did_not_finish_names_no_test_at_the_halt(repo):
+    context = _context(repo)
+    process = _HangingProcess()
+    measurement = _started(context, _hanging_suite(process, [], wait_seconds=0.0))
+    assert process.spawned.wait(30)
+
+    measurement.result_for(measurement.commit)
+    close_stage_measurement(context)
+
+    assert _names_of_a_halt(context) == UNNAMED
+
+
+@pytest.mark.usefixtures("no_earlier_runs")
+def test_a_background_run_the_review_never_consulted_names_nothing_at_the_halt(repo):
+    context = _context(repo)
+    measurement = _started(context, SUITE(_measured(FAILED)))
+    _wait_for_the_end(measurement)
+
+    finished = measurement.finished_result()
+    close_stage_measurement(context)
+
+    assert finished is not None and finished.failing_ids == (FAILING_ID,)
+    assert _names_of_a_halt(context) is None
+
+
+@pytest.mark.usefixtures("no_earlier_runs")
+def test_a_resume_that_takes_over_a_stored_failing_result_names_its_tests_at_the_halt(repo):
+    context = _context(repo)
+    head = _git(repo, "rev-parse", "HEAD")
+    record_background_result(context, BackgroundResult(head, FAILED, 5.0, 0.0, True, (FAILING_ID,)))
+
+    _in_stage(
+        context,
+        lambda: stage_measurement(context).result_for(head),
+        lambda: SUITE(lambda *_a, **_k: pytest.fail("spawned")),
+    )
+
+    assert _names_of_a_halt(context) == {"names": [FAILING_ID], "omitted": 0}
+
+
+@pytest.mark.usefixtures("no_earlier_runs")
+@pytest.mark.parametrize(("failed", "errored", "omitted"), [(120, 0, 110), (100, 20, 110), (12, 3, 2)])
+def test_a_stored_failing_result_counts_the_tests_that_its_row_left_out(repo, failed, errored, omitted):
+    context = _context(repo)
+    head = _git(repo, "rev-parse", "HEAD")
+    # why: in the last case three tests fail and then error in their teardown, so the counts exceed the tests.
+    ids = [f"tests/test_a.py::test_{number:03}" for number in range(12 if failed == 12 else failed + errored)]
+    output = "\n".join(f"FAILED {test_id}" for test_id in ids)
+    counts = TestMeasurement(0.5, failed + errored, failed, errored, 1, None, "", seconds=5.0)
+    measured = local_tests._MeasurementWithOutput(**vars(counts), full_output=output)
+    record_background_result(context, BackgroundResult(head, measured, 5.0, 0.0, True, recorded_failures(output)[0]))
+
+    _in_stage(
+        context,
+        lambda: stage_measurement(context).result_for(head),
+        lambda: SUITE(lambda *_a, **_k: pytest.fail("spawned")),
+    )
+
+    assert _names_of_a_halt(context) == {"names": ids[:10], "omitted": omitted}
+
+
+@pytest.mark.usefixtures("no_earlier_runs")
+def test_a_stored_failing_result_without_names_says_that_no_test_name_was_found(repo):
+    context = _context(repo)
+    suite = SUITE(lambda *_a, **_k: pytest.fail("spawned"))
+    measurement = BackgroundTestMeasurement(_git(repo, "rev-parse", "HEAD"), suite, str(repo))
+
+    measurement.adopt(suite.recorded({"test_pass_rate": 0.9, "tests_failed": 1, "test_exit_code": 1}))
+    measurement.result_for(measurement.commit)
+
+    assert _names_of_a_halt(context) == UNNAMED
+
+
+def test_the_suite_and_the_reruns_of_a_background_run_are_trials_until_the_gate_takes_the_result(repo):
+    kinds: list[str | None] = []
+
+    def run_task(_checkout: str, **_kwargs: Any) -> TestMeasurement:
+        kinds.append(declared_suite_run_kind())
+        return PASSED
+
+    def rerun_ids(failing_ids: tuple[str, ...], _env: Any, *, cwd: str) -> RerunResult:
+        kinds.append(declared_suite_run_kind())
+        return RerunResult(passed=bool(failing_ids))
+
+    hooks = _SuiteRunHooks(run_task, recorded_failures, TestMeasurement)
+    _measure_background_suite(str(repo), runner=SimpleNamespace(), cancelled=threading.Event(), hooks=hooks)
+    background = SimpleNamespace(repo_dir=str(repo), commit=_git(repo, "rev-parse", "HEAD"))
+    _CleanCheckoutReruns(rerun_ids, background, [])((FAILING_ID,), {})
+
+    assert kinds == [KIND_TRIAL, KIND_TRIAL]
+    assert declared_suite_run_kind() is None

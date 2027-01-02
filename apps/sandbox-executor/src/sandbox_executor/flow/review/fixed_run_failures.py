@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, gh_detail_lookup, parse_run_id
 from sandbox_executor.flow.github.ci_head_checks import _run_gh
+from sandbox_executor.flow.github.ci_shard_fold import _RED_SHARD_LINKS
 from sandbox_executor.flow.github.ci_wait import pending_checks_by_name, wait_for_pending_ci
 from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
 from sandbox_executor.flow.review.carried_findings import deserialize_carried
@@ -17,6 +18,7 @@ from sandbox_executor.flow.review.ci_failure_routing import (
     _failed_runs_from_status,
     classify_ci_failure,
 )
+from sandbox_executor.github_token import GH_ERRORS
 from sandbox_executor.redaction import redact_agent_secrets
 
 if TYPE_CHECKING:
@@ -42,19 +44,29 @@ LogLookup = Callable[[dict[str, Any]], "str | None"]
 
 
 def _failed_log(argv: list[str], repo_dir: str, proxy_env: Mapping[str, str]) -> str | None:
-    proc = _run_gh(argv, repo_dir, proxy_env)
+    try:
+        proc = _run_gh(argv, repo_dir, proxy_env)
+    # why: a job log that cannot be read must not lose the logs of the other red shards
+    except GH_ERRORS:
+        return None
     return proc.stdout if proc.returncode == 0 and proc.stdout.strip() else None
 
 
 def gh_failed_log_lookup(repo_dir: str, proxy_env: Mapping[str, str]) -> LogLookup:
+    def job_log(link: str) -> str | None:
+        run_id, job = parse_run_id(link), _JOB_ID_PATTERN.search(link)
+        if run_id is None or job is None:
+            return None
+        return _failed_log(["gh", "run", "view", run_id, "--job", job.group(1), "--log-failed"], repo_dir, proxy_env)
+
     def lookup(check: dict[str, Any]) -> str | None:
         run_id = parse_run_id(check.get("link"))
         if run_id is None:
             return None
-        job = _JOB_ID_PATTERN.search(str(check.get("link") or ""))
-        job_argv = ["gh", "run", "view", run_id, "--job", job.group(1), "--log-failed"] if job else None
-        if job_argv and (job_log := _failed_log(job_argv, repo_dir, proxy_env)):
-            return job_log
+        links = check.get(_RED_SHARD_LINKS) or [check.get("link")]
+        if logs := [log for link in links if (log := job_log(str(link)))]:
+            # why: only the end of the text is kept as the log tail, so a log that names a failing test goes last
+            return "\n".join(sorted(logs, key=lambda log: bool(check_log_failures(log)[0])))
         return _failed_log(["gh", "run", "view", run_id, "--log-failed"], repo_dir, proxy_env)
 
     return lookup

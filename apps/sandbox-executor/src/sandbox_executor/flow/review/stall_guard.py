@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+from collections.abc import Mapping
 from typing import Any
 
 from sandbox_executor.budgets import load_budgets
@@ -8,8 +10,10 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.approval_revision import _approval_counts
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.git_ref_helpers import _resolve_branch_ref
 from sandbox_executor.launcher.role_model_env import env_with_role_model
 from sandbox_executor.review_isolation_failure import CONCURRENT_ISOLATION_PREFIX, is_isolation_failure_reason
+from sandbox_executor.review_request import build_scoped_diff, count_diff_paths
 
 _STALL_STOP_KEY = "review_stall_stop"
 _STALL_REASON_MARKERS = ("stall budget of", "exceeded")
@@ -41,8 +45,22 @@ def _recorded_stall_stop(context: FlowContext) -> dict[str, Any]:
     return stop if isinstance(stop, dict) else {}
 
 
-def _flow_model_stall_seconds(context: FlowContext) -> float:
-    turn_budgets = load_budgets(env_with_role_model(os.environ, context.model)).turn
+def _valid_diff_paths(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _reviewers_diff_paths(reviewers: list[Any]) -> int | None:
+    for reviewer in reviewers:
+        count = _valid_diff_paths(getattr(reviewer, "diff_paths", None))
+        if count is not None:
+            return count
+    return None
+
+
+def _flow_model_stall_seconds(context: FlowContext, diff_paths: int = 0) -> float:
+    turn_budgets = load_budgets(env_with_role_model(os.environ, context.model), diff_paths=diff_paths).turn
     return turn_budgets.stall_seconds
 
 
@@ -82,15 +100,19 @@ def _handle_all_stall_round(rt: _LoopRuntime, state: _ReviewLoopState) -> bool:
     if _handle_failed_isolation_round(rt, state):
         return True
     if _every_reviewer_stalled(state.reviewers):
-        stall_seconds = _flow_model_stall_seconds(rt.context)
+        diff_paths = _reviewers_diff_paths(state.reviewers)
+        stall_seconds = _flow_model_stall_seconds(rt.context, diff_paths=diff_paths or 0)
         message = _stall_failure_message(stall_seconds, len(state.reviewers))
         state.iteration -= 1
         state.infra_error = message
-        rt.context.review_state[_STALL_STOP_KEY] = {
+        stop_record: dict[str, Any] = {
             "head_sha": state.reviewed_head_sha or "",
             "stall_budget_seconds": stall_seconds,
             "message": message,
         }
+        if diff_paths is not None:
+            stop_record["diff_paths"] = diff_paths
+        rt.context.review_state[_STALL_STOP_KEY] = stop_record
         rt.context.log(f"[Review Loop] {message}")
         return True
     if state.reviewers:
@@ -127,13 +149,32 @@ def _refused_stall_result(state: _ReviewLoopState, message: str) -> dict[str, An
     }
 
 
+def _resume_diff_paths(context: FlowContext, repo_dir: str, state: _ReviewLoopState, stop: Mapping[str, Any]) -> int:
+    recorded = _valid_diff_paths(stop.get("diff_paths"))
+    if recorded is not None:
+        return recorded
+    head_sha = state.reviewed_head_sha or ""
+    base_ref = getattr(state, "effective_base_branch", "") or context.target_branch
+    if not head_sha or not base_ref or not os.path.isdir(repo_dir):
+        return 0
+    try:
+        resolved_base = _resolve_branch_ref(repo_dir, base_ref, prefer_remote=True) or base_ref
+        diff_text, _ = build_scoped_diff(
+            repo_dir, resolved_base, head_sha, review_paths=context.review_scope_paths or None
+        )
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return 0
+    return count_diff_paths(diff_text)
+
+
 def _stall_retry_refusal(context: FlowContext, repo_dir: str, state: _ReviewLoopState) -> dict[str, Any] | None:
     stop = _recorded_stall_stop(context)
     recorded_head = str(stop.get("head_sha") or "")
     recorded_budget = stop.get("stall_budget_seconds")
     if not recorded_head or not isinstance(recorded_budget, int | float):
         return None
-    if _flow_model_stall_seconds(context) != float(recorded_budget):
+    diff_paths = _resume_diff_paths(context, repo_dir, state, stop)
+    if _flow_model_stall_seconds(context, diff_paths=diff_paths) != float(recorded_budget):
         return None
     # why: a head moved by an amendment row is a changed head, so the stopped retry is no longer the same retry
     stopped_on = {"reviewed_head": recorded_head}

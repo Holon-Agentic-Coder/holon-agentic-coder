@@ -153,3 +153,5 @@ def test_real_ledger_reads_are_unchanged_without_fragments(tmp_path: Path, name:
     raw = copy.read_text(encoding="utf-8")
     assert read_merged_text(str(copy)) == raw
     assert read_merged_rows(str(copy)) == _old_parse_loop(raw)
+    if name == "plans.jsonl":
+        validate_stage_ledger(str(REPO_ROOT), "plan")

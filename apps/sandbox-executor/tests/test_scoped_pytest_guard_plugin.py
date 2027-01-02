@@ -4,11 +4,16 @@ import os
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
-from sandbox_executor.review_scoped_guard import SCOPED_TEST_FILE_LIMIT, read_guard_record, scoped_turn_env
+from sandbox_executor.review_scoped_guard import (
+    SCOPED_TEST_FILE_LIMIT,
+    read_guard_record,
+    scoped_turn_env,
+    targeted_turn_env,
+)
 
 PLUGIN_SOURCE = Path(__file__).resolve().parents[1] / "entrypoint" / "pytest_guard"
 TEST_FILES = 25
@@ -173,3 +178,131 @@ def test_the_uv_spellings_are_refused_when_they_run_offline(project: ScratchProj
     result = project.run(launcher)
     assert result.returncode != 0 and REFUSAL in result.stdout + result.stderr
     assert not project.marker.exists()
+
+
+STRIPPING_CONFTEST = """import os
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def no_ambient_holon(monkeypatch):
+    for name in list(os.environ):
+        if name.startswith("HOLON_"):
+            monkeypatch.delenv(name, raising=False)
+"""
+STRESS_TEST = f"""import os
+import subprocess
+import sys
+
+import pytest
+
+
+@pytest.mark.stress
+def test_starts_a_child_run():
+    child = f"import pathlib; pathlib.Path({{os.environ['{MARKER_VARIABLE}']!r}}).write_text('ran')"
+    subprocess.run([sys.executable, "-c", child], check=True)
+"""
+
+
+@pytest.mark.parametrize("workers", ["", "-n 2"], ids=["one-process", "xdist"])
+def test_targeted_mode_refuses_a_stress_test_before_its_fixtures_strip_the_guard(
+    project: ScratchProject, workers: str
+) -> None:
+    (project.tree / "conftest.py").write_text(STRIPPING_CONFTEST, encoding="utf-8")
+    (project.tree / "pytest.ini").write_text(f"{INI}markers =\n    stress: starts the suite\n", encoding="utf-8")
+    (project.tree / "tests" / "test_survival.py").write_text(STRESS_TEST, encoding="utf-8")
+    env = targeted_turn_env(
+        str(project.tree), base=project.env, plugin_dir=project.env["PYTHONPATH"].split(os.pathsep)[0]
+    )
+    assert env is not None
+
+    result = replace(project, env=env).run(f"pytest {workers} tests/test_survival.py")
+
+    assert result.returncode == pytest.ExitCode.TESTS_FAILED, result.stdout + result.stderr
+    assert "refusing a test marked stress" in result.stdout
+    assert not project.marker.exists()
+
+
+CHILD_PYTEST_TEST = """import os
+import subprocess
+import sys
+
+
+def test_starts_a_child_pytest_with_an_import_path_of_its_own(tmp_path):
+    (tmp_path / "test_child.py").write_text("def test_one():\\n    assert True\\n", encoding="utf-8")
+    child = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "test_child.py"],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert child.returncode == 0, child.stdout + child.stderr
+"""
+
+
+@pytest.mark.parametrize("workers", ["", "-n 2"], ids=["one-process", "xdist"])
+def test_a_child_pytest_that_replaces_the_import_path_runs_inside_a_targeted_turn(
+    project: ScratchProject, workers: str
+) -> None:
+    (project.tree / "tests" / "test_child_run.py").write_text(CHILD_PYTEST_TEST, encoding="utf-8")
+    env = targeted_turn_env(
+        str(project.tree), base=project.env, plugin_dir=project.env["PYTHONPATH"].split(os.pathsep)[0]
+    )
+    assert env is not None
+    targeted = replace(project, env=env)
+
+    result = targeted.run(f"pytest {workers} tests/test_child_run.py")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert targeted.run("pytest").returncode == pytest.ExitCode.USAGE_ERROR
+
+
+def test_targeted_guard_allows_real_whole_tree_list_and_refuses_unscoped_runs(tmp_path: Path) -> None:
+    import json
+
+    from sandbox_executor.entrypoint.whole_tree_tests import WHOLE_TREE_TESTS_RELPATH
+
+    repo_root = Path(__file__).resolve().parents[3]
+    listed = json.loads(repo_root.joinpath(*WHOLE_TREE_TESTS_RELPATH).read_text(encoding="utf-8"))["tests"]
+    assert listed
+
+    tree = tmp_path / "real_list_tree"
+    affected = "apps/sandbox-executor/tests/test_affected_sample.py"
+    for rel in [*listed, affected]:
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    (tree / "pytest.ini").write_text(
+        "[pytest]\naddopts = -p no:cacheprovider --import-mode=importlib\n", encoding="utf-8"
+    )
+
+    plugin_dir = shutil.copytree(PLUGIN_SOURCE, tmp_path / "plugin_real_list")
+    base = _child_base_env(Path(sys.executable).parent)
+    env = targeted_turn_env(str(tree), base=base, plugin_dir=str(plugin_dir))
+    assert env is not None
+
+    def _run_args(args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", *args],
+            cwd=tree,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=CHILD_RUN_SECONDS,
+        )
+
+    listed_run = _run_args(["-q", "-m", "not integration_test and not stress", *listed])
+    assert listed_run.returncode == 0, listed_run.stdout + listed_run.stderr
+
+    combined_run = _run_args(["-q", "-m", "not integration_test and not stress", *listed, affected])
+    assert combined_run.returncode == 0, combined_run.stdout + combined_run.stderr
+
+    no_files = _run_args(["-q"])
+    assert no_files.returncode == pytest.ExitCode.USAGE_ERROR
+
+    directory_run = _run_args(["-q", "apps/sandbox-executor/tests"])
+    assert directory_run.returncode == pytest.ExitCode.USAGE_ERROR

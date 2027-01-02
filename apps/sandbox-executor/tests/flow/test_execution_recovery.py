@@ -78,13 +78,14 @@ def test_a_workflow_scope_refusal_keeps_the_commits_on_a_local_recovery_ref(flow
     assert f"git push origin {kept.local_ref}:refs/heads/{EXEC_BRANCH}" in error
 
 
-def test_a_branch_specific_refusal_also_reaches_the_remote_recovery_branch(flow_repos):
+def test_a_branch_specific_refusal_also_reaches_the_remote_recovery_branch(flow_repos, host_push_waits):
     host, origin = flow_repos
     tip = _commit_execution(host)
     _reject_plan_branches(origin)
 
     push_error = remote_error(publish_new_child_branches, str(host), PLAN_PREFIX, "E", set())
     assert push_error is not None
+    assert host_push_waits == [1.0, 2.0]
     recovery = rejected_push_recovery(str(host), PLAN_PREFIX, set(), push_error)
 
     assert recovery is not None

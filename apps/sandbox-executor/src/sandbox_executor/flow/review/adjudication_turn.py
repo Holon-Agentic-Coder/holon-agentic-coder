@@ -216,7 +216,8 @@ def _begin_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> tuple[int, tuple[s
     pr_text = review_adjudication._augment_pr_text_with_rejected(rt.pr_text, rejected_nits)
     pr_text = _augment_with_prior_dispositions(pr_text, state.all_dispositions, rejected_nits)
     # why: the frozen loop hands this text to every reviewer of the pass, so the effective intent rides in its body
-    pr_text = (pr_text[0], place_intent_section(pr_text[1], render_intent_section(rt.context.intent_data)))
+    section = render_intent_section(rt.context.intent_data, rt.context.target_worktree)
+    pr_text = (pr_text[0], place_intent_section(pr_text[1], section))
     head = state.reviewed_head_sha or ""
     size = rt.ensemble_size
     turn = _pending_turn(rt.context)

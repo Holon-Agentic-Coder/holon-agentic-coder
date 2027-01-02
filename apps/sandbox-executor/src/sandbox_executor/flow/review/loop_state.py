@@ -7,8 +7,9 @@ from typing import Any, NamedTuple
 
 from sandbox_executor.flow.github.ci_wait import CiWaitResult
 from sandbox_executor.flow.review import carried_findings, posting, records, verdict
+from sandbox_executor.flow.review.resolver_normalize import landed_dispositions
 from sandbox_executor.resolver_evidence import OPEN
-from sandbox_executor.review_finding_outcomes import rejected_as, undisposed_findings
+from sandbox_executor.review_finding_outcomes import answers_not_asked_again, rejected_as, undisposed_findings
 
 __all__ = ["rejected_as", "undisposed_findings"]
 
@@ -259,14 +260,12 @@ def _advance_convergence_streak(
     return False
 
 
-def _partition_dispositions(state: _ReviewLoopState, resolver_outcome: Any) -> tuple[list[Any], list[Any]]:
+def _partition_dispositions(state: _ReviewLoopState, decided: Sequence[Any]) -> tuple[list[Any], list[Any]]:
     sig = carried_findings.finding_signature
-    rejected_now = [d for d in resolver_outcome.dispositions if d.disposition == "rejected"]
-    applied_now = [d for d in resolver_outcome.dispositions if d.disposition == "applied"]
     state.open_dispositions.update(
-        (sig(d.severity, d.path, d.line, d.summary), d) for d in resolver_outcome.dispositions if d.disposition == OPEN
+        (sig(d.severity, d.path, d.line, d.summary), d) for d in decided if d.disposition == OPEN
     )
-    return rejected_now, applied_now
+    return [d for d in decided if d.disposition == "rejected"], [d for d in decided if d.disposition == "applied"]
 
 
 def _apply_resolver_outcome(
@@ -275,18 +274,19 @@ def _apply_resolver_outcome(
     to_resolve: Sequence[carried_findings.FindingRow],
     current_sha: str,
 ) -> _ResolverTransition:
-    rejected_now, applied_now = _partition_dispositions(state, resolver_outcome)
+    rejected_now, applied_now = _partition_dispositions(state, landed_dispositions(resolver_outcome))
     head_changed, to_record = bool(resolver_outcome.pushed), tuple[carried_findings.FindingDisposition, ...]()
-    if applied_now or (head_changed and state.pending_dispositions):
-        if head_changed or state.iteration >= state.last_label:
-            sha = resolver_outcome.head_sha if head_changed else None
-            to_record = tuple(
-                dataclasses.replace(d, commit_sha=d.commit_sha or sha or None) if d.disposition == "applied" else d
-                for d in (*state.pending_dispositions, *applied_now)
-            )
-            state.pending_dispositions = ()
-        else:
-            state.pending_dispositions = (*state.pending_dispositions, *applied_now)
+    # why: an earlier answer is no answer to a finding handed over again, and a push belongs only to its own answers
+    waiting = answers_not_asked_again(state.pending_dispositions, to_resolve)
+    if head_changed:
+        to_record = tuple(
+            dataclasses.replace(d, commit_sha=d.commit_sha or resolver_outcome.head_sha or None) for d in applied_now
+        )
+    elif applied_now and state.iteration >= state.last_label:
+        to_record, waiting = (*waiting, *applied_now), ()
+    else:
+        waiting = (*waiting, *applied_now)
+    state.pending_dispositions = waiting
     state.carried_rows = undisposed_findings(to_resolve, (*state.all_dispositions, *rejected_now, *to_record))
     pushed_head: str | None = None
     if head_changed and state.resolved_target is not None:

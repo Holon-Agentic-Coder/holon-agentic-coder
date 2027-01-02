@@ -6,7 +6,6 @@ import dataclasses
 import functools
 import json
 import os
-import re
 import sys
 import time
 from collections.abc import Callable
@@ -14,7 +13,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.agent_runner import get_runner
-from sandbox_executor.budgets import load_budgets
+from sandbox_executor.budgets import _ACTIVE_STAGE_TIMER, load_budgets
+from sandbox_executor.entrypoint.contradicting_test_proof import record_contradicting_tests
 from sandbox_executor.entrypoint.rejected_attempt import load_rejected_attempt, read_saved_patch
 from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
 from sandbox_executor.entrypoint.resolver_turn_failure import (
@@ -25,28 +25,35 @@ from sandbox_executor.entrypoint.resolver_turn_failure import (
 from sandbox_executor.entrypoint.review_loop_prompt import (
     FindingDisposition,
     FindingRow,
+    _load_resolver_touch_set,
+    _read_json_payload,
     serialize_finding_disposition,
 )
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
-from sandbox_executor.flow_limits import active_flow_limits, flow_limits_scope
+from sandbox_executor.flow_limits import NO_FALLBACK_PAYLOAD_KEY, active_flow_limits, flow_limits_scope
+from sandbox_executor.out_of_touch_set_evidence import remove_contradicting_test_proof
+from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
 from sandbox_executor.quota_park import (
-    PARKED_QUOTA,
     RECORD_TIME_FORMAT,
     REVIEW_STAGE,
     ExhaustedRunner,
     QuotaStop,
     build_record,
+    parked_line,
     read_quota_stop,
     rendered_quota_cause,
 )
-from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
 from sandbox_executor.quota_step_down import step_down_for_quota
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, TEST_RUNS_KEY, bounded_output_tail
 from sandbox_executor.turns import TurnResult, run_turn
 
-_USAGE_LIMIT = re.compile(r"session limit|usage limit|rate limit", re.IGNORECASE)
 _clock = time.monotonic
+
+
+def _resolver_no_fallback(findings_source: str | None) -> bool:
+    payload = _read_json_payload(findings_source)
+    return isinstance(payload, dict) and bool(payload.get(NO_FALLBACK_PAYLOAD_KEY))
 
 
 class ResolverTurnError(RuntimeError):
@@ -75,16 +82,11 @@ def _turn_result_of(outcome: Any, code: int) -> TurnResult:
     )
 
 
-def _classify_resolver_turn_failure(code: int, outcome: Any, output: str) -> tuple[str, QuotaStop | None, str | None]:
+def _classify_resolver_turn_failure(code: int, outcome: Any) -> tuple[str, QuotaStop | None, str | None]:
     cause = rendered_quota_cause(_turn_result_of(outcome, code), datetime.now(UTC))
     if cause:
-        label = f"exited with code {code} ({cause})"
-        stop = read_quota_stop(label) or QuotaStop()
-        if _USAGE_LIMIT.search(output):
-            label = f"{label}: usage limit reached"
-        return label, stop, cause
-    if _USAGE_LIMIT.search(output):
-        return f"exited with code {code} (quota): usage limit reached", QuotaStop(), "quota"
+        label = f"exited with code {code} ({cause}): usage limit reached"
+        return label, read_quota_stop(label) or QuotaStop(), cause
     start_error = getattr(outcome, "start_error", None)
     label = f"exited with code {code} ({start_error})" if start_error else exit_description(code)
     return label, None, None
@@ -105,6 +107,7 @@ def run_budgeted_turn(repo_dir: str, agent_name: str, model_name: str, prompt: s
             cwd=repo_dir,
             turn_budgets=turn_budgets,
             watch_tree=repo_dir,
+            stage_timer=_ACTIVE_STAGE_TIMER.get(),
             **delivery.run_turn_kwargs,
         )
         started = _clock()
@@ -120,7 +123,7 @@ def run_budgeted_turn(repo_dir: str, agent_name: str, model_name: str, prompt: s
             bounded_output_tail(without_benign_warnings(output)),
         )
     if code != 0:
-        label, quota_stop, quota_cause = _classify_resolver_turn_failure(code, outcome, output)
+        label, quota_stop, quota_cause = _classify_resolver_turn_failure(code, outcome)
         raise ResolverTurnError(
             f"{role} agent {label} after {elapsed_seconds:.0f}s",
             bounded_output_tail(without_benign_warnings(output)),
@@ -137,6 +140,7 @@ def _run_resolver_agent(
     dispositions_path: str,
 ) -> list[dict[str, Any]]:
     os.makedirs(os.path.dirname(dispositions_path), exist_ok=True)
+    remove_contradicting_test_proof(repo_dir)
     run_budgeted_turn(repo_dir, agent_name, model_name, prompt)
     with contextlib.suppress(OSError, ValueError), open(dispositions_path, encoding="utf-8") as f:
         parsed = json.load(f)
@@ -207,13 +211,17 @@ def _run_resolver_with_step_down(
             attempt.quota_stop,
             datetime.now(UTC).strftime(RECORD_TIME_FORMAT),
         )
-        resume = f"resume after {park['resume_after']}" if park["resume_after"] else "no reset time was named"
-        print(
-            f"Stage {REVIEW_STAGE} {PARKED_QUOTA}: {park['exhausted_agent']} / {park['exhausted_model']} "
-            f"is out of quota; {resume}.",
-            file=sys.stderr,
-        )
+        print(parked_line(park), file=sys.stderr)
         return attempt, park, step_downs
+
+
+def _measure_contradicting_tests(
+    args: argparse.Namespace, repo_dir: str, result: _ResolverRunOutcome, failed_tests: tuple[str, ...]
+) -> None:
+    findings_file = getattr(args, "findings_file", None) or getattr(args, "result_file", None)
+    if findings_file and not getattr(args, "dry_run", False):
+        touch_set = _load_resolver_touch_set(findings_file)
+        record_contradicting_tests(repo_dir, args.iteration, touch_set, result.dispositions, failed_tests)
 
 
 def _build_resolver_outcome(
@@ -227,6 +235,8 @@ def _build_resolver_outcome(
     rejected = (
         load_rejected_attempt(repo_dir, args.iteration) if findings and not result.tests_ok and result.lint_ok else None
     )
+    failed_tests = rejected.failed_tests if rejected else ()
+    _measure_contradicting_tests(args, repo_dir, result, failed_tests)
     payload: dict[str, Any] = {
         RESOLVER_RESULT_MARKER: True,
         "target": args.target,
@@ -241,7 +251,7 @@ def _build_resolver_outcome(
         "output_tail": bounded_output_tail(result.output_tail or result.error),
         "rejected_patch": rejected.patch_path if rejected else None,
         "rejected_patch_text": read_saved_patch(repo_dir, rejected) if rejected else "",
-        "failed_tests": list(rejected.failed_tests) if rejected else [],
+        "failed_tests": list(failed_tests),
         "test_summary": rejected.summary if rejected else None,
         **result.test_fields,
     }

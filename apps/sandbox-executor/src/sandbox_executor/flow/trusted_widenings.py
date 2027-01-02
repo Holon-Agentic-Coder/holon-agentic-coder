@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import fcntl
 import hashlib
 import json
@@ -8,7 +9,7 @@ import logging
 import os
 import stat
 import tempfile
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,6 +27,8 @@ _LOCK_NAME = ".lock"
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
 _LOOSE_MODE_BITS = stat.S_IRWXG | stat.S_IRWXO
+# why: a rerun compares the amended intent with the withdrawn entries, so a rollback must restore both together
+_AMENDMENT_KEYS = ("widenings", "amended_intent")
 
 
 class _TrustedStateLocationError(RuntimeError):
@@ -155,15 +158,148 @@ def _record_accepted(repo_dir: str, plan_id: str, entries: Sequence[Any], run_id
     _update_plan(repo_dir, plan_id, lambda plan: plan.update(accepted=accepted))
 
 
-def _record_widening(repo_dir: str, plan_id: str, paths: Sequence[str], reason: str, run_id: str) -> None:
-    widening = {"paths": list(paths), "reason": reason, "run_id": run_id, "recorded_at": utc_now_z()}
+def _active_entry_paths(widening: Any) -> list[str] | None:
+    if not isinstance(widening, dict):
+        return None
+    paths = widening.get("paths")
+    if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+        return None
+    withdrawn = widening.get("withdrawn_paths")
+    if withdrawn is not None and (
+        not isinstance(withdrawn, list) or not all(isinstance(path, str) for path in withdrawn)
+    ):
+        return None
+    withdrawn_set = set(withdrawn or ())
+    return [path for path in paths if path not in withdrawn_set]
 
+
+def _append_widening(repo_dir: str, plan_id: str, widening: dict[str, Any]) -> None:
     def append_new_widening(plan: dict[str, Any]) -> None:
         widenings = plan.setdefault("widenings", [])
-        if not any(prior.get("paths") == widening["paths"] for prior in widenings):
+        if not any(
+            isinstance(prior, dict)
+            and prior.get("origin") == widening.get("origin")
+            and _active_entry_paths(prior) == widening["paths"]
+            for prior in widenings
+        ):
             widenings.append(widening)
 
     _update_plan(repo_dir, plan_id, append_new_widening)
+
+
+def _record_widening(repo_dir: str, plan_id: str, paths: Sequence[str], reason: str, run_id: str) -> None:
+    widening = {"paths": list(paths), "reason": reason, "run_id": run_id, "recorded_at": utc_now_z()}
+    _append_widening(repo_dir, plan_id, widening)
+
+
+def _record_origin_widening(
+    repo_dir: str, plan_id: str, paths: Sequence[str], reason: str, meta: tuple[str, str]
+) -> None:
+    run_id, origin = meta
+    widening: dict[str, Any] = {
+        "paths": list(paths),
+        "reason": reason,
+        "run_id": run_id,
+        "origin": origin,
+        "recorded_at": utc_now_z(),
+    }
+    _append_widening(repo_dir, plan_id, widening)
+
+
+def _withdraw_from_entry(entry: dict[str, Any], targets: set[str]) -> bool:
+    entry_paths = entry.get("paths")
+    if not isinstance(entry_paths, list):
+        return False
+    matched = [item for item in entry_paths if item in targets]
+    if not matched:
+        return False
+    existing = entry.get("withdrawn_paths")
+    withdrawn = list(existing) if isinstance(existing, list) else []
+    updated = list(dict.fromkeys([*withdrawn, *matched]))
+    if updated == existing:
+        return False
+    entry["withdrawn_paths"] = updated
+    return True
+
+
+def _withdraw_widening(repo_dir: str, plan_id: str, paths: Sequence[str], origin: str) -> None:
+    targets = set(paths)
+    if not targets:
+        return
+    with _locked_state(repo_dir) as (path, state):
+        plan = state["plans"].get(plan_id)
+        if not isinstance(plan, dict) or not isinstance(plan.get("widenings"), list):
+            return
+        changed = False
+        for entry in plan["widenings"]:
+            if isinstance(entry, dict) and entry.get("origin") == origin and _withdraw_from_entry(entry, targets):
+                changed = True
+        if changed:
+            _write_atomically(path, state)
+
+
+def _readable_widenings(repo_dir: str, plan_id: str) -> list[tuple[dict[str, Any], list[str]]]:
+    try:
+        state = _loaded_state(_state_file(repo_dir))
+    except (OSError, _TrustedStateLocationError) as exc:
+        _logger.warning("Ignoring trusted widening state: %s", exc)
+        return []
+    plan = state["plans"].get(plan_id) if state is not None else None
+    if not isinstance(plan, dict) or not isinstance(plan.get("widenings"), list):
+        return []
+    return [(entry, active) for entry in plan["widenings"] if (active := _active_entry_paths(entry)) is not None]
+
+
+def _read_origin_widened_paths(
+    repo_dir: str, plan_id: str, origin: str, *, other_origins: bool = False
+) -> tuple[str, ...]:
+    widenings = _readable_widenings(repo_dir, plan_id)
+    selected = [active for entry, active in widenings if (entry.get("origin") == origin) is not other_origins]
+    return tuple(dict.fromkeys(path for active in selected for path in active))
+
+
+def _read_origin_withdrawn_paths(repo_dir: str, plan_id: str, origin: str) -> tuple[str, ...]:
+    own = [(entry, active) for entry, active in _readable_widenings(repo_dir, plan_id) if entry.get("origin") == origin]
+    still_active = {path for _entry, active in own for path in active}
+    withdrawn = dict.fromkeys(path for entry, _active in own for path in entry.get("withdrawn_paths") or ())
+    return tuple(path for path in withdrawn if path not in still_active)
+
+
+def _snapshot_plan_widenings(repo_dir: str, plan_id: str) -> dict[str, Any] | None:
+    state = _loaded_state(_state_file(repo_dir))
+    plan = state["plans"].get(plan_id) if state is not None else None
+    if not isinstance(plan, dict) or not isinstance(plan.get("widenings"), list):
+        return None
+    return copy.deepcopy({key: plan[key] for key in _AMENDMENT_KEYS if key in plan})
+
+
+def _restore_plan_widenings(repo_dir: str, plan_id: str, snapshot: dict[str, Any] | None) -> None:
+    with _locked_state(repo_dir) as (path, state):
+        plan = state["plans"].get(plan_id)
+        kept = (
+            {key: value for key, value in plan.items() if key not in _AMENDMENT_KEYS} if isinstance(plan, dict) else {}
+        )
+        if snapshot is None and kept.get("accepted") is None:
+            state["plans"].pop(plan_id, None)
+        else:
+            state["plans"][plan_id] = {"accepted": None, "widenings": [], **kept, **copy.deepcopy(snapshot or {})}
+        _write_atomically(path, state)
+
+
+def _record_amended_intent(repo_dir: str, plan_id: str, fields: Mapping[str, Any]) -> None:
+    amended = {**fields, "recorded_at": utc_now_z()}
+    _update_plan(repo_dir, plan_id, lambda plan: plan.update(amended_intent=amended))
+
+
+def _read_amended_intent(repo_dir: str, plan_id: str) -> Mapping[str, Any] | None:
+    try:
+        state = _loaded_state(_state_file(repo_dir))
+    except (OSError, _TrustedStateLocationError) as exc:
+        _logger.warning("Ignoring trusted widening state: %s", exc)
+        return None
+    plan = state["plans"].get(plan_id) if state is not None else None
+    amended = plan.get("amended_intent") if isinstance(plan, dict) else None
+    return amended if isinstance(amended, dict) else None
 
 
 def _plan_record_from(plan: Any) -> _PlanRecord | None:
@@ -175,10 +311,10 @@ def _plan_record_from(plan: Any) -> _PlanRecord | None:
         return None
     widened: dict[str, None] = {}
     for widening in plan.get("widenings", []):
-        paths = widening.get("paths") if isinstance(widening, dict) else None
-        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+        active = _active_entry_paths(widening)
+        if active is None:
             return None
-        widened.update(dict.fromkeys(paths))
+        widened.update(dict.fromkeys(active))
     return _PlanRecord(None if entries is None else tuple(entries), tuple(widened))
 
 

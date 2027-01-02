@@ -14,6 +14,7 @@ from sandbox_executor.flow.review.background_measurement_record import Backgroun
 from sandbox_executor.flow.review.background_rerun_checkout import _checkout_environment, _clean_checkout
 from sandbox_executor.flow.review.background_run_record import _summary_lines_disagree
 from sandbox_executor.flow.review.background_verdict import _ids_not_passed, _may_rerun, _passed, _result_facts
+from sandbox_executor.last_test_run import KIND_TRIAL, suite_run_kind
 
 FLAKY_PASSED = "flaky_passed"
 _RUNNER_OPTIONS_VARIABLE = "PYTEST_ADDOPTS"
@@ -165,7 +166,9 @@ class _CleanCheckoutReruns:
                 # why: without a checkout nothing may run in the flow worktree; a missing directory starts no process.
                 directory = checkout or os.path.join(record_dir, _NO_CHECKOUT_NAME)
                 environment = _with_record_option(_checkout_environment(env, self._repo_dir, directory), record_path)
-                result = self._rerun_ids(failing_ids, environment, cwd=directory)
+                # why: every re-run must pass, so the judged result clears the names and no single re-run does.
+                with suite_run_kind(KIND_TRIAL):
+                    result = self._rerun_ids(failing_ids, environment, cwd=directory)
                 ran = bool(checkout) and bool(result.ran)
                 if ran:
                     outcomes = _rerun_outcomes(

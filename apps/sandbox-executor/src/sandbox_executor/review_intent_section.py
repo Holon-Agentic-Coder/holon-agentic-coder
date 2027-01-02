@@ -7,6 +7,7 @@ from typing import Any
 
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.ref_names import from_branch_ref
+from sandbox_executor.split_part import SplitPart, split_part_of
 
 INTENT_SECTION_HEADING = "### Effective Intent (Review and Resolve Against This Text)"
 INTENT_UNAVAILABLE = (
@@ -17,6 +18,21 @@ _SECTION_END = "<!-- effective intent ends -->"
 _LEAD = (
     "The change is held to this text and to nothing older: an amendment of the intent replaces the earlier goal, "
     "acceptance criteria, constraints and out-of-scope list."
+)
+_PART_LEAD = (
+    "This flow delivers one part of a split intent. The goal and the criteria above may describe the whole parent "
+    "intent: they are judged on the pull request of the parent, after every part is merged."
+)
+_OWNED_CRITERIA_TITLE = "Criteria of your part alone"
+_OWNING_PART_LEAD = (
+    f"This flow delivers one part of a split intent. The plan gives the criteria under '{_OWNED_CRITERIA_TITLE}' to "
+    "this part and to no other part: they are judged on this pull request, where the acceptance check with the present "
+    "card of the linked issue decides. Every other criterion of the parent intent is judged on the pull request of the "
+    "parent, after every part is merged."
+)
+_OTHER_PARTS_RULE = (
+    "Work that belongs to another part is not a finding: never ask for it and never build it here. A defect in the "
+    "change of this part stays a finding."
 )
 _FIELDS = (
     ("goal", "Goal"),
@@ -38,8 +54,24 @@ def _field_text(value: Any) -> str:
     return "\n".join(f"- {text}" for text in listed)
 
 
-def render_intent_section(intent: Mapping[str, Any] | None) -> str:
+def _part_fields(part: SplitPart) -> list[tuple[str, str]]:
+    others = [
+        f"{slug} ({place}): {' '.join(description.split())}"
+        for place, parts in (("earlier part", part.earlier), ("later part", part.later))
+        for slug, description in parts
+    ]
+    lead = _OWNING_PART_LEAD if part.owned_criteria else _PART_LEAD
+    return [
+        ("Your part", f"{lead}\n\n{_field_text(f'{part.slug}: {part.description}')}"),
+        (_OWNED_CRITERIA_TITLE, _field_text(part.owned_criteria)),
+        ("Other parts", f"{_field_text(others)}\n\n{_OTHER_PARTS_RULE}"),
+    ]
+
+
+def render_intent_section(intent: Mapping[str, Any] | None, repo_dir: str = "") -> str:
     fields = [(title, _field_text((intent or {}).get(key))) for key, title in _FIELDS]
+    if (part := split_part_of(repo_dir, intent)) is not None:
+        fields.extend(_part_fields(part))
     shown = [f"**{title}**\n\n{text}" for title, text in fields if text]
     if not shown:
         return ""
@@ -83,4 +115,4 @@ def intent_section_at_head(repo_dir: str, head_branch: str) -> str:
     row = _own_intent_row(repo_dir, head_branch)
     if row is None:
         return f"{INTENT_SECTION_HEADING}\n\n{INTENT_UNAVAILABLE}\n\n{_SECTION_END}"
-    return render_intent_section(row)
+    return render_intent_section(row, repo_dir)

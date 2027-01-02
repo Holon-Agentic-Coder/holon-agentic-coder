@@ -743,6 +743,46 @@ def test_logged_handles_none_elapsed_seconds(caplog: pytest.LogCaptureFixture) -
     assert messages == ["Reviewer 1 (claude-agent) FAILED: critical 0, important 0, nit 0"]
 
 
+def test_logged_includes_copy_seconds_when_present(caplog: pytest.LogCaptureFixture) -> None:
+    from dataclasses import replace
+
+    result = replace(
+        ReviewerResult.completed(1, "claude-agent", "model-x", "r1.md", "ok", CLEAN),
+        elapsed_seconds=2.5,
+        copy_seconds=0.42,
+    )
+    with caplog.at_level(logging.INFO, logger="sandbox_executor.review_ensemble"):
+        review_ensemble._logged(result)
+
+    messages = [record.getMessage() for record in caplog.records if record.name == "sandbox_executor.review_ensemble"]
+    assert messages == ["Reviewer 1 (claude-agent) COMPLETED in 2.500s, copy 0.420s: critical 0, important 0, nit 0"]
+
+
+def test_run_ensemble_packs_loose_objects_before_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+
+    def fake_pack(repo_dir: str, **_kwargs: Any) -> bool:
+        events.append(f"pack:{repo_dir}")
+        return False
+
+    monkeypatch.setattr(review_ensemble, "pack_loose_objects_if_needed", fake_pack)
+    turn_runner = FakeTurnRunner(tmp_path, [("write", report("All good."))])
+    orig_call = turn_runner.__call__
+
+    def tracked_turn(cmd: list[str], **kwargs: Any) -> TurnResult:
+        events.append("turn")
+        return orig_call(cmd, **kwargs)
+
+    run_ensemble(
+        make_request(tmp_path),
+        agent="claude-agent",
+        model="model-x",
+        size=1,
+        **{**seams(turn_runner), "turn_runner": tracked_turn},
+    )
+    assert events == [f"pack:{tmp_path}", "turn"]
+
+
 def test_reviewer_result_positional_constructor_backward_compatible() -> None:
     result = ReviewerResult(
         1, "agent", "model", ReviewerStatus.COMPLETED, ReviewerVerdict.APPROVED, ReviewCounts(), (), "report.md"

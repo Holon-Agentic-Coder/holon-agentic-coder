@@ -1,3 +1,4 @@
+import functools
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ from sandbox_executor.entrypoint.sync_conflict import (
     SyncConflictMessage,
     record_sync_failure,
     superseding_failure_row,
+    sync_conflict_paths,
 )
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import GitRepository
@@ -22,7 +24,21 @@ from sandbox_executor.ledger import LedgerRewriteError, atomic_ledger_append
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.index_merge import is_ledger_path
 from sandbox_executor.ledger.reconcile import ConflictResolutionError
+from sandbox_executor.merge_commit_guard import (
+    STRAY_COMMIT_REF_PREFIX,
+    GitCommand,
+    MergeEnding,
+    MergeGuardError,
+    MergeRecord,
+    end_failed_merge,
+    record_merge,
+    resumed_merge,
+    settle_leftover_merge,
+    start_merge,
+    verify_merge_commit,
+)
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.turn_identity import EXECUTOR_SELF_EXPLAINING_REPAIR, turn_identity
 
 _LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
 _CONFLICT_STATUS_PREFIXES: tuple[str, ...] = ("UU ", "AA ", "UD ", "DU ", "AU ", "UA ", "DD ")
@@ -43,11 +59,14 @@ COMMIT_TRAILER_TIMEOUT_SECONDS = 300
 
 def sync_and_reconcile_pre_push(repo_dir: str, target_branch: str = "main") -> tuple[bool, str]:
     repo = GitRepository(repo_dir, runner=seams.run_cmd)
+    git = functools.partial(repo.run, check=False)
     target_ref = f"origin/{target_branch}"
     ref_check = repo.rev_parse(target_ref, verify=True)
     if ref_check.returncode != 0:
         return True, f"Remote branch {target_ref} not found"
 
+    # why: without the target ref this is no merge step, so a leftover record stays for the host's push check
+    settle_leftover_merge(git)
     remote_tip = repo.rev_parse(target_ref).stdout.strip()
 
     mb_cmd = repo.merge_base("HEAD", target_ref)
@@ -61,14 +80,39 @@ def sync_and_reconcile_pre_push(repo_dir: str, target_branch: str = "main") -> t
 
     _configure_executor_identity(repo_dir)
 
-    merge_res = repo.merge(target_ref, no_commit=True, no_ff=True)
-    if merge_res.returncode == 0:
-        staged = repo.diff(cached=True, quiet=True)
-        if staged.returncode != 0:
-            repo.commit(f"chore(sync): sync target branch {target_branch} before push", check=False)
-        return True, f"Cleanly merged {target_ref}"
+    record = record_merge(git, target_ref)
+    start = start_merge(git, record, ["merge", target_ref, "--no-commit", "--no-ff"])
+    if start.exit_code == 0:
+        return _conclude_clean_merge(repo, git, record, target_branch)
+    if start.in_progress:
+        return _reconcile_conflicted_merge(repo, repo_dir, target_ref)
+    ending = end_failed_merge(git, record)
+    return False, f"Merge of {target_ref} did not start: {start.git_text} {ending.message}"
 
-    return _reconcile_conflicted_merge(repo, repo_dir, target_ref)
+
+def _conclude_clean_merge(
+    repo: GitRepository, git: GitCommand, record: MergeRecord, target_branch: str
+) -> tuple[bool, str]:
+    target_ref = f"origin/{target_branch}"
+    if repo.diff(cached=True, quiet=True).returncode == 0:
+        # why: a merge that changes no file is left without a commit, as before, and must not stay open
+        end_failed_merge(git, record)
+        return True, f"Cleanly merged {target_ref}"
+    commit = repo.commit(f"chore(sync): sync target branch {target_branch} before push", check=False)
+    ending = verify_merge_commit(git, record)
+    if ending.landed:
+        return True, f"Cleanly merged {target_ref}"
+    git_text = redact_agent_secrets((commit.stderr or commit.stdout or "").strip())
+    return False, f"Merge commit of {target_ref} failed: {git_text} {ending.message}"
+
+
+def _with_ending(message: str, ending: MergeEnding) -> str:
+    # why: the commit step may have ended the merge already; its statement stands and is not followed by a second one
+    if ending.message in message or (ending.unchanged and STRAY_COMMIT_REF_PREFIX in message):
+        return message
+    conflicted_paths = sync_conflict_paths(message)
+    text = f"{message} {ending.message}"
+    return text if conflicted_paths is None else SyncConflictMessage(text, list(conflicted_paths))
 
 
 def _conflicted_files(repo: GitRepository) -> list[str]:
@@ -83,10 +127,12 @@ def _conflicted_files(repo: GitRepository) -> list[str]:
 
 
 def _reconcile_conflicted_merge(repo: GitRepository, repo_dir: str, target_ref: str) -> tuple[bool, str]:
+    git = functools.partial(repo.run, check=False)
+    record = resumed_merge(git)
     conflicted_files = _conflicted_files(repo)
     ledger_conflicts = [path for path in conflicted_files if is_ledger_path(path)]
     non_ledger_files = [path for path in conflicted_files if path not in ledger_conflicts]
-    reconciled, message = False, ""
+    reconciled, message, is_ended_by_the_guard = False, "", False
     try:
         if non_ledger_files:
             err_msg = (
@@ -99,14 +145,17 @@ def _reconcile_conflicted_merge(repo: GitRepository, repo_dir: str, target_ref: 
             reconciled, message = commit_merged_ledgers(repo, repo_dir, target_ref, ledger_conflicts)
     except LedgerRewriteError:
         raise
+    except MergeGuardError:
+        is_ended_by_the_guard = True
+        raise
     except ConflictResolutionError as exc:
         message = f"Ledger merge with {target_ref} refused: {redact_agent_secrets(str(exc))}"
     except Exception as exc:
         logging.getLogger(__name__).warning("ledger reconciliation merge failed (%s)", type(exc).__name__)
         message = f"Exception during ledger reconciliation merge: {redact_agent_secrets(str(exc))}"
     finally:
-        if not reconciled:
-            repo.run(["merge", "--abort"], check=False)
+        if not reconciled and not is_ended_by_the_guard:
+            message = _with_ending(message, end_failed_merge(git, record))
     return reconciled, message
 
 
@@ -200,7 +249,8 @@ def repair_self_explaining_violations(
 ) -> bool:
     branch = repo.run(["rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
     try:
-        verdict = run_agent_turn(repo_dir, *fixer, SELF_EXPLAINING_REPAIR_PROMPT.format(violations=violations))
+        with turn_identity(EXECUTOR_SELF_EXPLAINING_REPAIR, "execute"):
+            verdict = run_agent_turn(repo_dir, *fixer, SELF_EXPLAINING_REPAIR_PROMPT.format(violations=violations))
     except Exception as exc:
         print(
             f"Warning: the self-explaining repair turn could not run: {redact_agent_secrets(str(exc))}", file=sys.stderr

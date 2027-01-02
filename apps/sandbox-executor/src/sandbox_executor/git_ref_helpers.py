@@ -5,7 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.git import changed_paths, empty_diff_summary, net_changed_paths, run_git
+from sandbox_executor.configuration_read_retry import ConfigurationUnreadableError, run_with_configuration_retry
+from sandbox_executor.git import GitRepository, changed_paths, empty_diff_summary, net_changed_paths, run_git
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_target_pr import ReviewTargetError, _default_run_gh, _resolve_pr, is_pr_reference
@@ -160,12 +161,24 @@ def _has_origin_remote(repo_dir: str) -> bool:
     return run_git(["remote", "get-url", ORIGIN_REMOTE], cwd=repo_dir, check=False).returncode == 0
 
 
+def _fetched_ref_problem(repo_dir: str, branch: str) -> str | None:
+    read_ref = ["rev-parse", "--verify", "--quiet", f"{ORIGIN_REF_PREFIX}{branch}"]
+    try:
+        res = run_with_configuration_retry(lambda: run_git(read_ref, cwd=repo_dir, check=False))
+    except ConfigurationUnreadableError as exc:
+        return f"cannot be read: {redact_agent_secrets(str(exc))}"
+    if res.returncode == 0:
+        return None
+    # why: --quiet prints nothing for a missing ref, so any text names another fault
+    if stderr := res.stderr.strip() if isinstance(res.stderr, str) else "":
+        return f"cannot be read: {redact_agent_secrets(stderr)}"
+    return "is not fetched from origin; the host must fetch it before dispatch"
+
+
 def _unfetched_branch_message(repo_dir: str, branches: list[str], role: str = "") -> str | None:
     for branch in branches:
-        ref = f"{ORIGIN_REF_PREFIX}{branch}"
-        if run_git(["rev-parse", "--verify", "--quiet", ref], cwd=repo_dir, check=False).returncode != 0:
-            label = f"{role} '{branch}'" if role else f"'{branch}'"
-            return f"{label} is not fetched from origin; the host must fetch it before dispatch"
+        if problem := _fetched_ref_problem(repo_dir, branch):
+            return f"{role} '{branch}' {problem}" if role else f"'{branch}' {problem}"
     return None
 
 
@@ -221,7 +234,13 @@ def _execution_effective_diff(
         origin = None if mounted is None else OriginFetch(mounted, _fetch_refspecs_error, _unfetched_branch_message)
         return _combined_diff_verdict(repo_dir, (execution_branch, exec_ref), target_branch, origin, source)
     try:
-        changed = changed_paths(repo_dir, plan_ref, exec_ref)
+        repo = GitRepository(repo_dir)
+        changed = changed_paths(
+            repo_dir,
+            plan_ref,
+            exec_ref,
+            git_runner=lambda args: run_with_configuration_retry(lambda: repo.run(args)).stdout,
+        )
     except (RuntimeError, TimeoutError) as exc:
         return None, f"diff against {plan_branch} failed: {redact_agent_secrets(str(exc))}"
     empty = f"{empty_diff_summary(plan_branch)} (compared on {source})"

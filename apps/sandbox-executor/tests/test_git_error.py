@@ -105,7 +105,8 @@ def test_unreadable_object_error_message_puts_the_note_before_the_output(monkeyp
     with pytest.raises(UnreadableObjectGitError) as exc_info:
         run_git(["log", "-1"], check=True)
     assert str(exc_info.value) == (
-        f"git could not read object {object_id} after 4 attempts; the flow is resumable once the object is readable\n"
+        f"git could not read object {object_id} after 7 attempts (waited 31.5s); "
+        "the flow is resumable once the object is readable\n"
         "Git command failed with exit code 128: git log -1\n"
         f"error: unable to open loose object {object_id}: Permission denied"
     )

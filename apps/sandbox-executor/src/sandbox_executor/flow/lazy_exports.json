@@ -29,6 +29,11 @@
     "older_waiter_flows",
     "waiter_key"
   ],
+  "sandbox_executor.flow.admission_rate_limit": [
+    "MAX_RATE_LIMIT_WAITS_PER_ADMISSION",
+    "RATE_LIMIT_REFUSAL_KIND",
+    "admit_with_rate_limit_waits_outside_the_lock"
+  ],
   "sandbox_executor.flow.admission_record": [
     "ADMISSION_OVERRIDE_KIND",
     "override_already_recorded"
@@ -207,6 +212,32 @@
     "_SUMMARY_STATUS_WORDS",
     "_support_legacy_repo_dir"
   ],
+  "sandbox_executor.flow.criterion_evidence": [
+    "AskedIssueState",
+    "DELIVERY_PREFIX",
+    "EVIDENCE_SEPARATOR",
+    "EarlierReports",
+    "HeadEvalContext",
+    "UNTICKED_WITHOUT_NEW_EVIDENCE_REASON",
+    "bare_test_nodes",
+    "changed_paths_at_head",
+    "cited_test_exists",
+    "deleted_or_renamed_at_head",
+    "earlier_met_rows",
+    "earlier_resolution_body",
+    "exists_at_head",
+    "file_exists_at_head",
+    "is_plain_repository_path",
+    "is_test_identifier",
+    "normalised_evidence_item",
+    "read_asked_issue_state",
+    "read_earlier_reports",
+    "read_pull_request_base",
+    "resolution_marker",
+    "resolves_to_source_code_name",
+    "test_exists_at_head",
+    "tracked_paths_at_head"
+  ],
   "sandbox_executor.flow.dispatch": [
     "_dispatch_role",
     "_get_dispatcher",
@@ -350,6 +381,7 @@
     "capacity_rerun",
     "classify_head_checks",
     "gh_head_checks_probe",
+    "green_head_ran_unit_tests",
     "is_cancelled",
     "is_failed",
     "is_pending",
@@ -609,6 +641,7 @@
     "local_in_flight_flows",
     "open_flow_pull_requests",
     "other_checkpoints",
+    "passing_over_waiters_refused_by",
     "pull_request_of_branch",
     "read_plan_touch_set"
   ],
@@ -623,6 +656,11 @@
     "host_process_commands",
     "names_worktree",
     "remote_branches"
+  ],
+  "sandbox_executor.flow.in_flight_rest": [
+    "forget_refusals_answered_over_rest",
+    "open_pull_requests_over_rest",
+    "pull_requests_of_branch_over_rest"
   ],
   "sandbox_executor.flow.intent_questions": [
     "IntentQuestions",
@@ -763,29 +801,45 @@
     "ACCEPTANCE_FINDING_PREFIX",
     "ACCEPTANCE_STATUSES",
     "AcceptanceOutcome",
-    "COVERS_HEAD_KEY",
     "MET",
     "NOT_APPLICABLE",
     "UNMET",
     "acceptance_consensus_fields",
     "acceptance_halt_reasons",
-    "asked_criteria_for",
+    "asked_issue_state",
     "check_approved_head",
     "clear_unmet_on_new_head",
     "covering_record",
     "dispatch_acceptance_check",
     "drop_stale_unmet",
     "evaluate_exit_with_acceptance",
-    "judged_result",
+    "evaluate_record_at_head",
     "record_head_covers",
     "review_consensus",
-    "unmet_findings"
+    "unmet_findings",
+    "with_pull_request_base"
   ],
   "sandbox_executor.flow.review.acceptance_gate": [
     "AcceptanceGateResult",
     "acceptance_gate_blockers",
     "evaluate_acceptance_notes",
     "resolve_execution_notes_path"
+  ],
+  "sandbox_executor.flow.review.acceptance_gate_rules": [
+    "ATTESTATION_UNREAD_REASON",
+    "ATTESTED_REASON",
+    "CI_NOT_GREEN_REASON",
+    "NAMED_FILE_NOT_IN_DIFF_REASON",
+    "NOT_IN_INTENT_REASON",
+    "NO_RECORD_REASON",
+    "NamedPaths",
+    "PullRequestEvidence",
+    "RECORDED_MET_REASON",
+    "SLICED_REASON",
+    "UNVERIFIED_REASONS",
+    "cited_evidence",
+    "criterion_verdict",
+    "evaluate_boxes"
   ],
   "sandbox_executor.flow.review.acceptance_resume": [
     "acceptance_record_covers_head",
@@ -794,11 +848,22 @@
   ],
   "sandbox_executor.flow.review.acceptance_verdict": [
     "CI_DECIDED_NOT_GREEN_REASON",
+    "EMPTY_EVIDENCE_REASON",
+    "MISSING_EVIDENCE_REASON",
+    "MISSING_TEST_REASON",
     "OPEN_FOR_PERSON_REASON",
     "decide_not_shown_verdict",
+    "decide_without_cited_evidence",
+    "evidence_item_exists_at_head",
+    "glob_matches_changed",
     "is_ci_passing_criterion",
-    "open_for_person_criteria",
-    "summarise_verdict_counts"
+    "judged_result",
+    "missing_named_test",
+    "path_matches_changed",
+    "repeats_earlier_met_report",
+    "summarise_verdict_counts",
+    "unmet_reason",
+    "validate_met_evidence"
   ],
   "sandbox_executor.flow.review.adjudication": [
     "Adjudication",
@@ -1187,6 +1252,17 @@
   "sandbox_executor.flow.review.proxy_env": [
     "review_proxy_env"
   ],
+  "sandbox_executor.flow.review.published_answers": [
+    "carried_without_published",
+    "landed_answers",
+    "publish_and_list_missing"
+  ],
+  "sandbox_executor.flow.review.recorded_test_blockers": [
+    "RecordedTestRun",
+    "recorded_run_location",
+    "recorded_test_blockers",
+    "recorded_test_run"
+  ],
   "sandbox_executor.flow.review.records": [
     "POSTING_ERROR_CONTEXT_MAX_CHARS",
     "_SEVERITY_RANK",
@@ -1212,6 +1288,9 @@
     "_invoke_resolver_pass",
     "_lookup_introducing_action_id"
   ],
+  "sandbox_executor.flow.review.resolver_normalize": [
+    "landed_dispositions"
+  ],
   "sandbox_executor.flow.review.reviewer_concurrency": [
     "INTENT_FIELD",
     "resolve_reviewer_concurrency",
@@ -1228,6 +1307,17 @@
     "dissenting_finding_paths",
     "is_carriable_approval",
     "merge_selective_results"
+  ],
+  "sandbox_executor.flow.review.split_acceptance": [
+    "JUDGED_AT_ROOT_KEY",
+    "SPLIT_PART_KEY",
+    "asked_on",
+    "evaluated_asked_record",
+    "met_note",
+    "part_reviewed_on"
+  ],
+  "sandbox_executor.flow.review.split_carried_criteria": [
+    "drop_carried_criteria_of_a_part"
   ],
   "sandbox_executor.flow.review.sync_points": [
     "finalize_resolver_turn",
@@ -1291,6 +1381,9 @@
   ],
   "sandbox_executor.flow.stage5_ledger": [
     "recorded_verdicts"
+  ],
+  "sandbox_executor.flow.stage5_renames": [
+    "without_target_renames"
   ],
   "sandbox_executor.flow.stage5_verdict": [
     "resolve_execution_verdict"

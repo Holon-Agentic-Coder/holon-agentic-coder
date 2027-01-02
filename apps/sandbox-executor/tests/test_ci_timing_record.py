@@ -11,8 +11,10 @@ from sandbox_executor.flow.github.ci_slowest_tests import durations_from_records
 
 from scripts.ci_timing_gate import fetch_baseline, main, safe_fetch
 from scripts.ci_timing_record import TimingRecord
+from scripts.ci_timing_shards import UBUNTU_SHARDS, junit_counts
 from tests.ci_timing_fixtures import (
     GITHUB_RUN_VARIABLES,
+    UNIT_ARTEFACT_NAME,
     artefact,
     failing_fetcher,
     fixed_clock,
@@ -137,13 +139,14 @@ def test_record_with_test_time_round_trips_and_fetches() -> None:
         test_seconds_source="suite",
     )
     assert TimingRecord.from_json(json.loads(json.dumps(new.to_json()))) == new
+    name = "ci-timing-test-unit-unit-macos-latest"
 
     def opener(request: urllib.request.Request) -> bytes:
         if "artifacts?name=" in request.full_url:
-            return json.dumps({"artifacts": [artefact(1)]}).encode()
+            return json.dumps({"artifacts": [artefact(1, name=name)]}).encode()
         return zipped(new)
 
-    assert fetch_baseline("owner/repo", "ci-timing-test-unit-unit-macos-latest", 5, "", opener) == [new]
+    assert fetch_baseline("owner/repo", name, 5, "", opener) == [new]
 
 
 def test_malformed_test_time_degrades_to_cold_start() -> None:
@@ -159,7 +162,7 @@ def test_malformed_test_time_degrades_to_cold_start() -> None:
             archive.writestr("record.json", json.dumps(data))
         return buffer.getvalue()
 
-    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", "n", 5, "", opener))
+    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", UNIT_ARTEFACT_NAME, 5, "", opener))
     assert records == []
     assert "ValueError" in warnings[0]
     assert "treating as cold start" in warnings[0]
@@ -201,3 +204,21 @@ def test_record_ceiling_message_on_wall_clock_is_unchanged(capsys: pytest.Captur
         "'timing-regression-accepted' label; it changes only through a committed edit to the --ceiling flag in the "
         "workflow file."
     )
+
+
+def test_ubuntu_suites_run_in_four_shards() -> None:
+    assert UBUNTU_SHARDS == 4
+
+
+def test_junit_counts_of_a_mixed_report(tmp_path: Path) -> None:
+    report = tmp_path / "report.xml"
+    report.write_text(
+        "<testsuites><testsuite name='pytest'>"
+        "<testcase classname='tests.test_alpha' name='test_one' time='1.25'/>"
+        "<testcase classname='tests.test_alpha' name='test_two' time='0.75'><failure/></testcase>"
+        "<testcase classname='tests.test_beta' name='test_three' time='2.5'><skipped/></testcase>"
+        "<testcase classname='unknown.mod' name='test_four' time='1.0'><error/></testcase>"
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    assert junit_counts(report) == (4, 1, 1, 1)

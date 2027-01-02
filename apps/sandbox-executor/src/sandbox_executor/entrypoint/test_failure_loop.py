@@ -8,6 +8,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from sandbox_executor.entrypoint.failed_test_names import run_failing_ids as run_failing_ids
+from sandbox_executor.entrypoint.failure_records import extract_failing_ids
+from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON as NO_TARGETED_TESTS_REASON
 from sandbox_executor.entrypoint.targeted_test_mode import run_targeted_selection, select_targeted_tests
 from sandbox_executor.entrypoint.test_failure_blocker import blocker_from_text
 from sandbox_executor.entrypoint.test_failure_classify import (
@@ -24,7 +27,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
     failure_signature,
     recorded_failures,
 )
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement, measurement_passed, run_test_task
 from sandbox_executor.entrypoint.test_run_entries import diagnosis_entries, rerun_entry, run_entry
 from sandbox_executor.model_tiers import next_tier
 
@@ -76,6 +79,7 @@ class LoopOutcome:
     checkpoint_path: str | None = None
     diagnosis: Diagnosis | None = None
     test_runs: list[dict[str, Any]] = field(default_factory=list)
+    selection_output: str | None = None
 
     @property
     def parked(self) -> bool:
@@ -143,10 +147,6 @@ class _Case:
     diagnosis: Diagnosis | None = None
 
 
-def measurement_passed(measurement: TestMeasurement) -> bool:
-    return measurement.run_error is None and measurement.exit_code == 0 and (measurement.rate or 0.0) >= 1.0
-
-
 TargetedPaths = tuple[Sequence[str], Sequence[str]]
 
 
@@ -173,8 +173,8 @@ def fix_prompt(request: FixRequest) -> str:
     )
 
 
-def _case_of(measurement: TestMeasurement, output: str) -> _Case:
-    ids, excerpts = recorded_failures(output)
+def _case_of(measurement: TestMeasurement, output: str, failing_ids: tuple[str, ...] | None = None) -> _Case:
+    ids, excerpts = recorded_failures(output, extract_failing_ids(output) if failing_ids is None else failing_ids)
     return _Case(measurement, ids, excerpts, failure_signature(ids, excerpts))
 
 
@@ -203,26 +203,30 @@ class TestFailureLoop:
         self.fix_turns = 0
         self.flaky_seen = False
         self.test_runs: list[dict[str, Any]] = []
+        self.selection_output: str | None = None
 
-    def run(self, first: TestMeasurement, first_output: str) -> LoopOutcome:
-        outcome = self._diagnosed_outcome(first, first_output)
+    def run(self, first: TestMeasurement, first_output: str, failing_ids: tuple[str, ...] | None = None) -> LoopOutcome:
+        outcome = self._diagnosed_outcome(first, first_output, failing_ids)
         # why: the outcome's pair stands for the first process only; every re-run is an entry of its own.
         if outcome.measurement is not first:
             outcome.measurement = replace(outcome.measurement, mode=first.mode, seconds=first.seconds)
-        outcome.test_runs = list(self.test_runs)
+        outcome.test_runs, outcome.selection_output = list(self.test_runs), self.selection_output
         return outcome
 
     def _rerun_selection(self) -> tuple[TestMeasurement, str]:
         measurement, output = self.ports.run_selection()
+        self.selection_output = output
         self.test_runs.append(run_entry("selection_rerun", measurement.mode, measurement.seconds or 0.0))
         return measurement, output
 
-    def _diagnosed_outcome(self, first: TestMeasurement, first_output: str) -> LoopOutcome:
+    def _diagnosed_outcome(
+        self, first: TestMeasurement, first_output: str, failing_ids: tuple[str, ...] | None
+    ) -> LoopOutcome:
         if measurement_passed(first):
             return LoopOutcome("passed", first)
         if first.rate is None:
             return self._unmeasured(first)
-        case = _case_of(first, first_output)
+        case = _case_of(first, first_output, failing_ids)
         for _ in range(MAX_DIAGNOSES):
             step = self._act(self._diagnose(case))
             if isinstance(step, LoopOutcome):

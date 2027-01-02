@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +11,6 @@ from sandbox_executor.cli.commands import _flow_terminal as terminal_mod
 from sandbox_executor.cli.commands import _flow_terminal_acceptance as acceptance_mod
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_acceptance import verify_and_sync_acceptance
-from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
 from sandbox_executor.cli.commands._flow_terminal_closing import (
     hold_closing_keyword,
     ready_comment_body,
@@ -23,6 +21,8 @@ from sandbox_executor.cli.commands._flow_terminal_record import recorded_verdict
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY
+
+from tests.cli.acceptance_record_support import judged, recording_judge
 
 pytestmark = pytest.mark.usefixtures("asked_criteria_recorded_met")
 
@@ -67,6 +67,7 @@ class CardMoveFakeGh:
         self.mutations: list[list[str]] = []
         self.issue_body = issue_body
         self.issue_comments: list[dict[str, Any]] = []
+        self.is_draft = False
         self.mergeable = mergeable
         self.merge_state = merge_state
         self.pr_comment_fail = pr_comment_fail
@@ -115,7 +116,7 @@ class CardMoveFakeGh:
         payload = {
             "number": 42,
             "state": "OPEN",
-            "isDraft": False,
+            "isDraft": self.is_draft,
             "headRefOid": "abc1234",
             "baseRefName": "main",
             "mergeable": self.mergeable,
@@ -202,7 +203,7 @@ def _wire_gate(monkeypatch: pytest.MonkeyPatch, gh: CardMoveFakeGh) -> None:
     monkeypatch.setattr(terminal_mod, "send_completion_notice", lambda _slug, _pr: None)
 
 
-def test_all_boxes_met_reports_ready_and_moves_card_to_in_review(
+def test_all_boxes_met_reports_the_finished_flow_and_leaves_the_card_in_progress(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gh = CardMoveFakeGh()
@@ -212,16 +213,17 @@ def test_all_boxes_met_reports_ready_and_moves_card_to_in_review(
     exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
 
     assert exit_code == 0
-    assert len(gh.mutations) == 1
-    assert "option=opt_in_review" in gh.mutations[0]
-    assert "project=PVT_proj2" in gh.mutations[0]
-    assert "item=PVTI_item1" in gh.mutations[0]
+    assert gh.mutations == [] and "api graphql" not in gh.subcommands()
+    [posted] = [call[call.index("--body") + 1] for call in gh.calls if call[1:3] == ["pr", "comment"]]
+    assert "Flow finished" in posted and "independent acceptance check is still open" in posted
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert state["status"] == "ready"
-    assert state["card_move"] == {"moved": True, "issue_number": 1843, "column": "In review"}
+    assert "card_move" not in state
 
 
-def test_partly_met_card_reports_ready_and_moves_to_in_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_partly_met_card_reports_the_finished_flow_and_leaves_the_card_in_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gh = CardMoveFakeGh(issue_body=PARTLY_MET_ISSUE_BODY)
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
@@ -229,14 +231,13 @@ def test_partly_met_card_reports_ready_and_moves_to_in_review(tmp_path: Path, mo
     exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
 
     assert exit_code == 0
-    assert len(gh.mutations) == 1
-    assert "option=opt_in_review" in gh.mutations[0]
+    assert gh.mutations == []
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert state["status"] == "ready"
     assert state["acceptance_verification"]["all_met"] is False
     assert state["acceptance_verification"]["verified"] is True
     assert state["acceptance_verification"]["unmet_boxes"] == ["Add `src/missing.py`"]
-    assert state["card_move"] == {"moved": True, "issue_number": 1843, "column": "In review"}
+    assert "card_move" not in state
 
 
 class FailedRecord(NamedTuple):
@@ -244,156 +245,6 @@ class FailedRecord(NamedTuple):
     name_in_cause: str
     issue_body: str = PARTLY_MET_ISSUE_BODY
     issue_comments: tuple[dict[str, Any], ...] = ()
-
-
-@pytest.mark.parametrize(
-    "failed_record",
-    [
-        FailedRecord(("pr", "view", "42", "--json", "url"), "the pull request URL read"),
-        FailedRecord(("issue", "edit", "1843"), "the issue body edit"),
-        FailedRecord(
-            ("api", "-X", "PATCH"),
-            "a comment tick",
-            issue_body="- [ ] Add `src/missing.py`\n",
-            issue_comments=({"id": 555, "body": "- [ ] Update `src/feature.py`\n"},),
-        ),
-        FailedRecord(("issue", "comment", "1843"), "the resolution comment"),
-    ],
-    ids=[
-        "pull_request_url_read",
-        "issue_body_edit",
-        "comment_tick",
-        "resolution_comment",
-    ],
-)
-def test_a_verification_that_could_not_be_recorded_leaves_the_card_unmoved(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failed_record: FailedRecord
-) -> None:
-    gh = CardMoveFakeGh(issue_body=failed_record.issue_body)
-    gh.failing_commands = (failed_record.failing_command,)
-    gh.issue_comments = [dict(comment) for comment in failed_record.issue_comments]
-    _wire_gate(monkeypatch, gh)
-    result: dict[str, Any] = {}
-
-    exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
-
-    assert "— ready\n" in capsys.readouterr().err
-    assert exit_code == 1
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    acceptance = state["acceptance_verification"]
-    assert state["status"] == "not_ready"
-    assert acceptance["error"] == "acceptance_record_failed"
-    assert acceptance["cause"] == (
-        f"the acceptance verification could not be recorded: {failed_record.name_in_cause} failed"
-    )
-    assert "verified" not in acceptance
-    assert gh.mutations == [] and "api graphql" not in gh.subcommands()
-    assert "pr comment" not in gh.subcommands()
-    assert "card_move" not in state
-
-
-def test_not_ready_verdict_returns_one_without_moving_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    gh = CardMoveFakeGh(mergeable="CONFLICTING", merge_state="DIRTY")
-    _wire_gate(monkeypatch, gh)
-    result: dict[str, Any] = {}
-
-    exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
-
-    assert exit_code == 1
-    assert "repo view" not in gh.subcommands()
-    assert "api graphql" not in gh.subcommands()
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    assert "card_move" not in state
-
-
-def test_no_linked_issue_skips_card_move_without_crashing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    gh = CardMoveFakeGh()
-    adapter = GitHubAdapter(repo_dir="/repo", run=gh, which=lambda _: "/usr/bin/gh")
-    ctx = _make_context(tmp_path, work_item=None)
-
-    assert move_card_to_in_review(adapter, ctx) == {"moved": False, "reason": "no_linked_issue"}
-    assert gh.calls == []
-
-    _wire_gate(monkeypatch, gh)
-    result: dict[str, Any] = {}
-    assert apply_terminal_gate(ctx, 0, result) == 0
-    assert "repo view" not in gh.subcommands()
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    assert "card_move" not in state
-
-
-def test_github_unavailable_records_reason_without_crashing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    gh = CardMoveFakeGh()
-    adapter = GitHubAdapter(repo_dir="/repo", run=gh, which=lambda _: None)
-    ctx = _make_context(tmp_path)
-
-    assert move_card_to_in_review(adapter, ctx) == {
-        "moved": False,
-        "issue_number": 1843,
-        "reason": "github_unavailable",
-    }
-    assert gh.calls == []
-
-    verdict = TerminalVerdict(
-        ready=True,
-        pr_number="42",
-        head_sha="abc1234",
-        comments=({"body": "<!-- holon-pr-ready:abc1234 -->"},),
-    )
-    monkeypatch.setattr(terminal_mod, "GitHubAdapter", lambda _repo, _proxy: adapter)
-    monkeypatch.setattr(terminal_mod, "evaluate_terminal_gate", lambda *_a: verdict)
-    monkeypatch.setattr(
-        terminal_mod, "verify_and_sync_acceptance", lambda *_a: {"checked": False, "all_met": True, "boxes": []}
-    )
-    monkeypatch.setattr(terminal_mod, "send_completion_notice", lambda _slug, _pr: None)
-    monkeypatch.setattr(terminal_mod, "hold_closing_keyword", lambda *_a: None)
-    monkeypatch.setattr(terminal_mod, "restore_closing_keyword", lambda *_a: None)
-
-    result: dict[str, Any] = {}
-    assert apply_terminal_gate(ctx, 0, result) == 0
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    assert state["card_move"] == {"moved": False, "issue_number": 1843, "reason": "github_unavailable"}
-
-
-def test_card_move_error_redacts_secrets_warns_and_exits_zero(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    gh = CardMoveFakeGh(graphql_error=f"auth failed with token {FAKE_TOKEN}")
-    _wire_gate(monkeypatch, gh)
-    result: dict[str, Any] = {}
-
-    exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
-
-    assert exit_code == 0
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    card_move = state["card_move"]
-    assert card_move["moved"] is False
-    assert card_move["issue_number"] == 1843
-    assert card_move["column"] == "In review"
-    assert FAKE_TOKEN not in card_move["error"]
-    stderr = capsys.readouterr().err
-    assert "WARNING:" in stderr
-    assert FAKE_TOKEN not in stderr
-
-
-@pytest.mark.parametrize(
-    "exc",
-    [
-        pytest.param(OSError(f"spawn failed {FAKE_TOKEN}"), id="os-error"),
-        pytest.param(subprocess.SubprocessError(f"proc failed {FAKE_TOKEN}"), id="subprocess-error"),
-    ],
-)
-def test_os_and_subprocess_errors_return_redacted_error_dict(tmp_path: Path, exc: Exception) -> None:
-    def _failing_run(_cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
-        raise exc
-
-    adapter = GitHubAdapter(repo_dir="/repo", run=_failing_run, which=lambda _: "/usr/bin/gh")
-    outcome = move_card_to_in_review(adapter, _make_context(tmp_path))
-
-    assert outcome["moved"] is False
-    assert outcome["issue_number"] == 1843
-    assert outcome["column"] == "In review"
-    assert FAKE_TOKEN not in outcome["error"]
 
 
 def test_comment_error_is_preserved_alongside_card_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -406,7 +257,7 @@ def test_comment_error_is_preserved_alongside_card_move(tmp_path: Path, monkeypa
     assert exit_code == 0
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert "comment_error" in state
-    assert state["card_move"] == {"moved": True, "issue_number": 1843, "column": "In review"}
+    assert "card_move" not in state
 
 
 EARLIER_ALL_MET_ISSUE_BODY = (
@@ -422,6 +273,65 @@ def _gate_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gh: CardMoveFake
     result: dict[str, Any] = {}
     exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
     return exit_code, json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+
+
+def test_a_waiting_draft_withdraws_the_ready_comment_of_an_earlier_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh()
+    gh.is_draft = True
+    gh.pr_comments = [dict(EARLIER_READY_COMMENT)]
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert (exit_code, state["status"]) == (4, "awaiting_independent_check")
+    assert "<!-- holon-pr-ready-superseded:0ld0000 -->" in gh.pr_comments[0]["body"]
+    assert "ready_withdrawal_error" not in state
+    assert gh.mutations == []
+
+
+def test_a_waiting_draft_records_a_ready_comment_it_could_not_withdraw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh()
+    gh.is_draft = True
+    gh.pr_comments = [dict(EARLIER_READY_COMMENT)]
+    gh.failing_commands = (("api", "-X", "PATCH"),)
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 4 and state["ready_withdrawal_error"]
+
+
+@pytest.mark.parametrize(
+    ("is_draft", "expected"), [(True, (1, "not_ready")), (False, (0, "ready"))], ids=["draft", "open"]
+)
+def test_a_definitely_unmet_criterion_fails_a_draft_and_keeps_the_partial_report_of_an_open_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_draft: bool, expected: tuple[int, str]
+) -> None:
+    judged_unmet = recording_judge(lambda asked: judged(asked, {"Add `src/missing.py`": "not in this diff"}))
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", judged_unmet)
+    gh = CardMoveFakeGh(issue_body=PARTLY_MET_ISSUE_BODY)
+    gh.is_draft = is_draft
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert (exit_code, state["status"]) == expected
+    assert state["acceptance_verification"]["unmet_boxes"] == ["Add `src/missing.py`"]
+
+
+@pytest.mark.parametrize("is_draft", [True, False], ids=["draft", "open"])
+def test_a_failed_clearing_of_an_earlier_section_fails_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_draft: bool
+) -> None:
+    gh = CardMoveFakeGh(issue_body=EARLIER_ALL_MET_ISSUE_BODY.split("- [x]")[0] + "Notes only\n")
+    gh.is_draft = is_draft
+    gh.failing_commands = (("issue", "edit"),)
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert (exit_code, state["status"]) == (1, "not_ready")
+    assert state["stale_tick_error"] == "the issue body edit failed"
 
 
 def test_no_issue_and_dry_run_passthrough(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -464,7 +374,7 @@ def test_a_line_written_by_hand_during_the_gate_is_kept_beside_the_section_and_t
 
     exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
 
-    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert exit_code == 0 and gh.mutations == [] and "card_move" not in state
     assert gh.issue_body.startswith("## Pull request\n")
     assert gh.issue_body.endswith(
         "Context written by hand\n\n- [x] Update `src/feature.py`\n- [ ] Add `src/missing.py`\n"
@@ -520,7 +430,7 @@ def test_a_partial_verdict_replaces_an_earlier_all_met_section_and_ready_comment
 
     exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
 
-    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert exit_code == 0 and gh.mutations == [] and "card_move" not in state
     assert "All 2 acceptance criteria met" not in gh.issue_body
     assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
     assert "<!-- holon-pr-ready-superseded:0ld0000 -->" in gh.pr_comments[0]["body"]
@@ -661,7 +571,7 @@ def test_a_failed_refs_rewrite_holds_the_card(tmp_path: Path, monkeypatch: pytes
     assert exit_code == 1 and gh.mutations == [] and "card_move" not in state
     assert state["status"] == "not_ready"
     assert state["cause"].startswith("the pull request body could not be rewritten to Refs #1843: ")
-    assert "issue view" not in gh.subcommands()
+    assert not {"issue edit", "issue comment"} & set(gh.subcommands())
 
 
 def test_the_closing_keyword_returns_only_after_every_criterion_is_met_and_recorded(
@@ -671,7 +581,7 @@ def test_the_closing_keyword_returns_only_after_every_criterion_is_met_and_recor
 
     exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
 
-    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert exit_code == 0 and gh.mutations == [] and "card_move" not in state
     assert gh.pr_body == "Closes #1843\n"
     assert gh.subcommands().count("pr edit") == 2
 

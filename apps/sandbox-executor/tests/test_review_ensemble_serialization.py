@@ -213,3 +213,58 @@ def test_review_outcome_roundtrip_preserves_pending_ci() -> None:
     assert len(restored_reviewers) == 3
     assert verdict is ConsensusVerdict.PENDING_CI
     assert error is None
+
+
+def test_serialize_and_deserialize_copy_seconds_roundtrip() -> None:
+    completed = replace(
+        ReviewerResult.completed(1, "agent-a", "model-a", "r1.md", "text", CLEAN),
+        copy_seconds=1.234,
+    )
+    failed = replace(
+        ReviewerResult.failed(2, "agent-b", "model-b", "r2.md", "copy timed out"),
+        copy_seconds=18.5,
+    )
+
+    serialized_completed = review_ensemble.serialize_reviewer_result(completed)
+    serialized_failed = review_ensemble.serialize_reviewer_result(failed)
+    assert serialized_completed["copy_seconds"] == 1.234
+    assert serialized_failed["copy_seconds"] == 18.5
+
+    restored_completed = review_ensemble.deserialize_reviewer_result(serialized_completed)
+    restored_failed = review_ensemble.deserialize_reviewer_result(serialized_failed)
+    assert restored_completed.copy_seconds == 1.234
+    assert restored_failed.copy_seconds == 18.5
+
+    outcome = review_ensemble.serialize_review_outcome([completed, failed], ConsensusVerdict.FAILED, "copy failed")
+    restored, verdict, error = review_ensemble.deserialize_review_outcome(outcome)
+    assert verdict is ConsensusVerdict.FAILED
+    assert error == "copy failed"
+    assert [r.copy_seconds for r in restored] == [1.234, 18.5]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"index": 1, "agent": "a", "model": "m", "status": "COMPLETED", "verdict": "APPROVED"},
+        {"index": 1, "agent": "a", "model": "m", "status": "COMPLETED", "verdict": "APPROVED", "copy_seconds": None},
+        {"index": 2, "agent": "a", "model": "m", "status": "FAILED", "failure_reason": "boom"},
+        {"index": 2, "agent": "a", "model": "m", "status": "FAILED", "failure_reason": "boom", "copy_seconds": None},
+    ],
+)
+def test_deserialize_legacy_payloads_without_copy_seconds(payload: dict[str, Any]) -> None:
+    restored = review_ensemble.deserialize_reviewer_result(payload)
+    assert restored.copy_seconds is None
+
+
+@pytest.mark.parametrize("bad_copy", [True, False, "1.5", -0.1, float("nan"), float("inf"), float("-inf")])
+def test_deserialize_reviewer_result_rejects_malformed_copy_seconds(bad_copy: Any) -> None:
+    payload = {
+        "index": 1,
+        "agent": "a",
+        "model": "m",
+        "status": "COMPLETED",
+        "verdict": "APPROVED",
+        "copy_seconds": bad_copy,
+    }
+    with pytest.raises(ValueError, match="Invalid copy_seconds"):
+        review_ensemble.deserialize_reviewer_result(payload)

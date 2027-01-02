@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.flow import FlowContext
+from sandbox_executor.cli.commands import _flow_amend_in_place
+from sandbox_executor.flow import FlowContext, FlowStage, worktree_edit_backup
 from sandbox_executor.flow.review import carried_findings, loop_resolver_step, resolver_partial_edits
 from sandbox_executor.flow.review.carried_findings import CarriedPass
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
@@ -23,6 +25,13 @@ KILLED_TURN = "Resolver container exited with code -6 and produced no resolver r
 BINARY = "assets/blob.bin"
 DELETED = "docs/gone.md"
 PENDING_ROW = "holon-knowledge/ledger/pending/executions/E-review.jsonl"
+LEFTOVER_ONE = "holon-knowledge/kb/failure_modes/KB-failure-001.json"
+LEFTOVER_TWO = "holon-knowledge/kb/failure_modes/KB-failure-abc_2.json"
+LEFTOVER_OTHER_NAME = "holon-knowledge/kb/failure_modes/notes.json"
+TRACKED_LEFTOVER_MODIFIED = "holon-knowledge/kb/failure_modes/KB-failure-tracked-mod.json"
+TRACKED_LEFTOVER_DELETED = "holon-knowledge/kb/failure_modes/KB-failure-tracked-del.json"
+STAGED_LEFTOVER_NEW = "holon-knowledge/kb/failure_modes/KB-failure-staged-new.json"
+LEFTOVERS = (LEFTOVER_ONE, LEFTOVER_TWO)
 RESOLVER_PATHS = (
     "src/app.py",
     DELETED,
@@ -207,6 +216,76 @@ def test_an_unwritable_patch_directory_leaves_the_worktree_as_it_was(work):
     assert any("Could not save partial resolver edits" in line for line in context.logs)
 
 
+def test_a_saved_patch_is_recorded_in_the_review_state(work):
+    _edit_like_a_resolver(work)
+
+    _, context = _preserve(work, FAILED_OUTCOME)
+
+    [patch] = _patches(work)
+    assert context.review_state == {"saved_resolver_fix": str(patch)}
+    assert resolver_partial_edits._saved_fix_record(context) == str(patch)
+
+
+def test_a_second_failure_replaces_the_record_and_keeps_the_older_patch(work):
+    context = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET)
+    (work / "src" / "app.py").write_text("x = 7\n", encoding="utf-8")
+    resolver_partial_edits._preserve_partial_resolver_edits(context, 3, FAILED_OUTCOME)
+    [older] = _patches(work)
+    (work / "src" / "app.py").write_text("x = 8\n", encoding="utf-8")
+
+    resolver_partial_edits._preserve_partial_resolver_edits(context, 4, FAILED_OUTCOME)
+
+    [newer] = [patch for patch in _patches(work) if patch != older]
+    assert newer.name.startswith("iter-4-")
+    assert resolver_partial_edits._saved_fix_record(context) == str(newer)
+    assert older.is_file() and "x = 7" in older.read_text(encoding="utf-8")
+
+
+def test_a_pass_without_a_saved_patch_records_nothing(work):
+    (work / "src" / "app.py").write_text("x = 5\n", encoding="utf-8")
+    _, succeeded = _preserve(work, ResolverOutcome(head_sha="", pushed=True))
+    _git(work, "checkout", "-q", "--", "src/app.py")
+    _, clean_failure = _preserve(work, FAILED_OUTCOME)
+
+    assert succeeded.review_state == {} and clean_failure.review_state == {}
+    assert resolver_partial_edits._saved_fix_record(clean_failure) == ""
+
+
+def test_the_record_survives_the_checkpoint_form_of_the_context(work):
+    _edit_like_a_resolver(work)
+    _, context = _preserve(work, FAILED_OUTCOME)
+    [patch] = _patches(work)
+
+    resumed = FlowContext.from_dict(json.loads(json.dumps(context.to_dict())))
+
+    assert resolver_partial_edits._saved_fix_record(resumed) == str(patch)
+    resolver_partial_edits._forget_saved_fix(resumed)
+    assert resolver_partial_edits._saved_fix_record(resumed) == ""
+    assert "saved_resolver_fix" not in resumed.review_state
+    resolver_partial_edits._forget_saved_fix(resumed)
+    assert patch.is_file()
+
+
+def test_a_record_of_another_type_reads_as_no_record(work):
+    context = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET)
+    context.review_state["saved_resolver_fix"] = ["not", "a", "path"]
+
+    assert resolver_partial_edits._saved_fix_record(context) == ""
+
+
+def test_a_context_without_a_review_state_still_gets_its_patch_saved(work):
+    _edit_like_a_resolver(work)
+    logs: list[str] = []
+    bare: Any = SimpleNamespace(repo_dir=str(work), log=logs.append)
+
+    outcome = resolver_partial_edits._preserve_partial_resolver_edits(bare, 3, FAILED_OUTCOME)
+
+    [patch] = _patches(work)
+    assert outcome.error is not None and str(patch) in outcome.error
+    assert _git(work, "status", "--porcelain", "--untracked-files=all") == ""
+    assert not hasattr(bare, "review_state")
+
+
 def _fake_resolver_pass(work: Path, head: str, error: str = FAILURE) -> Any:
     def _pass(*_args: Any) -> ResolverOutcome:
         _edit_like_a_resolver(work)
@@ -283,11 +362,12 @@ def test_a_failed_carried_resolver_pass_saves_the_patch(work, monkeypatch):
 
 
 def test_a_dry_run_loop_pass_keeps_the_edits_in_place(work, monkeypatch):
-    state, _ = _drive_resolver_step(work, monkeypatch, dry_run=True)
+    state, context = _drive_resolver_step(work, monkeypatch, dry_run=True)
 
     assert state.resolver_error == FAILURE
     assert (work / BINARY).read_bytes() == b"\x80\x00changed\xfe\xff"
     assert _patches(work) == []
+    assert "saved_resolver_fix" not in context.review_state
 
 
 def test_a_dry_run_carried_pass_keeps_the_edits_in_place(work, monkeypatch):
@@ -298,3 +378,165 @@ def test_a_dry_run_carried_pass_keeps_the_edits_in_place(work, monkeypatch):
     assert outcome.error == FAILURE
     assert (work / BINARY).read_bytes() == b"\x80\x00changed\xfe\xff"
     assert _patches(work) == []
+    assert "saved_resolver_fix" not in run.context.review_state
+
+
+def _write_leftovers(work: Path) -> dict[str, bytes | None]:
+    folder = work / "holon-knowledge" / "kb" / "failure_modes"
+    folder.mkdir(parents=True, exist_ok=True)
+    (work / LEFTOVER_ONE).write_bytes(b'{"id": "KB-failure-001", "kind": "untracked"}\n')
+    (work / LEFTOVER_TWO).write_bytes(b'{"id": "KB-failure-abc_2", "bytes": [1, 2, 3]}\n')
+    return _snapshot(work, LEFTOVERS)
+
+
+def test_untracked_leftovers_stay_unchanged_and_out_of_patch_with_resolver_edits(work):
+    leftovers = _write_leftovers(work)
+    _edit_like_a_resolver(work)
+    (work / LEFTOVER_OTHER_NAME).write_text('{"note": "resolver"}\n', encoding="utf-8")
+    expected_paths = (*RESOLVER_PATHS, LEFTOVER_OTHER_NAME)
+    edited = _snapshot(work, expected_paths)
+
+    outcome, context = _preserve(work, FAILED_OUTCOME)
+
+    [patch] = _patches(work)
+    patch_text = patch.read_text(encoding="utf-8", errors="replace")
+    assert LEFTOVER_ONE not in patch_text and LEFTOVER_TWO not in patch_text
+    assert LEFTOVER_OTHER_NAME in patch_text
+    assert _snapshot(work, LEFTOVERS) == leftovers
+    assert (work / "holon-knowledge" / "kb" / "failure_modes").is_dir()
+    assert not (work / LEFTOVER_OTHER_NAME).exists()
+    assert _git(work, "status", "--porcelain", "--untracked-files=all").splitlines() == [
+        f"?? {LEFTOVER_ONE}",
+        f"?? {LEFTOVER_TWO}",
+    ]
+    assert outcome.error == (
+        f"partial resolver edits to {len(expected_paths)} file(s) saved at {patch} (git apply restores them); {FAILURE}"
+    )
+    saved_lines = [line for line in context.logs if "Saved partial resolver edits" in line]
+    assert len(saved_lines) == 1
+    assert saved_lines[0].endswith(f"to {len(expected_paths)} file(s) at {patch}; restored them to HEAD.")
+    _git(work, "apply", str(patch))
+    assert _snapshot(work, expected_paths) == edited
+    assert _snapshot(work, LEFTOVERS) == leftovers
+
+
+@pytest.mark.parametrize("with_ledger", [False, True])
+def test_untracked_leftovers_alone_write_no_patch_and_keep_outcome(work, with_ledger):
+    leftovers = _write_leftovers(work)
+    ledger_rows = _write_ledger_rows(work) if with_ledger else None
+
+    outcome, context = _preserve(work, FAILED_OUTCOME)
+
+    assert outcome is FAILED_OUTCOME
+    assert _patches(work) == []
+    assert context.review_state == {}
+    assert resolver_partial_edits._saved_fix_record(context) == ""
+    assert not any("could not" in line.lower() for line in context.logs)
+    assert _snapshot(work, LEFTOVERS) == leftovers
+    if ledger_rows is not None:
+        assert _snapshot(work, (LEDGER, PENDING_ROW)) == ledger_rows
+
+
+def test_tracked_staged_and_other_named_failure_mode_files_stay_in_patch(work):
+    folder = work / "holon-knowledge" / "kb" / "failure_modes"
+    folder.mkdir(parents=True, exist_ok=True)
+    (work / TRACKED_LEFTOVER_MODIFIED).write_text('{"v": 1}\n', encoding="utf-8")
+    (work / TRACKED_LEFTOVER_DELETED).write_text('{"v": 1}\n', encoding="utf-8")
+    _git(work, "add", TRACKED_LEFTOVER_MODIFIED, TRACKED_LEFTOVER_DELETED)
+    _git(work, "commit", "-q", "-m", "track failure mode files")
+
+    leftovers = _write_leftovers(work)
+    (work / TRACKED_LEFTOVER_MODIFIED).write_text('{"v": 2}\n', encoding="utf-8")
+    (work / TRACKED_LEFTOVER_DELETED).unlink()
+    (work / STAGED_LEFTOVER_NEW).write_text('{"v": "staged"}\n', encoding="utf-8")
+    _git(work, "add", STAGED_LEFTOVER_NEW)
+    (work / LEFTOVER_OTHER_NAME).write_text('{"v": "other"}\n', encoding="utf-8")
+    saved_paths = (
+        TRACKED_LEFTOVER_MODIFIED,
+        TRACKED_LEFTOVER_DELETED,
+        STAGED_LEFTOVER_NEW,
+        LEFTOVER_OTHER_NAME,
+    )
+    edited = _snapshot(work, saved_paths)
+
+    outcome, context = _preserve(work, FAILED_OUTCOME)
+
+    [patch] = _patches(work)
+    patch_text = patch.read_text(encoding="utf-8", errors="replace")
+    for included in saved_paths:
+        assert included in patch_text
+    assert LEFTOVER_ONE not in patch_text and LEFTOVER_TWO not in patch_text
+    assert outcome.error == (
+        f"partial resolver edits to {len(saved_paths)} file(s) saved at {patch} (git apply restores them); {FAILURE}"
+    )
+    saved_lines = [line for line in context.logs if "Saved partial resolver edits" in line]
+    assert len(saved_lines) == 1
+    assert saved_lines[0].endswith(f"to {len(saved_paths)} file(s) at {patch}; restored them to HEAD.")
+    assert _snapshot(work, LEFTOVERS) == leftovers
+    assert _git(work, "status", "--porcelain", "--untracked-files=all").splitlines() == [
+        f"?? {LEFTOVER_ONE}",
+        f"?? {LEFTOVER_TWO}",
+    ]
+    _git(work, "apply", str(patch))
+    assert _snapshot(work, saved_paths) == edited
+    assert _snapshot(work, LEFTOVERS) == leftovers
+
+
+@pytest.mark.parametrize("error", [FAILURE, KILLED_TURN])
+def test_failed_loop_resolver_pass_preserves_untracked_leftovers(work, monkeypatch, error):
+    leftovers = _write_leftovers(work)
+
+    state, _ = _drive_resolver_step(work, monkeypatch, dry_run=False, error=error)
+
+    [patch] = _patches(work)
+    patch_text = patch.read_text(encoding="utf-8", errors="replace")
+    assert LEFTOVER_ONE not in patch_text and LEFTOVER_TWO not in patch_text
+    assert _snapshot(work, LEFTOVERS) == leftovers
+    assert state.resolver_error.startswith(f"partial resolver edits to {len(RESOLVER_PATHS)} file(s) saved at {patch}")
+    assert state.resolver_error.endswith(error)
+
+
+def test_failed_carried_resolver_pass_preserves_untracked_leftovers(work, monkeypatch):
+    leftovers = _write_leftovers(work)
+    run = _carried_pass(work, monkeypatch, dry_run=False)
+
+    outcome, _, _ = carried_findings.resolve_carried_first([_finding_row()], {}, run)
+
+    [patch] = _patches(work)
+    patch_text = patch.read_text(encoding="utf-8", errors="replace")
+    assert LEFTOVER_ONE not in patch_text and LEFTOVER_TWO not in patch_text
+    assert _snapshot(work, LEFTOVERS) == leftovers
+    assert outcome.error is not None
+    assert outcome.error.startswith(f"partial resolver edits to {len(RESOLVER_PATHS)} file(s) saved at {patch}")
+
+
+def test_second_failed_pass_keeps_untracked_leftovers_and_updates_record(work):
+    leftovers = _write_leftovers(work)
+    context = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET)
+    (work / "src" / "app.py").write_text("x = 10\n", encoding="utf-8")
+    resolver_partial_edits._preserve_partial_resolver_edits(context, 3, FAILED_OUTCOME)
+    [first_patch] = _patches(work)
+
+    (work / "src" / "app.py").write_text("x = 11\n", encoding="utf-8")
+    resolver_partial_edits._preserve_partial_resolver_edits(context, 4, FAILED_OUTCOME)
+
+    [second_patch] = [patch for patch in _patches(work) if patch != first_patch]
+    assert _snapshot(work, LEFTOVERS) == leftovers
+    assert resolver_partial_edits._saved_fix_record(context) == str(second_patch)
+    for patch in (first_patch, second_patch):
+        patch_text = patch.read_text(encoding="utf-8", errors="replace")
+        assert LEFTOVER_ONE not in patch_text and LEFTOVER_TWO not in patch_text
+
+
+def test_external_callers_still_see_untracked_leftovers(work):
+    _write_leftovers(work)
+
+    assert LEFTOVER_ONE in resolver_partial_edits._uncommitted_resolver_paths(str(work))
+    assert LEFTOVER_ONE in _flow_amend_in_place._uncommitted_source_paths(str(work))
+
+    context = FlowContext(repo_dir=str(work), target_worktree=str(work), execution_branch=EXEC_TARGET)
+    worktree_edit_backup._back_up_uncommitted_worktree_edits(context, FlowStage.REVIEW)
+
+    [patch] = _patches(work)
+    assert LEFTOVER_ONE in patch.read_text(encoding="utf-8", errors="replace")
+    assert any(LEFTOVER_ONE in line for line in context.logs)

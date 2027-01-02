@@ -7,10 +7,12 @@ import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import PurePosixPath
 from typing import Any
 
-from sandbox_executor.flow.review.head_test_evidence import TestMeasurement
+from sandbox_executor.flow.review.head_test_evidence import TestMeasurement, _record_tree_run
 from sandbox_executor.flow.test_evidence import _TEST_MODES
+from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_command
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.test_slots import full_suite_slot
@@ -21,6 +23,19 @@ _LINT_COMMAND = ("uv", "run", "task", "lint")
 _TEST_COMMAND = ("uv", "run", "task", "test")
 _TARGETED_STEP = "targeted tests"
 _NOT_MEASURED_REASON = "tests not measured"
+_UNTESTED_CODE_FIX_REASON = "no test was selected for a fix that changes code, so tests were not measured"
+_UNREADABLE_FIX_REASON = "the files of the fix could not be read, so tests were not measured"
+_FIX_FILES_DIFF = ["diff", "--name-only", "-z", "--no-renames", "HEAD^", "HEAD"]
+_CONFIGURATION_DIRECTORY = "holon-config"
+_DOCUMENTATION_DIRECTORY = "docs"
+_TEMPLATE_SUFFIX = ".template"
+_README_STEM = "readme"
+_MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
+_README_SUFFIXES = _MARKDOWN_SUFFIXES | {"", ".rst", ".txt"}
+_CODE_LIKE_SUFFIXES = frozenset(
+    {".py", ".pyi", ".ipynb", ".yaml", ".yml", ".json", ".jsonc", ".jsonl", ".toml", ".ini", ".cfg", ".conf", ".env"}
+    | {".j2", ".jinja", ".jinja2", ".tmpl"}
+)
 _FULL_MODE = _TEST_MODES[1]
 _LOCK_FILE = "uv.lock"
 _FROZEN_ENV_NAME = "UV_FROZEN"
@@ -112,17 +127,79 @@ def _failed_lint(worktree: str) -> _ConsolidatedTreeVerdict | None:
     return _failed_verdict_of(_LINT_COMMAND, lint) if lint.returncode != 0 else None
 
 
-def _verify_targeted_tree(measure: _TreeMeasure, worktree: str) -> _ConsolidatedTreeVerdict:
+def _committed_fix_files(tree: str) -> list[str] | None:
+    try:
+        diff = run_git(_FIX_FILES_DIFF, cwd=tree, check=False)
+    except OSError:
+        return None
+    return [path for path in diff.stdout.split("\0") if path] if diff.returncode == 0 else None
+
+
+def _is_documentation(path: str) -> bool:
+    pure = PurePosixPath(path.replace("\\", "/"))
+    suffixes = [suffix.lower() for suffix in pure.suffixes]
+    # why: a prompt template and every file of the configuration tree steer the agents, so they count like code.
+    if _CONFIGURATION_DIRECTORY in pure.parts or _TEMPLATE_SUFFIX in suffixes:
+        return False
+    suffix = pure.suffix.lower()
+    # why: a dotfile such as .env or .gitignore has no suffix of its own but is configuration.
+    if suffix in _CODE_LIKE_SUFFIXES or pure.name.startswith("."):
+        return False
+    # why: only the root docs/ tree holds documentation of any kind; a nested docs directory may be an application.
+    in_documentation_tree = len(pure.parts) > 1 and pure.parts[0] == _DOCUMENTATION_DIRECTORY
+    if in_documentation_tree or suffix in _MARKDOWN_SUFFIXES:
+        return True
+    return pure.stem.lower() == _README_STEM and suffix in _README_SUFFIXES
+
+
+def _unmeasured_fix_refusal(worktree: str) -> str:
+    fix_files = _committed_fix_files(worktree)
+    if not fix_files:
+        return _UNREADABLE_FIX_REASON
+    return "" if all(map(_is_documentation, fix_files)) else _UNTESTED_CODE_FIX_REASON
+
+
+def _merged_single_verdict(verdicts: Sequence[_ConsolidatedTreeVerdict]) -> _ConsolidatedTreeVerdict:
+    last = verdicts[-1]
+    measured = any(v.tests_measured for v in verdicts)
+    seconds = [v.test_seconds for v in verdicts if v.test_seconds is not None]
+    mode = next((v.test_mode for v in reversed(verdicts) if v.test_mode), last.test_mode)
+    return _ConsolidatedTreeVerdict(
+        True, True, tests_measured=measured, test_mode=mode, test_seconds=sum(seconds) if seconds else None
+    )
+
+
+def _first_failure_message(ctx: Any, fallback: str | None) -> str:
+    if ctx.initial_verdict is not None:
+        return f"{ctx.initial_verdict.step} failed on the consolidated tree: {ctx.initial_verdict.output_tail}"
+    return fallback or "all single-patch tries failed verification"
+
+
+def _is_full_suite_verdict(verdict: _ConsolidatedTreeVerdict | None) -> bool:
+    if verdict is None:
+        return False
+    return verdict.test_mode == "full" or "task test" in (verdict.step or "")
+
+
+def _verify_targeted_tree(
+    measure: _TreeMeasure, worktree: str, target_branch: str = "main"
+) -> _ConsolidatedTreeVerdict:
     if (failed := _failed_lint(worktree)) is not None:
         return failed
     # why: the targeted measurement takes no full-suite slot and never starts the full-suite command.
     measurement = measure(worktree)
-    # why: no selected test is not a failure, so the fixes still consolidate; the verdict says it measured nothing.
+    # why: no selected test is not a failure for a fix that changes documentation only; the verdict says it
+    # why: measured nothing. Any other fix without a measured test is refused, so it is never pushed as passed.
     verdict = _ConsolidatedTreeVerdict(True, True, tests_measured=measurement.rate is not None)
     if measurement.exit_code != 0 or (measurement.rate is not None and measurement.rate < 1.0):
         detail = measurement.run_error or measurement.output_excerpt or ""
         verdict = _ConsolidatedTreeVerdict(False, False, _TARGETED_STEP, bounded_output_tail(detail))
-    return replace(verdict, test_mode=measurement.mode, test_seconds=measurement.seconds)
+    elif measurement.rate is None and (refusal := _unmeasured_fix_refusal(worktree)):
+        verdict = _ConsolidatedTreeVerdict(False, False, _TARGETED_STEP, refusal, tests_measured=False)
+    verdict = replace(verdict, test_mode=measurement.mode, test_seconds=measurement.seconds)
+    from sandbox_executor.flow.review.whole_tree_landing import _join_whole_tree_verdict
+
+    return _join_whole_tree_verdict(worktree, verdict, target_branch)
 
 
 def _verify_consolidated_tree(worktree: str) -> _ConsolidatedTreeVerdict:
@@ -133,6 +210,7 @@ def _verify_consolidated_tree(worktree: str) -> _ConsolidatedTreeVerdict:
         started = time.monotonic()
         tests = _runner(_TEST_COMMAND, cwd=worktree, env=test_env)
         seconds = time.monotonic() - started
+    _record_tree_run(worktree, tests)
     verdict = (
         _failed_verdict_of(_TEST_COMMAND, tests) if tests.returncode != 0 else _ConsolidatedTreeVerdict(True, True)
     )

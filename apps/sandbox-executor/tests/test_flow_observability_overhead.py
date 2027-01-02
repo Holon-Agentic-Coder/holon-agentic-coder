@@ -185,7 +185,10 @@ def test_merge_overhead_into_summary_preserves_immutability_and_slice1_compatibi
     assert setup_stage["tokens_out"] == NOT_MEASURED
     assert setup_stage["buckets"] == {}
     assert setup_stage["largest_bucket"] == NOT_MEASURED
+    assert setup_stage["tokens_by_model"] == {}
     assert setup_stage["outside_agent"]["outside_agent_seconds"] == 2.5
+    assert setup_stage.keys() == merged["stages"]["execute"].keys()
+    assert setup_stage.keys() - {"outside_agent"} == base["stages"]["execute"].keys()
 
 
 def test_combined_observability_schema_includes_turn_and_overhead_schemas() -> None:

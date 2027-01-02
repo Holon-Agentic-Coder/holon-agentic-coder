@@ -9,6 +9,8 @@ from sandbox_executor.cli.commands import discover, slot_metrics
 from sandbox_executor.orchestration.metrics_summary import summarise
 from sandbox_executor.orchestration.slot_idle_causes import IDLE_CAUSE_DESCRIPTIONS, IDLE_CAUSES, SKIP_CAUSE_ORDER
 from sandbox_executor.orchestration.stage_metrics import (
+    ALLOWED_GAP_FIELD,
+    DEFAULT_ALLOWED_SILENCE_SECONDS,
     ORCHESTRATOR_GAP_SCHEMA,
     SLOT_DISABLED_SCHEMA,
     SLOT_IDLE_SCHEMA,
@@ -70,8 +72,8 @@ def _log_path_with_idle_time(tmp_path: Path) -> str:
     return log_path
 
 
-def _output(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
-    assert slot_metrics.run(cli.build_parser().parse_args(["slot-metrics", *argv])) == 0
+def _output(capsys: pytest.CaptureFixture[str], *argv: str, now: float = 600.0) -> str:
+    assert slot_metrics.run(cli.build_parser().parse_args(["slot-metrics", *argv]), now=lambda: now) == 0
     return capsys.readouterr().out
 
 
@@ -107,12 +109,13 @@ def test_the_text_output_prints_the_idle_seconds_per_cause_of_every_slot_and_the
     assert (
         lines[0] == "slot slot-1: attempts 2, seconds 2.0, tokens in 30 out 20, clean-finish 1.0, review iterations 1"
     )
-    assert lines[-7:] == [
+    assert lines[-8:] == [
         "idle slot slot-1: seconds 150.5, by cause: queue_empty 30.5, flow_cap 60.0, slot_closed 60.0",
         "idle slot slot-2: seconds 60.0, by cause: base_ci_wait 60.0",
         "no orchestrator running: seconds 349.5",
         "slot time slot-1: running 0.0, idle 150.5, no_orchestrator 349.5, missing 0.0",
         "slot time slot-2: running 0.0, idle 60.0, no_orchestrator 349.5, missing 90.5",
+        "unaccounted slot slot-2: 160.0..250.5 (90.5s)",
         "incomplete log: missing seconds 90.5, malformed lines 0",
         "orchestrator tokens: 0",
     ]
@@ -149,6 +152,8 @@ def test_the_schema_output_equals_the_row_schema_and_needs_no_log(capsys: pytest
     assert schema["slot_missing_row"] == SLOT_MISSING_SCHEMA
     assert schema["slot_disabled_row"] == SLOT_DISABLED_SCHEMA
     assert schema["orchestrator_gap_row"] == ORCHESTRATOR_GAP_SCHEMA
+    assert isinstance(schema[ALLOWED_GAP_FIELD], str)
+    assert schema["default_allowed_silence_seconds"] == DEFAULT_ALLOWED_SILENCE_SECONDS
     assert tuple(schema["idle_causes"]) == IDLE_CAUSES
     assert schema["idle_causes"] == IDLE_CAUSE_DESCRIPTIONS
     assert schema["skip_cause_order"] == list(SKIP_CAUSE_ORDER)
@@ -159,6 +164,8 @@ def test_the_schema_output_equals_the_row_schema_and_needs_no_log(capsys: pytest
         "slot_missing_row",
         "slot_disabled_row",
         "orchestrator_gap_row",
+        ALLOWED_GAP_FIELD,
+        "default_allowed_silence_seconds",
         "idle_causes",
         "skip_cause_order",
     }

@@ -25,6 +25,8 @@ from sandbox_executor.flow.stages.review_outcome import ReviewOutcomeContext, bu
 from sandbox_executor.flow.stages.review_step_down import _quota_retry_allowed as _quota_retry_allowed
 from sandbox_executor.flow.stages.review_step_down import _review_step_down as _review_step_down
 from sandbox_executor.flow.stages.review_step_down import next_review_step_down
+from sandbox_executor.flow.stages.review_unasked_criteria import _name_criteria_the_review_does_not_judge
+from sandbox_executor.flow.stages.review_verdict_log import _format_review_loop_log_lines
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow.test_evidence import _test_results_package
@@ -34,7 +36,7 @@ from sandbox_executor.git_revisions import qualify_branch_revision, revision_arg
 from sandbox_executor.knowledge import ConsultEngine
 from sandbox_executor.quota_park import park_review
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
-from sandbox_executor.review_accounting import accounting_of, render_accounting_lines, settle_review_loop
+from sandbox_executor.review_accounting import settle_review_loop
 from sandbox_executor.review_convergence import unconverged_review_message
 from sandbox_executor.review_ensemble import ConsensusVerdict
 from sandbox_executor.worktree_head import restore_branch
@@ -320,12 +322,13 @@ def _compute_diff_summary(context: FlowContext) -> dict[str, int]:
 
 def _review_loop_with_step_down(context: FlowContext) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     github = GitHubAdapter(context.target_worktree, review_proxy_env(context))
+    _name_criteria_the_review_does_not_judge(context, github)
     loop_res = _run_engine_review_loop(context, github=github)
     step_downs: list[dict[str, Any]] = []
     while step_down := next_review_step_down(context, loop_res):
         step_downs.append(step_down)
         loop_res = _run_engine_review_loop(context, github=github)
     hold_superseded_prs(context, loop_res.get("pr"), github=github)
-    for line in [*render_accounting_lines(accounting_of(loop_res)), _ci_at_verdict_line(loop_res)]:
+    for line in _format_review_loop_log_lines(loop_res, _ci_at_verdict_line(loop_res)):
         context.log(f"[Review Loop]{line}")
     return loop_res, step_downs

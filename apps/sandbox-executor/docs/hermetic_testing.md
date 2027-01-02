@@ -113,15 +113,23 @@ No run on a developer machine can establish that the suite is safe for _any_ fut
 on every push, and both are machine-enforced:
 
 1. The canary guard above, which runs the entire directory -- so a new test file is covered the moment it is added. It
-   is marked `stress` and runs in the `Workspace survival` job rather than the unit matrix, because re-running the whole
-   unit selection in a child roughly doubled the unit job's wall time. Its negative control stays in the unit job.
+   is marked `stress` and runs in its own job, `Hermetic canary guard`, rather than the unit matrix, because re-running
+   the whole unit selection in a child roughly doubled the unit job's wall time. Its negative control stays in the unit
+   job.
 2. `test_workspace_survival_stress.py`, marked `stress`, which clones the repository onto the exact path an executor
    works in (`~/.holon-sandbox/workspace` with `HOME` redirected), runs the unit selection from inside it, and requires
    the workspace, its `.git` and its `HEAD` commit to survive. That is the incident shape; a throwaway-`HOME` canary
-   never runs _from_ the workspace and so cannot demonstrate it. It runs in the `Workspace survival` job of
-   `.github/workflows/test-stress.yml`, which fails if the suite was skipped rather than executed, and is excluded from
-   the ordinary unit matrix by marker expression because it clones the repository and re-runs the suite. That job runs
-   on `ubuntu-latest` only, so neither suite-rerunning check runs on macOS.
+   never runs _from_ the workspace and so cannot demonstrate it. It runs in the three `Workspace survival shard` jobs of
+   `.github/workflows/test-stress.yml` and is excluded from the ordinary unit matrix by marker expression because it
+   clones the repository and re-runs the suite. The jobs of that workflow run on `ubuntu-latest` only, so neither
+   suite-rerunning check runs on macOS.
+
+Each survival shard makes its own clone and runs its third of the unit selection from inside it, through the file list
+in `SURVIVAL_SHARD_FILES`; without that variable the test runs the whole selection. Every shard checks the workspace,
+its canary file, its `.git` and its `HEAD`, and runs all negative controls of `test_stress_support.py`, so a hazard in
+any test file turns the shard that ran it red. A shard fails if the survival test or a control was skipped rather than
+executed. The required check `Workspace survival (ubuntu-latest)` is a roll-up job: it passes only when the shards
+together ran every collected test, each file once.
 
 Markers are declared in `pyproject.toml` and pytest runs with `--strict-markers`, so an unregistered or misspelled
 marker fails the run instead of quietly escaping every `-m` selection.

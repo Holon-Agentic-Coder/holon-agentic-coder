@@ -63,8 +63,7 @@ Ledger entries refer to stable IDs:
 Holon maintains strictly three append-only ledgers under `holon-knowledge/ledger/`:
 
 1. **`intents.jsonl`**: Intent registration, goals, constraints, entropy budgets, and hierarchy links.
-2. **`plans.jsonl`**: Competing plan variants, predictions ($P(\text{success})$, $\Delta S$, EV), and model routing
-   metadata.
+2. **`plans.jsonl`**: Competing plans, predictions ($P(\text{success})$, $\Delta S$, EV), and model routing metadata.
 3. **`executions.jsonl`**: Execution summaries, Stage 4 PR review summaries and actions, Stage 5 calibration actions,
    and chronologically interleaved micro-actions (see the flow stage record matrix below).
 
@@ -92,8 +91,7 @@ ledger appends are guarded by `LedgerLock` (`sandbox_executor.ledger.LedgerLock`
   10.0s).
 - **Durability**: Explicit `flush()` and `os.fsync()` calls upon release before closing the file descriptor,
   guaranteeing on-disk persistence without torn writes or interleaving.
-- **Graceful Fallback**: On platforms or filesystems without flock support, logs a warning and proceeds with
-  uncoordinated appends.
+- **Graceful Fallback**: On platforms or filesystems without flock support, logs a warning and appends unlocked.
 - **Pure-Append Guarantee**: Every ledger write holds `LedgerLock` and is a pure append, except resolving a ledger that
   holds git conflict markers, which is rewritten in place under the same lock with one side's rows kept in place.
   `assert_ledger_prefix` checks, inside every `atomic_ledger_append` window, that the bytes held before the write are a
@@ -115,8 +113,7 @@ written by the role containers the flow dispatches -- the same intent-creator, p
 host then pushes that branch. In Stages 1-3, the flow writes only the plan-row back-fill of an older planner image's row
 (see the Stage 2 row) and the Stage 3 rows the Stage 3 row names. In Stages 4 and 5 the rows are appended by the stage
 functions in `sandbox_executor/flow.py`. The planner and executor entrypoints (`sandbox_executor/entrypoint/planner.py`,
-the `sandbox_executor/entrypoint/executor/` package) append further Stage 2 and Stage 3 rows of their own, listed below
-the table.
+the `sandbox_executor/entrypoint/executor/` package) append further Stage 2 and Stage 3 rows, listed below the table.
 
 | Stage             | Ledger file        | Rows appended                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ----------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -129,8 +126,7 @@ the table.
 Plan row `entropy_budget` (number, `>= 0`, optional on historic rows): the entropy budget the planner showed the
 planning agent and the executor enforces. New rows always carry it. It is resolved by
 `sandbox_executor.budgets.resolve_entropy_budget`: a valid value on the plan row, else the intent row's
-`entropy_budget`, else `DEFAULT_ENTROPY_BUDGET` (`15.0`). Historic rows without the field are never rewritten; the
-resolver falls back for them.
+`entropy_budget`, else `DEFAULT_ENTROPY_BUDGET` (`15.0`). Historic rows without it are never rewritten.
 
 Plan row decomposition decision (optional on historic rows): the planner records the outcome of `should_decompose`
 (`sandbox_executor/decomposition_rule.py`), applied to the committed plan file, so Stage 3 executes only that decision:
@@ -139,7 +135,13 @@ Plan row decomposition decision (optional on historic rows): the planner records
 `DecompositionDecision.to_plan_fields()`/`from_plan_row()`; any other recorded shape fails Stage 3 before dispatch. A
 historic row without the field is decided by the same rule and, in a flow run, superseded once by a flow row (the
 planner's fields plus the decision, a fresh `created_at`, `ledger_revision + 1`, `decision_recorded_by: "flow"`); a
-direct `holon execute`, or a flow run whose back-fill write failed, decides it in the executor.
+direct `holon execute`, or a flow run whose back-fill write failed, decides it in the executor. A `sub_intents` item may
+carry `delivers` (list of strings, optional): the full texts of the intent's acceptance criteria this part completes
+alone. Only the planner writes it, in its plan row, from the item's nested `Delivers:` numbers
+(`sandbox_executor/criterion_owners.py`), and `description` then shows the texts; historic and flow back-filled rows and
+items without a valid number carry none, and older readers ignore it. A part's acceptance check asks only the card
+criteria its `delivers` and no other part's names; the parent's pull request judges every criterion. One `delivers` that
+is not a list of strings switches ownership off for the whole row: no part is asked a criterion, and the flow continues.
 
 Shortened branch names (optional field, written only when a name was shortened to fit the 255-character ref limit; see
 `docs/git_flow.md` section 2.5.1): an intent row records `original_slug` (the unshortened slug; `slug` holds the one
@@ -193,10 +195,9 @@ Stage 3 executor entrypoint rows (all in `executions.jsonl`, under the same `E-.
   failed execution branch and appends one superseding summary (`status: "failure"`, `failure_reason: "interrupted"`,
   higher `ledger_revision`, `partial_head`, `salvaged: true` and `salvaged_file_count`, a count and never contents). No
   fourth ledger is added.
-- When action logging is enabled (`is_action_logging_enabled()`): a `command_execution` action for the agent run
-  ("Executed agent ...") and a `git_mutation` action for the commit ("Committed execution changes: ..."), plus a
-  `doc_update` action when markdown files are formatted and a `git_mutation` action when a corrupted repository is
-  re-initialised.
+- With action logging enabled (`is_action_logging_enabled()`): a `command_execution` action for the agent run ("Executed
+  agent ...") and a `git_mutation` action for the commit ("Committed execution changes: ..."), plus a `doc_update`
+  action when markdown is formatted and a `git_mutation` action when a corrupted repository is re-initialised.
 - When the plan row records `decomposition_decision: "decomposed"`: a summary with `status: "decomposed"`, `entropy`,
   `entropy_budget` and `plan_decision` (`plan_id`, `plan_branch`, `decision: "decomposed"`, `sub_intent_count`), a
   reference to the plan row's list that never copies it, and, with action logging enabled, a `plan_decomposition`
@@ -235,8 +236,7 @@ Stage 4 and Stage 5 action rows keep their historical field order and identifier
   action fields it carries the optional `rejected_patch` (workspace-relative path of the redacted diff under
   `.holon/review/rejected/`; the container result also carries the redacted, capped patch text, which the host writes
   there when the container's file did not survive) and `failed_tests` (a list of test node ids), and the redacted test
-  summary (the `short test summary info` section and the counts line) is its `error_context`. Older rows lack these
-  fields.
+  summary (the `short test summary info` section and the counts line) is its `error_context`. Older rows lack both.
 - A void correction row (`ACT-COR-{ts}-{hex8}`) marks an earlier row as void without editing it: it reuses the voided
   row's `execution_id`, `target`, `review_iteration`, `review_finding_ids` and `introduced_by_action_id`, sets
   `parent_action_id` to the voided `action_id`, `action_origin: "operator"`, `outcome: "success"`, a null
@@ -947,6 +947,13 @@ Appended when a plan execution begins, completes, fails, decomposes into sub-int
   that could not run, summed over the check and the one re-check. It is `0` on a clean run; a value of `1` or more means
   the hit counts above are incomplete. It never changes `status`, and a superseding row repeats it like the other
   self-check keys. Old readers ignore it.
+- `criterion_proof_checked`, `criterion_proof_proven`, `criterion_proof_unproven`, `criterion_proof_not_measured`,
+  `criterion_proof_runs`, `criterion_proof_seconds`: _(Optional; only on the executor's own `success` summary row when
+  the intent has criteria requiring proof)_ Advisory results of the Stage 3 acceptance-criterion proof check, which
+  never change `status`: the number of checked and proven criteria, lists of `{criterion, reason}` objects for still
+  unproven criteria and (when non-empty) unmeasured target-branch checks, plus the count and total seconds of extra
+  proof test runs. Each extra proof run is also appended to `test_runs` with `source` set to `"criterion_proof_head"` or
+  `"criterion_proof_base"`. Omitted when an intent has no criteria needing proof. Old readers ignore these keys.
 - `sub_intents`: _(Historic `decomposed` rows only)_ The plan's sub-intent list as the executor once copied it, each
   `{slug, description, goal}`. New rows never carry it and the flow no longer reads it.
 - `created_at`: Creation timestamp.

@@ -213,15 +213,36 @@ A red pipeline after the reviewers approved the diff is classified fail-safe (`f
 Noise is rerun once per run id and head, and the diff approval stands. In Stage 4 the rerun happens inside the iteration
 that saw the red pipeline, after a clean review and before the verdict, so no further reviewer ensemble runs. In Stage 5
 the merged head is polled again after the rerun. A defect, or noise still red after its rerun, goes to the resolver with
-the CI finding; a repeated timing-gate failure keeps the finding that names the slowest tests. In Stage 5 a defect
-restarts Stage 4 with that finding carried and the delta-review anchor moved to the merged head, so the fix is reviewed
-scoped although the merged head holds a target merge commit.
+the CI finding, except for a timing gate on a job the branch does not touch (see below); a timing gate on a touched job
+keeps the finding that names the slowest tests. In Stage 5 a defect restarts Stage 4 with that finding carried and the
+delta-review anchor moved to the merged head, so the fix is reviewed scoped although the merged head holds a target
+merge commit.
 
 The consensus is withdrawn only when the reviewable diff changed (the diff gate does not hold on the merged head), or
 when the scoped review of the fix does not approve. The rerun budget and the last decision live in
 `context.review_state["ci_routing"]` and are checkpointed, so a resume never reruns twice. Each decision appends one
 ledger row with the label `ci-failure-routing`. A stop message names a noise class still red after its rerun, for
 example "CI failed: CI noise (runner failure) still red after 1 rerun: unit".
+
+#### A timing gate on a job the branch does not touch
+
+A job that is still over its time limit after the rerun, with all tests passed, points to a slow runner when the branch
+has nothing to do with the job. When every red check is such a timing gate, the flow stops: the resolver is not started,
+nothing is approved, and the check stays red. What counts as touching the job is described in
+[`git_flow.md`](git_flow.md#a-timing-gate-that-stays-red).
+
+- The check whether the target branch fails too comes first and keeps its own reason, `main-baseline-failing`.
+- Findings of the reviewers in the same round are handled first, as before.
+- Beside a real failure, or beside a timing gate on a job the branch touches, the untouched job is left out of the
+  finding, so the resolver sees only the other failures.
+- This also holds when reviewers have findings in the same round: the resolver gets their findings and the real failure,
+  but not the untouched job.
+- The reason of the stop is recorded with the decision in `context.review_state["ci_routing"]`, in the
+  `ci-failure-routing` ledger row and in the error of the stage.
+- In Stage 5 the calibration is refused with the same reason. The checkpoint keeps it in the result of the stage and not
+  in `context.review_state["ci_routing"]`, so no old reason is left after a green resume. Stage 4 does not restart, and
+  the approval of the diff stays valid, so the resumed Stage 5 needs no new review. Nothing is pushed after the red
+  result, ledger rows included: they stay local until the next push.
 
 ## Scoped delta review
 

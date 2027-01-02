@@ -3,10 +3,12 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import functools
+import math
 import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,8 @@ from sandbox_executor.git_flow_worktrees import derive_worktree_layout
 from sandbox_executor.orchestration.flow_exit import slot_state_path
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
-from sandbox_executor.orchestration.slot_card_feed import ProjectCardFeed
+from sandbox_executor.orchestration.project_board_rest import RestBoardResult, read_project_board_rest
+from sandbox_executor.orchestration.slot_card_feed import ProjectCardFeed, project_items_from_gh
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, FlowTarget
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams
@@ -116,6 +119,19 @@ def graphql_calls_remaining(gh: GhRunner) -> int:
     return int(completed.stdout.strip())
 
 
+def _read_live_board_items(
+    read_rest: Callable[[], RestBoardResult],
+    read_fallback: Callable[[], list[Any] | None],
+    report: Callable[[str], None],
+) -> list[Any] | None:
+    rest = read_rest()
+    if rest.items is not None:
+        return rest.items
+    reason = rest.refusal_reason or "unknown error"
+    report(f"watch-slots: REST board read refused ({reason}); using project item-list")
+    return read_fallback()
+
+
 def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSeams | None) -> OrchestratorSeams | None:
     if args.cards and not args.card_project:
         raise SystemExit(MISSING_CARD_PROJECT)
@@ -132,11 +148,20 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     # why: one budget instance spans the orchestrator's card moves and the post-merge Done moves
     remaining = functools.partial(graphql_calls_remaining, gh)
     budget = stage.budget or GitHubRequestBudget(read_json=lambda key: None, remaining_calls=remaining)
-    board_listings = BoardListingCache(gh, budget, args.poll_seconds)
+    # why: watch mode invalidates the kept board read through BoardReadSchedule, slot_free, and own changes
+    board_listings = BoardListingCache(gh, budget, math.inf)
     mover = GhProjectCardMover(board_listings.invalidating(gh), project[1])
     card_moves = SlotCardMoves(mover=mover, budget=budget, ledger=LaunchLedger(state_dir / "launch-ledger.jsonl"))
     only_cards = frozenset(args.cards) if args.cards else None
     spawn = functools.partial(spawn_with_lease_dir, watch_slots_registry_dir(args))
+    report = functools.partial(print, file=sys.stderr)
+    read_rest = functools.partial(read_project_board_rest, gh, project)
+    read_fallback = functools.partial(project_items_from_gh, gh, project)
+    read_board_items = (
+        functools.partial(_read_live_board_items, read_rest, read_fallback, report)
+        if args.status
+        else functools.partial(board_listings.read_board, read_rest, read_fallback, report)
+    )
     feed = ProjectCardFeed(
         # why: a status read shows the live board and spends no quota refresh
         gh if args.status else board_listings.run,
@@ -145,7 +170,8 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
         intent_dir,
         intent_files_in,
         only_cards=only_cards,
-        report=lambda line: print(line, file=sys.stderr),
+        report=report,
+        read_board_items=read_board_items,
     )
     return dataclasses.replace(
         stage,

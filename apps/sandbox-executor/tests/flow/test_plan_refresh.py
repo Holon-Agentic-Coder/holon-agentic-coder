@@ -221,7 +221,9 @@ def test_ac1_a_flow_admitted_after_a_wait_gets_main_merged_before_dispatch(
     fast_forwarded_local_plan_tip = git(host, "rev-parse", f"refs/heads/{PLAN}")
     assert fast_forwarded_local_plan_tip == refreshed_plan_tip
 
-    assert_saved_admission(host, {**REFRESHED, "refreshed_to": main_sha})
+    admitted = load_checkpoint(get_default_checkpoint_path(str(host), "x")).context.admission
+    assert isinstance(admitted.get("waited_until"), str) and admitted["waited_until"]
+    assert_saved_admission(host, {**REFRESHED, "waited_until": admitted["waited_until"], "refreshed_to": main_sha})
     assert result.payload["plan_refreshed_to"] == main_sha
     [recorded] = refresh_rows(host)
     assert recorded["refreshed_to"] == main_sha and recorded["merge_commit"] == merge
@@ -262,7 +264,9 @@ def test_ac3_ledger_only_conflicts_are_interleaved_by_created_at(host: Path) -> 
     appended = [json.loads(line) for line in merged[len(base) :].splitlines()]
     assert [r.get("id") for r in appended if r.get("entry_type") == "note"] == ["plan-1", "main-2", "plan-3"]
     assert "<<<<<<<" not in git(host, "show", f"origin/{PLAN}:{PLANS}")
-    assert_saved_admission(host, {**REFRESHED, "refreshed_to": main_sha})
+    admitted = load_checkpoint(get_default_checkpoint_path(str(host), "x")).context.admission
+    assert isinstance(admitted.get("waited_until"), str) and admitted["waited_until"]
+    assert_saved_admission(host, {**REFRESHED, "waited_until": admitted["waited_until"], "refreshed_to": main_sha})
 
 
 def test_ac4_a_non_ledger_conflict_stops_stage_3_before_dispatch_and_stays_resumable(host: Path) -> None:
@@ -278,7 +282,9 @@ def test_ac4_a_non_ledger_conflict_stops_stage_3_before_dispatch_and_stays_resum
     assert git(host, "rev-parse", f"origin/{PLAN}") == old_tip
     assert len(git(host, "worktree", "list").splitlines()) == 1
     assert subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=host).returncode != 0
-    refresh_still_due = {"state": "admitted", "waited_since": WAITED_SINCE}
+    admitted = load_checkpoint(get_default_checkpoint_path(str(host), "x")).context.admission
+    assert isinstance(admitted.get("waited_until"), str) and admitted["waited_until"]
+    refresh_still_due = {"state": "admitted", "waited_since": WAITED_SINCE, "waited_until": admitted["waited_until"]}
     assert_saved_admission(host, refresh_still_due)
 
     resolve_conflict_by_merging_main_into_plan(host)
@@ -288,7 +294,7 @@ def test_ac4_a_non_ledger_conflict_stops_stage_3_before_dispatch_and_stays_resum
 
     assert again.status == StageStatus.SUCCESS, again.error
     assert executor.plan_tips == [git(host, "rev-parse", f"origin/{PLAN}")]
-    assert_saved_admission(host, {**REFRESHED, "refreshed_to": main_sha})
+    assert_saved_admission(host, {**REFRESHED, "waited_until": admitted["waited_until"], "refreshed_to": main_sha})
     [recorded] = refresh_rows(host)
     assert recorded["refreshed_to"] == main_sha and recorded["merge_commit"] is None
 

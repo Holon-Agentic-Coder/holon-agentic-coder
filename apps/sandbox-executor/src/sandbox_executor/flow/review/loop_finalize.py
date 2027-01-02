@@ -22,6 +22,7 @@ from sandbox_executor.flow.review.budget_window import (
     _is_budget_exhausted,
 )
 from sandbox_executor.flow.review.carried_findings import merge_findings
+from sandbox_executor.flow.review.conflict_continuation import _continue_on_merged_head
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ids import build_review_id
 from sandbox_executor.flow.review.iteration_history import collect_iteration_history
@@ -34,10 +35,12 @@ from sandbox_executor.flow.review.loop_runtime import (
 )
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.posting import PostRequest, decide_post, log_skipped_post, post_review_consensus
+from sandbox_executor.flow.review.published_answers import publish_and_list_missing
 from sandbox_executor.flow.review.verdict import _loop_status, render_final_verdicts
 from sandbox_executor.knowledge import append_action_event, compute_context_fingerprint
 from sandbox_executor.ledger import LedgerRewriteError, try_append_ledger_line
 from sandbox_executor.ledger.order import utc_now_z
+from sandbox_executor.review_finding_outcomes import undisposed_findings
 from sandbox_executor.review_report import (
     FindingRow,
     collect_review_data,
@@ -132,13 +135,10 @@ def _build_loop_result(state: _ReviewLoopState, inputs: _LoopResultInputs) -> di
 def _flush_post_loop_dispositions(rt: _LoopRuntime, state: _ReviewLoopState) -> list[FindingRow]:
     if rt.resolver_enabled and not rt.effective_dry_run and state.pending_dispositions:
         state.suppressed_ledger_records += rt.recorder.record(state.iteration, state.pending_dispositions)
-    remaining_findings = [
-        row
-        for row in merge_findings(
-            state.iter_findings or collect_review_data(state.reviewers).findings, state.carried_rows
-        )
-        if finding_signature(row.severity, row.path, row.line, row.summary) not in state.recorded_disposition_keys
-    ]
+    raised = merge_findings(state.iter_findings or collect_review_data(state.reviewers).findings, state.carried_rows)
+    # why: no-convergence is the reason of the halt, so the finding is still without an answer
+    answers = [d for d in state.all_dispositions if d.rejection_reason != "no-convergence"]
+    remaining_findings = undisposed_findings(raised, answers)
     if (
         rt.resolver_enabled
         and not rt.effective_dry_run
@@ -192,7 +192,7 @@ def _record_final_ledger_rows(
     review_exec_id = build_review_id(rt.context.agent)
     final_verdicts = f"final verdicts: {render_final_verdicts(state.reviewers)}"
     summary_text = (
-        f"Review Loop reached consensus approval after {state.iteration} iteration(s); PR ready for maintainer merge"
+        f"Review Loop reached consensus approval after {state.iteration} iteration(s); waits for the independent check"
         if state.consensus_reached
         else f"Review Loop halted without consensus after {state.iteration} iteration(s)"
         + (f": {'; '.join(halt_reasons)}" if halt_reasons else "")
@@ -265,11 +265,7 @@ def _log_exhausted_budget(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
 def _terminal_consensus_status(rt: _LoopRuntime, state: _ReviewLoopState) -> str:
     not_measured = state.tests_not_measured or (rt.effective_dry_run and state.passes > 0 and not state.finding_ids)
     return _loop_status(
-        state.consensus_reached,
-        state.ensemble_verdict,
-        state.halted_before_loop,
-        state.is_dirty,
-        not_measured,
+        state.consensus_reached, state.ensemble_verdict, state.halted_before_loop, state.is_dirty, not_measured
     )
 
 
@@ -315,6 +311,9 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
     posting_res, post_error, post_withheld_reason, consensus_status, approval_score = _post_terminal_consensus(
         rt, state, consensus_data, consensus_status
     )
+    post_error, continued = _continue_on_merged_head(rt, state, posting_res, post_error, _finalize_loop)
+    if continued is not None:
+        return continued
     calibration_freshness = review_calibration_freshness(rt.context, str(state.pr_res.get("pr_number") or "") or None)
     halt_reasons = loop_state._build_halt_reasons(state, post_error, consensus_status)
     halt_reasons.extend(acceptance_check.acceptance_halt_reasons(state))
@@ -324,7 +323,7 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
     )
     if not rt.effective_dry_run:
         _commit_pending_ledger_rows(rt.context, state.iteration, push=False)
-    return _build_loop_result(
+    result = _build_loop_result(
         state,
         _LoopResultInputs(
             rt.review_target,
@@ -340,3 +339,8 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
             _counted_iterations_of(state, _counted_passes_of(rt, state)),
         ),
     )
+    if not (rt.effective_dry_run or state.consensus_reached) and (
+        missing := publish_and_list_missing(rt.context, getattr(state, "all_dispositions", ()))
+    ):
+        result["open_findings"].extend(missing)
+    return result

@@ -438,7 +438,8 @@ class TestResolverAgentExecution:
         assert len(run_turn_calls) == 1
         assert run_turn_calls[0][0] == expected_cmd
         assert run_turn_calls[0][1] == repo_dir
-        assert set(run_turn_calls[0][2]) == {"turn_budgets", "watch_tree"}
+        assert set(run_turn_calls[0][2]) == {"turn_budgets", "watch_tree", "stage_timer"}
+        assert run_turn_calls[0][2]["stage_timer"] is None
         assert run_turn_calls[0][2]["watch_tree"] == repo_dir
         assert res == expected_dispositions
 
@@ -464,7 +465,8 @@ class TestResolverAgentExecution:
         assert len(run_turn_calls) == 1
         assert run_turn_calls[0][0] == expected_cmd
         assert run_turn_calls[0][1] == repo_dir
-        assert set(run_turn_calls[0][2]) == {"turn_budgets", "watch_tree"}
+        assert set(run_turn_calls[0][2]) == {"turn_budgets", "watch_tree", "stage_timer"}
+        assert run_turn_calls[0][2]["stage_timer"] is None
         assert run_turn_calls[0][2]["watch_tree"] == repo_dir
 
     def test_run_resolver_agent_raises_attribute_error_when_contracts_missing(

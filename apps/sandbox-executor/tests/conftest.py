@@ -14,12 +14,17 @@ from sandbox_executor.entrypoint.test_failure_classify import NOT_RUN
 from sandbox_executor.flow import process_reaper, run_lock
 from sandbox_executor.flow.admission import AdmissionDecision
 from sandbox_executor.flow.github import token_scopes
+from sandbox_executor.knowledge import consult
+from sandbox_executor.knowledge.ledger_fragment_sync import sync_ledger_and_fragments
 from sandbox_executor.launcher import coherence, env_files, mounts
+from sandbox_executor.ledger import validate_stage_ledger
 from sandbox_executor.runners import antigravity, claude_models
 
 from tests import fast_tmp_dirs, network_guard, serial_order_isolation
+from tests.checkout_ledger_stand_in import CheckoutLedgerStandIn, write_stand_in_ledgers
 from tests.credential_env import CREDENTIAL_ENV_NAMES
 from tests.fake_keychain import FakeKeychain
+from tests.flow.sleep_patch import time_with_sleep
 from tests.gh_write_guard import guarded_popen
 from tests.hermetic_fixtures import (
     REPO_ROOT,
@@ -324,6 +329,45 @@ def checkout_ledger_guard() -> Iterator[None]:
         )
 
 
+@pytest.fixture(scope="session")
+def checkout_ledger_stand_in(tmp_path_factory: pytest.TempPathFactory) -> CheckoutLedgerStandIn:
+    root = tmp_path_factory.mktemp("checkout-ledgers")
+    write_stand_in_ledgers(root)
+    return CheckoutLedgerStandIn(root)
+
+
+# why: the checkout's own ledgers grow with every flow, so indexing them again in each test gets slower every day.
+@pytest.fixture(autouse=True)
+def small_checkout_ledgers(monkeypatch: pytest.MonkeyPatch, checkout_ledger_stand_in: CheckoutLedgerStandIn) -> None:
+    def sync_small_ledgers(db_path: str, ledger: str) -> None:
+        stand_in = checkout_ledger_stand_in.ledger_for(ledger)
+        sync_ledger_and_fragments(db_path, stand_in)
+
+    monkeypatch.setattr(consult, "sync_ledger_and_fragments", sync_small_ledgers)
+
+
+@pytest.fixture(autouse=True)
+def small_checkout_ledger_ids(monkeypatch: pytest.MonkeyPatch, checkout_ledger_stand_in: CheckoutLedgerStandIn) -> None:
+    def validate_small_ledgers(repo_dir: str | None, stage: object) -> None:
+        checked = checkout_ledger_stand_in.repository_for(repo_dir or os.curdir)
+        validate_stage_ledger(checked, stage)
+
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.validate_stage_ledger", validate_small_ledgers)
+
+
+@pytest.fixture
+def host_push_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    waits: list[float] = []
+    monkeypatch.setattr("sandbox_executor.flow.host_remote.time", time_with_sleep(waits.append))
+    return waits
+
+
+@pytest.fixture
+def real_checkout_ledgers(small_checkout_ledgers: None, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(consult, "sync_ledger_and_fragments", sync_ledger_and_fragments)
+    return Path(REPO_ROOT) / "holon-knowledge" / "ledger"
+
+
 @pytest.fixture(autouse=True)
 def gh_write_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     blocked: list[str] = []
@@ -346,20 +390,12 @@ def network_guard_fixture(monkeypatch: pytest.MonkeyPatch, gh_write_guard: list[
         pytest.fail("Network access ran in this test: " + "; ".join(blocked), pytrace=False)
 
 
-@pytest.fixture(scope="session")
-def real_branches_identity() -> frozenset[str]:
-    identity = repository_identity(REPO_ROOT)
-    if not identity:
-        pytest.fail(f"The ref listing guard cannot identify the repository holding {REPO_ROOT}.", pytrace=False)
-    return identity
-
-
 @pytest.fixture(autouse=True)
 def real_branches_guard(
-    monkeypatch: pytest.MonkeyPatch, network_guard_fixture: list[str], real_branches_identity: frozenset[str]
+    monkeypatch: pytest.MonkeyPatch, network_guard_fixture: list[str], hermetic_git_config: str
 ) -> Iterator[list[str]]:
     blocked: list[str] = []
-    monkeypatch.setattr(subprocess, "Popen", real_branches_popen(blocked, real_branches_identity))
+    monkeypatch.setattr(subprocess, "Popen", real_branches_popen(blocked, repository_identity(REPO_ROOT)))
     yield blocked
     if blocked:
         pytest.fail(

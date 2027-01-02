@@ -312,8 +312,12 @@ def test_default_runner_lasting_unreadable_object_puts_the_note_first(
 ) -> None:
     result = local_hygiene_gate._default_run(str(tmp_path))(["git", "show", "HEAD:lasting.py"])
     assert result.returncode == 128
-    assert len(scripted_run) == 4
-    assert result.stderr.startswith(f"git could not read object {UNREADABLE_OBJECT} after 4 attempts")
+    assert len(scripted_run) == git_object_retry.MAX_ATTEMPTS
+    assert result.stderr.startswith(
+        git_object_retry.lasting_failure_note(
+            UNREADABLE_OBJECT, git_object_retry.MAX_ATTEMPTS, sum(git_object_retry.RETRY_WAITS_SECONDS)
+        )
+    )
 
 
 def test_default_runner_runs_a_tool_that_is_not_git_once(tmp_path: Path, scripted_run: list[list[str]]) -> None:

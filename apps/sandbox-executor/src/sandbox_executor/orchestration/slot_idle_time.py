@@ -147,7 +147,7 @@ class SlotIdleTime:
     def _write_failure_marker(self, now: float, slots: Sequence[str], reason: str) -> None:
         markers = [SlotMissingInterval(slot_id, now, now, reason, 0.0) for slot_id in slots]
         if markers:
-            srt.record_intervals_safely(self._metrics, markers)
+            srt.record_intervals_safely(self._metrics, markers, self._allowed_gap_seconds)
 
     def _record_measuring_failure(self, now: float, slot_pass: SlotPass) -> None:
         if self._failure is None:
@@ -230,7 +230,9 @@ class SlotIdleTime:
         return intervals
 
     def _recover_observation_failure(self, current: srt.SlotObservation, failure: _FailureState) -> None:
-        recorded = srt.record_intervals_safely(self._metrics, self._recovery_intervals(current, failure))
+        recorded = srt.record_intervals_safely(
+            self._metrics, self._recovery_intervals(current, failure), self._allowed_gap_seconds
+        )
         failed_from = failure.unwritten_from if failure.unwritten_from is not None else failure.failed_at
         failed_mono = failure.unwritten_mono if failure.unwritten_from is not None else failure.failed_mono
         updated = (
@@ -267,9 +269,9 @@ class SlotIdleTime:
             prior_rows = [
                 SlotMissingInterval(s, prior_from, previous.pass_time, "metrics_write_failed", unwritten) for s in slots
             ]
-            if unwritten <= 0.0 or srt.record_intervals_safely(self._metrics, prior_rows):
+            if unwritten <= 0.0 or srt.record_intervals_safely(self._metrics, prior_rows, self._allowed_gap_seconds):
                 prior_from = prior_mono = None
-        if not srt.record_intervals_safely(self._metrics, intervals):
+        if not srt.record_intervals_safely(self._metrics, intervals, self._allowed_gap_seconds):
             failed_from = prior_from if prior_from is not None else previous.pass_time
             failed_mono = prior_mono if prior_from is not None else previous.monotonic_time
             return replace(current, failed_intervals_from=failed_from, failed_intervals_mono=failed_mono)

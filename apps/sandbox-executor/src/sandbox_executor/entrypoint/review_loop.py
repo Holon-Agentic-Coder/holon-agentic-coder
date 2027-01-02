@@ -12,6 +12,7 @@ from typing import Any
 from sandbox_executor.agent_runner import get_workspace_dir
 from sandbox_executor.entrypoint import acceptance_check
 from sandbox_executor.entrypoint import review_loop_commit as _commit
+from sandbox_executor.entrypoint import review_loop_outcome as _outcome
 from sandbox_executor.entrypoint import review_loop_prepare as _prepare
 from sandbox_executor.entrypoint import review_loop_prompt as _prompt
 from sandbox_executor.entrypoint import review_loop_resolver as _resolver
@@ -24,6 +25,7 @@ from sandbox_executor.entrypoint.review_loop_commit import (
     _bounded_error_context,
     _intent_row,
 )
+from sandbox_executor.entrypoint.review_loop_conflicts import _check_conflicts_or_leave_to_host
 from sandbox_executor.entrypoint.review_loop_prompt import (
     _build_resolver_prompt,
     _load_resolver_findings,
@@ -32,20 +34,20 @@ from sandbox_executor.entrypoint.review_loop_prompt import (
 )
 from sandbox_executor.entrypoint.review_loop_resolver import (
     _build_resolver_outcome,
+    _resolver_no_fallback,
     _ResolverRunOutcome,
     _ResolverStepDownTarget,
     _ResolverTurnAttempt,
     _run_resolver_with_step_down,
 )
+from sandbox_executor.entrypoint.review_loop_test_repair import CommitAnswer, TestRepair
 from sandbox_executor.entrypoint.review_markdown_gate import run_markdown_gate
 from sandbox_executor.entrypoint.targeted_test_mode import ReviewTestRun
 from sandbox_executor.entrypoint.uv_lock import check_lockfile
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.delta_review_forwarding import load_forwarded_decision
 from sandbox_executor.flow.review.loop import run_review_loop
-from sandbox_executor.flow.review.verdict import review_loop_approved, review_summary_lines
-from sandbox_executor.flow.stage_conflicts import check_and_resolve_stage_conflicts
-from sandbox_executor.flow_limits import NO_FALLBACK_PAYLOAD_KEY
+from sandbox_executor.flow.stage_conflicts import _PredictedCodeConflictError, check_and_resolve_stage_conflicts
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.module_budget_guard import with_module_budget_flag
 from sandbox_executor.plan_artifact_format import format_own_plan_artifacts
@@ -154,11 +156,6 @@ def _execute_resolver_turn(
     return _ResolverTurnAttempt(raw_dispositions, error, output_tail, quota_stop)
 
 
-def _resolver_no_fallback(findings_source: str | None) -> bool:
-    payload = _read_json_payload(findings_source)
-    return isinstance(payload, dict) and bool(payload.get(NO_FALLBACK_PAYLOAD_KEY))
-
-
 def _run_resolver_mode(
     args: argparse.Namespace,
     repo_dir: str,
@@ -170,18 +167,28 @@ def _run_resolver_mode(
     findings, action_ids = _load_resolver_findings(findings_source)
     touch_set = _load_resolver_touch_set(findings_source)
     dispositions_path = os.path.join(repo_dir, ".holon", "review", f"iter-{args.iteration}", "dispositions.json")
-    pre_resolver_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
+    pre_resolver_head = ""
+    error: str | None = None
+    try:
+        pre_resolver_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
+    except _prepare.ReviewPreparationError as exc:
+        error = f"Resolver HEAD read failed: {_bounded_error_context(str(exc))}"
     intent_data = _intent_row(repo_dir, head_branch)
     with_module_budget_flag(os.environ, intent_data)
 
     raw_dispositions: list[dict[str, Any]] = []
-    error: str | None = None
     output_tail = ""
-    quota_park: dict[str, Any] | None = None
-    step_downs: list[dict[str, Any]] = []
     # why: a namespace built without the review flag stays in full mode; only an exact True turns the targeted mode on.
     targeted = getattr(args, "targeted_review_tests", False) is True
-    if findings and not args.dry_run:
+    target = _ResolverStepDownTarget(
+        agent=agent_name,
+        model=model_name,
+        execute_turn=_execute_resolver_turn,
+        no_fallback=_resolver_no_fallback(findings_source),
+    )
+    take_turn = functools.partial(_run_resolver_with_step_down, repo_dir, head_branch, args.iteration, target=target)
+    repair = TestRepair(repo_dir, args.iteration, take_turn, _RESOLVER_TESTS)
+    if error is None and findings and not args.dry_run:
         prompt = _build_resolver_prompt(
             repo_dir,
             head_branch,
@@ -191,15 +198,7 @@ def _run_resolver_mode(
             touch_set=touch_set,
             **({"targeted_tests": True} if targeted else {}),
         ) + previous_failure_section(repo_dir, pre_resolver_head)
-        target = _ResolverStepDownTarget(
-            agent=agent_name,
-            model=model_name,
-            execute_turn=_execute_resolver_turn,
-            no_fallback=_resolver_no_fallback(findings_source),
-        )
-        attempt, quota_park, step_downs = _run_resolver_with_step_down(
-            repo_dir, head_branch, args.iteration, prompt, target
-        )
+        attempt = repair.first_turn(prompt)
         raw_dispositions, error, output_tail = attempt.raw_dispositions, attempt.error, attempt.output_tail
 
     dispositions = deserialize_finding_dispositions(raw_dispositions, findings, action_ids)
@@ -213,9 +212,12 @@ def _run_resolver_mode(
                     intent_data=intent_data,
                     touch_set=touch_set,
                 )
-                dispositions, head_sha, lint_ok, tests_ok, error = _commit_resolution(
-                    repo_dir, head_branch, args.iteration, dispositions, options, pre_resolver_head=pre_resolver_head
-                )
+
+                def commit(raw: list[dict[str, Any]]) -> CommitAnswer:
+                    answers = deserialize_finding_dispositions(raw, findings, action_ids)
+                    return _commit_resolution(repo_dir, head_branch, args.iteration, answers, options)
+
+                dispositions, head_sha, lint_ok, tests_ok, error = repair.commit_repaired(raw_dispositions, commit)
     except Exception as exc:
         # why: whatever escapes verification or commit, the host still gets a result with the error preserved
         error = f"Resolver verification or commit failed: {_bounded_error_context(str(exc))}"
@@ -227,8 +229,8 @@ def _run_resolver_mode(
         tests_ok,
         error,
         output_tail,
-        quota_park=quota_park,
-        model_step_downs=tuple(step_downs),
+        quota_park=repair.quota_park,
+        model_step_downs=tuple(repair.step_downs),
         test_fields=_RESOLVER_TESTS.outcome_fields(),
     )
     outcome = _build_resolver_outcome(args, head_branch, repo_dir, findings, result)
@@ -296,7 +298,10 @@ def main() -> None:
     loop_target = review.raw if review.is_pr else review.head_branch
     head_branch = review.head_branch
 
-    check_and_resolve_stage_conflicts(repo_dir=repo_dir, target_branch="main", stage_name="review")
+    check_conflicts = functools.partial(
+        check_and_resolve_stage_conflicts, repo_dir=repo_dir, target_branch="main", stage_name="review"
+    )
+    _check_conflicts_or_leave_to_host(check_conflicts, _PredictedCodeConflictError, args.result_file)
     if args.resolve:
         _run_resolver_mode(args, repo_dir, head_branch, agent_name, model_name)
         return
@@ -326,16 +331,7 @@ def main() -> None:
             reviewer_concurrency=args.reviewer_concurrency,
         )
 
-    _prepare._write_json_result_file(args.result_file, loop_res)
-    # why: exit 0 only for an APPROVED ensemble verdict whose consensus was approved and posted
-    approved = review_loop_approved(loop_res)
-    if args.json:
-        print(json.dumps(loop_res, indent=2))
-    else:
-        _prepare._print_review_summary(
-            args.target, args.max_iterations, loop_res, approved, review_summary_lines(loop_res)
-        )
-    sys.exit(0 if approved else 1)
+    _outcome.finish_review_loop(args, loop_res)
 
 
 if __name__ == "__main__":

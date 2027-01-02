@@ -25,6 +25,17 @@ BUDGET_PROXY_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         since=BUDGETS_DOC,
     ),
     EnvironmentVariable(
+        name="HOLON_BASE_CI_RED_WAIT_SECONDS",
+        area=Area.BUDGETS,
+        purpose="Longest wait of `holon flow` for a red base CI to turn green; `0` refuses Stage 3 at once.",
+        value_type="non-negative integer seconds",
+        default="`3600`",
+        when_unset="`3600`",
+        when_invalid="non-numeric or negative keeps `3600` with a warning",
+        read_side="host",
+        since=BUDGETS_DOC,
+    ),
+    EnvironmentVariable(
         name="HOLON_STAGE_BUDGET_CALIBRATION_MINUTES",
         area=Area.BUDGETS,
         purpose="Wall-clock budget of the calibration stage.",
@@ -129,10 +140,13 @@ BUDGET_PROXY_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
     EnvironmentVariable(
         name="HOLON_TURN_STALL_SECONDS",
         area=Area.BUDGETS,
-        purpose="Silence after which a streaming agent turn counts as stalled.",
+        purpose=(
+            "Silence after which a streaming agent turn counts as stalled; a review of a large diff gets more time "
+            "when unset."
+        ),
         value_type="seconds, zero or positive, up to 7 days; `0` disables stall detection",
         default="`90` (`300` for long-thinking models/runners)",
-        when_unset="`90` (`300` for long-thinking models/runners)",
+        when_unset="`90` (`300` for long-thinking models/runners; a review of a large diff gets more)",
         when_invalid=STAGE_INVALID,
         read_side="both",
         since=BUDGETS_DOC,

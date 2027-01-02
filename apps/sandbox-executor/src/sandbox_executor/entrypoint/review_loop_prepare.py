@@ -8,6 +8,7 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
+from sandbox_executor.configuration_read_retry import ConfigurationUnreadableError, run_with_configuration_retry
 from sandbox_executor.entrypoint.review_loop_commit import RunCmd, _bounded_error_context
 from sandbox_executor.entrypoint.review_verification import missing_tool_result
 from sandbox_executor.git_object_retry import run_completed_with_object_retry
@@ -15,6 +16,7 @@ from sandbox_executor.git_retry_state import subprocess_probe
 from sandbox_executor.ledger import generate_action_id, try_append_action_record
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
+from sandbox_executor.resolver_result import PREPARATION_FAILED
 from sandbox_executor.review_target import (
     ReviewTarget,
     ReviewTargetError,
@@ -22,7 +24,14 @@ from sandbox_executor.review_target import (
     is_pr_reference,
     resolve_review_target,
 )
-from sandbox_executor.worktree_head import GitRunner, ReattachOutcome, ReattachStatus, read_head_state, reattach_branch
+from sandbox_executor.worktree_head import (
+    GitRunner,
+    ReattachOutcome,
+    ReattachStatus,
+    read_head_state,
+    reattach_branch,
+    stale_resolver_worktree,
+)
 
 
 # why: git's own error messages can carry the GitHub token when a remote URL embeds it
@@ -121,7 +130,8 @@ def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget, run_cmd_fn
             _stay_detached_at_review_head(repo_dir, target.head_branch, outcome, git)
             return
         if outcome.status is not ReattachStatus.REATTACHED:
-            raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {outcome.message}")
+            detail = stale_resolver_worktree(repo_dir, target.head_branch, git) or outcome.message
+            raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {detail}")
         print(outcome.message, file=sys.stderr)
         current_branch = target.head_branch
     if current_branch and current_branch != target.head_branch:
@@ -194,14 +204,14 @@ def _fail_preparation(
     detail = _bounded_error_context(str(error))
     ledger_file = _SCRATCH_LEDGER if result_file else None
     if not _record_preparation_failure(repo_dir, raw, error.stage, detail, ledger_file):
-        print(f"Review preparation failed ({error.stage}): {detail}", file=sys.stderr)
+        print(f"{PREPARATION_FAILED} ({error.stage}): {detail}", file=sys.stderr)
         print("No ledger row was written: the workspace has no holon-knowledge/ledger/ directory.", file=sys.stderr)
     result = {
         "target": raw,
         "consensus": {"approved": False, "status": "failed", "iterations": 0},
         "ensemble_verdict": "FAILED",
         "reviewers": [],
-        "error": f"Review preparation failed ({error.stage}): {detail}",
+        "error": f"{PREPARATION_FAILED} ({error.stage}): {detail}",
     }
     _write_json_result_file(result_file, result)
     if json_output:
@@ -218,7 +228,15 @@ def _fail_preparation(
 
 def _prepare_workspace(repo_dir: str, raw: str, run_cmd_fn: RunCmd | None = None) -> ReviewTarget:
     target = _resolve_target(repo_dir, raw)
-    return _validate_mounted_workspace(repo_dir, target, run_cmd_fn)
+    runner = run_cmd_fn or run_cmd
+    try:
+        return _validate_mounted_workspace(
+            repo_dir, target, lambda args, **options: run_with_configuration_retry(lambda: runner(args, **options))
+        )
+    except ConfigurationUnreadableError as exc:
+        raise ReviewPreparationError(
+            "validate", f"mounted workspace at '{repo_dir}' could not be checked: {exc}"
+        ) from exc
 
 
 # why: the host owns the canonical ledger and records a --result-file pass from that file, so writing it would duplicate
@@ -226,7 +244,12 @@ _SCRATCH_LEDGER = "/tmp/holon-review-executions.jsonl"
 
 
 def _print_review_summary(
-    target: str, max_iterations: int, loop_res: dict[str, Any], approved: bool, summary_lines: list[str]
+    target: str,
+    max_iterations: int,
+    loop_res: dict[str, Any],
+    summary_lines: list[str],
+    *,
+    approval_status: str | None = None,
 ) -> None:
     consensus = loop_res.get("consensus", {})
     ci = loop_res.get("ci_checks", {})
@@ -240,12 +263,18 @@ def _print_review_summary(
     for line in summary_lines:
         print(line)
     print(f"  Consensus      : {consensus.get('status', 'unknown').upper()}")
-    if not approved and loop_res.get("error"):
+    if approval_status is None and loop_res.get("error"):
         print(f"  Reason         : {_bounded_error_context(str(loop_res['error']))}")
     print("===============================================================\n")
-    if approved:
+    if approval_status == "awaiting_host_check":
+        print(
+            "Review Loop reached consensus in the container; "
+            "the host still checks the acceptance criteria before posting the approval."
+        )
+        print()
+    elif approval_status == "approved":
         print(
             "[REVIEW APPROVED] Review Loop reached consensus approval; "
-            "the PR is ready for the maintainer to merge (the flow never merges to main)."
+            "do not merge before the independent acceptance check has passed (the flow never merges to main)."
         )
         print()

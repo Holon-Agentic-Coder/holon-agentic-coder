@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import functools
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.git_locks import clear_abandoned_locks
 from sandbox_executor.git import GitRepository
+from sandbox_executor.merge_commit_guard import record_merge, settle_leftover_merge, start_merge, verify_merge_commit
 from sandbox_executor.plan_paths import REFRESH_MERGE_PREFIX, SYNC_MERGE_PREFIX, split_plan_branch
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import INTENT_SUFFIX
@@ -127,13 +129,22 @@ def merge_plan_tip(
     configure_identity: Callable[[], None],
     reconcile: Callable[[str], tuple[bool, str]],
 ) -> str | None:
+    git = functools.partial(repo.run, check=False)
+    # why: a continued run must not start on a branch that an earlier run left wrong
+    settle_leftover_merge(git)
     if _is_ancestor(repo, plan_tip, "HEAD"):
         return None
     configure_identity()
-    if repo.run(["merge", "--no-edit", plan_tip], check=False).returncode == 0:
+    record = record_merge(git, plan_tip)
+    start = start_merge(git, record, ["merge", "--no-edit", plan_tip])
+    if start.in_progress:
+        merged, message = reconcile(plan_tip)
+        return None if merged else str(message)
+    # why: git merge commits by itself here, so a failing exit code may still have left a commit to judge
+    ending = verify_merge_commit(git, record)
+    if ending.landed:
         return None
-    merged, message = reconcile(plan_tip)
-    return None if merged else str(message)
+    return ending.message if start.exit_code == 0 else f"{start.git_text} {ending.message}"
 
 
 def start_execution_branch(

@@ -66,6 +66,8 @@ def test_schema_and_sentinels_declare_all_required_fields() -> None:
         "model_wait_seconds",
         "tokens_in",
         "tokens_out",
+        "tokens_cached_read",
+        "tokens_cache_write",
         "tool_calls",
         "edits",
         "test_runs",
@@ -138,6 +140,8 @@ def test_claude_stream_json_extracts_model_wait_tools_edits_tests_and_idle() -> 
     assert record["model_wait_seconds"] == 2.0
     assert record["tokens_in"] == 120
     assert record["tokens_out"] == 45
+    assert record["tokens_cached_read"] == NOT_MEASURED
+    assert record["tokens_cache_write"] == NOT_MEASURED
     assert record["idle_seconds"] == 0.5
     assert record["wall_seconds"] == 5.0
     assert [tc["kind"] for tc in record["tool_calls"]] == ["read", "edit", "test_run"]
@@ -238,6 +242,8 @@ def test_plain_text_runner_uses_not_measured_and_never_estimates() -> None:
     assert record["model_wait_seconds"] == NOT_MEASURED
     assert record["tokens_in"] == NOT_MEASURED
     assert record["tokens_out"] == NOT_MEASURED
+    assert record["tokens_cached_read"] == NOT_MEASURED
+    assert record["tokens_cache_write"] == NOT_MEASURED
     assert record["idle_seconds"] == NOT_MEASURED
     assert record["tool_calls"] == []
     assert record["edits"] == []
@@ -259,6 +265,7 @@ def test_summarise_flow_observability_computes_stage_buckets_and_cycles() -> Non
         },
         {
             "stage": "execute",
+            "model": "gpt-5",
             "wall_seconds": 6.0,
             "model_wait_seconds": 1.0,
             "idle_seconds": 0.5,
@@ -275,6 +282,7 @@ def test_summarise_flow_observability_computes_stage_buckets_and_cycles() -> Non
         },
         {
             "stage": "execute",
+            "model": "gpt-5",
             "wall_seconds": 4.0,
             "model_wait_seconds": 1.0,
             "idle_seconds": 0.0,
@@ -297,12 +305,23 @@ def test_summarise_flow_observability_computes_stage_buckets_and_cycles() -> Non
     assert plan["largest_bucket"] == "model_wait"
     assert plan["buckets"]["model_wait"] == {"seconds": 3.0, "percent": 75.0}
     assert plan["buckets"]["edit"] == {"seconds": NOT_MEASURED, "percent": NOT_MEASURED}
+    no_figure = dict.fromkeys(("tokens_in", "tokens_out", "tokens_cached_read", "tokens_cache_write"), NOT_MEASURED)
+    assert plan["tokens_by_model"] == {NOT_MEASURED: {"turns": 1, **no_figure}}
 
     execute = summary["stages"]["execute"]
     assert execute["turns"] == 2
     assert execute["wall_seconds"] == 10.0
     assert execute["tokens_in"] == 350
     assert execute["tokens_out"] == 120
+    assert execute["tokens_by_model"] == {
+        "gpt-5": {
+            "turns": 2,
+            "tokens_in": 350,
+            "tokens_out": 120,
+            "tokens_cached_read": NOT_MEASURED,
+            "tokens_cache_write": NOT_MEASURED,
+        }
+    }
     assert execute["largest_bucket"] == "test_run"
     assert execute["buckets"]["test_run"] == {"seconds": 5.0, "percent": 50.0}
 

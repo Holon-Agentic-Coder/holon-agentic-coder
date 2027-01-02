@@ -11,6 +11,7 @@ from sandbox_executor.flow.review.acceptance_gate import acceptance_gate_blocker
 from sandbox_executor.flow.review.approval_coverage import approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import _INTENT_REVISION_KEY, approval_fingerprint_of
 from sandbox_executor.flow.review.approval_revision import _approval_counts, _seen_intent_revision
+from sandbox_executor.flow.review.recorded_test_blockers import recorded_test_blockers
 from sandbox_executor.flow.review.scope_gate import scope_gate_blockers
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
@@ -194,7 +195,10 @@ def reusable_approved_reviewers(
 
 
 def _iteration_blockers(facts: IterationGates, context: FlowContext) -> list[str]:
-    acceptance = acceptance_gate_blockers(context, context.target_worktree)
+    acceptance = [
+        *acceptance_gate_blockers(context, context.target_worktree),
+        *recorded_test_blockers(context, facts.head, facts.ci_green, facts.ci_status),
+    ]
     for blocker in acceptance:
         context.log(f"[Review Loop] Acceptance gate blocker: {blocker}")
     scope = scope_gate_blockers(context, context.target_worktree, facts.head, base_branch=facts.base_branch)

@@ -74,7 +74,7 @@ def test_push_commit_publishes_an_exact_commit_under_the_branch_name(flow_repos)
     assert _git(origin, "rev-parse", "refs/heads/remote-name") == tip
 
 
-def test_a_failed_push_through_a_tokenised_remote_leaks_no_credential(flow_repos, monkeypatch):
+def test_a_failed_push_through_a_tokenised_remote_leaks_no_credential(flow_repos, monkeypatch, host_push_waits):
     host, _origin = flow_repos
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
     _commit_on(host, "work/_", "first")
@@ -86,6 +86,7 @@ def test_a_failed_push_through_a_tokenised_remote_leaks_no_credential(flow_repos
     assert "s3cretTOKENvalue99" not in str(raised.value)
     assert "s3cretTOKENvalue99" not in raised.value.detail
     assert "through remote 'origin'" in str(raised.value)
+    assert host_push_waits == [1.0, 2.0]
 
 
 def test_remote_error_returns_the_message_or_none(flow_repos):

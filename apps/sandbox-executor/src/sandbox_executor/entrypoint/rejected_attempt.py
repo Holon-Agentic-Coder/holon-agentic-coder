@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 
+from sandbox_executor.configuration_read_retry import run_read_with_configuration_retry
 from sandbox_executor.entrypoint.pytest_summary import counts_line, summary_excerpt
 from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.git_object_retry import annotated_result, run_with_object_retry
@@ -13,6 +14,7 @@ from sandbox_executor.git_retry_state import subprocess_probe
 from sandbox_executor.knowledge import CredentialRedactor
 from sandbox_executor.ledger.fragments import PENDING_EXCLUDE_PATHSPEC
 from sandbox_executor.review_paths import REJECTED_DIR
+from sandbox_executor.saved_fix_handover import HANDOVER_FILE_NAMES, SavedFixHandover, read_handover
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +44,10 @@ def _git(workspace: str, args: list[str], env: dict[str, str]) -> str | None:
     try:
         retried = run_with_object_retry(
             command,
-            lambda: subprocess.run(command, cwd=workspace, env=env, capture_output=True, text=True, check=False),
+            lambda: run_read_with_configuration_retry(
+                command,
+                lambda: subprocess.run(command, cwd=workspace, env=env, capture_output=True, text=True, check=False),
+            ),
             subprocess_probe(workspace, env),
         )
     except OSError:
@@ -140,6 +145,8 @@ def clear_rejected_attempts(workspace: str) -> None:
     directory = os.path.join(workspace, REJECTED_DIR)
     with contextlib.suppress(OSError):
         for name in os.listdir(directory):
+            if name in HANDOVER_FILE_NAMES:
+                continue
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(directory, name))
 
@@ -178,7 +185,25 @@ def read_saved_patch(workspace: str, attempt: RejectedAttempt, limit: int = PATC
     return _cap(CredentialRedactor.redact_text(text), limit)
 
 
+def _saved_fix_section(handover: SavedFixHandover) -> str:
+    lines = ["\n## Saved fix of the stopped resolver did not pass the checks\n"]
+    lines.append(
+        f"The resolver of this flow that stopped before it finished left its fix at `{handover.patch_path}`. "
+        "It is your starting point: apply it with `git apply`, then repair it until the checks pass.\n"
+    )
+    if handover.failed_tests:
+        tests = [CredentialRedactor.redact_text(test) for test in handover.failed_tests]
+        lines.append("Failing tests:\n" + "\n".join(f"- `{test}`" for test in tests) + "\n")
+    if handover.reason:
+        reason = CredentialRedactor.redact_text(handover.reason)
+        lines.append(f"Why the saved fix was not pushed:\n```text\n{reason}\n```\n")
+    return "\n".join(lines)
+
+
 def previous_failure_section(workspace: str, head_sha: str) -> str:
+    handover = read_handover(workspace)
+    if handover is not None:
+        return _saved_fix_section(handover)
     found = latest_attempt_for_head(workspace, head_sha)
     if found is None:
         return ""

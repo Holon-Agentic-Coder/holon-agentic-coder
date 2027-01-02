@@ -16,6 +16,8 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.pr_body_limit import FILES_IN_SCOPE_HEADING, GITHUB_PR_BODY_LIMIT
 
+from tests.cli.acceptance_record_support import judged, recording_judge
+
 pytestmark = pytest.mark.usefixtures("asked_criteria_recorded_met")
 
 EXECUTION_BRANCH = "I-1797779931-hac-terminal-acceptance-tick/P-1/E-1/_"
@@ -165,11 +167,6 @@ def _wire_gate(monkeypatch: pytest.MonkeyPatch, gh: RecordingGh) -> list[tuple[s
     adapter = GitHubAdapter(repo_dir="/repo", run=gh)
     monkeypatch.setattr(terminal_mod, "GitHubAdapter", lambda _repo, _proxy: adapter)
     monkeypatch.setattr(terminal_mod, "send_completion_notice", lambda slug, pr: notices.append((slug, pr)))
-    monkeypatch.setattr(
-        terminal_mod,
-        "move_card_to_in_review",
-        lambda _adapter, _ctx: {"moved": False, "reason": "no_linked_issue"},
-    )
     return notices
 
 
@@ -200,7 +197,7 @@ def test_all_met_boxes_tick_issue_post_resolution_comment_and_mark_ready(
     assert "`abc1234`" in comment_body
     assert "<!-- holon-acceptance-sync:pr-42 -->" in comment_body
     assert len(gh.pr_comments) == 1
-    assert "Ready to merge" in gh.pr_comments[0]
+    assert "Flow finished" in gh.pr_comments[0]
     assert notices == [("demo-acceptance", 42)]
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert state["status"] == "ready"
@@ -227,12 +224,12 @@ def test_unmet_box_rewrites_closes_to_refs_names_it_on_the_issue_and_still_repor
     assert gh.issue_body.startswith(
         f"## Pull request\n\n{PR_URL} at head `deadbeef`\n\n"
         "Partial: 1 of 2 acceptance criteria met\n\n"
-        "- Add `src/missing_module.py`: this pull request cannot meet it"
-        " (named file not in the diff: src/missing_module.py); to be delivered in a follow-up slice of #1502\n"
+        "- Add `src/missing_module.py`: open for a person: src/missing_module.py;"
+        " to be confirmed by a person on #1502\n"
     )
     assert "Refs #1502" in gh.pr_body
     assert "Closes #1502" not in gh.pr_body
-    assert len(gh.pr_comments) == 1 and "Ready to merge" in gh.pr_comments[0]
+    assert len(gh.pr_comments) == 1 and "Flow finished" in gh.pr_comments[0]
     assert notices == [("demo-acceptance", 42)]
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert state["status"] == "ready"
@@ -450,7 +447,7 @@ def test_trailing_slash_directory_tokens_match_or_fail_cleanly(tmp_path: Path) -
     issue_body = "- [ ] Add command under `cli/commands/`\n- [ ] Touch package under `apps/sandbox-executor/`\n"
 
     gh_pass = RecordingGh(
-        diff_paths=["apps/sandbox-executor/src/sandbox_executor/cli/commands/flow.py"],
+        diff_paths=["apps/sandbox-executor/src/sandbox_executor/cli/commands/flow.py", "src/feature.py"],
         issue_body=issue_body,
     )
     res_pass = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_pass), ctx, verdict)
@@ -458,12 +455,12 @@ def test_trailing_slash_directory_tokens_match_or_fail_cleanly(tmp_path: Path) -
     assert [b["met"] for b in res_pass["boxes"]] == [True, True]
 
     gh_fail = RecordingGh(
-        diff_paths=["apps/sandbox-executor/src/sandbox_executor/cli/commands_extra/flow.py"],
+        diff_paths=["apps/sandbox-executor/src/sandbox_executor/cli/commands_extra/flow.py", "src/feature.py"],
         issue_body="- [ ] Add command under `cli/commands/`\n",
     )
     res_fail = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_fail), ctx, verdict)
     assert res_fail["all_met"] is False
-    assert res_fail["boxes"][0]["reason"] == "named file not in the diff: cli/commands/"
+    assert res_fail["boxes"][0]["reason"] == "open for a person: cli/commands/"
 
 
 def test_a_reused_or_imported_path_keeps_a_met_verdict_only_when_the_diff_changes_it(tmp_path: Path) -> None:
@@ -480,12 +477,12 @@ def test_a_reused_or_imported_path_keeps_a_met_verdict_only_when_the_diff_change
     res_missing = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_missing), ctx, verdict)
     assert res_missing["all_met"] is False
     assert [b["reason"] for b in res_missing["boxes"]] == [
-        "named file not in the diff: entrypoint/review_markdown_gate.py",
-        "named file not in the diff: entrypoint/review_markdown_gate.py",
+        "open for a person: entrypoint/review_markdown_gate.py",
+        "open for a person: entrypoint/review_markdown_gate.py",
     ]
     assert ["gh", "pr", "diff", "42"] not in gh_missing.calls
 
-    gh_changed = RecordingGh(diff_paths=["entrypoint/review_markdown_gate.py"], issue_body=reuse_body)
+    gh_changed = RecordingGh(diff_paths=["entrypoint/review_markdown_gate.py", "src/feature.py"], issue_body=reuse_body)
     res_changed = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_changed), ctx, verdict)
     assert [b["met"] for b in res_changed["boxes"]] == [True, True]
 
@@ -541,6 +538,8 @@ def test_the_issue_section_names_where_each_unmet_criterion_is_delivered_and_ski
     )
     gh = RecordingGh(issue_body=issue_body)
     _wire_gate(monkeypatch, gh)
+    in_a_slice = recording_judge(lambda asked: judged(asked, {"Add `src/later.py`": "not in this diff"}))
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", in_a_slice)
     result: dict[str, Any] = {}
 
     assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
@@ -550,12 +549,8 @@ def test_the_issue_section_names_where_each_unmet_criterion_is_delivered_and_ski
     assert "Partial: 0 of 3 acceptance criteria met" in section
     assert "- Add `src/later.py`: this pull request cannot meet it" in section
     assert "to be delivered in #11 (as named by the criterion; that card is not checked to exist)\n" in section
-    assert (
-        "- Add `src/missing_module.py`: this pull request cannot meet it"
-        " (named file not in the diff: src/missing_module.py); to be delivered in a follow-up slice of #1502\n"
-    ) in section
-    assert "- ~~Add~~ Rework `src/reworded.py`: this pull request cannot meet it" in section
-    assert "(named file not in the diff: src/reworded.py); to be delivered in a follow-up slice of #1502\n" in section
+    assert "- Add `src/missing_module.py`: open for a person: src/missing_module.py; to be confirmed by" in section
+    assert "Rework `src/reworded.py`: open for a person: src/reworded.py; to be confirmed by a person on #" in section
     assert "dropped" not in section and "- [" not in section
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert [box["text"] for box in state["acceptance_verification"]["boxes"]] == [
@@ -578,7 +573,7 @@ def test_superseding_the_last_unmet_criterion_replaces_the_section_and_comment_o
     superseded = "- [ ] ~~Add `src/dropped.py`~~ _superseded by #9_\n"
     gh.issue_body = gh.issue_body.replace("- [ ] Add `src/dropped.py`\n", superseded)
     gh.head_sha = "2222bbbb"
-    assert apply_terminal_gate(ctx, 0, rerun_result) == 1
+    assert apply_terminal_gate(ctx, 0, rerun_result) == 4
 
     section, _, criteria = gh.issue_body.partition("<!-- holon-pull-request-section:end -->\n\n")
     assert criteria == superseded
@@ -599,13 +594,32 @@ def test_an_issue_without_a_counted_criterion_or_an_earlier_section_is_refused_w
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
 
-    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 4
 
     assert not {"issue edit", "issue comment", "pr comment"} & set(gh.subcommands())
     assert gh.issue_body.startswith("Notes only\n") and gh.issue_comments == []
     acceptance = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))["acceptance_verification"]
     assert "verified" not in acceptance and acceptance["boxes"] == [] and "summary" not in acceptance
     assert acceptance["error"] == "acceptance_criteria_not_parsed"
+
+
+def test_a_criterion_the_engine_cannot_check_from_the_diff_exits_with_the_waiting_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sandbox_executor.cli.commands._flow_terminal_record import RecordedVerdicts
+
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", lambda *_args: RecordedVerdicts())
+    gh = RecordingGh(issue_body="- [ ] No docstrings anywhere\n")
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 4
+
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert state["status"] == "awaiting_independent_check"
+    assert state["acceptance_verification"]["error"] == "acceptance_unverified"
+    assert "finished, waits for the independent check: " in capsys.readouterr().err
+    assert gh.pr_comments == []
 
 
 def test_a_criterion_absent_from_the_intent_criteria_is_unmet_and_never_ticked(
@@ -672,7 +686,7 @@ def test_an_unverified_run_whose_comment_tick_fails_writes_no_met_row(
     earlier = {"id": 779, "body": "- met: Rollout agreed\n\n<!-- holon-acceptance-sync:pr-40 -->"}
     follow_up = {"id": 780, "body": "Follow-up:\n- [ ] Verify `src/extra.py`"}
     gh = RecordingGh(
-        diff_paths=[CALIBRATION_PATH, "src/extra.py"],
+        diff_paths=[CALIBRATION_PATH, "src/extra.py", "src/feature.py"],
         issue_body="- [x] Rollout agreed\n",
         issue_comments=[earlier, follow_up],
     )
@@ -713,25 +727,24 @@ def test_a_ticked_box_an_earlier_merged_pull_request_attests_is_not_asked_of_the
     assert "- attested: Rollout agreed" in gh.issue_comments[-1]["body"]
 
 
-@pytest.mark.parametrize(
-    "evidence_items",
-    [
-        ("src/feature.py", "tests/test_feature.py::test_cases[a, b]"),
-        ("src/feature.py", "line one\nline two"),
-    ],
-    ids=["comma_in_evidence", "newline_in_evidence"],
-)
-def test_evidence_with_commas_or_newlines_round_trips_as_a_list_and_holds_unticked_box(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evidence_items: tuple[str, ...]
+def test_evidence_with_commas_round_trips_as_a_list_and_holds_unticked_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sandbox_executor.acceptance_contract import MET, CriterionVerdict
     from sandbox_executor.cli.commands._flow_terminal_record import RecordedVerdicts
     from sandbox_executor.flow.issue_criteria import normalised_criterion
 
     criterion = "Update `src/feature.py`"
-    verdict = CriterionVerdict(criterion, MET, "verified", evidence=evidence_items)
+    verdict = CriterionVerdict(
+        criterion, MET, "verified", evidence=("src/feature.py", "tests/test_feature.py::test_cases[a, b]")
+    )
     recorded = RecordedVerdicts(by_criterion={normalised_criterion(criterion): verdict})
     monkeypatch.setattr(acceptance_mod, "recorded_verdicts", lambda *_a, **_k: recorded)
+    monkeypatch.setattr(
+        acceptance_mod,
+        "cited_test_exists",
+        lambda _repo, _base, _head, item: item == "tests/test_feature.py::test_cases[a, b]",
+    )
     gh = RecordingGh(diff_paths=[CALIBRATION_PATH, "src/feature.py"], issue_body=f"- [ ] {criterion}\n")
     _wire_gate(monkeypatch, gh)
     ctx = _make_context(tmp_path)
@@ -749,10 +762,16 @@ def test_evidence_with_commas_or_newlines_round_trips_as_a_list_and_holds_untick
     ("next_evidence", "expected_ticked"),
     [
         (("src/feature.py", "the same sentence reworded cleanly"), False),
+        (("src/feature.py", "test_does_not_exist_anywhere"), False),
         (("src/feature.py", "src/extra.py"), True),
         (("src/feature.py", "tests/test_feature.py::test_new_case"), True),
     ],
-    ids=["reworded_prose_stays_unticked", "new_head_file_reticks", "new_test_name_reticks"],
+    ids=[
+        "reworded_prose_stays_unticked",
+        "invented_test_stays_unticked",
+        "new_head_file_reticks",
+        "new_test_name_reticks",
+    ],
 )
 def test_unticked_criterion_requires_new_head_file_or_test_not_reworded_prose(
     tmp_path: Path,
@@ -771,6 +790,17 @@ def test_unticked_criterion_requires_new_head_file_or_test_not_reworded_prose(
         "recorded_verdicts",
         lambda *_a, **_k: RecordedVerdicts(by_criterion={normalised_criterion(criterion): current[0]}),
     )
+    monkeypatch.setattr(
+        acceptance_mod,
+        "cited_test_exists",
+        lambda _repo, _base, _head, item: item == "tests/test_feature.py::test_new_case",
+    )
+    monkeypatch.setattr(
+        acceptance_mod,
+        "test_exists_at_head",
+        lambda _repo, _head, item: item == "tests/test_feature.py::test_new_case",
+    )
+    monkeypatch.setattr(acceptance_mod, "file_exists_at_head", lambda _repo, _head, path: path == "src/extra.py")
     gh = RecordingGh(diff_paths=[CALIBRATION_PATH, "src/feature.py", "src/extra.py"], issue_body=f"- [ ] {criterion}\n")
     _wire_gate(monkeypatch, gh)
     ctx = _make_context(tmp_path)
@@ -819,15 +849,17 @@ def test_legacy_resolution_comment_without_structured_marker_still_holds_unticke
 def test_unticked_criterion_with_empty_earlier_evidence_stays_held_beside_another_met_criterion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sandbox_executor.acceptance_contract import MET, CriterionVerdict
+    from sandbox_executor.acceptance_contract import MET, NOT_SHOWN_BY_DIFF, CriterionVerdict
     from sandbox_executor.cli.commands._flow_terminal_record import RecordedVerdicts
     from sandbox_executor.flow.issue_criteria import normalised_criterion
 
-    held_criterion = "General readiness verified"
+    held_criterion = "`uv run pytest` passes"
     met_criterion = "Update `src/feature.py`"
     recorded = RecordedVerdicts(
         by_criterion={
-            normalised_criterion(held_criterion): CriterionVerdict(held_criterion, MET, "verified", evidence=()),
+            normalised_criterion(held_criterion): CriterionVerdict(
+                held_criterion, NOT_SHOWN_BY_DIFF, "runs in CI", evidence=()
+            ),
             normalised_criterion(met_criterion): CriterionVerdict(
                 met_criterion, MET, "verified", evidence=("src/feature.py",)
             ),

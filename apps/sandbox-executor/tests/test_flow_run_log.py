@@ -150,6 +150,7 @@ def test_attempt_numbering_halt_kinds_and_malformed_line_skipping(tmp_path: Any)
     assert flow_run_rows.halt_kind_for_exit_code(0) == "none"
     assert flow_run_rows.halt_kind_for_exit_code(3) == "limit_parked"
     assert flow_run_rows.halt_kind_for_exit_code(1) == "halt"
+    assert flow_run_rows.halt_kind_for_exit_code(4) == "none"
     with open(os.path.join(log_dir, flow_run_rows.RUN_ROWS_FILENAME), "a", encoding="utf-8") as handle:
         handle.write("{malformed\n")
     rows = flow_run_rows.read_run_rows(log_dir)

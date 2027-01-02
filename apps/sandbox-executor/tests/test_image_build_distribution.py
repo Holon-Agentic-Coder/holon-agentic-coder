@@ -11,15 +11,23 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from sandbox_executor.agent_defaults import DEFAULT_MODELS
 from sandbox_executor.image_build_commit import IMAGE_BUILD_COMMIT_STAMP, UNKNOWN_SOURCE_COMMIT
 from sandbox_executor.image_build_context import assemble_image_build_context
+from sandbox_executor.runners import RUNNER_SPECS
 
+from tests.cli.test_setup_cli import RUNNER, RUNNER_TARGETS, StandInDocker, install_stand_in_docker
+from tests.process_helpers import checked_git
 from tests.test_image_build_context import (
+    EXPECTED_CONTEXT_FILES,
+    GUARD_PLUGIN_FILE,
     REAL_APP_DIR,
     UNTRACKED,
+    assembled_files,
     assert_build_references_resolve,
     assert_dispatcher_executable,
     assert_holds_no_excluded_files,
+    write_fake_package,
 )
 
 BUILD_TIMEOUT_SECONDS = 120
@@ -54,6 +62,26 @@ import sandbox_executor.image_build_context as image_build_context
 assert Path(image_build_context.__file__).resolve().is_relative_to(Path(site_dir).resolve())
 context = image_build_context.assemble_image_build_context(Path(destination))
 print(json.dumps({"directory": str(context.directory), "digest": context.digest, "commit": context.source_commit}))
+"""
+DOCTOR_RUNNER = "claude"
+DOCTOR_MODEL = DEFAULT_MODELS[DOCTOR_RUNNER]
+SETUP_PROGRAM = """
+import sys
+from pathlib import Path
+site_dir, runner = sys.argv[1:3]
+sys.path.insert(0, site_dir)
+from sandbox_executor.cli.main import main
+assert Path(sys.modules[main.__module__].__file__).resolve().is_relative_to(Path(site_dir).resolve())
+main(["setup", "--agent", runner])
+"""
+DOCTOR_PROGRAM = """
+import sys
+from pathlib import Path
+site_dir, runner, model = sys.argv[1:4]
+sys.path.insert(0, site_dir)
+from sandbox_executor.cli.main import main
+assert Path(sys.modules[main.__module__].__file__).resolve().is_relative_to(Path(site_dir).resolve())
+main(["doctor", "--agent", runner, "--model", model])
 """
 
 
@@ -179,6 +207,34 @@ def plain_wheel(source_copy: Path, tmp_path_factory: pytest.TempPathFactory) -> 
     return wheel
 
 
+def test_installed_layout_gives_the_checkout_digest(tmp_path: Path) -> None:
+    package_dir = write_fake_package(tmp_path / "checkout")
+    checkout = assemble_image_build_context(tmp_path / "checkout-context", package_dir, UNTRACKED)
+    installed_package = tmp_path / "site/sandbox_executor"
+    shutil.copytree(package_dir, installed_package)
+    packaged_inputs = installed_package / "image_build_inputs"
+    for name in ("Dockerfile", "docker-bake.hcl", "entrypoint/role_dispatcher.sh", GUARD_PLUGIN_FILE):
+        (packaged_inputs / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(package_dir.parents[1] / name, packaged_inputs / name)
+    installed = assemble_image_build_context(tmp_path / "installed-context", installed_package, UNTRACKED)
+    assert installed.digest == checkout.digest
+    assert_dispatcher_executable(installed.directory)
+
+
+def test_installed_package_inside_an_unrelated_repository_is_copied_whole(tmp_path: Path) -> None:
+    package_dir = write_fake_package(tmp_path / "checkout")
+    repository = tmp_path / "unrelated"
+    installed_package = repository / "site/sandbox_executor"
+    shutil.copytree(package_dir, installed_package)
+    shutil.copytree(package_dir.parents[1] / "entrypoint", installed_package / "image_build_inputs/entrypoint")
+    for name in ("Dockerfile", "docker-bake.hcl"):
+        shutil.copyfile(package_dir.parents[1] / name, installed_package / "image_build_inputs" / name)
+    checked_git(tmp_path, "init", "-q", str(repository))
+    checked_git(repository, "add", "site/sandbox_executor/image_build_inputs/Dockerfile")
+    context = assemble_image_build_context(tmp_path / "context", installed_package)
+    assert assembled_files(context.directory) == EXPECTED_CONTEXT_FILES
+
+
 def test_sdist_carries_the_stamp_and_the_build_inputs(git_artifacts: GitArtifacts, head_commit: str) -> None:
     with tarfile.open(git_artifacts.sdist) as archive:
         root = archive.getnames()[0].split("/")[0]
@@ -239,3 +295,136 @@ def test_editable_wheel_holds_no_stamp_and_no_input_copies(git_project: Path, tm
     assert WHEEL_STAMP not in members
     assert not set(PACKAGED_INPUTS) & members
     assert any(member.endswith(".pth") for member in members)
+
+
+def _run_installed_setup(
+    site_dir: Path, work_dir: Path, docker: StandInDocker, runner: str = RUNNER
+) -> subprocess.CompletedProcess[str]:
+    home, system_temp = work_dir / "home", work_dir / "system-temp"
+    for directory in (home, system_temp):
+        directory.mkdir(exist_ok=True)
+    cred_key = "HOLON_AGENT_KEY" if RUNNER_SPECS[runner].accepts_generic_agent_key else "HOLON_AGENT_OAUTH_TOKEN"
+    return subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", SETUP_PROGRAM, str(site_dir), runner],
+        cwd=work_dir,
+        env={
+            "PATH": str(docker.bin_dir),
+            "HOME": str(home),
+            "TMPDIR": str(system_temp),
+            "GITHUB_TOKEN": "ghp_test_token",
+            "HOLON_MODEL": DEFAULT_MODELS[runner],
+            cred_key: "test-dummy-credential",
+        },
+        check=False,
+        timeout=BUILD_TIMEOUT_SECONDS,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _run_installed_doctor(
+    site_dir: Path,
+    work_dir: Path,
+    docker: StandInDocker,
+    runner: str = DOCTOR_RUNNER,
+    model: str = DOCTOR_MODEL,
+) -> subprocess.CompletedProcess[str]:
+    home, system_temp = work_dir / "home", work_dir / "system-temp"
+    for directory in (home, system_temp):
+        directory.mkdir(exist_ok=True)
+    return subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", DOCTOR_PROGRAM, str(site_dir), runner, model],
+        cwd=work_dir,
+        env={
+            "PATH": str(docker.bin_dir),
+            "HOME": str(home),
+            "TMPDIR": str(system_temp),
+            "HOLON_AGENT_KEY": "test-dummy-key",
+            "ANTHROPIC_API_KEY": "test-dummy-key",
+        },
+        check=False,
+        timeout=BUILD_TIMEOUT_SECONDS,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_installed_setup_builds_the_images_of_the_runner_without_a_clone(
+    git_artifacts: GitArtifacts, git_installed: InstalledContext, head_commit: str, tmp_path: Path
+) -> None:
+    site_dir = _install(git_artifacts.wheel_from_sdist, tmp_path / "site")
+    docker = install_stand_in_docker(tmp_path)
+
+    first = _run_installed_setup(site_dir, tmp_path, docker)
+    assert first.returncode == 0, first.stdout + first.stderr
+    calls = docker.bake_calls()
+    assert docker.baked_targets() == RUNNER_TARGETS
+    assert {call.commit for call in calls} == {head_commit}
+    digest_label = f"*.labels.org.holon.build-context-digest={git_installed.digest}"
+    assert all(digest_label in call.arguments for call in calls)
+    assert all(call.bake_file_found and not Path(call.directory).exists() for call in calls)
+
+    docker.call_log.unlink()
+    second = _run_installed_setup(site_dir, tmp_path, docker)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert docker.bake_calls() == []
+    assert "up to date" in second.stdout
+
+
+def _assert_stale_doctor_then_setup_passes(
+    site_dir: Path,
+    work_dir: Path,
+    docker: StandInDocker,
+    expected_image_digest: str,
+    expected_installed_digest: str,
+) -> None:
+    system_temp = work_dir / "system-temp"
+    if docker.call_log.exists():
+        docker.call_log.unlink()
+    stale = _run_installed_doctor(site_dir, work_dir, docker)
+    combined = stale.stdout + stale.stderr
+    assert stale.returncode != 0, combined
+    assert docker.run_calls() == []
+    assert [call.arguments[:2] for call in docker.calls()] == [["image", "inspect"]]
+    assert f"holon/agent-{DOCTOR_RUNNER}" in combined
+    assert expected_image_digest in combined
+    assert expected_installed_digest in combined
+    assert f"holon setup --agent {DOCTOR_RUNNER}" in combined
+    assert list(system_temp.iterdir()) == []
+
+    built = _run_installed_setup(site_dir, work_dir, docker, runner=DOCTOR_RUNNER)
+    assert built.returncode == 0, built.stdout + built.stderr
+    docker.call_log.unlink()
+    fresh = _run_installed_doctor(site_dir, work_dir, docker)
+    assert fresh.returncode == 0, fresh.stdout + fresh.stderr
+    assert len(docker.run_calls()) == 1
+    assert list(system_temp.iterdir()) == []
+
+
+def test_installed_doctor_and_setup_across_upgrade_and_downgrade(
+    git_artifacts: GitArtifacts, git_installed: InstalledContext, source_copy: Path, tmp_path: Path
+) -> None:
+    changed_project = _copy_project(source_copy, tmp_path / "wheel-b-project")
+    dockerfile = changed_project / "Dockerfile"
+    dockerfile.write_bytes(dockerfile.read_bytes() + b"\n# upgrade\n")
+    wheel_b = _build(changed_project, "build_wheel", tmp_path / "wheel-b-out")
+    probe_b_work = tmp_path / "probe-b-work"
+    probe_b_work.mkdir()
+    digest_b = _assemble_installed(_install(wheel_b, tmp_path / "probe-b-site"), probe_b_work).digest
+    digest_a = git_installed.digest
+    assert digest_b != digest_a
+
+    site_dir = tmp_path / "site"
+    docker = install_stand_in_docker(tmp_path)
+    docker.labels_of(f"agent-{DOCTOR_RUNNER}").write_text("{}", encoding="utf-8")
+
+    _install(git_artifacts.wheel_from_sdist, site_dir)
+    _assert_stale_doctor_then_setup_passes(site_dir, tmp_path, docker, "none", digest_a)
+
+    shutil.rmtree(site_dir)
+    _install(wheel_b, site_dir)
+    _assert_stale_doctor_then_setup_passes(site_dir, tmp_path, docker, digest_a, digest_b)
+
+    shutil.rmtree(site_dir)
+    _install(git_artifacts.wheel_from_sdist, site_dir)
+    _assert_stale_doctor_then_setup_passes(site_dir, tmp_path, docker, digest_b, digest_a)

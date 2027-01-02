@@ -20,6 +20,7 @@ from sandbox_executor.plan_ev_sync import PlanMetrics, rounded_plan_ev
 from sandbox_executor.proportional_metric import proportional_plan_impact
 from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.redaction import redact_agent_secrets, redact_command_args
+from sandbox_executor.ref_names import recorded_intent_id
 from sandbox_executor.replan_touch_set import scope_files_to_keep
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, parse_touch_set_section
 from sandbox_executor.touch_set_overlap import broad_entries
@@ -65,6 +66,7 @@ class PlanContext:
     plan_md_rel: str
     plan_md_path: str
     ledger_revision: int = 1
+    targeted_tests: bool = False
 
 
 # why: one pass, so a value is never rescanned and braces inside it are never re-expanded
@@ -248,7 +250,7 @@ def build_template_values(ctx: PlanContext, runner_version: str, intent_data: Ma
         "agent": ctx.agent_name,
         "agent_version": runner_version,
         "model": ctx.model_name,
-        "intent_id": str(intent_data.get("intent_id", intent_data.get("branch", ctx.intent_branch_prefix))),
+        "intent_id": recorded_intent_id(intent_data) or ctx.intent_branch_prefix,
         "parent_intent_id": str(intent_data.get("parent_intent_id", "NONE")),
         "description": str(intent_data.get("description", "")),
         "plan_id": ctx.plan_id,

@@ -581,6 +581,33 @@ resolver head fast-forward only). Before the Stage 4 review-loop container start
 execution and base branches, so the container's diff check resolves them without fetching. A failed host fetch or push
 names the operation, branch and remote. No `ssh-agent` or repository URL variable is involved, so an SSH `origin` works.
 
+**Repository configuration in a container.** All worktrees of a repository share one configuration file, and git changes
+it by putting a new file in its place. That can detach a mount on the old file, and git in a container then fails for
+some seconds with `unknown error occurred while reading the configuration files`. So a container that works on a linked
+worktree never looks the file up in the shared directory. For each launch the host makes a small directory below
+`~/.holon/tmp` with a copy of the configuration and links to everything else in the repository's git directory. The
+container sees it read-only beside the workspace, and the worktree's pointer to the common git directory names it there.
+Commits, refs and test slots therefore still reach the repository itself.
+
+- A setting changed on the host during a run reaches the next container, not the running one.
+- The copy ends with `branch.autoSetupMerge = false`. Without it, a checkout that creates a branch from a
+  remote-tracking branch would try to write the upstream into the read-only copy and fail. An explicit `--track` still
+  fails.
+- A plain local `git clone` of the workspace fails in the container with exit code 128, because `objects` is a link
+  there and git refuses to clone it with `--local`. Use `git clone --no-local` or `git clone --shared`.
+- The launcher removes the directory when the container has ended. If the launcher was killed, a later launch removes
+  the directory once it is older than seven days.
+- When the directory cannot be made, the launch stops before any container starts and names the cause.
+
+Three cases are not covered:
+
+- **`packed-refs`:** `git branch -D` and `git pack-refs` on the host replace this file too, and it stays a single
+  mounted file, so a read of a packed ref can still fail for a moment.
+- **A primary checkout as the workspace:** its git directory lies inside the checkout, so its configuration is still the
+  shared file, mounted on its own.
+- **Containers that already run when this version is installed:** mounts are fixed when a container starts, so they keep
+  the shared file until they end.
+
 #### CI wait budget and outcomes
 
 Waiting for CI and judging code run on different clocks. After the reviewers approve, the review loop waits for pending
@@ -622,7 +649,7 @@ without waiting for the rerun. A noise check that shares its run with a defect i
 failed jobs would also rerun the defect. The names of the noise checks rerun on the head are kept in the checkpointed
 `review_state.ci_routing.noise_rerun`, and those checks are left out of the `FIND-CI-<iteration>` finding; when only
 such checks failed, no `FIND-CI` finding is handed over. A noise check still red after its one rerun is no longer left
-out and goes to the resolver as before.
+out and goes to the resolver, unless it is a timing gate on a job the branch does not touch.
 
 The budget applies per wait, not per loop: each iteration that reaches the post-review CI gate gets a fresh wait, so a
 loop of N iterations whose checks each settle after a long wait can spend up to N times the budget. A wait that ends
@@ -645,6 +672,57 @@ When the review ends without approval, the Stage 4 error says which outcome occu
 
 `test suite reported failures` appears only when the local test run really failed. When nothing specific blocked the
 review, the error says `no specific blocker was recorded` instead of blaming the tests.
+
+##### A timing gate that stays red
+
+When only timing gates are red after the rerun, all tests passed and the branch touches none of these jobs, the flow
+stops instead of starting a repair. The branch touches a job when its diff against the target branch changes one of
+these:
+
+- the workflow file that defines the job;
+- the action that runs the timing gate, `.github/actions/ci-timing-gate/`;
+- a timing gate script, `scripts/ci_timing_*.py`;
+- the budget check `scripts/check_ci_runtime_budget.py`;
+- `scripts/unit_test_timings.json` or `scripts/unit_test_shard.py` when the job references it, or `Makefile` when the
+  job runs `make` or names `Makefile`;
+- a test file that the commands of the job name;
+- a file with a test that the output of the gate, in one of the two runs, names as grown or as new;
+- a module in a `tests` folder that such a test file (or an applicable `conftest.py`) loads via `import`,
+  `pytest_plugins`, or `importlib.import_module` with a fixed string name;
+- a module in a `tests` folder that is loaded indirectly, through other modules in `tests` folders;
+- the `__init__.py` of a package in a `tests` folder that holds such a test file or module, and what it loads there;
+- a `conftest.py` that applies to such a test file: one in the folder of the file or in a folder above it.
+
+Some jobs run `pytest` without naming a test file, for example the unit shards. For such a job every tracked
+`conftest.py` counts. A changed test helper does not count for it unless a grown or new test named by the gate output
+(or its applicable `conftest.py`) loads that helper directly or transitively, because otherwise nearly every change to a
+helper would belong to these jobs.
+
+A red roll-up check stands for its red shards. The gate output names only its slowest tests, so a grown test that it
+does not name does not count, and neither does product code that makes a test slower without one of these changes. When
+something needed for this decision cannot be read, it is read once more; after that the failure is handed to the
+resolver, and the flow log names what could not be read.
+
+The error of the stage names the job, the time of both runs, the limit, the command that runs the failed job again and
+the command that resumes the flow from the checkpoint. Run the job again, wait for it to finish, then resume:
+
+- **Green:** the flow goes on.
+- **Still red:** the flow stops again with the new times. It starts no rerun of its own for the same run and head.
+
+The merged-head check of Stage 5 follows the same rule and names `--from-stage calibrate`. When every check of the
+merged head has finished and only timing gates are red, Stage 5 judges that head before the calibration, so a stop
+leaves nothing calibrated or pushed. When checks of the merged head still run, or the checks or the test result cannot
+be read in two tries, Stage 5 does not wait: it calibrates, pushes and judges the new head. The flow log names what
+could not be read. A stop at that point — and any resumed stop on that same head while the job is still red — says that
+the calibration commits are already pushed.
+
+A resume after a green run makes a new calibration commit, so CI starts again on the new head and the flow judges the
+checks of that head.
+
+After a red result Stage 5 pushes nothing more. Ledger commits that are not pushed yet stay local, because a push would
+make a new head and start CI again, and the run named in the stop would belong to an old head. They go out with the next
+push, for example with the calibration commit after a green run. A resume while the job is still red pushes nothing
+either, unless the target branch has moved: that merge is pushed at the start, before CI is judged.
 
 #### Final-head CI check (Stage 5)
 
@@ -680,11 +758,20 @@ review restart's bookkeeping-only check reads the same listing. The record `fina
 attempt), and `reason` when a rerun could not be dispatched. Consensus is withdrawn only when the last attempt still
 fails.
 
+A job that GitHub cancelled at its time limit while a step named `Checkout repository...` was still running never ran
+its check, so Stage 5 reruns that run as well before it judges the head: when every failing check is such a job, also
+when code changed after the approval and when other checks are still pending, and within the same limit of three reruns.
+The time limit is read from the job's annotation ("The job has exceeded the maximum execution time of ..."). A failed
+step, a limit reached after the checkout, a job cancelled for another reason, unreadable steps or annotations, or any
+other failing check means no such rerun. GitHub refuses to rerun a run whose other jobs still run, so Stage 5 first
+waits for that run to end. The record `final_head_ci.checkout_rerun` has the same fields as `timing_rerun`, and the log
+and the report name this rerun separately from a timing-gate rerun.
+
 The rule applies to every check whose failed steps are all timing-gate steps: a step whose name starts with
-`CI Timing Gate` or a step named exactly `Timing gate`. That covers the `unit` jobs on `ubuntu-latest` and
-`macos-latest`, including both macOS unit shards (`CI Timing Gate (compare with main)`), the `Workspace survival` and
-build-images jobs (`Timing gate`), and the hygiene, integration, make, docker-build, CI durations and promote-ledger
-jobs (`CI Timing Gate (Check ...)`).
+`CI Timing Gate` or a step named exactly `Timing gate`. That covers the ubuntu `unit-shard` jobs and both macOS unit
+shards (`CI Timing Gate (compare with main)`), the `Workspace survival shard` and build-images jobs (`Timing gate`), and
+the hygiene, integration, make, docker-build, CI durations and promote-ledger jobs (`CI Timing Gate (Check ...)`). For a
+red roll-up check of the ubuntu shards, see "The roll-up" in `.github/workflows/README.md`.
 
 Stage 5 then re-verifies the head it published and records `ci_verdict` in the stage result, with the approved head, the
 final head and whether the head moved:
@@ -701,11 +788,12 @@ duration for a timing gate. A hidden marker holding the failing SHA keeps it to 
 whose comments cannot be listed gets no comment. The approval itself names the head it covers and the measured CI result
 at that commit (for example "11 of 11 checks passed"), so a re-approval on a later green head names its own head.
 
-When the only failing check is a timing gate, the resolver finding names the slowest tests of the failing job (five at
-most, from the `ci-timing-*` artefact or the job log's `--durations` section) and says to speed them up or split the
-job. It never offers a rerun. When the tests cannot be fetched, the finding says so and points at
-`pytest --durations=10`. Apart from the bounded rerun on unchanged code, Stage 5 never reruns CI; it never changes the
-300 s timing limit, and the merge stays with the human maintainer.
+When the only failing check is a timing gate on a job the branch touches, or when it could not be read whether the
+branch touches the job, the resolver finding names the slowest tests of the failing job (five at most, from the
+`ci-timing-*` artefact or the job log's `--durations` section) and says to speed them up or split the job. It never
+offers a rerun. When the tests cannot be fetched, the finding says so and points at `pytest --durations=10`. Apart from
+the bounded rerun on unchanged code, Stage 5 never reruns CI; it never changes the 300 s timing limit, and the merge
+stays with the human maintainer.
 
 #### Approval & Merge Boundary
 

@@ -76,7 +76,7 @@ def _report_review_outcome(
         if not has_failure:
             print(
                 "[REVIEW APPROVED] Review Loop reached consensus approval; "
-                "the PR is ready for the maintainer to merge (the flow never merges to main).\n"
+                "do not merge before the independent acceptance check has passed (the flow never merges to main).\n"
             )
     elif is_halt:
         print("[SAFETY HALT] Pipeline safely halted for human review (autonomous merge prohibited).")

@@ -8,10 +8,20 @@ from sandbox_executor.flow.review import adjudication as review_adjudication
 from sandbox_executor.flow.review import delta_review, records
 from sandbox_executor.flow.review.approval_fingerprint import _INTENT_REVISION_KEY, approval_fingerprint_of
 from sandbox_executor.flow.review.approval_gates import _is_clean_approved_reviewer
-from sandbox_executor.flow.review.approval_revision import _approval_counts, _seen_intent_revision
+from sandbox_executor.flow.review.approval_revision import (
+    _PASS_INTENT_REVISION_KEY,
+    _REUSED_INTENT_REVISION_KEY,
+    _approval_counts,
+    _prompt_intent_revision,
+)
 from sandbox_executor.flow.review.carried_findings import FindingDisposition, FindingRow, finding_signature
 from sandbox_executor.flow.review.verdict import ConsensusVerdict, ReviewerResult, role_objections
-from sandbox_executor.review_intent_section import place_intent_section, render_intent_section
+from sandbox_executor.review_intent_section import (
+    INTENT_TEXT_REVISION_PREFIX,
+    intent_section_revision,
+    place_intent_section,
+    render_intent_section,
+)
 
 if TYPE_CHECKING:
     from sandbox_executor.flow.context import FlowContext
@@ -142,6 +152,8 @@ def _challenged_row(row: FindingRow, state: _ReviewLoopState) -> FindingRow:
 def _record_turn(rt: _LoopRuntime, state: _ReviewLoopState, challenged: list[int], kept: list[ReviewerResult]) -> None:
     head = state.reviewed_head_sha or ""
     signatures = sorted({sig for r in state.reviewers if r.index in challenged for sig in _signatures_of(r)})
+    captured = rt.context.review_state.pop(_PASS_INTENT_REVISION_KEY, None)
+    pass_revision = captured if isinstance(captured, str) and captured else None
     # why: recorded before the pass runs, so a finding is adjudicated at most once even if the turn pass then fails.
     rt.context.review_state.setdefault(_ADJUDICATED_KEY, []).extend(list(sig) for sig in signatures)
     rt.context.review_state[_TURN_KEY] = {
@@ -151,7 +163,7 @@ def _record_turn(rt: _LoopRuntime, state: _ReviewLoopState, challenged: list[int
         "head": head,
         "fingerprint": approval_fingerprint_of(rt.repo_dir, head, state.effective_base_branch),
         "dispatched": False,
-        **_seen_intent_revision(rt.context, rt.repo_dir, head),
+        **_prompt_intent_revision(rt.context, rt.repo_dir, head, pass_revision),
     }
 
 
@@ -194,11 +206,21 @@ def _pending_turn(context: FlowContext) -> dict[str, Any] | None:
 
 
 def _reviewed_diff_unchanged(rt: _LoopRuntime, state: _ReviewLoopState, turn: Mapping[str, Any], head: str) -> bool:
+    stored = turn.get(_INTENT_REVISION_KEY)
+    captured = rt.context.review_state.get(_PASS_INTENT_REVISION_KEY)
+    if (
+        isinstance(stored, str)
+        and stored.startswith(INTENT_TEXT_REVISION_PREFIX)
+        and isinstance(captured, str)
+        and captured.startswith(INTENT_TEXT_REVISION_PREFIX)
+        and stored != captured
+    ):
+        return False
     reviewed = {
         "reviewed_head": turn.get("head"),
         "fingerprint": turn.get("fingerprint"),
         "base_branch": state.effective_base_branch,
-        _INTENT_REVISION_KEY: turn.get(_INTENT_REVISION_KEY),
+        _INTENT_REVISION_KEY: stored,
     }
     return _approval_counts(rt.context, rt.repo_dir, head, reviewed, approval_fingerprint_of).counts
 
@@ -218,6 +240,8 @@ def _begin_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> tuple[int, tuple[s
     # why: the frozen loop hands this text to every reviewer of the pass, so the effective intent rides in its body
     section = render_intent_section(rt.context.intent_data, rt.context.target_worktree)
     pr_text = (pr_text[0], place_intent_section(pr_text[1], section))
+    rt.context.review_state[_PASS_INTENT_REVISION_KEY] = intent_section_revision(section)
+    rt.context.review_state.pop(_REUSED_INTENT_REVISION_KEY, None)
     head = state.reviewed_head_sha or ""
     size = rt.ensemble_size
     turn = _pending_turn(rt.context)

@@ -3,11 +3,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review.approval_revision import _PASS_INTENT_REVISION_KEY
 from sandbox_executor.flow.review.delta_review import addressed_findings, current_decision, set_current
 from sandbox_executor.flow.review.delta_review_git import DeltaRepo, _pathspecs
 from sandbox_executor.flow.review.delta_review_mode import FULL, ReviewMode
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.review_intent_section import intent_section_of, place_intent_section
+from sandbox_executor.review_intent_section import intent_section_of, intent_section_revision, place_intent_section
 from sandbox_executor.review_request import (
     ReviewRequest,
     ScopedDelta,
@@ -66,6 +67,7 @@ def build_delta_request(
     addressed = tuple(addressed_findings(context))
     # why: the body of an existing pull request wins over the given one, which alone carries the effective intent
     described = place_intent_section(target.body or pr_text[1], intent_section_of(pr_text[1]))
+    context.review_state[_PASS_INTENT_REVISION_KEY] = intent_section_revision(intent_section_of(described))
     body = format_delta_body(described, ScopedDelta(decision.base, head, files, addressed, omitted))
     shown = tuple(path for path, _ in files)
     inputs = ScopedInputs(

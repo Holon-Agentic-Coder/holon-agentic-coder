@@ -57,6 +57,9 @@ class NumberedDirAllocator:
 
 
 def install_fast_numbered_dirs() -> Callable[[], None]:
+    # why: pytest 9.2+ removed make_numbered_dir and caches counters in TempPathFactory._make_counted_dir.
+    if not hasattr(_pytest.tmpdir, "make_numbered_dir"):
+        return lambda: None
     original = _pytest.tmpdir.make_numbered_dir
     _pytest.tmpdir.make_numbered_dir = NumberedDirAllocator()
 

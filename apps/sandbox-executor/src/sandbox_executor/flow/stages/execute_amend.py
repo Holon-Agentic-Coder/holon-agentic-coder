@@ -31,6 +31,7 @@ from sandbox_executor.flow.host_remote import (
     remote_error,
 )
 from sandbox_executor.flow.stages.empty_diff_outcome import empty_diff_failure
+from sandbox_executor.flow.stages.execute_amend_unchanged import _decide_unchanged_amended_run
 from sandbox_executor.flow.stages.plan_amend import (
     execution_summary_rows,
     is_amendable_in_place,
@@ -198,9 +199,19 @@ class _AmendedExecutionMixin:
             )
         if changed:
             return None
+        decision = _decide_unchanged_amended_run(context, state)
+        if decision.failure is not None:
+            return decision.failure
+        if decision.allow:
+            context.log(
+                f"Stage 3 (amendment in place): the amended run changed nothing on '{state.exec_branch}' since "
+                f"{state.continued_from[:12]}, which holds code beyond '{context.plan_branch}' with no host "
+                "verification or review record; proceeding to verification and review."
+            )
+            return None
         context.log(
             f"Stage 3 (amendment in place): the amended run changed nothing on '{state.exec_branch}' since "
-            f"{state.continued_from[:12]}, the tip of the branch before it."
+            f"{state.continued_from[:12]}, the tip of the branch before it ({decision.reason})."
         )
         return empty_diff_failure(context, state.start_time, state.exec_branch, state.summary_row, state.base_payload)
 

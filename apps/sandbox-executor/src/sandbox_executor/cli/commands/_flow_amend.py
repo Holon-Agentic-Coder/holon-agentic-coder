@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sandbox_executor.cli.commands import _flow_amend_widening as _amend_widening
+from sandbox_executor.cli.commands import _flow_checkpoint_revision as _ckpt_rev
 from sandbox_executor.cli.commands._flow_amend_in_place import (
     checkpointed_child_contexts,
     decide_in_place_amendment,
@@ -65,7 +66,7 @@ _RUNTIME_METADATA_KEYS = frozenset(
         AMENDMENT_IN_PLACE_KEY,
         _SPLIT_AMENDMENT_KEY,
     }
-) | frozenset(AMENDMENT_LINEAGE_KEYS)
+) | frozenset((*AMENDMENT_LINEAGE_KEYS, _ckpt_rev.CHECKPOINT_AMENDMENT_REVISION_KEY))
 # why: the resume refresh path already adopts these fields, so they are never silently ignored
 _REFRESH_HANDLED_KEYS = frozenset(REFRESHED_INTENT_FIELDS) | frozenset(REFRESHED_SCOPE_EXPANSION_FIELDS)
 _IMMUTABLE_LINEAGE_KEYS = ("slug", "target_branch")
@@ -142,9 +143,8 @@ def _amendment_refusal(intent_file: str, ignored_fields: list[str]) -> CliRefusa
 
 
 def _rewind_resume_to_planning(args: argparse.Namespace) -> None:
-    if args.from_stage in _REWIND_EXEMPT_STAGES:
-        return
-    args.from_stage = _REWIND_STAGE
+    if args.from_stage not in _REWIND_EXEMPT_STAGES:
+        args.from_stage = _REWIND_STAGE
 
 
 def reject_stray_amend_intent(args: argparse.Namespace) -> None:
@@ -305,7 +305,8 @@ def _record_and_save(
     row = amendment_row(context.intent_branch, checkpoint_intent, row_fields, utc_now_z(), widening.added_paths)
     # why: a refused row leaves all as it was; after a failed save the host entries tell a rerun what to repair
     with _amend_widening.host_scope_widening(context, widening):
-        record_amendment_row(context, row)
+        if (recorded := record_amendment_row(context, row)) is not None:
+            amended_intent[_ckpt_rev.CHECKPOINT_AMENDMENT_REVISION_KEY] = _ckpt_rev.amendment_revision_token(recorded)
         context.intent_data = amended_intent
         if split is not None:
             _record_child_amendment_rows(context, split.rereviewed_children)

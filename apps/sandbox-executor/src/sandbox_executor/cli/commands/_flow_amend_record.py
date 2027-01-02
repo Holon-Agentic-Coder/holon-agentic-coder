@@ -266,11 +266,11 @@ def _refuse_uncommitted_ledger(repo_dir: str) -> None:
         )
 
 
-def record_amendment_row(context: Any, row: Mapping[str, Any]) -> None:
+def record_amendment_row(context: Any, row: Mapping[str, Any]) -> dict[str, Any] | None:
     intent_branch = context.intent_branch
     if not intent_branch:
         logger.info("Recorded no intent amendment row: the checkpoint names no intent branch yet.")
-        return
+        return None
     repo_dir = context.target_worktree or "."
     intent_prefix = from_branch_ref(intent_branch)
     if (fetch_error := _fetch_failure(repo_dir, intent_prefix)) is not None:
@@ -303,3 +303,4 @@ def record_amendment_row(context: Any, row: Mapping[str, Any]) -> None:
     if error := _record_host_amendment(context, numbered):
         raise CliRefusal(f"Error: {error}. The amendment row is committed and pushed; run the same command again.")
     logger.info("Committed and pushed the intent amendment row on %s.", ", ".join(recorded_on))
+    return numbered

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from sandbox_executor.flow import FlowContext, StageStatus
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 
 from tests.calibrate_scenarios import (
+    LEDGER_REL,
     SYNC_CALIBRATED,
     SYNC_EXEC,
     SYNC_GIT_ENV,
@@ -403,3 +405,101 @@ def test_sync_and_publish_calibration_for_merged_pr_pushes_only_calibrated_branc
     assert publish_calibration(ctx) is True
     assert git(repos.host, "ls-remote", "origin", f"refs/heads/{CALIBRATED}").startswith(cal_sha)
     assert git(repos.host, "ls-remote", "origin", f"refs/heads/{EXEC}") == ""
+
+
+@pytest.mark.parametrize(
+    "sub_branch",
+    [
+        "I-1-x/P-2-y/P-2-y-1/E-4-w/_",
+        "I-1-x/P-2-y/P-2-y-1/P-2-y-1-1/E-5-v/_",
+        "I-1-x--1-part/P-4-a/E-5-b/_",
+    ],
+)
+def test_starting_on_sub_intent_branch_records_parent_execution_branch(repos: SimpleNamespace, sub_branch: str) -> None:
+    from sandbox_executor.flow.calibrate_sync import record_starting_branch, restore_starting_branch
+
+    git(repos.host, "checkout", "-qb", sub_branch, EXEC)
+    ctx = FlowContext(target_worktree=str(repos.host), execution_branch=EXEC, agent="a", model="m")
+
+    record_starting_branch(ctx)
+    assert (ctx.starting_branch, ctx.starting_detached) == (EXEC, False)
+
+    git(repos.host, "checkout", "-q", EXEC)
+    restore_starting_branch(ctx)
+    assert git(repos.host, "symbolic-ref", "--short", "HEAD") == EXEC
+
+
+def test_checkout_execution_branch_normalizes_preexisting_sub_intent_starting_branch(repos: SimpleNamespace) -> None:
+    from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
+
+    sub_branch = "I-1-x/P-2-y/P-2-y-1/E-4-w/_"
+    git(repos.host, "checkout", "-qb", sub_branch, EXEC)
+    ctx = FlowContext(
+        target_worktree=str(repos.host),
+        intent_branch="I-1-x/_",
+        execution_branch=EXEC,
+        starting_branch=sub_branch,
+        agent="a",
+        model="m",
+    )
+
+    assert _checkout_execution_branch(ctx) is None
+    assert ctx.starting_branch == EXEC
+    assert git(repos.host, "symbolic-ref", "--short", "HEAD") == EXEC
+
+
+@pytest.mark.parametrize("intent_branch", ["I-1-x/P-2-y/P-2-y-1/_", None])
+def test_child_flow_starting_on_parent_execution_branch_restores_parent(
+    repos: SimpleNamespace, intent_branch: str | None
+) -> None:
+    from sandbox_executor.flow.calibrate_sync import record_starting_branch, restore_starting_branch
+
+    child_exec = "I-1-x/P-2-y/P-2-y-1/E-4-w/_"
+    git(repos.host, "branch", child_exec, EXEC)
+    git(repos.host, "checkout", "-q", EXEC)
+    ctx = FlowContext(
+        target_worktree=str(repos.host),
+        intent_branch=intent_branch,
+        execution_branch=child_exec,
+        agent="a",
+        model="m",
+    )
+
+    record_starting_branch(ctx)
+    assert ctx.starting_branch == EXEC
+
+    git(repos.host, "checkout", "-q", child_exec)
+    restore_starting_branch(ctx)
+    assert git(repos.host, "symbolic-ref", "--short", "HEAD") == EXEC
+
+
+@pytest.mark.parametrize("outside_branch", ["operator-work", "I-999-other/P-1-a/E-2-b/_"])
+def test_starting_on_outside_branch_still_restores_outside_branch(repos: SimpleNamespace, outside_branch: str) -> None:
+    if outside_branch != "operator-work":
+        git(repos.host, "checkout", "-qb", outside_branch, "main")
+    else:
+        git(repos.host, "checkout", "-q", outside_branch)
+
+    _, result = run_stage(repos)
+
+    assert result.status == StageStatus.SUCCESS
+    assert git(repos.host, "symbolic-ref", "--short", "HEAD") == outside_branch
+
+
+def test_sync_and_calibrate_commits_pending_ledger_rows_and_preserves_user_files(repos: SimpleNamespace) -> None:
+    git(repos.host, "checkout", "-q", EXEC)
+    ledger_path = repos.host / LEDGER_REL
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    pending_row = json.dumps({"execution_id": "E-3-z", "action": "ACT-PENDING"})
+    ledger_path.write_text(f"{pending_row}\n", encoding="utf-8")
+    (repos.host / "exec.txt").write_text("user uncommitted edit\n", encoding="utf-8")
+    (repos.host / "user-notes.txt").write_text("keep my untracked notes\n", encoding="utf-8")
+
+    _, result = run_stage(repos)
+
+    assert result.status == StageStatus.SUCCESS
+    assert git(repos.host, "symbolic-ref", "--short", "HEAD") == EXEC
+    assert pending_row in git(repos.host, "show", f"{EXEC}:{LEDGER_REL}")
+    assert pending_row in git(repos.host, "show", f"origin/{EXEC}:{LEDGER_REL}")
+    assert (repos.host / "exec.txt").read_text(encoding="utf-8") == "user uncommitted edit\n"
+    assert (repos.host / "user-notes.txt").read_text(encoding="utf-8") == "keep my untracked notes\n"

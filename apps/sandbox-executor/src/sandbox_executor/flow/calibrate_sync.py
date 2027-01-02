@@ -19,8 +19,15 @@ from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_ro
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import select_ledger_commit_paths
-from sandbox_executor.plan_paths import calibration_report_for_branch, legacy_calibration_report_rel, split_plan_branch
-from sandbox_executor.ref_names import calibration_branch
+from sandbox_executor.plan_paths import (
+    bare_branch,
+    calibration_report_for_branch,
+    is_child_plan_branch,
+    legacy_calibration_report_rel,
+    plan_branch_of,
+    split_plan_branch,
+)
+from sandbox_executor.ref_names import calibration_branch, from_branch_ref
 
 _MERGED_FOLLOW_UP_ATTR = "_stage5_merged_follow_up"
 
@@ -79,6 +86,14 @@ def _fetch_execution_branch(context: FlowContext, branch: str) -> None:
         context.log(f"Warning: could not fetch origin/{branch} before calibration ({exc}); sync not confirmed.")
 
 
+def _commit_sync_ledger_rows(context: FlowContext, branch: str, local_sha: str) -> str:
+    head = run_git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=context.target_worktree, check=False)
+    if head.returncode != 0 or not isinstance(head.stdout, str) or head.stdout.strip() != branch:
+        return local_sha
+    commit = _commit_pending_ledger_rows(context, context.review_iterations_done, "stage 5 sync", push=False)
+    return commit.sha if commit is not None else local_sha
+
+
 def sync_execution_ref(context: FlowContext) -> str | None:
     branch = context.execution_branch
     if context.dry_run or not branch:
@@ -87,18 +102,20 @@ def sync_execution_ref(context: FlowContext) -> str | None:
     _fetch_execution_branch(context, branch)
     local_sha = _rev(repo_dir, f"refs/heads/{branch}")
     origin_sha = _rev(repo_dir, f"refs/remotes/{DEFAULT_REMOTE}/{branch}")
+    if origin_sha and (not local_sha or (local_sha != origin_sha and is_ancestor(repo_dir, local_sha, origin_sha))):
+        if fast_forward_local_branch(context, branch, origin_sha):
+            context.log(f"Stage 5 sync: fast-forwarded '{branch}' to origin head {origin_sha[:12]}.")
+            local_sha = origin_sha
+        else:
+            context.log(f"Stage 5 sync: could not move '{branch}'; calibrating from origin head {origin_sha[:12]}.")
+            return origin_sha
+    local_sha = _commit_sync_ledger_rows(context, branch, local_sha)
     if not origin_sha:
         context.log(f"Stage 5 sync: origin/{branch} not found; using the local ref.")
         return local_sha or None
     if local_sha == origin_sha:
         return origin_sha
-    if local_sha and not is_ancestor(repo_dir, local_sha, origin_sha):
-        return _local_tip_ahead_only_by_ledger_commits(context, local_sha, origin_sha)
-    if fast_forward_local_branch(context, branch, origin_sha):
-        context.log(f"Stage 5 sync: fast-forwarded '{branch}' to origin head {origin_sha[:12]}.")
-    else:
-        context.log(f"Stage 5 sync: could not move '{branch}'; calibrating from origin head {origin_sha[:12]}.")
-    return origin_sha
+    return _local_tip_ahead_only_by_ledger_commits(context, local_sha, origin_sha)
 
 
 def prepare_calibrated_branch(context: FlowContext, start_sha: str | None) -> bool:
@@ -140,15 +157,44 @@ def discard_empty_calibrated_branch(context: FlowContext, created: bool) -> None
         run_git(["branch", "-D", calibrated], cwd=repo_dir, check=False)
 
 
+def _flow_intent_prefix(context: FlowContext) -> str:
+    if context.intent_branch:
+        return from_branch_ref(context.intent_branch)
+    for branch in (context.plan_branch, context.execution_branch):
+        if plan_branch := plan_branch_of(branch) if branch else "":
+            return plan_branch if is_child_plan_branch(plan_branch) else split_plan_branch(plan_branch)[0]
+    return ""
+
+
+def _is_flow_lineage_branch(context: FlowContext, branch: str) -> bool:
+    prefix = _flow_intent_prefix(context)
+    if not prefix:
+        return False
+    normalized = bare_branch(branch)
+    return normalized == prefix or normalized.startswith((f"{prefix}/", f"{prefix}--"))
+
+
+def _normalize_starting_branch(context: FlowContext) -> None:
+    if context.dry_run or context.starting_detached or not context.starting_branch or not context.execution_branch:
+        return
+    if _is_flow_lineage_branch(context, context.starting_branch):
+        context.starting_branch = context.execution_branch
+
+
 def record_starting_branch(context: FlowContext, run=None) -> None:
     # why: run is the caller's git runner, so a stage whose tests replace it never spawns a real git process here
-    if context.dry_run or context.starting_branch:
+    if context.dry_run:
+        return
+    if context.starting_branch:
+        _normalize_starting_branch(context)
         return
     repo_dir = context.target_worktree
     git = run or run_git
     head = git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)
     if head.returncode == 0 and head.stdout.strip():
-        context.starting_branch = head.stdout.strip()
+        current = head.stdout.strip()
+        in_flow = bool(context.execution_branch and _is_flow_lineage_branch(context, current))
+        context.starting_branch = context.execution_branch if in_flow else current
         return
     sha = _rev(repo_dir, "HEAD", git)
     if sha and context.execution_branch and sha == _rev(repo_dir, f"refs/heads/{context.execution_branch}", git):

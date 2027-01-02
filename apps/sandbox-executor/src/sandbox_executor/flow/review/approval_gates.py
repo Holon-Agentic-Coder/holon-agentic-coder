@@ -10,7 +10,12 @@ from sandbox_executor.flow.review import records
 from sandbox_executor.flow.review.acceptance_gate import acceptance_gate_blockers
 from sandbox_executor.flow.review.approval_coverage import approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import _INTENT_REVISION_KEY, approval_fingerprint_of
-from sandbox_executor.flow.review.approval_revision import _approval_counts, _seen_intent_revision
+from sandbox_executor.flow.review.approval_revision import (
+    _PASS_INTENT_REVISION_KEY,
+    _REUSED_INTENT_REVISION_KEY,
+    _approval_counts,
+    _prompt_intent_revision,
+)
 from sandbox_executor.flow.review.recorded_test_blockers import recorded_test_blockers
 from sandbox_executor.flow.review.scope_gate import scope_gate_blockers
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
@@ -191,6 +196,9 @@ def reusable_approved_reviewers(
         return None
     if decide_returned_consensus(restored, ensemble_size, True, True, ()) is not ConsensusVerdict.APPROVED:
         return None
+    gate = diff_gate_of(context)
+    context.review_state[_REUSED_INTENT_REVISION_KEY] = {"stored": gate.intent_revision if gate else None}
+    context.review_state.pop(_PASS_INTENT_REVISION_KEY, None)
     return restored
 
 
@@ -207,17 +215,27 @@ def _iteration_blockers(facts: IterationGates, context: FlowContext) -> list[str
     return list(dict.fromkeys([*facts.blockers, *acceptance, *scope]))
 
 
+def _gate_intent_revision(context: FlowContext, head: str, reused: Any, captured: Any) -> dict[str, str]:
+    if isinstance(reused, Mapping) and "stored" in reused:
+        stored = reused["stored"]
+        return {_INTENT_REVISION_KEY: stored} if isinstance(stored, str) and stored else {}
+    pass_revision = captured if isinstance(captured, str) and captured else None
+    return _prompt_intent_revision(context, context.target_worktree, head, pass_revision)
+
+
 def record_iteration_gates(context: FlowContext, facts: IterationGates, verdict: ConsensusVerdict | None) -> None:
     # why: decide_consensus treats any ci_green but True as not approved, so True judges the reviewers alone
     diff_verdict = decide_returned_consensus(
         facts.reviewers, facts.ensemble_size, facts.mergeable, True, _iteration_blockers(facts, context)
     )
     diff_ok = diff_verdict is ConsensusVerdict.APPROVED
+    reused = context.review_state.pop(_REUSED_INTENT_REVISION_KEY, None)
+    captured = context.review_state.pop(_PASS_INTENT_REVISION_KEY, None) if diff_ok else None
     fingerprint = facts.fingerprint_of(facts.head) if diff_ok and facts.fingerprint_of else None
     verdicts = tuple(str(r.verdict) for r in facts.reviewers)
     gate = DiffGate(diff_ok, facts.head, fingerprint, facts.base_branch, facts.iteration, facts.mode, verdicts)
     if diff_ok:
-        gate = replace(gate, **_seen_intent_revision(context, context.target_worktree, facts.head))
+        gate = replace(gate, **_gate_intent_revision(context, facts.head, reused, captured))
     record_diff_gate(context, gate)
     if diff_ok:
         context.review_state[APPROVED_REVIEWERS] = [records._reviewer_summary(r) for r in facts.reviewers]

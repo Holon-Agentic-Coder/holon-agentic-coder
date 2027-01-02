@@ -40,12 +40,15 @@ _PYTEST_INTERNAL_ERROR = 3
 _MISSING_PYTEST_MARKERS = ("No module named pytest", "No module named 'pytest'")
 _SELECTOR_FILTER_PLUGIN = "holon_proof_selector_filter"
 _SELECTOR_FILTER_SOURCE = """\
-import json
-import os
-import sys
+import json, os, sys
 from pathlib import Path
 
 import pytest
+
+try:
+    from _pytest.nodeid import NodeId as _NodeId
+except ImportError:
+    _NodeId = None
 
 SELECTORS = tuple(json.loads(Path(__file__).with_name("selectors.json").read_text(encoding="utf-8")))
 
@@ -59,20 +62,20 @@ def _matches(node_id):
 def pytest_sessionstart(session):
     plugin_dir = str(Path(__file__).parent)
     sys.path[:] = [entry for entry in sys.path if entry != plugin_dir]
-    current = os.environ.get("PYTHONPATH")
-    if current:
-        kept = [part for part in current.split(os.pathsep) if part and part != plugin_dir]
-        if kept:
-            os.environ["PYTHONPATH"] = os.pathsep.join(kept)
-        else:
-            os.environ.pop("PYTHONPATH", None)
+    kept = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and p != plugin_dir]
+    if kept:
+        os.environ["PYTHONPATH"] = os.pathsep.join(kept)
+    else:
+        os.environ.pop("PYTHONPATH", None)
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
     kept, dropped = [], []
     for item in items:
-        (kept if _matches(config.cwd_relative_nodeid(item.nodeid)) else dropped).append(item)
+        raw = item.nodeid
+        node_id = str(config.cwd_relative_nodeid(_NodeId.parse(raw) if (_NodeId and isinstance(raw, str)) else raw))
+        (kept if _matches(node_id) else dropped).append(item)
     if dropped:
         config.hook.pytest_deselected(items=dropped)
         items[:] = kept
@@ -295,12 +298,9 @@ def run_head_proof_tests(
 
 def _overlay_test_files(repo_dir: str, target_branch: str, selectors: tuple[str, ...]) -> tuple[str, ...]:
     changed = changed_paths_since_merge_base(repo_dir, target_branch) or frozenset()
-    test_files = {path for path in changed if _is_test_module(path)}
-    for selector in selectors:
-        file_part = selector.split("::", 1)[0]
-        if file_part:
-            test_files.add(file_part)
-    return tuple(sorted(test_files))
+    files = {path for path in changed if _is_test_module(path)}
+    files.update(file_part for selector in selectors if (file_part := selector.split("::", 1)[0]))
+    return tuple(sorted(files))
 
 
 def _snapshot_env(repo_dir: str, target_branch: str, root: str) -> dict[str, str]:

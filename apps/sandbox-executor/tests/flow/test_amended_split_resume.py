@@ -8,6 +8,10 @@ from typing import Any
 
 import pytest
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
+from sandbox_executor.cli.commands._flow_checkpoint_revision import (
+    CHECKPOINT_AMENDMENT_REVISION_KEY,
+    amendment_revision_token,
+)
 from sandbox_executor.entrypoint.review_loop_commit import _intent_row
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint
@@ -190,6 +194,8 @@ def test_an_amended_split_flow_continues_on_its_existing_branches_with_no_fresh_
     assert read_merged_rows_at_ref(str(split.origin), _PLAN_BRANCH, "intents.jsonl") == plan_rows_before
     assert args.from_stage == KEPT_STAGE
     saved = load_checkpoint(str(split.checkpoint)).context
+    newest = read_merged_rows_at_ref(str(split.origin), _INTENT_BRANCH, "intents.jsonl")[-1]
+    assert saved.intent_data[CHECKPOINT_AMENDMENT_REVISION_KEY] == amendment_revision_token(newest)
     assert AMENDMENT_IN_PLACE_KEY not in saved.intent_data
     saved_payload = saved.stage_results[FlowStage.EXECUTE.value].payload
     assert saved_payload[PROGRESS_KEY] == _progress()
@@ -226,7 +232,10 @@ def test_a_halted_child_with_a_post_plan_checkpoint_keeps_its_plan_and_reads_the
     split: InPlaceRepos,
 ) -> None:
     _write_default_checkpoint(split, FlowStage.EXECUTE.value)
+    child_ckpt = _default_checkpoint(split, name=HALTED_CHILD)
+    child_goal_before = load_checkpoint(str(child_ckpt)).context.intent_data["goal"]
     context, _args = _amend(split)
+    assert load_checkpoint(str(child_ckpt)).context.intent_data["goal"] == child_goal_before
     resumed: dict[str, tuple[FlowStage | None, list[str], str]] = {}
 
     def run_child(child: FlowContext, from_stage: FlowStage | None) -> dict[str, StageResult]:

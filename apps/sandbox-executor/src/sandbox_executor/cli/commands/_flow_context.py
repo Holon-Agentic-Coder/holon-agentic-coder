@@ -7,7 +7,12 @@ import os
 from typing import Any
 
 from sandbox_executor import cli
-from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment, reject_stray_amend_intent
+from sandbox_executor.cli.commands._flow_amend import (
+    _RUNTIME_METADATA_KEYS,
+    apply_intent_amendment,
+    reject_stray_amend_intent,
+)
+from sandbox_executor.cli.commands._flow_checkpoint_revision import refuse_stale_amendment_checkpoint
 from sandbox_executor.cli.commands._flow_resume import (
     apply_proxy_switches,
     apply_run_switches,
@@ -72,6 +77,7 @@ def _resolve_checkpoint_and_intent(
         checkpoint = _load_resume_checkpoint(args.checkpoint)
         context = checkpoint.context
         _restore_checkpoint_slug(checkpoint, context)
+        refuse_stale_amendment_checkpoint(args, context, args.checkpoint, _RUNTIME_METADATA_KEYS)
         # why: a dry run of an amended split flow ends here, so it writes no file and runs no stage
         if (decision := apply_intent_amendment(args, context, args.checkpoint)) is not None:
             raise HolonExitError(decision, exit_code=0)

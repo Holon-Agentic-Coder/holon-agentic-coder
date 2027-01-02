@@ -42,6 +42,7 @@ READINESS_RECHECK_SECONDS = 600.0
 @dataclass(frozen=True)
 class _ModelJobStagesOnly:
     intent_files: Callable[[WorkEntry], tuple[str, ...]]
+    promotion_state_reader: Callable[[WorkEntry], PromotionState | None] | None = None
 
     def pick(self, row: SlotRow) -> WorkEntry | None:
         return None
@@ -56,15 +57,26 @@ class _ModelJobStagesOnly:
         return True
 
     def promotion_state(self, entry: WorkEntry) -> PromotionState | None:
-        return None
+        if self.promotion_state_reader is None:
+            return None
+        return self.promotion_state_reader(entry)
 
     def post_merge(self, row: SlotRow, entry: WorkEntry) -> bool:
         return False
 
 
 class SlotStageRunner:
-    def __init__(self, jobs: ModelJobDispatcher, intent_files: Callable[[WorkEntry], tuple[str, ...]]) -> None:
-        self.lifecycle = SlotLifecycle(_ModelJobStagesOnly(intent_files), jobs)
+    def __init__(
+        self,
+        jobs: ModelJobDispatcher,
+        intent_files: Callable[[WorkEntry], tuple[str, ...]],
+        promotion_state: Callable[[WorkEntry], PromotionState | None] | None = None,
+    ) -> None:
+        self._intent_files = intent_files
+        self.lifecycle = SlotLifecycle(_ModelJobStagesOnly(intent_files, promotion_state), jobs)
+
+    def set_promotion_state(self, reader: Callable[[WorkEntry], PromotionState | None] | None) -> None:
+        self.lifecycle.actions = _ModelJobStagesOnly(self._intent_files, reader)
 
 
 class StageLog(JsonlRowFile):

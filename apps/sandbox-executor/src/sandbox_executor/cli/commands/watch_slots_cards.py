@@ -31,6 +31,7 @@ from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
 from sandbox_executor.orchestration.superseded_pr_gh import GhRunner, worktree_runner
 from sandbox_executor.orchestration.watch_slots_sync import BoardListingCache
+from sandbox_executor.slot_acceptance_signals import build_promotion_state_reader
 
 MISSING_JOB_COMMAND = "watch-slots: --card-project requires --job-command"
 MISSING_CARD_REPO = "watch-slots: --card-project requires --card-repo"
@@ -145,6 +146,8 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     intent_files = functools.partial(intent_files_in, intent_dir)
     flow_target = FlowTarget(worktree, flow_state_dir(args), functools.partial(launched_state_path, args))
     gh = worktree_runner("gh", worktree)
+    if stage.stage_runner is not None:
+        stage.stage_runner.set_promotion_state(build_promotion_state_reader(gh, project, repo))
     # why: one budget instance spans the orchestrator's card moves and the post-merge Done moves
     remaining = functools.partial(graphql_calls_remaining, gh)
     budget = stage.budget or GitHubRequestBudget(read_json=lambda key: None, remaining_calls=remaining)

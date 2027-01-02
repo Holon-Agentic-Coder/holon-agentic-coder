@@ -13,6 +13,7 @@ from sandbox_executor.orchestration.slot_lifecycle import (
     STAGE_DIAGNOSE,
     STAGE_DRAFT,
     STAGE_VERIFY,
+    PromotionState,
     StageRecord,
 )
 from sandbox_executor.orchestration.slot_model_jobs import (
@@ -205,3 +206,28 @@ def test_stage_exit_hooks_forwards_pr_number_into_verify_acceptance_when_present
     hooks.flow_exited(_ROW, classification, WorkEntry("4242", "ready"), {"status": "ready", "pr_number": 77})
     hooks.flow_exited(_ROW, classification, WorkEntry("4242", "ready"), {"status": "ready"})
     assert [job.payload for job in queue.jobs] == [{"card_id": "4242", "pr_number": 77}, {"card_id": "4242"}]
+
+
+def test_slot_stage_runner_forwards_promotion_state_from_init_and_setter() -> None:
+    entry = WorkEntry("4242", "ready")
+    default_runner = SlotStageRunner(ModelJobDispatcher(_Queue()), lambda _entry: _INTENT_FILES)
+    assert default_runner.lifecycle.actions.promotion_state(entry) is None
+
+    initial_state = PromotionState(is_draft=False, head_sha="abc1234", comments=("ok",), card_column="In review")
+    seen: list[WorkEntry] = []
+
+    def init_reader(item: WorkEntry) -> PromotionState | None:
+        seen.append(item)
+        return initial_state
+
+    runner = SlotStageRunner(ModelJobDispatcher(_Queue()), lambda _entry: _INTENT_FILES, promotion_state=init_reader)
+    assert runner.lifecycle.actions.promotion_state(entry) == initial_state
+    assert seen == [entry]
+
+    updated_state = PromotionState(is_draft=True, head_sha="def5678", comments=(), card_column="In progress")
+    runner.set_promotion_state(lambda _item: updated_state)
+    assert runner.lifecycle.actions.promotion_state(entry) == updated_state
+    assert runner.lifecycle.actions.intent_files(entry) == _INTENT_FILES
+
+    runner.set_promotion_state(None)
+    assert runner.lifecycle.actions.promotion_state(entry) is None

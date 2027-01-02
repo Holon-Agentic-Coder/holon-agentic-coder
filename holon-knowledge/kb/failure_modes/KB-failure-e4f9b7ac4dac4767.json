@@ -1,0 +1,32 @@
+{
+  "kb_id": "KB-failure-e4f9b7ac4dac4767",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "failure_signature",
+    "introduced"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Repeated test failure e4f9b7ac4dac4767",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "failure_signature": "e4f9b7ac4dac4767",
+    "failing_test_ids": [
+      "apps/sandbox-executor/tests/cli/test_flow_status_cli.py::test_list_mode_shows_latest_attempt_per_slug_newest_first"
+    ],
+    "classification": "introduced",
+    "stages": [
+      "stage_3"
+    ],
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/cli/test_flow_status_cli.py::test_list_mode_shows_latest_attempt_per_slug_newest_first\n__________ test_list_mode_shows_latest_attempt_per_slug_newest_first ___________\n[gw0] linux -- Python 3.13.18 /home/holon/.cache/holon-venv/bin/python\ntmp_path = PosixPath('/tmp/pytest-of-holon/pytest-34/popen-gw0/test_list_mode_shows_latest_at0')\ncapsys = <_pytest.capture.CaptureFixture object at 0xffff99998050>\n    def test_list_mode_shows_latest_attempt_per_slug_newest_first(\n        tmp_path: Any, capsys: pytest.CaptureFixture[str]\n    ) -> None:\n        _append_row(tm"
+    ]
+  }
+}

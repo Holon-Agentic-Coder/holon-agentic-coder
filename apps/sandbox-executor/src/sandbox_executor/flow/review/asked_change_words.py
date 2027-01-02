@@ -104,12 +104,12 @@ def _split_condition_head(piece: str) -> list[str]:
     parts = [part.strip() for part in piece.split(",")]
     if len(parts) < 2:
         return [piece]
-    left = parts[0]
+    token_count = len(_TOKEN_RE.findall(parts[0]))
     index = 1
-    while index < len(parts) - 1 and len(_TOKEN_RE.findall(left)) < 3:
-        left = f"{left}, {parts[index]}"
+    while index < len(parts) - 1 and token_count < 3:
+        token_count += len(_TOKEN_RE.findall(parts[index]))
         index += 1
-    return [left, ", ".join(parts[index:])]
+    return [", ".join(parts[:index]), ", ".join(parts[index:])]
 
 
 def _should_split_imperative(first_token: str, last_token: str, has_negation: bool, separator: str) -> bool:
@@ -127,9 +127,9 @@ def _split_comma_and_clauses(text: str) -> list[str]:
     parts: list[str] = []
     start = 0
     for match in _COMMA_AND_RE.finditer(text):
+        if text.find(",", start, match.start()) != -1:
+            break
         segment = text[start : match.start()]
-        if "," in segment:
-            continue
         tokens_before = _tokenize(segment)
         if tokens_before and tokens_before[-1] in _IMPERATIVE_VERBS:
             continue

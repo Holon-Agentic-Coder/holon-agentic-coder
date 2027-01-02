@@ -1,0 +1,23 @@
+{
+  "kb_id": "KB-failure-9ccef19d",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "veto"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Failure mode in I-1798291822-hac-split-ci-test-jobs/P-1798298088-ANA-G4N/P-1798298477-ANA-G4N/E-1798298885-ANA-G4N/_",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "Review Loop executed for I-1798291822-hac-split-ci-test-jobs/P-1798298088-ANA-G4N/P-1798298477-ANA-G4N/E-1798298885-ANA-G4N/_",
+    "symptoms": [
+      "Consensus failed: findings=[]; blocked on: resolver needs out-of-touch-set edit(s) apps/sandbox-executor/tests/test_macos_relevance_wiring.py, apps/sandbox-executor/tests/test_serial_order_isolation.py for finding(s) ACC-003-1, ACC-003-2, ACC-003-3, ACC-003-4, ACC-003-5: apps/sandbox-executor/tests/test_macos_relevance_wiring.py, apps/sandbox-executor/tests/test_serial_order_isolation.py lie outside the root scope the sub-intent inherits; final verdicts: Reviewer 1 APPROVED (0/0/0); Reviewer 2 APPROVED (0/0/0); Reviewer 3 APPROVED (0/0/0)"
+    ]
+  }
+}

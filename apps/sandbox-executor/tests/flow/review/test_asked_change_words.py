@@ -307,12 +307,16 @@ def test_linear_time_on_long_non_matching_and_near_matching_lines() -> None:
     unsplit_conjunctions = "The gate reads " + ("and update " * 9_100) + TARGET
     repeated_new_artifact = ("new file word " * 7_200) + ("word " * 10) + TARGET
     unclosed_parens = ("(not " * 20_000) + TARGET
+    repeated_comma_and = ", " + (", and " * 17_000) + TARGET
+    empty_condition_commas = "when " + ("," * 100_000) + TARGET
     assert len(no_match) >= 100_000
     assert len(near_match) >= 100_000
     assert len(whitespace_run) >= 100_000
     assert len(unsplit_conjunctions) >= 100_000
     assert len(repeated_new_artifact) >= 100_000
     assert len(unclosed_parens) >= 100_000
+    assert len(repeated_comma_and) >= 100_000
+    assert len(empty_condition_commas) >= 100_000
 
     started = time.monotonic()
     assert _criterion_asks_to_change(no_match, TARGET) is False
@@ -321,6 +325,8 @@ def test_linear_time_on_long_non_matching_and_near_matching_lines() -> None:
     assert _criterion_asks_to_change(unsplit_conjunctions, TARGET) is False
     assert _criterion_asks_to_change(repeated_new_artifact, TARGET) is False
     assert _criterion_asks_to_change(unclosed_parens, TARGET) is False
+    assert _criterion_asks_to_change(repeated_comma_and, TARGET) is False
+    assert _criterion_asks_to_change(empty_condition_commas, TARGET) is False
     elapsed = time.monotonic() - started
     assert elapsed < 2.0
 

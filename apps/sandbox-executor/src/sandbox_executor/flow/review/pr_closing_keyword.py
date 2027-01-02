@@ -5,6 +5,7 @@ import re as _re
 from typing import Any as _Any
 
 from sandbox_executor.flow.context import FlowContext as _FlowContext
+from sandbox_executor.flow.criterion_evidence import _cache_issue_view
 from sandbox_executor.flow.github.adapter import parse_gh_json as _parse_gh_json
 from sandbox_executor.flow.github.pr_links import IssueReference as _IssueReference
 from sandbox_executor.flow.github.pr_links import parse_issue_reference as _parse_issue_reference
@@ -18,7 +19,9 @@ from sandbox_executor.flow.issue_criteria import is_superseded as _is_superseded
 from sandbox_executor.flow.issue_criteria import resolve_issue_number as _resolve_issue_number
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.knowledge.records import validated_work_item as _validated_work_item
+from sandbox_executor.plan_paths import bare_branch as _bare_branch
 from sandbox_executor.redaction import redact_agent_secrets as _redact
+from sandbox_executor.split_part import split_part_of as _split_part_of
 
 _NAME = r"[A-Za-z0-9_.-]+"
 _CLOSING_KEYWORD = r"(?<![\w/-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b"
@@ -117,11 +120,9 @@ def _issue_view_args(target: _LinkedIssue, origin_slug: str | None) -> list[str]
     return args
 
 
-def _fetch_issue_data(
-    rt: _LoopRuntime, target: _LinkedIssue, origin_slug: str | None
-) -> tuple[dict[str, _Any] | None, str | None]:
+def _read_issue_view(rt: _LoopRuntime, args: list[str]) -> tuple[dict[str, _Any] | None, str | None]:
     try:
-        proc = rt.github.gh(_issue_view_args(target, origin_slug))
+        proc = rt.github.gh(args)
     except (OSError, ValueError) as exc:
         return None, _redact(str(exc) or type(exc).__name__)
     if proc.returncode != 0:
@@ -131,6 +132,21 @@ def _fetch_issue_data(
     if not isinstance(data, dict):
         return None, "invalid JSON from gh issue view"
     return data, None
+
+
+def _fetch_issue_data(
+    rt: _LoopRuntime, target: _LinkedIssue, origin_slug: str | None
+) -> tuple[dict[str, _Any] | None, str | None]:
+    args = _issue_view_args(target, origin_slug)
+    data, error = _read_issue_view(rt, args)
+    if "--repo" not in args:
+        _cache_issue_view(rt.context, rt.github, target.number, data if error is None else None)
+    return data, error
+
+
+def _is_split_part_plan_pr(rt: _LoopRuntime) -> bool:
+    part = _split_part_of(rt.context.target_worktree or "", rt.context.intent_data)
+    return part is not None and _bare_branch(rt.target_branch) == part.plan_branch
 
 
 def _has_uncovered_criteria(issue_data: dict[str, _Any], context: _FlowContext) -> bool:
@@ -152,6 +168,7 @@ def _apply_partial_intent_refs(rt: _LoopRuntime, pr_text: tuple[str, str]) -> tu
         or not rt.auto_pr
         or not rt.github.available
         or not _CLOSING_REFERENCE.search(body)
+        or _is_split_part_plan_pr(rt)
     ):
         return pr_text
     origin_slug = _origin_slug_of(rt.context)

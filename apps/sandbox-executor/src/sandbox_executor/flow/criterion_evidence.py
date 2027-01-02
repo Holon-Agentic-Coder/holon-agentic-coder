@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import re
+import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -43,12 +44,26 @@ _PYTEST_NODE_RE = re.compile(r"^[A-Za-z0-9_./-]+\.py(?:::[A-Za-z_][A-Za-z0-9_]*)
 _BARE_TEST_NAME_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*::)?test_[A-Za-z0-9_]+(?:\[[^\n\]]*\])?$")
 _PARAM_SUFFIX_RE = re.compile(r"\[[^\n\]]*\]$")
 _LINE_SUFFIX_RE = re.compile(r":\d+(?:-\d+)?$")
+_ISSUE_VIEW_CACHE: dict[int, dict[tuple[int, int], dict[str, Any]]] = {}
+
+
+def _cache_issue_view(context: FlowContext, github: GitForge, number: int, issue: dict[str, Any] | None) -> None:
+    run, key = id(context), (id(github), number)
+    if issue is None:
+        _ISSUE_VIEW_CACHE.get(run, {}).pop(key, None)
+        return
+    if run not in _ISSUE_VIEW_CACHE:
+        _ISSUE_VIEW_CACHE[run] = {}
+        weakref.finalize(context, _ISSUE_VIEW_CACHE.pop, run, None)
+    _ISSUE_VIEW_CACHE[run][key] = issue
+
+
+def _pop_cached_issue_view(context: FlowContext, github: GitForge, number: int) -> dict[str, Any] | None:
+    return _ISSUE_VIEW_CACHE.get(id(context), {}).pop((id(github), number), None)
 
 
 def is_plain_repository_path(path: str) -> bool:
-    if not path or path.startswith(("-", "/")) or "\\" in path:
-        return False
-    return ".." not in PurePosixPath(path).parts
+    return bool(path) and not path.startswith(("-", "/")) and "\\" not in path and ".." not in PurePosixPath(path).parts
 
 
 def _git_output(repo_dir: str, args: list[str]) -> str | None:
@@ -95,18 +110,12 @@ def changed_paths_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tup
     stdout = _run_against_base(
         repo_dir, base_branch, head_sha, lambda base_ref: ["diff", "--name-only", "-z", f"{base_ref}...{head_sha}"]
     )
-    if stdout is None:
-        return None
-    return tuple(dict.fromkeys(path for path in stdout.split("\0") if path))
+    return None if stdout is None else tuple(dict.fromkeys(path for path in stdout.split("\0") if path))
 
 
 def deleted_or_renamed_at_head(repo_dir: str, base_branch: str, head_sha: str) -> tuple[str, ...] | None:
-    stdout = _run_against_base(
-        repo_dir,
-        base_branch,
-        head_sha,
-        lambda base_ref: ["diff", "--name-status", "-z", "--diff-filter=DR", f"{base_ref}...{head_sha}"],
-    )
+    args = ["diff", "--name-status", "-z", "--diff-filter=DR"]
+    stdout = _run_against_base(repo_dir, base_branch, head_sha, lambda base_ref: [*args, f"{base_ref}...{head_sha}"])
     if stdout is None:
         return None
     fields = iter(stdout.split("\0"))
@@ -127,13 +136,9 @@ def resolves_to_source_code_name(repo_dir: str, head_sha: str, token: str) -> bo
 
 
 def _parse_at_head(repo_dir: str, head_sha: str, path: str) -> ast.Module | None:
-    if not is_plain_repository_path(path):
-        return None
-    source = _git_output(repo_dir, ["show", f"{head_sha}:{path}"])
-    if source is None:
-        return None
+    source = _git_output(repo_dir, ["show", f"{head_sha}:{path}"]) if is_plain_repository_path(path) else None
     try:
-        return ast.parse(source)
+        return None if source is None else ast.parse(source)
     except SyntaxError:
         return None
 
@@ -143,11 +148,7 @@ def _symbol_exists_in_body(body: Sequence[ast.stmt], symbols: Sequence[str]) -> 
         return True
     target, rest = symbols[0], symbols[1:]
     for node in body:
-        if (
-            isinstance(node, ast.ClassDef)
-            and node.name == target
-            and (not rest or _symbol_exists_in_body(node.body, rest))
-        ):
+        if isinstance(node, ast.ClassDef) and node.name == target and _symbol_exists_in_body(node.body, rest):
             return True
         if not rest and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == target:
             return True
@@ -190,10 +191,8 @@ def test_exists_at_head(repo_dir: str, head_sha: str, item: str) -> bool:
     if not head_sha or head_sha.startswith("-") or not plain or "\n" in plain or "\r" in plain:
         return False
     if _PYTEST_NODE_RE.fullmatch(plain) is not None:
-        unparam = _PARAM_SUFFIX_RE.sub("", plain)
-        parts = unparam.split("::")
-        file_path = parts[0].removeprefix("./")
-        return _file_defines_symbols(repo_dir, head_sha, file_path, parts[1:])
+        parts = _PARAM_SUFFIX_RE.sub("", plain).split("::")
+        return _file_defines_symbols(repo_dir, head_sha, parts[0].removeprefix("./"), parts[1:])
     return bool(_bare_test_nodes_at_head(repo_dir, head_sha, plain))
 
 
@@ -223,8 +222,7 @@ def is_test_identifier(plain: str) -> bool:
 
 def normalised_evidence_item(item: str) -> str:
     plain = item.strip().removeprefix("./")
-    suffix_re = _PARAM_SUFFIX_RE if is_test_identifier(plain) else _LINE_SUFFIX_RE
-    unsuffixed = suffix_re.sub("", plain)
+    unsuffixed = (_PARAM_SUFFIX_RE if is_test_identifier(plain) else _LINE_SUFFIX_RE).sub("", plain)
     return str(PurePosixPath(unsuffixed)) if unsuffixed else ""
 
 
@@ -326,19 +324,21 @@ def read_asked_issue_state(context: FlowContext, github: GitForge, pr_number: st
     unreadable = f"linked issue #{number} could not be read"
     if not github.available:
         return f"{unreadable}: the GitHub CLI is unavailable"
-    try:
-        proc = github.gh(["issue", "view", str(number), "--json", "body,comments"])
-    except (OSError, ValueError) as exc:
-        return f"{unreadable}: {type(exc).__name__}"
-    issue = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
-    if not isinstance(issue, dict):
-        return f"{unreadable} (gh exit code {proc.returncode})"
+    issue = _pop_cached_issue_view(context, github, number)
+    if issue is None:
+        try:
+            proc = github.gh(["issue", "view", str(number), "--json", "body,comments"])
+        except (OSError, ValueError) as exc:
+            return f"{unreadable}: {type(exc).__name__}"
+        issue = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+        if not isinstance(issue, dict):
+            return f"{unreadable} (gh exit code {proc.returncode})"
     attested, _unconfirmed = issue_attestations(issue, pr_number, partial(pull_request_is_merged, github))
-    listed_intent = intent_criteria(context)
-    boxes = asked_criteria(collect_issue_boxes(issue), listed_intent, attested)
-    unasked = _unasked_criteria(collect_issue_boxes(issue), listed_intent, attested)
+    listed_intent, all_boxes = intent_criteria(context), collect_issue_boxes(issue)
+    boxes = tuple(asked_criteria(all_boxes, listed_intent, attested))
+    unasked = _unasked_criteria(all_boxes, listed_intent, attested)
     earlier = read_earlier_reports(issue, pr_number, listed_intent)
-    return AskedIssueState(tuple(boxes), earlier.met, listed_intent, unasked=unasked)
+    return AskedIssueState(boxes, earlier.met, listed_intent, unasked=unasked)
 
 
 def read_pull_request_base(github: GitForge, pr_number: str) -> str | None:

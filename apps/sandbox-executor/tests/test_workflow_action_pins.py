@@ -15,7 +15,7 @@ VERIFIED_PINS = {
     "docker/setup-buildx-action": ("f87e5991a6d7451dcb8d9637bfbc97413f497069", "v4"),
     "crazy-max/ghaction-github-runtime": ("878d8b7a6623bf7103d29f99dc61bf060c1253a5", "v4"),
     "astral-sh/setup-uv": ("d31148d669074a8d0a63714ba94f3201e7020bc3", "v8.3.0"),
-    "actions/upload-artifact": ("ea165f8d65b6e75b540449e92b4886f43607fa02", "v4"),
+    "actions/upload-artifact": ("cf430e030ddbb5b0abf93d22962f4752f3646cd9", "v7.0.2"),
     "actions/setup-python": ("6d4fd22b20465ccc0f7354476588e8df7c9ca0e0", "v7.1.0"),
     "actions/setup-node": ("8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", "v7.2.0"),
 }

@@ -21,6 +21,7 @@ from sandbox_executor.flow.criterion_evidence import (
     tracked_paths_at_head,
 )
 from sandbox_executor.flow.review.acceptance_verdict import glob_matches_changed, path_matches_changed
+from sandbox_executor.flow.review.asked_change_words import _criterion_asks_to_change
 
 _KNOWN_EXTENSION = r"\.(?:py|md|json|toml|yaml|yml|sh)"
 _CODE_SPAN_RE = re.compile(r"`[^`\n]+`")
@@ -128,6 +129,8 @@ def _is_lifted_without_the_diff(name: str, verdict: CriterionVerdict | None, fac
     if verdict is None or not is_plain_repository_path(plain):
         return False
     if plain not in {listed.replace("`", "").removeprefix("./") for listed in verdict.not_asked_names}:
+        return False
+    if _criterion_asks_to_change(verdict.criterion, plain):
         return False
     if _can_be_an_emphasised_missing_file(plain, verdict.criterion, facts):
         return False

@@ -51,6 +51,8 @@ _NAMED_BACKTICK_PATH_RE = re.compile(rf"(?:{_PATH_CHAR}+/(?:{_PATH_CHAR}|/)+|{_P
 _FILE_PATH_RE = re.compile(rf"/?(?:{_PATH_CHAR}+/)*{_PATH_CHAR}+{_KNOWN_EXTENSION}")
 _ANY_EXTENSION = r"\.[A-Za-z][A-Za-z0-9_-]*"
 _SLASHED_FILE_PATH_RE = re.compile(rf"/?(?:{_PATH_CHAR}+/)+{_PATH_CHAR}*{_ANY_EXTENSION}")
+_IPV4_OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+_IPV4_CIDR_RE = re.compile(rf"{_IPV4_OCTET}(?:\.{_IPV4_OCTET}){{3}}/(?:3[0-2]|[12]?\d)")
 _DOTTED_NAME_RE = re.compile(rf"{_PATH_CHAR}*[A-Za-z0-9_-]{_ANY_EXTENSION}")
 _GLOB_TOKEN_RE = re.compile(r"[A-Za-z0-9_.\[\]*?/-]+")
 _GLOB_TAIL_RE = re.compile(rf"(?:{_KNOWN_EXTENSION}|\.\*)$")
@@ -108,7 +110,7 @@ def _is_glob(token: str) -> bool:
 
 def _named_tokens(raw_tokens: Iterable[str], path_re: re.Pattern[str]) -> list[str]:
     cleaned_tokens = (_cleaned_path_token(raw) for raw in raw_tokens)
-    path_res = (path_re, _SLASHED_FILE_PATH_RE)
+    path_res = (path_re, _SLASHED_FILE_PATH_RE, _IPV4_CIDR_RE)
     return [tok for tok in cleaned_tokens if tok and (_is_glob(tok) or any(r.fullmatch(tok) for r in path_res))]
 
 

@@ -287,11 +287,11 @@ def _matches_passive(clause: str) -> bool:
     for idx, tok in enumerate(tokens):
         if tok == ",":
             has_prior_comma = True
-        elif tok in _CLAUSE_BREAK_CONJUNCTIONS:
+        if tok in _CLAUSE_BREAK_CONJUNCTIONS:
             negated = False
-        elif _is_negation(tok):
+        if _is_negation(tok):
             negated = True
-        elif tok == _SENTINEL and not negated and _matches_passive_after(tokens, idx, has_prior_comma):
+        if tok == _SENTINEL and not negated and _matches_passive_after(tokens, idx, has_prior_comma):
             return True
     return False
 

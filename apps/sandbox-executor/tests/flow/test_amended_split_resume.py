@@ -161,7 +161,8 @@ def _child_goal(context: FlowContext, index: int) -> str:
 
 def _assert_amended(text: str) -> None:
     assert _AMENDED_GOAL in text
-    assert all(entry in text for entry in [*AMENDED_CONSTRAINTS, *_AMENDED_CRITERIA])
+    assert all(entry in text for entry in _AMENDED_CRITERIA)
+    assert all(entry not in text for entry in AMENDED_CONSTRAINTS)
 
 
 def _stub_child_run(mp: pytest.MonkeyPatch) -> None:
@@ -200,10 +201,13 @@ def test_the_halted_and_the_pending_child_run_with_the_amended_text_and_the_merg
     split: InPlaceRepos,
 ) -> None:
     context, _args = _amend(split)
-    ran_with: dict[str, str] = {}
+    ran_with: dict[str, tuple[str, list[str]]] = {}
 
     def run_child(child: FlowContext, _from_stage: FlowStage | None) -> dict[str, StageResult]:
-        ran_with[child.intent_data["slug"]] = child.intent_data["goal"]
+        ran_with[child.intent_data["slug"]] = (
+            child.intent_data["goal"],
+            list(child.intent_data.get("constraints", [])),
+        )
         return approved_child_results()
 
     with pytest.MonkeyPatch.context() as mp:
@@ -211,8 +215,9 @@ def test_the_halted_and_the_pending_child_run_with_the_amended_text_and_the_merg
         resume_children(context, context.stage_results[FlowStage.EXECUTE.value], run_child=run_child)
 
     assert sorted(ran_with) == ["halted-child", "pending-child"]
-    for goal in ran_with.values():
+    for goal, constraints in ran_with.values():
         _assert_amended(goal)
+        assert constraints == AMENDED_CONSTRAINTS
     merged = _build_child_intent(context, {"sub_intents": ITEMS, "plan_branch": _PLAN_BRANCH}, _progress()[0])
     assert _AMENDED_GOAL not in merged["goal"]
 
@@ -244,6 +249,7 @@ def test_a_halted_child_with_a_post_plan_checkpoint_keeps_its_plan_and_reads_the
     row = _intent_row(str(split.host), HALTED_CHILD.removesuffix("/_"))
     assert row["status"] == "amended"
     _assert_amended(row["goal"])
+    assert row["constraints"] == AMENDED_CONSTRAINTS
     assert row["sub_intent"]["slug"] == "halted-child"
 
 

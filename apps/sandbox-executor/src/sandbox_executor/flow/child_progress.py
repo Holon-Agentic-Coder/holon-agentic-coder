@@ -45,7 +45,6 @@ HELD = "held"
 _PARENT_AMENDMENT_KEY = "parent_amendment"
 _AMENDED_PARENT_SECTIONS = (
     ("goal", "Goal"),
-    ("constraints", "Constraints"),
     ("acceptance_criteria", "Acceptance criteria"),
 )
 
@@ -234,6 +233,8 @@ def _amended_child_item(item: Mapping[str, Any], index: int, amendment: Mapping[
         if amendment.get(field) not in (None, "", [])
         for line in _amended_parent_lines(label, amendment[field])
     ]
+    if not lines:
+        return {**item, "goal": original_goal}
     return {**item, "goal": "\n".join([f"{original_goal}{_AMENDED_PARENT_HEADING}", *lines])}
 
 

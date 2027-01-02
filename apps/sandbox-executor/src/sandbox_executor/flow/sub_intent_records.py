@@ -100,10 +100,11 @@ def _match_records_to_items(
             wanted = _item_sub_intent(item, index)
             candidates = [record for record in unused if record.slug == wanted["slug"]]
             if exact:
+                wanted_goal = wanted["acceptance"].partition(_AMENDED_PARENT_HEADING)[0]
                 candidates = [
                     record
                     for record in candidates
-                    if record.acceptance.partition(_AMENDED_PARENT_HEADING)[0] == wanted["acceptance"]
+                    if record.acceptance.partition(_AMENDED_PARENT_HEADING)[0] == wanted_goal
                 ]
             record = next(iter(candidates), None)
             if record is not None:

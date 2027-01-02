@@ -9,6 +9,7 @@ import pytest
 from sandbox_executor.flow import FlowContext, run_review_loop
 from sandbox_executor.flow.review.adjudication import _filter_adjudicated_findings, record_nit_rejections
 from sandbox_executor.flow.review.adjudication_turn import _begin_pass, _begin_turn, _blockers_allow_turn
+from sandbox_executor.flow.review.approval_revision import _PASS_INTENT_REVISION_KEY
 from sandbox_executor.flow.review.delta_review import (
     SCOPED_CHAIN_LIMIT,
     addressed_findings,
@@ -27,6 +28,7 @@ from sandbox_executor.review_ensemble import (
     reviewer_report_rel,
     serialize_review_outcome,
 )
+from sandbox_executor.review_intent_section import intent_section_revision, render_intent_section
 from sandbox_executor.review_report import FindingDisposition, with_reviewer_detail
 from sandbox_executor.review_target import ReviewTarget
 
@@ -468,3 +470,51 @@ def test_important_and_critical_rejected_findings_are_never_suppressed(tmp_path)
 
     assert adjudication.suppressed == ()
     assert {row.summary for row in adjudication.actionable} == {important_finding.summary, critical_finding.summary}
+
+
+def test_begin_pass_and_record_turn_bind_to_prompt_captured_revision_not_head_ledger(tmp_path):
+    work, rt, state = _turn_fixture(tmp_path)
+    rt.context.intent_branch = "I-1-turn"
+    rt.context.intent_data.update({"branch": "I-1-turn", "goal": "Old goal"})
+    amended_row = {
+        "branch": "I-1-turn",
+        "status": "amended",
+        "amended_at": "2026-01-01T00:00:00Z",
+        "ledger_revision": 2,
+        "goal": "New goal",
+    }
+    head = _commit_on(work, "holon-knowledge/ledger/intents.jsonl", json.dumps(amended_row) + "\n")
+    _move_head(state, head)
+    expected_old = intent_section_revision(render_intent_section(rt.context.intent_data, str(work)))
+
+    _begin_pass(rt, state)
+    assert rt.context.review_state[_PASS_INTENT_REVISION_KEY] == expected_old
+    assert _take_turn(rt, state)
+    assert rt.context.review_state["adjudication_turn"]["intent_revision"] == expected_old
+
+    size, _pr_text = _begin_pass(rt, state)
+    assert size == 3
+    assert "adjudication_turn" not in rt.context.review_state
+
+
+def test_pending_turn_dropped_when_checkpoint_intent_text_changes(tmp_path):
+    work, rt, state = _turn_fixture(tmp_path)
+    rt.context.intent_branch = "I-1-turn"
+    rt.context.intent_data.update({"branch": "I-1-turn", "goal": "First goal"})
+    amended_row = {
+        "branch": "I-1-turn",
+        "status": "amended",
+        "amended_at": "2026-01-01T00:00:00Z",
+        "ledger_revision": 2,
+        "goal": "First goal",
+    }
+    head = _commit_on(work, "holon-knowledge/ledger/intents.jsonl", json.dumps(amended_row) + "\n")
+    _move_head(state, head)
+
+    _begin_pass(rt, state)
+    assert _take_turn(rt, state)
+    rt.context.intent_data["goal"] = "Changed goal"
+
+    size, _pr_text = _begin_pass(rt, state)
+    assert size == 3
+    assert "adjudication_turn" not in rt.context.review_state

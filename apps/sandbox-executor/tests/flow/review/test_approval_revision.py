@@ -10,12 +10,13 @@ from typing import Any
 import pytest
 from sandbox_executor.cli.commands._flow_resume_guard import choose_resume_stage
 from sandbox_executor.cli.commands._flow_terminal_gate import GateSeams, evaluate_terminal_gate
-from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.entrypoint.review_loop_prompt import _build_resolver_prompt
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_loop
 from sandbox_executor.flow.calibrate_staleness import head_move_since_calibration
 from sandbox_executor.flow.child_progress import MERGED, PROGRESS_KEY
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.pr_halt import hold_halted_pr, is_flow_approved
-from sandbox_executor.flow.review.adjudication_turn import _reviewed_diff_unchanged
+from sandbox_executor.flow.review.adjudication_turn import _begin_pass, _reviewed_diff_unchanged
 from sandbox_executor.flow.review.approval_carry_over import decide_carry_over, merged_head_coverage
 from sandbox_executor.flow.review.approval_coverage import BOOKKEEPING, approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import (
@@ -28,6 +29,7 @@ from sandbox_executor.flow.review.approval_gates import (
     DiffGate,
     IterationGates,
     diff_gate_holds,
+    diff_gate_of,
     gates_summary,
     record_diff_gate,
     record_iteration_gates,
@@ -41,13 +43,19 @@ from sandbox_executor.flow.review.approval_revision import (
     _newest_amendment_revision,
     _seen_intent_revision,
 )
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.stall_guard import _flow_model_stall_seconds, _stall_retry_refusal
 from sandbox_executor.flow.review_restart import _git_bookkeeping_move
 from sandbox_executor.flow.stages.split_resume_stage import _amendment_newer_than_approval
+from sandbox_executor.review_ensemble_prompt import build_reviewer_prompt
+from sandbox_executor.review_intent_section import intent_section_revision, render_intent_section
+from sandbox_executor.review_target import ReviewTarget
 
 from tests.cli.test_flow_terminal_gate import CALIBRATION_PATH, EXECUTION_BRANCH, FakeGh, _view_payload
 from tests.flow.helpers import _git
-from tests.review_fakes import clean_reviewer
+from tests.review_fakes import FakeEnsemble, clean_reviewer, install_fake_reviewers, objecting_reviewer
+from tests.test_review_ensemble import TEMPLATE_PATH
+from tests.test_review_loop import _LoopStubs
 
 LEDGER = "holon-knowledge/ledger/intents.jsonl"
 INTENT_BRANCH = "I-1-greet"
@@ -208,9 +216,16 @@ def test_an_approving_pass_stores_the_revision_only_when_an_amendment_row_was_se
     assert _seen_intent_revision(flow.context, flow.host, flow.head) == {}
 
     amended_head = flow.amend(FIRST)
+    flow.context.intent_data["goal"] = "goal 2"
+    rt = SimpleNamespace(context=flow.context, repo_dir=flow.host, ensemble_size=2, pr_text=("Title", "Body"))
+    state = _ReviewLoopState.create(1, 3, False, review_target="work")
+    state.resolved_target = ReviewTarget("work", "work", amended_head, base_branch="main")
+    _begin_pass(rt, state)
+    expected = intent_section_revision(render_intent_section(flow.context.intent_data, flow.host))
+
     record_iteration_gates(flow.context, IterationGates(amended_head, 2, reviewers, 2, True, (), True), None)
-    assert flow.context.review_state["gates"]["diff"]["intent_revision"] == FIRST
-    assert _seen_intent_revision(flow.context, flow.host, amended_head) == {"intent_revision": FIRST}
+    assert flow.context.review_state["gates"]["diff"]["intent_revision"] == expected
+    assert flow.counts(flow.context.review_state["gates"]["diff"], amended_head) == (True, "same_head")
 
 
 def _approved_everywhere(flow: ApprovedFlow) -> str:
@@ -345,3 +360,131 @@ def test_an_amendment_row_is_never_a_bookkeeping_only_move(
     assert is_bookkeeping_only_move(flow.host, approved, head, branches) is covered
     assert _git_bookkeeping_move(flow.host, branches)(approved, head) is covered
     assert approval_covers(flow.context, flow.host, head)[:2] == (covered, BOOKKEEPING if covered else _AMENDED)
+
+
+def _prompt_recording_loop(
+    flow: ApprovedFlow,
+    monkeypatch: pytest.MonkeyPatch,
+    rounds: list[list[Any]],
+    *,
+    resolver_prompts: list[str] | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    template = TEMPLATE_PATH.read_text(encoding="utf-8")
+    reviewer_prompts: list[str] = []
+    pending = iter(rounds)
+
+    def ensemble(request: Any, *, agent: str, model: str, size: int, **_: Any) -> list[Any]:
+        reviewer_prompts.append(build_reviewer_prompt(template, request, "R/report.md"))
+        return list(next(pending))
+
+    fake = FakeEnsemble()
+    install_fake_reviewers(monkeypatch, fake)
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target",
+        lambda _repo, target: (ReviewTarget(raw=target, head_branch=target, head_sha=flow.head), None),
+    )
+
+    def resolver(target: ReviewTarget, iteration: int, findings: list[Any], **_rest: Any) -> dict[str, Any]:
+        if resolver_prompts is not None:
+            resolver_prompts.append(
+                _build_resolver_prompt(flow.host, INTENT_BRANCH, iteration, findings, "/tmp/d.json")
+            )
+        new_head = flow.code(f"x = {iteration + 1}\n")
+        _git(flow.repo, "push", "-q", "origin", "work")
+        dispositions = [{"id": row.id, "disposition": "applied", "evidence": "fixed"} for row in findings]
+        return {"dispositions": dispositions, "head_sha": new_head, "pushed": True}
+
+    origin = flow.repo.parent / f"{flow.repo.name}-origin.git"
+    if not origin.exists():
+        _git(flow.repo.parent, "init", "--bare", "-q", str(origin))
+        _git(flow.repo, "remote", "add", "origin", str(origin))
+    _git(flow.repo, "push", "-q", "-u", "origin", "main", "work")
+    flow.context.repo_dir = flow.host
+    flow.context.execution_branch = "work"
+    flow.context.agent = "fake-agent"
+    flow.context.model = "fake-model"
+    flow.context.token_reduce = False
+    with _LoopStubs():
+        result = run_review_loop(
+            flow.context,
+            target="work",
+            max_iterations=len(rounds) + 1,
+            ensemble_size=len(rounds[0]),
+            run_ensemble_fn=ensemble,
+            run_resolver_fn=resolver,
+        )
+    return result, reviewer_prompts
+
+
+def test_interrupted_amendment_approval_binds_to_prompt_revision_and_fails_at_head(
+    flow: ApprovedFlow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old_revision = intent_section_revision(render_intent_section(flow.context.intent_data, flow.host))
+    amended_head = flow.amend(FIRST)
+    new_revision = intent_section_revision(render_intent_section({"goal": "goal 2"}, flow.host))
+    assert old_revision != new_revision
+
+    _result, prompts = _prompt_recording_loop(
+        flow, monkeypatch, [[clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)]]
+    )
+
+    assert len(prompts) == 1, flow.context.logs
+    assert "Greet" in prompts[0] and "goal 2" not in prompts[0]
+    gate = diff_gate_of(flow.context)
+    assert gate is not None
+    assert gate.reviewed_head == amended_head
+    assert gate.intent_revision == old_revision
+    assert flow.counts(gate.to_dict(), amended_head) == (False, _AMENDED)
+    assert diff_gate_holds(flow.context, flow.host, amended_head) is False
+
+
+def test_reviewer_old_resolver_new_never_produces_a_counting_approval_at_head(
+    flow: ApprovedFlow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old_revision = intent_section_revision(render_intent_section(flow.context.intent_data, flow.host))
+    flow.amend(FIRST)
+    resolver_prompts: list[str] = []
+    rounds = [
+        [objecting_reviewer(1, "important"), clean_reviewer(2), clean_reviewer(3)],
+        [clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)],
+    ]
+
+    _result, reviewer_prompts = _prompt_recording_loop(flow, monkeypatch, rounds, resolver_prompts=resolver_prompts)
+
+    assert len(reviewer_prompts) == 2 and len(resolver_prompts) == 1
+    assert all("Greet" in prompt and "goal 2" not in prompt for prompt in reviewer_prompts)
+    assert "goal 2" in resolver_prompts[0] and "Greet" not in resolver_prompts[0]
+    gate = diff_gate_of(flow.context)
+    assert gate is not None and gate.intent_revision == old_revision
+    assert flow.counts(gate.to_dict(), flow.head) == (False, _AMENDED)
+    assert diff_gate_holds(flow.context, flow.host, flow.head) is False
+
+
+def test_reused_approval_keeps_original_revision_across_rounds_and_resume(flow: ApprovedFlow) -> None:
+    amended_head = flow.amend(FIRST)
+    flow.context.intent_data["goal"] = "goal 2"
+    first_revision = intent_section_revision(render_intent_section(flow.context.intent_data, flow.host))
+    reviewers = [clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)]
+    facts = IterationGates(amended_head, 1, reviewers, 3, True, (), False, base_branch="main")
+    record_iteration_gates(flow.context, facts, None)
+    assert diff_gate_of(flow.context).intent_revision == first_revision
+
+    restored = FlowContext.from_dict(json.loads(json.dumps(flow.context.to_dict())))
+    restored.intent_data["goal"] = "newer checkpoint text"
+    reused = reusable_approved_reviewers(restored, flow.host, amended_head, 3)
+    assert reused is not None
+    record_iteration_gates(
+        restored, IterationGates(amended_head, 2, reused, 3, True, (), True, base_branch="main"), None
+    )
+
+    assert diff_gate_of(restored).intent_revision == first_revision
+    assert diff_gate_holds(restored, flow.host, amended_head) is True
+
+
+def test_legacy_and_unamended_approvals_still_count_when_nothing_was_amended(flow: ApprovedFlow) -> None:
+    unamended = flow.record(flow.head)
+    assert flow.counts(unamended, flow.head) == (True, "same_head")
+
+    amended_head = flow.amend(FIRST)
+    legacy = flow.record(amended_head, intent_revision=FIRST)
+    assert flow.counts(legacy, amended_head) == (True, "same_head")

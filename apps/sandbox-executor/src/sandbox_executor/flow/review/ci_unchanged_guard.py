@@ -4,6 +4,7 @@ from typing import Any
 
 from sandbox_executor.flow.github.ci_policy import _extract_failed_ci_check_names
 from sandbox_executor.flow.review import loop_state
+from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.review_convergence import (
     ci_unchanged_halt_message,
@@ -30,7 +31,12 @@ def _halt_on_unchanged_ci(rt: _LoopRuntime, state: loop_state._ReviewLoopState) 
     failing = sorted(_extract_failed_ci_check_names(state.last_ci_status, state.tests_failed))
     previous = getattr(rt.context, _STREAK_ATTRIBUTE, None)
     head = state.reviewed_head_sha or ""
-    streak = next_ci_unchanged_streak(previous, failing, head, _approved_without_findings(state))
+    code_key = (
+        (approval_fingerprint_of(rt.repo_dir, head, state.effective_base_branch) or head)
+        if head and not rt.effective_dry_run
+        else head
+    )
+    streak = next_ci_unchanged_streak(previous, failing, code_key, _approved_without_findings(state))
     setattr(rt.context, _STREAK_ATTRIBUTE, streak)
     if streak is None or not ci_unchanged_halted(streak):
         return False

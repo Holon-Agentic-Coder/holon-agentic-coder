@@ -408,7 +408,8 @@ def test_fastpath_produces_byte_identical_report_and_ledger_rows(
     assert _knowledge_files(fast_repo) == []
     assert _knowledge_files(full_repo) == []
     assert fast_res.payload["promoted_candidates"] == []
-    assert len(full_res.payload["promoted_candidates"]) == 1
+    assert full_res.payload["promoted_candidates"] == []
+    assert not (full_repo.host / "holon-knowledge" / "kb" / "failure_modes").exists()
 
 
 @pytest.mark.parametrize("case", ["multi_iteration", "recovered"])
@@ -443,7 +444,9 @@ def test_selective_kb_extraction_runs_for_multi_iteration_and_recovered_flows(
     assert result.status == StageStatus.SUCCESS
     assert result.payload["calibration_fast_path"] is False
     assert len(promote_calls) == 1
-    assert len(result.payload["promoted_candidates"]) == 1
+    assert promote_calls[0]["promote_failure_modes"] is False
+    assert result.payload["promoted_candidates"] == []
+    assert not (repo.host / "holon-knowledge" / "kb" / "failure_modes").exists()
 
 
 def test_run_stage5_skips_promote_on_fastpath_and_keeps_reconcile(tmp_path: Path) -> None:

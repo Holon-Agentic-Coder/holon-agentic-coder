@@ -4,6 +4,7 @@ from typing import Any
 import pytest
 from sandbox_executor.calibration_review_churn import review_churn_report_lines
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_loop
+from sandbox_executor.flow.review import ci_unchanged_guard, loop_state
 from sandbox_executor.flow.review.loop_runtime import _iteration_convergence
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.stages.review import _describe_consensus_failure
@@ -355,3 +356,72 @@ def test_the_halt_message_names_the_cause_the_checks_and_the_count():
     assert message.startswith(f"{CI_UNCHANGED_CAUSE}: CI checks lint, unit-tests failed unchanged")
     assert "for 3 consecutive iterations" in message
     assert "outside review" in message
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "CI checks failed in iteration {n}: ledger-invariants.",
+        "Local tests failed in iteration {n} (defect): tests/test_a.py.",
+        "CI timing gate failed in iteration {n}: every test passed but the job exceeded its time.",
+    ],
+)
+def test_advance_convergence_streak_normalizes_iteration_number_in_ci_summaries(template: str) -> None:
+    from sandbox_executor.review_report import FindingRow
+
+    state = _ReviewLoopState.create(1, 25, False, review_target=EXEC_TARGET)
+    state.resolved_target = ReviewTarget(EXEC_TARGET, EXEC_TARGET, "sha-same")
+    halted = []
+    for n in (1, 2, 3):
+        state.iteration = n
+        row = FindingRow(f"FIND-CI-{n:03d}", "important", "", None, (), template.format(n=n), "fix")
+        halted.append(loop_state._advance_convergence_streak(state, [row], change_key="pf2:same"))
+
+    assert halted == [False, False, True]
+    assert state.no_convergence is True
+
+
+def test_advance_convergence_streak_still_resets_when_failing_check_changes() -> None:
+    from sandbox_executor.review_report import FindingRow
+
+    state = _ReviewLoopState.create(1, 25, False, review_target=EXEC_TARGET)
+    state.resolved_target = ReviewTarget(EXEC_TARGET, EXEC_TARGET, "sha-same")
+    for n, check in ((1, "lint"), (2, "lint"), (3, "unit-tests")):
+        state.iteration = n
+        row = FindingRow(
+            f"FIND-CI-{n:03d}", "important", "", None, (), f"CI checks failed in iteration {n}: {check}.", "fix"
+        )
+        assert loop_state._advance_convergence_streak(state, [row], change_key="pf2:same") is False
+
+    assert state.no_convergence is False
+    assert state.unchanged_streak == 1
+
+
+def test_ci_unchanged_guard_halts_across_ledger_only_head_commits(tmp_path: Path, tmp_path_factory: Any) -> None:
+    _, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    context = _ensemble_ctx(work)
+    state = _ReviewLoopState.create(1, 25, False, review_target=EXEC_TARGET)
+    state.target_branch = "main"
+    state.last_ci_status = {"checks": [{"name": "ledger-invariants", "bucket": "fail", "state": "FAILURE"}]}
+    state.reviewers = with_clean_peers([])
+
+    class _Rt:
+        def __init__(self) -> None:
+            self.context = context
+            self.repo_dir = str(work)
+            self.effective_dry_run = False
+
+    rt: Any = _Rt()
+    ledger = work / "holon-knowledge" / "ledger" / "executions.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    results = []
+    for n in (1, 2, 3):
+        with ledger.open("a", encoding="utf-8") as fh:
+            fh.write(f'{{"action_id": "ACT-{n}"}}\n')
+        _git(work, "add", "holon-knowledge/ledger/executions.jsonl")
+        _git(work, "commit", "-q", "-m", f"chore(review): record review ledger rows (iteration {n})")
+        state.resolved_target = ReviewTarget(EXEC_TARGET, EXEC_TARGET, _git(work, "rev-parse", "HEAD"))
+        results.append(ci_unchanged_guard._halt_on_unchanged_ci(rt, state))
+
+    assert results == [False, False, True]
+    assert state.infra_error is not None and CI_UNCHANGED_CAUSE in state.infra_error

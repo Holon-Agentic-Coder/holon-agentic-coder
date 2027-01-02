@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 from collections.abc import Hashable, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -10,6 +11,12 @@ DEFAULT_MAX_REVIEW_ITERATIONS = 25
 CI_UNCHANGED_HALT_ITERATIONS = 3
 CI_UNCHANGED_CAUSE = "ci-unchanged-no-findings"
 RE_SCOPE_FINDINGS_LIMIT = 5
+_CI_ITERATION_RE = re.compile(r"\b(CI checks|Local tests|CI timing gate) failed in iteration \d+\b")
+
+
+def ci_finding_signature(severity: Any, path: Any, line: Any, summary: Any) -> tuple[Any, ...]:
+    normalized = _CI_ITERATION_RE.sub(r"\1 failed", str(summary or ""))
+    return finding_signature(severity, path, line, normalized)
 
 
 @dataclasses.dataclass(frozen=True)

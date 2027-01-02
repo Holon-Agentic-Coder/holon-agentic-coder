@@ -23,7 +23,10 @@ from sandbox_executor.execution_notes_format import (
     own_execution_notes_for_branch,
     resolver_stage_pathspec,
 )
-from sandbox_executor.failure_mode_leftovers import untracked_leftover_excludes
+from sandbox_executor.failure_mode_leftovers import (
+    unstage_added_failure_mode_leftovers,
+    untracked_leftover_excludes,
+)
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.ledger import read_merged_rows
@@ -223,6 +226,7 @@ def _stage_and_commit_resolution(
     add_res = cb.run_cmd(["git", "add", "-A", *stage_pathspec, *leftover_excludes], cwd=repo_dir, check=False)
     if add_res.returncode != 0:
         return dispositions, None, f"Resolver staging failed: {status_failure_detail(add_res, 'git add failed')}"
+    unstage_added_failure_mode_leftovers(repo_dir, cb.run_cmd)
     commit_cmd = ["git", "commit", "-m", _resolver_commit_message(iteration, applied_items)]
     _assert_safe_git_args(commit_cmd)
     # why: the review git identity reaches only the resolver commit, never the process environment
@@ -289,6 +293,7 @@ def _commit_resolution(
     initial_head = _reset_to_pre_resolver_head(repo_dir, pre_resolver_head, callbacks=cb)
     if opts.dry_run:
         return dispositions, initial_head, False, False, None
+    unstage_added_failure_mode_leftovers(repo_dir, cb.run_cmd)
 
     should_commit, preflight_err = _prepare_worktree_for_commit(
         repo_dir, head_branch, dispositions, opts.intent_data, cb

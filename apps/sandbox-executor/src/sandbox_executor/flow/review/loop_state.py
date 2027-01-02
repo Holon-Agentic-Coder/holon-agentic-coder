@@ -9,6 +9,7 @@ from sandbox_executor.flow.github.ci_wait import CiWaitResult
 from sandbox_executor.flow.review import carried_findings, posting, records, verdict
 from sandbox_executor.flow.review.resolver_normalize import landed_dispositions
 from sandbox_executor.resolver_evidence import OPEN
+from sandbox_executor.review_convergence import ci_finding_signature
 from sandbox_executor.review_finding_outcomes import answers_not_asked_again, rejected_as, undisposed_findings
 
 __all__ = ["rejected_as", "undisposed_findings"]
@@ -167,11 +168,10 @@ def _apply_mergeability(
 
 
 def _collect_iteration_findings(state: _ReviewLoopState, ci_finding: bool) -> _IterationFindings:
-    infra_flags = (
-        (f"FIND-DIRTY-{state.iteration:03d}", state.is_dirty),
-        (f"FIND-REF-{state.iteration:03d}", state.missing_ref),
-        (f"FIND-CI-{state.iteration:03d}", ci_finding),
-    )
+    infra_flags = [
+        (f"FIND-{k}-{state.iteration:03d}", v)
+        for k, v in (("DIRTY", state.is_dirty), ("REF", state.missing_ref), ("CI", ci_finding))
+    ]
     finding_ids = [fid for fid, present in infra_flags if present]
     infra_ids = list(finding_ids)
     severity = max(
@@ -245,8 +245,7 @@ def _evaluate_approved_exit(state: _ReviewLoopState) -> _IterationExit:
 def _advance_convergence_streak(
     state: _ReviewLoopState, to_resolve: Sequence[carried_findings.FindingRow], change_key: str = ""
 ) -> bool:
-    sig = carried_findings.finding_signature
-    sigs = frozenset(sig(f.severity, f.path, f.line, f.summary) for f in to_resolve)
+    sigs = frozenset(ci_finding_signature(f.severity, f.path, f.line, f.summary) for f in to_resolve)
     sha = state.reviewed_head_sha or ""
     head_unchanged = change_key == state.prev_change_key if change_key else sha == state.prev_head_sha
     if sigs and sigs == state.prev_finding_sigs and head_unchanged:

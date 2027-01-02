@@ -365,6 +365,53 @@ def test_embedded_clause_negation_does_not_ask_for_a_change(criterion: str, name
     assert _criterion_asks_to_change("`a.py` is not changed, but `b.py` is updated.", "b.py") is True
 
 
+@pytest.mark.parametrize(
+    ("criterion", "first", "second"),
+    [
+        ("Add `a.py`, and `b.py`", "a.py", "b.py"),
+        ("Add `a.py`, and `b.py`.", "a.py", "b.py"),
+        ("Add a.py, and b.py", "a.py", "b.py"),
+        ("Update `a.py`, and `b.py`.", "a.py", "b.py"),
+    ],
+)
+def test_two_item_comma_and_target_lists_match_both_names(criterion: str, first: str, second: str) -> None:
+    assert _criterion_asks_to_change(criterion, first) is True
+    assert _criterion_asks_to_change(criterion, second) is True
+
+
+def test_passive_negation_resets_at_and_before_following_clause() -> None:
+    criterion = "`a.py` is not changed and `b.py` is updated."
+    assert _criterion_asks_to_change(criterion, "a.py") is False
+    assert _criterion_asks_to_change(criterion, "b.py") is True
+
+
+@pytest.mark.parametrize(
+    ("criterion", "asked", "mentioned"),
+    [
+        ("Add `a.py` and `b.py` is not changed.", "a.py", "b.py"),
+        ("Add `a.py`, `b.py` is not changed.", "a.py", "b.py"),
+        ("Add `a.py` and `b.py` is unchanged.", "a.py", "b.py"),
+        ("Add `a.py` and `b.py` stays untouched.", "a.py", "b.py"),
+        ("Add `a.py` and `b.py` is read.", "a.py", "b.py"),
+        (
+            "Update `src/app.py` and `.holon/observability/turns.jsonl` logs each turn.",
+            "src/app.py",
+            ".holon/observability/turns.jsonl",
+        ),
+        ("Add `a.py` and `b.py` logs each turn.", "a.py", "b.py"),
+        ("A new file `a.py` and `b.py` is unchanged.", "a.py", "b.py"),
+        ("A new file `a.py` and `b.py` logs each turn.", "a.py", "b.py"),
+        ("Update `a.py` and `b.py` is still met.", "a.py", "b.py"),
+        ("Update `a.py` and the runner invokes `b.py`", "a.py", "b.py"),
+    ],
+)
+def test_imperative_and_new_artifact_stop_before_separate_clause_after_and_or_comma(
+    criterion: str, asked: str, mentioned: str
+) -> None:
+    assert _criterion_asks_to_change(criterion, asked) is True
+    assert _criterion_asks_to_change(criterion, mentioned) is False
+
+
 def test_linear_time_on_long_non_matching_and_near_matching_lines() -> None:
     no_match = "word " * 20_000
     near_match = ("when scripts/measure.sh is not changed; " * 2_600) + "a" * 1_200
@@ -399,6 +446,7 @@ def test_linear_time_on_long_non_matching_and_near_matching_lines() -> None:
 def test_changed_files_have_no_docstrings_or_non_why_comments() -> None:
     repo_root = Path(__file__).resolve().parents[5]
     touched_files = [
+        "apps/sandbox-executor/src/sandbox_executor/flow/review/_asked_change_clauses.py",
         "apps/sandbox-executor/src/sandbox_executor/flow/review/asked_change_words.py",
         "apps/sandbox-executor/src/sandbox_executor/flow/review/named_path_rule.py",
         "apps/sandbox-executor/src/sandbox_executor/flow/review/acceptance_gate_rules.py",

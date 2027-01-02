@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -56,9 +57,16 @@ def stale(flow: Path, tmp_path: Path) -> Path:
     return flow
 
 
+def _entry_repr(worktree: Path, path: Path) -> str:
+    rel = path.relative_to(worktree)
+    if path.is_symlink():
+        return f"{rel}->symlink:{os.readlink(path)!r}"
+    return f"{rel}={path.read_bytes()!r}"
+
+
 def _snapshot(worktree: Path) -> tuple[str, ...]:
-    files = sorted(p for p in worktree.rglob("*") if p.is_file() and ".git" not in p.parts)
-    contents = tuple(f"{p.relative_to(worktree)}={p.read_bytes()!r}" for p in files)
+    entries = sorted(p for p in worktree.rglob("*") if ".git" not in p.parts and (p.is_symlink() or p.is_file()))
+    contents = tuple(_entry_repr(worktree, p) for p in entries)
     return (
         checked_git(worktree, "status", "--porcelain=v2", "--untracked-files=all"),
         checked_git(worktree, "diff", "--cached", "--binary"),
@@ -178,3 +186,96 @@ def test_after_recovery_the_resume_checks_pass_with_an_unpushed_commit_on_the_br
     assert any("1 commit(s) ahead" in line for line in context.logs)
     assert checked_git(stale, "log", "--oneline", f"{BRANCH}", "--not", "--remotes") != ""
     assert checked_git(stale, "symbolic-ref", "--short", "HEAD") == BRANCH
+
+
+def test_resume_recovers_a_file_added_in_a_new_directory_and_keeps_untracked_and_ignored_files(
+    flow: Path, tmp_path: Path
+) -> None:
+    (flow / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
+    checked_git(flow, "add", ".gitignore")
+    checked_git(flow, "commit", "-qm", "add gitignore")
+    _move_branch_under_the_flow_worktree(flow, tmp_path / "resolver", {"new_dir/sub/added.py": "OK = 1\n"})
+    (flow / "scratch.txt").write_text("keep me\n", encoding="utf-8")
+    (flow / "notes.ignored").write_text("ignore me\n", encoding="utf-8")
+    context = FlowContext(target_worktree=str(flow), intent_data={"slug": "x"}, execution_branch=BRANCH)
+
+    assert _resume_context_error(context, FlowStage.REVIEW) is None
+
+    assert (flow / "new_dir/sub/added.py").read_text(encoding="utf-8") == "OK = 1\n"
+    assert (flow / "scratch.txt").read_bytes() == b"keep me\n"
+    assert (flow / "notes.ignored").read_bytes() == b"ignore me\n"
+    assert checked_git(flow, "diff", "--cached", "--name-only") == ""
+
+
+def test_resume_recovers_when_a_tracked_file_was_replaced_by_a_directory(flow: Path, tmp_path: Path) -> None:
+    (flow / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
+    checked_git(flow, "add", ".gitignore")
+    checked_git(flow, "commit", "-qm", "add gitignore")
+    _move_branch_under_the_flow_worktree(
+        flow, tmp_path / "resolver", {"other.txt": None, "other.txt/nested.py": "REPLACED = True\n"}
+    )
+    (flow / "scratch.txt").write_text("keep me\n", encoding="utf-8")
+    (flow / "notes.ignored").write_text("ignore me\n", encoding="utf-8")
+    context = FlowContext(target_worktree=str(flow), intent_data={"slug": "x"}, execution_branch=BRANCH)
+
+    assert _resume_context_error(context, FlowStage.REVIEW) is None
+
+    assert (flow / "other.txt").is_dir()
+    assert (flow / "other.txt/nested.py").read_text(encoding="utf-8") == "REPLACED = True\n"
+    assert (flow / "scratch.txt").read_bytes() == b"keep me\n"
+    assert (flow / "notes.ignored").read_bytes() == b"ignore me\n"
+    assert checked_git(flow, "diff", "--cached", "--name-only") == ""
+
+
+@pytest.mark.parametrize(
+    ("staged_path", "blocking_path", "ignored"),
+    [
+        pytest.param("pkg/mod.py", "pkg", False, id="direct-parent"),
+        pytest.param("pkg/sub/mod.py", "pkg", False, id="two-levels-up"),
+        pytest.param("ignored_dir/mod.py", "ignored_dir", True, id="gitignored-parent"),
+    ],
+)
+def test_an_untracked_file_at_a_parent_of_a_staged_path_blocks_recovery(
+    flow: Path, tmp_path: Path, staged_path: str, blocking_path: str, ignored: bool
+) -> None:
+    _move_branch_under_the_flow_worktree(flow, tmp_path / "resolver", {staged_path: "NEW = 1\n"})
+    if ignored:
+        exclude = flow / checked_git(flow, "rev-parse", "--git-path", "info/exclude")
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(f"{blocking_path}\n", encoding="utf-8")
+    (flow / blocking_path).write_text("operator file\n", encoding="utf-8")
+    if ignored:
+        assert checked_git(flow, "check-ignore", blocking_path) == blocking_path
+    before = _snapshot(flow)
+    logs: list[str] = []
+
+    assert not _recover_stale_worktree(str(flow), False, logs.append)
+
+    assert _snapshot(flow) == before
+    assert (flow / blocking_path).read_text(encoding="utf-8") == "operator file\n"
+    assert any("left untouched" in line and blocking_path in line for line in logs)
+
+
+@pytest.mark.parametrize("target_kind", ["directory", "file", "dangling"])
+def test_an_untracked_symlink_at_a_parent_of_a_staged_path_blocks_recovery(
+    flow: Path, tmp_path: Path, target_kind: str
+) -> None:
+    _move_branch_under_the_flow_worktree(flow, tmp_path / "resolver", {"linked/sub/mod.py": "NEW = 1\n"})
+    target = tmp_path / f"external_{target_kind}"
+    if target_kind == "directory":
+        target.mkdir()
+        (target / "keep.txt").write_text("untouched\n", encoding="utf-8")
+    elif target_kind == "file":
+        target.write_text("untouched\n", encoding="utf-8")
+    (flow / "linked").symlink_to(target)
+    before = _snapshot(flow)
+    logs: list[str] = []
+
+    assert not _recover_stale_worktree(str(flow), False, logs.append)
+
+    assert _snapshot(flow) == before
+    assert (flow / "linked").is_symlink()
+    assert any("left untouched" in line and "linked" in line for line in logs)
+    if target_kind == "directory":
+        assert sorted(p.name for p in target.rglob("*")) == ["keep.txt"]
+        assert (target / "keep.txt").read_text(encoding="utf-8") == "untouched\n"

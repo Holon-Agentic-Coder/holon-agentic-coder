@@ -17,15 +17,38 @@ from sandbox_executor.acceptance_contract import (
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.ci_unit_step import _UNIT_JOB_NAME, _UNIT_STEP_NAME
+from sandbox_executor.flow.review import ensemble as review_ensemble
+from sandbox_executor.flow.review import local_tests, loop_iteration
 from sandbox_executor.flow.review.acceptance_resume import acceptance_record_covers_head
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.loop import _run_engine_review_loop, run_review_loop
 
-PASSED_CHECK = {"name": "unit", "bucket": "pass", "state": "SUCCESS", "workflow": "CI"}
+PASSED_CHECK = {
+    "name": _UNIT_JOB_NAME,
+    "bucket": "pass",
+    "state": "SUCCESS",
+    "workflow": "CI",
+    "link": "https://github.com/o/r/actions/runs/1/job/1",
+}
+_UNIT_JOB_VIEW = json.dumps(
+    {"jobs": [{"name": _UNIT_JOB_NAME, "steps": [{"name": _UNIT_STEP_NAME, "conclusion": "success"}]}]}
+)
 FAILED_CHECK = {"name": "unit", "bucket": "fail", "state": "FAILURE", "workflow": "CI"}
 PENDING_CHECK = {"name": "unit", "bucket": "pending", "state": "IN_PROGRESS", "workflow": "CI"}
 GREEN_CI = {"all_passed": True, "passed": 1, "failed": 0, "pending": 0, "total": 1, "source": "github_cli"}
 CARRIED_OVER_CI = {"measured": False, "reason": "approval carried over to the merged head"}
+_REAL_RESOLVE_TARGET = review_ensemble._resolve_reviewed_target
+_REAL_REVIEW_BASE_REF = review_ensemble._review_base_ref
+_REAL_BUILD_REQUEST = review_ensemble.build_review_request
+_REAL_LOCAL_TESTS_GIT = local_tests.run_git
+
+
+def _restore_real_review_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", _REAL_RESOLVE_TARGET)
+    monkeypatch.setattr(review_ensemble, "_review_base_ref", _REAL_REVIEW_BASE_REF)
+    monkeypatch.setattr(review_ensemble, "build_review_request", _REAL_BUILD_REQUEST)
+    monkeypatch.setattr(local_tests, "run_git", _REAL_LOCAL_TESTS_GIT)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -65,16 +88,22 @@ def _fake_github(
     listed_checks = [PASSED_CHECK] if checks is None else checks
     body = "## Acceptance\n" + "\n".join(f"- [ ] {c}" for c in criteria) + "\n"
 
+    merge_json = json.dumps({"mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE", "state": "OPEN", "number": 99})
+    static = {
+        ("issue", "view"): json.dumps({"body": body, "comments": []}),
+        ("pr", "checks"): json.dumps(listed_checks),
+        ("run", "view"): _UNIT_JOB_VIEW,
+    }
+    pr_views = {
+        "headRefOid": json.dumps({"headRefOid": head}),
+        "baseRefName": json.dumps({"baseRefName": pr_base}),
+    }
+
     def _run(cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
-        if cmd[1:3] == ["issue", "view"]:
-            return SimpleNamespace(returncode=0, stdout=json.dumps({"body": body, "comments": []}), stderr="")
-        if cmd[1:3] == ["pr", "view"] and cmd[-1] == "headRefOid":
-            return SimpleNamespace(returncode=0, stdout=json.dumps({"headRefOid": head}), stderr="")
-        if cmd[1:3] == ["pr", "view"] and cmd[-1] == "baseRefName":
-            return SimpleNamespace(returncode=0, stdout=json.dumps({"baseRefName": pr_base}), stderr="")
-        if cmd[1:3] == ["pr", "checks"]:
-            return SimpleNamespace(returncode=0, stdout=json.dumps(listed_checks), stderr="")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        key = (cmd[1], cmd[2]) if len(cmd) >= 3 else ("", "")
+        if key == ("pr", "view"):
+            return SimpleNamespace(returncode=0, stdout=pr_views.get(cmd[-1], merge_json), stderr="")
+        return SimpleNamespace(returncode=0, stdout=static.get(key, ""), stderr="")
 
     return GitHubAdapter(str(repo), run=_run, which=lambda _: "/usr/bin/gh")
 
@@ -295,25 +324,42 @@ def test_a_resume_reads_the_changed_paths_against_the_pull_request_base(
         context, github=_fake_github(repo, criteria, pr_base="release"), run_acceptance_check_fn=_check
     )
 
-    left_open = [(criteria[1], "open for a person: feature.py")]
-    assert unmet_in_record(result["consensus"][ACCEPTANCE_RECORD_KEY]) == left_open and result["approved"] is True
-    assert judged_bases == ([] if has_record else ["release"])
-    assert result["consensus"]["base_branch"] == "release"
+    if recorded_base == "release":
+        left_open = [(criteria[1], "open for a person: feature.py")]
+        assert unmet_in_record(result["consensus"][ACCEPTANCE_RECORD_KEY]) == left_open and result["approved"] is True
+        assert judged_bases == ([] if has_record else ["release"])
+        assert result["consensus"]["base_branch"] == "release"
+    else:
+        assert result["consensus"]["approved"] is False
+        assert judged_bases == []
+        assert ACCEPTANCE_RECORD_KEY not in result["consensus"]
+        assert context.stage_results["review"].payload["consensus"]["status"] == "base_changed"
 
 
 @pytest.mark.parametrize("has_record", [True, False], ids=["reused_record", "fresh_check"])
-def test_an_approved_resume_records_the_base_it_evaluated_against(tmp_path: Path, has_record: bool) -> None:
+def test_an_approved_resume_records_the_base_it_evaluated_against(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_record: bool
+) -> None:
+    from tests.review_fakes import FakeEnsemble
+
+    _restore_real_review_helpers(monkeypatch)
+
+    origin = tmp_path / "origin.git"
+    origin.mkdir()
+    _git(origin, "init", "-q", "--bare")
     repo, release_head = _init_repo(tmp_path)
-    _git(repo, "update-ref", "refs/remotes/origin/main", "main")
-    _git(repo, "update-ref", "refs/remotes/origin/release", release_head)
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "branch", "release", release_head)
     (repo / "change.py").write_text("z = 3\n", encoding="utf-8")
     _git(repo, "add", "change.py")
     _git(repo, "commit", "-q", "-m", "change")
+    _git(repo, "push", "-q", "origin", "main", "release", "feature")
     head = _git(repo, "rev-parse", "HEAD")
     criteria = ["Add `change.py`"]
     record = acceptance_record(head, criteria, [CriterionVerdict(criteria[0], MET, "present", ("change.py",))])
-    context = _approved_context(repo, head, record=record if has_record else None)
+    context = _approved_context(repo, head, record=record if has_record else None, iterations_done=1, max_iterations=3)
     github = _fake_github(repo, criteria, pr_base="release")
+    ensemble = FakeEnsemble()
 
     def _check(_ctx: FlowContext, target: Any, asked: list[str], _base: str) -> dict[str, Any]:
         return {
@@ -323,9 +369,19 @@ def test_an_approved_resume_records_the_base_it_evaluated_against(tmp_path: Path
         }
 
     assert acceptance_record_covers_head(context, str(repo), head, github=github) is False
-    result = _run_engine_review_loop(context, github=github, run_acceptance_check_fn=_check)
+    result = run_review_loop(
+        context,
+        target="feature",
+        max_iterations=2,
+        auto_pr=False,
+        skip_post=True,
+        github=github,
+        run_ensemble_fn=ensemble,
+        run_acceptance_check_fn=_check,
+    )
 
     assert result["approved"] is True
+    assert len(ensemble.calls) == 1
     assert result["consensus"]["base_branch"] == "release"
     against_main = approval_fingerprint_of(str(repo), head, "main")
     against_release = approval_fingerprint_of(str(repo), head, "release")
@@ -334,23 +390,34 @@ def test_an_approved_resume_records_the_base_it_evaluated_against(tmp_path: Path
     assert acceptance_record_covers_head(context, str(repo), head, github=github) is True
 
 
-def test_a_resume_after_a_merge_of_main_checks_again_against_the_release_base(tmp_path: Path) -> None:
+def test_a_resume_after_a_merge_of_main_checks_again_against_the_release_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from sandbox_executor.cli.commands._flow_terminal_record import recorded_verdicts
 
+    from tests.review_fakes import FakeEnsemble
+
+    _restore_real_review_helpers(monkeypatch)
+
+    origin = tmp_path / "origin.git"
+    origin.mkdir()
+    _git(origin, "init", "-q", "--bare")
     repo, checked = _init_repo(tmp_path)
-    _git(repo, "update-ref", "refs/remotes/origin/release", "main")
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "branch", "release", "main")
     _git(repo, "checkout", "-q", "main")
     (repo / "landed.py").write_text("w = 4\n", encoding="utf-8")
     _git(repo, "add", "landed.py")
     _git(repo, "commit", "-q", "-m", "landed on main")
-    _git(repo, "update-ref", "refs/remotes/origin/main", "main")
     _git(repo, "checkout", "-q", "feature")
     _git(repo, "merge", "-q", "--no-edit", "main")
+    _git(repo, "push", "-q", "origin", "main", "release", "feature")
     merged = _git(repo, "rev-parse", "HEAD")
     criteria = ["Add `feature.py`"]
     record = acceptance_record(checked, criteria, [CriterionVerdict(criteria[0], MET, "present", ("feature.py",))])
-    context = _approved_context(repo, checked, record=record)
+    context = _approved_context(repo, checked, record=record, iterations_done=1, max_iterations=3)
     checked_heads: list[str] = []
+    ensemble = FakeEnsemble()
 
     def _check(_ctx: FlowContext, target: Any, asked: list[str], _base: str) -> dict[str, Any]:
         checked_heads.append(target.head_sha)
@@ -360,15 +427,46 @@ def test_a_resume_after_a_merge_of_main_checks_again_against_the_release_base(tm
             "verdicts": [{"criterion": c, "verdict": MET, "reason": "ok", "evidence": ["feature.py"]} for c in asked],
         }
 
-    result = _run_engine_review_loop(
-        context, github=_fake_github(repo, criteria, pr_base="release"), run_acceptance_check_fn=_check
+    result = run_review_loop(
+        context,
+        target="feature",
+        max_iterations=2,
+        auto_pr=False,
+        skip_post=True,
+        github=_fake_github(repo, criteria, pr_base="release"),
+        run_ensemble_fn=ensemble,
+        run_acceptance_check_fn=_check,
     )
 
     assert result["approved"] is True
+    assert len(ensemble.calls) == 1
     assert result["consensus"]["base_branch"] == "release"
     assert checked_heads == [merged]
     context.stage_results["review"].payload["consensus"] = result["consensus"]
     assert recorded_verdicts(context, str(repo), merged, criteria).missing_cause is None
+
+
+@pytest.mark.parametrize("has_record", [True, False], ids=["with_record", "without_record"])
+def test_standalone_resume_refuses_unreadable_pr_base_with_and_without_record(tmp_path: Path, has_record: bool) -> None:
+    repo, head = _init_repo(tmp_path)
+    criteria = ["Add `feature.py`"]
+    record = acceptance_record(head, criteria, [CriterionVerdict(criteria[0], MET, "present", ("feature.py",))])
+    context = _approved_context(repo, head, record=record if has_record else None)
+    body = "## Acceptance\n" + "\n".join(f"- [ ] {c}" for c in criteria) + "\n"
+
+    def _run(cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
+        if cmd[1:3] == ["issue", "view"]:
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"body": body, "comments": []}), stderr="")
+        if cmd[1:3] == ["pr", "view"] and cmd[-1] == "baseRefName":
+            return SimpleNamespace(returncode=1, stdout="", stderr="gh api error")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    github = GitHubAdapter(str(repo), run=_run, which=lambda _: "/usr/bin/gh")
+    result = _run_engine_review_loop(context, github=github)
+
+    assert result["approved"] is False
+    assert result["consensus"]["halt_kind"] == "resourcing"
+    assert "base branch" in result["error"]
 
 
 def test_standalone_resume_rejects_empty_evidence_and_rechecks_legacy_record(tmp_path: Path) -> None:

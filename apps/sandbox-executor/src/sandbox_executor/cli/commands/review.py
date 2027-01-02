@@ -8,6 +8,7 @@ import tempfile
 from typing import Any
 
 from sandbox_executor import cli, git_flow_worktrees
+from sandbox_executor.cli.commands._installed_image_setup import ensure_installed_images
 from sandbox_executor.cli.commands._worktree_guard import DEFAULT_BRANCH_GUARD_HELP, default_branch_worktree_allowed
 from sandbox_executor.cli.commands.review_fetch import fetch_review_branches
 from sandbox_executor.cli.options import (
@@ -230,6 +231,7 @@ def run(args: argparse.Namespace) -> int | None:
         if _should_run_local_review(args):
             _run_local_review(args, effective_token_reduce)
         else:
+            ensure_installed_images(args.agent)
             _run_container_review(args, effective_token_reduce)
     except Exception as e:
         print(f"Error during review-loop execution: {cli.redact_cli_error(e)}", file=sys.stderr)

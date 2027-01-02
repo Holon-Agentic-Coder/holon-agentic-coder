@@ -8,7 +8,10 @@ from typing import Any
 
 import pytest
 from sandbox_executor.cli.commands import _flow_runner_image as runner_image
+from sandbox_executor.cli.commands import _installed_image_setup as image_setup_helper
 from sandbox_executor.exit_errors import CliRefusal
+from sandbox_executor.image_build_context import PACKAGED_INPUTS_DIRNAME
+from sandbox_executor.image_setup import ORCHESTRATOR_IMAGE, ImageSelection
 from sandbox_executor.preflight_image_commit import ImageCommitCheck
 from sandbox_executor.runner_image_check import IMAGE_CONTEXT_DIGEST_LABEL, InstalledImageCheck, RunnerImageCheck
 
@@ -202,3 +205,187 @@ def test_installed_stale_image_respects_skip_preflight_and_dry_run(
     check, build = _refresh(_INSTALLED_STALE, args=args)
     assert check.images == []
     assert build.calls == 0
+
+
+def _installed_package_dir(tmp_path: Path) -> Path:
+    (tmp_path / PACKAGED_INPUTS_DIRNAME).mkdir()
+    return tmp_path
+
+
+def test_installed_flow_interactive_accept_builds_selected_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    fresh = InstalledImageCheck(_IMAGE, "claude", _NEW_DIGEST, _NEW_DIGEST, reason="")
+    check, checkout_build = _CheckRecord(_INSTALLED_STALE, fresh), _BuildRecord()
+    prompts: list[str] = []
+    selected_builds: list[ImageSelection] = []
+    monkeypatch.setattr(image_setup_helper, "is_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda msg: (prompts.append(msg), "y")[1])
+    monkeypatch.setattr(image_setup_helper, "build_selected_images", selected_builds.append)
+
+    runner_image.refresh_stale_runner_image(_args(), None, "claude-agent", check=check, build=checkout_build)
+
+    assert len(prompts) == 1
+    assert selected_builds == [ImageSelection("claude")]
+    assert checkout_build.calls == 0
+    assert check.images == [_IMAGE, _IMAGE]
+
+
+@pytest.mark.parametrize("response", ["n", "", EOFError(), KeyboardInterrupt()])
+def test_installed_flow_decline_or_interrupt_refuses_without_building(
+    monkeypatch: pytest.MonkeyPatch, response: str | BaseException
+) -> None:
+    check, checkout_build = _CheckRecord(_INSTALLED_STALE), _BuildRecord()
+    selected_builds: list[ImageSelection] = []
+    monkeypatch.setattr(image_setup_helper, "is_interactive", lambda: True)
+    monkeypatch.setattr(image_setup_helper, "build_selected_images", selected_builds.append)
+
+    def fake_input(_msg: str) -> str:
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+    monkeypatch.setattr("builtins.input", fake_input)
+
+    with pytest.raises(CliRefusal) as refused:
+        runner_image.refresh_stale_runner_image(_args(), None, "claude-agent", check=check, build=checkout_build)
+
+    assert selected_builds == []
+    assert checkout_build.calls == 0
+    assert "holon setup --agent claude" in refused.value.message
+
+
+def test_installed_flow_missing_runner_image_prompts_and_builds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fresh_runner = InstalledImageCheck(_IMAGE, "claude", _NEW_DIGEST, _NEW_DIGEST, reason="")
+    fresh_orchestrator = InstalledImageCheck(ORCHESTRATOR_IMAGE, "orchestrator", _NEW_DIGEST, _NEW_DIGEST, reason="")
+    check = _CheckRecord(None, fresh_orchestrator, fresh_runner, fresh_orchestrator)
+    checkout_build = _BuildRecord()
+    selected_builds: list[ImageSelection] = []
+    monkeypatch.setattr(image_setup_helper, "PACKAGE_DIR", _installed_package_dir(tmp_path))
+    monkeypatch.setattr(image_setup_helper, "image_missing_locally", lambda image: image == _IMAGE)
+    monkeypatch.setattr(image_setup_helper, "is_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _msg: "yes")
+    monkeypatch.setattr(image_setup_helper, "build_selected_images", selected_builds.append)
+
+    runner_image.refresh_stale_runner_image(_args(), None, "claude-agent", check=check, build=checkout_build)
+
+    assert selected_builds == [ImageSelection("claude")]
+    assert checkout_build.calls == 0
+    assert check.images == [_IMAGE, ORCHESTRATOR_IMAGE, _IMAGE, ORCHESTRATOR_IMAGE]
+
+
+def test_installed_flow_stale_orchestrator_when_runner_present_prompts_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fresh_runner = InstalledImageCheck(_IMAGE, "claude", _NEW_DIGEST, _NEW_DIGEST, reason="")
+    stale_orchestrator = InstalledImageCheck(
+        ORCHESTRATOR_IMAGE, "orchestrator", _OLD_DIGEST, _NEW_DIGEST, reason="it was built from other build inputs"
+    )
+    fresh_orchestrator = InstalledImageCheck(ORCHESTRATOR_IMAGE, "orchestrator", _NEW_DIGEST, _NEW_DIGEST, reason="")
+    check = _CheckRecord(fresh_runner, stale_orchestrator, fresh_orchestrator)
+    checkout_build = _BuildRecord()
+    selected_builds: list[ImageSelection] = []
+    prompts: list[str] = []
+    monkeypatch.setattr(image_setup_helper, "PACKAGE_DIR", _installed_package_dir(tmp_path))
+    monkeypatch.setattr(image_setup_helper, "is_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda msg: (prompts.append(msg), "y")[1])
+    monkeypatch.setattr(image_setup_helper, "build_selected_images", selected_builds.append)
+
+    runner_image.refresh_stale_runner_image(_args(), None, "claude-agent", check=check, build=checkout_build)
+
+    assert len(prompts) == 1
+    assert selected_builds == [ImageSelection("claude")]
+    assert checkout_build.calls == 0
+    assert check.images == [_IMAGE, ORCHESTRATOR_IMAGE, ORCHESTRATOR_IMAGE]
+
+
+def test_installed_flow_both_missing_and_stale_prompts_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stale_orchestrator = InstalledImageCheck(
+        ORCHESTRATOR_IMAGE, "orchestrator", _OLD_DIGEST, _NEW_DIGEST, reason="it was built from other build inputs"
+    )
+    fresh_runner = InstalledImageCheck(_IMAGE, "claude", _NEW_DIGEST, _NEW_DIGEST, reason="")
+    fresh_orchestrator = InstalledImageCheck(ORCHESTRATOR_IMAGE, "orchestrator", _NEW_DIGEST, _NEW_DIGEST, reason="")
+    check = _CheckRecord(None, stale_orchestrator, fresh_runner, fresh_orchestrator)
+    checkout_build = _BuildRecord()
+    selected_builds: list[ImageSelection] = []
+    prompts: list[str] = []
+    monkeypatch.setattr(image_setup_helper, "PACKAGE_DIR", _installed_package_dir(tmp_path))
+    monkeypatch.setattr(image_setup_helper, "image_missing_locally", lambda image: image == _IMAGE)
+    monkeypatch.setattr(image_setup_helper, "is_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda msg: (prompts.append(msg), "y")[1])
+    monkeypatch.setattr(image_setup_helper, "build_selected_images", selected_builds.append)
+
+    runner_image.refresh_stale_runner_image(_args(), None, "claude-agent", check=check, build=checkout_build)
+
+    captured = capsys.readouterr().out
+    assert len(prompts) == 1
+    assert _IMAGE in captured
+    assert ORCHESTRATOR_IMAGE in captured
+    assert selected_builds == [ImageSelection("claude")]
+    assert checkout_build.calls == 0
+
+
+def test_installed_flow_stale_runner_and_orchestrator_prompts_once_and_rechecks_both(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stale_orchestrator = InstalledImageCheck(
+        ORCHESTRATOR_IMAGE, "orchestrator", _OLD_DIGEST, _NEW_DIGEST, reason="it was built from other build inputs"
+    )
+    fresh_runner = InstalledImageCheck(_IMAGE, "claude", _NEW_DIGEST, _NEW_DIGEST, reason="")
+    fresh_orchestrator = InstalledImageCheck(ORCHESTRATOR_IMAGE, "orchestrator", _NEW_DIGEST, _NEW_DIGEST, reason="")
+    check = _CheckRecord(_INSTALLED_STALE, stale_orchestrator, fresh_runner, fresh_orchestrator)
+    checkout_build = _BuildRecord()
+    selected_builds: list[ImageSelection] = []
+    prompts: list[str] = []
+    monkeypatch.setattr(image_setup_helper, "PACKAGE_DIR", _installed_package_dir(tmp_path))
+    monkeypatch.setattr(image_setup_helper, "is_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda msg: (prompts.append(msg), "y")[1])
+    monkeypatch.setattr(image_setup_helper, "build_selected_images", selected_builds.append)
+
+    runner_image.refresh_stale_runner_image(_args(), None, "claude-agent", check=check, build=checkout_build)
+
+    captured = capsys.readouterr().out
+    assert len(prompts) == 1
+    assert _IMAGE in captured
+    assert ORCHESTRATOR_IMAGE in captured
+    assert selected_builds == [ImageSelection("claude")]
+    assert checkout_build.calls == 0
+    assert check.images == [_IMAGE, ORCHESTRATOR_IMAGE, _IMAGE, ORCHESTRATOR_IMAGE]
+
+
+def test_installed_flow_stale_runner_and_missing_orchestrator_refuses_naming_both(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    check = _CheckRecord(_INSTALLED_STALE, None)
+    checkout_build = _BuildRecord()
+    monkeypatch.setattr(image_setup_helper, "PACKAGE_DIR", _installed_package_dir(tmp_path))
+    monkeypatch.setattr(image_setup_helper, "image_missing_locally", lambda image: image == ORCHESTRATOR_IMAGE)
+    monkeypatch.setattr(image_setup_helper, "is_interactive", lambda: False)
+
+    with pytest.raises(CliRefusal) as refused:
+        runner_image.refresh_stale_runner_image(_args(), None, "claude-agent", check=check, build=checkout_build)
+
+    assert checkout_build.calls == 0
+    assert check.images == [_IMAGE, ORCHESTRATOR_IMAGE]
+    assert _IMAGE in refused.value.message
+    assert ORCHESTRATOR_IMAGE in refused.value.message
+    assert "holon setup --agent claude" in refused.value.message
+
+
+def test_checkout_missing_image_never_prompts_or_rebuilds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    check, checkout_build = _CheckRecord(None), _BuildRecord()
+    prompts: list[str] = []
+    selected_builds: list[ImageSelection] = []
+    monkeypatch.setattr(image_setup_helper, "PACKAGE_DIR", tmp_path)
+    monkeypatch.setattr(image_setup_helper, "image_missing_locally", lambda _image: True)
+    monkeypatch.setattr(image_setup_helper, "is_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda msg: (prompts.append(msg), "y")[1])
+    monkeypatch.setattr(image_setup_helper, "build_selected_images", selected_builds.append)
+
+    runner_image.refresh_stale_runner_image(_args(), None, "claude-agent", check=check, build=checkout_build)
+
+    assert prompts == []
+    assert selected_builds == []
+    assert checkout_build.calls == 0

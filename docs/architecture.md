@@ -352,10 +352,11 @@ Curate:
 - Siblings under one deciding node always have different slugs, so their ids cannot collide.
 - Only the root intent's PR merges into `main`.
 - `holon flow` implements this for plan-decided splits: each child is cut from the plan branch tip after the previous
-  child merged, records the plan branch as its `target_branch` and `parent_intent_id`, and is merged into it by the
-  guarded `flow/github/merge.py` (merge commit when allowed, otherwise squash, never `main`, `master` or the default
-  branch). The plan branch is then merged into the parent execution branch, whose PR is the combined PR (see
-  [Git Flow](git_flow.md) Stage 3).
+  child merged, records the bare ID of the intent that listed it as `parent_intent_id`, that intent's branch ref as
+  `parent_intent_branch`, the deciding plan branch as `deciding_branch` and `target_branch`, and the deciding plan's
+  bare ID as `parent_plan_id`, and is merged into the plan branch by the guarded `flow/github/merge.py` (merge commit
+  when allowed, otherwise squash, never `main`, `master` or the default branch). The plan branch is then merged into the
+  parent execution branch, whose PR is the combined PR (see [Git Flow](git_flow.md) Stage 3).
 
 #### Human review boundary
 

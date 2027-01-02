@@ -58,12 +58,10 @@ def _cache_issue_view(context: FlowContext, github: GitForge, number: int, issue
     _ISSUE_VIEW_CACHE[run][key] = issue
 
 
-def _pop_cached_issue_view(context: FlowContext, github: GitForge, number: int) -> dict[str, Any] | None:
-    return _ISSUE_VIEW_CACHE.get(id(context), {}).pop((id(github), number), None)
-
-
 def is_plain_repository_path(path: str) -> bool:
-    return bool(path) and not path.startswith(("-", "/")) and "\\" not in path and ".." not in PurePosixPath(path).parts
+    if not path or path.startswith(("-", "/")) or "\\" in path:
+        return False
+    return ".." not in PurePosixPath(path).parts
 
 
 def _git_output(repo_dir: str, args: list[str]) -> str | None:
@@ -324,7 +322,7 @@ def read_asked_issue_state(context: FlowContext, github: GitForge, pr_number: st
     unreadable = f"linked issue #{number} could not be read"
     if not github.available:
         return f"{unreadable}: the GitHub CLI is unavailable"
-    issue = _pop_cached_issue_view(context, github, number)
+    issue = _ISSUE_VIEW_CACHE.get(id(context), {}).pop((id(github), number), None)
     if issue is None:
         try:
             proc = github.gh(["issue", "view", str(number), "--json", "body,comments"])

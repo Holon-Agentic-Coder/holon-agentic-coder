@@ -226,6 +226,8 @@ def _recovery_command(args: Any, checkpoint_path: str) -> str:
 def refuse_stale_amendment_checkpoint(
     args: Any, context: Any, checkpoint_path: str, runtime_metadata_keys: frozenset[str]
 ) -> None:
+    if getattr(args, "amend_intent", False):
+        return
     intent_branch = getattr(context, "intent_branch", None)
     if not isinstance(intent_branch, str) or not intent_branch.strip():
         return
